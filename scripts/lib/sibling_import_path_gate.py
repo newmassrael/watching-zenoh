@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R4978 (no register item) -- a module of scripts/lib that imports another module of
+"""R<landing> (no register item) -- a module of scripts/lib that imports another module of
 scripts/lib puts its own directory on sys.path first, so it runs the same under `python3 -I`.
 
 ## The defect

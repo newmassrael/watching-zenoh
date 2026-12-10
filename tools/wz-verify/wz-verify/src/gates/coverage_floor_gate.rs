@@ -64,6 +64,7 @@ pub const READS: Reads = Reads {
     outside: &[
         "the coverage export --check or --fill names",
         "the location of the tree",
+        "the table --table names",
     ],
 };
 

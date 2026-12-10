@@ -54,7 +54,6 @@ const STALL: Duration = Duration::from_secs(12);
 // wz-proves: codec-push wz->pico
 // wz-proves: pubsub-put wz->pico
 // wz-proves: keyexpr-literal wz->pico
-// wz-proves: transport-link-udp wz->pico
 #[test]
 #[ignore = "binary-dep multicast e2e (zenoh-pico CLI z_sub); Layer M runs via --ignored"]
 fn wz_publisher_reaches_pico_multicast_zsub() {

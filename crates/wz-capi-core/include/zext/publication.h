@@ -261,6 +261,46 @@ typedef struct zext_send_report_t {
   uint8_t reserved[7];
 } zext_send_report_t;
 
+/* The slot of a report's entry for a link no slot names (a port past the
+ * slots zext_link_set_t numbers, zext/links.h). */
+#define ZEXT_LINK_SLOT_NONE ((uint8_t)0xFF)
+
+/* What became of one send of a get on one link or group, an entry of a
+ * zext_link_report_t. slot: the link's slot, as zext_link_set_t numbers it,
+ * or ZEXT_LINK_SLOT_NONE. outcome: _SENT, the link took it; _NO_ROUTE, the
+ * link was gone; _DROPPED, the link had no room; _REFUSED, the link or its
+ * egress gate refused it. node: the zenoh id of the node at the link's far
+ * end, all zero for a group or a peer that named none. reserved is written
+ * zero. Since revision @abi-revision(get-link-report). */
+typedef struct zext_link_outcome_t {
+  uint8_t slot;
+  zext_send_outcome_t outcome;
+  uint8_t reserved[6];
+  z_id_t node;
+} zext_link_outcome_t;
+
+/* What became of each send of one get, link by link, in an array the program
+ * owns (link-report): one entry for each face or group a send of it was
+ * decided for, in the order the engine decided them, a group once. entries
+ * and capacity are the program's, entries NULL only with a capacity of zero.
+ * count and past_capacity are written before the function returns, on every
+ * path it read the report on: count, the entries written from the first;
+ * past_capacity, the sends that found no room left. Nothing is allocated. A
+ * struct the library reads and writes, under the SIZED STRUCTS rule; its base
+ * is the whole struct as declared here. Z_EINVAL for a NULL entries with a
+ * capacity; ZEXT_ERR_UNSUPPORTED for a reserved_size not zero. Since revision
+ * @abi-revision(get-link-report). */
+typedef struct zext_link_report_t {
+  size_t struct_size; /* set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
+  zext_link_outcome_t *entries;
+  size_t capacity;
+  size_t count;
+  size_t past_capacity;
+} zext_link_report_t;
+
 /* The QoS one write states, laid over the write's for that write alone (a
  * publisher keeps its own): a bundle of every write's options, with no
  * struct_size of its own. Each member holds the value of zenoh-pico's enum in

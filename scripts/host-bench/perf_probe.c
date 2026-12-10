@@ -63,7 +63,7 @@
 // the subscriber's window lay inside the publisher's loop, and when one side stopped.
 //
 // then keeps its session until SIGTERM, so the publisher never puts into a peer that has gone. When the first end
-// marker reaches it, sub prints
+// marker reaches it, in its window or after, sub prints
 //
 //   perf_probe sub end pub_sent=<the count the marker carries> received_before_end=<samples handed to it then>
 //
@@ -130,7 +130,7 @@
 // VmHWM belongs to the memory exec made new. Linux prints no line when /proc gives no figure, so the
 // runner reads none rather than a zero.
 //
-// PERF_SMAPS=1 (Linux) asks what that resident set is made of (docs/win-budget/rss.md, cell R0). Once its
+// PERF_SMAPS=1 (Linux) asks what that resident set is made of (docs/size/win-budget/rss.md, cell R0). Once its
 // role has run, before it closes its session, so the session's arena and pools are still mapped, a role
 // prints
 //
@@ -454,7 +454,7 @@ static int smaps_line(FILE *in, char *line, size_t size) {
 
 // Which pages of an executable mapping are in the process's page table, from /proc/self/pagemap (bit 63 of
 // each page's entry, which needs no privilege), as one hex digit for four pages, the lowest page in the
-// lowest bit of the first digit: the pages of a library's code its run holds (docs/win-budget/rss.md, R3).
+// lowest bit of the first digit: the pages of a library's code its run holds (docs/size/win-budget/rss.md, R3).
 static void print_pages(int pagemap, unsigned long long start, unsigned long long end) {
     const long page = sysconf(_SC_PAGESIZE);
     if (pagemap < 0 || page <= 0 || end <= start) return;
@@ -1334,10 +1334,13 @@ static void on_end(z_loaned_sample_t *sample, void *context) {
     atomic_store_explicit(&end_seen, 1, memory_order_release);
 }
 
-// The end marker's line, printed once, when the first marker has arrived.
-static void report_end(int *reported) {
-    if (*reported || !atomic_load_explicit(&end_seen, memory_order_acquire)) return;
-    *reported = 1;
+// The end marker's line, printed once, when the first marker has arrived: looked for at every look of
+// watch_for, so a subscriber whose window outlasts the publisher (one a run stops with a signal) says it too.
+static int end_reported;
+
+static void report_end(void) {
+    if (end_reported || !atomic_load_explicit(&end_seen, memory_order_acquire)) return;
+    end_reported = 1;
     printf("perf_probe sub end pub_sent=%llu received_before_end=%llu\n", (unsigned long long)end_pub_sent,
            (unsigned long long)end_received);
     fflush(stdout);
@@ -1356,6 +1359,7 @@ static void watch_for(unsigned ms) {
             watched_count = n;
             last_growth_ns = now_ns();
         }
+        report_end();
         const uint64_t now = now_ns();
         if (now >= until) return;
         idle_ms(until - now < 10000000ULL ? (unsigned)((until - now + 999999ULL) / 1000000ULL) : 10U);
@@ -1388,11 +1392,8 @@ static int run_sub(const z_loaned_session_t *session, const struct options *o) {
             fflush(stdout);
         }
     }
-    int reported = 0;
-    while (!terminated) {
-        watch_for(10);
-        report_end(&reported);
-    }
+    while (!terminated) watch_for(10);
+    report_end();
     printf("perf_probe sub total=%llu last_growth_ns=%llu peers=%d\n",
            (unsigned long long)atomic_load(&received_count), (unsigned long long)last_growth_ns,
            peer_count(session));

@@ -1214,7 +1214,7 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     }
 
     /// `sample`, a sample lent of this record, its payload named as its range of the frame the
-    /// record lies in ([`Self::frame`], [`crate::sink::SampleRef::in_frame`]): unchanged for a
+    /// record lies in (`Self::frame`, `sink::SampleRef::in_frame`): unchanged for a
     /// record that lies in no shared frame, and in a build that shares none, where it is the
     /// sample as it was.
     #[inline(always)]
@@ -1443,6 +1443,14 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     #[cfg(feature = "codec-request")]
     pub fn request(&self) -> Option<&'a wz_codecs::request::RequestView<'f>> {
         self.request_read().map(|request| &request.view)
+    }
+
+    /// The bytes the Request occupies where its frame lies, as its reader read them: what a reader
+    /// that dispatches it later keeps, to lend it again
+    /// (`crate::network_message::lend_kept_request`). `None` when the record is of another kind.
+    #[cfg(feature = "codec-request")]
+    pub fn request_wire(&self) -> Option<&'f [u8]> {
+        self.request_read().map(|request| request.wire)
     }
 
     /// The Request as the reader read it: its view, and the extensions its dispatch reads, picked

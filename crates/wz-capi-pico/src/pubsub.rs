@@ -33,6 +33,7 @@ use core::ffi::{c_int, c_void};
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
+use wz_session_core::byte_run::RunRef;
 #[cfg(feature = "liveliness")]
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
 use wz_session_core::locality::Locality;
@@ -294,7 +295,7 @@ impl SampleMarshal {
     /// copied, converted or allocated, as zenoh-pico hands its callback the sample its receive
     /// decoded (`vendor/zenoh-pico/src/session/subscription.c` @ `_z_sample_steal_data(&sample`).
     /// It holds nothing to let go of and no pointer into itself, so it needs no bind and no drop.
-    /// What is kept past the call is copied when it is kept ([`SampleParts::kept`]).
+    /// What is kept past the call is copied when it is kept ([`SampleParts::write_kept`]).
     ///
     /// # Safety
     /// The marshal is let go before the borrows `sample` holds end, and `sample` outlives it.
@@ -565,9 +566,8 @@ impl SampleParts {
         self.sample.link_peer
     }
 
-    /// [`Self::write_kept`] as a value, for a holder that lays its parts out beside a field of
-    /// its own (a reply's copy) and the tests.
-    #[cfg(any(test, feature = "query"))]
+    /// [`Self::write_kept`] as a value, for the tests.
+    #[cfg(test)]
     pub(crate) fn kept(marshal: &SampleMarshal) -> Result<Self, NoRoom> {
         let mut parts = MaybeUninit::<Self>::uninit();
         // SAFETY: a place of its own for the parts, which `write_kept` writes whole when it answers
@@ -589,10 +589,15 @@ impl SampleParts {
     ///
     /// # Safety
     /// `parts_at` is valid for writes of the parts and aligned for them, and holds nothing to drop.
-    unsafe fn write_kept(parts_at: *mut Self, marshal: &SampleMarshal) -> Result<(), NoRoom> {
+    // Out of line: a kept sample and a kept reply write their parts through this one body.
+    #[inline(never)]
+    pub(crate) unsafe fn write_kept(
+        parts_at: *mut Self,
+        marshal: &SampleMarshal,
+    ) -> Result<(), NoRoom> {
         let sample = marshal.parts();
         let timestamp = marshal.timestamp_parts();
-        let lent: [&[u8]; 5] = [
+        let lent = [
             sample.keyexpr.as_bytes(),
             sample.payload,
             sample.attachment.unwrap_or_default(),
@@ -601,7 +606,8 @@ impl SampleParts {
                 .and_then(|(_, schema)| schema)
                 .unwrap_or_default(),
             timestamp.map_or(&[][..], |(_, zid)| zid),
-        ];
+        ]
+        .map(RunRef::of);
         let mut starts = [core::ptr::null::<u8>(); 5];
         let block = Block::kept_parts(&lent, &mut starts).ok_or(NoRoom)?;
         let [key_at, payload_at, attachment_at, schema_at, zid_at] = starts;

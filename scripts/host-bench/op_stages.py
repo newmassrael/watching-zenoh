@@ -3,7 +3,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 """The stages of one operation of scripts/pico-compare.sh opprofile, read from the callgrind files its
 two counts left: what one operation costs in each stage, on each arm, beside the whole-process line the
-opprofile report gives (docs/win-budget/ir-send-query.md section 1, decision D5: the line is the
+opprofile report gives (docs/size/win-budget/ir-send-query.md section 1, decision D5: the line is the
 verdict, a stage is a reading aid).
 
 THE READ. Every instruction callgrind counted is the exclusive cost of one function, so the exclusive

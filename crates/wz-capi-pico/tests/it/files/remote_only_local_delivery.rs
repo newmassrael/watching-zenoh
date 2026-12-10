@@ -42,22 +42,33 @@
 //! broken harness alike. So the SAME subscriber, in the same test, then receives
 //! a publish from a real peer. Without that arm the negative assertion proves
 //! nothing at all.
+//!
+//! The sessions are sessions of the simulated world (`crate::world`) over streams of the
+//! program's transport (`crate::streams`): every wait is a count of turns, so the outcome is the
+//! same on every host.
 
-#![cfg(feature = "peer")]
+// The sessions are driven by the program on its own time over the program's transport.
+#![cfg(all(
+    feature = "peer",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 use wz_capi_pico::{
-    z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_sample, z_config_default,
-    z_config_loan_mut, z_config_move, z_declare_subscriber, z_loaned_sample_t, z_open,
-    z_owned_config_t, z_owned_session_t, z_owned_subscriber_t, z_put, z_session_drop,
-    z_session_loan, z_session_loan_mut, z_session_move, z_subscriber_move, z_undeclare_subscriber,
-    z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert,
-    Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
+    z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_config_default, z_declare_subscriber,
+    z_loaned_sample_t, z_owned_config_t, z_owned_session_t, z_owned_subscriber_t, z_put,
+    z_session_loan, z_subscriber_move, z_undeclare_subscriber, z_view_keyexpr_from_str,
+    z_view_keyexpr_loan, z_view_keyexpr_t, Z_OK,
 };
+
+use crate::streams::Streams;
+use crate::world::World;
 
 /// Counts callback invocations — a count, not a flag, so an over-delivery is
 /// visible rather than collapsed into "received".
@@ -70,21 +81,11 @@ unsafe extern "C" fn on_sample_count(_sample: *const z_loaned_sample_t, ctx: *mu
     ctx.hits.fetch_add(1, Ordering::SeqCst);
 }
 
-use wz_host_test_support::free_port;
-
-unsafe fn open_with(key: u8, endpoint: &std::ffi::CStr) -> Option<z_owned_session_t> {
+/// A config at its defaults.
+unsafe fn config() -> z_owned_config_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    assert_eq!(
-        zp_config_insert(z_config_loan_mut(&mut cfg), key, endpoint.as_ptr()),
-        Z_OK
-    );
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    if z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) == Z_OK {
-        Some(session)
-    } else {
-        None
-    }
+    cfg
 }
 
 unsafe fn put_once(session: &z_owned_session_t, keyexpr: &std::ffi::CStr) {
@@ -117,12 +118,11 @@ unsafe fn put_once(session: &z_owned_session_t, keyexpr: &std::ffi::CStr) {
 #[test]
 fn a_pico_sessions_own_put_does_not_reach_its_own_subscriber() {
     let _program = crate::programs::admit();
-    let port = free_port();
-    let listen = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
-    let connect = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let world = World::new();
+    let streams = Streams::new();
 
     unsafe {
-        let mut listener = open_with(Z_CONFIG_LISTEN_KEY, &listen).expect("listener z_open failed");
+        let listener = streams.open_listening(&world, &mut config());
 
         let hits = Arc::new(AtomicUsize::new(0));
         let ctx = Box::into_raw(Box::new(CountCtx { hits: hits.clone() })) as *mut c_void;
@@ -139,7 +139,7 @@ fn a_pico_sessions_own_put_does_not_reach_its_own_subscriber() {
         );
         assert_eq!(
             z_declare_subscriber(
-                z_session_loan(&listener),
+                z_session_loan(&*listener),
                 &mut subscriber,
                 z_view_keyexpr_loan(&ke),
                 wz_capi_pico::z_closure_sample_move(&mut closure),
@@ -148,10 +148,19 @@ fn a_pico_sessions_own_put_does_not_reach_its_own_subscriber() {
             Z_OK
         );
 
-        // ARM 1 — the session publishes to ITSELF, with no peer connected at
-        // all. R311y557's local plane would deliver here on the zenoh-c ABI.
+        // A peer dials first, so the session's own put below is a put a session the program
+        // drives sends: with no link up it would be refused (`Z_ERR_TRANSPORT_NOT_AVAILABLE`)
+        // before any delivery, and the zero below would measure the refusal.
+        let dialer = streams.open_dialling(&world, &mut config());
+        world.until("the listener's link to the peer to come up", || {
+            world.faces_up(&listener) > 0
+        });
+
+        // ARM 1 — the session publishes to ITSELF on a key no subscriber of the peer's matches.
+        // R311y557's local plane would deliver here on the zenoh-c ABI. The world turns for
+        // 600 ms of the program's time, every step a delivery could take.
         put_once(&listener, c"demo/local");
-        std::thread::sleep(Duration::from_millis(600));
+        world.for_ms(600);
         assert_eq!(
             hits.load(Ordering::SeqCst),
             0,
@@ -161,42 +170,21 @@ fn a_pico_sessions_own_put_does_not_reach_its_own_subscriber() {
              fidelity regression, not a feature"
         );
 
-        // ARM 2 — the CALIBRATION. The very same subscriber, fed by a real peer
-        // over the wire. Without this the assertion above is satisfied by any
-        // broken subscriber, session or harness.
-        let mut dialer = None;
-        for _ in 0..250 {
-            if let Some(session) = open_with(Z_CONFIG_CONNECT_KEY, &connect) {
-                dialer = Some(session);
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let mut dialer = dialer.expect("dialer z_open never succeeded");
-
-        // Republish until the declaration has propagated, bounded so a genuine
-        // failure fails fast — the idiom the other pico legs use.
-        let mut delivered = 0usize;
-        for _ in 0..250 {
-            delivered = hits.load(Ordering::SeqCst);
-            if delivered > 0 {
-                break;
-            }
-            put_once(&dialer, c"demo/local");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(
-            delivered > 0,
-            "CALIBRATION FAILED: the subscriber received nothing from a real \
-             peer either, so the zero above measured a broken fixture rather \
-             than the Remote-only pin"
+        // ARM 2 — the CALIBRATION. The very same subscriber, fed by the peer over the wire.
+        // Without this the assertion above is satisfied by any broken subscriber, session or
+        // harness. Republish every 20 ms of the program's time until the declaration has
+        // propagated; a subscriber that never hears the peer stalls the wait.
+        world.every_until(
+            "CALIBRATION: the subscriber hears a peer, or the zero above measured a broken \
+             fixture rather than the Remote-only pin",
+            20,
+            || put_once(&dialer, c"demo/local"),
+            || hits.load(Ordering::SeqCst) > 0,
         );
 
         z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
-        z_close(z_session_loan_mut(&mut dialer), std::ptr::null());
-        z_session_drop(z_session_move(&mut dialer));
-        z_close(z_session_loan_mut(&mut listener), std::ptr::null());
-        z_session_drop(z_session_move(&mut listener));
+        world.close(dialer);
+        world.close(listener);
         drop(Box::from_raw(ctx as *mut CountCtx));
     }
 }

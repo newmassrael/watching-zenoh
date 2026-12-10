@@ -1436,6 +1436,35 @@ pub fn graph_file(path: &str) -> bool {
     ) || format!("/{path}").contains("/.cargo/")
 }
 
+/// The files rustfmt reads beside the sources it formats: its configuration, looked for in each
+/// source's directories, and the toolchain pin that chooses which rustfmt formats.
+pub const FORMAT_CONFIGS: [&str; 4] = [
+    "rustfmt.toml",
+    ".rustfmt.toml",
+    "rust-toolchain",
+    "rust-toolchain.toml",
+];
+
+/// `format_file`: whether `path` is a file `cargo fmt` reads: a Rust source, a manifest (the
+/// targets it follows `mod` items from, and each source's edition) or a file of [`FORMAT_CONFIGS`].
+pub fn format_file(path: &str) -> bool {
+    let name = py::basename(path);
+    path.ends_with(".rs") || name == "Cargo.toml" || FORMAT_CONFIGS.contains(&name)
+}
+
+/// `format_inputs`: what `cargo fmt` reads when the caller cannot tell which workspace it
+/// formats: every tracked file [`format_file`] holds, and every submodule gitlink.
+pub fn format_inputs(tree: &Corpus) -> (BTreeSet<String>, IndexMap<String, String>) {
+    let links = tree.gitlinks();
+    let paths = tree
+        .entries()
+        .keys()
+        .filter(|p| !links.contains_key(*p) && format_file(p))
+        .cloned()
+        .collect();
+    (paths, links)
+}
+
 /// What a call that reads the package graph and builds nothing reads.
 pub fn manifest_inputs(tree: &Corpus) -> (BTreeSet<String>, IndexMap<String, String>) {
     let links = tree.gitlinks();
@@ -1812,6 +1841,103 @@ pub fn test_free(
     Ok((dropped, views))
 }
 
+/// The places [`places`] gives a file of a tree, by its blob, its path, its owner and whether it is
+/// read narrowed: many lanes read the same sources.
+pub type PlaceCache = HashMap<(String, String, Option<String>, bool), Rc<Vec<String>>>;
+
+/// What the inputs `paths` of a build name outside themselves: every tracked file below a place
+/// a Rust source's string literal or a manifest's string may name ([`places`]), and what those
+/// files name in turn, until nothing new is named. A source `views` lists without its test-only
+/// items is a dependency's, read for its kept literals and `mod`s; any other source is read for
+/// every literal, as a build of its tests compiles them. A manifest's string that names a package
+/// directory is an edge of the graph, not a read. A place inside a submodule is its gitlink.
+/// (the tracked paths not in `paths`, {gitlink: commit}).
+pub fn named_reach(
+    tree: &Corpus,
+    spaces: &IndexMap<String, Workspace>,
+    paths: &BTreeSet<String>,
+    views: &BTreeMap<String, String>,
+    scans: &mut Scans,
+    cache: &mut PlaceCache,
+) -> Result<(BTreeSet<String>, IndexMap<String, String>), Error> {
+    let mut level: HashMap<String, u8> = HashMap::new();
+    for ws in spaces.values() {
+        for p in ws.packages.values() {
+            for d in &p.dirs {
+                level.insert(d.clone(), 0);
+            }
+        }
+    }
+    // A manifest's string that names a package's directory, or one holding packages, is a member
+    // or a path dependency: an edge of the graph the lock holds, not a file the build reads.
+    let mut graph_dirs: HashSet<String> = HashSet::new();
+    for d in level.keys() {
+        let parts: Vec<&str> = d.split('/').collect();
+        for i in 1..=parts.len() {
+            graph_dirs.insert(parts[..i].join("/"));
+        }
+    }
+    let gitlinks = tree.gitlinks();
+    let entries = tree.entries();
+    let mut held: HashSet<String> = paths.iter().cloned().collect();
+    let mut found: BTreeSet<String> = BTreeSet::new();
+    let mut links: IndexMap<String, String> = IndexMap::new();
+    let mut followed: HashSet<String> = HashSet::new();
+    let mut queue: Vec<String> = paths.iter().rev().cloned().collect();
+    while let Some(path) = queue.pop() {
+        let manifest = py::basename(&path) == "Cargo.toml";
+        if !(manifest || path.ends_with(".rs")) {
+            continue;
+        }
+        let narrowed = manifest || views.contains_key(&path);
+        let pkg = owner(&path, &level);
+        let key = tree
+            .oid(&path)?
+            .map(|oid| (oid, path.clone(), pkg.clone(), narrowed));
+        let named = match key.as_ref().and_then(|k| cache.get(k)) {
+            Some(kept) => kept.clone(),
+            None => {
+                let mut out: HashSet<String> = HashSet::new();
+                places(tree, &path, pkg.as_deref(), narrowed, scans, &mut out)?;
+                let mut sorted: Vec<String> = out.into_iter().collect();
+                sorted.sort();
+                let sorted = Rc::new(sorted);
+                if let Some(k) = key {
+                    cache.insert(k, sorted.clone());
+                }
+                sorted
+            }
+        };
+        for place in named.iter() {
+            if followed.contains(place) || (manifest && graph_dirs.contains(place)) {
+                continue;
+            }
+            followed.insert(place.clone());
+            let link = gitlinks
+                .keys()
+                .find(|g| place == *g || place.starts_with(&format!("{g}/")));
+            if let Some(g) = link {
+                links.insert(g.clone(), gitlinks[g].clone());
+                continue;
+            }
+            let reached = if entries.contains_key(place) {
+                vec![place.clone()]
+            } else {
+                tree.under(place)
+            };
+            for p in reached {
+                if let Some(c) = gitlinks.get(&p) {
+                    links.insert(p, c.clone());
+                } else if held.insert(p.clone()) {
+                    found.insert(p.clone());
+                    queue.push(p);
+                }
+            }
+        }
+    }
+    Ok((found, links))
+}
+
 /// The (workspace, key) pairs a package spec names.
 pub fn resolve(spaces: &IndexMap<String, Workspace>, spec: &str) -> Vec<(String, String)> {
     let (ws_name, name) = match spec.split_once(':') {
@@ -2168,6 +2294,106 @@ mod tests {
         );
         // Red if a manifest this reader cannot read narrows its package's build.
         assert_eq!(got, names_of(bws, &closure(bws, &top_set)));
+    }
+
+    #[test]
+    fn named_reach_follows_what_a_closure_names_outside_itself() {
+        let fx = Fixture::new();
+        let files: Vec<(&str, Option<&str>)> = vec![
+            ("w/Cargo.toml", Some("[workspace]\nmembers = [\"gen\", \"dep\", \"lone\"]\n")),
+            ("w/lone/Cargo.toml", Some("[package]\nname = \"lone\"\nversion = \"0.1.0\"\n")),
+            ("w/lone/src/lib.rs", Some("pub fn l() {}\n")),
+            (
+                "w/gen/Cargo.toml",
+                Some("[package]\nname = \"gen\"\nversion = \"0.1.0\"\n\n[dependencies]\ndep = { path = \"../dep\" }\n"),
+            ),
+            (
+                "w/gen/src/lib.rs",
+                Some(concat!(
+                    "include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../../out/gen/\", \"table.rs\"));\n",
+                    "const S: &str = include_str!(\"../../../share/data.txt\");\n"
+                )),
+            ),
+            (
+                "w/dep/Cargo.toml",
+                Some("[package]\nname = \"dep\"\nversion = \"0.1.0\"\nbuild = \"../../build/dep.rs\"\n"),
+            ),
+            (
+                "w/dep/src/lib.rs",
+                Some(concat!(
+                    "pub fn f() {}\nconst V: &str = include_str!(\"../../../vendor/sub/v.txt\");\n",
+                    "#[cfg(test)]\nmod t {\n    const T: &str = include_str!(\"../../../share/test-only.txt\");\n}\n"
+                )),
+            ),
+            (
+                "w/Cargo.lock",
+                Some(concat!(
+                    "version = 3\n\n[[package]]\nname = \"dep\"\nversion = \"0.1.0\"\n\n",
+                    "[[package]]\nname = \"lone\"\nversion = \"0.1.0\"\n\n",
+                    "[[package]]\nname = \"gen\"\nversion = \"0.1.0\"\ndependencies = [\n \"dep\",\n]\n"
+                )),
+            ),
+            ("out/gen/table.rs", Some("include!(\"more.rs\");\n")),
+            ("out/gen/more.rs", Some("pub const M: u8 = 1;\n")),
+            ("out/other/x.rs", Some("pub const X: u8 = 2;\n")),
+            ("build/dep.rs", Some("fn main() {}\n")),
+            ("share/data.txt", Some("d\n")),
+            ("share/test-only.txt", Some("t\n")),
+        ];
+        let sub = "2".repeat(40);
+        let rev = fx.commit(&files, &[("vendor/sub", Some(sub.as_str()))]);
+        let tree = Corpus::commit(fx.root(), &rev).unwrap();
+        let spaces = read(&tree).unwrap().good;
+        let ws = &spaces["w"];
+        let gen: BTreeSet<String> = ws.find("gen").into_iter().collect();
+        let dep: BTreeSet<String> = ws.find("dep").into_iter().collect();
+        let asks = |keys: &BTreeSet<String>| -> BTreeMap<String, Ask> {
+            keys.iter()
+                .map(|k| (k.clone(), ask_of(Some(&[]))))
+                .collect()
+        };
+        let (paths, _, _) = inputs(&tree, ws, &gen, Some(&asks(&gen))).unwrap();
+        let builds: IndexMap<String, BTreeSet<String>> =
+            [("w".to_string(), gen.clone())].into_iter().collect();
+        let mut scans = Scans::new();
+        let mut cache = PlaceCache::new();
+        let (dropped, views) = test_free(&tree, &spaces, &builds, &paths, &mut scans).unwrap();
+        let kept: BTreeSet<String> = paths.difference(&dropped).cloned().collect();
+        let (files, links) =
+            named_reach(&tree, &spaces, &kept, &views, &mut scans, &mut cache).unwrap();
+        // Red if a closure's string literals are not followed out of its packages (the generated
+        // sources an `include!` names), or a file such a file names is not followed in turn.
+        for p in ["out/gen/table.rs", "out/gen/more.rs", "share/data.txt"] {
+            assert!(files.contains(p), "{p} {files:?}");
+        }
+        // Red if a dependency's manifest strings are not read: its build script lies outside it.
+        assert!(files.contains("build/dep.rs"), "{files:?}");
+        // Red if a dependency's test-only literal is followed, or a file nothing names is reached.
+        assert!(
+            !files.contains("share/test-only.txt") && !files.contains("out/other/x.rs"),
+            "{files:?}"
+        );
+        // Red if a manifest's member or path dependency is read as a file the build reads.
+        assert!(!files.iter().any(|p| p.starts_with("w/lone/")), "{files:?}");
+        // Red if a place inside a submodule is dropped for not being in the tree's table.
+        let want: IndexMap<String, String> = [("vendor/sub".to_string(), sub.clone())]
+            .into_iter()
+            .collect();
+        assert_eq!(links, want);
+        // Red if what the closure holds itself is reported again.
+        assert!(files.is_disjoint(&kept), "{files:?}");
+        let (dep_paths, _, _) = inputs(&tree, ws, &dep, Some(&asks(&dep))).unwrap();
+        let (dep_files, _) = named_reach(
+            &tree,
+            &spaces,
+            &dep_paths,
+            &BTreeMap::new(),
+            &mut scans,
+            &mut cache,
+        )
+        .unwrap();
+        // Red if a package whose own tests are built is read narrowed: its test-only literal counts.
+        assert!(dep_files.contains("share/test-only.txt"), "{dep_files:?}");
     }
 
     fn s(v: &str) -> Toml {

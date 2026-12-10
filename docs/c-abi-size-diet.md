@@ -5,7 +5,7 @@ the end without `std` and without a heap. This note lists what the no_std form
 (`pico-client-coop-nostd`: `os-posix,link-udp`, profile `capi-nostd`, fat LTO,
 `panic = "abort"`) and the std cooperative form (`pico-client-coop`) carry beyond their
 function, with an estimate for each target and the change made for it. It is a companion to
-`docs/host-size-debt.md`, which covers the tokio cases and the decisions on planes.
+`docs/size/readings/host-size-debt.md`, which covers the tokio cases and the decisions on planes.
 
 Every figure is labelled. One figure is the main session's own measurement: `pico-client-coop`
 (std) read 1,017,671 after T1 to T3, against 1,037,983 before (-20,312). **Read** figures come from `nm -S`, `readelf -S` and `objdump -d` of

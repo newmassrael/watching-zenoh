@@ -3,7 +3,7 @@
 Status: proposal to the SCE session (generator and forge runtime change), 2026-11-28. Measured on
 the pico C library's Linux twin of the Windows release (`pico-api-coop-nostd`) and its client and
 peer cases, by the size ledger's `--explain` reports. The diagnosis it answers is wz's
-`docs/win-budget/codec-scale.md`; this note is the part of its design that only the generator can
+`docs/size/win-budget/codec-scale.md`; this note is the part of its design that only the generator can
 make.
 
 ## What is compiled today
@@ -86,7 +86,7 @@ Measured cells come after the landing; the figures here are estimates from the r
 
 The receive of a data message is unchanged: its codecs are hot. A cold read costs the walker's
 dispatch, a few instructions a field, once per entity or session event; the declaration's row of
-wz's operation budget (`docs/win-budget/ir-send-query.md`, declare and retract a subscriber,
+wz's operation budget (`docs/size/win-budget/ir-send-query.md`, declare and retract a subscriber,
 15,384 instructions) holds the cost.
 
 ## What turns red if it is wrong
@@ -94,5 +94,5 @@ wz's operation budget (`docs/win-budget/ir-send-query.md`, declare and retract a
 - The codec vectors of every document (`<sce:test-vector>`, held on the Rust and the C11 emission)
   and wz's round-trip suites (`crates/wz-codecs/tests`), whose bytes are unchanged.
 - A generator test that no body of a hot codec calls `read_table` or `write_table`.
-- wz's receive window row (`docs/win-budget/ir-receive.md`), which a table read on the data path
+- wz's receive window row (`docs/size/win-budget/ir-receive.md`), which a table read on the data path
   would raise.

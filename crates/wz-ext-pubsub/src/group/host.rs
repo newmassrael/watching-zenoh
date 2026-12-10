@@ -102,9 +102,10 @@ where
             },
             None,
             ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
-                let (Ok(member), Some(engine)) =
-                    (decode_member(reply.payload), H::upgrade(&copy.engine))
-                else {
+                // A member's record is read whole: borrowed where it lies in one slice, copied
+                // together when its answerer lent it walked.
+                let member = decode_member(&reply.payload.as_cow());
+                let (Ok(member), Some(engine)) = (member, H::upgrade(&copy.engine)) else {
                     return;
                 };
                 copy.table().insert(member.clone(), engine.now_ms());

@@ -47,7 +47,7 @@ pub const READS: Reads = Reads {
         "docs/.atomic/workspace.atomic.json",
     ],
     env: &[],
-    outside: &[],
+    outside: &["the location of the tree"],
 };
 
 const STORE: &str = "docs/.atomic/workspace.atomic.json";

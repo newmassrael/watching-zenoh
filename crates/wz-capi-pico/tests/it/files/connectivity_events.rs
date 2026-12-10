@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! The CONNECTIVITY plane through its C exports, against a real peer.
+//! The CONNECTIVITY plane through its C exports, against a peer session.
 //!
 //! A C listener session is opened, transport and link listeners are declared on
 //! it with the exported functions, and a second session dials in and leaves. What
@@ -28,13 +28,24 @@
 //!
 //! The real pico library is the oracle in `pico_connectivity_diff`, which runs
 //! the same program against both.
+//!
+//! The sessions are sessions of the simulated world (`crate::world`) over streams of the
+//! program's transport (`crate::streams`): every wait is a count of turns, so the outcome is the
+//! same on every host.
 
-#![cfg(all(feature = "peer", feature = "connectivity", feature = "multi-thread"))]
+// The sessions are driven by the program on its own time over the program's transport.
+#![cfg(all(
+    feature = "peer",
+    feature = "connectivity",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
 
 use wz_capi_pico::abi::z_owned_string_t;
 use wz_capi_pico::connectivity::{
@@ -57,13 +68,13 @@ use wz_capi_pico::connectivity::{
 };
 use wz_capi_pico::result::{Z_EINVAL, Z_ERR_SESSION_CLOSED};
 use wz_capi_pico::{
-    z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
-    z_owned_session_t, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
-    z_string_data, z_string_drop, z_string_len, z_string_loan, z_string_move, zp_config_insert,
-    Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
+    z_config_default, z_owned_config_t, z_owned_session_t, z_session_loan, z_string_data,
+    z_string_drop, z_string_len, z_string_loan, z_string_move, Z_OK, Z_SAMPLE_KIND_DELETE,
+    Z_SAMPLE_KIND_PUT,
 };
 
-use wz_host_test_support::free_port;
+use crate::streams::Streams;
+use crate::world::{Node, World};
 
 /// pico's `Z_WHATAMI_CLIENT`.
 const WHATAMI_CLIENT: u32 = 4;
@@ -185,52 +196,28 @@ unsafe extern "C" fn released(context: *mut c_void) {
         .fetch_add(1, Ordering::SeqCst);
 }
 
-/// # Safety
-/// The returned session must be closed and dropped by the caller.
-unsafe fn open_c_listener(port: u16) -> z_owned_session_t {
-    open_on(Z_CONFIG_LISTEN_KEY, port).expect("the listener's z_open failed")
-}
-
-/// A session opened on `port` under `key`, or `None` when the open fails.
-///
-/// # Safety
-/// The returned session must be closed and dropped by the caller.
-unsafe fn open_on(key: u8, port: u16) -> Option<z_owned_session_t> {
-    let locator = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+/// A config at its defaults.
+unsafe fn config() -> z_owned_config_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    assert_eq!(
-        zp_config_insert(z_config_loan_mut(&mut cfg), key, locator.as_ptr()),
-        Z_OK
-    );
-    let mut zs: z_owned_session_t = std::mem::zeroed();
-    (z_open(&mut zs, z_config_move(&mut cfg), std::ptr::null()) == Z_OK).then_some(zs)
+    cfg
 }
 
-/// The peer: a CLIENT session that dials the listener on `port`, as a pico program's default
-/// config opens one.
+/// The listening session of `world`, on [`Streams::LOCATOR`].
 ///
 /// # Safety
-/// The returned session must be closed and dropped by the caller.
-unsafe fn open_peer(port: u16) -> z_owned_session_t {
-    for _ in 0..250 {
-        if let Some(session) = open_on(Z_CONFIG_CONNECT_KEY, port) {
-            return session;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    panic!("the peer never opened");
+/// The returned session must be closed by the caller.
+unsafe fn open_c_listener(world: &World, streams: &Arc<Streams>) -> Node {
+    streams.open_listening(world, &mut config())
 }
 
-fn wait_for(condition: impl Fn() -> bool, budget: Duration) -> bool {
-    let deadline = Instant::now() + budget;
-    while Instant::now() < deadline {
-        if condition() {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    false
+/// The peer: a CLIENT session that dials the listener, as a pico program's default config opens
+/// one.
+///
+/// # Safety
+/// The returned session must be closed by the caller.
+unsafe fn open_peer(world: &World, streams: &Arc<Streams>) -> Node {
+    streams.open_dialling(world, &mut config())
 }
 
 unsafe fn transport_listener(
@@ -329,10 +316,11 @@ unsafe fn list_transports(session: &z_owned_session_t, sink: &'static Sink) -> i
 #[test]
 fn a_peer_arriving_and_leaving_is_reported_the_way_pico_reports_it() {
     let _program = crate::programs::admit();
-    let port = free_port();
-    let listener_locator = format!("tcp/127.0.0.1:{port}");
+    let world = World::new();
+    let streams = Streams::new();
+    let listener_locator = Streams::LOCATOR.to_str().unwrap();
 
-    let mut session = unsafe { open_c_listener(port) };
+    let session = unsafe { open_c_listener(&world, &streams) };
 
     // Both listeners write to ONE log, so the order is what the log says. The
     // transport listener is declared FIRST: a watcher per listener would put it
@@ -361,28 +349,28 @@ fn a_peer_arriving_and_leaving_is_reported_the_way_pico_reports_it() {
 
     // THE ARRIVAL.
     // SAFETY: the peer is closed and dropped once, at its departure below.
-    let mut peer = unsafe { open_peer(port) };
-    let peer_zid = unsafe { wz_capi_pico::zid::z_info_zid(z_session_loan(&peer)).id };
+    let peer = unsafe { open_peer(&world, &streams) };
+    let peer_zid = unsafe { wz_capi_pico::zid::z_info_zid(z_session_loan(&*peer)).id };
     let peer_hex = hex(&peer_zid);
-    assert!(
-        wait_for(|| seen(live).len() >= 2, Duration::from_secs(10)),
-        "the arrival produced no transport and link events: {:?}",
-        seen(live)
-    );
+    world.until("the arrival's transport and link events", || {
+        seen(live).len() >= 2
+    });
     let arrival = seen(live);
     assert_eq!(
         arrival[0],
         format!("transport PUT zid={peer_hex} whatami={WHATAMI_CLIENT} qos=false multicast=false shm=false"),
         "the transport comes first, reporting the peer's zid and role as pico's bitmask"
     );
-    let link_prefix = format!("link PUT zid={peer_hex} src={listener_locator} dst=tcp/127.0.0.1:");
-    assert!(
-        arrival[1].starts_with(&link_prefix)
-            && arrival[1].ends_with("mtu=65535 streamed=true reliable=true"),
+    assert_eq!(
+        arrival[1],
+        format!(
+            "link PUT zid={peer_hex} src={listener_locator} dst=tcp/192.0.2.11:7447 \
+             mtu=65535 streamed=true reliable=true"
+        ),
         "the link comes second and reports pico's TCP link (65535 B, streamed, reliable), \
-         not the batch size the two ends negotiated: {}",
-        arrival[1]
+         not the batch size the two ends negotiated"
     );
+    assert_eq!(arrival.len(), 2, "nothing else on the arrival: {arrival:?}");
 
     // THE LISTINGS while the peer is there.
     let listed = sink();
@@ -484,15 +472,10 @@ fn a_peer_arriving_and_leaving_is_reported_the_way_pico_reports_it() {
     // THE DEPARTURE: the link goes first and the transport after it, on every
     // listener.
     // SAFETY: the peer was opened above and is let go of once.
-    unsafe {
-        z_close(z_session_loan_mut(&mut peer), std::ptr::null());
-        z_session_drop(z_session_move(&mut peer));
-    }
-    assert!(
-        wait_for(|| seen(live).len() >= 4, Duration::from_secs(15)),
-        "the departure was never reported: {:?}",
-        seen(live)
-    );
+    world.close(peer);
+    world.until("the departure's link and transport events", || {
+        seen(live).len() >= 4
+    });
     let departure = seen(live)[2..].to_vec();
     assert!(
         departure[0].starts_with(&format!("link DEL zid={peer_hex} src={listener_locator}")),
@@ -503,7 +486,9 @@ fn a_peer_arriving_and_leaving_is_reported_the_way_pico_reports_it() {
         format!("transport DEL zid={peer_hex} whatami={WHATAMI_CLIENT} qos=false multicast=false shm=false"),
         "the transport goes after its link"
     );
-    assert!(wait_for(|| seen(replay).len() >= 4, Duration::from_secs(5)));
+    world.until("the history listeners' departure", || {
+        seen(replay).len() >= 4
+    });
     assert!(
         seen(replay)[2].starts_with("link DEL"),
         "{:?}",
@@ -545,8 +530,7 @@ fn a_peer_arriving_and_leaving_is_reported_the_way_pico_reports_it() {
 
         // The rest are let go of with the session.
         let (_keep_b, _keep_b2, _keep_c) = (transport_b, link_b, link_c);
-        z_close(z_session_loan_mut(&mut session), std::ptr::null());
-        z_session_drop(z_session_move(&mut session));
+        world.close(session);
     }
     assert_eq!(
         replay.released.load(Ordering::SeqCst),
@@ -597,9 +581,10 @@ fn a_listener_refused_for_want_of_a_session_is_refused_the_way_pico_refuses_it()
         assert_eq!(untouched.released.load(Ordering::SeqCst), 1);
 
         // A session that has been closed.
-        let port = free_port();
-        let mut session = open_c_listener(port);
-        z_close(z_session_loan_mut(&mut session), std::ptr::null());
+        let world = World::new();
+        let streams = Streams::new();
+        let mut session = open_c_listener(&world, &streams);
+        world.close_keeping(&mut session);
         let taken = sink();
         let mut closure: z_owned_closure_transport_event_t = std::mem::zeroed();
         z_closure_transport_event(
@@ -611,7 +596,7 @@ fn a_listener_refused_for_want_of_a_session_is_refused_the_way_pico_refuses_it()
         let mut listener: z_owned_transport_events_listener_t = std::mem::zeroed();
         assert_eq!(
             z_declare_transport_events_listener(
-                z_session_loan(&session),
+                z_session_loan(&*session),
                 &mut listener,
                 z_closure_transport_event_move(&mut closure),
                 std::ptr::null(),
@@ -623,6 +608,6 @@ fn a_listener_refused_for_want_of_a_session_is_refused_the_way_pico_refuses_it()
             1,
             "a closed session takes the closure and releases it"
         );
-        z_session_drop(z_session_move(&mut session));
+        World::release(session);
     }
 }

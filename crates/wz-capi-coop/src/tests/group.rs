@@ -2172,6 +2172,54 @@ mod asked {
         SessionDrive::close(&*first);
     }
 
+    /// A get of the group alone, whose ended gets are handed out between the holds of its issue
+    /// (`Takes::hands_out_mid_issue`), as another thread's step may between its first hold and
+    /// the group's, stands through them: the group's leg is owed from the first hold, the member is
+    /// asked, and its reply and Final end the get. The CONTROL is the hand-out, which runs inside
+    /// the issue. Turned red by an issue whose first hold ends the row before the group's leg is
+    /// owed (`Session::ask_legs`): the hand-out retires the get, the group is asked of no row,
+    /// and the get ends with no reply.
+    #[cfg(feature = "std")]
+    #[test]
+    fn a_get_of_the_group_handed_out_between_its_issues_holds_is_answered_by_the_member() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        serve(&second, "demo/group/**", b"answer-past-the-hand-out");
+        until_members_know_each_other(&first, &second);
+
+        let handed = Arc::new(AtomicUsize::new(0));
+        let counts = Arc::clone(&handed);
+        *first.takes.mid_issue.lock().unwrap() = Some(Box::new(move || {
+            counts.fetch_add(1, SeqCst);
+        }));
+        first.takes.hands_out_mid_issue.store(true, SeqCst);
+        let (issued, seen) = ask(&first, "demo/group/ask");
+        first.takes.hands_out_mid_issue.store(false, SeqCst);
+        assert_eq!(
+            handed.load(SeqCst),
+            1,
+            "CONTROL: the hand-out ran inside the issue"
+        );
+        assert_eq!(issued, Ok(1), "one leg: the group");
+        eventually("the get to end", || seen.lock().unwrap().ended);
+        assert_eq!(
+            seen.lock().unwrap().replies,
+            vec![(
+                ReplyKind::Put,
+                "demo/group/ask".to_owned(),
+                b"answer-past-the-hand-out".to_vec()
+            )],
+            "the member's answer reached the get"
+        );
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
+
     /// The Final a member owes a get it has no queryable for, made by its read while another
     /// thread holds its group's row's send place, is kept in its query's row, and the walk after
     /// the query's record (`Session::send_answers_owed`) waits for the place to send it, so it is
@@ -3586,10 +3634,10 @@ mod cut {
     /// How long a test's socket stays full under a put that waits for it.
     const FULL_FOR: Duration = Duration::from_millis(100);
 
-    /// A group's read is never stopped for room, so where its socket has no room for the Final of
-    /// a Request refused for want of a row, the Final waits in the group's row, and the next
-    /// Request refused while it waits finds the row's one place taken: its Final is dropped and
-    /// counted as a reply the group's congestion drops. The CONTROL is the first refused Request,
+    /// A group's Requests are never kept for room, so where its socket has no room for the Final of
+    /// a Request refused for want of a row, the Final waits in the group's row, and a Request
+    /// refused while the row's places are taken has its Final dropped and counted as a reply the
+    /// group's congestion drops. The CONTROL is the first refused Request,
     /// whose Final the row keeps and nothing counts dropped. Turned red by a second Final that is
     /// not counted (`GroupTx::count_reply_drop` left out of `Session::keep_refused_final`),
     /// or one kept in the place of the first.
@@ -3677,8 +3725,8 @@ mod cut {
             "CONTROL: the first refused Final is sent or waits in the group's row"
         );
         // The group's stage takes a Final while it has room of its own; once it holds what the
-        // socket refused, a refused Final waits in the row, and the one after it finds the row's
-        // place taken.
+        // socket refused, a refused Final waits in the row, and one after them finds the row's
+        // places taken.
         let mut asked = 1;
         while second.engine.group_reply_drops() == before && asked < 8 {
             asked += 1;

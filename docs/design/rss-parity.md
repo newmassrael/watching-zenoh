@@ -5,7 +5,7 @@ perf matrix reads arm W (`libwz_capi_pico`, zenoh-pico's preset on the cooperati
 `std`) above arm P (zenoh-pico 1.10.2, the same switches) in the resident-set row of every judged
 cell. This note reads what the difference is made of, names the largest part's cause in the code,
 and lays the structure that removes it. The broader inventory of the resident set is
-`docs/c-abi-migration/base-rss.md` and `docs/win-budget/rss.md`; this note adds what moved after
+`docs/c-abi-migration/base-rss.md` and `docs/size/win-budget/rss.md`; this note adds what moved after
 them.
 
 ## 1. Readings

@@ -55,6 +55,7 @@ pub const READS: Reads = Reads {
     outside: &[
         "the location of the tree",
         "the outcomes --check or --rows names",
+        "the table --table names",
     ],
 };
 

@@ -23,6 +23,7 @@
 use crate::bounded::{
     BoundedVec, Profile, SeqBacking, SeqGrow, SeqsGrow, Storage, VecColumn, VecRows,
 };
+use crate::byte_run::RunRef;
 use crate::caps;
 use crate::query_mode::ConsolidationMode;
 use crate::reply_sink::{ReplyKind, ReplyRef};
@@ -44,7 +45,7 @@ type HoldRow<S> = BoundedVec<
     S,
 >;
 
-/// The bytes one held reply keeps in its row ([`HoldRow`]).
+/// The bytes one held reply keeps in its row (`HoldRow`).
 pub const HOLD_ROW_BYTES: usize = HoldRow::<crate::bounded::Static>::ROWS;
 
 /// The longest id a timestamp or a responder names on the wire.
@@ -204,6 +205,22 @@ pub struct HeldReply<P: Storage> {
     bytes: HoldRow<P::Scratch>,
 }
 
+/// Append `part` to `bytes`, whole or refused, and answer its length.
+// Out of line: a held reply's key, payload, schema and attachment are appended through this one
+// body.
+#[inline(never)]
+fn append<const N: usize, S: SeqsGrow>(
+    bytes: &mut BoundedVec<u8, N, S>,
+    part: RunRef<'_>,
+) -> Result<usize, HoldRefused> {
+    let len = part.len();
+    let into = bytes
+        .grow_for_fill(len)
+        .map_err(|_| HoldRefused::TooLarge)?;
+    part.copy_into(into);
+    Ok(len)
+}
+
 impl<P: Storage> HeldReply<P> {
     /// A room a reply taken out of a hold is copied into ([`HeldView::take_into`]), in no chain,
     /// for its caller to hand out with no lock on the hold.
@@ -256,28 +273,26 @@ impl<P: Storage> HeldReply<P> {
         let key = reply.keyexpr.as_bytes();
         let encoding = reply.encoding;
         let schema = encoding.and_then(|(_, schema)| schema);
-        let payload = if whole { reply.payload } else { &[] };
+        let payload = if whole { reply.payload } else { RunRef::EMPTY };
         #[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
         let shared = reply
             .payload_shared
             .filter(|bytes| whole && bytes.is_shared_memory());
         #[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
-        let payload = if shared.is_some() { &[][..] } else { payload };
+        let payload = if shared.is_some() {
+            RunRef::EMPTY
+        } else {
+            payload
+        };
         let attachment = if whole { reply.attachment } else { None };
         self.release();
         self.bytes.clear();
         // The row holds no key until the key is copied whole, so a refused fill leaves none.
         self.key_len = 0;
-        for part in [
-            key,
-            payload,
-            schema.unwrap_or(&[]),
-            attachment.unwrap_or(&[]),
-        ] {
-            self.bytes
-                .extend_from_slice(part)
-                .map_err(|_| HoldRefused::TooLarge)?;
-        }
+        append(&mut self.bytes, RunRef::of(key))?;
+        let payload_len = append(&mut self.bytes, payload)?;
+        let schema_len = append(&mut self.bytes, schema.unwrap_or(RunRef::EMPTY))?;
+        let attachment_len = append(&mut self.bytes, attachment.unwrap_or(RunRef::EMPTY))?;
         self.stamp = match reply.timestamp {
             Some(stamp) => Some((stamp.time, zid(stamp.zid)?)),
             None => None,
@@ -293,9 +308,9 @@ impl<P: Storage> HeldReply<P> {
         self.source_info = reply.source_info.cloned();
         self.encoding = encoding.map(|(id, _)| id);
         self.key_len = key.len();
-        self.payload_len = payload.len();
-        self.schema_len = schema.map(<[u8]>::len);
-        self.attachment_len = attachment.map(<[u8]>::len);
+        self.payload_len = payload_len;
+        self.schema_len = schema.map(|_| schema_len);
+        self.attachment_len = attachment.map(|_| attachment_len);
         #[cfg(feature = "pubsub-ts-stack")]
         {
             self.ts_stack = reply.ts_stack.cloned();
@@ -323,6 +338,8 @@ impl<P: Storage> HeldReply<P> {
     }
 
     /// The bytes of the row from `start`, `len` long; none past what the row holds.
+    // Out of line: a row's key, payload, schema and attachment are each cut through this one body.
+    #[inline(never)]
     fn part(&self, start: usize, len: usize) -> &[u8] {
         start
             .checked_add(len)
@@ -366,7 +383,7 @@ impl<P: Storage> HeldReply<P> {
                 (
                     id,
                     self.schema_len
-                        .map(|len| self.part(self.after_payload(), len)),
+                        .map(|len| RunRef::of(self.part(self.after_payload(), len))),
                 )
             }),
         };
@@ -374,7 +391,7 @@ impl<P: Storage> HeldReply<P> {
             encoding,
             attachment: self
                 .attachment_len
-                .map(|len| self.part(self.after_schema(), len)),
+                .map(|len| RunRef::of(self.part(self.after_schema(), len))),
             source_info: self.source_info.as_ref(),
             timestamp: self.stamp(),
             qos: self.qos,
@@ -768,8 +785,8 @@ mod tests {
     ) -> ReplyRef<'a> {
         let put = kind == ReplyKind::Put;
         ReplyRef {
-            encoding: put.then_some((0x0B, Some(b"json".as_slice()))),
-            attachment: put.then_some(b"att".as_slice()),
+            encoding: put.then_some((0x0B, Some(RunRef::from(b"json")))),
+            attachment: put.then_some(RunRef::from(b"att")),
             timestamp: time.map(|time| TimestampParts { time, zid: &[1, 2] }),
             ..ReplyRef::new(9, key, kind, payload)
         }
@@ -790,7 +807,11 @@ mod tests {
     ) -> (Consolidated, Vec<Vec<u8>>) {
         let mut forwarded = Vec::new();
         let done = consolidate(mode, &mut hold.of(chain), reply, &mut |reply| {
-            forwarded.push(reply.payload.to_vec())
+            let mut bytes = Vec::with_capacity(reply.payload.len());
+            reply
+                .payload
+                .each(&mut |slice| bytes.extend_from_slice(slice));
+            forwarded.push(bytes)
         });
         (done, forwarded)
     }
@@ -827,10 +848,10 @@ mod tests {
         let got = taken.record();
         assert_eq!(
             (got.keyexpr, got.payload, got.rid),
-            ("a", b"new".as_slice(), 9)
+            ("a", RunRef::from(b"new"), 9)
         );
-        assert_eq!(got.encoding, Some((0x0B, Some(b"json".as_slice()))));
-        assert_eq!(got.attachment, Some(b"att".as_slice()));
+        assert_eq!(got.encoding, Some((0x0B, Some(RunRef::from(b"json")))));
+        assert_eq!(got.attachment, Some(RunRef::from(b"att")));
         assert_eq!(
             got.timestamp,
             Some(TimestampParts {
@@ -863,7 +884,7 @@ mod tests {
         assert_eq!(hold.rows.len(), 1, "the first hold makes a row");
         assert!(hold.take_into(&mut gets[1], &mut room));
         let got = room.record();
-        assert_eq!((got.keyexpr, got.payload), ("a", b"one".as_slice()));
+        assert_eq!((got.keyexpr, got.payload), ("a", RunRef::from(b"one")));
         assert!(hold.is_empty(), "the row taken out is free");
         assert_eq!(
             apply(&mut hold, &mut gets[2], latest, &put("bb", b"two", 2)).0,
@@ -887,7 +908,7 @@ mod tests {
                 let got = room.record();
                 (got.keyexpr, got.payload, got.attachment)
             },
-            ("c", b"three".as_slice(), Some(b"att".as_slice())),
+            ("c", RunRef::from(b"three"), Some(RunRef::from(b"att"))),
             "the room holds the row's last reply"
         );
     }
@@ -1125,7 +1146,7 @@ mod tests {
         let mut room = HeldReply::room();
         assert!(hold.lend(lend).take_into(&mut one, &mut room));
         let held = room.record();
-        assert_eq!((held.keyexpr, held.payload), ("a", b"one".as_slice()));
+        assert_eq!((held.keyexpr, held.payload), ("a", RunRef::from(b"one")));
         // SAFETY: the lend is the hold's, and its rows are reached by nothing after; the block goes
         // back with the layout it was given with.
         unsafe {

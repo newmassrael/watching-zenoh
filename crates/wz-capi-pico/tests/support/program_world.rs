@@ -24,8 +24,9 @@ use wz_capi_pico::time_base::{
     zext_time_base_t,
 };
 use wz_capi_pico::{
-    z_close, z_config_loan_mut, z_config_move, z_open, z_owned_config_t, z_owned_session_t,
-    z_session_drop, z_session_loan, z_session_loan_mut, z_session_move, ZResult, Z_OK,
+    z_close, z_config_loan_mut, z_config_move, z_open, z_open_options_t, z_owned_config_t,
+    z_owned_session_t, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move, ZResult,
+    Z_OK,
 };
 
 /// The program's time a turn moves on: a step of a program's cycle.
@@ -54,6 +55,14 @@ impl core::ops::Deref for Node {
 
     fn deref(&self) -> &z_owned_session_t {
         &self.0
+    }
+}
+
+/// For the doors that take the session mutably, such as `zp_start_admin_space`; the handle stays
+/// at its place.
+impl core::ops::DerefMut for Node {
+    fn deref_mut(&mut self) -> &mut z_owned_session_t {
+        &mut self.0
     }
 }
 
@@ -91,6 +100,20 @@ impl World {
     /// # Safety
     /// `config` is an owned config, which the open consumes.
     pub(crate) unsafe fn open(&self, config: &mut z_owned_config_t) -> Result<Node, ZResult> {
+        // SAFETY: as the caller promises.
+        unsafe { self.open_with_options(config, core::ptr::null()) }
+    }
+
+    /// [`Self::open`] with the open's `options`, as a program that sets one opens.
+    ///
+    /// # Safety
+    /// `config` is an owned config, which the open consumes; `options` is null or options
+    /// valid for the call.
+    pub(crate) unsafe fn open_with_options(
+        &self,
+        config: &mut z_owned_config_t,
+        options: *const z_open_options_t,
+    ) -> Result<Node, ZResult> {
         // SAFETY: as the caller promises; the time base is the world's own, live.
         unsafe {
             let loaned = z_config_loan_mut(config);
@@ -100,7 +123,7 @@ impl World {
                 Z_OK
             );
             let mut node = Node(Box::new(core::mem::zeroed()));
-            match z_open(&mut *node.0, z_config_move(config), core::ptr::null()) {
+            match z_open(&mut *node.0, z_config_move(config), options) {
                 Z_OK => {
                     self.stepped.borrow_mut().push(node.key());
                     Ok(node)
@@ -112,13 +135,23 @@ impl World {
 
     /// Close `node`'s session and let it go; the turns step it no more.
     pub(crate) fn close(&self, mut node: Node) {
+        self.close_keeping(&mut node);
+        Self::release(node);
+    }
+
+    /// Close `node`'s session and step it no more, keeping its handle for what a program asks
+    /// of a closed session; [`Self::release`] lets it go.
+    pub(crate) fn close_keeping(&self, node: &mut Node) {
         let key = node.key();
         self.stepped.borrow_mut().retain(|&at| at != key);
-        // SAFETY: a session of the world's, on its drive thread, closed and dropped once.
-        unsafe {
-            z_close(z_session_loan_mut(&mut *node.0), core::ptr::null());
-            z_session_drop(z_session_move(&mut *node.0));
-        }
+        // SAFETY: a session of the world's, on its drive thread, closed once.
+        unsafe { z_close(z_session_loan_mut(&mut *node.0), core::ptr::null()) };
+    }
+
+    /// Let go of `node`, a session [`Self::close_keeping`] closed.
+    pub(crate) fn release(mut node: Node) {
+        // SAFETY: a session of the world's, closed, dropped once.
+        unsafe { z_session_drop(z_session_move(&mut *node.0)) };
     }
 
     /// One turn: each session stepped once with nothing waited for, then the program's time moved
@@ -162,6 +195,29 @@ impl World {
         for _ in 0..TURNS {
             if done() {
                 return;
+            }
+            self.turn();
+        }
+        assert!(done(), "STALL: {what}, {TURNS} turns on");
+    }
+
+    /// Turn the world until `done` holds, doing `act` first and again each `every_ms` of the
+    /// program's time, as a program that sends periodically until it is heard does; past
+    /// [`TURNS`] turns the run stalled. The schedule is the turns', so two runs act alike.
+    pub(crate) fn every_until(
+        &self,
+        what: &str,
+        every_ms: u64,
+        mut act: impl FnMut(),
+        done: impl Fn() -> bool,
+    ) {
+        let period = usize::try_from(every_ms.div_ceil(TURN_MS).max(1)).unwrap_or(usize::MAX);
+        for turn in 0..TURNS {
+            if done() {
+                return;
+            }
+            if turn % period == 0 {
+                act();
             }
             self.turn();
         }

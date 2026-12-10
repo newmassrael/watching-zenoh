@@ -6,7 +6,10 @@
 //! A `Digester` holds what the Python caches in module globals (one context per commit, one
 //! analysis per tree and entry, one machine reading per channel).
 
-use crate::calls::{cargo_calls, plain_word_re, spawns_cargo_re, Call};
+use crate::calls::{
+    call_words, cargo_calls, given_texts, plain_word_re, positional_re, spawns_cargo_re, Call,
+    COMMAND_LEAD,
+};
 use crate::error::Error;
 use crate::lane_decl::{self, LaneDecl};
 use crate::lane_graph::{self, Workspace};
@@ -29,11 +32,16 @@ use wz_corpus::glob_regex;
 use wz_corpus::py::{self, dumps, Dump, J};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::scratch::TempDir;
-use wz_corpus::shell::{computed_calls, executed, function_closure, spelled};
+use wz_corpus::shell::{
+    computed_calls, defined_name, executed, function_closure, spelled, ShellDefs,
+};
 use wz_corpus::yaml::{self, Y};
 use wz_corpus::{Corpus, Entry};
 
 pub const SCHEMA: &str = "wz-lane-digest/3";
+/// `CARGO_FORMATS`: the cargo subcommands that format and build nothing: what they read is the
+/// sources and their configuration ([`lane_graph::format_inputs`]), whichever workspace they run in.
+const CARGO_FORMATS: [&str; 1] = ["fmt"];
 pub const RUNCI: &str = "scripts/run-ci.sh";
 pub const PLANNER: &str = "scripts/lib/runci_plan.py";
 /// The one way a lane, a hook or a script runs a gate of tools/wz-verify, and the directory of the
@@ -260,6 +268,8 @@ pub struct Origins {
     pub globs: Vec<String>,
     /// the readings that ask cargo about the package graph, where one does
     pub graph: Option<Vec<Reading>>,
+    /// the readings that run `cargo fmt` in a workspace this reader cannot tell, where one does
+    pub format: Option<Vec<Reading>>,
     /// the packages the lane builds, by the root of their workspace
     pub builds: BTreeMap<String, Vec<String>>,
 }
@@ -538,6 +548,25 @@ fn reach_gate(
 fn runs_lane_re() -> &'static Re {
     static RE: OnceLock<Re> = OnceLock::new();
     re(&RE, r"run-ci\.sh\s+--layer")
+}
+
+/// `_SOURCES`: a command that sources a file into the shell that runs it (`source x`, `. x`), to
+/// its end.
+fn sources_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| {
+        Re::new(
+            &format!(r"{COMMAND_LEAD}(?:source|\.)[ \t]+[^\n;&|)]+"),
+            pyre::M,
+        )
+    })
+}
+
+/// `_EXPANDED_COMMAND`: a command whose first word is an expansion: it runs what its caller hands
+/// it, a function too.
+fn expanded_command_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| Re::new(&format!("{COMMAND_LEAD}\"?\\$"), pyre::M))
 }
 
 fn places(base: &str, candidate: &str) -> BTreeSet<String> {
@@ -921,14 +950,26 @@ fn planner_tables(tables: &Tables) -> runci_plan::LaneTables {
 }
 
 /// One reading of a text by [`Digester::walk`]: the text, the directory of its file, its kind,
-/// its path, the options its call sites pass, the names its importers use, and the text whose
-/// reading queued this one or "".
-type Queued = (Rc<str>, String, &'static str, String, Runs, Names, String);
+/// its path, the options its call sites pass, the names its importers use, the text whose
+/// reading queued this one or "", and for a shell text the path of the script whose shell runs
+/// it ([`Space`]), "" for its own.
+type Queued = (
+    Rc<str>,
+    String,
+    &'static str,
+    String,
+    Runs,
+    Names,
+    String,
+    String,
+);
 
 /// One step a reading of a text takes into a walk's reach ([`Digester::read_text`]).
 enum Step {
     /// it asks cargo about the graph
     Graph,
+    /// it runs `cargo fmt` in a workspace this reader cannot tell
+    Formats,
     /// it builds these (workspace, package key) pairs, in these gitlinks, asking this of each
     Builds(Vec<(String, String)>, Vec<String>, lane_graph::Ask),
     Unresolved(String),
@@ -952,6 +993,10 @@ enum Step {
         names: BTreeSet<String>,
         sub: &'static str,
     },
+    /// it is the definition of this function, whose cargo calls a positional parameter decides
+    Given(String),
+    /// it sources these shell scripts into the shell that runs it
+    Sources(BTreeSet<String>),
 }
 
 /// A text a walk reads, by the commit of its tree, its kind, its file's directory, the place it
@@ -997,6 +1042,9 @@ struct Reach {
     /// whether a text names the dispatch script as a script it runs, not only one it reads
     runs_runci: bool,
     reads_graph: bool,
+    /// Whether a text runs `cargo fmt` in a workspace this reader cannot tell
+    /// ([`lane_graph::format_inputs`]).
+    formats: bool,
     /// What a python text reads of the environment that a program's key does not hold: a lane
     /// does not read it (its env is its unit's), a program's run is keyed by none of it.
     environ: Vec<String>,
@@ -1015,9 +1063,86 @@ struct Reach {
     named_by: BTreeMap<String, BTreeSet<Reading>>,
     /// The readings that ask cargo about the graph.
     graph_by: BTreeSet<Reading>,
+    /// The readings that run `cargo fmt` in a workspace this reader cannot tell.
+    format_by: BTreeSet<Reading>,
     /// The text that first ran, imported or declared each text the walk read for what it names
     /// (not as the planner's code, which names nothing).
     via: IndexMap<String, String>,
+    /// Each shell's function table, by the path of the script it runs ([`Space`]).
+    spaces: IndexMap<String, Space>,
+    /// Each library a shell sources and splits: what of it a shell reached, its functions' names
+    /// and "" for its top; it is keyed by those ([`key_libraries`]).
+    libraries: IndexMap<String, BTreeSet<String>>,
+}
+
+/// `_Space`: one shell's function table: the definitions of the script it runs and of each
+/// library a text it reads sources, which of them the texts it read reach by name, and those
+/// texts, which hold every call of a function that runs.
+#[derive(Default)]
+struct Space {
+    /// whether a caller runs the script as a program, which may hand it a function's name to run
+    /// as a word its texts do not spell ([`expanded_command_re`])
+    program: bool,
+    /// each function by name: the (path, definition) of each text that defines it
+    defs: IndexMap<String, Vec<(String, Rc<str>)>>,
+    reached: BTreeSet<String>,
+    spelled: BTreeSet<String>,
+    libraries: BTreeSet<String>,
+    texts: Vec<Rc<str>>,
+    /// whether a text may call a function by a name it does not spell: every one is reached
+    everything: bool,
+    /// the definitions whose cargo calls are read with the words their calls give
+    /// ([`given_texts`]), once every text that may call them is read: (name, text)
+    positional: Vec<(String, Rc<str>)>,
+}
+
+/// `_key_libraries`: each library of `r.libraries` keyed by what its shells reached of it:
+/// "defs:" and SHA-256 over the digest of its top and of each function reached, as `spec.runci`
+/// keys the dispatch script; one a text also runs as a program is read whole and keeps its blob.
+fn key_libraries(
+    tree: &Corpus,
+    r: &mut Reach,
+    cache: &mut HashMap<Rc<str>, Option<Rc<ShellDefs>>>,
+) -> Result<(), Error> {
+    let mut paths: Vec<(String, BTreeSet<String>)> = r
+        .libraries
+        .iter()
+        .map(|(p, n)| (p.clone(), n.clone()))
+        .collect();
+    paths.sort();
+    for (path, names) in paths {
+        let text: Rc<str> = Rc::from(tree.text(&path)?.unwrap_or_default());
+        let Some(parsed) = library(cache, &text) else {
+            continue;
+        };
+        if r.modes_read.contains_key(&(path.clone(), false)) {
+            continue;
+        }
+        let defs = names
+            .iter()
+            .filter(|n| !n.is_empty())
+            .map(|n| J::strs([n.clone(), sha(parsed.funcs[n].as_bytes())]))
+            .collect();
+        let view = J::Dict(vec![
+            ("top".into(), J::s(sha(parsed.top.as_bytes()))),
+            ("defs".into(), J::List(defs)),
+        ]);
+        r.scripts
+            .insert(path, format!("defs:{}", sha(canon(&view).as_bytes())));
+    }
+    Ok(())
+}
+
+/// `library`: a sourced shell text's definitions, None for one that does not split: that one is
+/// read whole. Once per text.
+fn library(
+    cache: &mut HashMap<Rc<str>, Option<Rc<ShellDefs>>>,
+    text: &Rc<str>,
+) -> Option<Rc<ShellDefs>> {
+    cache
+        .entry(text.clone())
+        .or_insert_with(|| runci_plan::parse_runci(text).ok().map(Rc::new))
+        .clone()
 }
 
 /// `_every_package`: what a cargo call whose words do not say what it builds can build, run
@@ -1122,9 +1247,13 @@ pub struct Digester {
     texts: HashMap<TextKey, Rc<Vec<Step>>>,
     /// each blob a walk decoded, by its object id
     decoded: HashMap<String, Rc<str>>,
+    /// each sourced shell text's definitions ([`library`])
+    shell_libraries: HashMap<Rc<str>, Option<Rc<ShellDefs>>>,
     /// what each set of builds reads, by the commit and the builds
     built: HashMap<BuildsKey, Rc<Built>>,
     scans: lane_graph::Scans,
+    /// what each source and manifest may name, for [`lane_graph::named_reach`]
+    places: lane_graph::PlaceCache,
     /// `UNKEYED`: why each program `program_record` gave no key has none, by (path, argv, cwd).
     pub unkeyed: HashMap<(String, Vec<String>, String), String>,
 }
@@ -1144,8 +1273,10 @@ impl Digester {
             plans: Vec::new(),
             texts: HashMap::new(),
             decoded: HashMap::new(),
+            shell_libraries: HashMap::new(),
             built: HashMap::new(),
             scans: HashMap::new(),
+            places: HashMap::new(),
             unkeyed: HashMap::new(),
             spent: Spent::default(),
         }
@@ -1503,35 +1634,35 @@ impl Digester {
             }
             self.spent.add("analyse: closure", since);
         }
-        let mut runci;
-        let texts: Vec<String>;
-        if !whole.is_empty() {
-            runci = J::Dict(vec![("unit".into(), J::s("file"))]);
-            texts = vec![b.text.clone()];
+        let texts: Vec<String> = if !whole.is_empty() {
+            vec![b.text.clone()]
         } else {
-            runci = J::Dict(vec![
-                ("unit".into(), J::s("definitions")),
-                ("top".into(), J::s(sha(b.preamble.as_bytes()))),
-                (
-                    "defs".into(),
-                    J::List(
-                        functions
-                            .iter()
-                            .map(|n| J::strs([n.clone(), sha(funcs[n].as_bytes())]))
-                            .collect(),
-                    ),
-                ),
-            ]);
-            texts = std::iter::once(b.preamble.clone())
+            std::iter::once(b.preamble.clone())
                 .chain(functions.iter().map(|n| funcs[n].clone()))
-                .collect();
-        }
+                .collect()
+        };
         let gitlinks = &b.gitlinks;
         let mut opaque: Vec<String> = Vec::new();
+        // The script's shell: its functions, and those of each library a text it runs sources.
+        let dispatch = Space {
+            program: false,
+            defs: funcs
+                .iter()
+                .map(|(n, t)| (n.clone(), vec![(RUNCI.to_string(), Rc::from(t.as_str()))]))
+                .collect(),
+            reached: if whole.is_empty() {
+                functions.iter().cloned().collect()
+            } else {
+                funcs.keys().cloned().collect()
+            },
+            ..Space::default()
+        };
+        let whole_before = !whole.is_empty();
         let mut r = Reach {
             whole,
             ..Reach::default()
         };
+        r.spaces.insert(RUNCI.to_string(), dispatch);
         // (text, the directory of its file, its kind, its path, the options its call sites pass,
         // the names its importers use); the dispatch script runs from the root and is in scripts/.
         let mut queue: Vec<Queued> = texts
@@ -1545,6 +1676,7 @@ impl Digester {
                     None,
                     None,
                     String::new(),
+                    RUNCI.to_string(),
                 )
             })
             .collect();
@@ -1602,11 +1734,42 @@ impl Digester {
                 mode,
                 None,
                 String::new(),
+                String::new(),
             ));
         }
         let since = Instant::now();
         self.walk(&b, queue, &mut r)?;
+        let everything = !whole_before && r.spaces[RUNCI].everything;
+        if everything {
+            r.whole.push(
+                "a library it sources may call a function by a name it does not spell".into(),
+            );
+        }
+        let mut runci = if whole_before || everything {
+            J::Dict(vec![("unit".into(), J::s("file"))])
+        } else {
+            // A function of the script a library's function names runs too.
+            let functions: Vec<&String> = r.spaces[RUNCI]
+                .reached
+                .iter()
+                .filter(|n| funcs.contains_key(*n))
+                .collect();
+            J::Dict(vec![
+                ("unit".into(), J::s("definitions")),
+                ("top".into(), J::s(sha(b.preamble.as_bytes()))),
+                (
+                    "defs".into(),
+                    J::List(
+                        functions
+                            .iter()
+                            .map(|n| J::strs([n.to_string(), sha(funcs[*n].as_bytes())]))
+                            .collect(),
+                    ),
+                ),
+            ])
+        };
         narrow_scripts(&b.tree, &mut r, &mut self.reached)?;
+        key_libraries(&b.tree, &mut r, &mut self.shell_libraries)?;
         self.spent.add("analyse: walk", since);
         let since = Instant::now();
         let Reach {
@@ -1619,8 +1782,10 @@ impl Digester {
             unresolved,
             mut whole,
             reads_graph,
+            formats,
             named_by,
             graph_by,
+            format_by,
             via,
             ..
         } = r;
@@ -1681,6 +1846,11 @@ impl Digester {
             files.extend(read);
             links.extend(graph_links);
         }
+        if formats {
+            let (format_paths, format_links) = lane_graph::format_inputs(tree);
+            files.extend(format_paths);
+            links.extend(format_links);
+        }
         // A declaration of what the lane builds stands for the calls this reader cannot read.
         if !unresolved.is_empty() && entry.packages.is_empty() && entry.legs.is_empty() {
             opaque.extend(unresolved);
@@ -1698,12 +1868,27 @@ impl Digester {
             .filter(|(p, _)| !files.contains(*p))
             .map(|(p, v)| (p.clone(), v.clone()))
             .collect();
-        files.extend(
-            got.files
-                .iter()
-                .filter(|p| !got.dropped.contains(*p))
-                .cloned(),
-        );
+        let closure: BTreeSet<String> = got
+            .files
+            .iter()
+            .filter(|p| !got.dropped.contains(*p))
+            .cloned()
+            .collect();
+        // What the closure names outside its packages (an `include!` of a generated source, a
+        // build script a manifest names) is read as the build reads it.
+        let since = Instant::now();
+        let (named, named_links) = lane_graph::named_reach(
+            tree,
+            &b.spaces,
+            &closure,
+            &views,
+            &mut self.scans,
+            &mut self.places,
+        )?;
+        self.spent.add("analyse: named reach", since);
+        links.extend(named_links);
+        files.extend(closure);
+        files.extend(named);
         // What nothing but the graph reads is listed by its being there.
         for path in present {
             if !files.contains(&path) {
@@ -1728,6 +1913,7 @@ impl Digester {
                 .collect(),
             globs: entry.decl.clone(),
             graph: reads_graph.then(|| graph_by.into_iter().collect()),
+            format: formats.then(|| format_by.into_iter().collect()),
             builds: builds
                 .into_iter()
                 .map(|(root, keys)| (root, keys.into_iter().collect()))
@@ -1752,16 +1938,36 @@ impl Digester {
     fn walk(&mut self, b: &Base, mut queue: Vec<Queued>, r: &mut Reach) -> Result<(), Error> {
         let tree = &b.tree;
         let gitlinks = &b.gitlinks;
-        while let Some((text, base, kind, where_, modes, used, parent)) = queue.pop() {
+        while let Some((text, base, kind, where_, modes, used, parent, shell)) = queue.pop() {
             let reading: Reading = (where_.clone(), parent);
             let since = Instant::now();
             let steps = self.read_text(b, &text, &base, kind, &where_, &modes, &used)?;
             self.spent.add("walk: read_text", since);
+            let shell = if shell.is_empty() {
+                where_.clone()
+            } else {
+                shell
+            };
+            if kind == "shell" {
+                r.spaces.entry(shell.clone()).or_insert_with(|| Space {
+                    program: true,
+                    ..Space::default()
+                });
+            }
+            let mut sourced: BTreeSet<String> = BTreeSet::new();
             for step in steps.iter() {
                 match step {
+                    Step::Given(name) => r.spaces[&shell]
+                        .positional
+                        .push((name.clone(), text.clone())),
+                    Step::Sources(paths) => sourced.clone_from(paths),
                     Step::Graph => {
                         r.reads_graph = true;
                         r.graph_by.insert(reading.clone());
+                    }
+                    Step::Formats => {
+                        r.formats = true;
+                        r.format_by.insert(reading.clone());
                     }
                     Step::Builds(pairs, links, ask) => {
                         record_builds(pairs.clone(), ask, &mut r.builds, &mut r.asks);
@@ -1822,6 +2028,7 @@ impl Digester {
                             mode,
                             None,
                             where_.clone(),
+                            String::new(),
                         ));
                     }
                     Step::Imports { path, names, sub } => {
@@ -1851,9 +2058,143 @@ impl Digester {
                             None,
                             Some(names),
                             where_.clone(),
+                            String::new(),
                         ));
                     }
                 }
+            }
+            if kind == "shell" {
+                self.read_in_shell(b, r, &shell, &text, &where_, &sourced, &mut queue)?;
+            }
+        }
+        for space in r.spaces.values_mut() {
+            for (name, text) in std::mem::take(&mut space.positional) {
+                let sites = call_words(space.texts.iter().map(|t| &**t), &name);
+                for given in given_texts(&text, sites.as_deref()) {
+                    for call in cargo_calls(&given) {
+                        if CARGO_READS.contains(&call.sub.as_str()) {
+                            continue;
+                        }
+                        let (got, call_links, why) = resolve_call(b, &call)?;
+                        if !why.is_empty() && CARGO_FORMATS.contains(&call.sub.as_str()) {
+                            continue;
+                        }
+                        record_builds(got, &call.ask(), &mut r.builds, &mut r.asks);
+                        for link in call_links {
+                            let commit = gitlinks[&link].clone();
+                            r.links.insert(link, commit);
+                        }
+                        if !why.is_empty() {
+                            r.unresolved.push(why);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `_read_in_shell`: into the function table of `shell` ([`Space`]), a text its shell runs:
+    /// the libraries it sources, whose top runs here and whose functions join the table, and every
+    /// function of the table the texts read so far name, queued to be read in turn.
+    #[allow(clippy::too_many_arguments)]
+    fn read_in_shell(
+        &mut self,
+        b: &Base,
+        r: &mut Reach,
+        shell: &str,
+        text: &Rc<str>,
+        where_: &str,
+        sourced: &BTreeSet<String>,
+        queue: &mut Vec<Queued>,
+    ) -> Result<(), Error> {
+        let tree = &b.tree;
+        let space = &mut r.spaces[shell];
+        space.texts.push(text.clone());
+        space.spelled.extend(spelled(text));
+        let names: IndexMap<String, String> = space
+            .defs
+            .keys()
+            .map(|n| (n.clone(), String::new()))
+            .collect();
+        if !computed_calls(text, &names).is_empty()
+            || (space.program && expanded_command_re().search(&executed(text)).is_some())
+        {
+            space.everything = true;
+        }
+        let new: Vec<String> = sourced.difference(&space.libraries).cloned().collect();
+        for path in new {
+            r.spaces[shell].libraries.insert(path.clone());
+            let oid = listed_oid(tree, &path)?;
+            r.scripts.entry(path.clone()).or_insert_with(|| oid.clone());
+            r.via
+                .entry(path.clone())
+                .or_insert_with(|| where_.to_string());
+            let lib_text: Rc<str> = Rc::from(tree.text(&path)?.unwrap_or_default());
+            let Some(parsed) = library(&mut self.shell_libraries, &lib_text) else {
+                // A library this reader cannot split is read whole, as the shell runs it.
+                r.modes_read.insert((path.clone(), false), None);
+                r.scripts.insert(path.clone(), oid);
+                queue.push((
+                    lib_text,
+                    py::dirname(&path),
+                    "shell",
+                    path,
+                    None,
+                    None,
+                    where_.to_string(),
+                    shell.to_string(),
+                ));
+                continue;
+            };
+            r.libraries
+                .entry(path.clone())
+                .or_default()
+                .insert(String::new());
+            let space = &mut r.spaces[shell];
+            for (name, definition) in &parsed.funcs {
+                space
+                    .defs
+                    .entry(name.clone())
+                    .or_default()
+                    .push((path.clone(), Rc::from(definition.as_str())));
+            }
+            queue.push((
+                Rc::from(parsed.top.as_str()),
+                py::dirname(&path),
+                "shell",
+                path,
+                None,
+                None,
+                where_.to_string(),
+                shell.to_string(),
+            ));
+        }
+        let space = &mut r.spaces[shell];
+        let mut reach: Vec<String> = space
+            .defs
+            .keys()
+            .filter(|n| space.everything || space.spelled.contains(*n))
+            .filter(|n| !space.reached.contains(*n))
+            .cloned()
+            .collect();
+        reach.sort();
+        for name in reach {
+            space.reached.insert(name.clone());
+            for (path, definition) in &space.defs[&name] {
+                if let Some(held) = r.libraries.get_mut(path) {
+                    held.insert(name.clone());
+                }
+                queue.push((
+                    definition.clone(),
+                    py::dirname(path),
+                    "shell",
+                    path.clone(),
+                    None,
+                    None,
+                    where_.to_string(),
+                    shell.to_string(),
+                ));
             }
         }
         Ok(())
@@ -1915,6 +2256,7 @@ impl Digester {
     ) -> Result<Vec<Step>, Error> {
         let tree = &b.tree;
         let mut steps: Vec<Step> = Vec::new();
+        let mut sourced: BTreeSet<String> = BTreeSet::new();
         if kind == "python" {
             let refs = self.python_runs_refs(text, modes, used);
             match &refs {
@@ -1993,12 +2335,28 @@ impl Digester {
                     "a text it runs spawns cargo from an argv list".into(),
                 ));
             }
+            // A definition's call that a positional parameter decides is read with its calls' words.
+            let given = match defined_name(text) {
+                Some(name) if positional_re().search(&body).is_some() => {
+                    steps.push(Step::Given(name));
+                    true
+                }
+                _ => false,
+            };
             for call in cargo_calls(text) {
                 if CARGO_READS.contains(&call.sub.as_str()) {
                     steps.push(Step::Graph);
                     continue;
                 }
                 let (got, call_links, why) = resolve_call(b, &call)?;
+                if !why.is_empty() && CARGO_FORMATS.contains(&call.sub.as_str()) {
+                    // A formatter in a workspace not seen reads the sources of whichever it is.
+                    steps.push(Step::Formats);
+                    continue;
+                }
+                if given && !why.is_empty() {
+                    continue;
+                }
                 steps.push(Step::Builds(got, call_links, call.ask()));
                 if !why.is_empty() {
                     steps.push(Step::Unresolved(why));
@@ -2009,6 +2367,11 @@ impl Digester {
                 let words: Vec<&str> = m.g(2).split_whitespace().collect();
                 steps.push(Step::Gate(m.g(1).to_string(), selftest_alone(&words)));
             }
+            for m in sources_re().finditer(&body) {
+                let named = self.names_in(b, m.whole(), base, "shell", &None, &None);
+                sourced.extend(named.scripts.into_iter().filter(|p| !p.ends_with(".py")));
+            }
+            steps.push(Step::Sources(sourced.clone()));
         }
         let named = self.names_in(b, text, base, kind, modes, used);
         // A module imported whose use is not read may run any of its code, as a script does.
@@ -2030,6 +2393,10 @@ impl Digester {
         for path in run {
             if path == RUNCI {
                 steps.push(Step::RunsRunci);
+                continue;
+            }
+            if sourced.contains(&path) {
+                // Read into the shell that sources it, as the functions it reaches.
                 continue;
             }
             let data = tree.read(&path)?.unwrap_or_default();
@@ -2130,6 +2497,7 @@ impl Digester {
                 None,
                 None,
                 String::new(),
+                String::new(),
             );
             self.walk(&b, vec![seed], &mut r)?;
             // What the wrapper builds is the binary the gate runs in: its sources are read by
@@ -2160,10 +2528,12 @@ impl Digester {
                 mode,
                 None,
                 String::new(),
+                String::new(),
             );
             self.walk(&b, vec![seed], &mut r)?;
             narrow_scripts(tree, &mut r, &mut self.reached)?;
         }
+        key_libraries(tree, &mut r, &mut self.shell_libraries)?;
         if !r.unresolved.is_empty() || !r.builds.is_empty() || r.runs_runci || !r.environ.is_empty()
         {
             let first_of = |all: &[String]| {
@@ -2224,6 +2594,11 @@ impl Digester {
                 .collect();
             files.extend(graph_paths.into_iter().filter(|p| !present.contains(p)));
             links.extend(graph_links);
+        }
+        if r.formats {
+            let (format_paths, format_links) = lane_graph::format_inputs(tree);
+            files.extend(format_paths);
+            links.extend(format_links);
         }
         let toolchain = tree.text(TOOLCHAIN)?.unwrap_or_default();
         let channel = channel_re().search(toolchain).map(|m| m.g(1).to_string());
@@ -3179,6 +3554,16 @@ pub fn origin(a: &Analysis, path: &str, in_graph: &dyn Fn(&str) -> bool) -> Stri
         return format!(
             "{how} for the cargo graph, which {} asks about",
             said_readings(a, graph)
+        );
+    }
+    if let Some(format) = why
+        .format
+        .as_ref()
+        .filter(|_| lane_graph::format_file(path) || a.links.contains_key(path))
+    {
+        return format!(
+            "read by cargo fmt, which {} runs in a workspace this reader cannot tell",
+            said_readings(a, format)
         );
     }
     // A path under no workspace it builds is a path dependency or a submodule one of them reaches.

@@ -444,7 +444,7 @@ derived from the declaration and never chosen by hand:
      item, paid largest ratio first, each paid in its own round with the ratio read again in that
      round and the row tightened by the reading. A row without a registered item fails. The loop
      ends when every row held to WIN is locked. What the host libraries carry that zenoh-pico does not, plane by plane, and the
-     order the planes are paid in: `docs/host-size-debt.md`.
+     order the planes are paid in: `docs/size/readings/host-size-debt.md`.
   6. **The byte budget stays.** A case's text budget in the gate still holds its own size, with
      its reason, as before. The ceiling adds the reference to it; it does not replace it.
   7. **Unfilled rows do not land.** A row whose `ratio_at_most` is null fails `--check` with the
@@ -794,9 +794,10 @@ eight programs calls it. The programs are `z_put`, `z_sub`, `z_get`, `z_queryabl
 `z_sub_thr`, `z_ping` and `z_pong` in every family.
 
 **A boot** is one image running each workload once, every program started afresh, peer mode over TCP
-loopback with the client side (`z_ping`, `z_pub_thr`, `z_put`, `z_get`) pinned to CPUs 4-7 and the
-server side to 8-11 (two physical cores a side on the bench host: zenoh-c and zenoh run several threads
-a process); zenoh-c's and zenoh's sessions are given `--no-multicast-scouting`, so a session meets only
+loopback with the client side (`z_ping`, `z_pub_thr`, `z_put`, `z_get`) and the server side pinned by the
+one rule of `scripts/host-bench/cpu_layout.py` (plan `pair`: two physical cores a side where the host
+has them, since zenoh-c and zenoh run several threads a process; boots before the layout record ran on
+CPUs 4-7 and 8-11 unless told others), every boot recording its layout; zenoh-c's and zenoh's sessions are given `--no-multicast-scouting`, so a session meets only
 the other side.
 
 **The cells**, each a figure per boot except size:

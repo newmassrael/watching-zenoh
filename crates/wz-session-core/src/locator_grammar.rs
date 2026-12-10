@@ -611,8 +611,8 @@ pub fn config_value<'a>(config: &'a str, key: &'a str) -> Option<&'a str> {
 }
 
 /// Every key a `key=value;...` span names, in the order written: a pair with no `=` names none.
-/// The one walk of a span's keys, for the heap profile's locator (`crate::locator`) and for a
-/// reader that checks a span's keys against a set in an engine with no heap.
+/// The one reader of a span's keys, for a reader that checks them against a set with a heap or
+/// without one (an engine's endpoint metadata).
 pub fn config_keys(config: &str) -> impl Iterator<Item = &str> {
     split_byte(config, PAIR_SEPARATOR)
         .filter_map(|pair| split_once_byte(pair, KEY_SEPARATOR))

@@ -285,7 +285,7 @@ pub trait StreamSocket: Sized {
 
     /// Whether a read of this stream by its link is posted into the buffer it is given and
     /// completes there after the call returns, as a socket on a completion port does
-    /// (docs/win-budget/win-io-structure.md section 4.1), in place of a read of what is queued:
+    /// (docs/size/win-budget/win-io-structure.md section 4.1), in place of a read of what is queued:
     /// the link then reads through [`Self::read_posted`], keeps its buffer where it is while a read
     /// is posted ([`Self::posted_read`]), and takes a completed read as input it holds. The
     /// provided answer is no; a build whose streams all answer so leaves out the `posted-reads`
@@ -527,7 +527,7 @@ pub trait StreamDial {
     /// stack calls for every stream it dials. A stream that names no peer of its own (a plain
     /// connection) is the dial of the address; a secure channel checks the server by the host
     /// `peer` names, and takes the material of that endpoint. A dial that sizes no socket refuses
-    /// an endpoint that states a buffer (`stream-socket-buffers`, [`refuse_stated_buffers`]).
+    /// an endpoint that states a buffer (`stream-socket-buffers`, `refuse_stated_buffers`).
     fn dial_for(&self, to: SocketAddr, peer: DialPeer<'_>) -> Result<Self::Stream, LinkOpenError> {
         #[cfg(feature = "stream-socket-buffers")]
         refuse_stated_buffers(peer.endpoint())?;
@@ -620,7 +620,7 @@ pub trait StreamListen {
         None
     }
 
-    /// Whether a connection lies on the listener only while its wait ([`Self::input_wait`])
+    /// Whether a connection lies on the listener only while its wait (`Self::input_wait`)
     /// finds it ready, as a port's is asked for (`LinkListener::asked_when_ready`): `true`, the
     /// provided form, for a listener whose accept takes what a queue holds. One whose accept has
     /// work of its own under way at times (a secure channel's handshake, a QUIC endpoint's)
@@ -638,7 +638,7 @@ pub trait StreamListen {
         let _ = waker;
     }
 
-    /// Whether the listener's wait ([`Self::input_wait`]) ends for room as well as for input
+    /// Whether the listener's wait (`Self::input_wait`) ends for room as well as for input
     /// (`LinkListener::waits_for_room`): a handshake under way whose flight the stream below had
     /// no room for. The provided form waits for input alone.
     #[cfg(feature = "secure-stream")]
@@ -1047,7 +1047,7 @@ impl StreamSocket for NoStream {
     }
 }
 
-/// The listener of a dial that never listens ([`StreamDial::Listener`]): no value of it exists,
+/// The listener of a dial that never listens (`StreamDial::Listener`): no value of it exists,
 /// so a port over it is never made and its calls are never reached.
 pub struct NoListen<S>(
     core::convert::Infallible,

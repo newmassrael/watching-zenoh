@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //! A subscriber whose callbacks share one machine, held as a column of its row: every entry is
-//! walked under the session's lock, and what a walk kept is handed on once the lock is let go of.
+//! walked in the column's turn with no lock of the session held, handing on as it goes.
 //! The column's place goes once, after the last of the engine's reaches of it: its row, and each
 //! get and job it owns.
 //!
@@ -34,13 +34,11 @@ const OTHER_AT: std::net::SocketAddr = std::net::SocketAddr::new(
     7447,
 );
 
-/// A machine that keeps the payload of each sample of its own row it is walked with and hands
-/// them on in order, and records what its side rows were walked with.
+/// A machine that hands on the payload of each sample of its own row it is walked with, in order,
+/// and records what its side rows were walked with.
 struct Machine {
     /// What it handed the program, in order.
     handed: Mutex<Vec<String>>,
-    /// What its walks kept, in order, until a hand-out takes it.
-    kept: Mutex<Vec<String>>,
     /// What its side rows were walked with, as each came.
     sides: Mutex<Vec<String>>,
     /// How many walks were made.
@@ -97,16 +95,14 @@ pub(super) fn leaked_column() -> Column {
 fn leaked_machine() -> (&'static Machine, Column) {
     let machine: &'static Machine = Box::leak(Box::new(Machine {
         handed: Mutex::default(),
-        kept: Mutex::default(),
         sides: Mutex::default(),
         walks: AtomicUsize::new(0),
     }));
-    // SAFETY: the machine is leaked, and its walk and its hand read it through shared borrows.
+    // SAFETY: the machine is leaked, and its walk reads it through shared borrows.
     let column = unsafe {
         Column::new(
             core::ptr::NonNull::from(machine).cast::<core::ffi::c_void>(),
             walk,
-            hand,
         )
     };
     (machine, column)
@@ -137,7 +133,7 @@ unsafe fn walk(at: *mut core::ffi::c_void, entry: Entry<'_>, _now_ms: u64) {
     match entry {
         Entry::Sample(sample) => {
             let payload = String::from_utf8(sample.payload.to_vec()).expect("text");
-            machine.kept.lock().unwrap().push(payload);
+            machine.handed.lock().unwrap().push(payload);
         }
         Entry::Side(side, sample) => {
             let payload = String::from_utf8(sample.payload.to_vec()).expect("text");
@@ -154,23 +150,6 @@ unsafe fn walk(at: *mut core::ffi::c_void, entry: Entry<'_>, _now_ms: u64) {
         }
         _ => {}
     }
-}
-
-/// The machine's hand: what its walks kept, in order. The sample a hand-out is lent is the one
-/// the walk before it was made with.
-unsafe fn hand(at: *mut core::ffi::c_void, lent: Option<&SampleRef<'_>>) {
-    // SAFETY: as `walk`'s.
-    let machine = unsafe { &*at.cast::<Machine>() };
-    let kept = core::mem::take(&mut *machine.kept.lock().unwrap());
-    if let Some(lent) = lent {
-        let lent = String::from_utf8(lent.payload.to_vec()).expect("text");
-        assert_eq!(
-            kept.last(),
-            Some(&lent),
-            "a hand-out is lent its walk's sample"
-        );
-    }
-    machine.handed.lock().unwrap().extend(kept);
 }
 
 /// A column's place is let go of once, with its row: by the row's undeclaration, and by the
@@ -578,9 +557,9 @@ fn a_side_liveliness_rows_changes_are_walked_through_its_subscribers_column() {
     );
 }
 
-/// What a hand-out of [`a_columns_hand_out_is_a_delivery_of_its_session_alone`] reads: its own
-/// session and another, what each hand-out saw of their deliveries, and the column of the other
-/// session a hand-out walks from inside itself, once.
+/// What a walk of [`a_columns_walk_is_a_delivery_of_its_session_alone`] reads: its own session and
+/// another, what each walk saw of their deliveries, and the column of the other session a walk
+/// walks from inside itself, once.
 struct Seen {
     mine: *const Engine,
     other: *const Engine,
@@ -588,12 +567,9 @@ struct Seen {
     nested: Mutex<Option<EntityRow>>,
 }
 
-/// The walk of a [`Seen`]: it keeps nothing.
-unsafe fn walk_seen(_at: *mut core::ffi::c_void, _entry: Entry<'_>, _now_ms: u64) {}
-
-/// The hand of a [`Seen`]: whether this thread delivers for its session and for the other, and
+/// The walk of a [`Seen`]: whether this thread delivers for its session and for the other, and
 /// the other's column walked once from inside it.
-unsafe fn hand_seen(at: *mut core::ffi::c_void, _lent: Option<&SampleRef<'_>>) {
+unsafe fn walk_seen(at: *mut core::ffi::c_void, _entry: Entry<'_>, _now_ms: u64) {
     use wz_capi_port::EngineDeliveries;
     // SAFETY: the column's place is a `Seen` the test leaked, and its sessions stand while the
     // test walks them.
@@ -613,15 +589,14 @@ unsafe fn hand_seen(at: *mut core::ffi::c_void, _lent: Option<&SampleRef<'_>>) {
     }
 }
 
-/// A column's hand-out runs as a delivery of the session whose column it is, and of no other
-/// session, whichever thread walked it: a walk made on the test's thread, which delivers for
-/// neither, hands out inside its own session's delivery alone, and the other session's column
-/// walked from inside that hand-out hands out inside both. Each session stands on a router of its
-/// own. Both end with the hand-out. Turned red
-/// by a hand-out made outside the session's deliveries (`Session::walk_kept`), whose miss
+/// A column's walk runs as a delivery of the session whose column it is, and of no other session,
+/// whichever thread walked it: a walk made on the test's thread, which delivers for neither, runs
+/// inside its own session's delivery alone, and the other session's column walked from inside it
+/// runs inside both. Each session stands on a router of its own. Both end with the walk. Turned
+/// red by a walk made outside the session's deliveries (`Session::walk_turn`), whose miss
 /// callbacks an undeclaration of that session would then wait for from inside one of them.
 #[test]
-fn a_columns_hand_out_is_a_delivery_of_its_session_alone() {
+fn a_columns_walk_is_a_delivery_of_its_session_alone() {
     use wz_capi_port::EngineDeliveries;
 
     let sim = Sim::new(SEED);
@@ -658,7 +633,6 @@ fn a_columns_hand_out_is_a_delivery_of_its_session_alone() {
             Column::new(
                 core::ptr::NonNull::from(seen).cast::<core::ffi::c_void>(),
                 walk_seen,
-                hand_seen,
             )
         };
         let (life, _) = counted_life();
@@ -674,15 +648,15 @@ fn a_columns_hand_out_is_a_delivery_of_its_session_alone() {
     assert_eq!(
         *outer.saw.lock().unwrap(),
         [(true, false)],
-        "the hand-out delivers for its own session and not for another"
+        "the walk delivers for its own session and not for another"
     );
     assert_eq!(
         *inner.saw.lock().unwrap(),
         [(true, true)],
-        "the other session's hand-out inside it delivers for both"
+        "the other session's walk inside it delivers for both"
     );
     assert!(
         !first.delivers_here() && !second.delivers_here(),
-        "each delivery ended with its hand-out"
+        "each delivery ended with its walk"
     );
 }

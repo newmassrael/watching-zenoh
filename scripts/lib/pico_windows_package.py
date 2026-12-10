@@ -138,7 +138,7 @@ library and symbols, from the profile's one feature list (docs/capi-pico-additio
 program links every library of its package; the split package's name says `split` and its manifest
 `form` and `libraries`.
 
-The C library has no `std` form (docs/win-budget/std-heap.md, S1): the DLL is the cooperative
+The C library has no `std` form (docs/size/win-budget/std-heap.md, S1): the DLL is the cooperative
 engine over the system's own calls (`os-host`), built with the `capi-nostd` profile and
 configuration, as a release ships it (owner, 2026-11-23: docs/c-abi-engine-and-memory.md, E7). A
 package carries that build alone and no debug build (owner, 2026-12-08): the DLL links no C runtime
@@ -362,6 +362,7 @@ import shipped_names  # noqa: E402  (the check of a shipped file's paths and nam
 import capi_library_build  # noqa: E402  (the library's crate and its build command, shared with a pinning repository)
 import no_heap_ratchet_gate  # noqa: E402  (the rows the no-heap reading of a package is judged against)
 import abi_register  # noqa: E402  (what each revision of the ABI says, which no shipped text holds)
+import capi_headers  # noqa: E402  (a header as a package ships it, each note's revision written in)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CRATES = ROOT / "crates"
@@ -421,7 +422,7 @@ FORMS = {
     "single": (LIBRARY,),
     "split": (LIBRARY, EXT_LIBRARY),
 }
-# The standard library a package's DLL is built with: none (docs/win-budget/std-heap.md, S1: a C
+# The standard library a package's DLL is built with: none (docs/size/win-budget/std-heap.md, S1: a C
 # library has no `std` form), the cooperative engine over the system's own calls in its place
 # (`ENGINE_FEATURE`). The manifest states it, so a package of a tree that built the library with
 # `std` is told apart and refused.
@@ -3323,12 +3324,16 @@ def copy_named(src: pathlib.Path, dst: pathlib.Path, header: str, licensing: Lic
 def copy_text_named(src: pathlib.Path, dst: pathlib.Path, naming: Naming, licensing: Licensing) -> None:
     """Copy a text of wz's own the package ships as a program reads it (a header), written in wz's
     default names, with the package's names in it (`named_text`), so it names no file the package
-    does not carry, and its licence tags with the package's (`licensed_text`)."""
+    does not carry, its licence tags with the package's (`licensed_text`), and each note's revision
+    written in (`capi_headers.shipped_text`)."""
     if not src.is_file():
         raise Refusal(f"{src.name} is missing")
+    try:
+        text = capi_headers.shipped_text(src)
+    except capi_headers.Unshippable as err:
+        raise Refusal(f"{src.name} cannot be shipped: {err}") from err
     dst.parent.mkdir(parents=True, exist_ok=True)
-    dst.write_text(licensed_text(named_text(source_text(src), naming), licensing),
-                   encoding="utf-8", newline="")
+    dst.write_text(licensed_text(named_text(text, naming), licensing), encoding="utf-8", newline="")
 
 
 def shipped_text_findings(stage: pathlib.Path, rule: shipped_names.Rule, naming: Naming) -> list[str]:

@@ -3,7 +3,7 @@
 
 //! The overlapped operation each socket of this module keeps standing while a session's waits hold
 //! it, the slot it keeps it in, and the completion port those waits dequeue
-//! (docs/win-budget/win-io-structure.md sections 1 and 4).
+//! (docs/size/win-budget/win-io-structure.md sections 1 and 4).
 //!
 //! A session's waits keep, as the session opens, a slot for each handle its links may hold at once
 //! ([`Port::keep_slots`], `LinkWaits::hold_links`): a run of slots ([`Run`]) made then on pages of
@@ -36,7 +36,7 @@
 //! socket is moved from its session's port onto its owner's as the face is given, from one owner's to
 //! another's as a face is taken from a stuck owner, and back to its session's as the face leaves,
 //! with nothing standing on it at any move and under the same key, so each owned message is one
-//! dequeue of its owner's port (docs/win-budget/win-io-structure.md section 4.5).
+//! dequeue of its owner's port (docs/size/win-budget/win-io-structure.md section 4.5).
 //!
 //! One thread dequeues a port at a time. Another thread's wait on it (a send that waits for a
 //! face's input with nothing held) sleeps on the port's condition until the dequeuing thread has put

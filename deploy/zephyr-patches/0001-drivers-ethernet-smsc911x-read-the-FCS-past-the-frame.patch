@@ -1,0 +1,115 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: newmassrael <newmassrael@gmail.com>
+Date: Thu, 10 Dec 2026 05:05:38 +0900
+Subject: [PATCH 1/2] drivers: ethernet: smsc911x: read the FCS past the
+ frame's buffer
+
+The length the RX status gives counts the frame's FCS, and the driver
+asked for a packet of that length rounded up to a DWORD, less the four
+bytes of the FCS: 1,516 bytes for a frame of 1,514. The packet allocator
+caps a packet of no family at the interface's MTU and the Ethernet
+header, 1,514 bytes (pkt_buffer_length() in subsys/net/ip/net_pkt.c), so
+the last write of such a frame failed and the frame was discarded
+without a count. Every frame of 1,513 or 1,514 bytes was lost so, among
+them the first IPv4 fragment of every datagram past the MTU.
+
+Ask for the frame's length and read the FIFO's DWORDs through one word,
+writing only the frame's bytes into the packet: the FCS and the padding
+of the last DWORD are read and dropped, which also takes away the read
+of the FCS after the loop and the trim of the packet's length.
+
+Applies-to: daad7c59b8ebd8db8d08c2749802ac74f971eb2a
+Upstream: not fixed on main at 584f5160ebfc (2026-12-09)
+---
+ drivers/ethernet/eth_smsc911x.c | 52 +++++++++++++++------------------
+ 1 file changed, 24 insertions(+), 28 deletions(-)
+
+diff --git a/drivers/ethernet/eth_smsc911x.c b/drivers/ethernet/eth_smsc911x.c
+index 5980d48..c782750 100644
+--- a/drivers/ethernet/eth_smsc911x.c
++++ b/drivers/ethernet/eth_smsc911x.c
+@@ -534,21 +534,29 @@ static inline void smsc_wait_discard_pkt(void)
+ 	}
+ }
+ 
+-static int smsc_read_rx_fifo(struct net_pkt *pkt, uint32_t len)
++/* Read a frame of frame_len bytes out of the RX data FIFO, words DWORDs in
++ * all: the frame's bytes go to pkt and the FCS after them, with the padding
++ * of the last DWORD, is read and dropped, so pkt needs room for the frame
++ * alone.
++ */
++static int smsc_read_rx_fifo(struct net_pkt *pkt, uint32_t frame_len,
++			     uint32_t words)
+ {
+ 	uint32_t buf32;
+ 
+-	__ASSERT_NO_MSG((len & 3) == 0U && len >= 4U);
+-
+-	len /= 4U;
+-
+-	do {
++	while (words > 0U) {
+ 		buf32 = SMSC9220->RX_DATA_PORT;
++		words--;
+ 
+-		if (net_pkt_write(pkt, &buf32, sizeof(uint32_t))) {
+-			return -1;
++		if (frame_len > 0U) {
++			uint32_t len = MIN(frame_len, sizeof(buf32));
++
++			if (net_pkt_write(pkt, &buf32, len)) {
++				return -1;
++			}
++			frame_len -= len;
+ 		}
+-	} while (--len);
++	}
+ 
+ 	return 0;
+ }
+@@ -558,14 +566,13 @@ static struct net_pkt *smsc_recv_pkt(const struct device *dev,
+ {
+ 	struct eth_context *context = dev->data;
+ 	struct net_pkt *pkt;
+-	uint32_t rem_size;
+-
+-	/* Round up to next DWORD size */
+-	rem_size = (pkt_size + 3) & ~3;
+-	/* Don't account for FCS when filling net pkt */
+-	rem_size -= 4U;
++	/* The length the status gives counts the FCS, and the FIFO holds the
++	 * frame and its FCS in whole DWORDs.
++	 */
++	uint32_t frame_len = pkt_size - 4U;
++	uint32_t words = (pkt_size + 3U) / 4U;
+ 
+-	pkt = net_pkt_rx_alloc_with_buffer(context->iface, rem_size,
++	pkt = net_pkt_rx_alloc_with_buffer(context->iface, frame_len,
+ 					   NET_AF_UNSPEC, 0, K_NO_WAIT);
+ 	if (!pkt) {
+ 		LOG_ERR("Failed to obtain RX buffer");
+@@ -573,23 +580,12 @@ static struct net_pkt *smsc_recv_pkt(const struct device *dev,
+ 		return NULL;
+ 	}
+ 
+-	if (smsc_read_rx_fifo(pkt, rem_size) < 0) {
++	if (smsc_read_rx_fifo(pkt, frame_len, words) < 0) {
+ 		smsc_discard_pkt();
+ 		net_pkt_unref(pkt);
+ 		return NULL;
+ 	}
+ 
+-	/* Discard FCS */
+-	{
+-		uint32_t __unused dummy = SMSC9220->RX_DATA_PORT;
+-	}
+-
+-	/* Adjust len of the last buf down for DWORD alignment */
+-	if (pkt_size & 3) {
+-		net_pkt_update_length(pkt, net_pkt_get_len(pkt) -
+-				      (4 - (pkt_size & 3)));
+-	}
+-
+ 	return pkt;
+ }
+ 

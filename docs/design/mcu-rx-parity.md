@@ -143,7 +143,7 @@ before its copy.
 The reading of 2026-11-22 (21k) predates the receive's lane removal, the lock words, the marshal's views
 and the direct read on this form (`docs/rx-sample-cost.md` items 1 to 12); the table prices the tree of
 `6e0274026f`, so the ratio the batch reads should fall from 2.4 to about that range. Rows 1 and 3 are
-specific to the MCU: the host's receive is 0.79 of zenoh-pico's (`docs/c-abi-migration/closure.md`,
+specific to the MCU: the host's receive is 0.79 of zenoh-pico's (`docs/size/readings/closure.md`,
 nostd form), because a host's `poll` and 64-bit division are cheap where Zephyr's and the Cortex-M3's are
 not.
 
@@ -246,7 +246,7 @@ writer into the link's slot, never read). zenoh-pico's main thread peaks at 2,88
 - **Pool and stacks from readings.** Each is the reading by the quarter-free rule the reference's pool
   follows (`peak * 4 <= pool * 3`), in units of 1,024, never a starting figure.
 - **Memory taken on use.** The zenoh-pico preset's library takes its memory on use
-  (`docs/c-abi-migration/heap-native.md` 11.1, R1 to R4): a reassembly buffer at a chain's first
+  (`docs/size/steps/heap-native.md` 11.1, R1 to R4): a reassembly buffer at a chain's first
   fragment, a table at its first row (`docs/design/mcu-parity.md` step 6).
 - **Turn-bounded frames.** The open is a walk over a constant plan and a turn's temporaries live in one
   arena (`docs/design/mcu-parity.md` steps 2 to 5); a frame over the image's cap fails the build.
@@ -282,7 +282,7 @@ python3 scripts/host-bench/mcu_speed.py --gate <run>/mcu-speed.json --table depl
 ```
 
 M1, the instructions of a sample net of the idle work, as the host's window harness takes them
-(`docs/win-budget/ir-receive.md` section 1): the sub cells again at a quarter of the offer, and the
+(`docs/size/win-budget/ir-receive.md` section 1): the sub cells again at a quarter of the offer, and the
 slope of the two.
 
 ```sh

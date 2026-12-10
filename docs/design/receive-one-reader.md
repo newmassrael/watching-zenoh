@@ -419,7 +419,7 @@ worse than M0 at any step's end; a step that moves an axis up is not landed.
 | size, per area | the 12-02 ruler (loaded bytes; zenoh-pico's best build), `pico-client-coop-nostd` and `pico-api-coop-nostd`, every area | every area at or under M0 |
 | size, the job | the bodies of the breakdown's receive-and-delivery row and the bodies that replace them, summed by name from the case's symbol table (`nm -S`; the list is fixed in the M0 commit of this note) | api at or under 0.45 x M0; client at or under 0.75 x M0 |
 | size, the total | the case's total on the 12-02 ruler | api at least 45 KB under M0; client at least 5 KB under M0 |
-| receive Ir | `scripts/pico-compare.sh subprofile 8` and `subprofile 4000`, each over TCP and with `PICO_CMP_TRANSPORT=multicast`: the window harness's net Ir a message (`docs/win-budget/ir-receive.md` section 1; callgrind counting the connected window only, `bench_window_open`/`bench_window_close`) | D1's end: each of the four workloads at or under zenoh-pico's figure in the same run, the margin at 8 B (0.97 over TCP and over multicast at M0) not shrinking. Each step: the driving's own Ir (the function rows section 1 names, read from the callgrind files under the run directory its log names) at or under its parent's on every workload, and no workload's net figure above its parent's. A get is the query design's and is not read here |
+| receive Ir | `scripts/pico-compare.sh subprofile 8` and `subprofile 4000`, each over TCP and with `PICO_CMP_TRANSPORT=multicast`: the window harness's net Ir a message (`docs/size/win-budget/ir-receive.md` section 1; callgrind counting the connected window only, `bench_window_open`/`bench_window_close`) | D1's end: each of the four workloads at or under zenoh-pico's figure in the same run, the margin at 8 B (0.97 over TCP and over multicast at M0) not shrinking. Each step: the driving's own Ir (the function rows section 1 names, read from the callgrind files under the run directory its log names) at or under its parent's on every workload, and no workload's net figure above its parent's. A get is the query design's and is not read here |
 | open Ir | `scripts/pico-compare.sh opprofile open` (`scripts/host-bench/op_probe.c`: a configuration made, a session opened and closed) | at or under M0 |
 | fragment Ir | `scripts/pico-compare.sh subprofile 4000`: a payload past one batch (2,048), so every message is reassembled from fragments | the receive row's: at D1's end at or under zenoh-pico's in the same run (1.06 over TCP at M0) |
 | stack bound | the stack rows of `deploy/resource_budget.json` (Layer Qzk's bound and chain for each MCU image) and the host's 1 KiB frame count of each case | no bound raised; no new frame of 1 KiB or more in either case |
@@ -624,7 +624,7 @@ What this reads:
 
 ### 8.4 D1.5c c4: Leader/Followers on the reader's seat
 
-Ruled 2026-12-03 (coordinator) before the code of the step, on c3. The step is the
+Ruled 2026-12-03 under the owner's delegation, before the code of the step, on c3. The step is the
 `concurrent-reads` form of 4.1, built on the one reader's seat (D6, `engine/seat.rs`) and on
 nothing beside it.
 
@@ -667,7 +667,7 @@ nothing beside it.
 
 Fixed 2026-12-03 before any code of D1.9, read off D4's note (`docs/design/d4-declarations-once.md`
 sections 3.3, 4.1, 7 and 10, at its branch's `bba8940932`) and S11's
-(`docs/design/s11-value-records.md`, the D1 and D4 rows of its boundaries and its step S11.4).
+(`docs/size/steps/s11-value-records.md`, the D1 and D4 rows of its boundaries and its step S11.4).
 Neither had landed on main when this was written.
 
 - **An Interest's answer: WHAT is D4's, WHERE it is written is D1.9's.** Which declarations
@@ -840,7 +840,7 @@ in it, pointing here, and keeps its text as the record other notes cite.
   is `on_message`.
 - `docs/design/l3-parity.md` **sections 2.3 and 3.3**: the function-pointer kind table and the one
   owed list are replaced by the `match` and the producer's two phases (section 6 says why).
-- `docs/win-budget/ir-receive.md` **section 3.2**: stage 1's "with `threads`, a face's read is one
+- `docs/size/win-budget/ir-receive.md` **section 3.2**: stage 1's "with `threads`, a face's read is one
   blocking `recv` on its own socket" is replaced by the reader's demultiplexer (8.14.5 already set it
   aside for the listening form).
 
