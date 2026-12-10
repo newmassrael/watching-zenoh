@@ -703,6 +703,9 @@ def selftest() -> int:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     args = [a for a in sys.argv[1:] if a not in ("--selftest", "--coop")]
     try:
         if "--selftest" in sys.argv[1:]:

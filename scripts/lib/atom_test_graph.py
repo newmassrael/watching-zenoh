@@ -1369,6 +1369,9 @@ def _selftest():
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     import sys as _sys
 
     if "--selftest" in _sys.argv:
