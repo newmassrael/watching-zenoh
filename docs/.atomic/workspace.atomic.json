@@ -8170,6 +8170,22 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5191": {
+      "decision_summary": "Refuse a pin derivation at once when its process dies, and share no lock between a pool's workers.",
+      "changes_bullets": [
+        "fix(tools): Fork a pool whose workers share no lock.",
+        "fix(dll-lanes): Refuse a derivation at once when it dies."
+      ],
+      "verification_bullets": [
+        "jobs, git_tree (41), dll_lanes (58) and lane_digest selftests rc 0; the new cases are red on the old code."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The derivation still holds over 1 GB."
+      ]
     }
   },
   "inventory_entries": {
