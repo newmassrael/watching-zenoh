@@ -344,11 +344,12 @@ measured = ["pico-api-coop-nostd=-1504", "pico-client-coop-nostd=-112"]
 id = "get-G1b"
 title = "a get's seven columns one record of each leg's outcome"
 design = "docs/size/steps/get-one-life.md"
-section = "7"
-status = "not-started"
+section = "8"
+status = "branch"
+branch = "sz-get-1210"
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
-owner = "size"
+owner = "sz-get"
 estimate = [400, 900]
 after = ["get-G1"]
 
@@ -356,11 +357,12 @@ after = ["get-G1"]
 id = "get-G2"
 title = "settle_leg the one write of a leg's column"
 design = "docs/size/steps/get-one-life.md"
-section = "7"
-status = "not-started"
+section = "8"
+status = "branch"
+branch = "sz-get-1210"
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
-owner = "size"
+owner = "sz-get"
 estimate = [150, 350]
 after = ["get-G1b"]
 
@@ -368,11 +370,12 @@ after = ["get-G1b"]
 id = "get-G3"
 title = "the one end walk: expiry, hand-out and retirement"
 design = "docs/size/steps/get-one-life.md"
-section = "7"
-status = "not-started"
+section = "8"
+status = "branch"
+branch = "sz-get-1210"
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
-owner = "size"
+owner = "sz-get"
 estimate = [200, 600]
 after = ["get-G2"]
 
@@ -1032,25 +1035,27 @@ cases = ["*"]
 owner = "e2"
 
 [[step]]
+# Landed as peer-rows R6 at 0e7e3d1518; marked landed once its measurement is in.
 id = "pp-F2"
 title = "the held operations as one hold and the operation in its caller"
 design = "docs/size/steps/peer-proportion.md"
-section = "5"
+section = "9.8"
 status = "not-started"
 families = ["peers", "publish-tx"]
 cases = ["pico-peer-coop"]
-owner = "size"
+owner = "sz-get"
 
 [[step]]
 id = "pp-F5"
-title = "the read of many faces"
+title = "the look and the wait of many faces"
 design = "docs/size/steps/peer-proportion.md"
-section = "5"
+section = "9.8"
 status = "not-started"
 families = ["read-turn"]
 cases = ["pico-peer-coop"]
-owner = "size"
+owner = "sz-get"
 estimate = [0, 3000]
+after = ["rem-P7"]
 
 [[step]]
 id = "irb-R1"
@@ -1167,10 +1172,13 @@ owner = "d7"
 id = "D7-G3"
 title = "the interest and the response final laid out from their parts"
 design = "docs/design/d7-one-body-helpers.md"
-status = "not-started"
+section = "12.8"
+status = "branch"
+branch = "sz-get-1210"
 families = ["codec"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
-owner = "d7"
+owner = "sz-get"
+estimate = [100, 170]
 
 [[step]]
 id = "D7-R2"

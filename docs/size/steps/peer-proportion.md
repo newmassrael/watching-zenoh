@@ -504,3 +504,33 @@ Verification (the main session's):
   of `wz-session-core` with its defaults.
 - Layer C1cs: `pico-api-coop-nostd` and `pico-peer-coop` read-only data lower, `nm -S` of the
   library holding no symbol of the four per-type `LINES` consts.
+
+### 9.8 F2 landed as one guard; F5 narrowed to the look and the wait of many faces
+
+**F2** landed before this register named it, as `docs/size/steps/peer-rows.md` 7.9 (R6), commit
+`0e7e3d1518` ("Hold the faces for an operation by one guard"): `HeldOperation` and
+`UnderHeldFaces` are gone, and `scripts/lib/capability_cost_gate.py` refuses them back. Its row is
+marked landed once the coordinator's measurement of `0e7e3d1518^` against `0e7e3d1518` on
+`pico-peer-coop` and `pico-api-coop-nostd` is in; nothing is left to write for it.
+
+**F5**'s walk landed as peer-rows 7.10 (R8), commit `05519f4179`. What is left over the client's
+read turn, read in the coordinator's `--explain` of `pico-peer-coop` against
+`pico-client-coop-nostd` (peer 22,828 B, client 11,301 B):
+
+| body | peer | client | over | whose |
+|---|---:|---:|---:|---|
+| `SessionState::look`'s closure | 4,625 | 2,548 | +2,077 | F5 |
+| `Session::look` | 2,959 | 1,488 | +1,471 | F5 |
+| `link_wait` | 2,481 | 1,581 | +900 | F5 |
+| `carry_look` | 483 | 0 | +483 | F5 |
+| `poll_on` | 366 | 0 | +366 | F5 |
+| `session_turn` | 4,317 | 0 | +4,317 | `rem-P7` (one read turn) |
+| `pump` | 1,076 | 403 | +673 | `rem-P7` |
+| `StreamFlow::receive` | 2,512 | 1,875 | +637 | `edge-LK3` |
+
+F5 is narrowed to the first five, +5,297 B over the client: the look of a session that reads
+several faces, which carries a look over to the next face (`carry_look`) and polls each face it
+waits on (`poll_on`) beside the one face's wait. `session_turn` and `pump` are the read turn
+`rem-P7` makes one, and the look is called from that turn, so F5 is designed after `rem-P7`
+lands, on the turn it leaves; `StreamFlow::receive` is `edge-LK3`'s. Its bound stays at most
+-3,000 B until that reading.

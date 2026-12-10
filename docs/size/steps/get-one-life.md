@@ -320,3 +320,56 @@ Read that way, at head `f476c03ca1`, on the twin alone:
 
 Each is still measured on its own against one base and reverted if the twin does not shrink.
 G1 itself shrank the twin by 185 B; the cooperative cells' size excess lies outside the get.
+
+## 8. G1b, G2 and G3 as written
+
+Lane `sz-get`, branch `sz-get-1210`, from `66025eb6bf`. Each step is measured on the twin by the
+coordinator against the commit before it; the cooperative cells build no get (section 7).
+
+**G1b (`6554f24b43`, `d3c4da5d23`).** The issue's columns of the same type become one record,
+`get_legs::LegOutcomes`: one set of bits per outcome of a leg (`Planned`, `Took`, `Ended`,
+`Answered`, `Group`, `Untaken`), its marks, takes and walk out of line once
+(`LegOutcomes::next`), where each column inlined its own copies of `owe`, `take` and
+`next_owed` into `get_on`. `GetSend` keeps the record in one cell instead of three columns, and
+`ask_legs` reads the plan, the groups owed, the legs not taken and the links ended off it.
+
+*What G1b keeps, and why.* Section 7 also planned to read `GroupFace::finals_of` once, in the
+group's write hold, with the plan owing the group's bit alone. That part is not done: the plan
+hold owes a group the member count it reads there, and that count is what refuses a group past the
+groups the row's column counts (`LegHeld::PastGroups`) and a group with no member, in the same
+hold, before any Final can come. Owing the bit alone would move both refusals after the write,
+where a Final of another leg can already have ended the get. So `finals_of` stays in the plan
+hold, and the group's hold reads it again as section 4 says.
+
+**G2 (`bbdb8dfb19`, `1851639c68`).** `SessionTables::settle_leg(handle, LegSettle)` is the one
+out-of-line write of a get's column: `Owe`, `Unsent`, `Final`, `Lost` and `Whole` each look
+the row up once and read the end in one place (an empty column ends the get answered).
+`owe_leg`, `unsent_leg`, `answer_leg`, `answer_leg_from` and `settle_get` are its arms by
+name; `answer_leg_of` goes; `lose_face_legs` settles each row through it. A loss takes the
+face's bit whatever the get's end, so the face that takes the place next is owed nothing of it.
+
+**G3 (`9e42a21a3b`, `6705ff405b`, `26f0d3aec7`, `9fec812107`).** Two steps:
+- *The table's walk.* `SessionTables::next_get(cursor, GetPick)` reads the ended gets
+  (`GetPick::Ended`) and an asker's or every get (`GetPick::Of`) by one body, and reads no row
+  while no ended get is owed. `time_out_gets(now)` times the due gets out and sets the due time
+  to the earliest deadline of a get that still stands in one walk; `next_expired_get`,
+  `settle_get_due`, `next_ended_get` and `next_get_of` go.
+- *The engine's walk.* `Session::retire_gets_by` ends every walk: `GetsEnder::Ended` hands out
+  the ended gets (what each held, one reply a hold, then its timeout) by the body that cancels an
+  owner's gets, a token's one get and the close's. The next get is found in the hold that ended
+  the one before (`next_get_to_end`, out of line), so no walk takes the session once more only to
+  find none; a cancellation of one get takes the session once instead of twice. The room a held
+  reply is copied into lies in `hand_held_of`'s own frame, which a cancellation and the close never
+  take. `hand_out_ended_gets`, `cancel_next_get` and `ending_gets` go; the cancellation's hold is
+  `unreleased`, which reaches the same session `live` and then `unreleased` did, in one take.
+
+| step | test | red if |
+|---|---|---|
+| G1b | `each_outcome_of_an_issue_is_marked_apart_from_the_others` | a mark of one outcome sets or takes another's bit |
+| G1b | `the_walk_of_an_outcome_finds_its_places_alone_across_the_words` | the walk reads another outcome's word, or stops at a word's end |
+| G2 | `a_faces_loss_takes_its_bit_from_an_ended_get_and_ends_no_get_another_face_owes` | `Lost` keeps an ended get's bit, or ends a get another face owes |
+| G3 | `after_the_gets_time_out_the_due_time_is_the_earliest_standing_deadline` | the walk reads the deadline of a get no longer standing |
+| G3 | `a_cancellation_takes_the_session_once_for_each_get_it_ends` (red on `6705ff405b`: 2 takes for 1) | the walk takes the session again after its last get |
+
+The policy of what a get held at its deadline stays pinned end to end by
+`wz-capi-pico`'s `a_latest_get_its_deadline_ends_hands_what_it_held_as_the_policy_says`.
