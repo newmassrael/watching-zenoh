@@ -36,9 +36,10 @@ verdict three ways:
 - the push run that runs next judges every commit since the push run before it (hosted-verdict-flow
   2.6, `hosted_ranges.py`), and `push-range-verdict.yml` sets that verdict on each commit of the
   range as a status;
-- `commit_verdict.py` reads, for each kind of run (push, change, night) no run of which ran at the
-  commit, the runs of that kind nearest it (`neighbour_runs`: the one that judged its range, then
-  the newest before), and gives the commit that run's verdict of each unit whose fingerprint is the
+- `commit_verdict.py` reads, for each kind of run (push, change, night) no run of which judged a
+  unit at the commit, the runs of that kind nearest it (`neighbour_runs`: from the one that judged
+  its range, and from the newest before; on each side, nearest first, the runs that judged a unit
+  the nearer ones did not, to the first whose plan was made or four), and gives the commit that run's verdict of each unit whose fingerprint is the
   same at both commits, its own or a pass its plan reused (`inherited`, `by: range` or
   `earlier`), `moved` for the others; each commit is planned with its own lane parting, and a
   fingerprint that cannot be read leaves that unit alone unjudged;
@@ -61,6 +62,17 @@ Not in it: the runner image and the actions' resolved commits, which the key `K`
 commit does not name; both commits are judged by runs of one day's images, and the night's audit
 distrusts a key a later run contradicts. A unit of an opaque lane or of a class S lane has no
 fingerprint and is never inherited this way, as it is never reused by key.
+
+A run whose plan was not made (its plan job failed) can end its jobs well with every lane step
+skipped: it judged only the jobs it ran whole, so the next run on its side is read for the lane
+steps. What a reading costs is the planning of both trees and the hosted API. Every unit a
+neighbour judged is planned at the commit in one call, which analyses the lanes side by side; each
+neighbour's commit is planned for the units it is asked, and a unit that moved between the commit
+and the nearer run on a side is not asked of a farther run on that side. The fingerprints are kept
+by commit, workflow and the version of the code that reads them (`commit-verdict/prints` in the
+plan store), and so are the API pages that cannot change (a commit, a compare of two commits, an
+artifact, a run once it completed: `commit-verdict/api`); a second reading of a commit plans
+nothing and asks the API only the run listings and the commit's statuses.
 
 A run is judged by whether it ran, not by its conclusion: `push-range-verdict.yml`,
 `jobs-judged.yml` and `night-dispatch.yml` start on every finished run, and the readers pass over
@@ -150,7 +162,9 @@ key; the lists `lanes`, `jobs`, `reds`, `unjudged`, `culprit_of` (the first-red 
 bisection set on this commit) and the verdict `green`, `red` or `partial`. Exit 0 answered, 4 the
 runs could not be read, 2 a usage error. `--check` holds the tree to owing every unit to some run.
 `read_commit` is the same answer for a caller that imports it; the package pin tool reads a
-commit's lanes through it.
+commit's lanes through it. `--root DIR` names the clone read (by default the one the file is in):
+the code may run from a copy anywhere, its sibling modules imported from its own directory, and
+its records kept in the store of the clone it reads.
 
 ## 5. Why the reuse is sound
 
@@ -181,8 +195,9 @@ A verdict is reused only where the key holds every input the verdict depends on:
 
 ## 7. What is left
 
-- `commit_verdict.py` reads two runs of a kind near a commit, not every run: a unit whose inputs
-  both moved is unjudged there though a farther run may have judged the same inputs. The manifest
+- `commit_verdict.py` reads at most four runs of a kind on each side of a commit, not every run:
+  a unit whose inputs moved against the nearest runs is unjudged there though a farther run may
+  have judged the same inputs. The manifest
   of `lane-verdicts.yml` holds every key; reading it by key needs the image and the actions' commits
   of a run, which a commit does not name.
 - `soft_job_gate.py` judges a workflow's soft jobs by main's own runs and leaves out every run
