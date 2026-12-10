@@ -6030,6 +6030,23 @@
       "carry_forward_bullets": [
         "edge-LK3b and rem-P7 (lane sessionsback)."
       ]
+    },
+    "Round 5075": {
+      "decision_summary": "- commit_verdict reads past runs whose plan was never made, keeps what a reading costs in the plan store, and reads any clone given by --root from a copy of its own code.",
+      "changes_bullets": [
+        "7402798f4d fix(ci): Read past unmade runs and keep what a reading costs",
+        "ef2c781e63 merge of origin/main, conflicts only",
+        "f089b38f29 docs(design): Note unmade runs, kept readings and --root"
+      ],
+      "verification_bullets": [
+        "selftest 43 and --check rc 0; merge_keeps_parents rc 0; cold read of ce93c800fd 449 s (was 687 s), second 24 s; the CLI from an archived copy under python3 -I with --root gave output byte-identical to the run in the clone; 16 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A second reading still spends 13 s listing runs (lane cijudge)."
+      ]
     }
   },
   "inventory_entries": {
