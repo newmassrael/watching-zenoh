@@ -284,7 +284,7 @@ wz_home_path_range() {
     wz_home_path_term_state || state=$?
     if (( state == 1 )); then
         echo "  $label FAIL: \$HOME is unset or /, so there is no term to scan for" >&2
-        return 1
+        return 2
     fi
     if (( state == 2 )); then
         echo "  $label home-paths: skipped -- \$HOME is $HOME, a shared CI home"
@@ -293,7 +293,7 @@ wz_home_path_range() {
     if [[ -z "$range" ]]; then
         echo "  $label FAIL: no commit range was given, so the per-commit home-path" >&2
         echo "    check scanned NOTHING and must not report green." >&2
-        return 1
+        return 2
     fi
     bash scripts/wz-verify.sh home_path_range_gate --term "$HOME" --range "$range"
 }
@@ -321,7 +321,7 @@ wz_home_path_scan() {
     wz_home_path_term_state || state=$?
     if (( state == 1 )); then
         echo "  home-paths FAIL: \$HOME is unset or /, so there is no term to scan for" >&2
-        return 1
+        return 2
     fi
     if (( state == 2 )); then
         echo "  home-paths: skipped -- \$HOME is $HOME, a shared CI home and not a developer's"
@@ -331,11 +331,11 @@ wz_home_path_scan() {
     local tracked
     tracked="$(cd "$root" && git ls-files)" || {
         echo "  home-paths FAIL: could not list tracked files" >&2
-        return 1
+        return 2
     }
     if [[ -z "$tracked" ]]; then
         echo "  home-paths FAIL: the tracked-file list is empty" >&2
-        return 1
+        return 2
     fi
 
     local outside=0 outside_lines="" store_count=0
