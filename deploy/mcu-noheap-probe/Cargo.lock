@@ -420,6 +420,7 @@ dependencies = [
  "heapless",
  "portable-atomic",
  "sce-contract-observer",
+ "sce-forge-runtime",
  "sce-portable-bytes",
  "thiserror",
 ]

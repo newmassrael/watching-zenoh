@@ -703,6 +703,7 @@ dependencies = [
  "log",
  "portable-atomic",
  "sce-contract-observer",
+ "sce-forge-runtime",
  "sce-json-text",
  "sce-portable-bytes",
  "thiserror",
