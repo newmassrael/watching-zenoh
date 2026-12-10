@@ -25,6 +25,17 @@ pub fn path_re() -> &'static Re {
     re(&RE, r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+")
 }
 
+/// `_DIR_WORD`: a directory written as one name and a slash (`out/`, `out/*.rs`): a path
+/// [`path_re`] does not read, no name following its slash; not the tail of a longer path, nor of
+/// a variable.
+pub fn dir_word_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(
+        &RE,
+        r"(?<![A-Za-z0-9_./${}-])([A-Za-z0-9_.-]+)/(?![A-Za-z0-9_.-])",
+    )
+}
+
 pub fn sibling_re() -> &'static Re {
     static RE: OnceLock<Re> = OnceLock::new();
     re(
@@ -2903,6 +2914,11 @@ pub fn python_refs(
                     }
                 }
                 for m in sibling_re().finditer(value) {
+                    if !escaped(value, m.start(), false) {
+                        found.push((m.g(1).to_string(), runs));
+                    }
+                }
+                for m in dir_word_re().finditer(value) {
                     if !escaped(value, m.start(), false) {
                         found.push((m.g(1).to_string(), runs));
                     }

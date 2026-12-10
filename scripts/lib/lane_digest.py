@@ -926,6 +926,40 @@ _PATH = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+")
 _SIBLING = re.compile(r"(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+\.(?:sh|bash|py|tcl|json|toml|tsv|txt|yaml|yml|cfg|conf|pin))\b")
 _SCRIPT_SUFFIX = (".sh", ".bash", ".py", ".tcl")
 _ROOT_VARS = re.compile(r"^(?:\$\{?(?:ROOT|REPO|repo|root|PWD|REPO_ROOT|repo_root)\}?/|\./)+")
+#: A directory written as one name and a slash (`out/`, `out/*.rs`): a path `_PATH` does not read,
+#: no name following its slash; not the tail of a longer path, nor of a variable.
+_DIR_WORD = re.compile(r"(?<![A-Za-z0-9_./${}-])([A-Za-z0-9_.-]+)/(?![A-Za-z0-9_.-])")
+#: One name under the root a variable holds (`"$ROOT/deploy"`): `_PATH` reads it as `ROOT/deploy`,
+#: whose only tail of two segments is itself.
+_ROOT_NAME = re.compile(r"\$\{?(?:ROOT|REPO|repo|root|PWD|REPO_ROOT|repo_root)\}?/([A-Za-z0-9_.-]+)(?![A-Za-z0-9_./-])")
+#: The pathspecs of a git command: the words after its `--` (`git diff --name-only -- out`).
+_GIT_PATHSPEC = re.compile(r"\bgit\b(?:[ \t]+(?!--[ \t])[^\s;&|)<>]+)*?[ \t]+--[ \t]+([^\n;&|)<>]*)")
+#: A word a `cd` or `pushd` moves to: where a command runs, which names what it reads itself.
+_MOVES_TO = re.compile(r"\b(?:cd|pushd)[ \t]+[\"']?$")
+
+
+def pathspec_regex(spec: str) -> re.Pattern[str]:
+    """A git pathspec's glob as git matches it by default: `*` and `?` cross a slash, a `[...]`
+    is a class (`[!...]` its complement), every other character is itself."""
+    out: list[str] = []
+    i = 0
+    while i < len(spec):
+        c = spec[i]
+        if c == "*":
+            out.append(".*")
+        elif c == "?":
+            out.append(".")
+        elif c == "[" and spec.find("]", i + 2) != -1:
+            j = spec.find("]", i + 2)
+            body = spec[i + 1:j]
+            neg = body.startswith("!")
+            body = (body[1:] if neg else body).replace("\\", "\\\\").replace("^", "\\^")
+            out.append("[" + ("^" if neg else "") + body + "]")
+            i = j
+        else:
+            out.append(re.escape(c))
+        i += 1
+    return re.compile("".join(out), re.S)
 
 
 @functools.lru_cache(maxsize=16)
@@ -2088,6 +2122,9 @@ def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[s
             for m in _PATH.finditer(node.value):
                 if not _escaped(node.value, m.start(), shell=False):
                     found.append((m.group(0), runs(node)))
+            for m in _DIR_WORD.finditer(node.value):
+                if not _escaped(node.value, m.start(1), shell=False):
+                    found.append((m.group(1), runs(node)))
             for m in _SIBLING.finditer(node.value):
                 if not _escaped(node.value, m.start(1), shell=False):
                     found.append((m.group(1), runs(node)))
@@ -2986,6 +3023,10 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
     the unit and the hosted env the spec holds. `runs` narrows a "python" or "code" text to the
     code the runs its call sites make reach (`call_modes`), `used` to the code importing it
     reaches (`python_runs_refs`).
+    A shell text names a directory as a name and a slash too (`out/`, `_DIR_WORD`), as one name
+    under a root variable (`"$ROOT/deploy"`, `_ROOT_NAME`) and as a git pathspec, a glob of one the
+    files git matches (`_GIT_PATHSPEC`, `pathspec_regex`); the directory a `cd` moves to is where
+    a command runs, not a name of what it reads (`_MOVES_TO`).
     A name that follows a backslash in a string is no path (`_escaped`), nor one a shell `echo`
     or `printf` only prints (`_said`)."""
     scripts: set[str] = set()
@@ -3015,12 +3056,36 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
     if kind == "shell":
         body = executed(text)
         said = _said(body)
+
+        def named(at: int) -> bool:
+            return not _escaped(body, at, shell=True) and not said[at]
+
+        def moves_to(at: int) -> bool:
+            return bool(_MOVES_TO.search(body[body.rfind("\n", 0, at) + 1:at]))
+
         for m in _PATH.finditer(body):
-            if not _escaped(body, m.start(), shell=True) and not said[m.start()]:
+            if named(m.start()):
                 take(_ROOT_VARS.sub("", m.group(0)), True)
         for m in _SIBLING.finditer(body):
-            if not _escaped(body, m.start(1), shell=True) and not said[m.start(1)]:
+            if named(m.start(1)):
                 take(m.group(1), True)
+        for m in (*_DIR_WORD.finditer(body), *_ROOT_NAME.finditer(body)):
+            if named(m.start(1)) and not moves_to(m.start()):
+                take(m.group(1), True)
+        for m in _GIT_PATHSPEC.finditer(body):
+            if not named(m.start()):
+                continue
+            for word in m.group(1).split():
+                spec = word.strip("\"'")
+                if not spec or "$" in spec or "`" in spec or spec.startswith(":"):
+                    continue
+                if any(c in spec for c in "*?["):
+                    match = pathspec_regex(posixpath.normpath(spec) if not spec.endswith("/") else spec).fullmatch
+                    for path in tree.entries:
+                        if match(path):
+                            (links if path in gitlinks else files).add(path)
+                else:
+                    take(spec.rstrip("/") or spec, True)
         return Named(scripts, files, found_dirs, links, imported)
     refs = python_runs_refs(text, runs, used)
     if refs is None:
@@ -7921,6 +7986,45 @@ def selftest() -> int:
         expect("a gate a word names leaves its lane opaque", wrec["Y"]["opaque"] != [], wrec["Y"]["opaque"])
         # Red if a quoted path of the dispatch script hides a run of another lane.
         expect("a quoted run of another lane is read as one", wrec["Q"]["opaque"] != [], wrec["Q"]["opaque"])
+    # A path a lane names that the path reader once read as no path: a directory written as a name
+    # and a slash, a git command's pathspecs, one name under a root variable; a directory a `cd`
+    # moves to, or a variable's, is no such path.
+    pr_runci = _RUNCI_FIXTURE.replace("run_layer C layer_c_app", (
+        "layer_d_dirs() {\n"
+        "    changed=\"$(grep -rln '^// From: /' deploy/ 2>/dev/null)\"\n"
+        "    listed=\"$(git ls-files --others -- docs)\"\n"
+        '    ls "$ROOT/tool" >/dev/null || return 1\n'
+        '    [[ -z "$changed$listed" ]]\n}\n'
+        "layer_g_glob() {\n    git ls-files --cached -- '*.md' >/dev/null || return 1\n}\n"
+        'layer_n_none() {\n    (cd "$ROOT/tool" && ls "$docs/" >/dev/null) || return 1\n}\n'
+        "run_layer Dd layer_d_dirs || overall=1\n"
+        "run_layer Dg layer_g_glob || overall=1\n"
+        "run_layer Dn layer_n_none || overall=1\n"
+        "run_layer C layer_c_app"))
+    pr_lanes = (("Dd", "layer_d_dirs"), ("Dg", "layer_g_glob"), ("Dn", "layer_n_none"))
+    pr_decl = _DECL_FIXTURE + "".join(f'\n[[lane]]\nid = "{i}"\nfn = "{f}"\nclass = "D"\n' for i, f in pr_lanes)
+    pr_ci = _CI_FIXTURE + "".join(f"      - run: bash scripts/run-ci.sh --layer {i}\n" for i, _ in pr_lanes)
+    with Fixture() as fxp:
+        prev = fxp.commit({**FIXTURE, RUNCI: pr_runci, lane_decl.DECL_PATH: pr_decl, WORKFLOWS[0]: pr_ci},
+                          lane_graph.FIXTURE_LINKS)
+        prec = {lane: record(fxp.root, prev, lane, env_reader=reader) for lane in ("Dd", "Dg", "Dn")}
+        pfiles = {lane: {row[0] for row in rec["inputs"]["files"]} for lane, rec in prec.items()}
+        # Red if a directory a lane names as `deploy/`, as a bare git pathspec or under `$ROOT` is left
+        # out of its key: a change there would hand the lane an earlier verdict.
+        expect("a directory a name and a slash, a pathspec or a root variable names is read",
+               {"deploy/table.json", "docs/other.md", "docs/notes/a.md", "tool/src/main.rs"} <= pfiles["Dd"],
+               sorted(pfiles["Dd"]))
+        # Red if a pathspec glob is not read as the files git matches, its `*` across a slash.
+        expect("a pathspec glob reads the files git matches",
+               {"README.md", "docs/other.md", "docs/notes/a.md"} <= pfiles["Dg"]
+               and not any(p.startswith("crates/") for p in pfiles["Dg"]), sorted(pfiles["Dg"]))
+        # Red if the directory a `cd` moves to, or a variable's `$docs/`, is read as one the lane reads.
+        expect("a directory a cd moves to or a variable holds is no path read",
+               not any(p.startswith(("tool/", "docs/")) for p in pfiles["Dn"]), sorted(pfiles["Dn"]))
+    expect("a pathspec glob is matched as git matches it",
+           bool(pathspec_regex("*.md").fullmatch("docs/notes/a.md"))
+           and bool(pathspec_regex("a[!b]c").fullmatch("axc")) and not pathspec_regex("a[!b]c").fullmatch("abc")
+           and not pathspec_regex("a.md").fullmatch("aXmd"), "pathspec_regex")
     print(f"lane_digest selftest: {cases} cases pass")
     return 0
 

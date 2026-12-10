@@ -14,8 +14,8 @@ use crate::error::Error;
 use crate::lane_decl::{self, LaneDecl};
 use crate::lane_graph::{self, Workspace};
 use crate::pyrefs::{
-    self, call_modes, escaped, path_re, root_vars_re, said, sibling_re, Names, PyOptions, PyRefs,
-    Runs, CARGO_ASKS, CARGO_READS,
+    self, call_modes, dir_word_re, escaped, path_re, root_vars_re, said, sibling_re, Names,
+    PyOptions, PyRefs, Runs, CARGO_ASKS, CARGO_READS,
 };
 use crate::runci_plan::{self, Asks, Env, Hosted, Parted, PlanError, Table};
 use indexmap::IndexMap;
@@ -588,6 +588,66 @@ fn places(base: &str, candidate: &str) -> BTreeSet<String> {
         .into_iter()
         .filter(|p| !(p.starts_with("../") || p == "." || p == ".."))
         .collect()
+}
+
+/// `_ROOT_NAME`: one name under the root a variable holds (`"$ROOT/deploy"`): [`path_re`] reads
+/// it as `ROOT/deploy`, whose only tail of two segments is itself.
+fn root_name_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(
+        &RE,
+        r"\$\{?(?:ROOT|REPO|repo|root|PWD|REPO_ROOT|repo_root)\}?/([A-Za-z0-9_.-]+)(?![A-Za-z0-9_./-])",
+    )
+}
+
+/// `_GIT_PATHSPEC`: the pathspecs of a git command: the words after its `--`.
+fn git_pathspec_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(
+        &RE,
+        r"\bgit\b(?:[ \t]+(?!--[ \t])[^\s;&|)<>]+)*?[ \t]+--[ \t]+([^\n;&|)<>]*)",
+    )
+}
+
+/// `_MOVES_TO`: a word a `cd` or `pushd` moves to: where a command runs, which names what it
+/// reads itself.
+fn moves_to_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r#"\b(?:cd|pushd)[ \t]+["']?$"#)
+}
+
+/// `pathspec_regex`: a git pathspec's glob as git matches it by default: `*` and `?` cross a
+/// slash, a `[...]` is a class (`[!...]` its complement), every other character is itself.
+pub fn pathspec_regex(spec: &str) -> Re {
+    let chars: Vec<char> = spec.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let close = (c == '[')
+            .then(|| (i + 2..chars.len()).find(|&j| chars[j] == ']'))
+            .flatten();
+        if c == '*' {
+            out.push_str(".*");
+        } else if c == '?' {
+            out.push('.');
+        } else if let Some(j) = close {
+            let body: String = chars[i + 1..j].iter().collect();
+            let neg = body.starts_with('!');
+            let body = if neg { &body[1..] } else { &body[..] };
+            out.push('[');
+            if neg {
+                out.push('^');
+            }
+            out.push_str(&body.replace('\\', "\\\\").replace('^', "\\^"));
+            out.push(']');
+            i = j;
+        } else {
+            out.push_str(&pyre::escape(&c.to_string()));
+        }
+        i += 1;
+    }
+    Re::new(&out, pyre::S)
 }
 
 fn take(b: &Base, named: &mut Named, base: &str, candidate: &str, runs: bool) {
@@ -1464,6 +1524,61 @@ impl Digester {
             for m in sibling_re().finditer(&body) {
                 if !escaped(&body, m.start(), true) && !said[m.start()] {
                     take(b, &mut named, base, m.g(1), true);
+                }
+            }
+            let moves_to = |at: usize| {
+                let line = body[..at].rfind('\n').map_or(0, |k| k + 1);
+                moves_to_re().search(&body[line..at]).is_some()
+            };
+            for m in dir_word_re()
+                .finditer(&body)
+                .into_iter()
+                .chain(root_name_re().finditer(&body))
+            {
+                let at = m.span(1).map_or(m.start(), |s| s.0);
+                if !escaped(&body, at, true) && !said[at] && !moves_to(m.start()) {
+                    take(b, &mut named, base, m.g(1), true);
+                }
+            }
+            for m in git_pathspec_re().finditer(&body) {
+                if escaped(&body, m.start(), true) || said[m.start()] {
+                    continue;
+                }
+                for word in m.g(1).split_whitespace() {
+                    let spec = py::strip_chars(word, "\"'");
+                    if spec.is_empty()
+                        || spec.contains('$')
+                        || spec.contains('\x60')
+                        || spec.starts_with(':')
+                    {
+                        continue;
+                    }
+                    if spec.contains(['*', '?', '[']) {
+                        let pattern = if spec.ends_with('/') {
+                            spec.to_string()
+                        } else {
+                            py::normpath(spec)
+                        };
+                        let matcher = pathspec_regex(&pattern);
+                        for path in b.tree.entries().keys() {
+                            if matcher.fullmatch(path).is_some() {
+                                if b.gitlinks.contains_key(path) {
+                                    named.links.insert(path.clone());
+                                } else {
+                                    named.files.insert(path.clone());
+                                }
+                            }
+                        }
+                    } else {
+                        let trimmed = spec.trim_end_matches('/');
+                        take(
+                            b,
+                            &mut named,
+                            base,
+                            if trimmed.is_empty() { spec } else { trimmed },
+                            true,
+                        );
+                    }
                 }
             }
             return named;

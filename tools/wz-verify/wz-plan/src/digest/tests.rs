@@ -3043,3 +3043,115 @@ fn digest_a_word_a_cargo_call_or_a_gate_run_computes_is_read_not_left_out() {
     // Red if a quoted path of the dispatch script hides a run of another lane.
     assert!(!q.is_empty(), "a quoted run of another lane is read as one");
 }
+
+#[test]
+fn digest_a_directory_a_slash_a_pathspec_or_a_root_variable_names_is_read() {
+    let reading = |_: Option<&str>| {
+        [
+            ("rustc", "rustc 1.0.0 (fixture)"),
+            ("cargo", "cargo 1.0.0"),
+            ("cc", "cc"),
+            ("python", "Python 3"),
+            ("machine", "m1"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect::<Machine>()
+    };
+    let reader: EnvReader = &reading;
+    let lanes = [
+        ("Dd", "layer_d_dirs"),
+        ("Dg", "layer_g_glob"),
+        ("Dn", "layer_n_none"),
+    ];
+    let runci = RUNCI_FIXTURE.replace(
+        "run_layer C layer_c_app",
+        concat!(
+            "layer_d_dirs() {\n",
+            "    changed=\"$(grep -rln '^// From: /' deploy/ 2>/dev/null)\"\n",
+            "    listed=\"$(git ls-files --others -- docs)\"\n",
+            "    ls \"$ROOT/tool\" >/dev/null || return 1\n",
+            "    [[ -z \"$changed$listed\" ]]\n}\n",
+            "layer_g_glob() {\n    git ls-files --cached -- '*.md' >/dev/null || return 1\n}\n",
+            "layer_n_none() {\n    (cd \"$ROOT/tool\" && ls \"$docs/\" >/dev/null) || return 1\n}\n",
+            "run_layer Dd layer_d_dirs || overall=1\n",
+            "run_layer Dg layer_g_glob || overall=1\n",
+            "run_layer Dn layer_n_none || overall=1\n",
+            "run_layer C layer_c_app",
+        ),
+    );
+    let decl = lanes.iter().fold(DECL_FIXTURE.to_string(), |acc, (id, f)| {
+        acc + &format!("\n[[lane]]\nid = \"{id}\"\nfn = \"{f}\"\nclass = \"D\"\n")
+    });
+    let ci = lanes.iter().fold(CI_FIXTURE.to_string(), |acc, (id, _)| {
+        acc + &format!("      - run: bash scripts/run-ci.sh --layer {id}\n")
+    });
+    let mut files = fixture();
+    for (path, text) in [
+        (RUNCI, runci.as_str()),
+        (lane_decl::DECL_PATH, decl.as_str()),
+        (WORKFLOW, ci.as_str()),
+    ] {
+        files
+            .iter_mut()
+            .find(|(p, _)| p == path)
+            .expect("a fixture file")
+            .1 = text.to_string();
+    }
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let fx = Fixture::new();
+    let first = fx.commit(&first_files, &links);
+    let mut dg = Digester::new(fx.root());
+    let mut files_for = |lane: &str| -> Vec<String> {
+        let rec = dg
+            .record(&first, lane, Some(reader), None)
+            .expect("a record");
+        files_of(&rec)
+    };
+    let has = |files: &[String], p: &str| files.iter().any(|f| f == p);
+    let d = files_for("Dd");
+    // Red if a directory a lane names as `deploy/`, as a bare git pathspec or under `$ROOT` is left
+    // out of its key: a change there would hand the lane an earlier verdict.
+    assert!(
+        [
+            "deploy/table.json",
+            "docs/other.md",
+            "docs/notes/a.md",
+            "tool/src/main.rs"
+        ]
+        .iter()
+        .all(|p| has(&d, p)),
+        "a directory a name and a slash, a pathspec or a root variable names is read: {d:?}"
+    );
+    let g = files_for("Dg");
+    // Red if a pathspec glob is not read as the files git matches, its `*` across a slash.
+    assert!(
+        ["README.md", "docs/other.md", "docs/notes/a.md"]
+            .iter()
+            .all(|p| has(&g, p))
+            && !g.iter().any(|p| p.starts_with("crates/")),
+        "a pathspec glob reads the files git matches: {g:?}"
+    );
+    let n = files_for("Dn");
+    // Red if the directory a `cd` moves to, or a variable's `$docs/`, is read as one the lane reads.
+    assert!(
+        !n.iter()
+            .any(|p| p.starts_with("tool/") || p.starts_with("docs/")),
+        "a directory a cd moves to or a variable holds is no path read: {n:?}"
+    );
+}
+
+#[test]
+fn digest_a_pathspec_glob_is_matched_as_git_matches_it() {
+    // Red if `*` stops at a slash, a `[!...]` class is not a complement, or a dot is a wildcard.
+    assert!(pathspec_regex("*.md")
+        .fullmatch("docs/notes/a.md")
+        .is_some());
+    assert!(pathspec_regex("a[!b]c").fullmatch("axc").is_some());
+    assert!(pathspec_regex("a[!b]c").fullmatch("abc").is_none());
+    assert!(pathspec_regex("a.md").fullmatch("aXmd").is_none());
+}
