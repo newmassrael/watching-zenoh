@@ -10,13 +10,16 @@ the session waiting for a link's room.
 
 Beside each row of the session's tables (key expressions, entities, write filters) the tables
 keep the faces the row was told to, tagged by the row's generation so a slot taken again starts
-told to none (`wz-session-core`, `session_tables/told.rs`, `ToldRows`). Beside them, a store
-of the retractions owed (`OWED_RETRACTIONS`, sixteen in the cooperative engine), each with the
-faces it is owed to, and a mark of the faces that may be owed something. Every other form keeps
-none of it (`Untold`, zero bytes) and tells each change as it is made.
+told to none (`wz-session-core`, `session_tables/told.rs`, `ToldRows`). A row told to a face
+keeps its slot past its going (`RawSlots::keep` in `slot_map.rs`): it leaves every lookup and
+its callback is let go of as any row's, but no row takes the slot and its generation stays, so
+its told set still names the faces its retraction is owed to, and what that retraction says is
+kept beside the set. Beside them, a mark of the faces that may be owed something. Every other
+form keeps none of it (`Untold`, zero bytes) and tells each change as it is made.
 
 What a face is owed is read off this state, not kept as copies of messages: a declaration that
-stands and was not told to the face, and a retraction owed to it. One reading gives the order
+stands and was not told to the face, and a retraction of a row that went while the face was told
+it, the told set less what stands. One reading gives the order
 (`SessionTables::next_owed`): the retractions first, in the order the rows went, then the
 declarations in the tables' order. So a key declared again after a retraction is told under its
 new id after the old id's retraction, and an entity's retraction goes before that of the key
@@ -25,10 +28,12 @@ expression its going let go of.
 ## 2. A change marks; one writer writes
 
 A decision changes the rows and marks what it changed: a declaration marks every face as maybe
-owed it; a row that goes is owed, as a debt, to the faces it was told to and to no other
-(`SessionTables::owe_retraction`). A declaration retracted before any face was told it is owed
-to none: no face is sent a retraction of an id it never held. A redeclaration owes every face the
-row again (`tell_again`).
+owed it; a row that goes is owed to the faces it was told to and to no other, marked with the
+order of its going, as the tables take it out (`SessionTables::owe_retraction`, called by the
+undeclarations of each table), and the engine names what the retraction says beside its id
+(`name_retraction`). A declaration retracted before any face was told it is owed to none and
+its slot is free at once: no face is sent a retraction of an id it never held. A redeclaration
+owes every face the row again (`tell_again`).
 
 One writer writes a face what it is owed (`wz-session-control`, `owed.rs`, `write_owed`;
 `Replays::tell_owed` in the engine), one change at a time, each asking the face's link for room
@@ -51,18 +56,19 @@ A refusal by a link excludes its face where a refusal excludes (`declaration-ref
 and ends a paced turn as a refused turn does; a client's one link refusing a declaration the
 operation fails whole fails it whole.
 
-## 3. A retraction past the store ends the link it is owed to
+## 3. Every retraction is held by the slot of its row
 
 A retraction cannot be refused: most undeclarations come from a drop, which has no caller to
-answer and has already let go of the callback's context. So its local effect is made at once,
-whatever the store holds. Where the store has no room for its debt, the debt is not kept and the
-faces it was owed to are lost (`take_lost`): their links are ended, and each comes up again told
-nothing, its peer holding what a new link's peer holds and told what stands by its replay. This
-adds no policy of its own: it is the path a lost link already takes. A client's session holds
-one link, so it ends with it.
+answer and has already let go of the callback's context. So its local effect is made at once, and
+what its peers are owed is held by the slot its row keeps until every face told the row took the
+retraction (`hold_told_slot`), when the slot is let go of. A face whose link ends holds nothing
+from then on (`forget_told`), so the slots held only for it are let go of too. The retractions
+owed are as many as the tables' rows at most, and none is ever dropped or ends a link for want of
+a place to keep it.
 
-No declaration is refused for want of room, and no change is answered as written and then
-dropped unseen.
+What this costs is a table's room: a table whose slots wait on retractions refuses the next row
+as a full table does, at the declaration, with the refusal a full table answers. No declaration
+made is answered as written and then dropped unseen.
 
 ## 4. One body
 
