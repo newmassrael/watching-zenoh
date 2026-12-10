@@ -11191,23 +11191,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`Self::tell_owed_on`). A place another send holds is waited for where `wait` says so, and
     /// otherwise left to that send, which writes the face what it is owed before its own leg
     /// (`Self::write_leg_on`): what the read of a face does, looking again at its next turn, so no
-    /// read waits on a send. Whether the place was held and left.
+    /// read waits on a send. How the place was found: lent and written, holding no link, or held
+    /// and left.
     #[cfg(wz_plans)]
     #[inline(never)]
-    fn write_told_of(&self, at: usize, wait: bool) -> bool {
+    fn write_told_of(&self, at: usize, wait: bool) -> Lend<()> {
         let Some(face) = self.direct.get(at) else {
-            return false;
+            return Lend::Empty;
         };
         let step =
             OnThisThread(|actions: &LinkHandle<C, SinkOf<L>>| self.tell_owed_on(at, actions));
         if wait {
-            let _ = face.lend_actions(move |actions| OnThisThread(step.get()(actions)));
-            return false;
+            return match face.lend_actions(move |actions| OnThisThread(step.get()(actions))) {
+                Some(_) => Lend::Lent(()),
+                None => Lend::Empty,
+            };
         }
-        matches!(
-            face.try_lend_actions(move |actions| OnThisThread(step.get()(actions))),
-            Lend::Held
-        )
+        match face.try_lend_actions(move |actions| OnThisThread(step.get()(actions))) {
+            Lend::Lent(_) => Lend::Lent(()),
+            Lend::Empty => Lend::Empty,
+            Lend::Held => Lend::Held,
+        }
+    }
+
+    /// An operation's write to the face it decided for found the face's place holding no link:
+    /// the link went between the decision and the write, and nothing was written.
+    #[cfg(wz_plans)]
+    #[inline(always)]
+    fn wrote_off_link(&self) {
+        #[cfg(test)]
+        self.takes.writes_off_link.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Write each face of `owing` what it is owed of the declarations before a plan's legs
@@ -11217,14 +11230,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn write_told_before_legs(&self, owing: &super::ToldFaces) {
         let mut held = super::ToldFaces::NONE;
-        for at in 0..self.direct.len() {
-            if owing.has(at) && self.write_told_of(at, false) {
-                held.set(at);
+        for at in (0..self.direct.len()).filter(|&at| owing.has(at)) {
+            match self.write_told_of(at, false) {
+                Lend::Held => {
+                    held.set(at);
+                }
+                Lend::Empty => self.wrote_off_link(),
+                Lend::Lent(()) => {}
             }
         }
-        for at in 0..self.direct.len() {
-            if held.has(at) {
-                let _ = self.write_told_of(at, true);
+        for at in (0..self.direct.len()).filter(|&at| held.has(at)) {
+            if matches!(self.write_told_of(at, true), Lend::Empty) {
+                self.wrote_off_link();
             }
         }
     }
@@ -12772,8 +12789,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.leg_refused(face, at, slot.at(), refused);
             }
         } else {
-            #[cfg(test)]
-            self.takes.writes_off_link.fetch_add(1, Ordering::Relaxed);
+            self.wrote_off_link();
         }
         // Told once its entry is written: an entry left for room is told by the write that sends
         // it, and the entries a write of part of the leg sent are no more the leg's. An entry the
