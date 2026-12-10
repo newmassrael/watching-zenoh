@@ -173,10 +173,14 @@ tests).
   `netns_fixture_exec`, and fails unless the child ran exactly one test and passed it. A `skip:`
   line counts as not passed, the rule `rerun_tests_inside` already holds. The outer call then
   returns `RanInChild`, and the test returns without running its body a second time.
-- **A stack of its own has no route out**, so what a recipe fetches is made before it. Inside a
-  network (`WZ_NET_FIXTURE` set) a store fixture that is missing is a failure that names the
-  door's list, and a fixture cargo builds from this tree (store `cargo`) builds offline
-  (`CARGO_NET_OFFLINE`), from the tree and the local registry, so it is not listed.
+- **A stack of its own has no route out**, so what a recipe fetches is made before it. A fixture
+  whose recipe reaches past the machine says so (`fetches = true`, held to the recipe's text by
+  `fixtures.py --check`: zenoh-c's download, zenohd's clone). Inside a network (`WZ_NET_FIXTURE`
+  set) a missing one is a failure that names where it is made: the door's list, or in the base
+  network the lane's `_runci_fixture` leg. A recipe that builds from the tree and its submodules
+  (zenoh-pico, the SCE) runs inside a network as anywhere, and a fixture cargo builds from this
+  tree (store `cargo`) builds offline (`CARGO_NET_OFFLINE`), from the tree and the local
+  registry; neither is listed.
 - **The stack has its own `/sys`.** The sandbox mounts a sysfs of its network namespace, so a
   test that lists the host's devices (`/sys/class/net`) sees the stack's (`wzhost0`), not the
   machine's. A `--net` fixture whose mount fails exits 4; a plain sandbox only warns.

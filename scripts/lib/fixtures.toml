@@ -28,6 +28,9 @@
 #   it makes. A variable is one or the other.
 # products: tree paths (relative to the artifact root) a consumer reads; each is linked to the
 #   entry's copy. A recipe that does not make one of them has failed.
+# fetches: true when the recipe reaches past the machine (curl, wget, git clone or fetch): it cannot
+#   run inside a network fixture, whose stack reaches nothing past itself, so a test there finds it
+#   made or fails saying where to make it. Held to the recipe script's text (`fixtures.py --check`).
 
 schema = "wz-fixtures/1"
 
@@ -65,6 +68,7 @@ products = [
 [[fixture]]
 name = "zenoh-c"
 recipe = ["bash", "scripts/install-zenoh-c.sh"]
+fetches = true
 inputs = ["scripts/install-zenoh-c.sh", "scripts/zenoh-c-oracle.pin", "scripts/lib/artifact-root.sh"]
 env = ["ZENOH_C_VERSION", "WZ_ZENOH_C_SHA256", "WZ_ZENOH_C_SOURCE_SHA256"]
 passes = ["WZ_ZENOH_C_ARCHIVE", "WZ_ZENOH_C_SOURCE", "https_proxy", "HTTPS_PROXY", "http_proxy",
@@ -99,6 +103,7 @@ products = ["target/zenoh-c-unstable"]
 name = "zenohd"
 store = "oracle"
 recipe = ["bash", "scripts/build-zenohd.sh"]
+fetches = true
 inputs = [
     "scripts/build-zenohd.sh",
     "scripts/lib/artifact-root.sh",
@@ -115,6 +120,7 @@ products = ["target/zenohd/zenohd"]
 name = "zenohd-unixpipe"
 store = "oracle"
 recipe = ["env", "ZENOHD_UNIXPIPE=1", "bash", "scripts/build-zenohd.sh"]
+fetches = true
 inputs = [
     "scripts/build-zenohd.sh",
     "scripts/lib/artifact-root.sh",
@@ -130,6 +136,7 @@ products = ["target/zenohd-unixpipe/zenohd"]
 name = "zenohd-vsock"
 store = "oracle"
 recipe = ["env", "ZENOHD_VSOCK=1", "bash", "scripts/build-zenohd.sh"]
+fetches = true
 inputs = [
     "scripts/build-zenohd.sh",
     "scripts/lib/artifact-root.sh",
@@ -145,6 +152,7 @@ products = ["target/zenohd-vsock/zenohd"]
 name = "zenohd-shm"
 store = "oracle"
 recipe = ["env", "ZENOHD_SHM=1", "bash", "scripts/build-zenohd.sh"]
+fetches = true
 inputs = [
     "scripts/build-zenohd.sh",
     "scripts/lib/artifact-root.sh",
@@ -160,6 +168,7 @@ products = ["target/zenohd-shm/zenohd"]
 name = "zenohd-stats"
 store = "oracle"
 recipe = ["env", "ZENOHD_STATS=1", "bash", "scripts/build-zenohd.sh"]
+fetches = true
 inputs = [
     "scripts/build-zenohd.sh",
     "scripts/lib/artifact-root.sh",

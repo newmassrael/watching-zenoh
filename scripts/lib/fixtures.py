@@ -88,6 +88,14 @@ STORES = ("fixtures", "oracle", "cargo")
 #: The stores whose recipe keeps the product itself and puts it in the tree.
 SELF_KEPT = ("oracle", "cargo")
 REQUIRED = ("name", "recipe", "inputs")
+#: A recipe that reaches past the machine (a download, a clone) says so with `fetches = true`: it
+#: cannot run inside a network fixture, whose stack reaches nothing past itself, and a recipe that
+#: builds from the tree and its submodules can. The declaration is held to the recipe's own text
+#: (`fetch_problem`), so neither side can say one thing while the script does another.
+FLAGS = ("fetches",)
+#: A line of a recipe script that reaches past the machine: a command, not a message naming one.
+FETCH_COMMAND = re.compile(
+    r"^[ \t]*(?:if[ \t]+(?:![ \t]+)?)?(?:curl|wget|git(?:[ \t]+-C[ \t]+\S+)?[ \t]+(?:clone|fetch))\b", re.M)
 
 
 class FixtureError(Exception):
@@ -110,6 +118,7 @@ class Fixture:
     # declaration cannot name (the oracle store's entry; a cargo build whose directory is named by
     # the caller's choices): the resolver its consumers ask, so the fixture and they read one place.
     locate: tuple[str, ...] = ()
+    fetches: bool = False
 
 
 def _relative(path: str, what: str) -> str:
@@ -135,7 +144,7 @@ def parse(text: str) -> dict[str, Fixture]:
     _networks(doc)
     for table in doc.get("fixture", []):
         name = table.get("name")
-        extra = set(table) - set(FIELDS)
+        extra = set(table) - set(FIELDS) - set(FLAGS)
         if extra:
             raise FixtureError(f"fixture {name!r} has keys the declaration does not define: {sorted(extra)}")
         missing = [f for f in REQUIRED if f not in table]
@@ -154,6 +163,9 @@ def parse(text: str) -> dict[str, Fixture]:
             if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
                 raise FixtureError(f"fixture {name!r}: {field} must be a list of non-empty strings")
             lists[field] = tuple(value)
+        fetches = table.get("fetches", False)
+        if not isinstance(fetches, bool):
+            raise FixtureError(f"fixture {name!r}: fetches must be true or false")
         if not lists["recipe"]:
             raise FixtureError(f"fixture {name!r} has an empty recipe")
         if lists["locate"] and store not in SELF_KEPT:
@@ -185,7 +197,7 @@ def parse(text: str) -> dict[str, Fixture]:
             if product in owner:
                 raise FixtureError(f"{product} is a product of both {owner[product]!r} and {name!r}")
             owner[product] = name
-        out[name] = Fixture(name=name, store=store, **lists)
+        out[name] = Fixture(name=name, store=store, fetches=fetches, **lists)
     for fx in out.values():
         for needed in fx.requires:
             if needed not in out:
@@ -686,7 +698,10 @@ def ensure_in_tree(fx: Fixture, checkout: Path, environ: dict[str, str], log, ou
     except OSError as e:
         raise FixtureError(f"the recipe of {fx.name} ({' '.join(fx.recipe)}) did not start: {e}") from e
     if rc != 0:
-        raise FixtureError(f"the recipe of {fx.name} ({' '.join(fx.recipe)}) exited {rc}; its output is above")
+        why = f"the recipe of {fx.name} ({' '.join(fx.recipe)}) exited {rc}; its output is above"
+        if environ.get(NET_FIXTURE_ENV) and fx.fetches:
+            why += "; " + _unreachable(fx.name, environ[NET_FIXTURE_ENV])
+        raise FixtureError(why)
     if fx.locate:
         return _located(fx, checkout, environ, log, host)
     paths = [artifact_root.artifact(p, environ, checkout) for p in fx.products]
@@ -734,15 +749,31 @@ def ensure(name: str, host: Host, checkout: Path = CHECKOUT, environ: dict[str, 
     return _ensure_one(fx, checkout, environ, log, out, host, fixtures)
 
 
-def _unreachable_store(name: str, key: str, network: str) -> str:
-    """Why a store fixture cannot be made from inside `network`, and where it is made instead."""
+def fetch_problem(fx: Fixture, script: str | None, text: str | None) -> str | None:
+    """What is wrong between `fx`'s `fetches` and its recipe script's text (None when the
+    recipe runs no script of the tree, or the script is not there to read)."""
+    if script is None or text is None:
+        return None
+    line = FETCH_COMMAND.search(text)
+    if line and not fx.fetches:
+        return (f"{fx.name}: its recipe {script} reaches past the machine ({line.group(0).strip()}) "
+                "and the fixture does not declare `fetches = true`")
+    if fx.fetches and not line:
+        return (f"{fx.name}: declares `fetches = true` and its recipe {script} runs no curl, wget, "
+                "git clone or git fetch")
+    return None
+
+
+def _unreachable(name: str, network: str) -> str:
+    """Why a fixture whose recipe fetches cannot be made from inside `network`, and where it is
+    made instead."""
     where = (f"the lane runs every test in the {BASE_NETWORK} network: make {name} before its tests, "
              f"with a leg of the lane that ensures it (`_runci_fixture {name}`)"
              if network == BASE_NETWORK else
              f"name {name} among the fixtures of the test's enter_network call, which makes them "
              "before the network is built")
-    return (f"{name} (key {key}) is not in the store, and this process runs in the {network} "
-            f"network, which reaches nothing a recipe fetches: {where}")
+    return (f"its recipe fetches (`fetches` of scripts/lib/fixtures.toml), and this process runs "
+            f"in the {network} network, which reaches nothing past its stack: {where}")
 
 
 def _ensure_one(fx: Fixture, checkout: Path, environ: dict[str, str], log, out, host: Host,
@@ -756,8 +787,9 @@ def _ensure_one(fx: Fixture, checkout: Path, environ: dict[str, str], log, out, 
     with locked(base / f"{key}.lock", log):
         if _read(entry / COMPLETE) == key:
             log(f"fixtures: {fx.name} (key {key}) is in the store at {entry}")
-        elif environ.get(NET_FIXTURE_ENV):
-            raise FixtureError(_unreachable_store(fx.name, key, environ[NET_FIXTURE_ENV]))
+        elif environ.get(NET_FIXTURE_ENV) and fx.fetches:
+            raise FixtureError(f"{fx.name} (key {key}) is not in the store, and "
+                               + _unreachable(fx.name, environ[NET_FIXTURE_ENV]))
         else:
             build(fx, checkout, environ, entry, manifest, key, log, sys.stderr if out is None else out,
                   host, fixtures)
@@ -797,6 +829,11 @@ def check(host: Host, decl: Path = DECL, checkout: Path = CHECKOUT) -> list[str]
         script = next((w for w in fx.recipe if w.endswith((".sh", ".py"))), None)
         if script and script not in fx.inputs:
             problems.append(f"{fx.name}: its recipe runs {script}, which is not one of its inputs")
+        recipe_file = checkout / script if script else None
+        fetch = fetch_problem(fx, script, recipe_file.read_text(encoding="utf-8")
+                              if recipe_file is not None and recipe_file.is_file() else None)
+        if fetch:
+            problems.append(fetch)
         for read in sorted({m for w in fx.locate for m in re.findall(r"scripts/[\w./-]+\.(?:sh|py)", w)}):
             if read not in fx.inputs:
                 problems.append(f"{fx.name}: its locate command reads {read}, which is not one of "
@@ -922,6 +959,8 @@ def selftest() -> int:
         return 0
 
     def oracle_recipe(cwd: Path, env: dict[str, str]) -> int:
+        if env.get("FX_FAIL"):
+            return 6
         if env.get("FX_SKIP_PRODUCT"):
             return 0
         root = Path(env.get("WZ_ARTIFACT_ROOT") or cwd)
@@ -1033,8 +1072,10 @@ def selftest() -> int:
         go(env)
         expect(made.is_symlink(), "a directory left in the tree was not replaced by the link")
 
-        # Inside a network fixture a hit is served as anywhere, and a miss is refused with the call
-        # that makes the fixture before the network: the network reaches nothing a recipe fetches.
+        # Inside a network fixture a hit is served as anywhere, and a miss of a fixture whose recipe
+        # fetches is refused with the call that makes it before the network: the network reaches
+        # nothing past its stack.
+        decl.write_text(_DECL.replace('name = "fx"', 'name = "fx"\nfetches = true'))
         in_net = {**env, NET_FIXTURE_ENV: "multicast-loopback"}
         expect(go(in_net) == entry and n_runs() == 1, "a hit inside a network fixture was not served")
         (tree / "recipe-input.txt").write_text("net\n")
@@ -1054,6 +1095,7 @@ def selftest() -> int:
             expect("_runci_fixture" in str(e) and "enter_network" not in str(e),
                    f"a miss inside the base network does not name the lane's leg: {e}")
         expect(n_runs() == 1, "a miss inside the base network ran the recipe")
+        decl.write_text(_DECL)
 
         # Each input moves the key: a tracked input, the submodule's state, a declared variable.
         (tree / "recipe-input.txt").write_text("two\n")
@@ -1328,6 +1370,43 @@ def selftest() -> int:
         ensure("fx", host, mine, env, mine / "fixtures.toml", log=messages.append, out=quiet)
         expect((shared / "fx-made").is_symlink(),
                "a directory no other worktree reads was not replaced by the link")
+
+        # A recipe that builds from the tree alone runs inside a network as anywhere: a miss in the
+        # base network every test of a lane runs in is built there.
+        (tree / "recipe-input.txt").write_text("offline\n")
+        before = n_runs()
+        built = go({**env, NET_FIXTURE_ENV: BASE_NETWORK})
+        expect(n_runs() == before + 1 and _read(built / COMPLETE) == built.name,
+               "a miss of a fixture that fetches nothing was refused inside the base network")
+        # A self-kept recipe that fetches and fails inside a network says why.
+        odecl.write_text(odecl.read_text().replace('name = "or"', 'name = "or"\nfetches = true'))
+        try:
+            ensure("or", host, tree, {**env, NET_FIXTURE_ENV: BASE_NETWORK, "FX_FAIL": "1"},
+                   odecl, log=messages.append, out=quiet)
+            expect(False, "a failing self-kept recipe passed")
+        except FixtureError as e:
+            expect("fetches" in str(e) and "_runci_fixture or" in str(e),
+                   f"a fetching recipe that failed inside a network does not say why: {e}")
+        # The declaration is held to the recipe's text both ways, and a message naming a fetch is
+        # not one.
+        quiet_fx = Fixture(name="q", store="fixtures", requires=(), recipe=("bash", "q.sh"), inputs=(),
+                           sources=(), tools=(), env=(), passes=(), products=("target/q",))
+        loud_fx = Fixture(**{**quiet_fx.__dict__, "fetches": True})
+        clone = "set -e\nif ! curl -sSLf https://example.invalid/x -o x; then exit 1; fi\n"
+        told = 'say "  git clone --depth 1 <the source>"\n'
+        expect(fetch_problem(quiet_fx, "q.sh", clone) is not None,
+               "a recipe that downloads passed undeclared")
+        expect(fetch_problem(loud_fx, "q.sh", told) is not None,
+               "a declared fetch whose recipe only names one in a message passed")
+        expect(fetch_problem(loud_fx, "q.sh", clone) is None and fetch_problem(quiet_fx, "q.sh", told) is None,
+               "a declaration that matches its recipe was refused")
+        expect(fetch_problem(quiet_fx, "q.sh", "  git -C src fetch --depth 1 origin v1\n") is not None,
+               "a git fetch in another directory was not read as a fetch")
+        try:
+            parse(_DECL.replace('name = "fx"', 'name = "fx"\nfetches = "yes"'))
+            expect(False, "a fetches that is not true or false was accepted")
+        except FixtureError as e:
+            expect("fetches" in str(e), f"the bad fetches is not named: {e}")
 
         # An unknown fixture is refused by name.
         try:
