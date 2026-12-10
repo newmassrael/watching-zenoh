@@ -6256,6 +6256,22 @@
       "carry_forward_bullets": [
         "Pending deterministic-test rows: pico 34, capi-c 56, capi-coop 37, session-core 21, runtime-coop 19 and others (lane flakezero); runtime-tokio 129 go with the tokio exit."
       ]
+    },
+    "Round 5088": {
+      "decision_summary": "- A declared row is refused once, before the table lock, and the RowParts stage is gone: the ask is checked and its row built in place, so the second refusal under the lock and the per-kind move and drop of the staged parts leave declare_row.",
+      "changes_bullets": [
+        "ae78dd62fd refactor(session-core): one refusal and no RowParts stage in declare_row",
+        "size register row rem-P1r measured, its design notes and the rendered README (be7caf3a57)"
+      ],
+      "verification_bullets": [
+        "size-verdict 1afeb1c8b5..ae78dd62fd: client -118 B (declare_row -176, declare_entity +58), api -1,377 B (declare_row -1,343, RowParts drop glue -223, declare_entity +188), pdef -600 B (declare_row -456, declare_entity -145); size_register_gate --render matches the README."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Folding unwritten into unmade after the lock and P1b, building the write-filter row in place, are next (lane sessionsback)."
+      ]
     }
   },
   "inventory_entries": {
