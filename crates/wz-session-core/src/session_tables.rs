@@ -4143,32 +4143,57 @@ fn undeclare_slot<P: Storage>(
     })
 }
 
+/// What the tables do once a listener's row went, read off the row before it is retired
+/// ([`SessionTables::undeclare_listener`]).
+struct ListenerGoing<Row> {
+    /// The write filter a matching listener is counted on.
+    filter: Option<WriteFilterHandle>,
+    /// The table its retraction is told as.
+    table: DeclaredTable,
+    /// The bound its kept slot counts under.
+    quota: Quota,
+    /// The row, where a reader apart from the tables was told it, and is told it again should
+    /// the row stand.
+    told: Option<core::ptr::NonNull<Row>>,
+}
+
+/// What [`undeclare_retracted`] hands back of a live row: what its caller read off the row, and
+/// the answer, `None` where the row stands.
+type UndeclaredRead<X, U, Key> = (X, Option<RetractedUndeclared<U, Key>>);
+
 /// Remove the entity `handle` names from `table`, and its holds of the declarations it names
 /// ([`undeclare_slot`]), with what its retraction names read off the row ([`Retracting`]). The
 /// row's key goes to the retraction: moved out of a row that leaves its slot now, held once more
 /// for one a call of which runs, which keeps its key in its slot until that call ends. What the
 /// caller drops is made by `into` as the answer is written, so the answer is built once, where its
-/// caller holds it, and not made again for each kind's caller.
-fn undeclare_retracted<'a, K: 'a, R, P, U>(
+/// caller holds it, and not made again for each kind's caller. What the caller reads off the row
+/// before it is retired, `before` reads in the same look, handed back with the answer whether
+/// or not the row went: `None` alone for no live row.
+fn undeclare_retracted<'a, K: 'a, R, P, U, X>(
     mut table: SlotsMut<'a, K, R>,
     keyexprs: KeyexprsMut<'_, P>,
     handle: Handle<K>,
     rules: KeyexprRules,
+    before: impl FnOnce(&R) -> X,
     into: impl FnOnce(R::Callback) -> Option<U>,
-) -> Option<RetractedUndeclared<U, P::Key>>
+) -> Option<UndeclaredRead<X, U, P::Key>>
 where
     R: RetractedEntity<Key = P::Key>,
     P: Storage,
 {
-    let read = read_row::<P, _>(keyexprs.read(), table.get(handle)?);
-    let gone = undeclare_slot::<P>(
+    let row = table.get(handle)?;
+    let going = before(row);
+    let read = read_row::<P, _>(keyexprs.read(), row);
+    let Some(gone) = undeclare_slot::<P>(
         table.raw(),
         keyexprs,
         handle.erase(),
         read.idle,
         read.holds,
         rules,
-    )?;
+    ) else {
+        return Some((going, None));
+    };
     let row = gone.freed.and_then(|place| {
         // SAFETY: the place of the row whose slot was just freed, which no take reached since;
         // the row is taken out once, leaving the `None` a free slot's row holds.
@@ -4182,14 +4207,17 @@ where
         names: read.names,
         key,
     });
-    Some(Undeclared {
-        id: read.id,
-        links: read.links,
-        taken: taken.and_then(into),
-        keyexpr: gone.keyexpr,
-        named: gone.named,
-        retraction,
-    })
+    Some((
+        going,
+        Some(Undeclared {
+            id: read.id,
+            links: read.links,
+            taken: taken.and_then(into),
+            keyexpr: gone.keyexpr,
+            named: gone.named,
+            retraction,
+        }),
+    ))
 }
 
 /// `key` as the wire carries it, by the declarations of `keyexprs` ([`SessionTables::wire_of`]).
@@ -4962,57 +4990,63 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         handle: SubscriberHandle,
         into: impl FnOnce(SubscriberCallback<F>) -> Option<U>,
     ) -> Option<RetractedUndeclared<U, P::Key>> {
-        // A listener is counted on its filter's row, read before it goes.
-        let filter = self
-            .subscriber(handle)
-            .and_then(listener_of::<F, P>)
-            .map(|listener| listener.filter);
-        // A reader apart from the tables reads a subscriber's row until it is told the row goes, so
-        // it is told before the row is retired or leaves its slot.
-        let withdrawn = <F::Published<Subscriber<F, P>> as RowsPublished<_>>::TOLD
-            && self.sample_row(handle).is_some();
-        if withdrawn {
-            self.published.withdrawn(handle.place());
-        }
-        // The table its retraction is told as, and the bound its kept slot counts under, read while
-        // the row stands.
-        let table = self.subscriber(handle).map(|row| {
-            let kind = row.callback.kind();
-            (
-                DeclaredTable::of_listener(kind),
-                Quota::of_entity(kind, row.history),
-            )
-        });
         // The answer is handed back as it was made, so it is built once, in the caller's place.
         let rules = self.keyexpr_rules;
-        let (entities, keyexprs) = self.entities_and_keyexprs();
-        let undeclared = undeclare_retracted::<_, _, P, _>(entities, keyexprs, handle, rules, into);
-        if let (Some(undeclared), Some((table, quota))) = (&undeclared, table) {
-            // The entity's retraction is owed before those of the declarations its key was named
-            // by, which its going let go of.
-            let row = DeclaredRow {
-                table,
-                row: handle.to_bits(),
-            };
-            self.owe_retraction(row, undeclared.id, quota);
-            for gone in [&undeclared.keyexpr, &undeclared.named]
-                .into_iter()
-                .flatten()
-            {
-                self.owe_keyexpr_retraction(gone);
-            }
-        }
-        if undeclared.is_some() {
-            self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
-            self.declared_epoch = self.declared_epoch.wrapping_add(1);
-            if let Some(row) = filter.and_then(|filter| self.kept_write_filter_mut(filter)) {
-                row.listeners = row.listeners.saturating_sub(1);
-            }
-        } else if withdrawn {
-            // Refused, the row stands: it is told again, so no reader misses it.
-            if let Some(row) = self.sample_row(handle).map(core::ptr::NonNull::from) {
+        let (entities, keyexprs) = (self.subscribers_lend(), self.keyexprs_lend());
+        let published = &mut self.published;
+        // What the tables do once the row went is read off the row in the one look the
+        // undeclaration takes of it, before it is retired: a read of its own would find the row's
+        // slot again.
+        let (going, undeclared) = undeclare_retracted::<_, _, P, _, _>(
+            self.subscribers.lend(entities),
+            self.keyexprs.lend(keyexprs),
+            handle,
+            rules,
+            |row| {
+                let kind = row.callback.kind();
+                // A reader apart from the tables reads a subscriber's row until it is told the
+                // row goes, so it is told before the row is retired or leaves its slot.
+                let told = (<F::Published<Subscriber<F, P>> as RowsPublished<_>>::TOLD
+                    && row.callback.samples().is_some())
+                .then(|| core::ptr::NonNull::from(row));
+                if told.is_some() {
+                    published.withdrawn(handle.place());
+                }
+                ListenerGoing {
+                    filter: listener_of::<F, P>(row).map(|listener| listener.filter),
+                    table: DeclaredTable::of_listener(kind),
+                    quota: Quota::of_entity(kind, row.history),
+                    told,
+                }
+            },
+            into,
+        )?;
+        let Some(gone) = &undeclared else {
+            // Refused, the row stands where it was read: it is told again, so no reader misses
+            // it.
+            if let Some(row) = going.told {
                 self.published.written(handle.place(), row);
             }
+            return None;
+        };
+        // The entity's retraction is owed before those of the declarations its key was named by,
+        // which its going let go of.
+        let row = DeclaredRow {
+            table: going.table,
+            row: handle.to_bits(),
+        };
+        self.owe_retraction(row, gone.id, going.quota);
+        for keyexpr in [&gone.keyexpr, &gone.named].into_iter().flatten() {
+            self.owe_keyexpr_retraction(keyexpr);
+        }
+        self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
+        self.declared_epoch = self.declared_epoch.wrapping_add(1);
+        // A listener is counted on its filter's row.
+        if let Some(row) = going
+            .filter
+            .and_then(|filter| self.kept_write_filter_mut(filter))
+        {
+            row.listeners = row.listeners.saturating_sub(1);
         }
         undeclared
     }
@@ -7604,16 +7638,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     fn keyexprs_mut(&mut self) -> KeyexprsMut<'_, P> {
         let lend = self.keyexprs_lend();
         self.keyexprs.lend(lend)
-    }
-
-    /// The one table of entities and the key expression declarations, both to change: what an
-    /// undeclaration takes its row out of and lets go of its key's holds in.
-    fn entities_and_keyexprs(&mut self) -> (SubscribersMut<'_, F, P>, KeyexprsMut<'_, P>) {
-        let (entities, keyexprs) = (self.subscribers_lend(), self.keyexprs_lend());
-        (
-            self.subscribers.lend(entities),
-            self.keyexprs.lend(keyexprs),
-        )
     }
 
     /// The subscribers.

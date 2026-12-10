@@ -449,6 +449,31 @@ estimate = [40, 80]
 measured = ["pico-client-coop-nostd=-110", "pico-api-coop-nostd=-311"]
 
 [[step]]
+id = "rem-U1"
+title = "a listener's row read once as it is undeclared"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+status = "branch"
+branch = "sessionsback-u1-1210"
+families = ["declare"]
+cases = ["pico-client-coop-nostd", "pico-api-coop-nostd"]
+owner = "sessionsback"
+estimate = [150, 300]
+measured = ["pico-client-coop-nostd=-359", "pico-api-coop-nostd=+38"]
+
+[[step]]
+id = "cfg-L1"
+title = "one session config the runtime holds, each link borrowing it"
+design = "docs/size/steps/one-session-config.md"
+section = "2"
+status = "not-started"
+families = ["open-close", "peers"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [250, 450]
+after = ["rem-U1"]
+
+[[step]]
 id = "rem-P6"
 title = "the tell and the replay one walk over the face rows"
 design = "docs/design/sessions-remainder.md"
