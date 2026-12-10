@@ -58,6 +58,7 @@
 //! same on every host.
 
 // The sessions are driven by the program on its own time over the program's transport.
+#![cfg(feature = "link-tcp")]
 #![cfg(all(
     feature = "peer",
     feature = "query",
@@ -142,7 +143,6 @@ unsafe fn get_once(
 /// A pico session's own `z_get` does not reach its own queryable, and the same
 /// queryable does answer a real peer.
 #[test]
-#[cfg(feature = "link-tcp")]
 fn a_pico_sessions_own_get_does_not_reach_its_own_queryable() {
     let _program = crate::programs::admit();
     let world = World::new();

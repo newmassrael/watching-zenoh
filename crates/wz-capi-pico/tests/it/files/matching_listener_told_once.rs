@@ -14,6 +14,7 @@
 //! `model_sessions.rs`'s, under the model checker.
 
 // The sessions are driven by the program on its own time over the program's transport.
+#![cfg(feature = "link-tcp")]
 #![cfg(all(
     feature = "peer",
     feature = "app-transport",
@@ -110,7 +111,6 @@ unsafe fn matching_now(publisher: &z_owned_publisher_t) -> bool {
 /// A listener declared on a publisher that already matches is told `true`, once: the match is
 /// reported as the listener registers, and nothing after it says the same again.
 #[test]
-#[cfg(feature = "link-tcp")]
 fn a_listener_declared_on_a_match_is_told_once() {
     let _program = crate::programs::admit();
     let world = World::new();

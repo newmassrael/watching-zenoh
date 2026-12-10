@@ -17,6 +17,7 @@
 //! end its stream), the session's open returns, and the session does not dial the node again
 //! while that link holds it.
 
+#![cfg(feature = "link-tcp")]
 #![cfg(all(feature = "peer", feature = "multi-thread", feature = "unstable-api"))]
 
 use std::ffi::CString;
@@ -183,7 +184,6 @@ fn dialled_within(listener: &TcpListener, within: Duration) -> usize {
 }
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn a_link_up_from_a_node_that_keeps_its_first_is_kept_and_its_dial_not_redialled() {
     let _program = crate::programs::admit();
     let node_port = TcpListener::bind("127.0.0.1:0").expect("the node's port");

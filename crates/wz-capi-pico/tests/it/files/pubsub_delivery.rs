@@ -17,6 +17,7 @@
 //! same on every host.
 
 // The sessions are driven by the program on its own time over the program's transport.
+#![cfg(feature = "link-tcp")]
 #![cfg(all(
     feature = "peer",
     feature = "advanced",
@@ -106,7 +107,6 @@ unsafe fn config() -> z_owned_config_t {
 }
 
 /// An acceptor and a dialer of `world`, the dialer's link up.
-#[cfg(feature = "link-tcp")]
 unsafe fn pair(world: &World, streams: &Arc<Streams>) -> (Node, Node) {
     let acceptor = streams.open_listening(world, &mut config());
     let dialer = streams.open_dialling(world, &mut config());
@@ -161,7 +161,6 @@ unsafe fn subscribe(
 }
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn subscriber_receives_publish() {
     let _program = crate::programs::admit();
     let world = World::new();
@@ -263,7 +262,6 @@ unsafe extern "C" fn on_drop_flag(ctx: *mut c_void) {
 }
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn publish_from_subscriber_callback_delivers_echo() {
     let _program = crate::programs::admit();
     let world = World::new();

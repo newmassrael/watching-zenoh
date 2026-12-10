@@ -29,6 +29,7 @@
 //! same on every host.
 
 // The sessions are driven by the program on its own time over the program's transport.
+#![cfg(feature = "link-tcp")]
 #![cfg(all(
     feature = "peer",
     feature = "advanced",
@@ -113,7 +114,6 @@ unsafe fn config() -> z_owned_config_t {
 }
 
 /// Two sessions of `world`: a listener and a dialler, each with its link up.
-#[cfg(feature = "link-tcp")]
 unsafe fn connected_pair(world: &World, streams: &Arc<Streams>) -> (Node, Node) {
     let listener = streams.open_listening(world, &mut config());
     let dialler = streams.open_dialling(world, &mut config());
@@ -237,7 +237,6 @@ fn lent_words(samples: usize) -> Vec<u64> {
 }
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn lent_bytes_sized_for_the_history_deliver_it_whole_and_in_order() {
     let _program = crate::programs::admit();
     unsafe {
@@ -285,7 +284,6 @@ fn lent_bytes_sized_for_the_history_deliver_it_whole_and_in_order() {
 }
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn lent_bytes_that_refuse_new_keep_the_first_and_go_on_live_past_the_rest() {
     let _program = crate::programs::admit();
     unsafe {
@@ -340,7 +338,6 @@ fn lent_bytes_that_refuse_new_keep_the_first_and_go_on_live_past_the_rest() {
 }
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn lent_bytes_that_refuse_a_timestamped_sample_count_it_lost() {
     let _program = crate::programs::admit();
     unsafe {

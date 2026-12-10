@@ -9,6 +9,7 @@
 //! succeeds, which is the control. Each open runs in a child process of this test binary,
 //! because the variable is the process's: set in this one, it would refuse the clock of every
 //! test running beside it.
+#![cfg(feature = "link-tcp")]
 #![cfg(all(
     feature = "peer",
     any(
@@ -38,7 +39,6 @@ const NAME: &str =
     "files::open_refuses_a_refused_clock::a_session_whose_clock_bound_is_refused_does_not_open";
 
 /// A peer listening on a port of its own: what `z_open` answered, and whether a session was made.
-#[cfg(feature = "link-tcp")]
 fn open_alone() -> (i8, bool) {
     let endpoint = CString::new(format!("tcp/127.0.0.1:{}", free_port())).unwrap();
     // SAFETY: live locals, handed to the doors as they document.
@@ -104,7 +104,6 @@ fn open_under(stated: &str) -> String {
 }
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn a_session_whose_clock_bound_is_refused_does_not_open() {
     let _program = crate::programs::admit();
     if std::env::var_os(CHILD).is_some() {

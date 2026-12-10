@@ -29,6 +29,7 @@
 //! same on every host.
 
 // The sessions are driven by the program on its own time over the program's transport.
+#![cfg(feature = "link-tcp")]
 #![cfg(all(
     feature = "peer",
     feature = "query",
@@ -189,7 +190,6 @@ unsafe fn get_once(session: &z_owned_session_t, seen: &Arc<Mutex<Vec<Seen>>>) {
 }
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn the_encoding_of_an_error_reply_crosses_the_wire_and_null_options_leave_it_absent() {
     let _program = crate::programs::admit();
     let world = World::new();

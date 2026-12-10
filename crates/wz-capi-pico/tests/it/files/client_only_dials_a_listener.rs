@@ -23,6 +23,7 @@
 //!
 //! A missing example is a failure and not a skip: a test that passes by not running would say a
 //! stripped build connects when nothing has shown it.
+#![cfg(feature = "link-tcp")]
 #![cfg(not(feature = "peer"))]
 
 use std::collections::BTreeSet;
@@ -158,7 +159,6 @@ unsafe fn put(session: &z_owned_session_t, key: &CStr, payload: &CStr) {
 }
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn a_client_only_build_publishes_to_a_listener_and_hears_from_it() {
     let _program = crate::programs::admit();
     let port = free_port();
@@ -229,7 +229,6 @@ fn a_client_only_build_publishes_to_a_listener_and_hears_from_it() {
 }
 
 /// Open a client session to the listener on `port`.
-#[cfg(feature = "link-tcp")]
 unsafe fn open_to(port: u16) -> z_owned_session_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
@@ -348,7 +347,6 @@ mod answering {
     }
 
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_client_only_build_answers_a_listeners_query_and_ends_it_when_let_go() {
         let _program = crate::programs::admit();
         let port = free_port();
@@ -582,7 +580,6 @@ mod asking {
     /// listener's queryable is not complete, and its get ends at once, sending nothing. The
     /// matching listener goes with its querier.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_client_only_build_asks_through_a_querier_its_matching_says_is_answered() {
         let _program = crate::programs::admit();
         let port = free_port();
@@ -659,7 +656,6 @@ mod asking {
     }
 
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_client_only_build_asks_a_listeners_queryable_and_the_final_ends_the_get() {
         let _program = crate::programs::admit();
         let port = free_port();
@@ -733,7 +729,6 @@ mod local_query {
     }
 
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_client_only_build_answers_its_own_get_with_its_own_queryable() {
         let _program = crate::programs::admit();
         let port = free_port();
@@ -823,7 +818,6 @@ mod admin {
     }
 
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_client_only_build_serves_its_admin_space_to_a_listener() {
         let _program = crate::programs::admit();
         let port = free_port();
@@ -951,7 +945,6 @@ mod connected {
     }
 
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_client_only_build_lists_its_listener_as_a_transport_and_hears_it_leave() {
         let _program = crate::programs::admit();
         let port = free_port();
@@ -1136,7 +1129,6 @@ mod living {
     }
 
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_client_only_build_holds_a_token_and_hears_the_listeners() {
         let _program = crate::programs::admit();
         let port = free_port();
@@ -1303,7 +1295,6 @@ mod snapshot {
     }
 
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_client_only_build_asks_the_listeners_tokens_alive() {
         let _program = crate::programs::admit();
         let port = free_port();
@@ -1420,7 +1411,6 @@ mod unstable {
     }
 
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_client_only_build_names_its_entities_and_honours_a_cancellation_token() {
         let _program = crate::programs::admit();
         let port = free_port();
@@ -1517,7 +1507,6 @@ mod local {
     }
 
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_client_only_build_delivers_a_put_to_its_own_subscriber() {
         let _program = crate::programs::admit();
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1698,7 +1687,6 @@ mod advanced {
     }
 
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn an_advanced_subscriber_is_handed_a_publishers_cache_and_then_its_live_puts_in_order() {
         let _program = crate::programs::admit();
         let port = free_port();

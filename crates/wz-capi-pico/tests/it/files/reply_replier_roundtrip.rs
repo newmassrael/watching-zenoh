@@ -14,6 +14,7 @@
 //! same on every host.
 
 // The sessions are driven by the program on its own time over the program's transport.
+#![cfg(feature = "link-tcp")]
 #![cfg(all(
     feature = "peer",
     feature = "query",
@@ -184,7 +185,6 @@ fn wait_done(world: &World, asked: &Mutex<Asked>, what: &str) {
 }
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn a_reply_names_the_session_that_answered_it() {
     let _program = crate::programs::admit();
     let world = World::new();

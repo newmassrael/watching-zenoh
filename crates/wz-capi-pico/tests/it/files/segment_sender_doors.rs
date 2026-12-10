@@ -601,6 +601,7 @@ fn a_dropped_sender_is_the_null_state_and_a_second_drop_does_nothing() {
     feature = "session-step",
     feature = "config-drive"
 ))]
+#[cfg(feature = "link-tcp")]
 mod between_sessions {
     use std::ffi::{c_void, CStr};
     use std::sync::{Arc, Mutex};
@@ -681,7 +682,6 @@ mod between_sessions {
     }
 
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_put_reaches_a_subscriber_as_one_sample_per_piece_in_order() {
         let _program = crate::programs::admit();
         let world = World::new();

@@ -37,6 +37,7 @@
 //! same on every host.
 
 // The sessions are driven by the program on its own time over the program's transport.
+#![cfg(feature = "link-tcp")]
 #![cfg(all(
     feature = "peer",
     feature = "app-transport",
@@ -134,7 +135,6 @@ unsafe fn config() -> z_owned_config_t {
 
 /// An acceptor of `world` subscribed on `frag/**` into `delivered`, and a dialer whose link
 /// is up and past which the subscription has crossed.
-#[cfg(feature = "link-tcp")]
 unsafe fn pair(
     world: &World,
     streams: &Arc<Streams>,
@@ -239,7 +239,6 @@ unsafe fn put_lent(
 }
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn a_fragmented_put_is_rejoined_up_to_the_ceiling_and_dropped_past_it() {
     let _program = crate::programs::admit();
     let world = World::new();
@@ -312,7 +311,6 @@ fn a_fragmented_put_is_rejoined_up_to_the_ceiling_and_dropped_past_it() {
 /// receiver here (this door, which rejoins no chain past pico's `FRAG_MAX_SIZE`)
 /// drops the chain, and the session goes on to carry the next put.
 #[test]
-#[cfg(feature = "link-tcp")]
 fn a_put_past_every_ceiling_is_sent_as_pico_sends_it_and_dropped_by_the_receiver() {
     let _program = crate::programs::admit();
     let world = World::new();

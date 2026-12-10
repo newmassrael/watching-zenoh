@@ -7,6 +7,7 @@
 //!
 //! The file compiles to nothing in a build that has `peer`: there the same configs open, and
 //! `listen_and_connect` and `listener_multipeer` read what they do.
+#![cfg(feature = "link-tcp")]
 #![cfg(not(feature = "peer"))]
 
 use std::ffi::CString;
@@ -33,7 +34,6 @@ unsafe fn open_code(entries: &[(u8, &str)]) -> i8 {
 }
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn a_listen_endpoint_is_refused() {
     let _program = crate::programs::admit();
     let code = unsafe { open_code(&[(Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:0")]) };
@@ -41,7 +41,6 @@ fn a_listen_endpoint_is_refused() {
 }
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn a_listen_beside_a_connect_is_refused() {
     let _program = crate::programs::admit();
     let code = unsafe {
@@ -54,7 +53,6 @@ fn a_listen_beside_a_connect_is_refused() {
 }
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn the_peer_mode_is_refused() {
     let _program = crate::programs::admit();
     let code = unsafe {
@@ -70,7 +68,6 @@ fn the_peer_mode_is_refused() {
 /// nothing listens on reaches the dial and fails there, with the open's own code and not the
 /// config's.
 #[test]
-#[cfg(feature = "link-tcp")]
 fn a_client_dial_is_not_refused_by_the_build() {
     let _program = crate::programs::admit();
     let code = unsafe { open_code(&[(Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:1")]) };

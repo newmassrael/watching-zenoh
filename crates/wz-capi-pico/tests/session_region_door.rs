@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#![cfg(feature = "link-tcp")]
 #![cfg(feature = "object-pool-region")]
 
 //! A session's arena over a region of the program's memory (`zext_config_set_session_region`),
@@ -78,7 +79,6 @@ unsafe fn close(mut session: z_owned_session_t) {
 }
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn a_sessions_arena_lies_in_the_region_its_config_names() {
     // SAFETY: every region is leaked and handed to the library through its door; every owned
     // value is made and dropped through the library's own doors, once.

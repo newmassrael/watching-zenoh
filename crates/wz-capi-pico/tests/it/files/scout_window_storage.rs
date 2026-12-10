@@ -7,6 +7,8 @@
 //! the first or refused it. The Hellos are the test's own, sent from a socket of the scouting
 //! group (`super::scout_group`). With `scout-storage` the window lies in storage the test lends
 //! through `zext_scout_in`, and the same holds of it.
+#![cfg(feature = "link-tcp")]
+#![cfg(feature = "link-udp")]
 #![cfg(all(feature = "scout", target_os = "linux"))]
 
 use std::ffi::{c_void, CString};
@@ -37,7 +39,6 @@ const NODE: [u8; 4] = [0x5a, 0x11, 0x0d, 0x0e];
 const NODE_ID: [u8; 16] = [0x5a, 0x11, 0x0d, 0x0e, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
 /// The locator the test's Hello names; nothing is dialled.
-#[cfg(feature = "link-tcp")]
 const LOCATOR: &str = "tcp/127.0.0.1:7447";
 
 /// A config that scouts `group` for `budget_ms`.
@@ -114,8 +115,6 @@ unsafe extern "C" fn scout_again(hello: *mut z_loaned_hello_t, context: *mut c_v
 /// answers it, as the scout around it did (the CONTROL). Turned red by a window that takes memory
 /// one scout at a time holds, which refuses the scout inside it.
 #[test]
-#[cfg(feature = "link-udp")]
-#[cfg(feature = "link-tcp")]
 fn a_scout_asked_from_a_scouts_callback_runs_a_window_of_its_own() {
     let _program = crate::programs::admit();
     let port = free_port();
@@ -155,8 +154,6 @@ fn a_scout_asked_from_a_scouts_callback_runs_a_window_of_its_own() {
 /// finds the node that answers it, well before the longer one ends. Turned red by a window that
 /// waits for memory another thread's window holds, which spends its budget waiting.
 #[test]
-#[cfg(feature = "link-udp")]
-#[cfg(feature = "link-tcp")]
 fn a_scout_on_another_thread_does_not_wait_for_one_that_runs() {
     let _program = crate::programs::admit();
     let quiet = group_at(GROUP, free_port());
@@ -256,8 +253,6 @@ unsafe fn scout_in(
 /// the door answers, or one that keeps what it needs anywhere but the storage it is lent.
 #[cfg(feature = "scout-storage")]
 #[test]
-#[cfg(feature = "link-udp")]
-#[cfg(feature = "link-tcp")]
 fn a_scout_in_lent_storage_finds_what_z_scout_finds_and_holds_nothing_after() {
     let _program = crate::programs::admit();
     let port = free_port();
@@ -315,8 +310,6 @@ fn a_scout_in_lent_storage_finds_what_z_scout_finds_and_holds_nothing_after() {
 /// one ends. Turned red by a window that waits for memory another thread's window holds.
 #[cfg(feature = "scout-storage")]
 #[test]
-#[cfg(feature = "link-udp")]
-#[cfg(feature = "link-tcp")]
 fn a_scout_in_its_own_storage_does_not_wait_for_another_threads() {
     let _program = crate::programs::admit();
     let quiet = group_at(GROUP, free_port());

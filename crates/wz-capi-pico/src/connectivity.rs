@@ -1123,6 +1123,7 @@ impl ListenerHandle {
 }
 
 #[cfg(all(test, feature = "link-event-cause"))]
+#[cfg(feature = "link-tcp")]
 mod cause_tests {
     use super::*;
     use crate::closures::zext_loaned_link_event_with_cause_t;
@@ -1168,14 +1169,12 @@ mod cause_tests {
         seen.kept.push(kept);
     }
 
-    #[cfg(feature = "link-tcp")]
     unsafe extern "C" fn on_pico_event(event: *mut z_loaned_link_event_t, context: *mut c_void) {
         let seen = &mut *context.cast::<Seen>();
         seen.kinds.push(z_link_event_kind(event));
         assert_eq!((*event).link.src.as_bytes(), b"tcp/192.0.2.1:7447");
     }
 
-    #[cfg(feature = "link-tcp")]
     fn link_event(kind: z_sample_kind_t) -> z_loaned_link_event_t {
         z_loaned_link_event_t {
             kind,
@@ -1214,7 +1213,6 @@ mod cause_tests {
     /// drop releases them and leaves it null. Turned red by a cause the delivery does not lend, a
     /// clone that shares the lent event's texts, or a drop that leaves the handle set.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_listener_of_wzs_door_is_lent_the_cause_beside_picos_event() {
         let reset = LinkCause::new(LinkCauseKind::Reset, 104);
         let mut seen = delivered(
@@ -1259,7 +1257,6 @@ mod cause_tests {
     /// pico's listener is handed pico's event as it is, whatever the cause. Turned red by a
     /// delivery that lends wz's event to a listener of pico's door.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_listener_of_picos_door_is_handed_picos_event() {
         let seen = delivered(
             EventShape::Pico,
@@ -1278,7 +1275,6 @@ mod cause_tests {
     /// NULL, a clone that leaves a refused destination as it was, or a cause read past a short
     /// struct.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn the_doors_refuse_null_and_a_short_cause() {
         let mut seen = delivered(
             EventShape::WithCause,
@@ -1332,7 +1328,6 @@ mod cause_tests {
     /// program (the test binary aborts), or one that answers the refusal and leaves `dst` as the
     /// caller wrote it.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_full_heap_refuses_an_events_clone_and_leaves_dst_null() {
         let mut seen = delivered(
             EventShape::WithCause,
@@ -3859,6 +3854,7 @@ mod told_tests {
 /// it is dropped, so one let go of under the session's lock fails the debug build's mark of a held
 /// lock (`wz_platform::sync::SessionHeld`) at once instead of waiting on itself.
 #[cfg(all(test, feature = "peer"))]
+#[cfg(feature = "link-tcp")]
 mod session_row_tests {
     use super::*;
     use core::sync::atomic::{AtomicUsize, Ordering};
@@ -3978,7 +3974,6 @@ mod session_row_tests {
     /// listener. Turned red, in a debug build, by a close that lets a listener go under the
     /// session's lock, and by one that leaves a row held.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn closing_a_session_lets_its_listeners_go_with_no_lock_held() {
         static DROPS: AtomicUsize = AtomicUsize::new(0);
 
@@ -4035,7 +4030,6 @@ mod session_row_tests {
     /// lock, and by a handle whose undeclare leaves its row held (the background declare then
     /// finds no row).
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn dropping_a_session_lets_its_listeners_go_with_no_lock_held() {
         static DROPS: AtomicUsize = AtomicUsize::new(0);
         let mut session = listening_on_loopback();
@@ -4068,7 +4062,6 @@ mod session_row_tests {
     /// with `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, nothing declared and its context released. Turned red
     /// by a declare that holds a listener past the session's limit, or keeps a refused closure.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_listener_past_the_sessions_limit_is_refused_and_released() {
         static DROPS: AtomicUsize = AtomicUsize::new(0);
         let mut session = listening_on_loopback();
@@ -4114,7 +4107,6 @@ mod session_row_tests {
     /// the hub and frees. Turned red by a link listener's block whose drop releases nothing (its
     /// type's facts naming no release), or by an undeclare that leaves its row held.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_link_listeners_undeclare_frees_its_row() {
         unsafe extern "C" fn on_link_event(_: *mut z_loaned_link_event_t, _: *mut c_void) {}
         let mut session = listening_on_loopback();

@@ -13,6 +13,7 @@
 //! about itself. The OpenSyn's layout is zenoh's: a header byte `|Z|T|A| OPEN`, then the lease, in
 //! seconds where `T` is set and in milliseconds where it is not, and the initial sequence number.
 
+#![cfg(feature = "link-tcp")]
 #![cfg(all(feature = "config-document", feature = "peer"))]
 
 use std::ffi::CString;
@@ -137,7 +138,6 @@ fn admits(lease: usize) -> bool {
 
 /// The lease the OpenSyn of a session carries whose config is handed `stated`, a document, with
 /// what the document door answered it.
-#[cfg(feature = "link-tcp")]
 fn advertised(stated: Option<&CString>) -> (Option<i8>, u64) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
     let port = listener.local_addr().expect("its port").port();
@@ -187,7 +187,6 @@ fn advertised(stated: Option<&CString>) -> (Option<i8>, u64) {
 }
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn the_open_syn_carries_the_lease_the_document_states() {
     let _program = crate::programs::admit();
     // CONTROL: a config handed no document advertises the build's lease.
@@ -222,7 +221,6 @@ fn the_open_syn_carries_the_lease_the_document_states() {
 }
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn a_lease_outside_the_limits_range_is_refused_and_the_builds_advertised() {
     let _program = crate::programs::admit();
     // The limit's range starts at one millisecond: a lease of none is no lease.

@@ -21,6 +21,7 @@
 //! same on every host.
 
 // The sessions are driven by the program on its own time over the program's transport.
+#![cfg(feature = "link-tcp")]
 #![cfg(all(
     feature = "peer",
     feature = "liveliness",
@@ -93,7 +94,6 @@ unsafe fn config() -> z_owned_config_t {
 ///
 /// # Safety
 /// The returned session is closed by the caller.
-#[cfg(feature = "link-tcp")]
 unsafe fn dial(world: &World, streams: &Arc<Streams>) -> Node {
     let dialer = streams.open_dialling(world, &mut config());
     world.until("the dialer's link to come up", || {
@@ -149,7 +149,6 @@ fn settled(world: &World, heard: &Heard) -> Vec<i32> {
 /// a token on another key first when `two_ids`. Each holds a token on the key, the first
 /// retracts its own, then the second its own: what the subscriber heard on the key after the
 /// first retraction, and after the second.
-#[cfg(feature = "link-tcp")]
 fn two_holders(two_ids: bool) -> (Vec<i32>, Vec<i32>) {
     let world = World::new();
     let streams = Streams::new();
@@ -214,7 +213,6 @@ const DELETE: i32 = Z_SAMPLE_KIND_DELETE;
 /// leaves the second's `Put` standing, the second tells the second's. Turned red by a listener
 /// that keeps a remote token by its id alone, which drops the second `Put` as the first's.
 #[test]
-#[cfg(feature = "link-tcp")]
 fn each_of_two_tokens_one_id_names_is_told_whole() {
     let _program = crate::programs::admit();
     let (after_first, after_second) = two_holders(false);
@@ -229,7 +227,6 @@ fn each_of_two_tokens_one_id_names_is_told_whole() {
 /// The control of [`each_of_two_tokens_one_id_names_is_told_whole`]: the second session's token on
 /// the key takes another id, and is told as the scenario above tells it.
 #[test]
-#[cfg(feature = "link-tcp")]
 fn each_of_two_tokens_two_ids_name_is_told_whole() {
     let _program = crate::programs::admit();
     let (after_first, after_second) = two_holders(true);

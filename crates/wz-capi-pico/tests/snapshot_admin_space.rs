@@ -16,6 +16,7 @@
 //! same on every host.
 
 // The sessions are driven by the program on its own time over the program's transport.
+#![cfg(feature = "link-tcp")]
 #![cfg(all(
     feature = "resource-snapshot",
     feature = "admin-space",
@@ -195,7 +196,6 @@ unsafe extern "C" fn platform(out: *mut zext_resource_reading_t, _context: *mut 
 }
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn a_peer_reads_the_snapshot_once_the_program_has_taken_one() {
     let world = World::new();
     let streams = Streams::new();

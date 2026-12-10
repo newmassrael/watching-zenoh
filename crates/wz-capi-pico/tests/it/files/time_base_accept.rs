@@ -12,6 +12,7 @@
 //! (`CoopConfig::timeouts`, on the engine's clock), and the tokio engine's accept loop bounds the
 //! link's own handshake and the session's on the session's clock.
 
+#![cfg(feature = "link-tcp")]
 #![cfg(all(feature = "time-base", feature = "peer"))]
 
 use std::ffi::{c_void, CString};
@@ -56,7 +57,6 @@ fn closed(stream: &mut TcpStream) -> bool {
 }
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn a_silent_link_is_dropped_when_the_programs_time_passes_the_accept_timeout() {
     let _program = crate::programs::admit();
     let port = free_port();

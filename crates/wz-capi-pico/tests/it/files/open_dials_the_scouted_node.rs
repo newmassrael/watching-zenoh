@@ -14,6 +14,8 @@
 //! is refused by name before anything is asked. Only with `scout`: a `scout-mcu` window leaves by
 //! the stack's route, whatever interface the locator names, as zenoh-pico's link does where it has
 //! no interface iterator.
+#![cfg(feature = "link-tcp")]
+#![cfg(feature = "link-udp")]
 #![cfg(all(feature = "scout", target_os = "linux", feature = "peer"))]
 
 use std::ffi::{c_void, CString};
@@ -74,8 +76,6 @@ fn answer_one_scout(port: u16, hello: Vec<u8>) -> JoinHandle<bool> {
 /// by a found node's zid left off its dial (`dialled_for` handed no `found_node`), or an open
 /// that looks nothing up (`DialFrom::Listed` for a config that names no locator).
 #[test]
-#[cfg(feature = "link-udp")]
-#[cfg(feature = "link-tcp")]
 fn a_scouted_open_dials_the_node_that_answered_and_no_other() {
     let _program = crate::programs::admit();
     let listen = format!("tcp/127.0.0.1:{}", free_port());
@@ -146,7 +146,6 @@ fn waited(within: Duration, until: impl Fn() -> bool) -> bool {
 }
 
 /// A peer that listens on a port of its own: the session, its zid and its zid's wire form.
-#[cfg(feature = "link-tcp")]
 unsafe fn listening_peer() -> (z_owned_session_t, [u8; 16], Vec<u8>, String) {
     let listen = format!("tcp/127.0.0.1:{}", free_port());
     let session = open_with(&[(Z_CONFIG_MODE_KEY, "peer"), (Z_CONFIG_LISTEN_KEY, &listen)])
@@ -162,8 +161,6 @@ unsafe fn listening_peer() -> (z_owned_session_t, [u8; 16], Vec<u8>, String) {
 /// red by a walk that dials the lost node's locators again without a look (`rest_when_lost`, the
 /// `lookup-after-loss` policy read as off for this ABI), or a look that never ends in a dial.
 #[test]
-#[cfg(feature = "link-udp")]
-#[cfg(feature = "link-tcp")]
 fn a_lost_node_is_looked_up_again_and_the_one_that_answers_then_opened_to() {
     let _program = crate::programs::admit();
     let port = free_port();

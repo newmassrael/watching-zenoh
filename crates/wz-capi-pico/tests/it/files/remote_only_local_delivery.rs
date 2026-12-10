@@ -48,6 +48,7 @@
 //! same on every host.
 
 // The sessions are driven by the program on its own time over the program's transport.
+#![cfg(feature = "link-tcp")]
 #![cfg(all(
     feature = "peer",
     feature = "app-transport",
@@ -116,7 +117,6 @@ unsafe fn put_once(session: &z_owned_session_t, keyexpr: &std::ffi::CStr) {
 /// two tests, the negative could pass for a reason the positive would have
 /// caught, and nothing would relate them.
 #[test]
-#[cfg(feature = "link-tcp")]
 fn a_pico_sessions_own_put_does_not_reach_its_own_subscriber() {
     let _program = crate::programs::admit();
     let world = World::new();

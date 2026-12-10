@@ -37,6 +37,7 @@
 //! same on every host.
 
 // The sessions are driven by the program on its own time over the program's transport.
+#![cfg(feature = "link-tcp")]
 #![cfg(all(
     feature = "peer",
     feature = "liveliness",
@@ -139,7 +140,6 @@ fn holds(captured: &Captured, kind: i32) -> bool {
 }
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn a_dying_face_undeclares_its_remote_liveliness_tokens_to_the_c_app() {
     let _program = crate::programs::admit();
     let world = World::new();

@@ -25,6 +25,7 @@
 //!     --features os-host,link-tcp,peer,multi-thread,object-pool \
 //!     --test it files::ping_pong_examples::
 //! ```
+#![cfg(feature = "link-tcp")]
 #![cfg(all(feature = "os-host", feature = "peer", feature = "multi-thread"))]
 
 use std::ffi::{c_void, CStr, CString};
@@ -219,7 +220,6 @@ unsafe extern "C" fn count(_sample: *const z_loaned_sample_t, context: *mut c_vo
 /// of the ping's that fails is put again, as the program puts it again; the pong's put is made
 /// once, as the program's is, so a ping it does not answer ends the rounds. No put of either is
 /// refused: the only other thread of each session is its read task, which sends nothing here.
-#[cfg(feature = "link-tcp")]
 fn every_round_is_answered_once(ping_mode: Option<&CStr>, ping_limits: Option<&CStr>, rounds: u64) {
     // SAFETY: the calls a pico program makes, on handles this test owns; what the callbacks read
     // is leaked, so a callback that runs after a failed assertion reads live memory.
@@ -369,7 +369,6 @@ fn every_round_is_answered_once(ping_mode: Option<&CStr>, ping_limits: Option<&C
 /// thread spins, or a pong that stops answering after its first put from inside a callback), and
 /// by an answer handed twice.
 #[test]
-#[cfg(feature = "link-tcp")]
 fn every_round_of_a_peer_ping_is_answered_once() {
     let _program = crate::programs::admit();
     every_round_is_answered_once(Some(c"peer"), None, ROUNDS);
@@ -378,7 +377,6 @@ fn every_round_of_a_peer_ping_is_answered_once() {
 /// The ping in the mode the example program opens in when it is told an endpoint and no mode, a
 /// client: turned red by a client's round trip that stops, as the one above is by a peer's.
 #[test]
-#[cfg(feature = "link-tcp")]
 fn every_round_of_a_client_ping_is_answered_once() {
     let _program = crate::programs::admit();
     every_round_is_answered_once(None, None, ROUNDS);
@@ -389,7 +387,6 @@ fn every_round_of_a_client_ping_is_answered_once() {
 /// receive buffers (a put that waits for a slot the answer's delivery holds, or an answer left
 /// unread for want of a buffer).
 #[test]
-#[cfg(feature = "link-tcp")]
 fn every_round_of_a_client_ping_with_pools_of_two_is_answered_once() {
     let _program = crate::programs::admit();
     every_round_is_answered_once(None, Some(POOLS_OF_TWO), ROUNDS);
@@ -401,7 +398,6 @@ fn every_round_of_a_client_ping_with_pools_of_two_is_answered_once() {
 /// answer read and not handed to the ping's callback), and by a put that fails where no other
 /// thread of its session sends.
 #[test]
-#[cfg(feature = "link-tcp")]
 fn every_round_of_a_long_client_ping_is_answered_once() {
     let _program = crate::programs::admit();
     every_round_is_answered_once(None, None, LONG);
@@ -409,7 +405,6 @@ fn every_round_of_a_long_client_ping_is_answered_once() {
 
 /// The long run with the pools of the library built at zenoh-pico's own bounds.
 #[test]
-#[cfg(feature = "link-tcp")]
 fn every_round_of_a_long_client_ping_with_pools_of_two_is_answered_once() {
     let _program = crate::programs::admit();
     every_round_is_answered_once(None, Some(POOLS_OF_TWO), LONG);

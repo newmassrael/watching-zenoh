@@ -43,6 +43,7 @@
 //! same on every host.
 
 // The sessions are driven by the program on its own time over the program's transport.
+#![cfg(feature = "link-tcp")]
 #![cfg(all(
     feature = "peer",
     feature = "query",
@@ -135,7 +136,6 @@ unsafe fn listen_stating(world: &World, streams: &Arc<Streams>, limits: Option<&
 }
 
 /// A peer of `world` that dials the listener, its link up.
-#[cfg(feature = "link-tcp")]
 unsafe fn dial(world: &World, streams: &Arc<Streams>) -> Node {
     let dialer = streams.open_dialling(world, &mut config_stating(None));
     world.until("the dialer's link to come up", || {
@@ -291,7 +291,6 @@ unsafe fn put(session: &z_owned_session_t, keyexpr: &CStr, payload: &CStr) {
 // --- tests -----------------------------------------------------------------
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn the_c_verdict_is_the_or_across_two_peer_faces() {
     let _program = crate::programs::admit();
     // TWO peers subscribe to the publisher's keyexpr and then both leave. The C
@@ -410,7 +409,6 @@ unsafe fn z_undeclare_matching(listener: &mut z_owned_matching_listener_t) {
 }
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn undeclaring_a_publisher_retracts_its_matching_listeners() {
     let _program = crate::programs::admit();
     // pico ties the write-filter context to the publisher, so
@@ -478,7 +476,6 @@ fn undeclaring_a_publisher_retracts_its_matching_listeners() {
 }
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn a_vanishing_peer_is_purged_from_the_matching_aggregate() {
     let _program = crate::programs::admit();
     // The purge of a face that went down from the aggregate.
@@ -566,7 +563,6 @@ fn a_vanishing_peer_is_purged_from_the_matching_aggregate() {
 /// a build that collapsed the two scopes into one fails on whichever half it
 /// chose.
 #[test]
-#[cfg(feature = "link-tcp")]
 fn a_querier_matches_on_remote_queryables_not_remote_subscribers() {
     let _program = crate::programs::admit();
     use wz_capi_pico::querier::{

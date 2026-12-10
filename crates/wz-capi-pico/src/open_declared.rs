@@ -1330,6 +1330,7 @@ mod tests {
 }
 
 #[cfg(all(test, feature = "peer"))]
+#[cfg(feature = "link-tcp")]
 mod open_tests {
     use super::tests::{close_with, open_with, publisher, subscriber};
     use super::*;
@@ -1391,7 +1392,6 @@ mod open_tests {
     /// their handles null, drops the subscriber's closure once and closes the session. Turned red
     /// by an open that writes no handle, or a close that leaves an entity standing.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_session_opens_and_closes_with_its_declarations() {
         let key = z_loaned_keyexpr_t::borrowed("demo/od/open".as_ptr(), "demo/od/open".len());
         let drops = AtomicUsize::new(0);
@@ -1448,7 +1448,6 @@ mod open_tests {
     /// session opens and closes. Turned red by a NULL `ext` refused, or a count of 0 read as an
     /// array.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn no_declaration_is_the_upstream_open_and_close() {
         // SAFETY: every pointer is to a live value of this frame.
         unsafe {
@@ -1500,7 +1499,6 @@ mod open_tests {
     /// a second call with the same array passes over the null handle and closes. Turned red by a
     /// failed step that goes on to the close, or a resume that stops at a null handle.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn keep_open_stops_at_a_failed_step_and_a_second_call_goes_on() {
         let key = z_loaned_keyexpr_t::borrowed("demo/od/keep".as_ptr(), "demo/od/keep".len());
         let (kept_drops, gone_drops) = (AtomicUsize::new(0), AtomicUsize::new(0));
@@ -1582,7 +1580,6 @@ mod open_tests {
     /// `z_close` closes it, with no declaration as with one. Turned red by a reading that finds
     /// something owed on a session that owes nothing, or a refusal of the close itself.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn refuse_pending_closes_a_session_that_owes_nothing() {
         let key = z_loaned_keyexpr_t::borrowed("demo/od/settled".as_ptr(), "demo/od/settled".len());
         // SAFETY: every pointer is to a live value of this frame, of the kind its element names.
@@ -1627,7 +1624,6 @@ mod open_tests {
     /// CONTROL is `z_open` of the same config. Turned red by a refusal of the links that leaves
     /// a declaration standing or a closure undropped.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn links_refused_after_the_declarations_undo_them() {
         let taken = std::net::TcpListener::bind("127.0.0.1:0").expect("a port of the loopback");
         let port = taken.local_addr().expect("its address").port();

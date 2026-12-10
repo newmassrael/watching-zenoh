@@ -17,6 +17,7 @@
 //!     --features os-host,link-tcp,peer,multi-thread,config-document,object-pool \
 //!     --test it files::matching_listener_refused::
 //! ```
+#![cfg(feature = "link-tcp")]
 #![cfg(all(feature = "os-host", feature = "peer", feature = "multi-thread"))]
 
 use std::ffi::{c_void, CString};
@@ -60,7 +61,6 @@ unsafe fn closure(drops: &Arc<AtomicUsize>) -> z_owned_closure_matching_status_t
 }
 
 /// The config of a peer that listens on a port of its own and dials nobody.
-#[cfg(feature = "link-tcp")]
 unsafe fn listening_config() -> z_owned_config_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
@@ -134,7 +134,6 @@ unsafe fn declare(
 /// declared and told apart by a live handle, whose row, given back, takes the next one.
 #[cfg(feature = "config-document")]
 #[test]
-#[cfg(feature = "link-tcp")]
 fn a_listener_past_the_sessions_table_is_out_of_memory_and_its_slot_null() {
     let _program = crate::programs::admit();
     use wz_capi_pico::config_policy::zext_config_apply_document;
@@ -214,7 +213,6 @@ fn a_listener_past_the_sessions_table_is_out_of_memory_and_its_slot_null() {
 /// error zenoh-pico's door answers there, its slot null and its closure's drop run as the door
 /// returns.
 #[test]
-#[cfg(feature = "link-tcp")]
 fn a_listener_on_a_closed_session_is_refused_and_its_slot_null() {
     let _program = crate::programs::admit();
     let drops = Arc::new(AtomicUsize::new(0));

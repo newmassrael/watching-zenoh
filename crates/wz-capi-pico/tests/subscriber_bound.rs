@@ -13,6 +13,7 @@
 //! It runs in a process of its own: it fills its session's table to the bound, and a build with
 //! the object pools holds the process's handles in them, which a neighbour's sessions would share.
 
+#![cfg(feature = "link-tcp")]
 use std::ffi::{c_void, CString};
 
 use wz_capi_pico::result::{ZResult, Z_ERR_SYSTEM_OUT_OF_MEMORY};
@@ -60,7 +61,6 @@ unsafe fn declare(session: &z_owned_session_t, key: &str) -> (ZResult, z_owned_s
 }
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn a_session_that_states_nothing_holds_its_builds_bound_of_subscribers() {
     let bound = SessionLimits::BUILD.max_subscriptions().most();
     let asked = bound.unwrap_or(UNBOUNDED_ASK);

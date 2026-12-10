@@ -6,6 +6,7 @@
 //! build's `MAX_HISTORY_QUERYABLES` keeps is taken, one past them refused, a NULL session refused
 //! and a closed one answered as closed.
 
+#![cfg(feature = "link-tcp")]
 #![cfg(all(feature = "queryable", feature = "peer"))]
 
 use wz_capi_pico::history_queryables::zext_session_set_history_queryables;
@@ -19,7 +20,6 @@ use wz_host_test_support::free_port;
 use wz_session_core::caps::MAX_HISTORY_QUERYABLES;
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn a_share_is_stated_within_the_rows_kept_for_caches() {
     let _program = crate::programs::admit();
     let locator = std::ffi::CString::new(format!("tcp/127.0.0.1:{}", free_port())).unwrap();

@@ -254,6 +254,7 @@ fn the_frames_one_door_hands_out_are_joined_by_the_other() {
     feature = "session-step",
     feature = "config-drive"
 ))]
+#[cfg(feature = "link-tcp")]
 mod between_sessions {
     use std::ffi::{c_void, CStr};
     use std::sync::{Arc, Mutex};
@@ -340,7 +341,6 @@ mod between_sessions {
     }
 
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_put_reaches_a_subscriber_as_frames_the_receiver_joins() {
         let _program = crate::programs::admit();
         let world = World::new();

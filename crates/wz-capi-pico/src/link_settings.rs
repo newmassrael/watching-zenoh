@@ -385,6 +385,7 @@ pub(crate) fn admit_at_open(
 }
 
 #[cfg(test)]
+#[cfg(feature = "link-tcp")]
 mod tests {
     use super::*;
     use crate::config::{Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY};
@@ -394,9 +395,7 @@ mod tests {
     use wz_session_core::policy::SessionPolicy;
 
     /// The endpoints the tests' configs dial and listen on. Synthetic.
-    #[cfg(feature = "link-tcp")]
     const DIAL: &CStr = c"tcp/192.0.2.1:7447";
-    #[cfg(feature = "link-tcp")]
     const LISTEN: &CStr = c"tcp/192.0.2.2:7447";
 
     /// `state` as the loaned config the door is handed.
@@ -434,7 +433,6 @@ mod tests {
     }
 
     /// A config that dials `DIAL`, and listens on `LISTEN` when `listens`.
-    #[cfg(feature = "link-tcp")]
     fn config(listens: bool) -> ConfigState {
         let mut cfg = ConfigState::default();
         assert_eq!(
@@ -468,7 +466,6 @@ mod tests {
     /// this build's struct. Turned red by a default that writes the whole struct whatever its
     /// size, or a door that reads it whole.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn the_statement_is_read_and_defaulted_no_further_than_its_size() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
             &SETTINGS_DEFAULTS,
@@ -499,7 +496,6 @@ mod tests {
     /// session's, not the first statement's. Turned red by a door that merges the two, or drops a
     /// member on the way in.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_statement_is_kept_whole_and_replaced_whole() {
         let mut cfg = config(true);
         let first = zext_link_settings_t {
@@ -544,7 +540,6 @@ mod tests {
     /// earlier statement for the endpoint included. Turned red by a door that writes a member
     /// before every member is judged, or answers a fault with another's code.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn each_fault_is_refused_by_its_code_and_keeps_the_earlier_statement() {
         let mut cfg = config(false);
         let earlier = statement(
@@ -659,7 +654,6 @@ mod tests {
     /// off, and every width it holds is taken; each refusal of the session core's has its code.
     /// Turned red by a door that takes a width the build holds no word for.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_width_the_domain_leaves_out_is_refused_as_a_policy_the_build_has_off() {
         for (code, width) in [
             (ZEXT_SN_RESOLUTION_BITS_8, SnResolution::Bits8),
@@ -704,7 +698,6 @@ mod tests {
     /// open that drops a statement it cannot honour, or judges an origin by a layer it does not
     /// open the link in.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn the_open_refuses_a_statement_it_cannot_honour() {
         let cfg = config(false);
         assert_eq!(admitted(&cfg).map(|held| held.is_empty()), Ok(true));
@@ -758,7 +751,6 @@ mod tests {
     /// ends at the origin, which states none of them. Turned red by a member read off another's
     /// bytes, a 0 read as a value, or a base past the origin.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn the_pace_members_are_read_and_zero_is_the_sessions() {
         let mut cfg = config(false);
         let raw = zext_link_settings_t {
@@ -829,7 +821,6 @@ mod tests {
     /// statement rather than open a link otherwise than stated. Turned red by an engine that takes
     /// a statement it does not honour.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn the_open_hands_the_engine_what_it_honours() {
         let mut cfg = config(true);
         let raw = statement(
@@ -861,7 +852,6 @@ mod tests {
     /// stated onto the other, or one refused for links on both.
     #[cfg(feature = "app-transport")]
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn each_link_rides_the_stack_stated_for_it() {
         use crate::app_transport::{
             zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,

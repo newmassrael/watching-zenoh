@@ -32,6 +32,7 @@
 
 // These ask with a get or a querier and answer with a queryable, so they need both ends; the
 // sessions are driven by the program on its own time over the program's transport.
+#![cfg(feature = "link-tcp")]
 #![cfg(all(
     feature = "peer",
     feature = "query",
@@ -203,7 +204,6 @@ fn wait_for(world: &World, seen: &Arc<Mutex<Vec<Seen>>>, n: usize) -> Vec<Seen> 
 }
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn a_querier_declared_with_an_encoding_sends_it_as_the_default_of_every_get() {
     let _program = crate::programs::admit();
     let world = World::new();

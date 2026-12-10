@@ -3330,6 +3330,7 @@ mod key_text_tests {
 // tables take their memory on use (`tables-on-use`) the session keeps no arena, and the store the
 // tests fill is its declarations' (`Place`), bounded by the session's key budget and its table.
 #[cfg(all(test, feature = "peer"))]
+#[cfg(feature = "link-tcp")]
 mod arena_key_tests {
     use super::*;
     use crate::session::{
@@ -3339,7 +3340,6 @@ mod arena_key_tests {
 
     /// A session that listens on a port of the loopback, opened as a program opens one, and the
     /// engine it runs on.
-    #[cfg(feature = "link-tcp")]
     fn listening() -> (z_owned_session_t, crate::session::EngineHold) {
         let session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame.
@@ -3481,7 +3481,6 @@ mod arena_key_tests {
     /// on-use form's objects' copies used as its places), or by a place not given back with its
     /// holder.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn the_key_store_refuses_one_past_its_bound_and_takes_a_freed_place_again() {
         let (session, engine) = listening();
         let mut held = fill_with(&engine, 10);
@@ -3508,7 +3507,6 @@ mod arena_key_tests {
     /// after it. Its share reads
     /// it after the first holder is gone.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_whole_declaration_and_its_key_take_one_block() {
         let (session, engine) = listening();
         let held = fill_leaving(&engine, 10, 2);
@@ -3533,7 +3531,6 @@ mod arena_key_tests {
     /// which lets the declaration go with the first holder, or by a wire key that takes one (the
     /// block still taken once the last key is dropped).
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_declaration_lasts_as_long_as_its_last_holder() {
         let (session, engine) = listening();
         // The arena keeps room for one key of the declared one's length, which the declaration
@@ -3569,7 +3566,6 @@ mod arena_key_tests {
     /// slot 2 is not the row, by a copy that takes no hold (the declaration's block back after the
     /// first drop), or by a wire key that does not read the row's id.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_keys_loan_names_its_row_and_a_copy_holds_it_past_the_original() {
         let (session, engine) = listening();
         let text = "demo/row/a";
@@ -3626,7 +3622,6 @@ mod arena_key_tests {
     /// (another row), by a view's copy that holds a declaration, or by a kept key's copy whose text
     /// is a copy of its own.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn every_kind_of_loan_is_copied_through_one_body() {
         use wz_session_core::session_tables::KeyexprCount;
 
@@ -3710,7 +3705,6 @@ mod arena_key_tests {
     /// only in a build with a reader of it (`wz_engine_rows`, stated by `build.rs`): a build
     /// without it reads the holds alone.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_declared_key_names_its_session_until_the_close_and_lets_its_engine_go() {
         use crate::session::EngineHold;
         let (session, engine) = listening();
@@ -3754,7 +3748,6 @@ mod arena_key_tests {
     /// holds a key), by a close that leaves the counts (the count still held), or by a drop that
     /// keeps the engine.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_declaration_counts_in_its_texts_engine_and_a_copy_after_the_close_holds_no_count() {
         use crate::session::EngineHold;
         use wz_session_core::session_tables::KeyexprCount;
@@ -3797,7 +3790,6 @@ mod arena_key_tests {
     /// that holds it while the named one still stands, and is dropped giving nothing back. Turned
     /// red by a named key that takes a hold, which keeps the declaration past its last holder.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_wire_key_holds_no_declaration() {
         let (session, engine) = listening();
         let text = "demo/hold/named";
@@ -3821,7 +3813,6 @@ mod arena_key_tests {
     /// Keys declared and let go of, many times past the room the arena has left, each take the
     /// block the one before gave back.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn declarations_past_the_arena_take_the_blocks_given_back() {
         let (session, engine) = listening();
         let held = fill_leaving(&engine, 10, 1);
@@ -3843,7 +3834,6 @@ mod arena_key_tests {
     /// key's block; on use, where each key is a copy of its own, by a share that keeps another
     /// text or the same allocation.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_share_of_a_key_holds_its_block_and_its_declaration() {
         use wz_session_core::session_tables::KeyexprCount;
 
@@ -3895,7 +3885,6 @@ mod arena_key_tests {
     /// one that does not take it over (the declaration left after the filter), or a caller's
     /// declaration declared again (another id).
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_publishers_request_leaves_its_filter_the_one_hold_of_its_whole_key() {
         use wz_capi_port::SessionApi as _;
         use wz_session_core::session_tables::KeyexprCount;
@@ -3965,7 +3954,6 @@ mod arena_key_tests {
     /// Turned red by a `held_on` that names another declaration than the key's, or the wrong
     /// length, which would have a request take a declaration that does not cover its prefix.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_declared_key_names_its_declaration_and_its_cover_to_a_request() {
         let (session, engine) = listening();
         let program = DeclaredKeyexpr::declare(&engine, "demo/kd/held", None).expect("room");
@@ -3993,7 +3981,6 @@ mod arena_key_tests {
     /// declaration left after the undeclaration), or by one that gives it back while the
     /// subscriber stands (the declaration gone at once).
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_subscribers_request_leaves_its_record_the_one_hold_of_its_own_key() {
         use wz_capi_port::SessionApi as _;
         use wz_session_core::session_tables::KeyexprCount;
@@ -4045,7 +4032,6 @@ mod arena_key_tests {
     /// A key past the session's `MAX_KEYEXPR_BYTES` is one it has no room for; after the close a
     /// key is a copy of its own, and one held from before still reads.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_key_too_long_has_no_room_and_a_closed_sessions_key_is_a_copy() {
         let (mut session, engine) = listening();
         let longest = wz_session_core::caps::MAX_KEYEXPR_BYTES;

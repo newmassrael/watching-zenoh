@@ -900,6 +900,7 @@ mod cooperative {
     /// the test's that carries each stream over a TCP connection of its own, and listens on the
     /// system's sockets as its endpoint states, where a third session dials it.
     #[cfg(feature = "app-transport")]
+    #[cfg(feature = "link-tcp")]
     mod both_stacks {
         use std::collections::HashMap;
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -968,7 +969,6 @@ mod cooperative {
             let _ = unsafe { zext_transport_event(bridge.loan(), link, ZEXT_LINK_EVENT_CLOSED) };
         }
 
-        #[cfg(feature = "link-tcp")]
         unsafe extern "C" fn open(
             context: *mut std::ffi::c_void,
             link: zext_link_t,
@@ -1146,7 +1146,6 @@ mod cooperative {
         /// a listener opened over the program's transport (which the bridge refuses, failing the
         /// open), or a wait over both stacks that misses the program's input.
         #[test]
-        #[cfg(feature = "link-tcp")]
         fn one_session_dials_over_the_programs_transport_and_listens_on_the_systems_sockets() {
             let _program = crate::programs::admit();
             let (peer_at, own_at) = (loopback(free_port()), loopback(free_port()));

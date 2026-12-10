@@ -14,6 +14,7 @@
 //!     --features os-host,link-tcp,peer,multi-thread,object-pool \
 //!     --test it files::open_in_turn::
 //! ```
+#![cfg(feature = "link-tcp")]
 #![cfg(all(feature = "os-host", feature = "peer", feature = "multi-thread"))]
 
 use std::ffi::CString;
@@ -62,7 +63,6 @@ unsafe fn close(session: &mut z_owned_session_t) {
 /// pico's TCP link reads no `iface` key and stops reading the config there, so the locator is
 /// what it listens on and dials. The CONTROL is the same pair without the config.
 #[test]
-#[cfg(feature = "link-tcp")]
 fn an_interface_on_a_tcp_endpoint_opens_as_picos_does() {
     let _program = crate::programs::admit();
     // SAFETY: each session is opened here and closed once.
@@ -84,7 +84,6 @@ fn an_interface_on_a_tcp_endpoint_opens_as_picos_does() {
 /// session gives back its thread record, its port and its places, so the round past the host's
 /// records opens as the first did.
 #[test]
-#[cfg(feature = "link-tcp")]
 fn sessions_opened_and_closed_in_turn_each_open() {
     let _program = crate::programs::admit();
     for round in 0..ROUNDS {

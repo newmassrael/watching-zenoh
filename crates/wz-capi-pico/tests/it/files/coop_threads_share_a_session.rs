@@ -27,6 +27,7 @@
 //! cargo test -p wz-capi-pico --features object-pool --test it \
 //!     files::coop_threads_share_a_session::
 //! ```
+#![cfg(feature = "link-tcp")]
 #![cfg(all(
     feature = "os-host",
     feature = "peer",
@@ -343,7 +344,6 @@ struct Listener {
     heard: Arc<Heard>,
 }
 
-#[cfg(feature = "link-tcp")]
 unsafe fn listen(port: u16) -> Listener {
     // Every worker's get may be owed its end at once.
     let limits = format!("MAX_PENDING_FINALS={THREADS},MAX_PENDING_REPLIES={THREADS}");
@@ -793,7 +793,6 @@ fn heard_by_worker(heard: &Heard) -> Vec<Vec<u64>> {
 }
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn threads_sharing_a_session_get_every_answer_they_ask_for() {
     let _program = crate::programs::admit();
     let port = free_port();

@@ -124,6 +124,8 @@ pub(crate) fn is_unpinned_group_endpoint(endpoint: &str) -> bool {
 }
 
 #[cfg(test)]
+#[cfg(feature = "link-tcp")]
+#[cfg(feature = "link-udp")]
 mod group_endpoint_tests {
     use super::is_group_endpoint;
 
@@ -133,8 +135,6 @@ mod group_endpoint_tests {
     /// the values of its other keys: those are the open's to refuse. Turned red by a reading that
     /// splits at a later `#`, finds the name inside another pair, or asks more than the key.
     #[test]
-    #[cfg(feature = "link-udp")]
-    #[cfg(feature = "link-tcp")]
     fn a_group_is_a_udp_locator_whose_config_names_an_interface() {
         assert!(is_group_endpoint("udp/224.0.0.224:7447#iface=lo"));
         assert!(is_group_endpoint("udp/224.0.0.224:7447#ttl=1;iface=lo"));
@@ -7233,6 +7233,7 @@ pub(crate) fn listening_on_loopback_with(
     feature = "queryable",
     feature = "unstable-api"
 ))]
+#[cfg(feature = "link-tcp")]
 mod row_entity_id_tests {
     use super::*;
     use crate::abi::z_loaned_keyexpr_t;
@@ -7252,7 +7253,6 @@ mod row_entity_id_tests {
     /// Turned red by a door that reads its id anywhere but its row, or a body that answers one
     /// entity's eid for the other's handle.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_subscriber_and_a_queryable_are_named_by_their_rows_through_one_body() {
         let mut session = listening_on_loopback();
         let key = "demo/row/id";
@@ -7325,6 +7325,7 @@ mod row_entity_id_tests {
 }
 
 #[cfg(all(test, feature = "peer"))]
+#[cfg(feature = "link-tcp")]
 mod session_place_tests {
     use super::*;
 
@@ -7333,7 +7334,6 @@ mod session_place_tests {
     /// handle's place vacant: it is refused by `z_close` and by every door that reads the handle,
     /// and dropping it again lets go of nothing.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_session_kept_past_its_drop_is_refused_not_read() {
         // SAFETY: every pointer is to a live owned value of this frame, and the copy is read only
         // while the engine the test holds keeps the session's arena standing.
@@ -7368,7 +7368,6 @@ mod session_place_tests {
     /// same each time it is asked. Turned red by a hold that hands out an engine other than the one
     /// the session's entities keep.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn the_engine_held_for_a_call_is_the_one_its_entities_keep() {
         // SAFETY: the session is live and owned by this frame, and let go of once at the end.
         unsafe {
@@ -7394,7 +7393,6 @@ mod session_place_tests {
     /// them back. Turned red by a count kept in the handle, which goes with the drop.
     #[cfg(feature = "query")]
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_closure_counted_in_a_session_keeps_its_place_past_the_drop() {
         use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -7441,7 +7439,6 @@ mod session_place_tests {
     /// closure's drop, or never.
     #[cfg(feature = "query")]
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_gets_callback_holds_its_session_until_after_its_closures_drop() {
         use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -7501,7 +7498,6 @@ mod session_place_tests {
     /// is refused with pico's code for a closed session.
     #[cfg(feature = "query")]
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_door_reads_an_open_session_and_refuses_a_closed_one() {
         // SAFETY: every pointer is to a live owned value of this frame.
         unsafe {
@@ -7526,7 +7522,6 @@ mod session_place_tests {
     /// before. Turned red by `declaration_prologue` judging the key before the close, or refusing
     /// a closed session for a door that leaves it to the declaration.
     #[test]
-    #[cfg(feature = "link-tcp")]
     fn a_declaration_reads_the_session_then_the_key() {
         use crate::abi::z_view_keyexpr_t;
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};

@@ -17,6 +17,7 @@
 
 // A peer's get asks the admin space of the session it dialled; the sessions are driven by the
 // program on its own time over the program's transport.
+#![cfg(feature = "link-tcp")]
 #![cfg(all(
     feature = "peer",
     feature = "query",
@@ -143,7 +144,6 @@ unsafe fn config() -> z_owned_config_t {
 
 /// A listener of `world` over `streams` opened with `options`, and a session that dials it,
 /// its link up: a get from a session with no link up is refused.
-#[cfg(feature = "link-tcp")]
 unsafe fn pair(
     world: &World,
     streams: &Arc<Streams>,
@@ -235,7 +235,6 @@ unsafe fn ask_until(
 }
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn a_peer_reads_the_admin_space_while_it_runs_and_not_before_or_after() {
     let _program = crate::programs::admit();
     let world = World::new();
@@ -327,7 +326,6 @@ fn a_peer_reads_the_admin_space_while_it_runs_and_not_before_or_after() {
 }
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn the_open_option_starts_the_admin_space_and_defaults_off() {
     let _program = crate::programs::admit();
     let world = World::new();

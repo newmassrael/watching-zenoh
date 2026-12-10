@@ -18,6 +18,7 @@
 //!     --features os-host,link-tcp,peer,multi-thread,object-pool \
 //!     --test it files::coop_tcp_teardown::
 //! ```
+#![cfg(feature = "link-tcp")]
 #![cfg(all(feature = "os-host", feature = "peer", feature = "multi-thread"))]
 
 use std::ffi::{c_void, CStr, CString};
@@ -165,7 +166,6 @@ struct Pair {
     dialler: Handles,
 }
 
-#[cfg(feature = "link-tcp")]
 unsafe fn pair() -> Pair {
     PONGS.store(0, Ordering::SeqCst);
     let port = free_port();
@@ -279,7 +279,6 @@ const DIALLER_STEPS: [&str; 7] = [
 const LISTENER_STEPS: [&str; 2] = ["z_close", "z_session_drop"];
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn the_dialling_session_tears_down_in_time_while_its_peer_is_open() {
     let _program = crate::programs::admit();
     // SAFETY: the handles are made here and each is torn down once, on the thread given it.
@@ -302,7 +301,6 @@ fn the_dialling_session_tears_down_in_time_while_its_peer_is_open() {
 }
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn the_dialling_session_tears_down_in_time_after_its_peer_is_gone() {
     let _program = crate::programs::admit();
     // SAFETY: as above.

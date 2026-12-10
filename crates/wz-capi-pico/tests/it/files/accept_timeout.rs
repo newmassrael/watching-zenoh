@@ -15,6 +15,7 @@
 // Every test below meets its session through a listener of this same library (a router is not
 // a thing a unit test can start), so each needs `peer` beside what it exercises. A build
 // without `peer` is covered by `client_only_refuses_a_listener`, which runs only there.
+#![cfg(feature = "link-tcp")]
 #![cfg(feature = "peer")]
 
 use std::ffi::CString;
@@ -48,7 +49,6 @@ fn closed(stream: &mut TcpStream) -> bool {
 }
 
 #[test]
-#[cfg(feature = "link-tcp")]
 fn a_silent_link_is_dropped_at_the_accept_timeout_the_build_states() {
     let _program = crate::programs::admit();
     let port = free_port();
