@@ -925,6 +925,18 @@ estimate = [1000, 1900]
 after = ["S3-1b"]
 
 [[step]]
+id = "S3-1e"
+title = "a send's wait for room is one walk of the lines and one hold of the links"
+design = "docs/size/steps/s3-1-one-put-record.md"
+section = "7"
+status = "branch"
+branch = "putsize-1211"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "perfput"
+after = ["S3-1d"]
+
+[[step]]
 id = "edge-DR1"
 title = "the get family"
 design = "docs/design/edge-parity-2.md"

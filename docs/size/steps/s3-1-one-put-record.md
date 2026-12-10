@@ -131,3 +131,21 @@ off `put_leg`'s 1,577 B of section 1.
 
 The test is `tests::send_lock`'s `chains_cut_on_a_full_link_go_on_under_their_name`, which puts on a full link
 from two threads: red where the passes after a prepared first are made under a name of their own, or not made.
+
+## 7. S3-1e: a send's wait for room is one walk of the lines and one hold of the links
+
+`Session::passes_until_room` is the one wait every blocking send makes for its links' room. The size-verdict
+difference of 2a232b66c6 to 5dd31e1361 names it at 3,131 B in the api twin and 1,784 B in the client twin. It is
+not that much new code: the same difference takes the copies it replaced out with the functions that held them. What
+it compiled more than once, read off the source and not off the image:
+
+| what | copies before | now |
+|---|---:|---|
+| a walk of the table of rooms (`RoomTable::join`, `leave`, `lined`, the count of the faces passed over) | 4 for a pass that goes on, 3 for the first stand, 2 for each end | `RoomTable::stand`, one walk that does each of them, behind one hold of the table |
+| the session taken, its links walked, the clock read and the wait spent | 2, before the look and after it | `Session::spend_at_links` |
+| the room for each owing link's wait, made to read its first (where other threads send) | 1 | `LinkSupervisor::first_owing`; the list is built only where the look waits on all of it |
+
+A send whose first pass finds room on every face returns before the wait is called, where it went through it once.
+
+What a send does is unchanged: the same stands and leaves in the same order, the same waits, the same expiry. Not
+measured yet; no estimate is given.
