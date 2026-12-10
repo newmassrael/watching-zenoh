@@ -23,7 +23,8 @@
 //!
 //! # Differences from the script
 //!
-//! 1. The scripts (`scripts/*.sh`, `scripts/*.py`, `scripts/lib/*`) and the hooks
+//! 1. The scripts (`scripts/*.sh`, `scripts/*.py`, `scripts/lib/*.sh`, `scripts/lib/*.py`; the
+//!    tables and lists beside them there are data, which reads nothing) and the hooks
 //!    (`.githooks/*`) are the corpus's: tracked, and untracked but not ignored. The script globs
 //!    the disk, so it also reads an ignored file there. A file that is not UTF-8 is read with its
 //!    invalid bytes replaced.
@@ -110,7 +111,8 @@ fn scripts_by_name(corpus: &Corpus) -> BTreeMap<String, String> {
     for (dir, suffix) in [
         ("scripts/", Some(".sh")),
         ("scripts/", Some(".py")),
-        ("scripts/lib/", None),
+        ("scripts/lib/", Some(".sh")),
+        ("scripts/lib/", Some(".py")),
     ] {
         for (name, path) in globbed(dir, suffix) {
             out.insert(name, path);
@@ -620,6 +622,20 @@ mod tests {
             "{}",
             report.stdout
         );
+    }
+
+    /// A table under scripts/lib that names a store reader (a budget row keyed by its file
+    /// name) is data and reads nothing. Turned red by a corpus that takes every file of
+    /// scripts/lib for a script.
+    #[test]
+    fn store_reader_lane_reads_a_table_beside_the_scripts_as_no_reader() {
+        let extra = [(
+            "scripts/lib/tool_budgets.toml",
+            "[tool.\"inventory_kinds.py\"]\nmnemosyne-cli = 1\n",
+        )];
+        let report = check(&tree(&extra, CI_TEXT)).unwrap();
+        assert_eq!(report.code, 0, "{}", report.stderr);
+        assert!(!report.stdout.contains("tool_budgets"), "{}", report.stdout);
     }
 
     #[test]
