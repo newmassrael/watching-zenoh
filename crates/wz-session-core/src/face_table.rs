@@ -14,7 +14,8 @@
 //! face takes leaves its pages untouched ([`Strided::over`]); or an allocation of its own made at
 //! the place's first use, where the session's tables take their memory on use (`Allocated`).
 //! The kinds are a column apart from the places, so a walk of the held faces reads no free place's
-//! bytes.
+//! bytes, and the column ends at the last place held, so a walk costs what the table holds and not
+//! the faces the build has places for, a thousand of them in a build of zenoh's bounds.
 
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
@@ -276,8 +277,9 @@ pub struct FaceTable<Pl, S: PlaceStore<Pl>, const N: usize, M = (), R: FacePeerR
     peers: R,
     /// The table owns the value of each held place.
     _values: PhantomData<Pl>,
-    /// The kind of face each of the `N` places holds, `None` for a free one, walked through the
-    /// count the rows keep, so the table's code is the same whatever `N` is.
+    /// The kind of face each place holds, up to the last one held, `None` for a free one before
+    /// it; a place past the rows is free. Walked through the count the rows keep, so the table's
+    /// code is the same whatever `N` is.
     kinds: PlacedRows<Option<FaceKind>, N>,
 }
 
@@ -316,9 +318,8 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> FaceTable<Pl, S,
 
     /// Write at `place` a table of the places `store` has, none held, whose values `maker` makes
     /// as each place is taken ([`Self::take`]), its faces' peers kept in `peers`, which holds
-    /// none. The kinds of the places are made where they lie by the one body that makes rows
-    /// ([`PlacedRows::write_in`]), so no frame holds them and the code that makes them is the same
-    /// whatever `N` is. Places past `N` are never held.
+    /// none. The column of the places' kinds is made where it lies, with no row, so no frame holds
+    /// it and the code that makes it is the same whatever `N` is. Places past `N` are never held.
     ///
     /// # Safety
     /// `place` is valid for writes of a `Self` and aligned for it; what it held is overwritten
@@ -328,11 +329,7 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> FaceTable<Pl, S,
         // SAFETY: the caller's contract: each field of the place is valid for writes and aligned,
         // not null as it lies inside the place, and is written once, whole.
         unsafe {
-            PlacedRows::write_in(
-                NonNull::new_unchecked(addr_of_mut!((*at).kinds)),
-                usize::MAX,
-                |_| None,
-            );
+            PlacedRows::init_at(NonNull::new_unchecked(addr_of_mut!((*at).kinds)));
             addr_of_mut!((*at).store).write(store);
             addr_of_mut!((*at).maker).write(maker);
             addr_of_mut!((*at).peers).write(peers);
@@ -352,7 +349,7 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> FaceTable<Pl, S,
 
     /// How many places the table has.
     pub fn places(&self) -> usize {
-        self.store.places().min(self.kinds.len())
+        self.store.places().min(self.kinds.room())
     }
 
     /// The kind of face place `at` holds, `None` for a free place or one past the places.
@@ -378,8 +375,7 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> FaceTable<Pl, S,
         kind: FaceKind,
         make: impl FnOnce(&mut MaybeUninit<Pl>, &mut M),
     ) -> Option<&mut Pl> {
-        let slot = self.kinds.get_mut(at)?;
-        if slot.is_some() {
+        if at >= self.kinds.room() || self.kind(at).is_some() {
             return None;
         }
         let place = self.store.place(at)?;
@@ -389,7 +385,10 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> FaceTable<Pl, S,
             unsafe { &mut *place.as_ptr().cast::<MaybeUninit<Pl>>() },
             &mut self.maker,
         );
-        *slot = Some(kind);
+        self.kinds.make_to(at.saturating_add(1), |_| None);
+        if let Some(slot) = self.kinds.get_mut(at) {
+            *slot = Some(kind);
+        }
         // SAFETY: the caller's contract: `make` wrote the value whole; it is borrowed as the table.
         Some(unsafe { &mut *place.as_ptr() })
     }
@@ -432,6 +431,10 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> FaceTable<Pl, S,
         };
         if slot.take().is_none() {
             return false;
+        }
+        // The column ends at the last place held.
+        while self.kinds.last().is_some_and(Option::is_none) {
+            self.kinds.pop();
         }
         // The face's peers go with it.
         self.peers.let_go_of(at);
@@ -495,8 +498,8 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> FaceTable<Pl, S,
     }
 }
 
-/// The first held place at or after `*next` among `kinds`, the store's places alone, and the
-/// place after it in `*next`: one body for every walk of a table's places, so a walk steps
+/// The first held place at or after `*next` among `kinds`, which end at the last place held, the
+/// store's places alone, and the place after it in `*next`: one body for every walk of a table's places, so a walk steps
 /// through a call to it rather than a copy of the store's lookup in each caller.
 #[inline(never)]
 fn next_held<Pl, S: PlaceStore<Pl>>(
@@ -600,8 +603,8 @@ impl<'a, Pl: 'a, S: PlaceStore<Pl>> Iterator for Beside<'a, Pl, S> {
 
 impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> Drop for FaceTable<Pl, S, N, M, R> {
     fn drop(&mut self) {
-        // To the count the kinds keep, not to `N`: one walk whatever the capacity. The dial
-        // role's place goes here and nowhere else.
+        // To the last place held, not to `N`: one walk whatever the capacity. The dial role's
+        // place goes here and nowhere else.
         for at in 0..self.kinds.len() {
             self.release(at);
         }

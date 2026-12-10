@@ -124,6 +124,49 @@ fn every_held_place_is_walked_to_write_in_place_order() {
     assert_eq!(beside, [10, 13], "the places beside the split one");
 }
 
+/// The table's column of kinds ends at the last place held, whatever places the build has: a walk
+/// of the held places reads none past it, and a place past it is free and is taken. Turned red by
+/// a column made whole with the table (`FaceTable::write_in`), or left as long as it was when its
+/// last face goes (`FaceTable::release`).
+#[test]
+fn the_kinds_end_at_the_last_place_held() {
+    let dropped = Rc::new(Cell::new(0));
+    let (mut lender, _) = arena(16 * 1024);
+    let store = strided(&mut lender, 64, 0);
+    let mut table = FaceTable::<Place, _, 64>::over(store);
+    assert_eq!((table.kinds.len(), table.places()), (0, 64));
+    assert_eq!(table.held_places().count(), 0);
+    for (at, kind, ends) in [
+        (0, FaceKind::Dial, 1),
+        (5, FaceKind::Taken, 6),
+        (2, FaceKind::Taken, 6),
+    ] {
+        assert_eq!(put(&mut table, at, kind, 10, &dropped), (true, true));
+        assert_eq!(table.kinds.len(), ends, "place {at} taken");
+    }
+    assert!(table.kind(5).is_some() && table.kind(6).is_none());
+    assert_eq!(table.places(), 64, "a place past the column is free still");
+    assert!(table.let_go(2));
+    assert_eq!(table.kinds.len(), 6, "a place let go before the last held");
+    assert!(table.let_go(5));
+    assert_eq!(table.kinds.len(), 1, "the dial role's is the last held");
+    assert!(!table.let_go(5), "a free place past the column");
+    assert_eq!(
+        put(&mut table, 63, FaceKind::Taken, 12, &dropped),
+        (true, true),
+        "the last place there is"
+    );
+    assert_eq!(
+        put(&mut table, 64, FaceKind::Taken, 13, &dropped),
+        (false, false),
+        "no place past it"
+    );
+    let walked: std::vec::Vec<usize> = table.held_places().map(|(at, _)| at).collect();
+    assert_eq!(walked, [0, 63]);
+    drop(table);
+    assert_eq!(dropped.get(), 4, "each value once");
+}
+
 /// A place is held once, read by its place while held, and its value dropped where it lies as
 /// its face goes, the place free again; the table drops what it still holds. Turned red by a
 /// place taken twice, a maker run for a held place, a value left undropped by `let_go` or by the
