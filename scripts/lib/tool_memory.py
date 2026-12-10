@@ -370,6 +370,9 @@ def hold(script: str, argv: list[str] | None = None, root: pathlib.Path | None =
         reserve(budget.name, mb)
         atexit.register(unreserve)
     os.environ[HELD_ENV] = str(owner)
+    sites = os.environ.get(SITES_ENV, "")
+    if sites.isdigit() and int(sites):
+        _trace(budget.name, int(sites))
     _prctl()
     state = {"over": False, "parent": owner}
     _HELD.update(budget=budget, owner=owner, limit_mb=mb, watched=_start_watcher(owner, mb, budget.name))
@@ -415,6 +418,30 @@ def hold(script: str, argv: list[str] | None = None, root: pathlib.Path | None =
     os.register_at_fork(before=forking, after_in_child=forked)
     atexit.register(release)
     return mb
+
+
+def _trace(name: str, most: int) -> None:
+    """Trace what this process allocates from here on, and write the `most` lines that hold most of
+    it at its exit or on SIGUSR1, which ends it."""
+    import tracemalloc  # noqa: PLC0415 -- a tracer no other run loads
+
+    me = os.getpid()
+    tracemalloc.start()
+
+    def sites() -> None:
+        if os.getpid() != me or not tracemalloc.is_tracing():
+            return
+        stats = tracemalloc.take_snapshot().statistics("lineno")
+        tracemalloc.stop()
+        os.write(2, (f"{name}: {sum(s.size for s in stats) >> 20} MB traced, held most by:\n" + "".join(
+            f"  {s.size >> 10:8d} KB {s.count:9d} blocks  {s.traceback}\n" for s in stats[:most])).encode())
+
+    def asked(_signum: int, _frame: object) -> None:
+        sites()
+        os._exit(OVER_BUDGET)
+
+    signal.signal(signal.SIGUSR1, asked)
+    atexit.register(sites)
 
 
 def _start_watcher(owner: int, mb: int, name: str) -> int:
@@ -653,15 +680,14 @@ def pool_size(most: int, per_mb: int) -> int:
 
 # -- measured ----------------------------------------------------------------------------------------
 
-#: With `--sites N`: the N source lines whose allocations the measured tool holds most, written
-#: when it ends or when it is stopped past its cap (it is asked with SIGUSR1 first).
+#: With `--sites N`: the N source lines whose allocations a held tool holds most, the measured one
+#: and each it runs, written when it ends or is stopped past the cap (asked with SIGUSR1 first).
 SITES_ENV = "WZ_TOOL_MEMORY_SITES"
 #: How long a run stopped past its cap has to write its sites before it is killed.
 SITES_SECONDS = 120.0
 
 # The child: run the script as __main__ and, at exit, write its own peak (KB) to the pipe, which
-# ru_maxrss is not: the kernel starts it at what the process that started this one held. With
-# SITES_ENV, trace its allocations and write where it holds most at exit or on SIGUSR1.
+# ru_maxrss is not: the kernel starts it at what the process that started this one held.
 _BOOT = (
     "import atexit, os, re, runpy, sys\n"
     "fd = int(sys.argv[1]); script = sys.argv[2]\n"
@@ -675,24 +701,6 @@ _BOOT = (
     "        import resource\n"
     "        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss\n"
     "atexit.register(lambda: os.write(fd, b'%d\\n' % peak()))\n"
-    f"n = int(os.environ.get('{SITES_ENV}') or 0)\n"
-    "if n:\n"
-    "    import signal, tracemalloc\n"
-    "    tracemalloc.start()\n"
-    "    me = os.getpid()\n"
-    "    def sites(*_):\n"
-    "        if os.getpid() != me or not tracemalloc.is_tracing():\n"
-    "            return\n"
-    "        stats = tracemalloc.take_snapshot().statistics('lineno')\n"
-    "        tracemalloc.stop()\n"
-    "        held = sum(s.size for s in stats) >> 20\n"
-    "        os.write(2, ('tool_memory: %d MB traced, held most by:\\n' % held + ''.join(\n"
-    "            '  %8d KB %9d blocks  %s\\n' % (s.size >> 10, s.count, s.traceback) for s in stats[:n])).encode())\n"
-    "    def asked(*_):\n"
-    "        sites()\n"
-    "        os._exit(75)\n"
-    "    signal.signal(signal.SIGUSR1, asked)\n"
-    "    atexit.register(sites)\n"
     "runpy.run_path(script, run_name='__main__')\n"
 )
 
@@ -722,8 +730,9 @@ class Measured:
 def measure(script: str, args: list[str], cap_mb: int = DEFAULT_CAP_MB,
             timeout: float = DEFAULT_TIMEOUT, cwd: pathlib.Path = ROOT,
             out: int | None = subprocess.DEVNULL, sites: int = 0) -> Measured:
-    """Run `python3 SCRIPT ARGS` from `cwd` and measure it (above); with `sites`, the run writes
-    the `sites` source lines that hold most of what it allocated (`SITES_ENV`) to `out`."""
+    """Run `python3 SCRIPT ARGS` from `cwd` and measure it (above); with `sites`, the run and
+    each held tool it runs write the `sites` source lines that hold most of what they allocated
+    (`SITES_ENV`) to `out`."""
     read_end, write_end = os.pipe()
     start = time.monotonic()
     try:
@@ -757,11 +766,13 @@ def measure(script: str, args: list[str], cap_mb: int = DEFAULT_CAP_MB,
             stopped = f"ran past {timeout:g} s"
         if stopped:
             if sites:
-                try:
-                    child.send_signal(signal.SIGUSR1)
-                    child.wait(timeout=SITES_SECONDS)
-                except subprocess.TimeoutExpired:
-                    pass
+                asked = [child.pid, *_descendants(child.pid)]
+                for pid in asked:
+                    with contextlib.suppress(OSError):
+                        os.kill(pid, signal.SIGUSR1)
+                until = time.monotonic() + SITES_SECONDS
+                while time.monotonic() < until and (child.poll() is None or any(_read(f"/proc/{p}/cmdline") for p in asked)):
+                    time.sleep(POLL_SECONDS)
             try:
                 os.killpg(child.pid, signal.SIGKILL)
             except ProcessLookupError:
@@ -1139,6 +1150,13 @@ def selftest() -> int:
             told = said.read().decode(errors="replace")
         expect("a run stopped past its cap names the lines that hold its memory", sited.rc is None
                and "held most by:" in told and "balloons.py:" in told, told[-400:])
+        # Red if a tool the measured one runs were not traced: what a run holds is often there.
+        with tempfile.TemporaryFile() as said:
+            measure(f"{LIB}/nester.py", [], cwd=root, out=said.fileno(), sites=3)
+            said.seek(0)
+            told = said.read().decode(errors="replace")
+        expect("a held tool the measured one runs names the lines that hold its memory too",
+               "nester.py: " in told and "sleeper.py: " in told, told[-400:])
         slept = measure(f"{LIB}/sleeps.py", [], timeout=0.5, cwd=root)
         expect("a run past its time is stopped", slept.rc is None and "ran past" in slept.stopped, slept)
         failed = measure(f"{LIB}/fails.py", [], cwd=root)
