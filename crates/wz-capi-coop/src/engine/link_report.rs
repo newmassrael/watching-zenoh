@@ -5,8 +5,8 @@
 //! walk asks is noted as its leg is decided, by its link's slot and its peer's identity, read under
 //! the decision's hold. Where the build writes its sends after that hold, from a plan or under the
 //! send lock, the write knows a face by its place alone, so each entry is kept by the face's place
-//! and settled once the write came to it (`GetSend::told`), from the columns the issue reads after
-//! the write. A group is noted once its leg was written or not, by its slot alone: no one node
+//! and settled once the write came to it (`GetSend::told`), from the record of its legs' outcomes
+//! the issue reads after the write. A group is noted once its leg was written or not, by its slot alone: no one node
 //! answers for a group.
 
 pub(super) use wz_session_core::link_report::LinkOutcome;

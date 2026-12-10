@@ -159,6 +159,12 @@ pub(super) type GetColumn = wz_session_core::get_legs::OwedLegs<
 #[cfg(not(feature = "query"))]
 pub(super) type GetColumn = wz_session_core::get_legs::OwedLegs<0, 0>;
 
+/// What came of each leg one issue of a get decided (`Session::ask_legs`), at the places of a
+/// get's column ([`GetColumn`]): the issue's one record of its legs' outcomes.
+#[cfg(feature = "query")]
+pub(super) type IssueLegs =
+    wz_session_core::get_legs::LegOutcomes<{ LEG_FACES.div_ceil(u64::BITS as usize) }>;
+
 /// The place of face `face`'s legs in a get's column: its place in the face table, or
 /// [`LOCAL_PLACE`] for the session itself; `None` for a face the table does not hold,
 /// which is asked nothing. Owing a leg is not a write of the face's peer tables
