@@ -3631,8 +3631,15 @@ mod tests {
             assert_eq!(owed.asked().key, key);
             assert_eq!(owed.asked().id, 7);
         }
+        // Past the bound: kept exactly where the build's buffer holds it (the growable backing),
+        // and not kept where it refuses it (the fixed one).
         let long = "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES + 1);
-        assert!(OwedAnswer::of(&asked(LinkKey::Key(&long)), progress).is_none());
+        let held = KeyexprBuf::new().push_str(&long).is_ok();
+        let owed = OwedAnswer::of(&asked(LinkKey::Key(&long)), progress);
+        assert_eq!(owed.is_some(), held);
+        if let Some(owed) = owed {
+            assert_eq!(owed.asked().key, LinkKey::Key(long.as_str()));
+        }
     }
 
     /// Each table of entities names the kind its rows are told and retracted as, through the
