@@ -295,7 +295,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Passed over on every face it waits on, the send waits a tick for the line to move: a
             // look at a link that has room would find it at once.
             if passed_over {
-                sleep_us(ROOM_LOOK_MS.saturating_mul(1_000));
+                sleep_us(wz_runtime_coop::session_drive::LOOK_US);
             } else if left_us > 0 {
                 self.look_for_room(&no_room, owing, left_us);
             }
