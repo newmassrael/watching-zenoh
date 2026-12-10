@@ -134,7 +134,7 @@ fn fixture() -> Vec<(String, String)> {
         (RUNCI, RUNCI_FIXTURE),
         (lane_decl::DECL_PATH, DECL_FIXTURE),
         (WORKFLOW, CI_FIXTURE),
-        ("scripts/lib/gate.py", "import helper\n\nTABLE = \"deploy/table.json\"\nprint(TABLE)\n"),
+        ("scripts/lib/gate.py", "import helper\n\nTABLE = \"deploy/table.json\"\nprint(open(TABLE).read())\n"),
         // A module imported for a name, with a build no importer reaches: its own computed cargo
         // call runs only when `build` is called.
         (
@@ -2084,7 +2084,7 @@ fn digest_a_program_is_keyed_by_what_it_reads() {
             .collect()
     };
     let reader: EnvReader = &one;
-    let prog = "import subprocess\n\nNOTES = \"docs/notes/a.md\"\nprint(NOTES)\n\nsubprocess.run([\"cargo\", \"metadata\", \"--no-deps\"], check=True)\n";
+    let prog = "import subprocess\n\nNOTES = \"docs/notes/a.md\"\nprint(open(NOTES).read())\n\nsubprocess.run([\"cargo\", \"metadata\", \"--no-deps\"], check=True)\n";
     let in_dir = "import subprocess\n\nsubprocess.run([\"cargo\", \"metadata\"], cwd=\"crates/core/src\", check=True)\n";
     let mut files = fixture();
     files.push(("scripts/lib/q.py".into(), prog.into()));
@@ -3286,4 +3286,94 @@ fn digest_a_variable_a_script_binds_only_to_a_path_holds_that_path() {
     );
     // Red if a script that sources a library is read as the only reader of its variables.
     assert!(path_vars("source lib.sh\nD=deploy\n").is_empty());
+}
+
+#[test]
+fn digest_a_python_path_is_read_only_where_its_value_is_read() {
+    let reading = |_: Option<&str>| {
+        [
+            ("rustc", "rustc 1.0.0 (fixture)"),
+            ("cargo", "cargo 1.0.0"),
+            ("cc", "cc"),
+            ("python", "Python 3"),
+            ("machine", "m1"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect::<Machine>()
+    };
+    let reader: EnvReader = &reading;
+    let runci = RUNCI_FIXTURE.replace(
+        "run_layer C layer_c_app",
+        concat!(
+            "layer_f_flow() {\n    python3 scripts/lib/flow.py || return 1\n}\n",
+            "run_layer Fv layer_f_flow || overall=1\n",
+            "run_layer C layer_c_app",
+        ),
+    );
+    let decl =
+        format!("{DECL_FIXTURE}\n[[lane]]\nid = \"Fv\"\nfn = \"layer_f_flow\"\nclass = \"D\"\n");
+    let ci = format!("{CI_FIXTURE}      - run: bash scripts/run-ci.sh --layer Fv\n");
+    let mut files = fixture();
+    for (path, text) in [
+        (RUNCI, runci.as_str()),
+        (lane_decl::DECL_PATH, decl.as_str()),
+        (WORKFLOW, ci.as_str()),
+    ] {
+        files
+            .iter_mut()
+            .find(|(p, _)| p == path)
+            .expect("a fixture file")
+            .1 = text.to_string();
+    }
+    for (path, text) in [
+        ("deploy/b.json", "{}\n"),
+        ("deploy/records/r.txt", "a record\n"),
+        (
+            "scripts/lib/flow.py",
+            concat!(
+                "import re\nimport recs\nfrom recs import TABLE, load, show\n\n",
+                "RECORDS = \"deploy/records\"\nPATTERN = re.compile(r\"deploy/records/\\w+\\.txt\")\n\n\n",
+                "def say(what):\n    print(\"checking\", what)\n\n\n",
+                "def check(path):\n    if path.startswith(RECORDS) or PATTERN.match(path):\n        return True\n",
+                "    say(\"deploy/records/r.txt\")\n    return False\n\n\n",
+                "check(\"x\")\nprint(open(\"deploy/b.json\").read())\nshow(\"deploy/table.json\")\n",
+                "load(\"docs/other.md\")\nif TABLE == \"x\":\n    print(open(recs.OPENED).read())\n",
+            ),
+        ),
+        (
+            "scripts/lib/recs.py",
+            concat!(
+                "TABLE = \"docs/notes/a.md\"\nOPENED = \"tool/src/main.rs\"\n\n\n",
+                "def show(p):\n    print(p)\n\n\ndef load(p):\n    return open(p).read()\n",
+            ),
+        ),
+    ] {
+        files.push((path.to_string(), text.to_string()));
+    }
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let fx = Fixture::new();
+    let first = fx.commit(&first_files, &links);
+    let mut dg = Digester::new(fx.root());
+    let rec = dg
+        .record(&first, "Fv", Some(reader), None)
+        .expect("a record");
+    let got = files_of(&rec);
+    let has = |p: &str| got.iter().any(|f| f == p);
+    // Red if a path whose value reaches no read is read: a record kept under deploy/records
+    // would move a lane that only compares a path with it.
+    assert!(
+        !has("deploy/records/r.txt") && !has("deploy/table.json") && !has("docs/notes/a.md"),
+        "a path compared, matched or printed names nothing the lane reads: {got:?}"
+    );
+    // Red if a path opened, given to another module's function that opens it, or a name of
+    // another module the code opens is left out.
+    assert!(
+        has("deploy/b.json") && has("docs/other.md") && has("tool/src/main.rs"),
+        "a path opened, here or by the function of another module it is given, is read: {got:?}"
+    );
 }

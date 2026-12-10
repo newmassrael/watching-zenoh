@@ -2539,7 +2539,7 @@ def python_runs_refs(text: str, runs: frozenset[frozenset[str]] | None,
 
 def _merged_unread(got: list[PyRefs]) -> tuple[tuple[str, bool, frozenset], ...]:
     """What no run of `got` reads: an item one run reads is read."""
-    read = {f for refs in got for f in refs.found} - {(p, r) for refs in got for p, r, _ in refs.unread}
+    read = {f for refs in got for f in set(refs.found) - {(p, r) for p, r, _ in refs.unread}}
     conds: dict[tuple[str, bool], frozenset] = {}
     for refs in got:
         for p, r, c in refs.unread:
@@ -8773,6 +8773,13 @@ def selftest() -> int:
             'TABLE = "docs/notes/a.md"\nOPENED = "tool/src/main.rs"\n\n\n'
             'def show(p):\n    print(p)\n\n\ndef load(p):\n    return open(p).read()\n'),
     }
+    read_once = PyRefs([], [("deploy/x", False)], [], False, {})
+    unread_once = read_once._replace(unread=(("deploy/x", False, frozenset({("export", "X")})),))
+    # Red if a path one run reads and another does not is taken as read by neither.
+    expect("a path one run of a text reads is read, one no run reads waits",
+           _merged_unread([read_once, unread_once]) == ()
+           and _merged_unread([unread_once, unread_once]) == unread_once.unread,
+           (_merged_unread([read_once, unread_once]), _merged_unread([unread_once, unread_once])))
     with Fixture() as fxf:
         frev = fxf.commit(fl_files, lane_graph.FIXTURE_LINKS)
         ffiles = {row[0] for row in record(fxf.root, frev, "Fv", env_reader=reader)["inputs"]["files"]}

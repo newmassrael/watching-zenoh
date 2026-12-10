@@ -14,8 +14,8 @@ use crate::error::Error;
 use crate::lane_decl::{self, LaneDecl};
 use crate::lane_graph::{self, Workspace};
 use crate::pyrefs::{
-    self, call_modes, dir_word_re, escaped, globs, path_re, root_vars_re, said, sibling_re, Names,
-    PyOptions, PyRefs, Runs, CARGO_ASKS, CARGO_READS,
+    self, call_modes, dir_word_re, escaped, globs, path_re, root_vars_re, said, sibling_re, Cond,
+    Conds, Names, PyOptions, PyRefs, Runs, Slot, CARGO_ASKS, CARGO_READS,
 };
 use crate::runci_plan::{self, Asks, Env, Hosted, Parted, PlanError, Table};
 use indexmap::IndexMap;
@@ -280,6 +280,166 @@ pub struct Named {
     pub dirs: BTreeSet<String>,
     pub links: BTreeSet<String>,
     pub imported: IndexMap<String, Names>,
+    /// what a python text names that it hands to its importers or to another module to read:
+    /// the conditions under which it is read ([`Cond`]), and what it names then
+    pub pending: Vec<(Conds, Named)>,
+}
+
+/// A condition of [`Cond`] as the walk keys it: an export by the path of the module that holds
+/// the name, a call by the path of each file the module called may be.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Keyed {
+    Export(String, String),
+    Call(String, String, Slot),
+}
+
+/// The conditions under which a value is read, as the walk keys them; None where it is read.
+type KeyedConds = Option<BTreeSet<Keyed>>;
+
+/// What a python text tells the walk of the values it hands to other texts ([`note_reads`]).
+#[derive(Clone, Debug, Default)]
+struct ReadFacts {
+    /// what it names under conditions, and what it names then
+    pending: Vec<(KeyedConds, Named)>,
+    /// of each (module path, name) it uses, its verdict on the value
+    exports: Vec<((String, String), KeyedConds)>,
+    /// of each (its path, function, position or parameter name), the function's verdict on
+    /// what it is given
+    params: Vec<((String, String, Slot), KeyedConds)>,
+}
+
+/// `_module_paths`: the files of the tree a python text in `base` imports as `module`, as
+/// [`Digester::names_in`] finds them.
+fn module_paths(b: &Base, base: &str, module: &str) -> Vec<String> {
+    places(base, &py::join(base, &format!("{module}.py")))
+        .into_iter()
+        .filter(|p| b.tree.entries().contains_key(p) && !b.gitlinks.contains_key(p))
+        .collect()
+}
+
+/// `_translated`: the conditions of a text at `where_` as the walk keys them; None, read, where
+/// a module called is no file of the tree (the standard library, a package installed).
+fn translated(b: &Base, where_: &str, base: &str, conds: &Conds) -> KeyedConds {
+    let mut out = BTreeSet::new();
+    for cond in conds {
+        match cond {
+            Cond::Export(name) => {
+                out.insert(Keyed::Export(where_.to_string(), name.clone()));
+            }
+            Cond::Call(module, func, slot) => {
+                let paths = module_paths(b, base, module);
+                if paths.is_empty() {
+                    return None;
+                }
+                out.extend(
+                    paths
+                        .into_iter()
+                        .map(|path| Keyed::Call(path, func.clone(), slot.clone())),
+                );
+            }
+        }
+    }
+    Some(out)
+}
+
+/// `_note_reads`: the facts of a python text at `where_` the walk decides its pending paths by.
+fn note_reads(b: &Base, where_: &str, base: &str, refs: &PyRefs, named: &Named) -> ReadFacts {
+    let mut facts = ReadFacts::default();
+    for (conds, part) in &named.pending {
+        facts
+            .pending
+            .push((translated(b, where_, base, conds), part.clone()));
+    }
+    for (module, name, read, conds) in &refs.imports_read {
+        let keyed = if *read {
+            None
+        } else {
+            translated(b, where_, base, conds)
+        };
+        for path in module_paths(b, base, module) {
+            facts.exports.push(((path, name.clone()), keyed.clone()));
+        }
+    }
+    for (func, pos, name, read, conds) in &refs.params {
+        let keyed = if *read {
+            None
+        } else {
+            translated(b, where_, base, conds)
+        };
+        for slot in pos
+            .iter()
+            .map(|&p| Slot::Pos(p))
+            .chain([Slot::Name(name.clone())])
+        {
+            facts
+                .params
+                .push(((where_.to_string(), func.clone(), slot), keyed.clone()));
+        }
+    }
+    facts
+}
+
+/// `_resolve_reads`: the pending paths of `r` that are read, taken out of it: the least fixed
+/// point of the conditions every text of the walk gives. An export is read where an importer
+/// reads the name, or hands it on to what reads it; a value given to a function of another
+/// module where that function reads its parameter, or hands it on; a function no text of the
+/// walk says anything of reads what it is given.
+fn resolve_reads(r: &mut Reach) -> Vec<(Named, String, Reading)> {
+    let mut read: BTreeSet<Keyed> = BTreeSet::new();
+    let holds = |alternatives: Option<&Vec<KeyedConds>>, read: &BTreeSet<Keyed>| match alternatives
+    {
+        None => true,
+        Some(alts) => alts.iter().any(|k| {
+            k.as_ref()
+                .is_none_or(|k| k.iter().any(|c| read.contains(c)))
+        }),
+    };
+    let empty: Vec<KeyedConds> = Vec::new();
+    loop {
+        let mut wanted: BTreeSet<Keyed> = BTreeSet::new();
+        for (keyed, ..) in &r.pending {
+            wanted.extend(keyed.iter().flatten().cloned());
+        }
+        for alts in r.exports_in.values().chain(r.params.values()) {
+            for keyed in alts {
+                wanted.extend(keyed.iter().flatten().cloned());
+            }
+        }
+        let mut changed = false;
+        for cond in wanted.difference(&read.clone()) {
+            let alternatives = match cond {
+                Keyed::Export(path, name) => Some(
+                    r.exports_in
+                        .get(&(path.clone(), name.clone()))
+                        .unwrap_or(&empty),
+                ),
+                Keyed::Call(path, func, slot) => {
+                    r.params.get(&(path.clone(), func.clone(), slot.clone()))
+                }
+            };
+            if holds(alternatives, &read) {
+                read.insert(cond.clone());
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut out = Vec::new();
+    let mut kept = Vec::new();
+    for (keyed, named, where_, reading) in std::mem::take(&mut r.pending) {
+        if keyed
+            .as_ref()
+            .is_none_or(|k| k.iter().any(|c| read.contains(c)))
+        {
+            out.push((named, where_, reading));
+        } else {
+            kept.push((keyed, named, where_, reading));
+        }
+    }
+    r.pending = kept;
+    out
 }
 
 /// The planner's lane tables, overridden by a selftest (`tables`).
@@ -1213,6 +1373,8 @@ enum Step {
     Given,
     /// it sources these shell scripts into the shell that runs it
     Sources(BTreeSet<String>),
+    /// what it hands to other texts to read ([`note_reads`])
+    Reads(ReadFacts),
 }
 
 /// A text a walk reads, by the commit of its tree, its kind, its file's directory, the place it
@@ -1298,6 +1460,13 @@ struct Reach {
     /// Each library a shell sources and splits: what of it a shell reached, its functions' names
     /// and "" for its top; it is keyed by those ([`key_libraries`]).
     libraries: IndexMap<String, BTreeSet<String>>,
+    /// What a python text names that waits for another text's verdict ([`note_reads`]): its
+    /// conditions, what it names, the text's path and its reading.
+    pending: Vec<(KeyedConds, Named, String, Reading)>,
+    /// Of each (module path, top-level name), each importer's verdict on it.
+    exports_in: IndexMap<(String, String), Vec<KeyedConds>>,
+    /// Of each (module path, function, slot), the function's verdict on what it is given.
+    params: IndexMap<(String, String, Slot), Vec<KeyedConds>>,
 }
 
 /// `_Space`: one shell's function table: the definitions of the script it runs and of each
@@ -1777,8 +1946,30 @@ impl Digester {
             }
         }
         if kind == "python" {
+            let unread: IndexMap<(&str, bool), &Conds> = refs
+                .unread
+                .iter()
+                .map(|(p, r, c)| ((p.as_str(), *r), c))
+                .collect();
             for (candidate, runs) in &refs.found {
-                take(b, &mut named, base, candidate, *runs);
+                if !unread.contains_key(&(candidate.as_str(), *runs)) {
+                    take(b, &mut named, base, candidate, *runs);
+                }
+            }
+            // What waits for another text's verdict names what it would name read here.
+            for ((candidate, runs), conds) in &unread {
+                if conds.is_empty() {
+                    continue;
+                }
+                let mut part = Named::default();
+                take(b, &mut part, base, candidate, *runs);
+                if !(part.scripts.is_empty()
+                    && part.files.is_empty()
+                    && part.dirs.is_empty()
+                    && part.links.is_empty())
+                {
+                    named.pending.push(((*conds).clone(), part));
+                }
             }
         }
         if kind == "code" {
@@ -2223,7 +2414,6 @@ impl Digester {
     /// scripts, the files and directories it names, the cargo builds it makes and what this
     /// reader cannot read.
     fn walk(&mut self, b: &Base, mut queue: Vec<Queued>, r: &mut Reach) -> Result<(), Error> {
-        let tree = &b.tree;
         let gitlinks = &b.gitlinks;
         while let Some((text, base, kind, where_, modes, used, parent, shell)) = queue.pop() {
             let reading: Reading = (where_.clone(), parent);
@@ -2245,113 +2435,40 @@ impl Digester {
             }
             let mut sourced: BTreeSet<String> = BTreeSet::new();
             for step in steps.iter() {
-                match step {
-                    Step::Given => r.spaces[&shell].positional.push(text.clone()),
-                    Step::Sources(paths) => sourced.clone_from(paths),
-                    Step::Graph => {
-                        r.reads_graph = true;
-                        r.graph_by.insert(reading.clone());
-                    }
-                    Step::Formats => {
-                        r.formats = true;
-                        r.format_by.insert(reading.clone());
-                    }
-                    Step::Builds(pairs, links, ask) => {
-                        record_builds(pairs.clone(), ask, &mut r.builds, &mut r.asks);
-                        for link in links {
-                            r.links.insert(link.clone(), gitlinks[link].clone());
-                        }
-                    }
-                    Step::Unresolved(why) => r.unresolved.push(why.clone()),
-                    Step::Environ(read) => r.environ.push(read.clone()),
-                    Step::Gate(gate, alone) => reach_gate(tree, gate, r, *alone, &reading)?,
-                    Step::Named(named) => {
-                        for link in &named.links {
-                            r.links.insert(link.clone(), gitlinks[link].clone());
-                        }
-                        r.named_dirs.extend(named.dirs.iter().cloned());
-                        r.files.extend(named.files.iter().cloned());
-                        for path in named.links.iter().chain(&named.dirs).chain(&named.files) {
-                            r.named_by
-                                .entry(path.clone())
-                                .or_default()
-                                .insert(reading.clone());
-                        }
-                        if named.files.contains(RUNCI) {
-                            r.whole.push(format!("{where_} reads it"));
-                        }
-                    }
-                    Step::RunsRunci => {
-                        r.runs_runci = true;
-                        r.whole.push(format!(
-                            "a text of {where_} names it (another lane run whole, or the script read)"
-                        ));
-                    }
-                    Step::Runs {
-                        path,
-                        text: script,
-                        sub,
-                        mode,
-                    } => {
-                        let key = (path.clone(), *sub == "code");
-                        let mut mode = mode.clone();
-                        if let Some(before) = r.modes_read.get(&key) {
-                            let Some(before) = before else { continue };
-                            if mode.as_ref().is_some_and(|m| m.is_subset(before)) {
-                                continue;
-                            }
-                            mode = mode.map(|m| m.union(before).cloned().collect());
-                        }
-                        r.modes_read.insert(key, mode.clone());
-                        r.scripts.insert(path.clone(), listed_oid(tree, path)?);
-                        if *sub != "code" {
-                            r.via.entry(path.clone()).or_insert_with(|| where_.clone());
-                        }
-                        queue.push((
-                            script.clone(),
-                            py::dirname(path),
-                            sub,
-                            path.clone(),
-                            mode,
-                            None,
-                            where_.clone(),
-                            String::new(),
-                        ));
-                    }
-                    Step::Imports { path, names, sub } => {
-                        let key = (path.clone(), *sub == "code");
-                        if matches!(r.modes_read.get(&key), Some(None)) {
-                            continue;
-                        }
-                        let before = r.names_read.get(&key);
-                        if before.is_some_and(|b| names.is_subset(b)) {
-                            continue;
-                        }
-                        let names: BTreeSet<String> = match before {
-                            None => names.clone(),
-                            Some(b) => b.union(names).cloned().collect(),
-                        };
-                        r.names_read.insert(key, names.clone());
-                        r.scripts.insert(path.clone(), listed_oid(tree, path)?);
-                        if *sub != "code" {
-                            r.via.entry(path.clone()).or_insert_with(|| where_.clone());
-                        }
-                        let text = self.decoded(tree, path)?;
-                        queue.push((
-                            text,
-                            py::dirname(path),
-                            sub,
-                            path.clone(),
-                            None,
-                            Some(names),
-                            where_.clone(),
-                            String::new(),
-                        ));
-                    }
-                }
+                self.apply_step(
+                    b,
+                    r,
+                    step,
+                    &text,
+                    &where_,
+                    &reading,
+                    &shell,
+                    &mut sourced,
+                    &mut queue,
+                )?;
             }
             if kind == "shell" {
                 self.read_in_shell(b, r, &shell, &text, &where_, &sourced, &mut queue)?;
+            }
+            if queue.is_empty() {
+                // What waits for another text's verdict is decided once every text is read; what
+                // it names then is read in turn, and may hand on more.
+                for (named, where_then, reading_then) in resolve_reads(r) {
+                    let empty = BTreeSet::new();
+                    for step in self.named_steps(b, "", "python", named, &empty)? {
+                        self.apply_step(
+                            b,
+                            r,
+                            &step,
+                            &text,
+                            &where_then,
+                            &reading_then,
+                            &shell,
+                            &mut BTreeSet::new(),
+                            &mut queue,
+                        )?;
+                    }
+                }
             }
         }
         for space in r.spaces.values_mut() {
@@ -2402,6 +2519,154 @@ impl Digester {
                         }
                     }
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// Into `r`, one step of reading a text at `where_` ([`Step`]); a script or module it
+    /// runs or imports is queued to be read in turn. `text` and `shell` are the text read and
+    /// the shell it runs in, which a call a function's parameters decide is read with.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_step(
+        &mut self,
+        b: &Base,
+        r: &mut Reach,
+        step: &Step,
+        text: &Rc<str>,
+        where_: &str,
+        reading: &Reading,
+        shell: &str,
+        sourced: &mut BTreeSet<String>,
+        queue: &mut Vec<Queued>,
+    ) -> Result<(), Error> {
+        let tree = &b.tree;
+        let gitlinks = &b.gitlinks;
+        match step {
+            Step::Given => r.spaces[shell].positional.push(text.clone()),
+            Step::Sources(paths) => sourced.clone_from(paths),
+            Step::Graph => {
+                r.reads_graph = true;
+                r.graph_by.insert(reading.clone());
+            }
+            Step::Formats => {
+                r.formats = true;
+                r.format_by.insert(reading.clone());
+            }
+            Step::Builds(pairs, links, ask) => {
+                record_builds(pairs.clone(), ask, &mut r.builds, &mut r.asks);
+                for link in links {
+                    r.links.insert(link.clone(), gitlinks[link].clone());
+                }
+            }
+            Step::Unresolved(why) => r.unresolved.push(why.clone()),
+            Step::Environ(read) => r.environ.push(read.clone()),
+            Step::Gate(gate, alone) => reach_gate(tree, gate, r, *alone, reading)?,
+            Step::Reads(facts) => {
+                for (keyed, named) in &facts.pending {
+                    r.pending.push((
+                        keyed.clone(),
+                        named.clone(),
+                        where_.to_string(),
+                        reading.clone(),
+                    ));
+                }
+                for (key, keyed) in &facts.exports {
+                    r.exports_in
+                        .entry(key.clone())
+                        .or_default()
+                        .push(keyed.clone());
+                }
+                for (key, keyed) in &facts.params {
+                    r.params.entry(key.clone()).or_default().push(keyed.clone());
+                }
+            }
+            Step::Named(named) => {
+                for link in &named.links {
+                    r.links.insert(link.clone(), gitlinks[link].clone());
+                }
+                r.named_dirs.extend(named.dirs.iter().cloned());
+                r.files.extend(named.files.iter().cloned());
+                for path in named.links.iter().chain(&named.dirs).chain(&named.files) {
+                    r.named_by
+                        .entry(path.clone())
+                        .or_default()
+                        .insert(reading.clone());
+                }
+                if named.files.contains(RUNCI) {
+                    r.whole.push(format!("{where_} reads it"));
+                }
+            }
+            Step::RunsRunci => {
+                r.runs_runci = true;
+                r.whole.push(format!(
+                    "a text of {where_} names it (another lane run whole, or the script read)"
+                ));
+            }
+            Step::Runs {
+                path,
+                text: script,
+                sub,
+                mode,
+            } => {
+                let key = (path.clone(), *sub == "code");
+                let mut mode = mode.clone();
+                if let Some(before) = r.modes_read.get(&key) {
+                    let Some(before) = before else { return Ok(()) };
+                    if mode.as_ref().is_some_and(|m| m.is_subset(before)) {
+                        return Ok(());
+                    }
+                    mode = mode.map(|m| m.union(before).cloned().collect());
+                }
+                r.modes_read.insert(key, mode.clone());
+                r.scripts.insert(path.clone(), listed_oid(tree, path)?);
+                if *sub != "code" {
+                    r.via
+                        .entry(path.clone())
+                        .or_insert_with(|| where_.to_string());
+                }
+                queue.push((
+                    script.clone(),
+                    py::dirname(path),
+                    sub,
+                    path.clone(),
+                    mode,
+                    None,
+                    where_.to_string(),
+                    String::new(),
+                ));
+            }
+            Step::Imports { path, names, sub } => {
+                let key = (path.clone(), *sub == "code");
+                if matches!(r.modes_read.get(&key), Some(None)) {
+                    return Ok(());
+                }
+                let before = r.names_read.get(&key);
+                if before.is_some_and(|b| names.is_subset(b)) {
+                    return Ok(());
+                }
+                let names: BTreeSet<String> = match before {
+                    None => names.clone(),
+                    Some(b) => b.union(names).cloned().collect(),
+                };
+                r.names_read.insert(key, names.clone());
+                r.scripts.insert(path.clone(), listed_oid(tree, path)?);
+                if *sub != "code" {
+                    r.via
+                        .entry(path.clone())
+                        .or_insert_with(|| where_.to_string());
+                }
+                let text = self.decoded(tree, path)?;
+                queue.push((
+                    text,
+                    py::dirname(path),
+                    sub,
+                    path.clone(),
+                    None,
+                    Some(names),
+                    where_.to_string(),
+                    String::new(),
+                ));
             }
         }
         Ok(())
@@ -2570,7 +2835,6 @@ impl Digester {
         used: &Names,
         whole: bool,
     ) -> Result<Vec<Step>, Error> {
-        let tree = &b.tree;
         let mut steps: Vec<Step> = Vec::new();
         let mut sourced: BTreeSet<String> = BTreeSet::new();
         if kind == "python" {
@@ -2700,6 +2964,29 @@ impl Digester {
             steps.push(Step::Sources(sourced.clone()));
         }
         let named = self.names_in(b, text, base, kind, modes, used, whole);
+        let facts = if kind == "python" {
+            self.python_runs_refs(text, modes, used)
+                .map(|refs| note_reads(b, where_, base, &refs, &named))
+        } else {
+            None
+        };
+        steps.extend(self.named_steps(b, text, kind, named, &sourced)?);
+        steps.extend(facts.map(Step::Reads));
+        Ok(steps)
+    }
+
+    /// What a text read as `kind` names, as the walk's steps: the files, directories and
+    /// gitlinks it names, the scripts it runs and the modules it imports, each to be read in turn.
+    fn named_steps(
+        &mut self,
+        b: &Base,
+        text: &str,
+        kind: &'static str,
+        named: Named,
+        sourced: &BTreeSet<String>,
+    ) -> Result<Vec<Step>, Error> {
+        let tree = &b.tree;
+        let mut steps: Vec<Step> = Vec::new();
         // A module imported whose use is not read may run any of its code, as a script does.
         let mut run: BTreeSet<String> = named.scripts.clone();
         run.extend(

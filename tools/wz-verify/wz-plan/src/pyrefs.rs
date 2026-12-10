@@ -163,6 +163,16 @@ pub struct PyRefs {
     pub uses: IndexMap<String, Names>,
     /// each read of the environment a program's key does not hold ([`environ_reads`])
     pub environ: Vec<String>,
+    /// each item of `found` whose value no reached code of this text reads ([`Reads`]): it,
+    /// and the conditions under which another text reads it (none: nothing reads it). `found`
+    /// is what the code reached spells, read or not.
+    pub unread: Vec<(String, bool, Conds)>,
+    /// of each module this text imports and each name of it the code uses, whether the value
+    /// the name holds, or the function returns, is read here, and if not, under what
+    pub imports_read: Vec<(String, String, bool, Conds)>,
+    /// of each top-level function the code reaches, each named parameter: (its function, its
+    /// position or None, its name, whether a value given to it is read, and if not, under what)
+    pub params: Vec<(String, Option<usize>, String, bool, Conds)>,
 }
 
 /// `PyOptions`: what of a script's command line its call sites decide, as they spell it.
@@ -659,6 +669,902 @@ impl<'a> Flow<'a> {
             }
             _ => None,
         }
+    }
+}
+
+/// A parameter a value is given at: its position, or the name of a keyword.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Slot {
+    Pos(usize),
+    Name(String),
+}
+
+/// `Cond`: a condition under which a value a module holds is read from the tree, decided by
+/// other texts ([`Reads`]): `Export(name)`, the module's importers read what its top-level
+/// `name` holds or returns; `Call(module, function, slot)`, `function` of the imported `module`
+/// reads what its parameter at `slot` is given.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Cond {
+    Export(String),
+    Call(String, String, Slot),
+}
+
+/// The conditions under which a value is read, any one of which reads it.
+pub type Conds = BTreeSet<Cond>;
+
+/// `_PURE_BUILTINS`: builtins that read nothing and give a value that may hold what they are given.
+const PURE_BUILTINS: [&str; 48] = [
+    "len",
+    "sorted",
+    "set",
+    "frozenset",
+    "list",
+    "tuple",
+    "dict",
+    "str",
+    "repr",
+    "print",
+    "any",
+    "all",
+    "isinstance",
+    "issubclass",
+    "min",
+    "max",
+    "sum",
+    "enumerate",
+    "zip",
+    "reversed",
+    "bool",
+    "int",
+    "float",
+    "hash",
+    "id",
+    "type",
+    "range",
+    "abs",
+    "round",
+    "format",
+    "iter",
+    "next",
+    "ord",
+    "chr",
+    "ascii",
+    "divmod",
+    "bytes",
+    "bytearray",
+    "slice",
+    "object",
+    "super",
+    "callable",
+    "hex",
+    "oct",
+    "bin",
+    "pow",
+    "complex",
+    "memoryview",
+];
+const PATH_PURE: [&str; 11] = [
+    "join",
+    "normpath",
+    "basename",
+    "dirname",
+    "splitext",
+    "split",
+    "relpath",
+    "commonpath",
+    "commonprefix",
+    "isabs",
+    "normcase",
+];
+
+/// `_PURE_MODULES`: the standard modules whose functions read no file: what they give may hold
+/// what they are given. None for a module not named; Some(None) where every attribute is so;
+/// Some(Some(names)) where those are.
+fn pure_module(module: &str) -> Option<Option<&'static [&'static str]>> {
+    const EVERY: [&str; 32] = [
+        "re",
+        "json",
+        "tomllib",
+        "fnmatch",
+        "shlex",
+        "textwrap",
+        "hashlib",
+        "difflib",
+        "string",
+        "itertools",
+        "collections",
+        "dataclasses",
+        "typing",
+        "math",
+        "operator",
+        "base64",
+        "binascii",
+        "struct",
+        "ast",
+        "enum",
+        "copy",
+        "html",
+        "unicodedata",
+        "decimal",
+        "fractions",
+        "statistics",
+        "bisect",
+        "heapq",
+        "types",
+        "warnings",
+        "argparse",
+        "datetime",
+    ];
+    const PATHLIB: [&str; 5] = [
+        "Path",
+        "PurePath",
+        "PurePosixPath",
+        "PosixPath",
+        "PureWindowsPath",
+    ];
+    const FUNCTOOLS: [&str; 6] = [
+        "reduce",
+        "cmp_to_key",
+        "total_ordering",
+        "lru_cache",
+        "cache",
+        "wraps",
+    ];
+    const SYS: [&str; 3] = ["exit", "intern", "getsizeof"];
+    match module {
+        "posixpath" | "os.path" => Some(Some(&PATH_PURE)),
+        "pathlib" => Some(Some(&PATHLIB)),
+        "functools" => Some(Some(&FUNCTOOLS)),
+        "sys" => Some(Some(&SYS)),
+        m if EVERY.contains(&m) => Some(None),
+        _ => None,
+    }
+}
+
+/// `_PURE_METHODS`: methods that read nothing of a file, called on a value or given one.
+const PURE_METHODS: [&str; 72] = [
+    "as_posix",
+    "relative_to",
+    "with_suffix",
+    "with_name",
+    "with_stem",
+    "joinpath",
+    "is_absolute",
+    "is_relative_to",
+    "match",
+    "format",
+    "format_map",
+    "replace",
+    "strip",
+    "lstrip",
+    "rstrip",
+    "split",
+    "rsplit",
+    "splitlines",
+    "startswith",
+    "endswith",
+    "lower",
+    "upper",
+    "casefold",
+    "title",
+    "capitalize",
+    "join",
+    "encode",
+    "decode",
+    "partition",
+    "rpartition",
+    "count",
+    "find",
+    "rfind",
+    "index",
+    "rindex",
+    "removeprefix",
+    "removesuffix",
+    "zfill",
+    "ljust",
+    "rjust",
+    "center",
+    "expandtabs",
+    "isdigit",
+    "isalpha",
+    "isalnum",
+    "isspace",
+    "isidentifier",
+    "islower",
+    "isupper",
+    "translate",
+    "swapcase",
+    "group",
+    "groups",
+    "groupdict",
+    "start",
+    "end",
+    "span",
+    "fullmatch",
+    "search",
+    "findall",
+    "finditer",
+    "sub",
+    "subn",
+    "copy",
+    "keys",
+    "values",
+    "items",
+    "get",
+    "pop",
+    "__str__",
+    "__fspath__",
+    "__repr__",
+];
+/// `_KEEPS`: methods that keep what they are given in the container they are called on.
+const KEEPS: [&str; 8] = [
+    "append",
+    "add",
+    "extend",
+    "insert",
+    "update",
+    "appendleft",
+    "setdefault",
+    "extendleft",
+];
+/// `_KEEPING_DECORATORS`: decorators that hand what the function they decorate returns to its
+/// callers alone.
+const KEEPING_DECORATORS: [&str; 4] = ["lru_cache", "cache", "staticmethod", "wraps"];
+/// `_READS_STEPS`: how many nodes one value is followed through before it is taken to be read.
+const READS_STEPS: usize = 4000;
+
+/// `_dotted`: a name or a chain of attributes as it is spelled; "" for anything else.
+fn dotted(t: &Tree, node: Id) -> String {
+    match t.kind(node) {
+        K::Name { id, .. } => id.clone(),
+        K::Attribute { value, attr, .. } => {
+            let head = dotted(t, *value);
+            if head.is_empty() {
+                head
+            } else {
+                format!("{head}.{attr}")
+            }
+        }
+        _ => String::new(),
+    }
+}
+
+/// One way a value goes on: read, read under a condition, or on to a node.
+enum Next {
+    Read,
+    Cond(Cond),
+    Node(Id),
+}
+
+/// `_Reads`: whether a value a text holds (a path it spells) is read from the tree: whether it
+/// can reach a call that may open, list, stat, run or keep it, read by its syntax and the scopes
+/// of its names ([`Flow`]). It ends, read by nothing, in a comparison, a test, a print, a raise,
+/// or a pure builtin, standard function or method whose value ends so. What a module's importers
+/// or another module's function do with it is theirs ([`Cond`]), decided once every text is read.
+struct Reads<'a> {
+    t: &'a Tree,
+    flow: Flow<'a>,
+    reached: Option<HashSet<Id>>,
+    outside: Option<BTreeSet<String>>,
+    defs: HashMap<(Id, String), Vec<Id>>,
+    modules: HashMap<(Id, String), String>,
+    imported: HashMap<(Id, String), (String, String)>,
+    regexes: HashSet<(Id, String)>,
+    bound: HashSet<(Id, String)>,
+    memo: std::cell::RefCell<HashMap<Id, (bool, Conds)>>,
+}
+
+impl<'a> Reads<'a> {
+    fn new(t: &'a Tree, reached: Option<HashSet<Id>>, outside: Option<BTreeSet<String>>) -> Self {
+        let flow = Flow::new(t);
+        let mut defs: HashMap<(Id, String), Vec<Id>> = HashMap::new();
+        let mut modules: HashMap<(Id, String), String> = HashMap::new();
+        let mut imported: HashMap<(Id, String), (String, String)> = HashMap::new();
+        let mut regexes: HashSet<(Id, String)> = HashSet::new();
+        let mut bindings: HashMap<(Id, String), usize> = HashMap::new();
+        for node in t.walk(t.root) {
+            if node == t.root {
+                continue;
+            }
+            let here = flow.scope.get(&node).copied().unwrap_or(t.root);
+            match t.kind(node) {
+                K::FunctionDef { name, .. } | K::ClassDef { name, .. } => {
+                    defs.entry((here, name.clone())).or_default().push(node);
+                }
+                K::Import(names) => {
+                    for &alias in names {
+                        if let K::Alias { name, asname } = t.kind(alias) {
+                            let first = name.split('.').next().unwrap_or("").to_string();
+                            let key = asname.clone().unwrap_or_else(|| first.clone());
+                            let value = if asname.is_some() {
+                                name.clone()
+                            } else {
+                                first
+                            };
+                            modules.insert((here, key), value);
+                        }
+                    }
+                }
+                K::ImportFrom {
+                    module: Some(module),
+                    names,
+                    level: 0,
+                } if !module.is_empty() => {
+                    for &alias in names {
+                        if let K::Alias { name, asname } = t.kind(alias) {
+                            imported.insert(
+                                (here, asname.clone().unwrap_or_else(|| name.clone())),
+                                (module.clone(), name.clone()),
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+            for name in bound_names(t, node) {
+                *bindings.entry((here, name)).or_default() += 1;
+            }
+            if let K::Assign { targets, value } = t.kind(node) {
+                if let ([target], K::Call { func, .. }) = (targets.as_slice(), t.kind(*value)) {
+                    if let K::Name { id, .. } = t.kind(*target) {
+                        if dotted(t, *func) == "re.compile" {
+                            regexes.insert((here, id.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        regexes.retain(|key| bindings.get(key) == Some(&1));
+        Reads {
+            t,
+            flow,
+            reached,
+            outside,
+            defs,
+            modules,
+            imported,
+            regexes,
+            bound: bindings.into_keys().collect(),
+            memo: std::cell::RefCell::new(HashMap::new()),
+        }
+    }
+
+    fn within(&self, node: Id) -> bool {
+        self.reached.as_ref().is_none_or(|r| r.contains(&node))
+    }
+
+    fn parent(&self, node: Id) -> Option<Id> {
+        self.flow.parents.get(&node).copied()
+    }
+
+    fn scope_of(&self, node: Id) -> Id {
+        self.flow.scope.get(&node).copied().unwrap_or(self.t.root)
+    }
+
+    /// The reached loads of what a scope binds to `name`.
+    fn loads_in(&self, scope: Id, name: &str) -> Vec<Next> {
+        self.flow
+            .loads
+            .get(&(scope, name.to_string()))
+            .map(|found| {
+                found
+                    .iter()
+                    .filter(|&&n| self.within(n))
+                    .map(|&n| Next::Node(n))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn loads(&self, at: Id, name: &str) -> Vec<Next> {
+        self.loads_in(self.flow.resolve(at, name), name)
+    }
+
+    /// `_Reads.ends`: whether the value of `start` is read, and if not, the conditions under
+    /// which it is.
+    fn ends(&self, start: Id) -> (bool, Conds) {
+        if let Some(got) = self.memo.borrow().get(&start) {
+            return got.clone();
+        }
+        let mut todo = vec![start];
+        let mut seen: HashSet<Id> = HashSet::new();
+        let mut conds = Conds::new();
+        let mut read = false;
+        'walk: while let Some(x) = todo.pop() {
+            if !seen.insert(x) {
+                continue;
+            }
+            if seen.len() > READS_STEPS {
+                read = true;
+                break;
+            }
+            for next in self.next(x, self.parent(x)) {
+                match next {
+                    Next::Read => {
+                        read = true;
+                        break 'walk;
+                    }
+                    Next::Cond(c) => {
+                        conds.insert(c);
+                    }
+                    Next::Node(n) => todo.push(n),
+                }
+            }
+        }
+        let got = (read, if read { Conds::new() } else { conds });
+        self.memo.borrow_mut().insert(start, got.clone());
+        got
+    }
+
+    fn next(&self, x: Id, p: Option<Id>) -> Vec<Next> {
+        let t = self.t;
+        let Some(p) = p else {
+            return vec![Next::Read];
+        };
+        match t.kind(p) {
+            K::Keyword { arg, .. } => match (self.parent(p), arg) {
+                (Some(call), Some(arg)) if matches!(t.kind(call), K::Call { .. }) => {
+                    self.argument(call, Some(Slot::Name(arg.clone())))
+                }
+                _ => vec![Next::Read],
+            },
+            K::Call { func, args, .. } => {
+                if *func == x {
+                    vec![]
+                } else if matches!(t.kind(x), K::Starred { .. }) {
+                    self.argument(p, None)
+                } else {
+                    self.argument(p, args.iter().position(|&a| a == x).map(Slot::Pos))
+                }
+            }
+            K::Starred { .. } => vec![Next::Node(p)],
+            K::Attribute { attr, .. } => match self.parent(p) {
+                Some(call) if matches!(t.kind(call), K::Call { func, .. } if *func == p) => {
+                    if PURE_METHODS.contains(&attr.as_str()) {
+                        vec![Next::Node(call)]
+                    } else {
+                        vec![Next::Read]
+                    }
+                }
+                _ => vec![Next::Node(p)],
+            },
+            K::BinOp { .. }
+            | K::BoolOp { .. }
+            | K::JoinedStr(_)
+            | K::FormattedValue { .. }
+            | K::List { .. }
+            | K::Tuple { .. }
+            | K::Set(_)
+            | K::Dict { .. }
+            | K::ListComp { .. }
+            | K::SetComp { .. }
+            | K::GeneratorExp { .. }
+            | K::DictComp { .. } => vec![Next::Node(p)],
+            K::IfExp { test, .. } => {
+                if *test == x {
+                    vec![]
+                } else {
+                    vec![Next::Node(p)]
+                }
+            }
+            K::Subscript { value, .. } => {
+                if *value == x {
+                    vec![Next::Node(p)]
+                } else {
+                    vec![]
+                }
+            }
+            K::Compare { .. }
+            | K::UnaryOp { .. }
+            | K::Expr(_)
+            | K::If { .. }
+            | K::While { .. }
+            | K::Assert { .. }
+            | K::Raise { .. }
+            | K::Slice { .. } => vec![],
+            K::Comprehension { target, iter, .. } | K::For { target, iter, .. } => {
+                if *iter == x {
+                    self.stored(*target)
+                } else {
+                    vec![]
+                }
+            }
+            K::NamedExpr { target, .. } => {
+                let mut out = vec![Next::Node(p)];
+                out.extend(self.stored(*target));
+                out
+            }
+            K::Assign { targets, value } => {
+                if *value != x {
+                    return vec![];
+                }
+                targets.iter().flat_map(|&tg| self.stored(tg)).collect()
+            }
+            K::AnnAssign { target, value, .. } => {
+                if *value != Some(x) {
+                    vec![]
+                } else {
+                    self.stored(*target)
+                }
+            }
+            K::AugAssign { target, value, .. } => {
+                if *value != x {
+                    vec![]
+                } else {
+                    self.stored(*target)
+                }
+            }
+            K::Return(_) => self.returned(p),
+            K::Arguments { .. } => self.default(x, p),
+            _ => vec![Next::Read],
+        }
+    }
+
+    /// `_Reads._default`: the loads of the parameter whose default `x` is.
+    fn default(&self, x: Id, args: Id) -> Vec<Next> {
+        let K::Arguments {
+            posonly,
+            args: plain,
+            kwonly,
+            kw_defaults,
+            defaults,
+            ..
+        } = self.t.kind(args)
+        else {
+            return vec![Next::Read];
+        };
+        let positional: Vec<Id> = posonly.iter().chain(plain).copied().collect();
+        let skip = positional.len().saturating_sub(defaults.len());
+        let arg = positional[skip..]
+            .iter()
+            .zip(defaults)
+            .find(|(_, &d)| d == x)
+            .map(|(&a, _)| a)
+            .or_else(|| {
+                kwonly
+                    .iter()
+                    .zip(kw_defaults)
+                    .find(|(_, d)| **d == Some(x))
+                    .map(|(&a, _)| a)
+            });
+        match (arg.map(|a| self.t.kind(a)), self.parent(args)) {
+            (Some(K::Arg { name, .. }), Some(func)) => self.loads_in(func, name),
+            _ => vec![Next::Read],
+        }
+    }
+
+    /// `_Reads._stored`: where a value bound to `target` goes: the loads of a name, and an
+    /// export where it is a module's top-level name its importers use; a read where it is kept in
+    /// an attribute.
+    fn stored(&self, target: Id) -> Vec<Next> {
+        let t = self.t;
+        match t.kind(target) {
+            K::Tuple { elts, .. } | K::List { elts, .. } => elts
+                .iter()
+                .flat_map(|&e| match t.kind(e) {
+                    K::Starred { value, .. } => self.stored(*value),
+                    _ => self.stored(e),
+                })
+                .collect(),
+            K::Subscript { value, .. } => match t.kind(*value) {
+                K::Name { id, .. } => self.loads(target, id),
+                _ => vec![Next::Read],
+            },
+            K::Name { id, .. } => {
+                let mut out = self.loads(target, id);
+                if self.flow.resolve(target, id) == t.root {
+                    match &self.outside {
+                        None => out.push(Next::Read),
+                        Some(outside) if outside.contains(id) => {
+                            out.push(Next::Cond(Cond::Export(id.clone())))
+                        }
+                        Some(_) => {}
+                    }
+                }
+                out
+            }
+            _ => vec![Next::Read],
+        }
+    }
+
+    /// `_Reads._returned`: where what a function returns goes: each reached call of it; a read
+    /// where it is a method, a lambda, decorated, or named other than by a call; an export where
+    /// it is a top-level function its importers use.
+    fn returned(&self, ret: Id) -> Vec<Next> {
+        let t = self.t;
+        let func = self.scope_of(ret);
+        let K::FunctionDef {
+            name, decorators, ..
+        } = t.kind(func)
+        else {
+            return vec![Next::Read];
+        };
+        let home = self.scope_of(func);
+        if matches!(t.kind(home), K::ClassDef { .. }) {
+            return vec![Next::Read];
+        }
+        let kept = |d: Id| {
+            let f = match t.kind(d) {
+                K::Call { func, .. } => *func,
+                _ => d,
+            };
+            let spelled = dotted(t, f);
+            KEEPING_DECORATORS.contains(&spelled.rsplit('.').next().unwrap_or(""))
+        };
+        if !decorators.iter().all(|&d| kept(d)) {
+            return vec![Next::Read];
+        }
+        let mut out = Vec::new();
+        for &load in self
+            .flow
+            .loads
+            .get(&(home, name.clone()))
+            .into_iter()
+            .flatten()
+        {
+            if !self.within(load) {
+                continue;
+            }
+            match self.parent(load) {
+                Some(call) if matches!(t.kind(call), K::Call { func, .. } if *func == load) => {
+                    out.push(Next::Node(call))
+                }
+                _ => return vec![Next::Read],
+            }
+        }
+        if home == t.root {
+            match &self.outside {
+                None => out.push(Next::Read),
+                Some(outside) if outside.contains(name) => {
+                    out.push(Next::Cond(Cond::Export(name.clone())))
+                }
+                Some(_) => {}
+            }
+        }
+        out
+    }
+
+    /// `_Reads._argument`: where a value given to `call` at `slot` (None: spread among its
+    /// arguments) goes.
+    fn argument(&self, call: Id, slot: Option<Slot>) -> Vec<Next> {
+        let t = self.t;
+        let K::Call { func, .. } = t.kind(call) else {
+            return vec![Next::Read];
+        };
+        match t.kind(*func) {
+            K::Name { id, .. } => {
+                let key = (self.flow.resolve(*func, id), id.clone());
+                if let Some(defs) = self.defs.get(&key) {
+                    let mut out = vec![Next::Node(call)];
+                    for &d in defs {
+                        out.extend(self.parameter(d, slot.clone()));
+                    }
+                    return out;
+                }
+                if let Some((module, name)) = self.imported.get(&key) {
+                    return self.module_call(module, name, slot, call);
+                }
+                if !self.bound.contains(&key)
+                    && (PURE_BUILTINS.contains(&id.as_str())
+                        || ["Error", "Exception", "Exit", "Warning"]
+                            .iter()
+                            .any(|s| id.ends_with(s)))
+                {
+                    return vec![Next::Node(call)];
+                }
+                vec![Next::Read]
+            }
+            K::Attribute { value, attr, .. } => {
+                if let K::Name { id, .. } = t.kind(*value) {
+                    let key = (self.flow.resolve(*value, id), id.clone());
+                    if let Some(module) = self.modules.get(&key) {
+                        return self.module_call(module, attr, slot, call);
+                    }
+                    if self.regexes.contains(&key) {
+                        return vec![Next::Node(call)];
+                    }
+                    if KEEPS.contains(&attr.as_str()) {
+                        return self.loads(*value, id);
+                    }
+                }
+                let spelled = dotted(t, *value);
+                if spelled == "os.path"
+                    && self
+                        .modules
+                        .contains_key(&(self.flow.resolve(*value, "os"), "os".to_string()))
+                {
+                    return self.module_call("os.path", attr, slot, call);
+                }
+                if spelled == "sys.stdout" || spelled == "sys.stderr" {
+                    return vec![if attr == "write" {
+                        Next::Node(call)
+                    } else {
+                        Next::Read
+                    }];
+                }
+                if PURE_METHODS.contains(&attr.as_str()) {
+                    return vec![Next::Node(call)];
+                }
+                vec![Next::Read]
+            }
+            _ => vec![Next::Read],
+        }
+    }
+
+    /// `_Reads._module_call`: a call of `name` of module `module`: what a standard pure one
+    /// gives holds the value; one of another module reads it where that function reads its
+    /// parameter at `slot`.
+    fn module_call(&self, module: &str, name: &str, slot: Option<Slot>, call: Id) -> Vec<Next> {
+        match pure_module(module) {
+            Some(None) => vec![Next::Node(call)],
+            Some(Some(names)) if names.contains(&name) => vec![Next::Node(call)],
+            Some(Some(_)) => vec![Next::Read],
+            None => match slot {
+                None => vec![Next::Read],
+                Some(slot) => vec![
+                    Next::Node(call),
+                    Next::Cond(Cond::Call(
+                        module.split('.').next().unwrap_or("").to_string(),
+                        name.to_string(),
+                        slot,
+                    )),
+                ],
+            },
+        }
+    }
+
+    /// `_Reads._parameter`: the loads of the parameter of definition `d` a value given at
+    /// `slot` binds; a read where no parameter is that slot's or the value is spread.
+    fn parameter(&self, d: Id, slot: Option<Slot>) -> Vec<Next> {
+        let t = self.t;
+        if let K::ClassDef { body, .. } = t.kind(d) {
+            let init = body
+                .iter()
+                .copied()
+                .find(|&s| matches!(t.kind(s), K::FunctionDef { name, .. } if name == "__init__"));
+            // A class without its own __init__ keeps what it is given (a dataclass, a tuple).
+            let Some(init) = init else {
+                return vec![Next::Read];
+            };
+            let slot = slot.map(|s| match s {
+                Slot::Pos(i) => Slot::Pos(i + 1),
+                named => named,
+            });
+            return self.parameter(init, slot);
+        }
+        let (Some(slot), K::FunctionDef { args, .. }) = (slot, t.kind(d)) else {
+            return vec![Next::Read];
+        };
+        let K::Arguments {
+            posonly,
+            args: plain,
+            vararg,
+            kwonly,
+            kwarg,
+            ..
+        } = t.kind(*args)
+        else {
+            return vec![Next::Read];
+        };
+        let arg_name = |a: Id| match t.kind(a) {
+            K::Arg { name, .. } => Some(name.clone()),
+            _ => None,
+        };
+        let arg = match slot {
+            Slot::Pos(i) => posonly.iter().chain(plain).nth(i).copied().or(*vararg),
+            Slot::Name(n) => plain
+                .iter()
+                .chain(kwonly)
+                .copied()
+                .find(|&a| arg_name(a).as_deref() == Some(n.as_str()))
+                .or(*kwarg),
+        };
+        match arg.and_then(arg_name) {
+            Some(name) => self.loads_in(d, &name),
+            None => vec![Next::Read],
+        }
+    }
+
+    /// `_Reads.params`: for each named parameter of a top-level function: its position (None
+    /// for a keyword-only one), its name, whether a value given to it is read, and if not, under
+    /// what.
+    fn params(&self, func: Id) -> Vec<(Option<usize>, String, bool, Conds)> {
+        let t = self.t;
+        let K::FunctionDef { args, .. } = t.kind(func) else {
+            return vec![];
+        };
+        let K::Arguments {
+            posonly,
+            args: plain,
+            kwonly,
+            ..
+        } = t.kind(*args)
+        else {
+            return vec![];
+        };
+        let positional = posonly.len() + plain.len();
+        let mut out = Vec::new();
+        for (i, &a) in posonly.iter().chain(plain).chain(kwonly).enumerate() {
+            let K::Arg { name, .. } = t.kind(a) else {
+                continue;
+            };
+            let (mut read, mut conds) = (false, Conds::new());
+            for &load in self
+                .flow
+                .loads
+                .get(&(func, name.clone()))
+                .into_iter()
+                .flatten()
+            {
+                if self.within(load) {
+                    let (r, c) = self.ends(load);
+                    read = read || r;
+                    conds.extend(c);
+                }
+            }
+            if read {
+                conds.clear();
+            }
+            out.push(((i < positional).then_some(i), name.clone(), read, conds));
+        }
+        out
+    }
+
+    /// `_Reads.imports_read`: for each (module, name) of a module of the tree the text uses,
+    /// whether the value it holds or its function returns is read here, and if not, under what.
+    /// A name of a standard module that reads nothing is not one of them.
+    fn imports_read(&self, nodes: &[Id]) -> BTreeMap<(String, String), (bool, Conds)> {
+        let t = self.t;
+        let mut out: BTreeMap<(String, String), (bool, Conds)> = BTreeMap::new();
+        let mut note = |module: &str, name: &str, use_: Id| {
+            let start = match self.parent(use_) {
+                Some(call) if matches!(t.kind(call), K::Call { func, .. } if *func == use_) => call,
+                _ => use_,
+            };
+            let (read, conds) = self.ends(start);
+            let top = module.split('.').next().unwrap_or("").to_string();
+            let held = out.entry((top, name.to_string())).or_default();
+            held.0 = held.0 || read;
+            if held.0 {
+                held.1.clear();
+            } else {
+                held.1.extend(conds);
+            }
+        };
+        for &node in nodes {
+            if let K::Attribute {
+                value,
+                attr,
+                ctx: Ctx::Load,
+            } = t.kind(node)
+            {
+                if let K::Name { id, .. } = t.kind(*value) {
+                    let key = (self.flow.resolve(node, id), id.clone());
+                    if let Some(module) = self.modules.get(&key) {
+                        if pure_module(module).is_none() {
+                            note(module, attr, node);
+                        }
+                    }
+                }
+            }
+        }
+        for ((scope, alias), (module, name)) in &self.imported {
+            if pure_module(module).is_some() {
+                continue;
+            }
+            for &load in self
+                .flow
+                .loads
+                .get(&(*scope, alias.clone()))
+                .into_iter()
+                .flatten()
+            {
+                if self.within(load) {
+                    note(module, name, load);
+                }
+            }
+        }
+        out
     }
 }
 
@@ -2820,6 +3726,7 @@ pub fn python_refs(
             _ => None,
         })
         .collect();
+    let reached_ids: Option<HashSet<Id>> = reached.as_ref().map(|r| r.iter().copied().collect());
     let nodes = reached.unwrap_or(walked);
     // Who may call a top-level function but the module's own code: nobody in a run, its
     // importers' names in a module imported, anybody in the whole text.
@@ -2837,6 +3744,23 @@ pub fn python_refs(
     let mut flow: Option<Flow> = None;
     let mut bound: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut uses: IndexMap<String, Names> = IndexMap::new();
+    let mut reads: Option<Reads> = None;
+    let mut verdicts: IndexMap<(String, bool), (bool, Conds)> = IndexMap::new();
+    // Whether the value of a path is read ([`Reads`]): one only compared, matched, printed or
+    // kept as data names nothing; one handed to another text waits for its verdict.
+    let mut take = |node: Id, candidate: String, runs: bool| {
+        let reads =
+            reads.get_or_insert_with(|| Reads::new(&t, reached_ids.clone(), outside.clone()));
+        let (read, conds) = reads.ends(node);
+        found.push((candidate.clone(), runs));
+        let held = verdicts.entry((candidate, runs)).or_default();
+        held.0 = held.0 || read;
+        if held.0 {
+            held.1.clear();
+        } else {
+            held.1.extend(conds);
+        }
+    };
     for &node in &nodes {
         if let K::List { elts, .. } | K::Tuple { elts, .. } = t.kind(node) {
             let words: Vec<&str> = elts.iter().filter_map(|&e| t.const_str(e)).collect();
@@ -2919,7 +3843,7 @@ pub fn python_refs(
                         .get_or_insert_with(|| TempPaths::new(&t, outside.clone()))
                         .path(node)
                 {
-                    found.push((segs.join("/"), line_runs(&t, node, &lines)));
+                    take(node, segs.join("/"), line_runs(&t, node, &lines));
                 }
             }
             K::Constant(C::Str(value)) if !bare.contains(&node) => {
@@ -2934,12 +3858,12 @@ pub fn python_refs(
                 let runs = line_runs(&t, node, &lines);
                 for m in path_re().finditer(value) {
                     if !escaped(value, m.start(), false) {
-                        found.push((m.whole().to_string(), runs));
+                        take(node, m.whole().to_string(), runs);
                     }
                 }
                 for m in sibling_re().finditer(value) {
                     if !escaped(value, m.start(), false) {
-                        found.push((m.g(1).to_string(), runs));
+                        take(node, m.g(1).to_string(), runs);
                     }
                 }
                 for m in dir_word_re()
@@ -2948,7 +3872,7 @@ pub fn python_refs(
                     .chain(globs(value))
                 {
                     if !escaped(value, m.start(), false) {
-                        found.push((m.g(1).to_string(), runs));
+                        take(node, m.g(1).to_string(), runs);
                     }
                 }
             }
@@ -2984,6 +3908,27 @@ pub fn python_refs(
         }
     }
     let environ = environ_reads(&t, &nodes, &consts);
+    let reads = reads.unwrap_or_else(|| Reads::new(&t, reached_ids, outside));
+    let imports_read = reads
+        .imports_read(&nodes)
+        .into_iter()
+        .map(|((module, name), (read, conds))| (module, name, read, conds))
+        .collect();
+    let mut params = Vec::new();
+    for &func in t.body() {
+        if let K::FunctionDef { name, body, .. } = t.kind(func) {
+            if body.first().is_some_and(|&first| reads.within(first)) {
+                for (pos, arg, read, conds) in reads.params(func) {
+                    params.push((name.clone(), pos, arg, read, conds));
+                }
+            }
+        }
+    }
+    let unread = verdicts
+        .into_iter()
+        .filter(|(_, (read, _))| !read)
+        .map(|((path, runs), (_, conds))| (path, runs, conds))
+        .collect();
     Some(PyRefs {
         imports,
         found,
@@ -2991,6 +3936,9 @@ pub fn python_refs(
         runs_lane,
         uses,
         environ,
+        unread,
+        imports_read,
+        params,
     })
 }
 
@@ -3041,7 +3989,40 @@ where
         runs_lane: got.iter().any(|r| r.runs_lane),
         uses,
         environ: once(got.iter().flat_map(|r| r.environ.iter().cloned())),
+        unread: merged_unread(&got),
+        imports_read: once(got.iter().flat_map(|r| r.imports_read.iter().cloned())),
+        params: once(got.iter().flat_map(|r| r.params.iter().cloned())),
     })
+}
+
+/// `_merged_unread`: what no run of `got` reads: an item one run reads is read.
+fn merged_unread(got: &[PyRefs]) -> Vec<(String, bool, Conds)> {
+    let mut read: HashSet<(String, bool)> = HashSet::new();
+    for refs in got {
+        let unread: HashSet<(&str, bool)> = refs
+            .unread
+            .iter()
+            .map(|(p, r, _)| (p.as_str(), *r))
+            .collect();
+        read.extend(
+            refs.found
+                .iter()
+                .filter(|(p, r)| !unread.contains(&(p.as_str(), *r)))
+                .cloned(),
+        );
+    }
+    let mut conds: IndexMap<(String, bool), Conds> = IndexMap::new();
+    for refs in got {
+        for (p, r, c) in &refs.unread {
+            if !read.contains(&(p.clone(), *r)) {
+                conds
+                    .entry((p.clone(), *r))
+                    .or_default()
+                    .extend(c.iter().cloned());
+            }
+        }
+    }
+    conds.into_iter().map(|((p, r), c)| (p, r, c)).collect()
 }
 
 /// `_PROGRAM_ENVIRON`: whether a program's run is keyed by a variable of this process's
@@ -4187,5 +5168,34 @@ pub(crate) mod tests {
             &found_by(&computed, None, Some(&["selftest"])),
             "crates"
         ));
+    }
+
+    #[test]
+    fn pyrefs_a_path_one_run_reads_is_read_one_no_run_reads_waits() {
+        let read_once = PyRefs {
+            imports: vec![],
+            found: vec![("deploy/x".to_string(), false)],
+            cargo: vec![],
+            runs_lane: false,
+            uses: IndexMap::new(),
+            environ: vec![],
+            unread: vec![],
+            imports_read: vec![],
+            params: vec![],
+        };
+        let unread_once = PyRefs {
+            unread: vec![(
+                "deploy/x".to_string(),
+                false,
+                Conds::from([Cond::Export("X".to_string())]),
+            )],
+            ..read_once.clone()
+        };
+        // Red if a path one run reads and another does not is taken as read by neither.
+        assert!(merged_unread(&[read_once, unread_once.clone()]).is_empty());
+        assert_eq!(
+            merged_unread(&[unread_once.clone(), unread_once.clone()]),
+            unread_once.unread
+        );
     }
 }
