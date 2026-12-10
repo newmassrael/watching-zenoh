@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Count instructions per operation on any machine, apart from the timing measurement machine, and judge two machines' counts against each other.
+'''
+changes = '''
+- feat(pico-compare): Count instructions per op on any machine.
+'''
+verification = '''
+- bash -n rc 0, pico-compare selftest pass, opcount_agree 26 cases pass, shellcheck info only.
+'''
+carry = '''
+- Run pico-opcount on two machines and compare.
+'''
