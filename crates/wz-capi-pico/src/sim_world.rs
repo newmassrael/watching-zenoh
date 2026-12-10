@@ -830,14 +830,19 @@ impl World {
         unsafe { z_close(z_session_loan_mut(&mut *node.0), core::ptr::null()) }
     }
 
+    /// Let go of `node`'s session, which the turns step no more, while the world goes on.
+    pub(crate) fn let_go(&self, mut node: Node) {
+        let key = node.key();
+        self.state().stepped.retain(|&session| session != key);
+        // SAFETY: the session the open wrote, let go of once, here.
+        unsafe { z_session_drop(z_session_move(&mut *node.0)) };
+    }
+
     /// Let go of `nodes`, in order, then of the program's reference to every transport: each
     /// transport goes, and its call's context with it, once the sessions over it are gone.
     pub(crate) fn end(&self, nodes: impl IntoIterator<Item = Node>) {
-        for mut node in nodes {
-            let key = node.key();
-            self.state().stepped.retain(|&session| session != key);
-            // SAFETY: the session the open wrote, let go of once, here.
-            unsafe { z_session_drop(z_session_move(&mut *node.0)) };
+        for node in nodes {
+            self.let_go(node);
         }
         let transports = core::mem::take(&mut self.state().transports);
         for owned in transports {
