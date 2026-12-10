@@ -147,12 +147,16 @@ fn a_face_with_no_room_is_written_the_rest_once_it_has_room() {
 /// a walk past its budget, or a refused change told to the face.
 #[test]
 fn a_walk_stops_at_its_budget_and_at_a_refusal() {
-    let (mut tables, _) = tables();
+    let (mut tables, row) = tables();
     let mut link = Link::with_room(8);
     assert_eq!(write(&mut tables, 0, 1, &mut link), WriteEnd::Spent);
     assert_eq!(link.written, ["keyexpr"], "CONTROL");
     link.refuses = true;
-    assert_eq!(write(&mut tables, 0, 1, &mut link), WriteEnd::Refused);
+    assert_eq!(
+        write(&mut tables, 0, 1, &mut link),
+        WriteEnd::Refused(Owed::Declared(row)),
+        "the refused one named"
+    );
     link.refuses = false;
     assert_eq!(write(&mut tables, 0, 8, &mut link), WriteEnd::Done);
     assert_eq!(link.written, ["keyexpr", "entity"]);

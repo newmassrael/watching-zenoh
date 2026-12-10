@@ -36,8 +36,8 @@ pub enum WriteEnd {
     Done,
     /// Its link had no room for the next change.
     NoRoom,
-    /// Its link refused the next change.
-    Refused,
+    /// Its link refused the next change, which is owed still: the caller's to answer.
+    Refused(Owed),
     /// The walk told as many changes as it was given and the face may be owed more.
     Spent,
 }
@@ -121,8 +121,8 @@ pub fn change_of(owed: OwedChange<'_>) -> Change<&str, NamedKey<'_>> {
 
 /// Write the face at `at`, whose link is `link`, what it is owed, in the order the tables owe it,
 /// at most `budget` changes: each handed to `sink` with the tables it was read off and what is
-/// owed, and told to the face where the sink took it. A thing owed that tells a link nothing is told to the face
-/// with nothing written. The walk ends where the sink had no room or refused, where the budget is
+/// owed, and told to the face where the sink took it. A thing owed that tells a link nothing,
+/// or names a key the tables name no more, is told to the face with nothing written. The walk ends where the sink had no room or refused, where the budget is
 /// spent, or where the face is owed nothing, which the tables are told.
 pub fn write_owed<F: RowCallbacks, P: Storage>(
     tables: &mut SessionTables<F, P>,
@@ -141,9 +141,9 @@ pub fn write_owed<F: RowCallbacks, P: Storage>(
             return WriteEnd::Spent;
         }
         let read: &SessionTables<F, P> = tables;
-        let wrote = match read.owed_change(owed) {
-            Some(change) => sink(read, owed, &change_of(change)),
-            None => Wrote::Took,
+        let wrote = match read.owed_change(owed).map(change_of) {
+            Some(Change::Unnamed) | None => Wrote::Took,
+            Some(change) => sink(read, owed, &change),
         };
         match wrote {
             Wrote::Took => {
@@ -151,7 +151,7 @@ pub fn write_owed<F: RowCallbacks, P: Storage>(
                 left = left.saturating_sub(1);
             }
             Wrote::NoRoom => return WriteEnd::NoRoom,
-            Wrote::Refused => return WriteEnd::Refused,
+            Wrote::Refused => return WriteEnd::Refused(owed),
         }
     }
 }
