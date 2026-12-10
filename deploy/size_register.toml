@@ -450,6 +450,50 @@ estimate = [40, 80]
 measured = ["pico-client-coop-nostd=-110", "pico-api-coop-nostd=-311"]
 
 [[step]]
+id = "abi-6a-1"
+title = "the ABI's places the facade's own tables, none of them the engine's"
+design = "docs/design/abi-places-at-the-facade.md"
+section = "8"
+status = "not-started"
+families = ["open-close", "declare"]
+cases = ["*"]
+owner = "sessionsback"
+
+[[step]]
+id = "abi-6a-1d"
+title = "the advanced caches' memory lent by the layer that keeps it"
+design = "docs/design/abi-places-at-the-facade.md"
+section = "3.6"
+status = "not-started"
+families = ["open-close", "advanced"]
+cases = ["*"]
+owner = "sessionsback"
+after = ["abi-6a-1"]
+
+[[step]]
+id = "abi-6a-2"
+title = "the links' records lent by the transport's own layer"
+design = "docs/design/abi-places-at-the-facade.md"
+section = "5"
+status = "not-started"
+families = ["open-close", "links"]
+cases = ["*"]
+owner = "sessionsback"
+after = ["abi-6a-1d"]
+
+[[step]]
+id = "rem-P5b"
+title = "each table of the open lent once, over the facade's one lender"
+design = "docs/design/sessions-remainder.md"
+section = "4e"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [200, 400]
+after = ["abi-6a-2"]
+
+[[step]]
 id = "rem-U1"
 title = "a listener's row read once as it is undeclared"
 design = "docs/design/sessions-remainder.md"
