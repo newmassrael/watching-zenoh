@@ -6680,6 +6680,21 @@
       "carry_forward_bullets": [
         "The C1bnl census judges which non-default legs now carry the moved tests (hosted CI). 14 pico pending rows remain: pubsub (waits on atomics in the model), scout and multicast (the world needs datagrams), and the tests/ integration files."
       ]
+    },
+    "Round 5113": {
+      "decision_summary": "- A run-ci leg that names its test file through wz_test_args keys only the test target holding that file instead of the package's whole test set: lane_digest reads what the argument array can hold, and lane_graph maps testfile:<name> to its target, in the script and in the Rust port alike.",
+      "changes_bullets": [
+        "916e1dca64 feat(lanes): key a leg on the test target its wz_test_args names"
+      ],
+      "verification_bullets": [
+        "Red first: lane_digest selftest 343 (array reading 7 cases, held 3), lane_graph selftest 105, lane_graph --check OK; bx wz-plan named tests 9 passed; clippy wz-plan -D warnings; 14 static gates. lane_digest --check has three FAILs that are main's own (C2 and C1bs opaque calls, a test record moving a selftest); they are paid next on lane testenv."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Narrowing by dev-dependency closure (E2 step 2) follows."
+      ]
     }
   },
   "inventory_entries": {
