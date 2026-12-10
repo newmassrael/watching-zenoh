@@ -2763,9 +2763,9 @@ pub(crate) struct Takes {
     #[cfg(wz_plans)]
     pub(crate) legs_off_link: core::sync::atomic::AtomicUsize,
     /// The place, counted from one, of the face whose link a test has refuse the operation's own
-    /// message at a plan's write, the face keeping its link (`Session::write_leg_on`); zero for
-    /// none.
-    #[cfg(wz_plans)]
+    /// message at its write after the take, the face keeping its link (`Session::write_leg_on`,
+    /// `Self::own_after_take`); zero for none.
+    #[cfg(any(wz_plans, wz_send_lock))]
     pub(crate) refuse_own_at: core::sync::atomic::AtomicUsize,
     /// The records the read handed, by kind (`RecordKind`, at its place among the kinds), each
     /// through its kind's one entry (`direct`).
@@ -18754,6 +18754,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(wz_send_lock)]
                         if self.told_owes(at) && self.tell_owed_on(at, actions) {
                             return None;
+                        }
+                        // A test may have the face's link refuse the message, the link kept.
+                        #[cfg(test)]
+                        if self.takes.refuse_own_at.load(Ordering::Relaxed) == at.wrapping_add(1) {
+                            return Some((false, false));
                         }
                         let _sending =
                             SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
