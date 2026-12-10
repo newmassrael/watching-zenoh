@@ -5201,6 +5201,21 @@
         "The --restate subprocess path first runs in this landing filing.",
         "Unlanded branches with a non-role approved_by are refused after this."
       ]
+    },
+    "Round 5026": {
+      "decision_summary": "- The hold cell's tie to arm W's held limits is asserted in arm W's build only.",
+      "changes_bullets": [
+        "db9a73c329 fix(mcu-speed): Assert the hold limits in arm W only"
+      ],
+      "verification_bullets": [
+        "The arm P image of the MCU matrix failed the assert at 37fa21ff48 (both arms read Kconfig.limits)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
