@@ -207,7 +207,7 @@ impl EngineState {
 
     /// The next entity id, or `None` once every `u32` one has been handed out.
     fn entity_id(&self) -> Option<EntityId> {
-        u32_id_taken(self.next_entity_id.fetch_update(
+        u32_id_taken(self.next_entity_id.try_update(
             Ordering::Relaxed,
             Ordering::Relaxed,
             next_u32_id,

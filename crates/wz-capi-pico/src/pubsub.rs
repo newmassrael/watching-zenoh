@@ -31,7 +31,13 @@ use alloc::sync::Arc;
 use core::cell::UnsafeCell;
 use core::ffi::{c_int, c_void};
 use core::mem::MaybeUninit;
-use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU32, Ordering};
+// The views' claim is a protocol of atomics alone, which the model checker searches in a build with
+// it (`wz_host_sync::atomic`); `core`'s in every other.
+#[cfg(not(all(feature = "model", feature = "os-host")))]
+use core::sync::atomic::AtomicU8;
+#[cfg(all(feature = "model", feature = "os-host"))]
+use wz_host_sync::atomic::AtomicU8;
 
 use wz_session_core::byte_run::RunRef;
 #[cfg(feature = "liveliness")]
@@ -443,6 +449,10 @@ impl SampleMarshal {
             {
                 return true;
             }
+            // A thread of the model checker's run gives way here to the one that writes the view.
+            #[cfg(all(feature = "model", feature = "os-host"))]
+            wz_host_sync::spin_loop();
+            #[cfg(not(all(feature = "model", feature = "os-host")))]
             core::hint::spin_loop();
         }
     }
@@ -6361,50 +6371,67 @@ mod tests {
         assert_eq!(marshal.written(), View::Attachment as u8);
     }
 
-    /// Two threads that ask one lent sample for its views at once, as a program may since pico's
-    /// accessors are reads, are answered the same pointers, each view written once and read
-    /// whole. Turned red by a view written by both threads or read before it is written.
+    /// Two threads that ask one marshal for a view at once, as a program may since pico's accessors
+    /// are reads, under every schedule of the model checker up to its bound: the view is written
+    /// once, by the thread that claimed it, and the other reads it whole, the write it published with
+    /// its written bit seen through the claim's `Acquire` however stale a read the memory-order model
+    /// lets the other thread make. The view's write is an atomic of the model's stored `Relaxed`, so
+    /// that a read of it is judged as the view's plain bytes would be. Turned red by a claim whose
+    /// load is `Relaxed` (the stale write read), by a view's written bit set `Relaxed`, or by a
+    /// claim that hands the view to both threads (written twice).
+    #[cfg(all(feature = "model", feature = "os-host"))]
     #[test]
-    fn two_threads_asking_one_sample_for_its_views_are_answered_the_same() {
-        let mut sample =
-            SampleRef::new("demo/threads", b"p", SampleKind::Put, Reliability::Reliable);
-        sample.attachment = Some(&b"att"[..]);
-        sample.encoding = Some((7, Some(&b"utf8"[..])));
-        for _ in 0..64 {
-            // SAFETY: the marshal is let go before `sample`, and the threads end before it.
-            let marshal = unsafe { SampleMarshal::lent(&sample, true) };
-            let at = marshal.as_loaned() as usize;
-            let ask = move || {
-                let loaned = at as *const z_loaned_sample_t;
-                // SAFETY: the marshal at `at` outlives the scope its threads run in.
-                unsafe {
-                    (
-                        z_sample_encoding(loaned) as usize,
-                        z_sample_attachment(loaned) as usize,
-                    )
-                }
-            };
-            let (first, second) = std::thread::scope(|scope| {
-                let one = scope.spawn(ask);
-                let two = scope.spawn(ask);
-                (
-                    one.join().expect("the first asks"),
-                    two.join().expect("the second asks"),
-                )
-            });
-            assert_eq!(first, second, "one view of each, for both");
-            assert!(
-                inside(&marshal, first.0),
-                "the encoding's view is the marshal's"
-            );
-            assert_eq!(
-                marshal.written(),
-                View::Encoding as u8 | View::Attachment as u8
-            );
-            // SAFETY: the view the marshal wrote, live with it.
-            let read = unsafe { bytes_at(first.1 as *const z_loaned_bytes_t) };
-            assert_eq!(read, Some(&b"att"[..]));
+    fn two_threads_asking_one_marshal_for_a_view_write_it_once_and_read_it_whole() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Arc;
+        use wz_host_sync::atomic::AtomicU32 as ModelledWord;
+
+        /// The marshal, the view's write as the model sees it, and how many threads wrote it.
+        struct Asked {
+            marshal: SampleMarshal,
+            view: ModelledWord,
+            writes: AtomicUsize,
         }
+        // SAFETY: the marshal views no sample (`SampleMarshal::unbound`), so its pointers are
+        // never followed; the threads reach its views through the claim alone.
+        unsafe impl Send for Asked {}
+        // SAFETY: as for `Send`.
+        unsafe impl Sync for Asked {}
+
+        fn ask(asked: &Asked) {
+            // SAFETY: the write stands in for the attachment's view, and writes nothing else.
+            let _ = unsafe {
+                asked.marshal.view(View::Attachment, |_| {
+                    asked.writes.fetch_add(1, Ordering::SeqCst);
+                    asked.view.store(7, Ordering::Relaxed);
+                })
+            };
+            assert_eq!(
+                asked.view.load(Ordering::Relaxed),
+                7,
+                "the view read before the write its written bit publishes"
+            );
+        }
+
+        wz_host_sync::model::check(|| {
+            let asked = Arc::new(Asked {
+                marshal: SampleMarshal::unbound(),
+                view: ModelledWord::new(0),
+                writes: AtomicUsize::new(0),
+            });
+            let other = {
+                let asked = Arc::clone(&asked);
+                wz_host_sync::spawn_fn(move || ask(&asked)).expect("a thread of the model")
+            };
+            ask(&asked);
+            other.join();
+            assert_eq!(
+                asked.writes.load(Ordering::SeqCst),
+                1,
+                "a view written twice"
+            );
+            assert_eq!(asked.marshal.written(), View::Attachment as u8);
+        });
     }
 
     /// A sample's payload view is its pico-layout payload field, as zenoh-pico's `z_sample_payload`

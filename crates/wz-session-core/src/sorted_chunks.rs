@@ -338,7 +338,7 @@ mod tests {
         }
         let chunks_before = map.chunks.len();
         // A front cut and a scattered cut at once.
-        let keep = |k: &u64, v: &u64| *k >= 12_000 && v % 5 != 0;
+        let keep = |k: &u64, v: &u64| *k >= 12_000 && !v.is_multiple_of(5);
         map.retain(keep);
         reference.retain(|k, v| keep(k, v));
         assert_eq!(map.len(), reference.len());

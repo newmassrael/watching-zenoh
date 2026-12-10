@@ -2061,8 +2061,8 @@ impl core::fmt::Display for AnyLocatorError {
         match self {
             Self::TooLong { len } => write!(
                 f,
-                "a locator of {len} bytes is longer than MAX_LOCATOR_LEN ({}): raise \
-                 CONFIG_WZ_LIMIT_MAX_LOCATOR_LEN",
+                "a locator of {len} bytes is longer than MAX_LOCATOR_LEN ({}): raise the build's \
+                 MAX_LOCATOR_LEN limit",
                 crate::caps::MAX_LOCATOR_LEN
             ),
             other => write!(f, "{other:?}"),
@@ -2950,7 +2950,12 @@ mod tests {
             let refused = parse_any_locator(&past);
             assert_eq!(refused, Err(AnyLocatorError::TooLong { len: bound + 1 }));
             let text = refused.err().map(|e| e.to_string()).unwrap_or_default();
-            assert!(text.contains("CONFIG_WZ_LIMIT_MAX_LOCATOR_LEN"), "{text}");
+            assert!(
+                text.ends_with("raise the build's MAX_LOCATOR_LEN limit"),
+                "{text}"
+            );
+            // A refusal is text of the shipped library, which names no name of the core.
+            assert!(!text.contains("WZ"), "{text}");
         }
     }
 

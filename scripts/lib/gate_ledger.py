@@ -292,6 +292,12 @@ class LaneDigest:
         if keep is not None:
             self._read(keep)
 
+    def narrow(self, base: str, head: str, lane_id: str) -> tuple[tuple[tuple[str, str, str], ...] | None, str]:
+        """The tests of the unit the change moves (`lane_digest.narrow`): its filters, () where it
+        does not move, None where it runs whole; and why."""
+        got = self._read(lambda: self.module.narrow(self.root, base, head, lane_id))
+        return got.tests, got.why
+
     def explain(self, base: str, head: str, lane_id: str) -> str | None:
         explain = getattr(self.module, "explain", None)
         if explain is None:
@@ -1057,6 +1063,9 @@ class FakeDigest:
         # What `told` answers for a lane (none: the digests decide), and each (rev, lane) digested.
         self.told_by: dict[str, bool] = {}
         self.digested: list[tuple[str, str]] = []
+        # What `narrow` answers for a lane (none: it runs whole), and each (base, head) it was asked.
+        self.narrowed: dict[str, tuple[tuple[str, str, str], ...]] = {}
+        self.narrow_reads: list[tuple[str, str]] = []
 
     def lanes(self, rev: str, *, decls_from: str | None = None, judged: bool = True) -> list[dict]:
         self.reads.append((rev, decls_from))
@@ -1078,6 +1087,11 @@ class FakeDigest:
 
     def explain(self, base: str, head: str, lane_id: str) -> str | None:
         return f"reads {self.spec[lane_id][1]}"
+
+    def narrow(self, base: str, head: str, lane_id: str) -> tuple[tuple[tuple[str, str, str], ...] | None, str]:
+        self.narrow_reads.append((base, head))
+        tests = self.narrowed.get(lane_id)
+        return tests, "the fake narrows it" if tests is not None else "the fake runs it whole"
 
 
 def selftest() -> int:
@@ -1315,6 +1329,20 @@ def selftest() -> int:
         except LedgerError:
             refused_s = True
         expect("an S lane has no unit here", refused_s)
+        # Red when a narrowed unit loses its filters, an unmoved unit (no filters) or a unit that
+        # runs whole is narrowed, or the change is read from another commit than the merge base.
+        lanes.narrowed = {"B": (("core", "mods", "files::t::"), ("core", "it", "")), "A": ()}
+        # The base is given as a ref, which only the merge base turns into the commit read.
+        units = quiet(lambda: units_for_root(root, lanes, fresh, ["B", "A", "C1:p"], f"{base}^{{commit}}"))
+        expect("a narrowed unit carries a --tests for each filter, and the others run whole",
+               units == [{"name": "B", "argv": ["run", "B", "--tests", "core|mods|files::t::", "--tests", "core|it|"]},
+                         {"name": "A", "argv": ["run", "A"]}, {"name": "C1:p", "argv": ["run", "C1:p"]}]
+               and lanes.narrow_reads[0] == (merge_base(root, base, fresh), resolve(root, fresh)),
+               str((units, lanes.narrow_reads)))
+        expect("the narrowings say each unit's filters or that it runs whole",
+               {k: v[0] for k, v in quiet(lambda: narrowings(root, lanes, base, fresh, ["B", "A"])).items()}
+               == {"B": (("core", "mods", "files::t::"), ("core", "it", "")), "A": None})
+        lanes.narrowed, lanes.narrow_reads = {}, []
 
         # Red when the round's verification is not read from the receipts.
         judge("changed", fresh, [("B", 0)])
@@ -1578,8 +1606,33 @@ def selftest() -> int:
     return 1 if failures else 0
 
 
-def units_for_root(root: Path, provider, head: str, ids: list[str]) -> list[dict]:
+def narrowed_unit(unit: dict, tests: tuple[tuple[str, str, str], ...]) -> dict:
+    """`unit` run for the tests `tests` names only: its argv and a `--tests` for each filter,
+    which `runci_plan.py --layer` hands the lane's guarded legs."""
+    out = dict(unit)
+    out["argv"] = [*unit["argv"], *(word for t in tests for word in ("--tests", "|".join(t)))]
+    return out
+
+
+def narrowings(root: Path, provider, base: str, head: str,
+               ids: list[str]) -> dict[str, tuple[tuple[tuple[str, str, str], ...] | None, str]]:
+    """{lane id: (its filters, or None where it runs whole; why)}, of the change from the merge
+    base of `base` and `head` to `head`. A unit the change does not move runs whole: it is to
+    run for another reason (no pass at its digest), which no narrowing answers."""
+    head = resolve(root, head)
+    since = merge_base(root, base, head)
+    out: dict[str, tuple[tuple[tuple[str, str, str], ...] | None, str]] = {}
+    for lane_id in ids:
+        tests, why = provider.narrow(since, head, lane_id)
+        out[lane_id] = (tests, why) if tests else (None, why)
+    return out
+
+
+def units_for_root(root: Path, provider, head: str, ids: list[str], narrow_base: str | None = None) -> list[dict]:
+    """The plan lines of the lanes `ids`, each narrowed to the tests the change from `narrow_base`
+    moves when it is given (`narrowings`); what each runs is said on stderr."""
     lanes = lane_table(provider, resolve(root, head))
+    narrow = narrowings(root, provider, narrow_base, head, ids) if narrow_base is not None else {}
     out = []
     for lane_id in ids:
         lane = lanes.get(lane_id)
@@ -1587,7 +1640,14 @@ def units_for_root(root: Path, provider, head: str, ids: list[str]) -> list[dict
             raise LedgerError(f"no lane {lane_id} in the lane set at {head}")
         if lane["class"] == "S":
             raise LedgerError(f"lane {lane_id} is class S: it is never judged here")
-        out.append(dict(lane["unit"]))
+        unit = dict(lane["unit"])
+        tests, why = narrow.get(lane_id, (None, ""))
+        if tests:
+            unit = narrowed_unit(unit, tests)
+            print(f"gate-ledger: {lane_id}: narrowed to {len(tests)} test filter(s)", file=sys.stderr)
+        elif lane_id in narrow:
+            print(f"gate-ledger: {lane_id}: runs whole ({why})", file=sys.stderr)
+        out.append(unit)
     return out
 
 
@@ -1610,6 +1670,12 @@ def main() -> int:
     p.add_argument("--ids-out", help="write the ids of the lanes to run here, comma-separated")
     p.add_argument("--flaky-out", help="write the ids of the flaky lanes here, comma-separated")
     p = sub.add_parser("units")
+    p.add_argument("--head", default="HEAD")
+    p.add_argument("--ids", required=True)
+    p.add_argument("--narrow-base", metavar="REF",
+                   help="narrow each unit to the tests the change from REF's merge base moves")
+    p = sub.add_parser("narrowings")
+    p.add_argument("--base", default="origin/main")
     p.add_argument("--head", default="HEAD")
     p.add_argument("--ids", required=True)
     p = sub.add_parser("record")
@@ -1673,8 +1739,17 @@ def main() -> int:
             return 0
         if args.cmd == "units":
             ids = [i for i in args.ids.split(",") if i]
-            for unit in units_for_root(REPO_ROOT, provider, args.head, ids):
+            for unit in units_for_root(REPO_ROOT, provider, args.head, ids, args.narrow_base):
                 print(json.dumps(unit, separators=(",", ":")))
+            return 0
+        if args.cmd == "narrowings":
+            ids = [i for i in args.ids.split(",") if i]
+            for lane_id, (tests, why) in narrowings(REPO_ROOT, provider, args.base, args.head, ids).items():
+                if tests:
+                    for t in tests:
+                        print(f"{lane_id}: {'|'.join(t)}")
+                else:
+                    print(f"{lane_id}: whole ({why})")
             return 0
         if args.cmd == "record":
             ids = [i for i in args.ids.split(",") if i]
@@ -1697,5 +1772,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     os.environ.setdefault("LC_ALL", "C")
     sys.exit(main())

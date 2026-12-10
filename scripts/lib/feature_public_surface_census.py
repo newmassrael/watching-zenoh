@@ -468,14 +468,14 @@ TEST_ONLY_REACH: dict[str, frozenset[str]] = {
     # this one's too, and it is a test-only crate the predicate above holds. `wz-integration-tests`
     # (a `publish = false` library) consumes it through a normal edge: `PortReservation` draws
     # its numbers from `bind_unautoselected`, so that the child reservations and `free_port`
-    # share one picker; `wz-host-interop-tests` reaches it through that library. Both are
-    # test-only crates and the predicate above holds them.
+    # share one picker. It is a test-only crate and the predicate above holds it.
+    # `wz-host-interop-tests` reaches it only through its tests' dev-dependency on that library,
+    # which this closure does not follow.
     "wz-host-test-support": frozenset(
         {
             "wz-runtime-tokio-test-support",
             "wz-e2e-harness",
             "wz-integration-tests",
-            "wz-host-interop-tests",
         }
     ),
 }
@@ -4072,4 +4072,7 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main(sys.argv[1:]))

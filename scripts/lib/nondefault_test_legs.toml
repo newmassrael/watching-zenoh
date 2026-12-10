@@ -1261,8 +1261,8 @@
 # and is the session's own (`tests::an_advanced_session_holds_a_fixed_table_of_listener_rows_`).
 "wz-capi-coop:tests::an_advanced_session_holds_a_fixed_table_of_listener_rows_of_its_own:8ddc8707" = "wz-capi-coop|hook|tests::an_advanced_session_holds_a_fixed_table_of_listener_rows_of_its_own|"
 "wz-capi-coop:tests::an_advanced_session_holds_a_fixed_table_of_listener_rows_of_its_own:8ddc8707 advanced" = ""
-"wz-capi-coop:tests::an_open_keeps_a_zeroed_ring_of_its_own_for_its_caches:8ddc8707" = "wz-capi-coop|hook|tests::an_open_keeps_a_zeroed_ring_of_its_own_for_its_caches|"
-"wz-capi-coop:tests::an_open_keeps_a_zeroed_ring_of_its_own_for_its_caches:8ddc8707 advanced" = ""
+"wz-capi-coop:tests::an_open_lays_a_table_of_its_own_for_its_caches:8ddc8707" = "wz-capi-coop|hook|tests::an_open_lays_a_table_of_its_own_for_its_caches|"
+"wz-capi-coop:tests::an_open_lays_a_table_of_its_own_for_its_caches:8ddc8707 advanced" = ""
 "wz-capi-coop:tests::an_open_whose_clock_bound_is_refused_opens_nothing:d6a3fc7b" = "wz-capi-coop|hook|tests::an_open_whose_clock_bound_is_refused_opens_nothing|"
 "wz-capi-coop:tests::an_open_whose_clock_bound_is_refused_opens_nothing:d6a3fc7b node-clock" = ""
 
@@ -1290,10 +1290,10 @@
 "wz-capi-coop:tests::arena:::3eccc9ea listen" = ""
 "wz-capi-coop:tests::arena:::3eccc9ea tables-on-use" = ""
 
-# The advanced publishers' and subscribers' places in the session's arena and the ring their
-# caches keep their samples in (`advanced`, which turns on `advanced-cache`): a plan with every
-# row lays out their places and the ring beside the key arena (`tests::arena::`), and an open
-# keeps a zeroed ring of its own (`tests::an_open_keeps_a_zeroed_ring_of_its_own_for_its_caches`).
+# The advanced publishers' and subscribers' places in the session's arena and the table of chunks
+# their caches keep their samples in (`advanced`, which turns on `advanced-cache`): a plan with
+# every row lays out their places and the table beside the key arena (`tests::arena::`), and an
+# open lays a table of its own (`tests::an_open_lays_a_table_of_its_own_for_its_caches`).
 # One build for the two rows.
 "wz-capi-coop:tests::arena:::8ddc8707" = "wz-capi-coop|hook|tests::arena::|"
 "wz-capi-coop:tests::arena:::8ddc8707 advanced" = ""
@@ -1411,6 +1411,17 @@
 "wz-capi-coop:tests::driven_host:::969ec4c0 driven-reader" = ""
 "wz-capi-coop:tests::driven_host:::969ec4c0 listen" = ""
 "wz-capi-coop:tests::driven_host:::969ec4c0 read-team" = ""
+
+# The session's tables in a build that takes faces beside the dial role's (`listen`, `group`) and
+# writes plans, gets and queryables built, with an application's own link: a client's declaration
+# a link refuses failing whole and each face's replay counting what the session holds. No other
+# row runs the entity tables where faces are taken, so a form-only defect there stayed unseen.
+"wz-capi-coop:tests::entity_tables:::7ccedec6" = "wz-capi-coop|hook|tests::entity_tables::|"
+"wz-capi-coop:tests::entity_tables:::7ccedec6 app-transport" = ""
+"wz-capi-coop:tests::entity_tables:::7ccedec6 group" = ""
+"wz-capi-coop:tests::entity_tables:::7ccedec6 listen" = ""
+"wz-capi-coop:tests::entity_tables:::7ccedec6 query" = ""
+"wz-capi-coop:tests::entity_tables:::7ccedec6 queryable" = ""
 
 # The default build less `key-matching-listener`, as the pico C ABI builds the engine: a matching
 # listener declared on a key is refused as not built, its sink let go of, while one on an
@@ -2700,13 +2711,25 @@
 "wz-capi-pico:--test=client_publisher_reaches_a_peer:3cde16fa session-step" = ""
 "wz-capi-pico:--test=client_publisher_reaches_a_peer:3cde16fa time-base" = ""
 
+# The clock a program registers, the target's session in the simulated world over the program's
+# transport, with the object pools that let the registry go (ARMs 6 and 7).
+"wz-capi-pico:--test=clock_source_stamps:34b17403" = "wz-capi-pico|hook|--test=clock_source_stamps|"
+"wz-capi-pico:--test=clock_source_stamps:34b17403 app-transport" = ""
+"wz-capi-pico:--test=clock_source_stamps:34b17403 clock-source" = ""
+"wz-capi-pico:--test=clock_source_stamps:34b17403 config-drive" = ""
+"wz-capi-pico:--test=clock_source_stamps:34b17403 object-pool" = ""
+"wz-capi-pico:--test=clock_source_stamps:34b17403 session-step" = ""
+"wz-capi-pico:--test=clock_source_stamps:34b17403 time-base" = ""
+
 # The tests beside a door the two whole-crate legs above do not name: each is named here over
 # the default list with the multi-threaded arm and the advanced plane, with the door its file
 # or module requires. Each is a build of its own, so they are the lane's and not the hook's.
 "wz-capi-pico:--test=clock_source_stamps:ddcf0fae" = "wz-capi-pico|lane|--test=clock_source_stamps|"
 "wz-capi-pico:--test=clock_source_stamps:ddcf0fae -default" = ""
 "wz-capi-pico:--test=clock_source_stamps:ddcf0fae advanced" = ""
+"wz-capi-pico:--test=clock_source_stamps:ddcf0fae app-transport" = ""
 "wz-capi-pico:--test=clock_source_stamps:ddcf0fae clock-source" = ""
+"wz-capi-pico:--test=clock_source_stamps:ddcf0fae config-drive" = ""
 "wz-capi-pico:--test=clock_source_stamps:ddcf0fae connectivity" = ""
 "wz-capi-pico:--test=clock_source_stamps:ddcf0fae link-tcp" = ""
 "wz-capi-pico:--test=clock_source_stamps:ddcf0fae link-udp" = ""
@@ -2719,6 +2742,8 @@
 "wz-capi-pico:--test=clock_source_stamps:ddcf0fae query" = ""
 "wz-capi-pico:--test=clock_source_stamps:ddcf0fae queryable" = ""
 "wz-capi-pico:--test=clock_source_stamps:ddcf0fae scout" = ""
+"wz-capi-pico:--test=clock_source_stamps:ddcf0fae session-step" = ""
+"wz-capi-pico:--test=clock_source_stamps:ddcf0fae time-base" = ""
 "wz-capi-pico:--test=clock_source_stamps:ddcf0fae unstable-api" = ""
 "wz-capi-pico:--test=e2e_doors:769bb5c5" = "wz-capi-pico|hook|--test=e2e_doors|"
 "wz-capi-pico:--test=e2e_doors:769bb5c5 e2e-receiver" = ""
@@ -2761,17 +2786,25 @@
 # `--test=local_delivery` covers that target by construction. Here with the option
 # fields that name each entity's locality.
 "wz-capi-pico:--test=local_delivery:993993b7" = "wz-capi-pico|hook|--test=local_delivery|"
+"wz-capi-pico:--test=local_delivery:993993b7 app-transport" = ""
+"wz-capi-pico:--test=local_delivery:993993b7 config-drive" = ""
 "wz-capi-pico:--test=local_delivery:993993b7 config-policy" = ""
 "wz-capi-pico:--test=local_delivery:993993b7 locality-options-query" = ""
 "wz-capi-pico:--test=local_delivery:993993b7 locality-options-sub" = ""
 "wz-capi-pico:--test=local_delivery:993993b7 object-pool" = ""
+"wz-capi-pico:--test=local_delivery:993993b7 session-step" = ""
+"wz-capi-pico:--test=local_delivery:993993b7 time-base" = ""
 
 # The same delivery with upstream's default layout, under its policies on and off.
 "wz-capi-pico:--test=local_delivery:b32d534d" = "wz-capi-pico|hook|--test=local_delivery|"
+"wz-capi-pico:--test=local_delivery:b32d534d app-transport" = ""
+"wz-capi-pico:--test=local_delivery:b32d534d config-drive" = ""
 "wz-capi-pico:--test=local_delivery:b32d534d config-policy" = ""
 "wz-capi-pico:--test=local_delivery:b32d534d local-queryable" = ""
 "wz-capi-pico:--test=local_delivery:b32d534d local-subscriber" = ""
 "wz-capi-pico:--test=local_delivery:b32d534d object-pool" = ""
+"wz-capi-pico:--test=local_delivery:b32d534d session-step" = ""
+"wz-capi-pico:--test=local_delivery:b32d534d time-base" = ""
 
 # The library's own log handed to a sink through its doors (`tests/log_sink.rs`): the level, the
 # sink replaced and refused from inside its write, a message cut at the bound, an open refused by
@@ -2822,16 +2855,28 @@
 "wz-capi-pico:--test=no_heap_after_open:50997a15" = "wz-capi-pico|lane|--test=no_heap_after_open|"
 "wz-capi-pico:--test=no_heap_after_open:50997a15 app-transport" = ""
 "wz-capi-pico:--test=object_pool_doors:a031b592" = "wz-capi-pico|hook|--test=object_pool_doors|"
+"wz-capi-pico:--test=object_pool_doors:a031b592 app-transport" = ""
+"wz-capi-pico:--test=object_pool_doors:a031b592 config-drive" = ""
 "wz-capi-pico:--test=object_pool_doors:a031b592 config-limits" = ""
 "wz-capi-pico:--test=object_pool_doors:a031b592 object-pool" = ""
+"wz-capi-pico:--test=object_pool_doors:a031b592 session-step" = ""
+"wz-capi-pico:--test=object_pool_doors:a031b592 time-base" = ""
 "wz-capi-pico:--test=object_pool_doors:d3759313" = "wz-capi-pico|hook|--test=object_pool_doors|"
+"wz-capi-pico:--test=object_pool_doors:d3759313 app-transport" = ""
+"wz-capi-pico:--test=object_pool_doors:d3759313 config-drive" = ""
 "wz-capi-pico:--test=object_pool_doors:d3759313 config-limits" = ""
 "wz-capi-pico:--test=object_pool_doors:d3759313 object-pool-region" = ""
+"wz-capi-pico:--test=object_pool_doors:d3759313 session-step" = ""
+"wz-capi-pico:--test=object_pool_doors:d3759313 time-base" = ""
 
 # The pools of a build that does not read the limits key: an open asks the build's held values
 # and is refused by pools reserved below them (`object_pool_unread_limits`).
 "wz-capi-pico:--test=object_pool_unread_limits:a031b592" = "wz-capi-pico|hook|--test=object_pool_unread_limits|"
+"wz-capi-pico:--test=object_pool_unread_limits:a031b592 app-transport" = ""
+"wz-capi-pico:--test=object_pool_unread_limits:a031b592 config-drive" = ""
 "wz-capi-pico:--test=object_pool_unread_limits:a031b592 object-pool" = ""
+"wz-capi-pico:--test=object_pool_unread_limits:a031b592 session-step" = ""
+"wz-capi-pico:--test=object_pool_unread_limits:a031b592 time-base" = ""
 
 # The scout of an image (`scout-mcu`), over one datagram socket of the cooperative engine's
 # stack, here the host's: an open that names no locator scouts for the budget and finds nobody,
@@ -2865,11 +2910,38 @@
 "wz-capi-pico:--test=segment_sender_doors:6056c827 session-step" = ""
 "wz-capi-pico:--test=segment_sender_doors:6056c827 time-base" = ""
 "wz-capi-pico:--test=session_memory_door:af8920e9" = "wz-capi-pico|hook|--test=session_memory_door|"
+"wz-capi-pico:--test=session_memory_door:af8920e9 app-transport" = ""
+"wz-capi-pico:--test=session_memory_door:af8920e9 config-drive" = ""
 "wz-capi-pico:--test=session_memory_door:af8920e9 object-pool" = ""
 "wz-capi-pico:--test=session_memory_door:af8920e9 session-memory" = ""
+"wz-capi-pico:--test=session_memory_door:af8920e9 session-step" = ""
+"wz-capi-pico:--test=session_memory_door:af8920e9 time-base" = ""
+
+# A session's arena over a region of the program's memory (`tests/session_region_door.rs`), its
+# sessions in the simulated world over the program's transport.
+"wz-capi-pico:--test=session_region_door:f1340a37" = "wz-capi-pico|hook|--test=session_region_door|"
+"wz-capi-pico:--test=session_region_door:f1340a37 app-transport" = ""
+"wz-capi-pico:--test=session_region_door:f1340a37 config-drive" = ""
+"wz-capi-pico:--test=session_region_door:f1340a37 object-pool-region" = ""
+"wz-capi-pico:--test=session_region_door:f1340a37 session-step" = ""
+"wz-capi-pico:--test=session_region_door:f1340a37 time-base" = ""
 "wz-capi-pico:--test=stream_supervision_doors:5da421d4" = "wz-capi-pico|hook|--test=stream_supervision_doors|"
 "wz-capi-pico:--test=stream_supervision_doors:5da421d4 e2e-supervision" = ""
 "wz-capi-pico:--test=stream_supervision_doors:5da421d4 object-pool" = ""
+
+# A session's bound of subscribers where its tables take their memory at the open, the build
+# without `tables-on-use` (`tests/subscriber_bound.rs`), its session in the simulated world.
+"wz-capi-pico:--test=subscriber_bound:93e587a6" = "wz-capi-pico|hook|--test=subscriber_bound|"
+"wz-capi-pico:--test=subscriber_bound:93e587a6 -default" = ""
+"wz-capi-pico:--test=subscriber_bound:93e587a6 app-transport" = ""
+"wz-capi-pico:--test=subscriber_bound:93e587a6 config-drive" = ""
+"wz-capi-pico:--test=subscriber_bound:93e587a6 link-tcp" = ""
+"wz-capi-pico:--test=subscriber_bound:93e587a6 link-udp" = ""
+"wz-capi-pico:--test=subscriber_bound:93e587a6 multi-thread" = ""
+"wz-capi-pico:--test=subscriber_bound:93e587a6 os-host" = ""
+"wz-capi-pico:--test=subscriber_bound:93e587a6 peer" = ""
+"wz-capi-pico:--test=subscriber_bound:93e587a6 session-step" = ""
+"wz-capi-pico:--test=subscriber_bound:93e587a6 time-base" = ""
 "wz-capi-pico:--test=time_base_accept:219bed2b" = "wz-capi-pico|hook|--test=time_base_accept|"
 "wz-capi-pico:--test=time_base_accept:219bed2b object-pool" = ""
 "wz-capi-pico:--test=time_base_accept:219bed2b time-base" = ""
@@ -3357,20 +3429,38 @@
 # A matching listener past the table a document lowered, refused with pico's out of memory and
 # its slot left null (`files::matching_listener_refused::`, its test behind `config-document`).
 "wz-capi-pico:files::matching_listener_refused:::6775da02" = "wz-capi-pico|hook|files::matching_listener_refused::|"
+"wz-capi-pico:files::matching_listener_refused:::6775da02 app-transport" = ""
 "wz-capi-pico:files::matching_listener_refused:::6775da02 config-document" = ""
+"wz-capi-pico:files::matching_listener_refused:::6775da02 config-drive" = ""
 "wz-capi-pico:files::matching_listener_refused:::6775da02 object-pool" = ""
+"wz-capi-pico:files::matching_listener_refused:::6775da02 session-step" = ""
+"wz-capi-pico:files::matching_listener_refused:::6775da02 time-base" = ""
 
 # The files of `it` that drive the doors in the same build without the outbound key gate, with
 # the pools' door the target requires: each reads the switch and holds the form the build has.
 # NOT YET MEASURED.
 "wz-capi-pico:files::noncanon_keys_refused:::95bb39c7" = "wz-capi-pico|hook|files::noncanon_keys_refused::|"
 "wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 -default" = ""
+"wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 app-transport" = ""
+"wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 config-drive" = ""
 "wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 link-tcp" = ""
 "wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 link-udp" = ""
 "wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 multi-thread" = ""
 "wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 object-pool" = ""
 "wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 os-host" = ""
 "wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 peer" = ""
+"wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 session-step" = ""
+"wz-capi-pico:files::noncanon_keys_refused:::95bb39c7 time-base" = ""
+
+# A session opened and closed with its declarations through the C doors
+# (`files::open_declared_sessions::`), its sessions in the simulated world.
+"wz-capi-pico:files::open_declared_sessions:::d7fc8de2" = "wz-capi-pico|hook|files::open_declared_sessions::|"
+"wz-capi-pico:files::open_declared_sessions:::d7fc8de2 app-transport" = ""
+"wz-capi-pico:files::open_declared_sessions:::d7fc8de2 config-drive" = ""
+"wz-capi-pico:files::open_declared_sessions:::d7fc8de2 object-pool" = ""
+"wz-capi-pico:files::open_declared_sessions:::d7fc8de2 open-declared" = ""
+"wz-capi-pico:files::open_declared_sessions:::d7fc8de2 session-step" = ""
+"wz-capi-pico:files::open_declared_sessions:::d7fc8de2 time-base" = ""
 
 # The files of the merged target `it` are built only with the pools' door, which the two rows
 # above leave out: the scouting window of the program's time runs with it, over the build of
@@ -3716,6 +3806,11 @@
 "wz-capi-pico:publisher_settings:::3d7ebc6a" = "wz-capi-pico|hook|publisher_settings::|"
 "wz-capi-pico:publisher_settings:::3d7ebc6a publisher-settings" = ""
 
+# Two threads asking one sample marshal for a view at once (`pubsub::tests::`), under the model
+# checker's every schedule and its memory-order model (`wz-host-sync`'s `model`).
+"wz-capi-pico:pubsub::tests::two_threads_asking_one_marshal:e3927ecf" = "wz-capi-pico|hook|pubsub::tests::two_threads_asking_one_marshal|"
+"wz-capi-pico:pubsub::tests::two_threads_asking_one_marshal:e3927ecf model" = ""
+
 # A scout's window in memory the program lends (`scout-storage`): the size door, the lent
 # door over the host's sockets and their refusals (`scout::tests::`); with `config-policy` a
 # config the open refuses is refused a size. The module's other tests ride along.
@@ -3773,9 +3868,13 @@
 "wz-capi-pico:session_memory:b337b76f" = "wz-capi-pico|hook|session_memory|"
 "wz-capi-pico:session_memory:b337b76f session-memory" = ""
 "wz-capi-pico:session_memory_door::a_document:99049e0e" = "wz-capi-pico|hook|session_memory_door::a_document|"
+"wz-capi-pico:session_memory_door::a_document:99049e0e app-transport" = ""
 "wz-capi-pico:session_memory_door::a_document:99049e0e config-document" = ""
+"wz-capi-pico:session_memory_door::a_document:99049e0e config-drive" = ""
 "wz-capi-pico:session_memory_door::a_document:99049e0e object-pool" = ""
 "wz-capi-pico:session_memory_door::a_document:99049e0e session-memory" = ""
+"wz-capi-pico:session_memory_door::a_document:99049e0e session-step" = ""
+"wz-capi-pico:session_memory_door::a_document:99049e0e time-base" = ""
 "wz-capi-pico:sim_world:::e4da4c78" = "wz-capi-pico|lane|sim_world::|"
 "wz-capi-pico:sim_world:::e4da4c78 app-transport" = ""
 "wz-capi-pico:sim_world:::e4da4c78 config-drive" = ""
@@ -3982,8 +4081,9 @@
 # checker's bound, the refusals of a deadlock, a lost increment, a lost wake and a spin that never
 # gives way among them
 # (`tests/model_locks.rs`, with a thread of `std`'s a run starts, which `model` carries through
-# `std-thread`), and its guard that fails a run whose thread waits outside the model
-# (`tests/model_outside.rs`), both of whose `required-features` is this feature.
+# `std-thread`), its guard that fails a run whose thread waits outside the model
+# (`tests/model_outside.rs`), and its memory-order model of the crate's atomics, held by the litmus
+# tests (`tests/model_atomics.rs`), each of whose `required-features` is this feature.
 "wz-host-sync:models:::e3927ecf" = "wz-host-sync|hook|models::|"
 "wz-host-sync:models:::e3927ecf model" = ""
 
@@ -5954,8 +6054,6 @@
 "wz-session-core:response_build:::eba6f4e1" = "wz-session-core|hook|response_build::|"
 "wz-session-core:response_build:::eba6f4e1 codec-response" = ""
 "wz-session-core:response_build:::eba6f4e1 shared-key-ids" = ""
-"wz-session-core:round::tests::a_given_back_group_buffer_is_kept_while_a_record_reads_in_it:c47c106c" = "wz-session-core|hook|round::tests::a_given_back_group_buffer_is_kept_while_a_record_reads_in_it|"
-"wz-session-core:round::tests::a_given_back_group_buffer_is_kept_while_a_record_reads_in_it:c47c106c alloc" = ""
 
 # The initiator's half of the same window (`scout_initiator::`): why a datagram that reached it
 # advanced nothing, each verdict its own (`scout-rx-verdicts`), in a module the two scouting

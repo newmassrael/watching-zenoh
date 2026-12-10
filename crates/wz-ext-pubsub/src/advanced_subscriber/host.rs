@@ -389,7 +389,7 @@ impl<E: SubscriberHost> Shared<E> {
         }
         // SAFETY: the host keeps the count until the part is dropped (`LentCore::new`).
         let count = unsafe { at.as_ref() };
-        let _ = count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+        let _ = count.try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
             Some(n.saturating_add(lost))
         });
     }

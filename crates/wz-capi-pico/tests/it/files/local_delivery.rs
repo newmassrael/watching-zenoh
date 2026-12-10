@@ -21,20 +21,28 @@
 //! option fields (`locality-options-sub`, `locality-options-query`): every entity then takes
 //! every locality, so the policy alone decides. The tests that name a locality need the fields.
 
-// A session's own put and get reach its own subscriber and queryable, inside the call.
+// A session's own put and get reach its own subscriber and queryable, inside the call, each
+// session listening in the simulated world over streams of the program's transport, so no socket
+// of the host is opened.
 #![cfg(all(
     feature = "peer",
     feature = "query",
     feature = "queryable",
     feature = "local-subscriber",
-    feature = "local-queryable"
+    feature = "local-queryable",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
 ))]
 
-use std::ffi::{c_void, CString};
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::thread::ThreadId;
 
+use crate::streams::Streams;
+use crate::world::{Node, World};
 use wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY;
 use wz_capi_pico::get::{
     z_closure_reply, z_closure_reply_move, z_get, z_loaned_reply_t, z_owned_closure_reply_t,
@@ -54,11 +62,10 @@ use wz_capi_pico::query::{
 };
 use wz_capi_pico::session::z_subscriber_options_t;
 use wz_capi_pico::{
-    z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_sample, z_closure_sample_move,
-    z_config_default, z_config_loan_mut, z_config_move, z_declare_subscriber, z_loaned_sample_t,
-    z_open, z_owned_bytes_t, z_owned_closure_sample_t, z_owned_config_t, z_owned_session_t,
-    z_owned_subscriber_t, z_put, z_put_options_default, z_put_options_t, z_session_drop,
-    z_session_loan, z_session_loan_mut, z_session_move, z_subscriber_drop, z_subscriber_move,
+    z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_closure_sample_move, z_config_default,
+    z_config_loan_mut, z_declare_subscriber, z_loaned_sample_t, z_owned_bytes_t,
+    z_owned_closure_sample_t, z_owned_config_t, z_owned_session_t, z_owned_subscriber_t, z_put,
+    z_put_options_default, z_put_options_t, z_session_loan, z_subscriber_drop, z_subscriber_move,
     z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert,
     Z_CONFIG_LISTEN_KEY, Z_OK,
 };
@@ -67,39 +74,23 @@ use wz_capi_pico::{
     z_declare_publisher, z_owned_publisher_t, z_publisher_drop, z_publisher_loan, z_publisher_move,
     z_publisher_options_default, z_publisher_options_t,
 };
-use wz_host_test_support::free_port;
 
-/// A session that listens and has no peer: what it delivers, it delivers to itself.
-#[cfg(feature = "link-tcp")]
-unsafe fn open_alone() -> z_owned_session_t {
-    open_listening(free_port())
+/// A session of `world` that listens on `streams` and has no peer: what it delivers, it
+/// delivers to itself.
+unsafe fn open_alone(world: &World, streams: &std::sync::Arc<Streams>) -> Node {
+    open_alone_with(world, streams, c"on")
 }
 
-/// [`open_alone`], its `local-subscriber` and `local-queryable` policies at `state`.
-#[cfg(feature = "config-policy")]
-#[cfg(feature = "link-tcp")]
-unsafe fn open_alone_with(state: &std::ffi::CStr) -> z_owned_session_t {
-    open_listening_with(free_port(), state)
-}
-
-/// A session that listens on `port`, under the policies of its own delivery.
-#[cfg(feature = "link-tcp")]
-unsafe fn open_listening(port: u16) -> z_owned_session_t {
-    open_listening_with(port, c"on")
-}
-
-/// [`open_listening`], its `local-subscriber` and `local-queryable` policies at `state` where
-/// the build has the policy doors.
-#[cfg(feature = "link-tcp")]
-unsafe fn open_listening_with(port: u16, state: &std::ffi::CStr) -> z_owned_session_t {
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
-    let mut cfg = listening_config(&endpoint, state);
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    assert_eq!(
-        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-        Z_OK
-    );
-    session
+/// [`open_alone`], its `local-subscriber` and `local-queryable` policies at `state` where the
+/// build has the policy doors.
+unsafe fn open_alone_with(
+    world: &World,
+    streams: &std::sync::Arc<Streams>,
+    state: &std::ffi::CStr,
+) -> Node {
+    let mut cfg = listening_config(Streams::LOCATOR, state);
+    streams.carry(&mut cfg);
+    world.open(&mut cfg).expect("the session opens")
 }
 
 /// The config of a session that listens on `endpoint`, under the policies of its own delivery
@@ -145,44 +136,17 @@ unsafe fn listening_config(endpoint: &std::ffi::CStr, state: &std::ffi::CStr) ->
     cfg
 }
 
-/// A session of `world` that listens on `streams` under the policies of its own delivery: the
-/// session whose matching the peer's declarations reach.
-#[cfg(all(
-    feature = "locality-options-sub",
-    feature = "app-transport",
-    feature = "time-base",
-    feature = "session-step",
-    feature = "config-drive"
-))]
-unsafe fn open_listening_in(
-    world: &crate::world::World,
-    streams: &std::sync::Arc<crate::streams::Streams>,
-) -> crate::world::Node {
-    let mut cfg = listening_config(crate::streams::Streams::LOCATOR, c"on");
-    streams.carry(&mut cfg);
-    world.open(&mut cfg).expect("the listener opens")
-}
-
 /// A session of `world` that dials the listener over `streams`: the peer whose declarations the
 /// listener counts.
-#[cfg(all(
-    feature = "locality-options-sub",
-    feature = "app-transport",
-    feature = "time-base",
-    feature = "session-step",
-    feature = "config-drive"
-))]
-unsafe fn open_dialling_in(
-    world: &crate::world::World,
-    streams: &std::sync::Arc<crate::streams::Streams>,
-) -> crate::world::Node {
+#[cfg(feature = "locality-options-sub")]
+unsafe fn open_dialling_in(world: &World, streams: &std::sync::Arc<Streams>) -> Node {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     assert_eq!(
         zp_config_insert(
             z_config_loan_mut(&mut cfg),
             wz_capi_pico::Z_CONFIG_CONNECT_KEY,
-            crate::streams::Streams::LOCATOR.as_ptr()
+            Streams::LOCATOR.as_ptr()
         ),
         Z_OK
     );
@@ -320,8 +284,10 @@ unsafe fn put_with(
 #[cfg(feature = "link-tcp")]
 fn a_sessions_own_put_reaches_its_own_subscriber_inside_the_call() {
     let _program = crate::programs::admit();
+    let world = World::new();
+    let streams = Streams::new();
     unsafe {
-        let mut session = open_alone();
+        let session = open_alone(&world, &streams);
         let seen: &'static Seen = Box::leak(Box::default());
         let mut subscriber = subscribe(&session, c"demo/local/a", seen);
 
@@ -338,7 +304,7 @@ fn a_sessions_own_put_reaches_its_own_subscriber_inside_the_call() {
         );
 
         z_subscriber_drop(z_subscriber_move(&mut subscriber));
-        z_session_drop(z_session_move(&mut session));
+        world.close(session);
     }
 }
 
@@ -351,8 +317,10 @@ fn a_sessions_own_put_reaches_its_own_subscriber_inside_the_call() {
 #[cfg(feature = "link-tcp")]
 fn a_session_whose_policies_are_off_delivers_nothing_to_itself() {
     let _program = crate::programs::admit();
+    let world = World::new();
+    let streams = Streams::new();
     unsafe {
-        let mut session = open_alone_with(c"off");
+        let session = open_alone_with(&world, &streams, c"off");
         let seen: &'static Seen = Box::leak(Box::default());
         let mut subscriber = subscribe(&session, c"demo/local/off", seen);
         put(&session, c"demo/local/off");
@@ -374,7 +342,7 @@ fn a_session_whose_policies_are_off_delivers_nothing_to_itself() {
 
         z_queryable_drop(z_queryable_move(&mut queryable));
         z_subscriber_drop(z_subscriber_move(&mut subscriber));
-        z_session_drop(z_session_move(&mut session));
+        world.close(session);
     }
 }
 
@@ -383,8 +351,10 @@ fn a_session_whose_policies_are_off_delivers_nothing_to_itself() {
 #[cfg(feature = "link-tcp")]
 fn the_localities_filter_both_ways() {
     let _program = crate::programs::admit();
+    let world = World::new();
+    let streams = Streams::new();
     unsafe {
-        let mut session = open_alone();
+        let session = open_alone(&world, &streams);
         let local_only: &'static Seen = Box::leak(Box::default());
         let remote_only: &'static Seen = Box::leak(Box::default());
         let mut a = subscribe_from(
@@ -412,7 +382,7 @@ fn the_localities_filter_both_ways() {
 
         z_subscriber_drop(z_subscriber_move(&mut a));
         z_subscriber_drop(z_subscriber_move(&mut b));
-        z_session_drop(z_session_move(&mut session));
+        world.close(session);
     }
 }
 
@@ -462,8 +432,10 @@ unsafe fn matching(publisher: &z_owned_publisher_t) -> bool {
 #[cfg(feature = "link-tcp")]
 fn a_publishers_matching_counts_the_sessions_own_subscriber_where_its_destination_does() {
     let _program = crate::programs::admit();
+    let world = World::new();
+    let streams = Streams::new();
     unsafe {
-        let mut session = open_alone();
+        let session = open_alone(&world, &streams);
         let mut counting = declare_publisher(&session, c"demo/local/m", Z_LOCALITY_ANY);
         let mut remote = declare_publisher(&session, c"demo/local/m", Z_LOCALITY_REMOTE);
         let mut closure: z_owned_closure_matching_status_t = std::mem::zeroed();
@@ -502,17 +474,11 @@ fn a_publishers_matching_counts_the_sessions_own_subscriber_where_its_destinatio
 
         z_publisher_drop(z_publisher_move(&mut counting));
         z_publisher_drop(z_publisher_move(&mut remote));
-        z_session_drop(z_session_move(&mut session));
+        world.close(session);
     }
 }
 
-#[cfg(all(
-    feature = "locality-options-sub",
-    feature = "app-transport",
-    feature = "time-base",
-    feature = "session-step",
-    feature = "config-drive"
-))]
+#[cfg(feature = "locality-options-sub")]
 unsafe extern "C" fn on_matching_into(status: *const z_matching_status_t, ctx: *mut c_void) {
     (*(ctx as *const Mutex<Vec<bool>>))
         .lock()
@@ -529,20 +495,14 @@ unsafe extern "C" fn on_matching_into(status: *const z_matching_status_t, ctx: *
 /// so its declaration reached the session. Turned red by a filter that counts the peers
 /// whatever its entity's destination. Both sessions are driven by the program on its own time over
 /// streams of its transport (`crate::world`, `crate::streams`), so the wait is a count of turns.
-#[cfg(all(
-    feature = "locality-options-sub",
-    feature = "app-transport",
-    feature = "time-base",
-    feature = "session-step",
-    feature = "config-drive"
-))]
+#[cfg(feature = "locality-options-sub")]
 #[test]
 fn a_publisher_for_its_own_session_alone_counts_no_peers_subscriber() {
     let _program = crate::programs::admit();
-    let world = crate::world::World::new();
-    let streams = crate::streams::Streams::new();
+    let world = World::new();
+    let streams = Streams::new();
     unsafe {
-        let session = open_listening_in(&world, &streams);
+        let session = open_alone(&world, &streams);
         let peer = open_dialling_in(&world, &streams);
         let mut any = declare_publisher(&session, c"demo/local/r", Z_LOCALITY_ANY);
         let mut own = declare_publisher(&session, c"demo/local/r", Z_LOCALITY_SESSION_LOCAL);
@@ -670,8 +630,10 @@ unsafe fn get(session: &z_owned_session_t, keyexpr: &std::ffi::CStr, replied: &'
 #[cfg(feature = "link-tcp")]
 fn a_sessions_own_get_reaches_its_own_queryable_inside_the_call() {
     let _program = crate::programs::admit();
+    let world = World::new();
+    let streams = Streams::new();
     unsafe {
-        let mut session = open_alone();
+        let session = open_alone(&world, &streams);
         let asked: &'static Seen = Box::leak(Box::default());
         let mut queryable = declare_answering(&session, c"demo/local/q", asked);
         let replied: &'static Seen = Box::leak(Box::default());
@@ -691,7 +653,7 @@ fn a_sessions_own_get_reaches_its_own_queryable_inside_the_call() {
         assert_eq!(replied.threads.lock().unwrap().as_slice(), &[me]);
 
         z_queryable_drop(z_queryable_move(&mut queryable));
-        z_session_drop(z_session_move(&mut session));
+        world.close(session);
     }
 }
 
@@ -749,8 +711,10 @@ unsafe fn declare_background_answering(
 #[cfg(feature = "link-tcp")]
 fn a_sessions_own_get_reaches_its_own_background_queryable_inside_the_call() {
     let _program = crate::programs::admit();
+    let world = World::new();
+    let streams = Streams::new();
     unsafe {
-        let mut session = open_alone();
+        let mut session = open_alone(&world, &streams);
         let held: &'static Held = Box::leak(Box::default());
         declare_background_answering(&session, c"demo/local/bq", held);
         let replied: &'static Seen = Box::leak(Box::default());
@@ -771,16 +735,13 @@ fn a_sessions_own_get_reaches_its_own_background_queryable_inside_the_call() {
             "the queryable let go before the close"
         );
 
-        assert_eq!(
-            z_close(z_session_loan_mut(&mut session), std::ptr::null()),
-            Z_OK
-        );
+        assert_eq!(world.close_keeping(&mut session), Z_OK);
         assert_eq!(
             held.drops.load(Ordering::SeqCst),
             1,
             "the close did not let the background queryable's closure go once"
         );
-        z_session_drop(z_session_move(&mut session));
+        World::release(session);
     }
 }
 

@@ -890,9 +890,9 @@ lease-expiry-close = [
 ]
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have
 # (contract switch C33): an entry of the reserved encoding refused, a timestamp stack read, a zid
-# held to an id, an undeclaration's suffix to UTF-8, a Query's schema to 255 bytes, and the bytes
-# a body's fields leave over refused. On in a build that names nothing and off in the zenoh-pico
-# preset. Off, a chain is read as zenoh-pico's reader reads it and those messages are admitted.
+# held to an id, an undeclaration's suffix to UTF-8, and the bytes a body's fields leave over
+# refused. On in a build that names nothing and off in the zenoh-pico preset. Off, a chain is read
+# as zenoh-pico's reader reads it and those messages are admitted.
 # The session core's feature of the same name, through the cooperative engine's.
 ext-body-rules = [
     "wz-capi-coop?/ext-body-rules",
@@ -1614,7 +1614,14 @@ required-features = ["resource-snapshot", "admin-space", "peer", "query"]
 
 [[test]]
 name = "clock_source_stamps"
-required-features = ["peer", "clock-source"]
+required-features = [
+    "peer",
+    "clock-source",
+    "app-transport",
+    "time-base",
+    "session-step",
+    "config-drive",
+]
 
 # The integration tests as one executable (`scripts/lib/merge_tests.py`). libtest runs its tests,
 # each a program of its own, at once in one process, whose pools are sized for one program, so the
@@ -1630,14 +1637,29 @@ required-features = ["object-pool"]
 # which a build reads only with `config-limits`.
 [[test]]
 name = "object_pool_doors"
-required-features = ["object-pool", "peer", "config-limits"]
+required-features = [
+    "object-pool",
+    "peer",
+    "config-limits",
+    "app-transport",
+    "time-base",
+    "session-step",
+    "config-drive",
+]
 
 # The same pools where the key is unread (no `config-limits`): an open asks the build's held values
 # and is refused by pools reserved below them. A process of its own for the same reason; the file is
 # empty in a build that reads the key.
 [[test]]
 name = "object_pool_unread_limits"
-required-features = ["object-pool", "peer"]
+required-features = [
+    "object-pool",
+    "peer",
+    "app-transport",
+    "time-base",
+    "session-step",
+    "config-drive",
+]
 
 # The stress run of Layer S: threads calling while sessions close and open again, over a transport
 # the program supplies that injects faults. An executable of its own because it counts the

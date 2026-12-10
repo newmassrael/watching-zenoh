@@ -70,7 +70,7 @@ only what its rule lets it skip; (4) all three per test case, not only per lane 
 | fact | where it lives | who writes it |
 |---|---|---|
 | the unit's verdict at a commit, with its fingerprint and first failing line | the hosted runs (jobs, steps, `lane-plan` artifacts, the jobs' annotations) | the runs; read, never copied (`commit_verdict.observe`) |
-| the red's disposition: the unit is red on main since a tip, who owns it | `deploy/red-lanes.json`, one row per red unit | the landing queue's derive action `red-sheriff` (`red_life.py --sheriff --apply`) at every landing, in the landing's derived commit; the owner by the coordinator; the fleet's postsubmit tier the same way |
+| the red's disposition: the unit is red on main since a tip, who owns it | `deploy/red-lanes.json`, one row per red unit | the red sheriff (`red_life.py --sheriff --land`, a timer), as an item of its own; the owner by the coordinator; the fleet's postsubmit tier the same way |
 | the claim that a change repays the red | the fixing commit's trailer `Repays: <unit>` | the author; held by gate 0t at the landing |
 | the red's history: opened, closed, opened again | the history of `deploy/red-lanes.json` on main's first parents | git |
 
@@ -129,7 +129,7 @@ One command answers the brief's question with no run read by hand:
         open N (unowned u), claimed M, still red after a fix s, flaky f, recurred K
         then one line per row: <unit>@<tip> state owner run/job "first failing line" [claim L]
 
-## 5. Which rows close the queue, and the sheriff at every landing
+## 5. Which rows close the queue, and the sheriff that lands the rows
 
 A row closes the landing queue to the changes that move its unit (gate 0t, MOVES) when its unit is
 a test case, and only then. A row of a lane, a part of a lane or a hosted job lets a `Repays:` of
@@ -140,22 +140,36 @@ reported 49 failures at once) is moved by nearly every landing, so closing on it
 whole queue. A test case's key (section 10) is moved only by the changes that reach that test, so its
 row closes the queue as the fleet's rows were meant to.
 
-The rows are written by the landing queue, not by hand. `red-sheriff` is a derive action of
-`[land]` in `bx.toml`, beside `file-round`, `abi-file` and `test-sets`. The integrator runs it on
-every candidate, and what it writes in `deploy/red-lanes.json` lands in the landing's derived
-commit. It reads the hosted runs (the network and `gh`). A candidate on which they cannot be read
-keeps its rows as they are and is not held. The file then says why, in its field `sheriff`
-(`{"unread": <why>, "since": <date>}`, present only while the runs cannot be read and removed by
-the first reading that succeeds), and the action's output says it too. A failed reading of the
-hosted runs is not a verdict, so it holds no landing and changes no row.
+The rows are written by a program, not by hand: the red sheriff, an author like any other, as
+Chromium's sheriff bots and autorollers are. A systemd user timer (`deploy/red-sheriff/`) on a
+machine with a clone of its own and `gh` logged in runs `red_life.py --sheriff --land`: it reads
+main's hosted runs, and when a row of `deploy/red-lanes.json` changes it commits that file alone and
+lands it as an item through `scripts/land.sh`, waiting for the item's end before the next reading.
+A reading that changes nothing lands nothing. What it writes is a function of the runs, the tree and
+the day, rows sorted by unit, so two readings of the same runs land one file. When the runs cannot
+be read, no row changes, and the file says why in its field `sheriff` (`{"unread": <why>,
+"since": <date>}`, present only while the runs cannot be read and removed by the first reading that
+succeeds). A failed reading is not a verdict, so it changes no row.
+
+It is not a derive action of the landing queue, though it was one first. A derive is a function of
+the candidate's declared inputs, cached and run again by its key (bx RFC 0024): one that reads the
+network has an output its key does not name, needs a credential on every slot the integrator
+places it on, and wrote, on the first landing, the note "No such remote 'origin'" of a slot that
+holds no remote at all. It also sat in another action's chain with no key: `deploy/**` of
+`regen-codegen` meets `deploy/red-lanes.json`, so every regeneration ran a reading of GitHub, and
+one whose tree took the sheriff's declaration while it ran was refused. `derive_outputs_gate.py`
+now refuses an action without a key in another action's chain. The integrator's derivations stay
+pure; reading GitHub is the bot's, and its result is judged by the pre-push hook like every item's.
+It left in two landings, because the integrator takes `[land] derive` from main and runs it against
+the candidate's declaration: an item that removed the list entry and the action together was
+refused by the list it removed.
 
 The same file is written by items too: the coordinator names an owner, and the fleet writes its
-rows. So the derive's rows and an item's meet in one file, and `[land.merge.red-lanes]` merges it
+rows. So the sheriff's items and the others meet in one file, and `[land.merge.red-lanes]` merges it
 by its rows (`red_lanes.py --merge`), as `[land.merge.ratchet-table]` merges the ratchet table.
 A row one side wrote, changed or removed is that side's. A row one side removed and the other
 changed is removed, since a removed row is a red that a run saw go. A field both sides changed
-differently refuses, and the item returns as a conflict. `derive_outputs_gate.py` holds the
-action's `outputs` to `red_life.WRITES` and to that driver.
+differently refuses, and the item returns as a conflict.
 
 ## 6. A claim must move what it claims to repay (gate 0t, UNMOVED)
 
@@ -279,11 +293,12 @@ job's (section 11, step 9).
    `Repays:` of a unit the landing does not move is refused, one of a moved unit is not, and a lane
    row no longer refuses a landing that moves the lane.
 5. `scripts/lib/red_life.py`: the observations of main's first parents, `life`, the summary, and
-   `--sheriff` (the rows the derivation opens and closes, written with `red_lanes.closed` and
+   `--sheriff` (the rows the sheriff opens and closes, written with `red_lanes.closed` and
    `opened`). Red first: each state of section 4 from fixture observations, and a recurrence from a
    fixture history of the file.
-6. The derive action `red-sheriff` (`[actions.red-sheriff]`, `[land] derive`). Red first: an
-   unreadable reading writes the `sheriff` field and no row.
+6. `red_life.py --sheriff --land` and its timer (`deploy/red-sheriff/`; a derive action at first,
+   taken out, section 5). Red first: an unreadable reading writes the `sheriff` field and no row; a
+   reading that changes no row lands nothing; one that does is one commit of the file alone.
 7. `red_life.py --confirm` and its step in `night-dispatch.yml`. Red first: a nightly unit's
    claim with no night past it is asked once per title at the newest landing, and a push unit's
    claim asks nothing.
@@ -303,16 +318,15 @@ job's (section 11, step 9).
   Step 3 changes what a flaky unit reads as there, from pass to fail.
 - **The hosted reds being repaid now** are the first user: their repays name the unit in
   `Repays:` once the sheriff has written its row.
-- **bx**: the landing queue runs pre-push gate 0t as it runs every gate, and the derive action
-  `red-sheriff` as it runs `file-round`. Whether the integrator's derive placement can reach
-  GitHub's API is bx's to say. If it cannot, the action records the reading as unread (section 5),
-  and the ask goes to bx.
+- **bx**: the landing queue runs pre-push gate 0t as it runs every gate, and lands the sheriff's
+  items as it lands every item. No derivation of it reads the network.
+- **The machine of the sheriff**: the coordinator's to choose and install
+  (`deploy/red-sheriff/install.sh`), one with a clone the sheriff alone moves and `gh` logged in.
 
 ## 13. What is left
 
 - Rows per test case, on the testenv lane's test key (section 10, step 9).
-- `red-sheriff` reads GitHub's API from where the landing queue derives. Without a `gh` credential
-  there, every landing writes the `sheriff` note and no row, and the summary says so.
+- Until the sheriff's timer is installed on a machine, no row of a hosted red is written.
 - The test-case pass that confirms a repair (section 10, the last bullet) is the plan's to run.
   The testenv lane owns its filter.
 - The fleet's postsubmit tier and hosted CI write the same rows. While no clone is the fleet's

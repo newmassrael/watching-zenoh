@@ -321,10 +321,12 @@ mod under_way {
         }
     }
 
-    /// A port of each kind (`udp/` with the udp listener) the program reports listening only after
-    /// the open returned: the open returns with it under way and a step lets it be, a step after the
-    /// program reports it up keeps it, and a connection the program accepts on it is taken by the next
-    /// step; the port is listed as listening only once it listens. Turned red by an open that
+    /// A port of each kind (`udp/` with the udp listener) a peer listens on, which the program
+    /// reports listening only after the open returned: the open returns with it under way and a step
+    /// lets it be, a step after the program reports it up keeps it, and a connection the program
+    /// accepts on it is taken by the next step; the port is listed as listening only once it
+    /// listens. A peer and not a client: a client's ports serve nobody
+    /// (`AddedFaces::hold_ports_while_handshaking`). Turned red by an open that
     /// refuses a port under way (`open_port` waiting as `open_link` does), by a port asked for no
     /// connection once it listens (`LinkSupervisor::accept_at` never marking it listening), and by
     /// a port under way listed as listening (`LinkSupervisor::port_listens` answering for it).
@@ -334,12 +336,15 @@ mod under_way {
             let sim = Sim::new(SEED);
             let (transport, asked, word) = bound_transport();
             let late = format!("{scheme}/{LATE}");
-            let engine = open_listening(
-                &sim,
-                &transport,
-                vec![late.clone()],
-                OpenPersistence::default(),
-            );
+            let peer = CoopConfig {
+                whatami: wz_session_core::WhatAmI::Peer,
+                listen: vec![late.clone()],
+                ..client_config()
+            };
+            let engine = match open_with(&sim, &transport, peer) {
+                Ok(engine) => engine,
+                Err(refused) => panic!("{scheme}: a port under way refused the open: {refused:?}"),
+            };
             assert_eq!(
                 SessionDrive::step_once(&*engine, 0),
                 Ok(()),

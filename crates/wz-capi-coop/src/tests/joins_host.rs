@@ -265,7 +265,7 @@ fn joins_an_end_handed_out_on_another_thread(join: fn(&super::Engine, *const cor
 /// of one of them out on another, past its row, returns after that end, as zenoh-pico's querier
 /// undeclaration returns after its pending queries' drops: the row is gone, so only what the
 /// hand-out owes holds the cancellation. Turned red by a hand-out that owes nothing for the end it
-/// carries past the row (`hand_out_ended_gets`), or a cancellation that joins none
+/// carries past the row (`Session::retire_gets_by`), or a cancellation that joins none
 /// (`Session::cancel_gets_of` with no `join_owed`).
 #[cfg(feature = "query")]
 #[test]

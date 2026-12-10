@@ -3099,7 +3099,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "The rules of an extension chain zenoh-pico's reader does not have: an entry of the reserved encoding refused, a timestamp stack read, a zid held to an id, an undeclaration's suffix to UTF-8 and a Query's schema to 255 bytes, as zenoh's readers do, and the bytes a body's fields leave over refused (wz-own). Off, a chain is read as zenoh-pico's reader reads it, and a message carrying any of these is admitted."
+help = "The rules of an extension chain zenoh-pico's reader does not have: an entry of the reserved encoding refused, a timestamp stack read, a zid held to an id and an undeclaration's suffix to UTF-8, as zenoh's readers do, and the bytes a body's fields leave over refused (wz-own). Off, a chain is read as zenoh-pico's reader reads it, and a message carrying any of these is admitted. An encoding's schema is held to 255 bytes whether this is on or off: its codec reads it as zenoh does, which zenoh-pico does not."
 
 [[capability]]
 id = "outbound-key-canon"
@@ -4699,13 +4699,13 @@ may carry, and the room each place that keeps an encoding to send it later
 holds for one: a slot of the pool of encodings, and a publication handed on to
 the next holder of a session. A longer schema is refused with
 _Z_ERR_SYSTEM_OUT_OF_MEMORY, never cut short. A schema a peer sends is read
-where it lies and is not bound by this. At most 255, the longest schema a
-message carries.
+where it lies and is not bound by this. At most 255, the longest schema zenoh
+reads; zenoh-pico reads and builds a longer one.
 '''
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the schema of an encoding, and zenoh-pico copies each onto the heap at its own length (`vendor/zenoh-pico/src/api/encoding.c` @ `encoding->schema = _z_string_copy_from_substr(schema, len);`); 255 is the longest schema the protocol carries, its length written in one byte, so the default refuses no schema a message can send."
+reason = "No key of upstream's configuration bounds the schema of an encoding, and zenoh-pico copies each onto the heap at its own length (`vendor/zenoh-pico/src/api/encoding.c` @ `encoding->schema = _z_string_copy_from_substr(schema, len);`); 255 is the longest schema zenoh reads or writes, its length a ZInt bounded to a byte's range (`commons/zenoh-codec/src/core/encoding.rs` @ `schema = Some(zodec.read(&mut *reader)?);`), so the default refuses no schema zenoh can send. zenoh-pico reads and writes a schema of any length (`vendor/zenoh-pico/src/protocol/codec.c` @ `_Z_RETURN_IF_ERR(_z_string_decode(&en->schema, zbf));`), which this bound does not reach."
 
 [[limit]]
 id = "CONFIG_ENTRIES"
@@ -5416,7 +5416,7 @@ operating system defaults to 64.
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the length of a locator, and upstream takes a locator of any length; wz bounds it to size the locator rows of a node and the ends a snapshot of a link holds in place: a locator past the bound (270 bytes by default) that upstream takes, wz refuses where a program states it, with a refusal that says to raise CONFIG_WZ_LIMIT_MAX_LOCATOR_LEN, so a deployment that needs a longer one raises the limit."
+reason = "No key of upstream's configuration bounds the length of a locator, and upstream takes a locator of any length; wz bounds it to size the locator rows of a node and the ends a snapshot of a link holds in place: a locator past the bound (270 bytes by default) that upstream takes, wz refuses where a program states it, with a refusal that names the MAX_LOCATOR_LEN limit to raise, so a deployment that needs a longer one raises the limit."
 
 [limit.no_os]
 value = 64
@@ -9146,9 +9146,10 @@ Whether a session holds a peer's extension chains to the rules zenoh's readers
 apply. Off, as zenoh-pico's reader, a chain is read as zenoh-pico reads it, and
 a message that breaks one of the rules below is admitted. On, an entry of the
 reserved encoding is refused, a timestamp stack is read, a zid is held to an
-id, an undeclaration's suffix to UTF-8 and a Query's schema to 255 bytes, and
-the bytes a body's fields leave over are refused. A build without the
-ext-body-rules capability has only off.
+id and an undeclaration's suffix to UTF-8, and the bytes a body's fields leave
+over are refused. An encoding's schema is held to 255 bytes either way, by its
+codec, as zenoh reads it. A build without the ext-body-rules capability has
+only off.
 '''
 
 [[policy]]

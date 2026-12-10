@@ -300,6 +300,98 @@ def judge(list_text: str, run_text: str, rc: int, argv: list[str]) -> tuple[list
     return findings, sorted(set(names))
 
 
+# ---------------------------------------------------------------------------
+# a leg narrowed to the tests a change moves
+# ---------------------------------------------------------------------------
+
+#: cargo's options before `--` that take the next word as their value.
+_CARGO_VALUED = frozenset({"-p", "--package", "--features", "-F", "--manifest-path", "--target", "--target-dir",
+                           "--profile", "--message-format", "-j", "--jobs", "--config", "--color", "-Z",
+                           "--exclude", "--test", "--bin", "--example", "--bench", "--lockfile-path"})
+#: libtest's options that take the next word as their value.
+_LIBTEST_VALUED = frozenset({"--skip", "--test-threads", "--format", "--logfile", "--color", "--shuffle-seed",
+                             "-Z"})
+
+
+def tests_key(layer: str) -> str:
+    """The environment key a lane's narrowing is handed in: the part key's (`WZ_<LANE>_PART`) and
+    `_TESTS`, as `scripts/lib/runci_plan.py` sets it."""
+    return f"WZ_{layer.upper()}_PART_TESTS"
+
+
+def read_tests(text: str) -> list[tuple[str, str, str]]:
+    """The filters of a narrowing, one `<package>|<target>|<module path prefix>` a line, as
+    `lane_digest.py --tests` prints them; ValueError for a line of another form."""
+    out: list[tuple[str, str, str]] = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        fields = line.split("|")
+        if len(fields) != 3 or not all(fields[:2]):
+            raise ValueError(f"the narrowing line {line!r} is not <package>|<target>|<prefix>")
+        out.append((fields[0], fields[1], fields[2]))
+    return out
+
+
+def _without_filters(argv: list[str]) -> list[str]:
+    """`argv` without its test-name filters: the words of `cargo test` that are no option and no
+    option's value, before its `--`, and libtest's positional words and `--exact` after it."""
+    at = next((i for i, w in enumerate(argv) if pathlib.PurePath(w).name in ("cargo", "cargo.exe")), None)
+    if at is None or at + 1 >= len(argv) or argv[at + 1] != "test":
+        return list(argv)
+    out = argv[:at + 2]
+    rest = argv[at + 2:]
+    i = 0
+    after = False
+    while i < len(rest):
+        word = rest[i]
+        if not after and word == "--":
+            after = True
+            out.append(word)
+        elif word.startswith("-"):
+            if word == "--exact" and after:
+                pass
+            else:
+                out.append(word)
+                valued = _LIBTEST_VALUED if after else _CARGO_VALUED
+                if word in valued and i + 1 < len(rest):
+                    out.append(rest[i + 1])
+                    i += 1
+        i += 1
+    return out
+
+
+def narrowed(list_text: str, argv: list[str],
+             tests: list[tuple[str, str, str]]) -> tuple[str, list[str]] | None:
+    """The listing of a leg narrowed to `tests` and the names it runs: of each binary of the leg's
+    package and a target a filter names, the listed names the filter's prefix starts. The run
+    selects those names with `--exact` in every binary, so the listing keeps every binary's lines of
+    those names; a leg whose own filter left a name out never lists it, so the names are the ones
+    both select. None where the leg's package is not one word of its command (a test binary run
+    by itself, a command of several packages): such a leg runs whole."""
+    package = package_of(argv)
+    if package is None or _single_binary(argv) is not None:
+        return None
+    picked: set[str] = set()
+    for key, lines in binaries(list_text).items():
+        stem = key.split("|", 1)[0]
+        for pkg, target, prefix in tests:
+            if pkg == package and target.replace("-", "_") == stem:
+                picked.update(name for name in listed(lines) if name.startswith(prefix))
+    kept = [line for line in list_text.splitlines()
+            if not (m := _LISTED.match(line)) or m.group(1).rstrip() in picked]
+    return "\n".join(kept) + "\n", sorted(picked)
+
+
+def narrowed_argv(argv: list[str], names: list[str]) -> list[str]:
+    """The command that runs exactly `names` of a leg, in the leg's form: its words without its own
+    filters, the names and `--exact` after its `--`, as a leg runs (`leg_argv`)."""
+    words = _without_filters(argv)
+    if "--" not in words:
+        words.append("--")
+    return leg_argv([*words, *names, "--exact"], False)
+
+
 def leg_file(sets: pathlib.Path, layer: str, label: str, argv: list[str]) -> pathlib.Path:
     digest = hashlib.sha256("\0".join([label, *argv]).encode()).hexdigest()[:12]
     slug = re.sub(r"[^A-Za-z0-9_.-]+", "_", label).strip("_")[:60] or "leg"
@@ -563,6 +655,79 @@ def selftest() -> int:
                f"{FAILED}: C9 L3{SEP}a|src/lib.rs|m::x\n" in said4.getvalue()
                and said4.getvalue().count(FAILED) == 1, said4.getvalue())
 
+    # A leg narrowed to the tests a change moves (`--narrow`).
+    expect("a narrowing is read a filter a line, and a line of another form is refused",
+           read_tests("core|mods|files::t::\n\ncore|it|\n") == [("core", "mods", "files::t::"), ("core", "it", "")])
+    try:
+        read_tests("core|files::t::\n")
+        expect("a narrowing line of two fields is refused", False)
+    except ValueError:
+        expect("a narrowing line of two fields is refused", True)
+    listing = ("     Running tests/mods/main.rs (target/debug/deps/mods-0123456789abcdef)\n"
+               "files::t::a: test\nfiles::t_other::d: test\nfiles::u::b: test\nx::files::t::e: test\n\n"
+               "4 tests, 0 benchmarks\n"
+               "     Running unittests src/lib.rs (target/debug/deps/core-0123456789abcdef)\n"
+               "files::t::c: test\n")
+    leg = ["cargo", "test", "-p", "core", "--test", "mods", "--", "files::"]
+    got = narrowed(listing, leg, [("core", "mods", "files::t::")])
+    # Red if the prefix is matched as a substring or without its `::`, if another target's test of the
+    # same path is taken, or if a test the filter leaves out stays in the listing the verdict reads.
+    expect("a narrowed leg keeps the listed tests of its package and target that the prefix starts",
+           got is not None and got[1] == ["files::t::a"]
+           and "files::u::b" not in got[0] and "files::t::c" not in got[0] and "files::t::a: test" in got[0]
+           and "Running tests/mods/main.rs" in got[0], got)
+    expect("a narrowing of another package or target selects nothing of the leg",
+           narrowed(listing, leg, [("other", "mods", "")])[1] == []
+           and narrowed(listing, leg, [("core", "it", "")])[1] == [])
+    expect("a leg whose package is no one word of its command runs whole",
+           narrowed(listing, ["cargo", "test", "--workspace"], [("core", "mods", "")]) is None
+           and narrowed(listing, ["target/debug/deps/mods-0123456789abcdef"], [("core", "mods", "")]) is None)
+    expect("a target named with a dash is the binary cargo names with an underscore",
+           narrowed(listing.replace("deps/mods-", "deps/my_mods-"), leg, [("core", "my-mods", "files::u::")])[1]
+           == ["files::u::b"])
+    # Red if a leg's own filter, before or after its `--`, stays beside the names (libtest ORs its filters,
+    # so the run would take the whole filter's tests again), or an option loses its value.
+    expect("the narrowed run keeps the leg's form and drops its filters for the names, exactly",
+           narrowed_argv(["env", "X=1", "cargo", "test", "-p", "core", "--features", "a,b", "--test", "mods", "-q",
+                          "mods_word", "--", "files::", "--skip", "slow", "--test-threads=1", "--exact"],
+                         ["files::t::a"])
+           == ["env", "X=1", "cargo", "test", "-p", "core", "--features", "a,b", "--test", "mods", "--",
+               "--skip", "slow", "--test-threads=1", "files::t::a", "--exact", "--format", "pretty"],
+           narrowed_argv(["env", "X=1", "cargo", "test", "-p", "core", "--features", "a,b", "--test", "mods",
+                          "-q", "mods_word", "--", "files::", "--skip", "slow", "--test-threads=1", "--exact"],
+                         ["files::t::a"]))
+    with tempfile.TemporaryDirectory() as tmp:
+        base = pathlib.Path(tmp)
+        (base / "list").write_text(listing, encoding="utf-8")
+        (base / "tests").write_text("core|mods|files::t::\n", encoding="utf-8")
+        (base / "none").write_text("core|mods|gone::\n", encoding="utf-8")
+        rcs = []
+        for tests, out in (("tests", "a"), ("none", "b")):
+            rcs.append(main(["--narrow", "--list", str(base / "list"), "--tests", str(base / tests),
+                             "--out", str(base / f"list.{out}"), "--argv-out", str(base / f"argv.{out}"),
+                             "--", *leg]))
+        with contextlib.redirect_stderr(io.StringIO()):
+            rcs.append(main(["--narrow", "--list", str(base / "list"), "--tests", str(base / "tests"),
+                             "--out", str(base / "list.c"), "--argv-out", str(base / "argv.c"), "--",
+                             "cargo", "test", "--workspace"]))
+        argv_a = (base / "argv.a").read_text(encoding="utf-8").split("\0")[:-1]
+        expect("--narrow writes the narrowed command, nothing where it selects no test, and exits 3 "
+               "where the leg runs whole",
+               rcs == [0, 0, 3] and argv_a[-4:] == ["files::t::a", "--exact", "--format", "pretty"]
+               and "files::" not in argv_a and (base / "argv.b").read_text(encoding="utf-8") == "",
+               (rcs, argv_a))
+        (base / "run").write_text("     Running tests/mods/main.rs (target/debug/deps/mods-0123456789abcdef)\n"
+                                  "test files::t::a ... ok\ntest result: ok. 1 passed; 0 failed\n", encoding="utf-8")
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            rc = main(["--verdict", "--list", str(base / "list.a"), "--run", str(base / "run"), "--rc", "0",
+                       "--label", "N1", "--layer", "C9", "--sets", str(base / "sets"), "--narrowed", "--", *leg])
+        # Red if the narrowed listing is not what the verdict reads (the leg would be red for every
+        # test the narrowing left out), or a narrowed leg's names join the layer's record.
+        expect("a narrowed leg passes on the tests it ran and leaves no names for the layer's record",
+               rc == 0 and "narrowed to the tests the change moves" in said.getvalue()
+               and not (base / "sets").exists(), (rc, said.getvalue()))
+
     print(f"  test-legs selftest: {ok}/{ok + bad} arm(s) pass")
     return 1 if bad else 0
 
@@ -582,6 +747,9 @@ def main(argv: list[str] | None = None) -> int:
                       help="judge a leg's listing and run, and leave its names in --sets")
     mode.add_argument("--close", action="store_true",
                       help="print the rows a layer's legs ran, from --sets")
+    mode.add_argument("--narrow", action="store_true",
+                      help="narrow a leg's --list to --tests: write the listing to --out and the "
+                           "command, NUL-separated, to --argv-out; exit 3 where the leg runs whole")
     mode.add_argument("--selftest", action="store_true")
     p.add_argument("--list", type=pathlib.Path)
     p.add_argument("--run", type=pathlib.Path)
@@ -593,6 +761,13 @@ def main(argv: list[str] | None = None) -> int:
                    help="with --verdict: write the number of the tests the leg ran as listed here")
     p.add_argument("--listed", type=pathlib.Path,
                    help="with --verdict: write the number of the tests the listing selected here")
+    p.add_argument("--tests", type=pathlib.Path,
+                   help="with --narrow: the narrowing, one <package>|<target>|<prefix> a line")
+    p.add_argument("--out", type=pathlib.Path, help="with --narrow: the narrowed listing")
+    p.add_argument("--argv-out", type=pathlib.Path, help="with --narrow: the narrowed command")
+    p.add_argument("--narrowed", action="store_true",
+                   help="with --verdict: the leg ran narrowed; its names are no part of the layer's "
+                        "record, which a narrowed run does not stand for")
     p.add_argument("command", nargs="*", help="after --: the leg's command")
     args = p.parse_args(argv)
     if args.selftest:
@@ -611,6 +786,25 @@ def main(argv: list[str] | None = None) -> int:
         # start and end finds the closing line of every layer that passed.
         sys.stdout.write(ran_lines(args.layer, read_legs(args.sets / args.layer)))
         return 0
+    if args.narrow:
+        if None in (args.list, args.tests, args.out, args.argv_out) or not args.command:
+            print("test-legs: --narrow takes --list --tests --out --argv-out -- ARGV...", file=sys.stderr)
+            return 2
+        try:
+            tests = read_tests(args.tests.read_text(encoding="utf-8"))
+        except ValueError as err:
+            print(f"test-legs: {err}", file=sys.stderr)
+            return 2
+        got = narrowed(args.list.read_text(encoding="utf-8", errors="replace"), args.command, tests)
+        if got is None:
+            print("test-legs: the leg's package is not one word of its command: it runs whole",
+                  file=sys.stderr)
+            return 3
+        text, names = got
+        args.out.write_text(text, encoding="utf-8")
+        args.argv_out.write_text("".join(f"{w}\0" for w in narrowed_argv(args.command, names)) if names else "",
+                                 encoding="utf-8")
+        return 0
     if args.verdict:
         if None in (args.list, args.run, args.rc, args.label, args.layer, args.sets) or not args.command:
             print("test-legs: --verdict takes --list --run --rc --label --layer --sets -- ARGV...",
@@ -622,7 +816,8 @@ def main(argv: list[str] | None = None) -> int:
         if other_leg(args.sets, args.layer, args.label, args.command) is not None:
             findings.insert(0, f"another leg of layer {args.layer} ran under this label; a label names "
                                "one leg of a layer")
-        write_leg(leg_file(args.sets, args.layer, args.label, args.command), args.label, names)
+        if not args.narrowed:
+            write_leg(leg_file(args.sets, args.layer, args.label, args.command), args.label, names)
         if args.ran is not None:
             args.ran.write_text(f"{0 if findings else len(names)}\n", encoding="utf-8")
         if args.listed is not None:
@@ -632,10 +827,15 @@ def main(argv: list[str] | None = None) -> int:
         for name in failures(list_text, args.run.read_text(encoding="utf-8", errors="replace"), args.command):
             print(f"{FAILED}: {args.layer} {row_key(args.label, name)}")
         if not findings:
-            print(f"  {args.label}: {len(names)} test(s) listed, run and passed")
+            how = " (narrowed to the tests the change moves)" if args.narrowed else ""
+            print(f"  {args.label}: {len(names)} test(s) listed, run and passed{how}")
         return 1 if findings else 0
     return 2
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main())

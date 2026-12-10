@@ -561,7 +561,7 @@ impl<B: Board, const RX: usize, const TX: usize> Cyt4bfMac<B, RX, TX, 0> {
             return Err(InitError::RxPoolTooFewSlots);
         }
         let (start, len) = pool.span();
-        if start as usize % 32 != 0 || pool.slot_size() % 32 != 0 {
+        if !(start as usize).is_multiple_of(32) || !pool.slot_size().is_multiple_of(32) {
             return Err(InitError::RxPoolMisaligned);
         }
         if !board.receives_in_place(start, len) {

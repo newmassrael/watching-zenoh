@@ -22,7 +22,8 @@ hack's `--optional-deps` does), and one the table does not name is a dependency,
 
 A build is judged once per FORM, not per feature: what the build compiles is the closure the
 feature turns on (with the default set, over it), the member's own features that its sources read
-(`feature = "F"` as a cfg writes it, or `CARGO_FEATURE_F` in its build script) and every
+(`feature = "F"` as a cfg writes it, or the `CARGO_FEATURE_` variable of the feature's name in its
+build script) and every
 dependency and dependency feature the closure enables. Two features with one form compile the same
 code, so the second is folded into the first: an alias of another feature, a feature that only
 turns dependencies on that another already turns on, and, over the default set, a feature the
@@ -270,4 +271,7 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    import tool_memory
+
+    tool_memory.hold(__file__)
     sys.exit(main(sys.argv[1:]))

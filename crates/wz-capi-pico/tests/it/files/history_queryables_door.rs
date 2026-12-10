@@ -5,42 +5,39 @@
 //! driven through the exported symbol as a C program drives it: a share within the rows the
 //! build's `MAX_HISTORY_QUERYABLES` keeps is taken, one past them refused, a NULL session refused
 //! and a closed one answered as closed.
+//!
+//! The session listens in the simulated world (`crate::world`) over streams of the program's
+//! transport (`crate::streams`): the share is the subject, and no socket of the host is opened.
 
-#![cfg(feature = "link-tcp")]
-#![cfg(all(feature = "queryable", feature = "peer"))]
+#![cfg(all(
+    feature = "queryable",
+    feature = "peer",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
 
 use wz_capi_pico::history_queryables::zext_session_set_history_queryables;
 use wz_capi_pico::result::{Z_EINVAL, Z_ERR_NULL, Z_ERR_SESSION_CLOSED};
-use wz_capi_pico::{
-    z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
-    z_owned_session_t, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
-    zp_config_insert, Z_CONFIG_LISTEN_KEY, Z_OK,
-};
-use wz_host_test_support::free_port;
+use wz_capi_pico::{z_config_default, z_owned_config_t, z_session_loan, Z_OK};
 use wz_session_core::caps::MAX_HISTORY_QUERYABLES;
+
+use crate::streams::Streams;
+use crate::world::World;
 
 #[test]
 fn a_share_is_stated_within_the_rows_kept_for_caches() {
     let _program = crate::programs::admit();
-    let locator = std::ffi::CString::new(format!("tcp/127.0.0.1:{}", free_port())).unwrap();
+    let world = World::new();
+    let streams = Streams::new();
     // SAFETY: each call is handed what the C API asks of it, as a C program hands it.
     unsafe {
         let mut cfg: z_owned_config_t = std::mem::zeroed();
         assert_eq!(z_config_default(&mut cfg), Z_OK);
-        assert_eq!(
-            zp_config_insert(
-                z_config_loan_mut(&mut cfg),
-                Z_CONFIG_LISTEN_KEY,
-                locator.as_ptr()
-            ),
-            Z_OK
-        );
-        let mut session: z_owned_session_t = std::mem::zeroed();
-        assert_eq!(
-            z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-            Z_OK
-        );
-        let loaned = z_session_loan(&session);
+        streams.carry(&mut cfg);
+        let mut session = streams.open_listening(&world, &mut cfg);
+        let loaned = z_session_loan(&*session);
 
         assert_eq!(
             zext_session_set_history_queryables(std::ptr::null(), 0),
@@ -57,11 +54,11 @@ fn a_share_is_stated_within_the_rows_kept_for_caches() {
         );
         assert_eq!(zext_session_set_history_queryables(loaned, 0), Z_OK);
 
-        z_close(z_session_loan_mut(&mut session), std::ptr::null());
+        assert_eq!(world.close_keeping(&mut session), Z_OK);
         assert_eq!(
             zext_session_set_history_queryables(loaned, 0),
             Z_ERR_SESSION_CLOSED
         );
-        z_session_drop(z_session_move(&mut session));
+        World::release(session);
     }
 }
