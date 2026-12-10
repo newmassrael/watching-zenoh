@@ -911,6 +911,33 @@ pub fn check_with(search: Search, scenario: impl Fn() + Sync + Send + 'static) -
     searched + sampled.runs
 }
 
+/// Run `scenario`, whose one thread is the only one of its run, once on the model's clock: the
+/// clock moves only where the scenario sleeps, and then by exactly what it sleeps, so a wait on
+/// time is the same on every host however the host schedules the test. A scenario of one thread
+/// has one schedule, so its one run is the whole search; a run in which the model could choose
+/// between threads (a thread the scenario started, or one a call it made started) fails, as a
+/// scenario that has more schedules than one is [`check`]'s to search.
+pub fn simulate(scenario: impl FnOnce() + Send + 'static) {
+    let once = Mutex::new(Some(scenario));
+    let scenario: Arc<dyn Fn() + Sync + Send> = Arc::new(move || {
+        let body = once.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(body) = body {
+            body();
+        }
+    });
+    let _one = SEARCHES.lock().unwrap_or_else(PoisonError::into_inner);
+    let (decisions, outcome) = execute(&scenario, Vec::new(), None, STUCK);
+    if let Err(failure) = outcome {
+        panic!("{failure} (the one run of a simulation)");
+    }
+    assert!(
+        decisions.is_empty(),
+        "a simulation had more schedules than one: its run chose between threads {} times, so \
+         it is a scenario for the search of `check`",
+        decisions.len()
+    );
+}
+
 /// A point where the checker may run another thread, for a test's own step between two reads or
 /// writes that it means to be taken apart.
 pub fn switch_point() {
