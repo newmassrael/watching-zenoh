@@ -2768,22 +2768,15 @@ pub(crate) struct Takes {
     pub(crate) read_slot_takes: core::sync::atomic::AtomicUsize,
     /// The turns of a face whose look made a turn of its replay (`direct`).
     pub(crate) replay_holds: core::sync::atomic::AtomicUsize,
-    /// The first legs of plans written to a face, in the order written, each the face's place and
-    /// the ticket the decision took of it (`direct`'s `Session::write_leg_on`), in words of
-    /// their own, so the record takes no memory of the heap that a test of an answer counts.
-    #[cfg(wz_plans)]
-    pub(crate) legs_written: [core::sync::atomic::AtomicU64; 32],
-    /// How many legs were written (`Self::legs_written`).
-    #[cfg(wz_plans)]
-    pub(crate) legs_counted: core::sync::atomic::AtomicUsize,
     /// The writers of a plan that waited for a face's send place another sender held
     /// (`direct`'s `Session::write_leg`, waiting), counted as each began its wait.
     #[cfg(wz_plans)]
     pub(crate) plan_place_waits: core::sync::atomic::AtomicUsize,
-    /// The legs of a plan found at their write on a link the face holds no more, or on no link,
-    /// and so written to no link: the face's next link is told by its replay.
+    /// The writes an operation decided for a face, a plan's leg or the changes the face was owed,
+    /// that found at their write a link the face holds no more, or no link, and so wrote to no
+    /// link: the face's next link is told by its replay.
     #[cfg(wz_plans)]
-    pub(crate) legs_off_link: core::sync::atomic::AtomicUsize,
+    pub(crate) writes_off_link: core::sync::atomic::AtomicUsize,
     /// The place, counted from one, of the face whose link a test has refuse the operation's own
     /// message at its write after the take, the face keeping its link (`Session::write_leg_on`,
     /// `Self::own_after_take`); zero for none.
@@ -19463,7 +19456,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// holds with the session's lock let go of, as every send this form makes after the take that
     /// decided it is (`Self::legs_after_take`, `Self::own_after_take`): `None` where the face's
     /// place holds no link by now, as a link that is down.
-    #[cfg(any(wz_send_lock, wz_plans))]
+    #[cfg(wz_send_lock)]
     #[inline(always)]
     fn lend_after_take<T>(
         &self,
