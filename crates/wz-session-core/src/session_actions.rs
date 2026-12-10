@@ -199,12 +199,12 @@ use crate::declaration_sync::DeclarationSync;
 use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
 #[cfg(feature = "routing-namespace")]
 use crate::namespace::NamespaceIngress;
-#[cfg(feature = "session-reconnect")]
-use crate::reconnect::DeclarationCache;
 #[cfg(feature = "alloc")]
 use crate::reconnect::{CachedDeclaration, ReplayDeclarationsError, ReplayTurn};
 #[cfg(feature = "session-reconnect")]
-use crate::replay_cursor::{Insertion, Removal};
+use crate::reconnect::{DeclarationCache, Retraction};
+#[cfg(feature = "session-reconnect")]
+use crate::replay_cursor::Insertion;
 use crate::response_sink::{DeclareReplySink, LivelinessGetPrune, ResponseSink};
 // R311y739 — this bundle answers for the session's own declarations (`own_keyexprs`), so it IS
 // the `M=0` id space an inbound resolver consults.
@@ -14465,11 +14465,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // A retraction a paced replay never told the declaration of is not sent.
             match kind {
                 #[cfg(feature = "declare-subscriber")]
-                DeclaredKind::Subscriber => self.retract_subscriber_recorded(id, emit),
+                DeclaredKind::Subscriber => {
+                    self.retract_subscriber_recorded(id, names.is_some(), emit)
+                }
                 #[cfg(feature = "declare-queryable")]
-                DeclaredKind::Queryable => self.retract_queryable_recorded(id, emit),
+                DeclaredKind::Queryable => {
+                    self.retract_queryable_recorded(id, names.is_some(), emit)
+                }
                 #[cfg(feature = "declare-token")]
-                DeclaredKind::Token => self.retract_token_recorded(id, emit),
+                DeclaredKind::Token => self.retract_token_recorded(id, names.is_some(), emit),
             }
             .unwrap_or(Ok(()))
         }
@@ -14732,7 +14736,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// and not on `declare-keyexpr`, which implies it: the callers are, and the method itself is
     /// the same whichever declaration feature built it.
     #[cfg(feature = "alloc")]
-    pub fn declare_keyexpr_recorded<E>(
+    pub fn declare_keyexpr_recorded<E: From<SendWireError>>(
         &self,
         mapping_id: crate::wire_id::ExprId,
         suffix: &str,
@@ -14764,7 +14768,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Signature-stable: without `session-reconnect` (no cache storage exists) this is `emit()`
     /// per R311g1.
     #[cfg(all(feature = "declare-token", feature = "alloc"))]
-    pub fn declare_token_recorded<E>(
+    pub fn declare_token_recorded<E: From<SendWireError>>(
         &self,
         token_id: crate::wire_id::EntityId,
         keyexpr_mapping_id: crate::wire_id::ExprId,
@@ -14794,7 +14798,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `Self::declare_token_recorded`. Shared by the `send_declare_subscriber` wrapper and the
     /// seam-routed declare so the cache shape is authored once. Signature-stable: without
     /// `session-reconnect` this is `emit()`.
-    pub fn declare_subscriber_recorded<E>(
+    pub fn declare_subscriber_recorded<E: From<SendWireError>>(
         &self,
         subscriber_id: crate::wire_id::EntityId,
         keyexpr_mapping_id: crate::wire_id::ExprId,
@@ -14862,7 +14866,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`Self::declare_subscriber_recorded`]. Shared by the `send_declare_queryable` wrapper and
     /// the seam-routed declare so the cache shape is authored once. Signature-stable: without
     /// `session-reconnect` this is `emit()`.
-    pub fn declare_queryable_recorded<E>(
+    pub fn declare_queryable_recorded<E: From<SendWireError>>(
         &self,
         queryable_id: crate::wire_id::EntityId,
         keyexpr_mapping_id: crate::wire_id::ExprId,
@@ -15022,8 +15026,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // on `_id`) and send the retraction, as one step: a retraction of an entry a paced
             // replay has not reached sends nothing, the peer never having heard of it.
             // A lend-only session writes it from its parts. The id is the session's to forget
-            // whatever the send came to: a retraction the link had no room for is sent again by
-            // its caller, by the id alone.
+            // whatever the send came to: a retraction the link had no room for is owed and sent
+            // by the session once the link has room (`Self::send_owed_retractions`).
             let sent = self
                 .retract_keyexpr_recorded(mapping_id, || {
                     // A declaration the link was never sent is not retracted on it.
@@ -15553,7 +15557,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // reached is not sent, the peer never having heard of it.
         #[cfg(not(feature = "tx-lend-only"))]
         {
-            self.retract_subscriber_recorded(subscriber_id, || {
+            self.retract_subscriber_recorded(subscriber_id, key.is_some(), || {
                 let declare = match key {
                     Some((mapping_id, suffix)) => build_undeclare_subscriber_on_wire(
                         self.declare_form(),
@@ -15660,7 +15664,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // [`Self::retract_subscriber`], whose key rule this follows.
         #[cfg(not(feature = "tx-lend-only"))]
         {
-            self.retract_queryable_recorded(queryable_id, || {
+            self.retract_queryable_recorded(queryable_id, key.is_some(), || {
                 let declare = match key {
                     Some((mapping_id, suffix)) => build_undeclare_queryable_on_wire(
                         self.declare_form(),
@@ -15749,7 +15753,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // [`Self::retract_token_recorded`] too, so the rule is authored once.
         #[cfg(not(feature = "tx-lend-only"))]
         {
-            self.retract_token_recorded(token_id, || {
+            self.retract_token_recorded(token_id, key.is_some(), || {
                 let declare = match key {
                     Some((mapping_id, suffix)) => build_undeclare_token_on_wire(
                         self.declare_form(),
@@ -15970,7 +15974,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// authored once. Signature-stable: without `session-reconnect` this is `emit()` per R311g1,
     /// mirroring `Self::declare_token_recorded`.
     #[cfg(feature = "declare-interest")]
-    pub fn declare_subscriber_interest_recorded<E>(
+    pub fn declare_subscriber_interest_recorded<E: From<SendWireError>>(
         &self,
         interest_id: u64,
         history: bool,
@@ -16107,7 +16111,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`Self::prune_liveliness_get_interest`] (registry-fed at get termination), NOT an
     /// undeclare-emit prune.
     #[cfg(feature = "declare-interest")]
-    pub fn declare_get_interest_recorded<E>(
+    pub fn declare_get_interest_recorded<E: From<SendWireError>>(
         &self,
         interest_id: u64,
         keyexpr_mapping_id: crate::wire_id::ExprId,
@@ -16393,7 +16397,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     #[cfg(all(feature = "declare-interest", feature = "alloc"))]
-    pub fn declare_matching_interest_recorded<E>(
+    pub fn declare_matching_interest_recorded<E: From<SendWireError>>(
         &self,
         interest_id: u64,
         ask: InterestAsk,
@@ -17438,7 +17442,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// and its siblings) that builds the entry, so a call site cannot record one kind and send
     /// another, and whose signature does not change with the features of the build.
     #[cfg(feature = "session-reconnect")]
-    fn record_and_send<E>(
+    fn record_and_send<E: From<SendWireError>>(
         &self,
         entry: CachedDeclaration,
         emit: impl FnOnce() -> Result<(), E>,
@@ -17447,7 +17451,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         match R::with_mutex_mut(&self.declaration_cache, |cache| cache.record(entry)) {
             Insertion::Owed => Ok(()),
             Insertion::EmitNow => {
-                let sent = emit();
+                // The retractions owed go first, so a key declared again after its retraction is
+                // told after it; one its link has still no room for leaves no room for this one.
+                let sent = self
+                    .send_owed_retractions()
+                    .map_err(E::from)
+                    .and_then(|()| emit());
                 if sent.is_err() {
                     let _ = R::with_mutex_mut(&self.declaration_cache, |cache| {
                         cache.retract(|held| *held == probe)
@@ -17495,7 +17504,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// A4 — remove the first cache entry `pred` matches and send its retraction, as ONE step:
     /// `emit` runs only if the cache says the peer holds the entry. A retraction of an entry a paced
     /// replay has not yet reached sends nothing, and returns `None`, because the peer never learned
-    /// of it; otherwise it returns what `emit` did.
+    /// of it; otherwise it returns what the send came to.
+    ///
+    /// The entry is kept, owed, until a send of its retraction is taken: one its link has no room
+    /// for (`SendWireError::NoRoom`) is answered as refused and stays owed, and the session sends
+    /// it once its link has room ([`Self::send_owed_retractions`]), so a retraction is never lost
+    /// for want of room. Retractions reach the peer in the order their entries went: one made
+    /// while another is owed goes behind it, and so does one asked again while it is owed.
     ///
     /// First-match (not retain-all) mirrors pico's `_z_network_message_slist_drop_first_filter` in
     /// `_z_prune_declaration`: one undeclare retracts one declare, so re-declared ids keep their
@@ -17504,33 +17519,214 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Private for the reason [`Self::record_and_send`] is: the per-kind methods
     /// ([`Self::retract_subscriber_recorded`] and its siblings) name the entry.
     #[cfg(feature = "session-reconnect")]
-    fn retract_and_send<Out>(
+    fn retract_and_send(
         &self,
         pred: impl Fn(&CachedDeclaration) -> bool,
-        emit: impl FnOnce() -> Out,
-    ) -> Option<Out> {
-        match R::with_mutex_mut(&self.declaration_cache, |cache| cache.retract(pred)) {
-            Removal::Retract => Some(emit()),
-            Removal::Silent => None,
+        names_key: bool,
+        emit: impl FnOnce() -> Result<(), SendWireError>,
+    ) -> Option<Result<(), SendWireError>> {
+        match R::with_mutex_mut(&self.declaration_cache, |cache| {
+            cache.retract_owing(pred, names_key)
+        }) {
+            Retraction::Silent => None,
+            Retraction::Unrecorded => Some(emit()),
+            Retraction::Send(entry) => {
+                let sent = emit();
+                R::with_mutex_mut(&self.declaration_cache, |cache| {
+                    cache.retraction_sent(&entry, sent == Err(SendWireError::NoRoom))
+                });
+                // What was owed behind it goes after it.
+                Some(sent.and_then(|()| self.send_owed_retractions()))
+            }
+            Retraction::Behind => Some(self.send_owed_retractions()),
+        }
+    }
+
+    /// Send the retractions the session owes its peer, in the order their entries went, each
+    /// rebuilt from its entry as the replay rebuilds a declaration: those a send of the caller's
+    /// own found no room for ([`Self::retract_subscriber_recorded`] and its siblings). One the
+    /// link has still no room for stays owed, and so do those after it, and the answer is
+    /// `SendWireError::NoRoom`; one refused otherwise (the link gone, whose next peer holds
+    /// nothing) is owed no more. A retraction another send has on its way is that send's, and the
+    /// answer is `Ok`. Run by the session's turn, where a KeepAlive owed is, and before each
+    /// declaration and retraction the session sends.
+    ///
+    /// Signature-stable: `Ok` with nothing sent without `session-reconnect`, where no
+    /// declaration is kept.
+    #[cfg(feature = "alloc")]
+    pub fn send_owed_retractions(&self) -> Result<(), SendWireError> {
+        #[cfg(feature = "session-reconnect")]
+        {
+            while let Some((entry, names_key)) =
+                R::with_mutex_mut(&self.declaration_cache, |cache| cache.next_owed())
+            {
+                let sent = self.send_retraction_of(&entry, names_key);
+                let refused_for_room = sent == Err(SendWireError::NoRoom);
+                R::with_mutex_mut(&self.declaration_cache, |cache| {
+                    cache.retraction_sent(&entry, refused_for_room)
+                });
+                if refused_for_room {
+                    return sent;
+                }
+            }
+            Ok(())
+        }
+        #[cfg(not(feature = "session-reconnect"))]
+        {
+            Ok(())
+        }
+    }
+
+    /// The retraction of `entry`, built from it as [`Self::replay_one_entry`] builds its
+    /// declaration, naming the entry's key as well as its id where `names_key`, and sent. A kind
+    /// the build does not retract sends nothing: no retraction of it is ever owed.
+    #[cfg(feature = "session-reconnect")]
+    fn send_retraction_of(
+        &self,
+        entry: &CachedDeclaration,
+        names_key: bool,
+    ) -> Result<(), SendWireError> {
+        match entry {
+            CachedDeclaration::Keyexpr { mapping_id, .. } => {
+                #[cfg(all(feature = "declare-keyexpr", feature = "declare-undeclare"))]
+                {
+                    let _ = names_key;
+                    self.dispatch_declare(
+                        build_undeclare_kexpr(self.declare_form(), *mapping_id),
+                        /*reliable=*/ true,
+                    )
+                }
+                #[cfg(not(all(feature = "declare-keyexpr", feature = "declare-undeclare")))]
+                {
+                    let _ = (mapping_id, names_key);
+                    Ok(())
+                }
+            }
+            CachedDeclaration::Subscriber {
+                subscriber_id,
+                mapping_id,
+                suffix,
+            } => {
+                #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
+                {
+                    let form = self.declare_form();
+                    let declare = if names_key {
+                        build_undeclare_subscriber_on_wire(
+                            form,
+                            *subscriber_id,
+                            *mapping_id,
+                            suffix.as_deref().unwrap_or_default(),
+                        )
+                        .unwrap_or_else(|_| build_undeclare_subscriber(form, *subscriber_id))
+                    } else {
+                        build_undeclare_subscriber(form, *subscriber_id)
+                    };
+                    self.dispatch_declare(declare, /*reliable=*/ true)
+                }
+                #[cfg(not(all(feature = "declare-subscriber", feature = "declare-undeclare")))]
+                {
+                    let _ = (subscriber_id, mapping_id, suffix, names_key);
+                    Ok(())
+                }
+            }
+            CachedDeclaration::Queryable {
+                queryable_id,
+                mapping_id,
+                suffix,
+                ..
+            } => {
+                #[cfg(all(feature = "declare-queryable", feature = "declare-undeclare"))]
+                {
+                    let form = self.declare_form();
+                    let declare = if names_key {
+                        build_undeclare_queryable_on_wire(
+                            form,
+                            *queryable_id,
+                            *mapping_id,
+                            suffix.as_deref().unwrap_or_default(),
+                        )
+                        .unwrap_or_else(|_| build_undeclare_queryable(form, *queryable_id))
+                    } else {
+                        build_undeclare_queryable(form, *queryable_id)
+                    };
+                    // Decorated as the live retraction of a queryable is.
+                    #[cfg(feature = "routing-namespace")]
+                    let Ok(declare) = self.namespace_egress_declare(declare) else {
+                        return Ok(());
+                    };
+                    self.dispatch_declare(declare, /*reliable=*/ true)
+                }
+                #[cfg(not(all(feature = "declare-queryable", feature = "declare-undeclare")))]
+                {
+                    let _ = (queryable_id, mapping_id, suffix, names_key);
+                    Ok(())
+                }
+            }
+            CachedDeclaration::Token {
+                token_id,
+                mapping_id,
+                suffix,
+            } => {
+                #[cfg(all(feature = "declare-token", feature = "declare-undeclare"))]
+                {
+                    let form = self.declare_form();
+                    let declare = if names_key {
+                        build_undeclare_token_on_wire(
+                            form,
+                            *token_id,
+                            *mapping_id,
+                            suffix.as_deref().unwrap_or_default(),
+                        )
+                        .unwrap_or_else(|_| build_undeclare_token(form, *token_id))
+                    } else {
+                        build_undeclare_token(form, *token_id)
+                    };
+                    self.dispatch_declare(declare, /*reliable=*/ true)
+                }
+                #[cfg(not(all(feature = "declare-token", feature = "declare-undeclare")))]
+                {
+                    let _ = (token_id, mapping_id, suffix, names_key);
+                    Ok(())
+                }
+            }
+            CachedDeclaration::LivelinessSubscriberInterest { interest_id, .. }
+            | CachedDeclaration::LivelinessGetInterest { interest_id, .. }
+            | CachedDeclaration::MatchingInterest { interest_id, .. } => {
+                let _ = names_key;
+                #[cfg(feature = "declare-interest")]
+                {
+                    self.dispatch_interest(
+                        build_interest_final(*interest_id),
+                        /*reliable=*/ true,
+                    )
+                }
+                #[cfg(not(feature = "declare-interest"))]
+                {
+                    let _ = interest_id;
+                    Ok(())
+                }
+            }
         }
     }
 
     /// A4 — remove the key expression `mapping_id` from the replay cache and send its retraction, as
     /// one step (`retract_and_send`): `emit` runs unless a paced replay had not yet reached
     /// the entry, in which case the peer never learned of it and the answer is `None`. Otherwise
-    /// it is `Some` of what `emit` returned. Signature-stable: without `session-reconnect` there is
-    /// no cache and this is `Some(emit())`.
-    pub fn retract_keyexpr_recorded<Out>(
+    /// it is `Some` of what the send came to, and a retraction refused for want of room is owed and
+    /// sent by the session once its link has room ([`Self::send_owed_retractions`]).
+    /// Signature-stable: without `session-reconnect` there is no cache and this is `Some(emit())`.
+    pub fn retract_keyexpr_recorded(
         &self,
         mapping_id: crate::wire_id::ExprId,
-        emit: impl FnOnce() -> Out,
-    ) -> Option<Out> {
+        emit: impl FnOnce() -> Result<(), SendWireError>,
+    ) -> Option<Result<(), SendWireError>> {
         #[cfg(feature = "session-reconnect")]
         {
             self.retract_and_send(
                 |entry| {
                     matches!(entry, CachedDeclaration::Keyexpr { mapping_id: m, .. } if *m == mapping_id)
                 },
+                false,
                 emit,
             )
         }
@@ -17541,85 +17737,96 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
-    /// [`Self::retract_keyexpr_recorded`] for the subscriber `subscriber_id`.
-    pub fn retract_subscriber_recorded<Out>(
+    /// [`Self::retract_keyexpr_recorded`] for the subscriber `subscriber_id`, whose retraction
+    /// names its key as well as its id where `names_key`, as a send of it owed does too.
+    pub fn retract_subscriber_recorded(
         &self,
         subscriber_id: u64,
-        emit: impl FnOnce() -> Out,
-    ) -> Option<Out> {
+        names_key: bool,
+        emit: impl FnOnce() -> Result<(), SendWireError>,
+    ) -> Option<Result<(), SendWireError>> {
         #[cfg(feature = "session-reconnect")]
         {
             self.retract_and_send(
                 |entry| {
                     matches!(entry, CachedDeclaration::Subscriber { subscriber_id: s, .. } if *s == subscriber_id)
                 },
+                names_key,
                 emit,
             )
         }
         #[cfg(not(feature = "session-reconnect"))]
         {
-            let _ = subscriber_id;
+            let _ = (subscriber_id, names_key);
             Some(emit())
         }
     }
 
-    /// [`Self::retract_keyexpr_recorded`] for the queryable `queryable_id`.
-    pub fn retract_queryable_recorded<Out>(
+    /// [`Self::retract_subscriber_recorded`] for the queryable `queryable_id`.
+    pub fn retract_queryable_recorded(
         &self,
         queryable_id: u64,
-        emit: impl FnOnce() -> Out,
-    ) -> Option<Out> {
+        names_key: bool,
+        emit: impl FnOnce() -> Result<(), SendWireError>,
+    ) -> Option<Result<(), SendWireError>> {
         #[cfg(feature = "session-reconnect")]
         {
             self.retract_and_send(
                 |entry| {
                     matches!(entry, CachedDeclaration::Queryable { queryable_id: q, .. } if *q == queryable_id)
                 },
+                names_key,
                 emit,
             )
         }
         #[cfg(not(feature = "session-reconnect"))]
         {
-            let _ = queryable_id;
+            let _ = (queryable_id, names_key);
             Some(emit())
         }
     }
 
-    /// [`Self::retract_keyexpr_recorded`] for the liveliness token `token_id`.
-    pub fn retract_token_recorded<Out>(
+    /// [`Self::retract_subscriber_recorded`] for the liveliness token `token_id`.
+    pub fn retract_token_recorded(
         &self,
         token_id: u64,
-        emit: impl FnOnce() -> Out,
-    ) -> Option<Out> {
+        names_key: bool,
+        emit: impl FnOnce() -> Result<(), SendWireError>,
+    ) -> Option<Result<(), SendWireError>> {
         #[cfg(feature = "session-reconnect")]
         {
             self.retract_and_send(
                 |entry| {
                     matches!(entry, CachedDeclaration::Token { token_id: t, .. } if *t == token_id)
                 },
+                names_key,
                 emit,
             )
         }
         #[cfg(not(feature = "session-reconnect"))]
         {
-            let _ = token_id;
+            let _ = (token_id, names_key);
             Some(emit())
         }
     }
 
     /// [`Self::retract_keyexpr_recorded`] for the interest `interest_id`, whichever plane recorded
     /// it: pico's interest prune filter matches any cached interest by id.
-    pub fn retract_interest_recorded<Out>(
+    pub fn retract_interest_recorded(
         &self,
         interest_id: u64,
-        emit: impl FnOnce() -> Out,
-    ) -> Option<Out> {
+        emit: impl FnOnce() -> Result<(), SendWireError>,
+    ) -> Option<Result<(), SendWireError>> {
         #[cfg(feature = "session-reconnect")]
         {
             // The interest is withdrawn, so no answer is owed to it whichever the cache says
             // about telling the peer.
             R::with_mutex_mut(&self.declaration_sync, |sync| sync.forget(interest_id));
-            self.retract_and_send(|entry| entry.interest_id() == Some(interest_id), emit)
+            self.retract_and_send(
+                |entry| entry.interest_id() == Some(interest_id),
+                false,
+                emit,
+            )
         }
         #[cfg(not(feature = "session-reconnect"))]
         {

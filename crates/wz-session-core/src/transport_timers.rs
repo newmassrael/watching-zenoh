@@ -197,6 +197,10 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>
             crate::lease::KeepAliveCheckOutcome::Emitted,
         ));
     }
+    // So is a retraction owed since its link had no room
+    // (`SessionLinkActions::send_owed_retractions`); one still without room stays owed.
+    #[cfg(feature = "session-reconnect")]
+    let _ = actions.send_owed_retractions();
     if judged {
         0
     } else {

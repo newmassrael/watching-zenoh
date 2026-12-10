@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- A retraction refused for room on a reconnecting session is owed, not lost: the declaration cache keeps a told entry until its retraction's send is accepted, sends owed retractions in order before any newer declaration, retracts the same entry only once, and drops what it owes when the link is gone or a replay begins.
+'''
+changes = '''
+- 9eced4db84 test: a retraction refused for room reaches the peer before the next declaration (red first)
+- 3554597c1a fix(session-core): owe a retraction refused for room
+- 003a8645ca refactor: clippy indexing_slicing
+'''
+verification = '''
+- By bx: wz-session-core --lib retraction in the reconnect form 34 passed (6 new); clippy -D warnings of session-core in four forms and runtime-tokio default rc 0; check runtime-tokio --tests rc 0; 14 static gates; merge_keeps_parents_gate rc 0.
+'''
+carry = '''
+- The tokio integration test namespace_reconnect_e2e was not run; hosted CI judges it.
+'''
