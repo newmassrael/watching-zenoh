@@ -6762,6 +6762,37 @@
       "carry_forward_bullets": [
         "LocatorText stays a String outside session-slot builds; seven stack-only enums carry allow(large_enum_variant). Image sizes (nostd, pdef, api and the MCU images) are measured after landing."
       ]
+    },
+    "Round 5118": {
+      "decision_summary": "- A gitlink the clone has no repository for is read from a per-user cache of its URL: the reader fetches that one commit (depth 1, blobs on read) from the address .gitmodules gives, keeps it under the user's cache and never writes the clone. A package clone that fills only some submodules is enough for a derivation; a fetch that fails is an unjudged result with its reason.",
+      "changes_bullets": [
+        "122ab3788d fix(gitlinks): read a gitlink the clone lacks from a cache of its URL"
+      ],
+      "verification_bullets": [
+        "gitlinks --selftest 9 cases including the red fixture (fails on the old code as the package session saw); dll_lanes and lane_verdicts --selftest rc 0; 16 static gates; a real fetch of vendor/freertos-kernel by sha in 7.4 s; merge_keeps_parents_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The package's dll pick is re-run once this lands."
+      ]
+    },
+    "Round 5119": {
+      "decision_summary": "- The shared port pickers (free_port, refusing_port, bind_unautoselected) are read as host sockets, so a test that takes one is a row of the layer table; and pre-push holds the table to the code on landing (gate 1g), so a stale table cannot reach main again.",
+      "changes_bullets": [
+        "947cba2e94 feat(wz-verify): read the shared port pickers as host sockets (22 new rows, 100 rows gain socket)",
+        "3a46d291a2 build(hooks): hold the test layer table to the code on landing"
+      ],
+      "verification_bullets": [
+        "deterministic_test_layer_gate --check rc 0; bash -n .githooks/pre-push rc 0; by bx: deterministic_test_layer units 13, the repository run 0 findings, hook_default_region 13, hook tests 4, clippy wz-verify -D warnings; 14 static gates; merge_keeps_parents_gate rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The gate takes 37 to 44 s on a loaded host; its first landing with a changed tools/wz-verify builds cold on the integrator. discard_site_lint is red on main at wz-capture ip_facts.rs:203 (owned next, lane flakezero)."
+      ]
     }
   },
   "inventory_entries": {
