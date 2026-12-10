@@ -55,11 +55,14 @@ readme.workspace = true
 description = "zenoh-c-compatible C ABI (cdylib) over the wz AP session — a binary drop-in for zenoh-c programs (§5.27 api-compat-c slice 1)."
 
 # A build has one engine (`src/lib.rs`), so the documentation and clippy lanes read the crate in
-# two sets. The cooperative one gives up `engine-tokio`, and with it every capability that turns
-# it on; its tests open sessions on the tokio engine (`z_open`), so it builds its library alone.
+# two sets. The tokio one gives up `os-host` and the capabilities the crate root refuses beside
+# `engine-tokio` by name (the cooperative engine's alone: `coop_only_abis` in
+# `deploy/wz-config.toml`); the cooperative set holds them. The cooperative one gives up
+# `engine-tokio`, and with it every capability that turns it on; its tests open sessions on the
+# tokio engine (`z_open`), so it builds its library alone.
 [package.metadata.wz-docs]
 feature-sets = [
-    { name = "tokio", except = ["os-host"], keeps = ["engine-tokio"] },
+    { name = "tokio", except = ["os-host", "app-transport", "reassembly-router", "config-drive", "session-step"], keeps = ["engine-tokio"] },
     { name = "host", except = ["engine-tokio"], keeps = ["os-host"], clippy-targets = ["--lib"] },
 ]
 

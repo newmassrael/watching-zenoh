@@ -1902,16 +1902,7 @@ mod tests {
             }
         }
 
-        /// Lend a reply to the callback of context and call, as the session's get does.
-        fn put_through(
-            context: usize,
-            call: crate::get::z_closure_reply_callback_t,
-            payload: &[u8],
-        ) {
-            put_through_as(context, call, ReplyKind::Put, payload);
-        }
-
-        /// Lend a reply of `kind` to the callback of context and call.
+        /// Lend a reply of `kind` to the callback of context and call, as the session's get does.
         fn put_through_as(
             context: usize,
             call: crate::get::z_closure_reply_callback_t,
@@ -2216,7 +2207,7 @@ mod tests {
             let (context, call) = (channel.callback.context as usize, channel.callback.call);
             let putter = std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(50));
-                put_through(context, call, b"late");
+                put_through_as(context, call, ReplyKind::Put, b"late");
             });
             let (answer, payload, took) = recv(&channel, Some(deadline_in(10_000)));
             putter.join().expect("the putting thread");
