@@ -140,6 +140,8 @@ impl<S: QueryValueStorage> Default for QueryValueIn<S> {
     }
 }
 
+// `QueryValue` by the size model (docs/adr/0203): printed: no table states it, since it holds `encoding`, whose value states no layout in this build.
+
 #[allow(dead_code)]
 impl<S: QueryValueStorage> QueryValueIn<S> {
     /// Construct an instance with every field at its own type's

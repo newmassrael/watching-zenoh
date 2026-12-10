@@ -2768,22 +2768,15 @@ pub(crate) struct Takes {
     pub(crate) read_slot_takes: core::sync::atomic::AtomicUsize,
     /// The turns of a face whose look made a turn of its replay (`direct`).
     pub(crate) replay_holds: core::sync::atomic::AtomicUsize,
-    /// The first legs of plans written to a face, in the order written, each the face's place and
-    /// the ticket the decision took of it (`direct`'s `Session::write_leg_on`), in words of
-    /// their own, so the record takes no memory of the heap that a test of an answer counts.
-    #[cfg(wz_plans)]
-    pub(crate) legs_written: [core::sync::atomic::AtomicU64; 32],
-    /// How many legs were written (`Self::legs_written`).
-    #[cfg(wz_plans)]
-    pub(crate) legs_counted: core::sync::atomic::AtomicUsize,
     /// The writers of a plan that waited for a face's send place another sender held
     /// (`direct`'s `Session::write_leg`, waiting), counted as each began its wait.
     #[cfg(wz_plans)]
     pub(crate) plan_place_waits: core::sync::atomic::AtomicUsize,
-    /// The legs of a plan found at their write on a link the face holds no more, or on no link,
-    /// and so written to no link: the face's next link is told by its replay.
+    /// The writes an operation decided for a face, a plan's leg or the changes the face was owed,
+    /// that found at their write a link the face holds no more, or no link, and so wrote to no
+    /// link: the face's next link is told by its replay.
     #[cfg(wz_plans)]
-    pub(crate) legs_off_link: core::sync::atomic::AtomicUsize,
+    pub(crate) writes_off_link: core::sync::atomic::AtomicUsize,
     /// The place, counted from one, of the face whose link a test has refuse the operation's own
     /// message at its write after the take, the face keeping its link (`Session::write_leg_on`,
     /// `Self::own_after_take`); zero for none.
@@ -14095,9 +14088,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // the allocator where the tables take their memory on use.
         let tables = RuntimeTables;
         let from = match plan {
-            // The first region that admits the config, the regions asked once here.
+            // The first region that admits the config, the regions asked once here, its shape
+            // read over the links it opens on: a stack of datagrams alone opens no stream its
+            // config names.
             PlanFrom::Regions(regions) => Self::by_region(
-                regions.admitted(&config)?,
+                regions.region_of(
+                    crate::arena::PlanShape::of(&config).over::<L>(),
+                    &config.limits,
+                )?,
                 #[cfg(not(wz_on_use))]
                 &links,
             ),
@@ -18011,6 +18009,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let fresh = Passes {
                 wait: &own,
                 first: None,
+                sender: None,
             };
             #[cfg(wz_send_lock)]
             let passes = ran.unwrap_or(fresh);
@@ -18167,12 +18166,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut no_room = DroppedOn::none(0);
         // Marked as a publish's holder of the lock, as the take's put is while it holds it.
         let publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
+        let sender = self.chain_sender();
         let fan = Fan {
             how: FaceSend::Probe,
             droppable,
             again: None,
             no_room: Some(&mut no_room),
-            sender: self.chain_sender(),
+            sender,
             wait: Some(&wait),
         };
         let out = self.legs_after_take(leg, fan, reached, Some(last));
@@ -18186,6 +18186,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let first = Passes {
             wait: &wait,
             first: Some((out, no_room)),
+            sender: Some(sender),
         };
         Some(self.on_faces(
             droppable,
@@ -19164,6 +19165,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Passes {
             wait,
             first: first_pass,
+            sender,
         } = passes;
         let droppable = wait.droppable();
         // A put whose first pass was made before this take (`Self::send_prepared`) goes on from
@@ -19176,7 +19178,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut first = first;
         let mut outcome = first_pass.as_ref().map_or(Ok(0), |(out, _)| *out);
-        let sender = self.chain_sender();
+        let sender = sender.unwrap_or_else(|| self.chain_sender());
         self.until_room(
             0,
             wait,
@@ -19454,7 +19456,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// holds with the session's lock let go of, as every send this form makes after the take that
     /// decided it is (`Self::legs_after_take`, `Self::own_after_take`): `None` where the face's
     /// place holds no link by now, as a link that is down.
-    #[cfg(any(wz_send_lock, wz_plans))]
+    #[cfg(wz_send_lock)]
     #[inline(always)]
     fn lend_after_take<T>(
         &self,

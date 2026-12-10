@@ -72,6 +72,8 @@ pub(in crate::engine) fn lend_session<
     let mut laid_out = core::mem::MaybeUninit::uninit();
     let plan = from.plan(
         #[cfg(any(feature = "runtime-plan", test))]
+        crate::arena::PlanShape::of(config).over::<L>(),
+        #[cfg(any(feature = "runtime-plan", test))]
         config,
         #[cfg(any(feature = "runtime-plan", test))]
         &mut laid_out,

@@ -3707,6 +3707,11 @@ layer_c0_test_discipline() {
     # in the form its readers take.
     _runci_leg row_table.selftest -- python3 scripts/lib/row_table.py --selftest
     _runci_leg row_table --after row_table.selftest -- python3 scripts/lib/row_table.py --check
+    # The memory budget of every tool of scripts/lib (docs/design/tool-memory-budgets.md): the
+    # module's fixtures, then every tool has its table and holds itself to it, and every selftest,
+    # its representative input, holds within its budget.
+    _runci_leg tool_memory.selftest -- python3 scripts/lib/tool_memory.py --selftest
+    _runci_leg tool_memory --after tool_memory.selftest -- python3 scripts/lib/tool_memory.py --check --all
     # The test records (scripts/lib/test_sets.py): the judge's fixtures, then no script or workflow
     # counts its tests by hand and every record, removal and timing row is in its form.
     _runci_leg test_sets.selftest -- python3 scripts/lib/test_sets.py --selftest
@@ -5754,8 +5759,12 @@ layer_c0_test_discipline() {
 #     the gate says where else it runs and the row's evidence still holds. The census
 #     of that table counts tests, so a feature that changes what a default test reads,
 #     or one with no test at all, was in no leg and no census said so. A text read.
+#   * leg_filter_gate -- a leg's test filter (a row of the non-default table, a
+#     literal filter of a `_runci_guarded_test` call here) names a test or a module
+#     the tree's sources define. A filter whose test was removed selects nothing,
+#     and only the leg's judge said so, when the leg ran, at night. A text read.
 #
-# The four read the tree and not each other, so the lane is a leg ledger
+# The five read the tree and not each other, so the lane is a leg ledger
 # (open-debt item 938): each grade waits only on its own gate's selftest.
 layer_c0s_test_lane_discipline() {
     _runci_legs_open C0s || return 1
@@ -5767,6 +5776,8 @@ layer_c0s_test_lane_discipline() {
     _runci_leg lane_feature_membership_gate --after lane_feature_membership_gate.selftest -- bash scripts/wz-verify.sh lane_feature_membership_gate
     _runci_leg nondefault_feature_legs_gate.selftest -- bash scripts/wz-verify.sh nondefault_feature_legs_gate --selftest
     _runci_leg nondefault_feature_legs_gate --after nondefault_feature_legs_gate.selftest -- bash scripts/wz-verify.sh nondefault_feature_legs_gate --check
+    _runci_leg leg_filter_gate.selftest -- python3 scripts/lib/leg_filter_gate.py --selftest
+    _runci_leg leg_filter_gate --after leg_filter_gate.selftest -- python3 scripts/lib/leg_filter_gate.py --check
     _runci_legs_close
 }
 
@@ -8710,13 +8721,14 @@ layer_c1bb_cargo_test_qos() {
 #      Session -> MulticastTxItem enqueue; the group-level is_qos CLAMP (the wire
 #      half: is_qos=true -> non-DEFAULT band survives to frame ext_qos + mints on
 #      the per-priority conduit; is_qos=false -> DEFAULT byte-identical) is the
-#      `wz-session-core` `multicast_tx::qos_emit_tests`, RUN by (1b) below. NOTE
-#      C1bb's transport-qos test lane OMITS `codec-push`, so it cfg's those two
-#      tests OUT (they need `transport-qos + codec-push`); this lane is the one
-#      that EXECUTES the wire-level clamp proof, not only clippy-compiles it.
-#   1b. ON dispatch clamp — RUN `multicast_tx::qos_emit_tests` under
-#      `transport-qos,codec-push,session-multicast,pubsub-put` (the exact combo
-#      that inhabits `MulticastTxItem::Push` AND the per-priority TX conduit).
+#      `wz-session-core` group transmit's test
+#      `group_tx_tests::a_group_frames_a_band_by_the_conduits_it_runs`, RUN by
+#      (1b) below. NOTE C1bb's transport-qos test lane OMITS `codec-push`, so it
+#      cfg's that test OUT (it needs `transport-qos + codec-push`); this lane is
+#      the one that EXECUTES the wire-level clamp proof, not only clippy-compiles it.
+#   1b. ON dispatch clamp — RUN that test under
+#      `transport-qos,codec-push,session-multicast,pubsub-put` (the combo that
+#      builds the group transmit AND the per-priority TX conduit).
 #   2. ON clippy — the per-priority multicast conduit + the `_qos` send seam under
 #      `transport-qos` (the conduit-active arm), --all-targets -D warnings.
 #   3. OFF clippy — multicast WITHOUT `transport-qos` (the pico-faithful 2-channel
@@ -8753,7 +8765,7 @@ layer_c1bc_cargo_test_mcast_qos() {
         (cd crates && cargo "$@")
     }
     _runci_legs_open C1bc || return 1
-    _runci_leg qos-emit-tests -- _runci_guarded_test "C1bc qos_emit_tests" cargo test -p wz-session-core --features transport-qos,codec-push,session-multicast,pubsub-put --lib qos_emit_tests --quiet
+    _runci_leg qos-emit-tests -- _runci_guarded_test "C1bc group_tx band" cargo test -p wz-session-core --features transport-qos,codec-push,session-multicast,pubsub-put --lib group_tx_tests::a_group_frames_a_band_by_the_conduits_it_runs --quiet
     _runci_leg multicast-publish-qos-stamps -- _runci_guarded_test "C1bc multicast_publish_qos_stamps" cargo test -p wz-runtime-tokio --no-default-features --features transport-multicast,transport-link-udp,codec-push,pubsub-put,pubsub-allow-loop --lib multicast_publish_qos_stamps --quiet
     _runci_leg multicast-publish-qos-stamps-transport-qos -- _runci_guarded_test "C1bc multicast_publish_qos_stamps +transport-qos" cargo test -p wz-runtime-tokio --no-default-features --features transport-multicast,transport-link-udp,codec-push,transport-qos,pubsub-put,pubsub-allow-loop --lib multicast_publish_qos_stamps --quiet
     _runci_leg publish-with-priority-routes-multicast-conduit-band -- _runci_guarded_test "C1bc publish_with_priority_routes_multicast_conduit_band" cargo test -p wz-runtime-tokio --no-default-features --features transport-unicast,transport-multicast,transport-link-udp,codec-push,transport-qos,pubsub-put,pubsub-allow-loop,pubsub-priority --lib publish_with_priority_routes_multicast_conduit_band --quiet
@@ -13251,7 +13263,7 @@ layer_c1co_pico_client_dials_a_listener() {
             env WZ_PICO_LISTENER_BIN="$listener" WZ_POLICY_LOCAL_SUBSCRIBER=on \
             WZ_POLICY_LOCAL_QUERYABLE=on \
             cargo test -p wz-capi-pico --no-default-features \
-            --features "os-host,link-udp,query${answering}${admin},liveliness-get,unstable-api,connectivity,local-subscriber,local-queryable,object-pool" \
+            --features "os-host,link-udp,link-tcp,query${answering}${admin},liveliness-get,unstable-api,connectivity,local-subscriber,local-queryable,object-pool" \
             "${WZ_TEST_ARGS[@]}"
     done
     # The advanced plane: a subscriber declared after the publisher put is handed the publisher's
@@ -13262,7 +13274,7 @@ layer_c1co_pico_client_dials_a_listener() {
         env WZ_PICO_LISTENER_BIN="$listener" WZ_POLICY_LOCAL_SUBSCRIBER=on \
         WZ_POLICY_LOCAL_QUERYABLE=on \
         cargo test -p wz-capi-pico --no-default-features \
-        --features "os-host,link-udp,query,queryable,liveliness,liveliness-get,advanced,unstable-api,connectivity,local-subscriber,local-queryable,object-pool" \
+        --features "os-host,link-udp,link-tcp,query,queryable,liveliness,liveliness-get,advanced,unstable-api,connectivity,local-subscriber,local-queryable,object-pool" \
         "${WZ_TEST_ARGS[@]}"
     # The other direction: a wz session DIALS a node that listens, and the node is upstream's own
     # CLI run as `-m peer -l` (`z_sub`, `z_pub`, `z_queryable`), so the dial role's handshake is
@@ -13284,7 +13296,7 @@ layer_c1co_pico_client_dials_a_listener() {
     wz_test_args wz-capi-pico mutual_dial
     _runci_leg os-host-mutual-dial -- _runci_guarded_test "C1co os-host mutual dial" \
         cargo test -p wz-capi-pico --no-default-features \
-        --features "os-host,peer,multi-thread,link-udp,connectivity,object-pool,link-admission" \
+        --features "os-host,peer,multi-thread,link-udp,link-tcp,connectivity,object-pool,link-admission" \
         "${WZ_TEST_ARGS[@]}"
     # The `tls/` link on the cooperative engine, reached through the exported `z_*` symbols (step T4
     # of L6, `crates/wz-capi-pico/tests/it/files/tls_coop_roundtrip.rs`, every test of the file as
@@ -13328,7 +13340,7 @@ layer_c1co_pico_client_dials_a_listener() {
     wz_test_args wz-capi-pico open_scouts_for_a_locator
     _runci_leg scout-os-host -- _runci_guarded_test "C1co scout os-host" \
         cargo test -p wz-capi-pico --no-default-features \
-        --features "os-host,link-udp,scout,object-pool" \
+        --features "os-host,link-udp,link-tcp,scout,object-pool" \
         "${WZ_TEST_ARGS[@]}"
     # A sixth: the observation plane's instruments hosted by the cooperative engine with no task
     # (the supervision instrument). The supervisor and the event log are the node's and not a
@@ -13339,7 +13351,7 @@ layer_c1co_pico_client_dials_a_listener() {
         _runci_leg "observation-plane-os-host.${door//_/-}" -- \
             _runci_guarded_test "C1co observation plane os-host ${door}" \
             cargo test -p wz-capi-pico --no-default-features \
-            --features "os-host,link-udp,supervision,event-ring,clock-source,resource-snapshot" \
+            --features "os-host,link-udp,link-tcp,supervision,event-ring,clock-source,resource-snapshot" \
             --test "$door"
     done
     _runci_legs_close
@@ -13407,7 +13419,7 @@ layer_c1p32_pico_i686() {
     # The cooperative engine's planes: the profile's that this engine has (the client's pub/sub,
     # the roles, queries, liveliness, the advanced plane, connectivity and a program's transport)
     # on `os-host`, with the read task of the multi-threaded arm.
-    local coop="os-host,peer,multi-thread,link-udp,query,queryable,liveliness,liveliness-get"
+    local coop="os-host,peer,multi-thread,link-udp,link-tcp,query,queryable,liveliness,liveliness-get"
     coop+=",advanced,unstable-api,connectivity,app-transport"
     _runci_legs_open C1p32 || return 1
     _runci_leg kconfig -- bash scripts/provision-kconfiglib.sh
@@ -13418,7 +13430,7 @@ layer_c1p32_pico_i686() {
     wz_test_args wz-capi-pico mutual_dial
     _runci_leg coop-mutual-dial -- _runci_guarded_test "C1p32 os-host mutual dial" \
         cargo test -p wz-capi-pico --target "$target" --no-default-features \
-        --features "os-host,peer,multi-thread,link-udp,connectivity,object-pool,link-admission" \
+        --features "os-host,peer,multi-thread,link-udp,link-tcp,connectivity,object-pool,link-admission" \
         "${WZ_TEST_ARGS[@]}"
     # The one build that holds the program's transport, the answering capability and the config
     # door that turns its policy on, which the living test of `it` needs together; no leg above
@@ -21811,7 +21823,7 @@ print(found[0])')" || [[ -z "$bin" ]]; then
     wz_test_args wz-capi-pico allocation_faults
     _runci_leg allocation-faults -- _runci_guarded_test "S allocation faults, cooperative engine" \
         cargo test -p wz-capi-pico --no-default-features \
-        --features os-host,app-transport,peer,query,queryable,multi-thread \
+        --features os-host,app-transport,link-tcp,peer,query,queryable,multi-thread \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
 
     # The link legs (`crates/wz-integration-tests/tests/it/files/pico_link_qos_on_wz_capi.rs`): one
@@ -22113,7 +22125,7 @@ PY
     # Separate invocation because the default set omits transport-qos; runs in THIS
     # isolated (opt-in) multicast lane so it never contends for the multicast route
     # under load (the --ignored no-flaky discipline). The deterministic per-priority
-    # band-survival proof runs unconditionally in default CI via C1bc's qos_emit_tests.
+    # band-survival proof runs unconditionally in default CI via C1bc's group_tx band leg.
     wz_test_args wz-runtime-tokio multicast_pubsub_loopback qos
     _runci_leg multicast-pubsub-loopback.qos -- _m_in_crates cargo test -p wz-runtime-tokio \
         --features transport-multicast,transport-qos \

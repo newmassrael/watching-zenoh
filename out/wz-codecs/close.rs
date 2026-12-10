@@ -31,6 +31,48 @@ pub struct Close {
 
 #[allow(dead_code)]
 impl Close {
+    /// The rows of the value's table, one per field in wire order
+    /// (docs/adr/0180, D3).
+    const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, reason), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
+    ];
+}
+
+impl ::sce_forge_runtime::__private::Sealed for Close {}
+
+// SAFETY: each row's offset is its field's own (`offset_of!`), the place of
+// each field has the type its row's form writes, which the calls below name,
+// and every field is a row, which the destructure below names; the size and
+// the alignment are the type's own, which `CodecTable::new` and `LAID_OUT`
+// hold the table to.
+unsafe impl ::sce_forge_runtime::table::TableType for Close {
+    const TABLE: &'static ::sce_forge_runtime::table::CodecTable = {
+        ::sce_forge_runtime::table::place_is::<Self, u8>(|v| &v.reason);
+        let _: fn(&Self) = |v| {
+            let Self { reason: _ } = v;
+        };
+        &::sce_forge_runtime::table::CodecTable::new(
+            ::sce_forge_runtime::table::TableKey {
+                document: 0,
+                codec: "close",
+                form: ::sce_forge_runtime::table::TableForm::Owned { profile: "" },
+            },
+            ::core::mem::size_of::<Self>(),
+            ::core::mem::align_of::<Self>(),
+            Self::LAYOUT_ROWS,
+        )
+    };
+}
+
+// SAFETY: the value holds no byte string, text or list, here or in a codec it
+// holds, so its table writes no place as lent.
+unsafe impl<'f> ::sce_forge_runtime::table::TableLayout<'f> for Close {}
+
+
+// `Close` by the size model (docs/adr/0203): printed: owned 236 B as a table, 84 B printed; parts 212 B as a table, 44 B printed; its owned table is no smaller than its printed body.
+
+#[allow(dead_code)]
+impl Close {
     /// Construct an instance with every field at its own type's
     /// [`Default`]. Generated procedure_l2 code stores codec instances
     /// as owned members and needs an infallible constructor to
@@ -324,6 +366,43 @@ impl CloseWire {
         Ok(sink.position())
     }
 }
+
+
+#[allow(dead_code)]
+impl CloseParts {
+    /// The rows of the value's table, one per field in wire order
+    /// (docs/adr/0180, D3).
+    const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, reason), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }),
+    ];
+}
+
+impl ::sce_forge_runtime::__private::Sealed for CloseParts {}
+
+// SAFETY: each row's offset is its field's own (`offset_of!`), the place of
+// each field has the type its row's form writes, which the calls below name,
+// and every field is a row, which the destructure below names; the size and
+// the alignment are the type's own, which `CodecTable::new` and `LAID_OUT`
+// hold the table to.
+unsafe impl ::sce_forge_runtime::table::TableType for CloseParts {
+    const TABLE: &'static ::sce_forge_runtime::table::CodecTable = {
+        ::sce_forge_runtime::table::place_is::<Self, u8>(|v| &v.reason);
+        let _: fn(&Self) = |v| {
+            let Self { reason: _ } = v;
+        };
+        &::sce_forge_runtime::table::CodecTable::new(
+            ::sce_forge_runtime::table::TableKey {
+                document: 0,
+                codec: "close",
+                form: ::sce_forge_runtime::table::TableForm::Parts,
+            },
+            ::core::mem::size_of::<Self>(),
+            ::core::mem::align_of::<Self>(),
+            Self::LAYOUT_ROWS,
+        )
+    };
+}
+
 
 
 // ── View (ADR 0049) ──────────────────────────────────────────────────

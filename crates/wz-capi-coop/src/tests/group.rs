@@ -23,12 +23,19 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 
 use super::group_stack::{
-    group_on, member_config, open_member, profile, source, Engine, MemberStack, Network, Table,
-    GROUP,
+    member_config, open_member, profile, source, Engine, MemberStack, Network, Table, GROUP,
 };
 use crate::tests::{app_links, AppLinks};
 use crate::EngineHold;
 use crate::{CoopConfig, OpenError, Session};
+
+/// [`GROUP`]'s address on `port`: a group of the session's beside [`GROUP`] on a port of its
+/// own, which a session over this stack, which tells no group's datagrams apart, may join. Only a
+/// build that joins a group beside its links joins two.
+#[cfg(feature = "multicast-beside-unicast")]
+fn group_on(port: u16) -> String {
+    format!("udp/239.7.7.7:{port}#iface=lan7")
+}
 
 /// Wait, for at most five seconds, until `done`: each session is stepped by its read task.
 fn eventually(what: &str, mut done: impl FnMut() -> bool) {
@@ -2531,8 +2538,8 @@ mod watched {
     use wz_session_core::link::LinkKind;
 
     use super::{
-        eventually, group_on, member_config, open_member, until_members_know_each_other, Engine,
-        Network, GROUP,
+        eventually, member_config, open_member, until_members_know_each_other, Engine, Network,
+        GROUP,
     };
     use crate::CoopConfig;
 
@@ -2547,7 +2554,7 @@ mod watched {
     #[test]
     fn each_groups_members_rows_name_its_own_endpoint_kind_and_shm() {
         // On a port of its own: this stack tells no group's datagrams apart.
-        let shm_group = group_on(7448);
+        let shm_group = super::group_on(7448);
         let mut config = member_config(1, GROUP);
         let mut shm = config.groups[0].clone();
         shm.endpoint = shm_group.clone();

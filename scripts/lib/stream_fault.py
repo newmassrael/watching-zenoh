@@ -874,6 +874,11 @@ def selftest(runs: int = 1, load: int = 0) -> int:
 
 
 if __name__ == "__main__":
+    import pathlib
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    import tool_memory
+
+    tool_memory.hold(__file__)
     args = sys.argv[1:]
     if args[:1] == ["--selftest"]:
         sys.exit(selftest())
