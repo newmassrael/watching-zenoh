@@ -50,6 +50,9 @@
 //! made of `core`: the lock a build of one thread there takes is the same flag a host's build of
 //! one thread takes.
 //!
+//! [`std_thread`] starts a thread of `std`'s (the `std-thread` feature), named and as many as
+//! the host gives, for a library with `std` whose thread is not one of the pool's.
+//!
 //! A build with the model checker (the `model` feature, which a crate's tests turn on) answers
 //! every wait on a word, wake, thread, sleep and clock reading of a thread of a model's run from
 //! the model, and those of every other thread from the host, and its typed forms are the in-place
@@ -61,7 +64,7 @@
 // Nothing here allocates: a lock and a condition variable are a word of their owner's, and a
 // thread's body lies in a record of a static pool.
 
-#[cfg(any(test, feature = "std", feature = "model"))]
+#[cfg(any(test, feature = "std", feature = "model", feature = "std-thread"))]
 extern crate std;
 
 // The raw lock's trait and the body of a build of one thread need no host: they are what a build
@@ -121,6 +124,9 @@ use host as sys;
 pub mod model;
 #[cfg(all(any(unix, windows), feature = "model"))]
 use model::hooked as sys;
+
+#[cfg(all(any(unix, windows), feature = "std-thread"))]
+pub mod std_thread;
 
 /// A point where the model checker may run another thread of a model's run: each take and release
 /// of a lock, a park, an unpark and a notification. Nothing in a build without it.
@@ -721,6 +727,12 @@ impl Instant {
     pub fn duration_since(&self, earlier: Self) -> Duration {
         Duration::from_nanos(self.0.saturating_sub(earlier.0))
     }
+
+    /// The reading `duration` after this one, `None` past the clock's reach.
+    pub fn checked_add(&self, duration: Duration) -> Option<Self> {
+        let nanos = u64::try_from(duration.as_nanos()).ok()?;
+        self.0.checked_add(nanos).map(Self)
+    }
 }
 
 // The limits this crate sizes its pool by, generated from the one declaration
@@ -1129,6 +1141,13 @@ pub fn env_var<R>(name: &core::ffi::CStr, read: impl FnOnce(Option<&[u8]>) -> R)
 #[cfg(any(unix, windows))]
 pub fn sleep_ms(ms: u64) {
     sys::sleep_ms(ms);
+}
+
+/// Sleep the calling thread for at least `duration`, a part of a microsecond rounded up: the shape
+/// of `std::thread::sleep`, through the host's sleep ([`sleep_us`]).
+#[cfg(any(unix, windows))]
+pub fn sleep(duration: Duration) {
+    sleep_us(u64::try_from(duration.as_nanos().div_ceil(1_000)).unwrap_or(u64::MAX));
 }
 
 /// How many CPUs the calling thread may run on, which the threads it starts inherit: its affinity

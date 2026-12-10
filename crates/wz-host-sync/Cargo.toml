@@ -61,8 +61,14 @@ one-thread = []
 # every thread sleeps, and a deadlock, a panic or a schedule the scenario does not reproduce fails
 # it. A thread of no model's run waits, wakes and reads the clock through the host as without the
 # feature, and the typed forms are the in-place ones, whose waits the model answers. A crate's tests
-# turn it on; no library a program links carries it.
-model = []
+# turn it on; no library a program links carries it. A thread of `std`'s (`std-thread`) started
+# from a thread of a run is one of the run's, so the feature carries that form too.
+model = ["std-thread"]
+
+# `std-thread`: a thread of `std`'s (`src/std_thread.rs`), named and as many as the host gives, a
+# panic of its body kept for its join, for a library with `std` whose thread is not one of the
+# pool's (the engine's keep-alive turns, a router's chain of fragments, a scout's survey).
+std-thread = []
 
 # The POSIX hosts' calls: the futex (`syscall`), the threads and `nanosleep`, and on a host with
 # no wait on an address the pthread mutex and condition variable its words sleep on. No `std` feature: `libc` is the C library's own names.

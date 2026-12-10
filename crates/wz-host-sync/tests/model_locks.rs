@@ -19,7 +19,7 @@ mod models {
     use std::sync::Arc;
 
     use wz_host_sync::model::{self, check};
-    use wz_host_sync::{spawn_fn, Condvar, Mutex, Parker};
+    use wz_host_sync::{spawn_fn, std_thread, Condvar, Mutex, Parker};
 
     /// The checker's refusal of a lock that its holder takes again: the take sleeps on a word that only
     /// its own release would move, and with every thread asleep the checker reports a deadlock.
@@ -227,5 +227,57 @@ mod models {
             parker.park();
             other.join();
         });
+    }
+
+    /// A thread of `std`'s started from a thread of a run is a thread of the run: its join is a
+    /// wait of the model's, so a joiner that holds the lock the started thread takes first is a
+    /// deadlock the model reports, not a join that hangs.
+    #[test]
+    #[should_panic(expected = "deadlock")]
+    fn a_std_thread_joined_while_its_joiner_holds_the_lock_it_takes_is_a_deadlock() {
+        check(|| {
+            let lock = Arc::new(Mutex::new(0_u32));
+            let held = lock.lock();
+            let taker = {
+                let lock = Arc::clone(&lock);
+                std_thread::spawn(String::from("wz-model-taker"), move || {
+                    *lock.lock() += 1;
+                })
+                .expect("a thread of the model")
+            };
+            let _ = taker.join();
+            drop(held);
+        });
+    }
+
+    /// CONTROL of the one above: the joiner lets the lock go before it joins, so the started
+    /// thread's increment is there after the join in every schedule, and the thread has the name
+    /// it was started with.
+    #[test]
+    fn a_std_thread_of_a_run_is_scheduled_and_joined_by_the_model() {
+        check(|| {
+            let lock = Arc::new(Mutex::new(0_u32));
+            let taker = {
+                let lock = Arc::clone(&lock);
+                std_thread::spawn(String::from("wz-model-taker"), move || {
+                    assert_eq!(std::thread::current().name(), Some("wz-model-taker"));
+                    *lock.lock() += 1;
+                })
+                .expect("a thread of the model")
+            };
+            *lock.lock() += 1;
+            taker.join().expect("the body did not panic");
+            assert_eq!(*lock.lock(), 2, "both increments are there after the join");
+        });
+    }
+
+    /// Outside a run a thread of `std`'s is `std`'s: a panic of its body is kept for its join.
+    #[test]
+    fn a_panic_of_a_std_threads_body_outside_a_run_is_kept_for_its_join() {
+        let thread = std_thread::spawn(String::from("wz-model-panics"), || {
+            panic!("the body's own panic");
+        })
+        .expect("a thread of the host");
+        assert!(thread.join().is_err(), "the join hands the panic back");
     }
 }

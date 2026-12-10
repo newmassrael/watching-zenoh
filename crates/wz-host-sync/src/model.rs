@@ -474,11 +474,19 @@ fn panicked(me: Member, payload: Box<dyn core::any::Any + Send>) {
     TURN.notify_all();
 }
 
-/// Start the host thread of `me`, which waits for its turn, runs `body` and ends: whether the host
-/// gave a thread.
-fn start(me: Member, body: impl FnOnce() + Send + 'static) -> bool {
-    std::thread::Builder::new()
-        .stack_size(STACK_BYTES)
+/// Start the host thread of `me`, named `name` where one is given, which waits for its turn, runs
+/// `body` and ends: the thread, or `None` where the host gave none.
+fn start(
+    me: Member,
+    name: Option<String>,
+    body: impl FnOnce() + Send + 'static,
+) -> Option<std::thread::JoinHandle<()>> {
+    let builder = std::thread::Builder::new().stack_size(STACK_BYTES);
+    let builder = match name {
+        Some(name) => builder.name(name),
+        None => builder,
+    };
+    builder
         .spawn(move || {
             ME.with(|cell| cell.set(Some(me)));
             drop(wait_turn(lock(), me));
@@ -488,7 +496,7 @@ fn start(me: Member, body: impl FnOnce() + Send + 'static) -> bool {
             }
             ME.with(|cell| cell.set(None));
         })
-        .is_ok()
+        .ok()
 }
 
 /// The pointer a thread's start hands it, which the record it points at keeps valid until the
@@ -512,11 +520,12 @@ unsafe fn spawn_in_run(me: Member, arg: *mut c_void) -> Option<(usize, usize)> {
         run.threads.len() - 1
     };
     let arg = Arg(arg);
-    let started = start(Member { run: me.run, place }, move || {
+    let started = start(Member { run: me.run, place }, None, move || {
         let arg = arg;
         // SAFETY: `arg` is what this thread was started for (the caller's contract).
         unsafe { crate::enter(arg.0) };
-    });
+    })
+    .is_some();
     if !started {
         if let Some(status) = run_of(&mut lock(), me).and_then(|run| run.threads.get_mut(place)) {
             *status = Status::Ended;
@@ -525,6 +534,60 @@ unsafe fn spawn_in_run(me: Member, arg: *mut c_void) -> Option<(usize, usize)> {
     }
     point();
     Some((place, place + 1))
+}
+
+/// Start `body` on a thread of `std`'s named `name` as a thread of the calling thread's run, and
+/// let it run first if the schedule says so: the thread and its place, or the host's refusal of
+/// one. `Err` hands `body` back on a thread of no run, which starts it as `std` does.
+#[cfg(feature = "std-thread")]
+pub(crate) fn spawn_named<F: FnOnce() + Send + 'static>(
+    name: &str,
+    body: F,
+) -> Result<std::io::Result<(std::thread::JoinHandle<()>, usize)>, F> {
+    let Some(me) = member() else {
+        return Err(body);
+    };
+    let place = {
+        let mut guard = lock();
+        let Some(run) = run_of(&mut guard, me) else {
+            return Err(body);
+        };
+        run.threads.push(Status::Ready);
+        run.threads.len() - 1
+    };
+    let Some(handle) = start(Member { run: me.run, place }, Some(name.to_string()), body) else {
+        if let Some(status) = run_of(&mut lock(), me).and_then(|run| run.threads.get_mut(place)) {
+            *status = Status::Ended;
+        }
+        return Ok(Err(std::io::Error::other("the host gave no thread")));
+    };
+    point();
+    Ok(Ok((handle, place)))
+}
+
+/// Wait, on a thread of a run, until the thread of the run at `place` has ended: a sleep of the
+/// model's that its end wakes. Nothing on a thread of no run.
+#[cfg(feature = "std-thread")]
+pub(crate) fn join_place(place: usize) {
+    if let Some(me) = member() {
+        sleep_on(
+            me,
+            Key::End(place),
+            |_| None,
+            |run| !matches!(run.threads.get(place), Some(Status::Ended) | None),
+        );
+    }
+}
+
+/// Whether the thread of the calling thread's run at `place` has ended, as the model says; `true`
+/// once the run is over.
+#[cfg(feature = "std-thread")]
+pub(crate) fn place_ended(place: usize) -> bool {
+    let Some(me) = member() else {
+        return true;
+    };
+    run_of(&mut lock(), me)
+        .is_none_or(|run| matches!(run.threads.get(place), Some(Status::Ended) | None))
 }
 
 /// Run the scenario once, replaying `replay`: the decisions the run made, and how it ended.
@@ -537,7 +600,7 @@ fn execute(
     *lock() = Some(Run::new(id, replay));
     let body = Arc::clone(scenario);
     let first = Member { run: id, place: 0 };
-    if !start(first, move || body()) {
+    if start(first, None, move || body()).is_none() {
         let run = lock().take();
         let decisions = run.map(|run| run.decisions).unwrap_or_default();
         return (
