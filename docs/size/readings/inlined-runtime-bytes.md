@@ -144,3 +144,11 @@ door's code), each crate's conversions one commit.
 
 Order: S1-4 (`docs/size/steps/s1-link-life-owner.md`), then R1, since both write the read's
 wait; R2 after R1.
+
+State: R1a is on branch `sz-dleft-1210`. `LinkWaits::wait`, `wait_ready` and `IdleWait` carry
+microseconds; POSIX, Zephyr and Windows convert once in their wait (`session_drive::wait_ms`,
+rounded up), and so do the engine's sleep (`sleep_us`) and the program's driven wait. Its red test
+is `faces::tests::a_reads_sleep_ends_at_the_faces_time_to_the_microsecond`: a backoff 3,500 us
+away slept `3` ms before. The engine's own bounds (`Timing::idle_wait`, `Dues`, `wait_until`,
+`group_receive_ms`, `wake_beside`) still compute milliseconds. Each converts to microseconds
+once, where it hands them to the faces; those are R1b's.
