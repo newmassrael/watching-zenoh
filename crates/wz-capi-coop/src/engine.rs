@@ -2785,7 +2785,7 @@ pub(crate) struct Takes {
     /// The place, counted from one, of the face whose link a test has refuse the operation's own
     /// message at its write after the take, the face keeping its link (`Session::write_leg_on`,
     /// `Self::own_after_take`); zero for none.
-    #[cfg(any(wz_plans, wz_send_lock))]
+    #[cfg(any(wz_plans, all(wz_send_lock, feature = "query")))]
     pub(crate) refuse_own_at: core::sync::atomic::AtomicUsize,
     /// The records the read handed, by kind (`RecordKind`, at its place among the kinds), each
     /// through its kind's one entry (`direct`).
@@ -9030,7 +9030,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
     // A leg the plan's write found on no link was decided on a link that ended before the write:
     // passed over where the session passes over a link that ends under its send, and the link's
     // refusal otherwise, as `face_took` reads a link that ends under the send itself.
-    #[cfg(any(wz_plans, wz_send_lock))]
+    #[cfg(any(wz_plans, all(wz_send_lock, feature = "query")))]
     fn told_no_link(&self, at: usize) {
         self.ended_now.set(self.passes_ended.get());
         <Self as SendTo<C, D>>::told(self, at, false);
@@ -19450,8 +19450,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// want of room is the message's expiry. Each face is told what came of it (`SendTo::told`), a
     /// face whose place holds no link by now as one whose link ended before the write
     /// (`SendTo::told_no_link`). The session's reader, which waits for no room, tells a face that
-    /// had none that its link did not take the message.
-    #[cfg(wz_send_lock)]
+    /// had none that its link did not take the message. A get's request is the one such message,
+    /// so a build that asks no query has none.
+    #[cfg(all(wz_send_lock, feature = "query"))]
     #[inline(never)]
     fn own_after_take(&self, own: &dyn SendTo<C, SinkOf<L>>, to: &DroppedOn) {
         use wz_session_core::session_actions::RoomAsk;
