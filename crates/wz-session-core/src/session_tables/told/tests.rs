@@ -604,3 +604,35 @@ fn a_declaration_held_told_is_owed_once_it_is_told_again() {
     assert!(tables.owes_face(0));
     assert!(tables.next_owed(0, LINK).is_some());
 }
+
+/// The faces marked owed are stepped through lowest first: a change of the declarations marks
+/// every face, a face found owed nothing is passed over, and a face marked alone is found again.
+/// Tables that keep nothing of it mark none. CONTROL: the mark of every face names face 0 first.
+/// Turned red by a step that reads past a face it should name (`ToldRows::next_owing`), or by a
+/// mark of one face that marks nothing (`ToldRows::owe`).
+#[test]
+fn the_faces_marked_owed_are_stepped_through_lowest_first() {
+    let mut tables: Tables = of_build();
+    assert_eq!(tables.next_owing_face(0), None, "a new table marks no face");
+    tables.owe_every();
+    assert_eq!(tables.next_owing_face(0), Some(0), "CONTROL");
+    tables.owes_nothing(0);
+    tables.owes_nothing(1);
+    assert_eq!(tables.next_owing_face(0), Some(2));
+    assert_eq!(tables.next_owing_face(3), Some(3));
+    for at in 2..64 {
+        tables.owes_nothing(at);
+    }
+    assert_eq!(tables.next_owing_face(0), None);
+    tables.owe_face(5);
+    assert_eq!(tables.next_owing_face(0), Some(5));
+    assert_eq!(tables.next_owing_face(6), None);
+    let mut untold: SessionTables<NotKept, Built> = of_build();
+    untold.owe_every();
+    untold.owe_face(1);
+    assert_eq!(
+        untold.next_owing_face(0),
+        None,
+        "tables that keep nothing mark none"
+    );
+}
