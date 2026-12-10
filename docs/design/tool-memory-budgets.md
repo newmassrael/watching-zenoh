@@ -93,6 +93,10 @@ run's table, and holds the tool to its `mem_mb`, or to 15/16 of a smaller bx gra
   blocks run (`subprocess.run` ends its program), and it ends. A process that catches it
   anyway and is still past 1.25 times the limit at a later read ends at once, and every
   process it started is ended with it.
+* **Stopped with what it runs.** At the first read past its limit a tool's processes (a pool's
+  workers, the programs it waits on) are killed, then the stop is raised in it: a pool left
+  running while the tool's finally blocks join it went on growing (15 workers took a 16 GB
+  grant to its ceiling on 12-10). A tool that catches the stop still ends 75.
 * **Nothing left behind.** A fork of a held tool asks the kernel for SIGKILL when the process
   that forked it ends (`PR_SET_PDEATHSIG`), and ends at once if that process is already gone:
   a worker of a killed pool no longer runs on under init (63 of them held 29 GB on 12-10). A

@@ -75,6 +75,7 @@ from __future__ import annotations
 
 import ast
 import atexit
+import contextlib
 import importlib
 import os
 import pathlib
@@ -363,7 +364,10 @@ def hold(script: str, argv: list[str] | None = None, root: pathlib.Path | None =
             held = max(held, state["tree"])
         if held <= limit:
             return
-        if state["over"] and held > HARD_FACTOR * limit:
+        if state["over"] and held <= HARD_FACTOR * limit:
+            # Stopped already: its finally blocks are running, and are not stopped again.
+            return
+        if state["over"]:
             # It caught what it was told and holds on: it ends, and so does what it runs.
             for pid in _descendants(me):
                 try:
@@ -373,8 +377,17 @@ def hold(script: str, argv: list[str] | None = None, root: pathlib.Path | None =
             os.write(2, f"{budget.name}: still {held // 1024} MB; ended\n".encode())
             os._exit(OVER_BUDGET)
         state["over"] = True
+        # What it runs ends first: a pool's workers left running while its finally blocks wait on
+        # them go on growing past the limit (a pool of 15 took a 16 GB grant so), and what they
+        # make is not used by a tool that is ending.
+        for pid in _descendants(me):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
         os.write(2, (f"{budget.name}: holds {held // 1024} MB with what it runs, over the {mb} MB it holds "
-                     f"itself to ({TABLE}, {GRANT_ENV}); stopped (docs/design/tool-memory-budgets.md)\n").encode())
+                     f"itself to ({TABLE}, {GRANT_ENV}); stopped with what it runs "
+                     f"(docs/design/tool-memory-budgets.md)\n").encode())
         raise OverBudget(OVER_BUDGET)
 
     def forking() -> None:
@@ -399,6 +412,18 @@ def hold(script: str, argv: list[str] | None = None, root: pathlib.Path | None =
                 pass
         raise SystemExit(128 + signum)
 
+    def ended() -> None:
+        # A tool stopped past its limit ends OVER_BUDGET though it caught the stop and ended well:
+        # what it made is short of what it was asked.
+        if state["over"] and os.getpid() == owner:
+            with contextlib.suppress(Exception):
+                unreserve()
+            for stream in (sys.stdout, sys.stderr):
+                with contextlib.suppress(Exception):
+                    stream.flush()
+            os._exit(OVER_BUDGET)
+
+    atexit.register(ended)
     signal.signal(signal.SIGALRM, read)
     signal.signal(signal.SIGPROF, read)
     signal.signal(signal.SIGTERM, terminated)
@@ -924,7 +949,7 @@ def selftest() -> int:
             ("forks.py", 64, "local"), ("grows.py", 48, "local"), ("grows.py --selftest", 48, "local"), ("holds.py", 500, "local"),
             ("holds.py --big", 400, "local"), ("holds.py --selftest", 100, "local"),
             ("late.py", 100, "local"), ("lingers.py", 64, "local"), ("missing.py", 10, "local"), ("nester.py", 100, "local"), ("nohold.py", 100, "local"),
-            ("nohold.py --check", 10, "local"), ("orphans.py", 100, "local"), ("pathed.py", 100, "local"), ("sleeper.py", 100, "local"), ("spawns.py", 400, "local"), ("swallows.py", 48, "local"),
+            ("nohold.py --check", 10, "local"), ("orphans.py", 100, "local"), ("pathed.py", 100, "local"), ("sleeper.py", 100, "local"), ("spawns.py", 400, "local"), ("stampede.py", 150, "local"), ("swallows.py", 48, "local"),
             ("terminated.py", 400, "local"), ("waits.py", 64, "local")))
         # A tool that holds N MB of its own (--big: 72, else 8), for S seconds.
         (lib / "holds.py").write_text(tool(
@@ -949,6 +974,17 @@ def selftest() -> int:
             "import os, pathlib, signal, time\npid = os.fork()\nif pid == 0:\n    time.sleep(30)\n    os._exit(0)\n"
             "(pathlib.Path(__file__).parent / 'orphans.pid').write_text(str(pid))\n"
             "os.kill(os.getpid(), signal.SIGKILL)"))
+        # A tool whose three forks hold 100 MB each, its budget 150: in its finally block it writes
+        # how many of them are still running a second after it was stopped.
+        (lib / "stampede.py").write_text(tool(
+            "import os, pathlib, time\nkids = []\nfor _ in range(3):\n    pid = os.fork()\n    if pid == 0:\n"
+            "        kept = []\n        for _ in range(50):\n            kept.append(bytearray(2 << 20))\n"
+            "            for i in range(0, 2 << 20, 4096):\n                kept[-1][i] = 1\n"
+            "            time.sleep(0.01)\n        time.sleep(30)\n        os._exit(0)\n    kids.append(pid)\n"
+            "try:\n    time.sleep(30)\nfinally:\n    alive = set(kids)\n    for _ in range(20):\n"
+            "        alive = {k for k in alive if os.waitpid(k, os.WNOHANG) == (0, 0)}\n"
+            "        if not alive:\n            break\n        time.sleep(0.05)\n"
+            "    (pathlib.Path(__file__).parent / 'stampede.alive').write_text(str(len(alive)))"))
         # A tool that waits on a program for 30 s; the selftest ends it with SIGTERM.
         (lib / "terminated.py").write_text(tool(
             "import pathlib, subprocess\nhere = pathlib.Path(__file__).parent\n"
@@ -1070,7 +1106,8 @@ def selftest() -> int:
                                                                        {GRANT_ENV: "4096"}) == 100)
         expect("a grant that is no number is no grant", limit_mb(Budget("x.py", 100, "local"),
                                                                   {GRANT_ENV: "lots"}) == 100)
-        # Red if the hard end left the tool's programs running: it would end and its 96 MB stay.
+        # Red if the stop left the tool's programs running, or a tool that caught it ended well:
+        # it would end and its 96 MB stay.
         lingered = subprocess.run([sys.executable, "-I", str(lib / "lingers.py")], capture_output=True, text=True,
                                   timeout=60)
         time.sleep(0.5)
@@ -1104,6 +1141,12 @@ def selftest() -> int:
         ended_rc = ended.wait(timeout=30)
         expect("a held tool ended by SIGTERM ends the program it waits on", ended_rc == 128 + signal.SIGTERM
                and gone("terminated.pid"), ended_rc)
+        # Red if a stopped tool's forks ran on while its finally blocks waited for them: they grow
+        # past its limit until the hard end, and past a grant before it.
+        stampede = subprocess.run([sys.executable, "-I", str(lib / "stampede.py")], timeout=60, capture_output=True)
+        alive = (lib / "stampede.alive").read_text() if (lib / "stampede.alive").exists() else "never written"
+        expect("a tool stopped past its limit ends what it runs before its finally blocks",
+               stampede.returncode == OVER_BUDGET and alive == "0", (stampede.returncode, alive))
         # Red if the tree were read once a second near the limit: a second of growth passes it.
         expect("the tree is read every twentieth read far from the limit, every read near it",
                [reads_tree(n, last, 1000) for n, last in ((1, 0), (20, 0), (1, 700), (1, 800))]
