@@ -9640,6 +9640,9 @@ impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
             // A new link: nothing of its peer's naming is kept yet.
             #[cfg(wz_pushes_apart)]
             apart: pinned::PushApart::new(),
+            // Nor of any answer owed it.
+            #[cfg(feature = "interest-answer")]
+            owed_answer: None,
         };
         (dispatch, LinkSession { actions })
     }

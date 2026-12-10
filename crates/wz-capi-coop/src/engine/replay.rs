@@ -79,7 +79,7 @@ use wz_session_core::pubsub::{LinkInterest, LinkKey, SubscriberPeer};
 use wz_session_core::replay_cursor::{Insertion, Removal, ReplayCursor};
 use wz_session_core::replay_pacing::{RefusalStep, ReplayPacing};
 use wz_session_core::row_callback::ListenerKind;
-#[cfg(feature = "group")]
+#[cfg(any(feature = "group", feature = "interest-answer"))]
 use wz_session_core::wireexpr_resolve::KeyexprBuf;
 // The trait of the one send that reads it, the initial interest's Final.
 use wz_session_control::owed::{write_owed, WriteEnd, Wrote};
@@ -2142,19 +2142,28 @@ trait InterestAnswer {
     fn entity(&mut self, met: Met<'_>);
     /// What follows the last row: what the answer gathered, then the Interest's `DeclareFinal`.
     fn end(&mut self);
+    /// Whether the last row handed, or the end, found no room where the answer goes, which stops
+    /// the answer there to go on later. A reach that never stops answers `false`.
+    fn stopped(&self) -> bool {
+        false
+    }
 }
 
 /// Answer an Interest from the session's tables through `to`: the transfer's one scan of the
-/// tables in [`ORDER`] ([`Scan`]), each row `to` reaches handed to it in that order, then its
-/// end. The one body of a linked peer's answer and a group member's.
+/// tables in [`ORDER`] ([`Scan`]) from the place `from`, each row `to` reaches handed to it in
+/// that order, then its end. The one body of a linked peer's answer and a group member's. Where
+/// `to` stopped (`InterestAnswer::stopped`): the place of the row it stopped at, to be handed
+/// again, or `usize::MAX` past the last, where only the end is left; `None` once it ended.
 #[cfg(any(feature = "interest-answer", feature = "group"))]
 fn answer_interest<Abi: EngineCallbacks>(
     tables: &super::CoopTables<Abi>,
     to: &mut dyn InterestAnswer,
-) {
+    from: usize,
+) -> Option<usize> {
     let mut scan = Scan::new(tables);
-    let mut place = 0;
+    let mut place = from;
     while let Some(declared) = scan.at(place) {
+        let at = place;
         place = place.saturating_add(1);
         let Some(declared) = declared.filter(|declared| to.reaches(tables.links_of(*declared)))
         else {
@@ -2182,8 +2191,12 @@ fn answer_interest<Abi: EngineCallbacks>(
             }),
             _ => {}
         }
+        if to.stopped() {
+            return Some(at);
+        }
     }
     to.end();
+    to.stopped().then_some(usize::MAX)
 }
 
 /// Answer a group member's Interest, `asked`, on the group `answering` names, through `replies`:
@@ -2215,7 +2228,8 @@ pub(super) fn answer_member<Abi: EngineCallbacks>(
         replies,
         refused: false,
     };
-    answer_interest(tables, &mut answer);
+    // A member's answer is never stopped: one the group refused is answered again whole.
+    let _ = answer_interest(tables, &mut answer, 0);
     !answer.refused
 }
 
@@ -2356,14 +2370,16 @@ fn entity_reply(
 }
 
 /// Answer a linked peer's CURRENT Interest, `asked`, through `sink`, its face's actions, whose link
-/// is `link`: the transfer's one scan of the tables in [`ORDER`] ([`Scan`]), each subscriber,
-/// queryable and token the Interest asks for that `link` admits and its key meets, declared
-/// stamped with the Interest's id, then the Interest's `DeclareFinal`. An AGGREGATE Interest is
-/// answered, for each kind it asks, by one declaration under its own key where an entity of that
-/// kind meets it, a client's write filter matching an aggregate's answer by its key: its
-/// subscribers by the id its kept row took (`LinkInterest::kept`), `0` where no row keeps it, as
-/// every other kind is. A key past the bound meets no entity. Whether the aggregated subscribers
-/// were declared by a kept row's id, which then holds them as told.
+/// is `link`, from where `progress` says it stopped: the transfer's one scan of the tables in
+/// [`ORDER`] ([`Scan`]), each subscriber, queryable and token the Interest asks for that `link`
+/// admits and its key meets, declared stamped with the Interest's id, then the Interest's
+/// `DeclareFinal`. An AGGREGATE Interest is answered, for each kind it asks, by one declaration
+/// under its own key where an entity of that kind meets it, a client's write filter matching an
+/// aggregate's answer by its key: its subscribers by the id its kept row took
+/// (`LinkInterest::kept`), `0` where no row keeps it, as every other kind is. A key past the bound
+/// meets no entity. A send the link has no room for stops the answer there, nothing of it taken as
+/// told: whether the aggregated subscribers were declared by a kept row's id, which then holds them
+/// as told, and where the answer goes on once the link has room, `None` once it is written whole.
 #[cfg(feature = "interest-answer")]
 pub(super) fn answer_link<
     S: wz_session_core::response_sink::DeclareReplySink + ?Sized,
@@ -2371,36 +2387,178 @@ pub(super) fn answer_link<
 >(
     tables: &super::CoopTables<Abi>,
     asked: &LinkInterest<'_>,
+    progress: AnswerProgress,
     link: FaceLink,
     sink: &S,
-) -> bool {
+) -> (bool, Option<AnswerProgress>) {
     let mut answer = LinkAnswer {
         asked,
         link,
         sink,
-        subscribers: false,
-        #[cfg(feature = "queryable")]
-        queryables: None,
-        #[cfg(feature = "liveliness")]
-        tokens: false,
+        met: progress.met,
+        stopped: false,
+        told_kept: false,
     };
-    answer_interest(tables, &mut answer);
-    answer.subscribers && asked.kept.is_some()
+    let from = answer_interest(tables, &mut answer, progress.from);
+    (
+        answer.told_kept,
+        from.map(|from| AnswerProgress {
+            from,
+            met: answer.met,
+        }),
+    )
+}
+
+/// How far a linked peer's answer went ([`answer_link`]): the place of the scan it goes on from,
+/// and what it met so far of each kind an AGGREGATE Interest asks, and which of the end's
+/// declarations it told.
+#[cfg(feature = "interest-answer")]
+#[derive(Clone, Copy)]
+pub(super) struct AnswerProgress {
+    from: usize,
+    met: AnswerMet,
+}
+
+#[cfg(feature = "interest-answer")]
+impl AnswerProgress {
+    /// An answer not begun.
+    pub(super) const START: Self = Self {
+        from: 0,
+        met: AnswerMet {
+            subscribers: false,
+            #[cfg(feature = "queryable")]
+            queryables: None,
+            #[cfg(feature = "liveliness")]
+            tokens: false,
+            told: 0,
+        },
+    };
+}
+
+/// What an answer met of each kind an AGGREGATE Interest asks, and which of the end's
+/// declarations it told already ([`TOLD_SUBSCRIBERS`] and its siblings).
+#[cfg(feature = "interest-answer")]
+#[derive(Clone, Copy)]
+struct AnswerMet {
+    subscribers: bool,
+    /// A queryable met, and whether one met is complete.
+    #[cfg(feature = "queryable")]
+    queryables: Option<bool>,
+    #[cfg(feature = "liveliness")]
+    tokens: bool,
+    told: u8,
+}
+
+/// The bit of [`AnswerMet::told`] set once the aggregated subscribers were declared.
+#[cfg(feature = "interest-answer")]
+const TOLD_SUBSCRIBERS: u8 = 1;
+/// The bit set once the aggregated queryables were declared.
+#[cfg(all(feature = "interest-answer", feature = "queryable"))]
+const TOLD_QUERYABLES: u8 = 2;
+/// The bit set once the aggregated tokens were declared.
+#[cfg(all(feature = "interest-answer", feature = "liveliness"))]
+const TOLD_TOKENS: u8 = 4;
+
+/// A linked peer's Interest whose answer stopped for room, kept past the frame it came in, its key
+/// copied, with how far its answer went: what the face's read owes before it reads on
+/// (`direct::FaceRecords::owed_answer`). One a face at most: the read stops at it.
+#[cfg(feature = "interest-answer")]
+pub(super) struct OwedAnswer {
+    id: u64,
+    subscribers: bool,
+    queryables: bool,
+    tokens: bool,
+    aggregate: bool,
+    key: OwedKey,
+    kept: Option<u32>,
+    progress: AnswerProgress,
+}
+
+/// The key an owed answer's Interest restricts it to ([`LinkKey`]), the key itself in a buffer of
+/// the build's longest key (`MAX_KEYEXPR_BYTES`).
+#[cfg(feature = "interest-answer")]
+enum OwedKey {
+    Every,
+    Key(KeyexprBuf),
+    PastBound,
+}
+
+#[cfg(feature = "interest-answer")]
+impl OwedAnswer {
+    /// `asked`, whose answer stopped where `progress` says, kept. `None` for a key longer than
+    /// the session composes one, which no Interest's resolved key is.
+    pub(super) fn of(asked: &LinkInterest<'_>, progress: AnswerProgress) -> Option<Self> {
+        let key = match asked.key {
+            LinkKey::Every => OwedKey::Every,
+            LinkKey::Key(key) => {
+                let mut kept = KeyexprBuf::new();
+                kept.push_str(key).ok()?;
+                OwedKey::Key(kept)
+            }
+            LinkKey::PastBound => OwedKey::PastBound,
+        };
+        Some(Self {
+            id: asked.id,
+            subscribers: asked.subscribers,
+            queryables: asked.queryables,
+            tokens: asked.tokens,
+            aggregate: asked.aggregate,
+            key,
+            kept: asked.kept,
+            progress,
+        })
+    }
+
+    /// The Interest it keeps, as it was asked.
+    pub(super) fn asked(&self) -> LinkInterest<'_> {
+        LinkInterest {
+            id: self.id,
+            subscribers: self.subscribers,
+            queryables: self.queryables,
+            tokens: self.tokens,
+            aggregate: self.aggregate,
+            key: match &self.key {
+                OwedKey::Every => LinkKey::Every,
+                OwedKey::Key(key) => LinkKey::Key(key.as_str()),
+                OwedKey::PastBound => LinkKey::PastBound,
+            },
+            kept: self.kept,
+        }
+    }
+
+    /// How far its answer went.
+    pub(super) fn progress(&self) -> AnswerProgress {
+        self.progress
+    }
+
+    /// The same answer, gone as far as `progress` says.
+    pub(super) fn went(self, progress: AnswerProgress) -> Self {
+        Self { progress, ..self }
+    }
 }
 
 /// A linked peer's Interest as [`answer_interest`] answers it: through its face's actions, and,
-/// for an AGGREGATE Interest, what it met of each kind it asks: a subscriber, a queryable (with
-/// whether one it met is complete) and a token.
+/// for an AGGREGATE Interest, what it met of each kind it asks. Stopped at the first send its link
+/// had no room for.
 #[cfg(feature = "interest-answer")]
 struct LinkAnswer<'a, 'k, S: wz_session_core::response_sink::DeclareReplySink + ?Sized> {
     asked: &'a LinkInterest<'k>,
     link: FaceLink,
     sink: &'a S,
-    subscribers: bool,
-    #[cfg(feature = "queryable")]
-    queryables: Option<bool>,
-    #[cfg(feature = "liveliness")]
-    tokens: bool,
+    met: AnswerMet,
+    stopped: bool,
+    /// Whether the aggregated subscribers were declared by a kept row's id.
+    told_kept: bool,
+}
+
+#[cfg(feature = "interest-answer")]
+impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> LinkAnswer<'_, '_, S> {
+    /// Whether the link took `sent`: one refused for want of room stops the answer. Any other
+    /// refusal is the link's going, which takes the answer with it, so it is passed over.
+    fn took(&mut self, sent: wz_session_core::response_sink::ReplySent) -> bool {
+        self.stopped = sent == Err(wz_session_core::send_wire_error::SendWireError::NoRoom);
+        !self.stopped
+    }
 }
 
 #[cfg(feature = "interest-answer")]
@@ -2425,27 +2583,30 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> InterestAnswe
         match met.kind {
             DeclaredKind::Subscriber if asked.subscribers => {
                 if asked.aggregate {
-                    self.subscribers = true;
+                    self.met.subscribers = true;
                 } else {
-                    let _ = self.sink.send_declare_subscriber_reply(id, key, asked.id);
+                    let sent = self.sink.send_declare_subscriber_reply(id, key, asked.id);
+                    let _ = self.took(sent);
                 }
             }
             #[cfg(feature = "queryable")]
             DeclaredKind::Queryable if asked.queryables => {
                 if asked.aggregate {
-                    self.queryables = Some(met.complete || self.queryables == Some(true));
+                    self.met.queryables = Some(met.complete || self.met.queryables == Some(true));
                 } else {
-                    let _ = self
-                        .sink
-                        .send_declare_queryable_reply(id, key, met.complete, asked.id);
+                    let sent =
+                        self.sink
+                            .send_declare_queryable_reply(id, key, met.complete, asked.id);
+                    let _ = self.took(sent);
                 }
             }
             #[cfg(feature = "liveliness")]
             DeclaredKind::Token if asked.tokens => {
                 if asked.aggregate {
-                    self.tokens = true;
+                    self.met.tokens = true;
                 } else {
-                    let _ = self.sink.send_declare_token_reply(id, key, asked.id);
+                    let sent = self.sink.send_declare_token_reply(id, key, asked.id);
+                    let _ = self.took(sent);
                 }
             }
             _ => {}
@@ -2459,19 +2620,38 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> InterestAnswe
             LinkKey::Key(key) => key,
             LinkKey::Every | LinkKey::PastBound => "**",
         };
-        if self.subscribers {
-            let _ =
+        if self.met.subscribers && self.met.told & TOLD_SUBSCRIBERS == 0 {
+            let sent =
                 sink.send_declare_subscriber_reply(asked.kept.map_or(0, u64::from), own, asked.id);
+            if !self.took(sent) {
+                return;
+            }
+            self.met.told |= TOLD_SUBSCRIBERS;
+            self.told_kept = asked.kept.is_some();
         }
         #[cfg(feature = "queryable")]
-        if let Some(complete) = self.queryables {
-            let _ = sink.send_declare_queryable_reply(0, own, complete, asked.id);
+        if let Some(complete) = self
+            .met
+            .queryables
+            .filter(|_| self.met.told & TOLD_QUERYABLES == 0)
+        {
+            if !self.took(sink.send_declare_queryable_reply(0, own, complete, asked.id)) {
+                return;
+            }
+            self.met.told |= TOLD_QUERYABLES;
         }
         #[cfg(feature = "liveliness")]
-        if self.tokens {
-            let _ = sink.send_declare_token_reply(0, own, asked.id);
+        if self.met.tokens && self.met.told & TOLD_TOKENS == 0 {
+            if !self.took(sink.send_declare_token_reply(0, own, asked.id)) {
+                return;
+            }
+            self.met.told |= TOLD_TOKENS;
         }
-        let _ = sink.send_declare_final_reply(asked.id);
+        let _ = self.took(sink.send_declare_final_reply(asked.id));
+    }
+
+    fn stopped(&self) -> bool {
+        self.stopped
     }
 }
 
@@ -3809,9 +3989,10 @@ mod tests {
                 key: LinkKey::Every,
                 kept: None,
             };
-            answer_link(
+            let _ = answer_link(
                 tables,
                 &asked,
+                AnswerProgress::START,
                 FaceLink::UNNAMED,
                 &MulticastReplySink::new(
                     &link_written,
@@ -3846,6 +4027,169 @@ mod tests {
                 "CONTROL: the link's answer"
             );
             assert_eq!(member_written.0.take(), expected, "the group's answer");
+        });
+    }
+
+    /// A linked peer's answer that stops where its link has no room goes on from where it stopped,
+    /// each declaration told once and in order, then the Final, as the answer with room tells
+    /// them; an AGGREGATE answer stopped at its Final goes on with the Final alone, its gathered
+    /// declaration told once and held as told by the kept row's id once it is. The CONTROL is the
+    /// answer with room. Turned red by a send the link refused taken as told
+    /// (`LinkAnswer::took`), by an answer that goes on from another row than the one it stopped
+    /// at (`answer_interest`'s place), or by an end that tells its gathered declaration again.
+    #[cfg(all(feature = "interest-answer", not(wz_on_use)))]
+    #[test]
+    fn a_link_answer_stopped_for_room_goes_on_where_it_stopped() {
+        use alloc::string::String;
+        use alloc::vec::Vec;
+        use core::cell::{Cell, RefCell};
+        use wz_capi_port::{SubscriberSink, WireKey};
+        use wz_session_core::response_sink::{DeclareReplySink, ReplySent};
+        use wz_session_core::send_wire_error::SendWireError;
+        use wz_session_core::session_tables::KeyForm;
+
+        /// A link with room for `room` messages, which writes a line for each it takes.
+        #[derive(Default)]
+        struct Rationed {
+            room: Cell<usize>,
+            lines: RefCell<Vec<String>>,
+        }
+
+        impl Rationed {
+            fn take(&self, line: String) -> ReplySent {
+                let Some(left) = self.room.get().checked_sub(1) else {
+                    return Err(SendWireError::NoRoom);
+                };
+                self.room.set(left);
+                self.lines.borrow_mut().push(line);
+                Ok(())
+            }
+        }
+
+        impl DeclareReplySink for Rationed {
+            #[cfg(feature = "liveliness")]
+            fn send_declare_token_reply(
+                &self,
+                token_id: u64,
+                keyexpr: &str,
+                interest_id: u64,
+            ) -> ReplySent {
+                self.take(alloc::format!("token {token_id} {keyexpr} {interest_id}"))
+            }
+
+            fn send_declare_final_reply(&self, interest_id: u64) -> ReplySent {
+                self.take(alloc::format!("final {interest_id}"))
+            }
+
+            fn send_declare_subscriber_reply(
+                &self,
+                subscriber_id: u64,
+                keyexpr: &str,
+                interest_id: u64,
+            ) -> ReplySent {
+                self.take(alloc::format!(
+                    "subscriber {subscriber_id} {keyexpr} {interest_id}"
+                ))
+            }
+
+            fn send_undeclare_subscriber_reply(&self, subscriber_id: u64) -> ReplySent {
+                self.take(alloc::format!("undeclare {subscriber_id}"))
+            }
+        }
+
+        /// The lines `asked` is answered with over a link with room for `room` messages at each
+        /// go, how many times it stopped, and whether the gathered subscribers were told by the
+        /// kept row's id in the go that told them.
+        fn answered(
+            tables: &super::super::CoopTables<wz_capi_port::PortCallbacks>,
+            asked: &LinkInterest<'_>,
+            room: usize,
+        ) -> (Vec<String>, usize, bool) {
+            let link = Rationed::default();
+            let (mut progress, mut stops, mut told_kept) = (AnswerProgress::START, 0, false);
+            loop {
+                link.room.set(room);
+                let before = link.lines.borrow().len();
+                let (kept, stopped) =
+                    answer_link(tables, asked, progress, FaceLink::UNNAMED, &link);
+                let lines = link.lines.borrow();
+                told_kept |= kept
+                    && lines[before..]
+                        .iter()
+                        .any(|line| line.starts_with("subscriber 9 "));
+                drop(lines);
+                let Some(next) = stopped else {
+                    return (link.lines.take(), stops, told_kept);
+                };
+                progress = next;
+                stops += 1;
+                assert!(stops < 64, "the answer goes on");
+            }
+        }
+
+        with_placed_tables(|tables| {
+            for key in ["demo/a", "other/b", "demo/c"] {
+                // SAFETY: `hears_nothing` reads nothing, and no context or drop is given.
+                let sink =
+                    unsafe { SubscriberSink::raw(hears_nothing, core::ptr::null_mut(), None) };
+                tables
+                    .declare_subscriber(
+                        key,
+                        wz_session_core::locality::Locality::Remote,
+                        KeyForm::default(),
+                        super::super::SubscriberRow::<wz_capi_port::PortCallbacks>::new(
+                            WireKey::literal().into_anchor(),
+                            sink,
+                            false,
+                        ),
+                    )
+                    .map_err(|refused| refused.why)
+                    .expect("the subscriber is declared");
+            }
+            let plain = LinkInterest {
+                id: 5,
+                subscribers: true,
+                queryables: false,
+                tokens: false,
+                aggregate: false,
+                key: LinkKey::Every,
+                kept: None,
+            };
+            let (whole, stops, _) = answered(tables, &plain, usize::MAX);
+            assert_eq!(
+                (whole.len(), stops),
+                (4, 0),
+                "CONTROL: the answer with room: {whole:?}"
+            );
+            assert_eq!(whole.last().map(String::as_str), Some("final 5"));
+            let (rationed, stops, _) = answered(tables, &plain, 1);
+            assert_eq!(rationed, whole, "the answer goes on where it stopped");
+            assert_eq!(stops, 3, "it stopped at each message past the first");
+            let aggregate = LinkInterest {
+                aggregate: true,
+                key: LinkKey::Key("demo/**"),
+                kept: Some(9),
+                ..plain
+            };
+            let (whole, stops, told_kept) = answered(tables, &aggregate, usize::MAX);
+            assert_eq!(
+                (whole.clone(), stops, told_kept),
+                (
+                    alloc::vec![
+                        String::from("subscriber 9 demo/** 5"),
+                        String::from("final 5")
+                    ],
+                    0,
+                    true
+                ),
+                "CONTROL: the aggregate answer with room"
+            );
+            let (rationed, stops, told_kept) = answered(tables, &aggregate, 1);
+            assert_eq!(
+                (rationed, stops, told_kept),
+                (whole, 1, true),
+                "the aggregate answer stopped at its Final tells the Final alone after"
+            );
         });
     }
 

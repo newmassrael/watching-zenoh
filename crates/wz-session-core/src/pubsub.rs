@@ -3522,6 +3522,21 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         table.take_link_interest(keys, subs, interest, sender, keeps, answer)
     }
 
+    /// Hold the declaration of the aggregated subscribers of the Interest `id` keeps as told to
+    /// the peer: what an answer that stopped for room and went on after
+    /// [`Self::take_link_interest`] says once it declared them by the kept row's id, so the last
+    /// subscriber they stood for retracts them, as a whole answer leaves it.
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "interest-future",
+        feature = "declare-undeclare"
+    ))]
+    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
+    pub fn hold_link_interest_told(&mut self, id: u64) {
+        let (table, keys) = self.parts();
+        table.interests.mark_announced(keys, id);
+    }
+
     /// Hold the peer's alias table to the `MAX_PEER_KEYEXPR_ALIASES` the creator of the
     /// session's tables resolved: a `DeclKexpr` for a NEW id that would leave more aliases than
     /// `quota` admits is refused and counted as a full table refuses it
