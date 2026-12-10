@@ -491,6 +491,22 @@ alone_on_starve = "retry"
 alone_starve_backoff = "15m"
 alone_starve_cycles = 4
 
+# THE INSTRUCTION COUNTS ON ANY MACHINE (`bx --command pico-opcount`, `pico-compare.sh opcount`): the runs of
+# `pico-opprofile` read off a machine shared with other work, so that the lanes that wait on a count do not wait
+# for the measurement machine. callgrind counts instructions and not time, and valgrind gives the program a CPU
+# and a CPUID of its own, so a neighbour moves no count by being there; what it can move is the clock the runs
+# are paced by, and opcount runs a late trial again and takes no late run (THE COUNT ON ANY MACHINE in the
+# script). So it holds no machine alone, asks for no quiet and does not tolerate `measure`: it never takes the
+# measurement machine from a timed run. `needs` names the tools of its build and its counter. `artifacts` brings
+# back the run's record, per-op.tsv and report, which `scripts/host-bench/opcount_agree.py` reads two of: the
+# same tree on two machines (`--host` each), every cell within its tolerance, is the test that the count does not
+# depend on the machine (docs/pico-perf-matrix.md 3.1). The timed measurements, the parity and the latency, stay
+# held alone above.
+[commands.pico-opcount]
+run = "bash scripts/pico-compare.sh opcount"
+needs = ["valgrind", "callgrind_annotate", "cmake", "cc"]
+artifacts = ["target/pico-compare/opcount-last"]
+
 [commands.pico-parity-pico]
 run = "bash scripts/pico-compare.sh parity pico 24"
 alone = true
