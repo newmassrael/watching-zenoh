@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- The transport's inductive invariant is declared to SCE's judge in models.json at four sizes, with seven runs that must fail without a part, and the TLAPS forms the proof needs are asked of SCE.
+'''
+changes = '''
+- 9801c85733 docs(formal): Have the judge check the transport's inductive invariant
+- beedff62f8 docs(formal): Ask SCE for the forms the transport's TLAPS proof needs
+'''
+verification = '''
+- 16 static gates rc 0; the declarations are judged by Layer FM after landing.
+'''
+carry = '''
+- The cooperative-engine size and the seven violates runs are unrun by hand (lane fmall).
+'''
