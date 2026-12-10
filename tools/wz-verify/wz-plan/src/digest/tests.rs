@@ -1359,7 +1359,7 @@ fn digest_an_input_part_reads_what_its_feature_can_break() {
     let reading = |_: Option<&str>| machine.clone();
     let reader: EnvReader = &reading;
     // The fixture's lane W, which builds the whole workspace, becomes C1bzr, the lane
-    // `runci_plan::INPUT_PARTED` names; its part `core+f` reads `a.rs`, which gates an item.
+    // `runci_plan::INPUT_PARTED` names; its part `core.f` reads `a.rs`, which gates an item.
     assert!(runci_plan::INPUT_PARTED.contains(&"C1bzr"));
     let runci = RUNCI_FIXTURE.replace(
         "run_layer W layer_w_workspace",
@@ -1429,38 +1429,38 @@ fn digest_an_input_part_reads_what_its_feature_can_break() {
         "the lane reads b.rs"
     );
     assert_eq!(
-        at(&start, "C1bzr:core+f"),
-        at(&plain_b, "C1bzr:core+f"),
+        at(&start, "C1bzr:core.f"),
+        at(&plain_b, "C1bzr:core.f"),
         "a source with no link the feature can break moves no part"
     );
     assert_ne!(
-        at(&plain_b, "C1bzr:core+f"),
-        at(&linking_b, "C1bzr:core+f"),
+        at(&plain_b, "C1bzr:core.f"),
+        at(&linking_b, "C1bzr:core.f"),
         "a link added to an item the feature gates moves the part"
     );
     assert_eq!(
-        at(&linking_b, "C1bzr:core+f"),
-        at(&app, "C1bzr:core+f"),
+        at(&linking_b, "C1bzr:core.f"),
+        at(&app, "C1bzr:core.f"),
         "a package outside the crate's closure moves no part of the crate"
     );
     assert_ne!(
-        at(&app, "C1bzr:core+f"),
-        at(&gating, "C1bzr:core+f"),
+        at(&app, "C1bzr:core.f"),
+        at(&gating, "C1bzr:core.f"),
         "the source that gates the item moves the part"
     );
     assert_eq!(
-        at(&app, "C1bzr:core+g"),
-        at(&gating, "C1bzr:core+g"),
+        at(&app, "C1bzr:core.g"),
+        at(&gating, "C1bzr:core.g"),
         "another feature's part does not read that source"
     );
     let mut dg = Digester::new(fx.root());
-    for bad in ["C1bzr:core", "C1bzr:nope+f"] {
+    for bad in ["C1bzr:core", "C1bzr:nope.f"] {
         assert!(
             matches!(
                 dg.digest(&start, bad, Some(reader), None),
                 Err(Error::Digest(_))
             ),
-            "a part that is no <crate>+<feature> of a member has no digest: {bad}"
+            "a part that is no <crate>.<feature> of a member has no digest: {bad}"
         );
     }
 }
@@ -1545,7 +1545,7 @@ fn digest_a_member_part_reads_its_crates_closure() {
         "a package outside the crate's closure moves no part of the crate"
     );
     let mut dg = Digester::new(fx.root());
-    for bad in ["C1bz:core+f", "C1bz:nope"] {
+    for bad in ["C1bz:core.f", "C1bz:nope"] {
         assert!(
             matches!(
                 dg.digest(&start, bad, Some(reader), None),

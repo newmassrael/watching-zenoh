@@ -1624,7 +1624,7 @@ impl Digester {
     /// `_crate_reach`: what every part of one crate of a lane of [`runci_plan::INPUT_PARTED`]
     /// reads alike ([`CrateReach`]), with the part's feature, none for a lane of
     /// [`runci_plan::CRATE_PARTED`], whose part is a member alone; an error for a part that is no
-    /// `<crate>+<feature>` (no `<crate>` for such a lane) of one member of `crates/`.
+    /// `<crate>.<feature>` (no `<crate>` for such a lane) of one member of `crates/`.
     fn crate_reach<'p>(
         &mut self,
         ctx: &Ctx,
@@ -1636,9 +1636,10 @@ impl Digester {
         let b = &ctx.base;
         let tree = &b.tree;
         let by_member = runci_plan::CRATE_PARTED.contains(&lane);
-        let (krate, feature) = part.split_once('+').unwrap_or((part, ""));
+        let sep = runci_plan::FEATURE_PART_SEP;
+        let (krate, feature) = part.split_once(sep).unwrap_or((part, ""));
         let shaped = if by_member {
-            !part.contains('+')
+            !part.contains(sep)
         } else {
             !feature.is_empty()
         };
@@ -1662,7 +1663,7 @@ impl Digester {
             let shape = if by_member {
                 "<crate>"
             } else {
-                "<crate>+<feature>"
+                "<crate>.<feature>"
             };
             return Err(digest_error(format!(
                 "lane {lane} at {}: part {part} is no {shape} of one member of crates/",
@@ -1726,7 +1727,7 @@ impl Digester {
         Ok((made, feature))
     }
 
-    /// `_narrow`: the analysis of a part `<crate>+<feature>` of a lane of
+    /// `_narrow`: the analysis of a part `<crate>.<feature>` of a lane of
     /// [`runci_plan::INPUT_PARTED`], its whole analysis less what the part does not read: of the
     /// files of local packages, the crate's closure, and of the crate's own sources under `src/`,
     /// those [`doc_part_sources::selected`] names for the feature, or every one for a part
