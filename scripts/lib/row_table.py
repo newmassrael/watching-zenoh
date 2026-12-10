@@ -108,6 +108,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import difflib
+import hashlib
 import importlib
 import json
 import pathlib
@@ -316,6 +317,15 @@ def leg_name(leg: Leg) -> str:
     """The name a leg takes when it first appears: its package, its filter or `*`, and the
     `cksum` of its feature field, its tokens joined by commas in table order."""
     return f"{leg.package}:{leg.filter or '*'}:{cksum(','.join(leg.tokens).encode('utf-8')):08x}"
+
+
+def leg_part(name: str) -> str:
+    """The part of a lane parted by its table of legs (`runci_plan.LEG_TABLE_PARTED`) that runs the
+    leg `name` alone: its package and the first twelve hex digits of the SHA-256 of its name, a
+    word a unit's name holds (`runci_plan.PART_NAME`). A leg keeps its name when its rows change
+    (`new_leg_findings`), so it keeps its part, and the weight measured under it."""
+    package = name.split(":", 1)[0]
+    return f"{package}.{hashlib.sha256(name.encode('utf-8')).hexdigest()[:12]}"
 
 
 def new_leg_findings(base_names: set[str], listed: list[Leg], base: str) -> list[str]:
@@ -642,6 +652,14 @@ def selftest() -> int:
         else:
             expect(name, False, "it was read")
 
+    # Red if a leg's part is not its package and a hash of its whole name (two legs of one package
+    # would share one), or holds a word a unit's name may not.
+    part = leg_part("wz-capi-pico:key_ids::tests:::c6f801e4")
+    expect("a leg's part is its package and a hash of its name",
+           re.fullmatch(r"wz-capi-pico\.[0-9a-f]{12}", part) is not None
+           and part != leg_part("wz-capi-pico:key_ids::tests:::c6f801e5")
+           and part == "wz-capi-pico." + hashlib.sha256(b"wz-capi-pico:key_ids::tests:::c6f801e4").hexdigest()[:12],
+           part)
     good = ('# head\n\n"a" = "x \\"q\\" \\\\ y"\n"b" = ""\n\n# about c\n# more\n"c" = "z"\n')
     table = parse(good)
     # Red if a value is read without its escapes undone, or a comment leaves its row.

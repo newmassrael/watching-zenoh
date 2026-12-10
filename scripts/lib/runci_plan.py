@@ -466,6 +466,8 @@ PARTED_LANES: dict[str, tuple[str, list[str]]] = {
     "C1bzr": ("WZ_C1BZR_PART", ["python3", "scripts/lib/reduced_docs_gate.py", "parts"]),
     "C1bz": ("WZ_C1BZ_PART", ["python3", "scripts/lib/reduced_docs_gate.py", "parts", "--members"]),
     "C1ef": ("WZ_C1EF_PART", ["python3", "scripts/lib/each_feature.py", "parts"]),
+    "C1bnl": ("WZ_C1BNL_PART", ["python3", "scripts/lib/nondefault_legs.py", "parts",
+                                "--table", "scripts/lib/nondefault_test_legs.toml"]),
 }
 #: What a lister may not run: a plan runs confined, on a tree it cannot write (bx docs/rfc/0066), so a
 #: lister reads its parts and builds nothing, and `scripts/wz-verify.sh` builds its gate on every call.
@@ -490,13 +492,17 @@ LEG_PARTED = ("C0", "C1ay", "C1mc")
 #: The parted lanes whose part reads less of the tree than the lane run whole: a part of one is a
 #: crate and a feature (`<crate>.<feature>`), and its digest reads the crate's closure and, of the
 #: crate's own sources, those `doc_part_sources.py` selects for the feature (`lane_digest._narrow`).
-INPUT_PARTED = ("C1bzr", "C1bz", "C1ef")
+INPUT_PARTED = ("C1bzr", "C1bz", "C1ef", "C1bnl")
 #: What parts a crate from its feature in a part of `INPUT_PARTED`: a unit carries it (`UNIT_NAME`),
 #: a crate's name never holds it and a feature's name holds it only after the crate's.
 FEATURE_PART_SEP = "."
 #: The lanes of `INPUT_PARTED` whose part is a member alone (`<crate>`): it documents the crate in
 #: every set it declares, so its digest reads the crate's closure and every source of the crate.
 CRATE_PARTED = ("C1bz", "C1ef")
+#: The lanes of `INPUT_PARTED` whose part is one leg of the table of legs they run
+#: (`row_table.leg_part`): its key reads the leg's package closure and the leg's rows alone, so a
+#: change runs the legs whose inputs it moved (docs/design/test-fixtures.md, "A form leg is a unit").
+LEG_TABLE_PARTED = ("C1bnl",)
 #: What a leg-parted lane's function reads its part's legs from, after its part key.
 PART_LEGS_SUFFIX = "_LEGS"
 #: The suffix of a lane's part key that names the key of its narrowing (`tests_key`).
@@ -1367,6 +1373,11 @@ def selftest() -> int:
     # Red if a lane is parted by what it reads but has no lister (no unit would carry a part), or
     # by its legs too (the two would narrow one key twice).
     assert set(INPUT_PARTED) <= set(PARTED_LANES) and not set(INPUT_PARTED) & set(LEG_PARTED), INPUT_PARTED
+    cases += 1
+    # Red if a lane parted by its legs is not parted by what it reads (each part would key the whole
+    # table), or is parted by member too (its part names a leg, not a crate).
+    assert set(LEG_TABLE_PARTED) <= set(INPUT_PARTED) and not set(LEG_TABLE_PARTED) & set(CRATE_PARTED), \
+        LEG_TABLE_PARTED
     cases += 1
     # Red if a lister runs a build: the confined plan cannot write, and one such lister refuses
     # the plan of every lane.

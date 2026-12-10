@@ -202,8 +202,6 @@ crates/wz-capi-core/src/live_gets.rs::tests	pending	clock,thread	owed a move to 
 crates/wz-capi-core/src/scouting_node.rs::tests	pending	clock	owed a move to the simulated world (census 2026-12-10): time from the injected clock (the engine's now, a time base the test moves)
 crates/wz-capi-dissect/benches/live_keys_cost.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-dissect/src/lib.rs::tests	pending	clock	owed a move to the simulated world (census 2026-12-10): time from the injected clock (the engine's now, a time base the test moves)
-crates/wz-capi-dissect/src/tests/transport_build.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
-crates/wz-capi-dissect/src/tests/transport_layout.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-pico/src/connectivity.rs::history_tests	system	thread	the declaring thread's identity is the subject: a declare made on a thread of the host, joined, whose history must run on that thread, over sessions of the simulated world; the join orders every effect and the wait has no deadline, so no schedule or time reaches the verdict
 crates/wz-capi-pico/src/drive_mode.rs::tests	system	thread	the drive's thread is the subject: a second thread of the host, started and joined, asks for a step and a call and is refused as no drive thread; the join orders every effect, so neither schedule nor time reaches the verdict
 crates/wz-capi-pico/src/drive_mode.rs::world_tests	system	clock,thread	the drive's thread is the subject: sessions of the simulated world stepped by its turns, and a second thread of the host, started and joined, whose step and close are refused; the join orders every effect, so neither schedule nor time reaches the verdict
@@ -400,8 +398,6 @@ crates/wz-capture/benches/decode_cost.rs	pending	clock	census 2026-11-28: reache
 crates/wz-capture/benches/fields_row_cost.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capture/benches/row_facts_cost.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capture/src/selector_term_tests.rs	system	thread	the captures judged on as many threads as the host has cores, joined in the population's order so the verdict and its examples are one thread's: the host's cores fit the population into its job's time budget
-crates/wz-capture/src/transport_build_tests.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
-crates/wz-capture/src/transport_layout_json_tests.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-codegen-build/src/fixture.rs::tests	system	process	the door a test asks a fixture through runs the fixture program as a process of its own: that program's run and its answer are the subject; runs a process of its own
 crates/wz-codegen-build/tests/provenance.rs	pending	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-ext-pubsub/src/advanced_subscriber/host/tests.rs	system	clock,thread	a teardown made on one thread against a get's call or a reply's delivery running on another, met at barriers, and a call that must return run on a thread of its own: the host's threads meeting at the subscriber's machine and its teardown's wait are its subject; the clock is read by the sleeps of its polls for what another thread does (a retraction, a callback let go)
@@ -800,19 +796,14 @@ crates/wz-session-core/src/held_tick.rs::tests	system	thread	a stop made on one 
 crates/wz-session-core/src/interval_meter.rs::tests	system	thread	four threads observing one meter at once: messages stored behind the latest by the host's schedule are its subject
 crates/wz-session-core/src/linkstate_oam.rs::tests	system	thread	each codec call runs on a thread built with the stack it is bounded by and joined at once: the stack a thread is given is its subject, and no two threads run together
 crates/wz-session-core/src/multicast_rx.rs::held_table_tests	system	thread	a second thread reading the table under the lock the walk lets go of while it hands an event out: the read from another thread during a hand-out is its subject
-crates/wz-session-core/src/query_plane/tests.rs	pending	thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-session-core/src/row_link.rs::tests	system	thread	a send holding the face's place on another thread while the gate is retired: the retire against a send in flight on another thread is its subject
 crates/wz-session-core/src/send_gate.rs::tests	system	thread	a reader on another thread sees what was written before the gate opened: the ordering of the gate's atomics across threads is its subject
-crates/wz-session-core/src/session_tables/tests.rs	pending	thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-session-core/src/session_timers.rs::tests	system	thread	a due armed on one thread ends a wait read on another: the ordering of the bound's atomics across threads is its subject
 crates/wz-session-core/src/sn.rs::tests	system	thread	two judges of one channel on threads of their own at once: admissions racing on one baseline are its subject
-crates/wz-session-core/src/transport_compose/tests.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
-crates/wz-session-core/tests/it/files/session_slot_pool_deploy.rs	pending	process	census 2026-11-28: reached before the crate joined the gate
-crates/wz-session-core/tests/key_set_cost.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
+crates/wz-session-core/tests/it/files/session_slot_pool_deploy.rs	system	process	the repository's deploy validator, a Python program of the checkout, run to its exit on a deploy file: the validator's report is its subject; it reads files and no clock, socket or thread
+crates/wz-session-core/tests/key_set_cost.rs	system	clock	what a delivery costs on an open key table and on a closed one, in the host's time, printed for a person on a quiet host: the host's time is its subject; what it asserts (the subscribers fired, the allocations, exact on every host) reads no time
 crates/wz-session-core/benches/serde_numbers_cost.rs	system	clock	the cost of the serialization format per number, timed: the time the host takes is its subject; waits on or reads the wall clock
 crates/wz-session-core/src/counter.rs::tests	system	thread	counts raised from several threads at once and read from another: the threads sharing a count are its subject; runs threads of its own
-crates/wz-session-core/src/filter_verdicts.rs::prepared::tests	pending	thread	owed a model check: threads read the write filters' verdicts while the walk writes them; the model checker's threads (wz_host_sync::model), not the host's; runs threads of its own
-crates/wz-session-core/src/session_actions/bundle_tests.rs	pending	clock,thread	owed a model check: a send on a thread of its own judged within 200 ms of the wall clock; the model checker's threads and clock (wz_host_sync::model); waits on or reads the wall clock; runs threads of its own
 crates/wz-session-core/src/tx_ring.rs::tests	system	thread	a transmit ring written by a session's thread and drained by its link's: the two threads sharing the ring are its subject; runs threads of its own
 crates/wz-session-lwip/tests/tx_allocations.rs	pending	thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-session-mcu/src/admin_node.rs::tests	pending	socket	owed a move to the simulated world (census 2026-12-10): links from the simulated world's transport, no host socket

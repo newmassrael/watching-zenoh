@@ -1263,103 +1263,127 @@ fn a_slot_is_taken_again_only_after_its_last_call_and_a_kept_answer_never_names_
     );
 }
 
-/// With threads, deliveries through a kept answer race an undeclaration of the row it names:
-/// each delivery begins its row's call whole or not at all, none begins once the undeclaration is
-/// done, the row is let go of by the call that ends last, and a row declared meanwhile takes
-/// another slot while a call of the old one runs. Turned red by a kept answer read past an
-/// undeclaration, or a slot let go of, or taken again, while a call of it runs.
-#[cfg(not(feature = "key-set-closed"))]
+/// Deliveries through a kept answer on a thread of their own race an undeclaration of the row it
+/// names, and a declaration after it, in every schedule the model checker searches: each delivery
+/// begins its row's call whole or not at all, none begins once the undeclaration is done, the row
+/// is let go of by the call that ends last, and a row declared meanwhile takes another slot while a
+/// call of the old one runs. The CONTROL is that a call ran across the undeclaration in some of
+/// them. Turned red by a kept answer read past an undeclaration, or a slot let go of, or taken
+/// again, while a call of it runs (`CallLatch::retire`).
+#[cfg(all(feature = "model", not(feature = "key-set-closed")))]
 #[test]
 fn an_undeclaration_racing_deliveries_lets_each_begin_whole_or_not_at_all() {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use wz_host_sync::{model, spawn_fn, Mutex};
 
-    /// The tables, handed to the reading thread.
-    struct Shared(LatchedTables);
+    /// The tables, handed to the reading thread, with whether the row was undeclared and what the
+    /// reader heard, each under the lock the undeclaration is made under.
+    struct Shared {
+        tables: LatchedTables,
+        gone: bool,
+        heard: Vec<u32>,
+        after: usize,
+        released: usize,
+    }
     // SAFETY: every closure of these tables has a null context and a number for its call, so
     // nothing a row holds belongs to the thread that made it; the tables are reached only under
     // the mutex, and a call begun under it is ended by the thread that began it.
     unsafe impl Send for Shared {}
 
-    let mut tables = latched_tables();
-    let first = tables
-        .declare_subscriber("k", Locality::Any, KeyForm::default(), latched(1))
-        .unwrap();
-    let row = first.handle;
-    let shared = Arc::new(Mutex::new(Shared(tables)));
-    let undeclared = Arc::new(AtomicBool::new(false));
-    let rounds = Arc::new(AtomicUsize::new(0));
-    let reader = {
-        let shared = Arc::clone(&shared);
-        let undeclared = Arc::clone(&undeclared);
-        let rounds = Arc::clone(&rounds);
-        std::thread::spawn(move || {
-            let mut mark = crate::match_set::MatchEntry::NONE;
-            let (mut heard, mut after, mut released) = (Vec::new(), 0usize, 0usize);
-            for _ in 0..4000 {
-                let mut held = shared.lock().unwrap();
-                // Read under the lock the undeclaration is made under.
-                let gone = undeclared.load(Ordering::Acquire);
-                let mut calls = Vec::new();
-                crate::pubsub::LocalSubscribers::deliver_from_peer_marked(
-                    &mut held.0,
-                    "k",
-                    None,
-                    crate::link_restriction::FaceLink::UNNAMED,
-                    &mut mark,
-                    |_, row| calls.extend(begun_in_place(&row)),
-                );
-                drop(held);
-                rounds.fetch_add(1, Ordering::Release);
-                for call in calls {
-                    heard.push(call.call());
-                    if gone {
-                        after += 1;
-                    }
-                    if ended(call) {
-                        let mut held = shared.lock().unwrap();
-                        assert!(held.0.release_entity(DeclaredRow::of(row)).is_some());
-                        released += 1;
+    let across = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&across);
+    model::check(move || {
+        let mut tables = latched_tables();
+        let row = tables
+            .declare_subscriber("k", Locality::Any, KeyForm::default(), latched(1))
+            .unwrap()
+            .handle;
+        let shared = Arc::new(Mutex::new(Shared {
+            tables,
+            gone: false,
+            heard: Vec::new(),
+            after: 0,
+            released: 0,
+        }));
+        // The calls begun and not yet at their end, counted down before each ends: what reads one
+        // here reads a call that runs.
+        let running = Arc::new(AtomicUsize::new(0));
+        let reader = {
+            let (shared, running) = (Arc::clone(&shared), Arc::clone(&running));
+            spawn_fn(move || {
+                let mut mark = crate::match_set::MatchEntry::NONE;
+                for _ in 0..2 {
+                    let mut held = shared.lock();
+                    let gone = held.gone;
+                    let mut calls = Vec::new();
+                    crate::pubsub::LocalSubscribers::deliver_from_peer_marked(
+                        &mut held.tables,
+                        "k",
+                        None,
+                        crate::link_restriction::FaceLink::UNNAMED,
+                        &mut mark,
+                        |_, row| calls.extend(begun_in_place(&row)),
+                    );
+                    running.fetch_add(calls.len(), Ordering::SeqCst);
+                    drop(held);
+                    for call in calls {
+                        let heard = call.call();
+                        running.fetch_sub(1, Ordering::SeqCst);
+                        let last = ended(call);
+                        let mut held = shared.lock();
+                        held.heard.push(heard);
+                        held.after += usize::from(gone);
+                        if last {
+                            assert!(held.tables.release_entity(DeclaredRow::of(row)).is_some());
+                            held.released += 1;
+                        }
                     }
                 }
-            }
-            (heard, after, released)
-        })
-    };
-    // Let the reader deliver a while before the undeclaration races it.
-    while rounds.load(Ordering::Acquire) < 200 && !reader.is_finished() {
-        std::thread::yield_now();
-    }
-    let taken_at_once = {
-        let mut held = shared.lock().unwrap();
-        let undone = held.0.undeclare_subscriber(first.handle).expect("declared");
-        undeclared.store(true, Ordering::Release);
-        let second = held
-            .0
-            .declare_subscriber("other", Locality::Any, KeyForm::default(), latched(2))
-            .unwrap();
-        if held.0.subscribers().holds_slot(first.handle) {
-            assert_ne!(
-                second.handle.place(),
-                first.handle.place(),
-                "the slot of a running call is not taken"
+            })
+            .expect("a thread of the model")
+        };
+        let taken_at_once = {
+            let mut held = shared.lock();
+            let undone = held.tables.undeclare_subscriber(row).expect("declared");
+            let runs = running.load(Ordering::SeqCst) > 0;
+            counted.fetch_add(usize::from(runs), Ordering::SeqCst);
+            assert!(
+                !(runs && undone.taken.is_some()),
+                "the row of a running call is let go of"
             );
-        }
-        undone.taken.is_some()
-    };
-    let (heard, after, released) = reader.join().unwrap();
+            held.gone = true;
+            let second = held
+                .tables
+                .declare_subscriber("other", Locality::Any, KeyForm::default(), latched(2))
+                .unwrap();
+            if runs || held.tables.subscribers().holds_slot(row) {
+                assert_ne!(
+                    second.handle.place(),
+                    row.place(),
+                    "the slot of a running call is not taken"
+                );
+            }
+            undone.taken.is_some()
+        };
+        reader.join();
+        let held = shared.lock();
+        assert!(
+            held.heard.iter().all(|n| *n == 1),
+            "only the row on the key heard it"
+        );
+        assert_eq!(held.after, 0, "no call begun after the undeclaration");
+        assert_eq!(
+            held.released,
+            usize::from(!taken_at_once),
+            "the row is let go of once, by the undeclaration or by the last call"
+        );
+        assert!(!held.tables.subscribers().holds_slot(row));
+    });
     assert!(
-        heard.iter().all(|n| *n == 1),
-        "only the row on the key heard it"
+        across.load(Ordering::SeqCst) > 0,
+        "CONTROL: a schedule ran a call across the undeclaration"
     );
-    assert_eq!(after, 0, "no call begun after the undeclaration");
-    assert_eq!(
-        released,
-        usize::from(!taken_at_once),
-        "the row is let go of once, by the undeclaration or by the last call"
-    );
-    let held = shared.lock().unwrap();
-    assert!(!held.0.subscribers().holds_slot(first.handle));
 }
 
 #[test]
@@ -1633,66 +1657,70 @@ fn the_tables_one_call_walks_visit_what_their_lends_visit() {
 }
 
 /// A reader on another thread that reads a row's verdict while the session lets the row go and
-/// takes its slot again for rows that let everything through, over and over, reads the row's own
-/// verdict or none, never a later row's, and once it reads none it reads what the walk that let the
-/// row go was published after: the release of each word and the acquire of its read order them.
-/// Turned red by a word stored before the facts it answers for, or a read that does not compare
-/// the row's generation.
+/// takes its slot again for rows that let everything through reads the row's own verdict or none,
+/// never a later row's, and once it reads none it reads what the walk that let the row go was
+/// published after, in every schedule and every store each read may take that the model checker
+/// searches: the release of each word and the acquire of its read order them. The CONTROL is that
+/// both the row's own verdict and none were read among the runs. Turned red by a word stored
+/// before the facts it answers for, a word stored or read with no order, or a read that does not
+/// compare the row's generation.
+#[cfg(feature = "model")]
 #[test]
 fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
     use crate::filter_verdicts::{FilterVerdicts, RowVerdict};
-    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-    let mut tables = of_build::<Calls>();
-    tables.limit_to(&TableRows {
-        publishers: 1,
-        queriers: 0,
-        matching_listeners: 0,
-        key_listeners: 0,
-        ..rows()
-    });
-    let verdicts = FilterVerdicts::new();
-    let turns = AtomicU32::new(0);
-    let read = AtomicBool::new(false);
-    let done = AtomicBool::new(false);
-    let first = tables
-        .declare_write_filter(Plane::Subscribers, "held", false)
-        .unwrap()
-        .handle;
-    verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict {
-        holds_back: true,
-        ..RowVerdict::default()
-    });
-    std::thread::scope(|scope| {
-        let reader = scope.spawn(|| {
-            let (mut own, mut none) = (0u32, 0u32);
-            loop {
-                // One read more once the last walk is published: a reader scheduled late still
-                // reads past every turn.
-                let last = done.load(Ordering::Acquire);
-                match verdicts.holds_back(first) {
-                    Some(true) => own += 1,
-                    Some(false) => panic!("a later row's verdict was read through the first"),
-                    None => {
-                        assert!(
-                            turns.load(Ordering::Relaxed) >= 1,
-                            "the row read gone before the walk that let it go was published"
-                        );
-                        none += 1;
+    use std::sync::atomic::AtomicUsize as Seen;
+    use std::sync::Arc;
+    use wz_host_sync::atomic::{AtomicU32, Ordering};
+    use wz_host_sync::{model, spawn_fn};
+
+    let seen = Arc::new([Seen::new(0), Seen::new(0)]);
+    let counted = Arc::clone(&seen);
+    model::check(move || {
+        let mut tables = of_build::<Calls>();
+        tables.limit_to(&TableRows {
+            publishers: 1,
+            queriers: 0,
+            matching_listeners: 0,
+            key_listeners: 0,
+            ..rows()
+        });
+        let verdicts = Arc::new(FilterVerdicts::new());
+        let turns = Arc::new(AtomicU32::new(0));
+        let first = tables
+            .declare_write_filter(Plane::Subscribers, "held", false)
+            .unwrap()
+            .handle;
+        verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict {
+            holds_back: true,
+            ..RowVerdict::default()
+        });
+        let reader = {
+            let (verdicts, turns, seen) = (
+                Arc::clone(&verdicts),
+                Arc::clone(&turns),
+                Arc::clone(&counted),
+            );
+            spawn_fn(move || {
+                for _ in 0..2 {
+                    match verdicts.holds_back(first) {
+                        Some(true) => {
+                            seen[0].fetch_add(1, Ordering::Relaxed);
+                        }
+                        Some(false) => panic!("a later row's verdict was read through the first"),
+                        None => {
+                            assert!(
+                                turns.load(Ordering::Relaxed) >= 1,
+                                "the row read gone before the walk that let it go was published"
+                            );
+                            seen[1].fetch_add(1, Ordering::Relaxed);
+                        }
                     }
                 }
-                read.store(true, Ordering::Release);
-                if last {
-                    break;
-                }
-            }
-            (own, none)
-        });
-        // The turns begin once the reader has read the row, so its reads overlap them.
-        while !read.load(Ordering::Acquire) {
-            std::thread::yield_now();
-        }
+            })
+            .expect("a thread of the model")
+        };
         let mut row = first;
-        for turn in 1..=2_000u32 {
+        for turn in 1..=2u32 {
             assert!(tables.undeclare_write_filter_quietly(row).is_some());
             row = tables
                 .declare_write_filter(Plane::Subscribers, "open", false)
@@ -1701,17 +1729,18 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
             turns.store(turn, Ordering::Relaxed);
             verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict::default());
         }
-        done.store(true, Ordering::Release);
-        let (own, none) = reader
-            .join()
-            .expect("the reader read every verdict it was owed");
-        assert!(
-            own > 0,
-            "CONTROL: the reader read the row's own verdict first"
-        );
-        assert!(none > 0, "CONTROL: the reader read the row gone at last");
+        reader.join();
+        assert_eq!(verdicts.holds_back(first), None);
     });
-    assert_eq!(verdicts.holds_back(first), None);
+    let [own, none] = &*seen;
+    assert!(
+        own.load(std::sync::atomic::Ordering::Relaxed) > 0,
+        "CONTROL: a run read the row's own verdict"
+    );
+    assert!(
+        none.load(std::sync::atomic::Ordering::Relaxed) > 0,
+        "CONTROL: a run read the row gone"
+    );
 }
 
 /// A put through a write filter reads its whole way in the row's word: held back whatever it
