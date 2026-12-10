@@ -5642,9 +5642,10 @@
 "wz-session-core:link_life:::ee56a85f face-departures" = ""
 "wz-session-core:link_life:::ee56a85f session-unicast" = ""
 
-# The node at the far end of a message's link, carried by the views (`link-peer`): the module's
-# tests (`link_peer::`), which only that feature compiles.
-"wz-session-core:link_peer:::59875b29" = "wz-session-core|hook|link_peer::|"
+# The node at the far end of a message's link, carried by the views (`link-peer`): each view's
+# module of its tests (`link_peer_tests::`, in the sample, query and reply records and the held
+# reply), which only that feature compiles.
+"wz-session-core:link_peer:::59875b29" = "wz-session-core|hook|link_peer_tests::|"
 "wz-session-core:link_peer:::59875b29 link-peer" = ""
 
 # What became of each send of a get, link by link (`link-report`): the report's trait reached as

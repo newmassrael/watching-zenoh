@@ -278,6 +278,8 @@ mod group;
 #[cfg(feature = "group")]
 use group::GroupFaces;
 #[cfg(feature = "group")]
+pub(crate) use group::GROUP_CHAINS;
+#[cfg(feature = "group")]
 use group::{GroupFace, GroupPut};
 
 mod deliveries;
@@ -350,7 +352,7 @@ mod registry;
 mod open;
 #[cfg(feature = "udp-listen")]
 use open::PortsLent;
-use open::{lend_session, LentBeside};
+use open::{image_block_layout, lend_session, LentBeside};
 // Which faces an entity's set of links reaches, and the slot each face is numbered by.
 mod link_sets;
 // A publish to all of its faces or none (`atomic-tx`).
@@ -6529,6 +6531,11 @@ type LinkStage = ChosenStage<RouterLend<SessionReassembly, RouterPlace>, OwnStag
 #[cfg(not(feature = "reassembly-router"))]
 type LinkStage = OwnStage;
 
+/// The most chain buffers one link's stage claims of the session's pool at once, `None` where
+/// that grows: what the arena sums over the session's links (`crate::arena`'s pool of chains).
+pub(crate) const LINK_CHAINS: Option<usize> =
+    <LinkStage as wz_session_core::chain_staging::ChainClaims>::AT_ONCE;
+
 /// A hold of the session's send lock (`wz_send_lock`), let go of as it drops, its rank's mark
 /// after the lock: zenoh-pico's transmit lock of its transport
 /// (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `_z_mutex_t _mutex_tx;`), one
@@ -9591,9 +9598,10 @@ pub(crate) struct OpenHolds<'h> {
     pub(crate) rooms: usize,
     /// The ABI's places.
     pub(crate) held: &'h HeldPlaces,
-    /// The place of the sockets of the session's lookup, where the config looks its node up and
-    /// the open lays its plan out from the config (`DialFrom::LookedUp`): laid after the ABI's
-    /// places, where they hold none for it.
+    /// The place of the sockets of the session's lookup, where its dial role's walk looks its node
+    /// up (`DialFrom::LookedUp`): the config's own where the open lays its plan out from it, the
+    /// ABI's held one where a region's shape looks up, laid after the ABI's places; none for a
+    /// session that dials the endpoints its config lists.
     #[cfg(feature = "lookup-walk")]
     pub(crate) lookup: Option<core::alloc::Layout>,
     /// The span the session's runtime is placed in, where the arena holds it: a session whose
@@ -13716,7 +13724,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let holds = Self::open_holds(driver, &held, runtime);
         #[cfg(wz_on_use)]
         let holds = Self::open_holds(&held);
+        // The place of the lookup's sockets, where the shape's dial role's walk looks its node up.
+        #[cfg(feature = "lookup-walk")]
+        let holds = OpenHolds {
+            lookup: held.lookup_of(rows.shape()),
+            ..holds
+        };
         OpenRegion::laid(rows, &holds)
+    }
+
+    /// The layout of the block an open of this engine by `region` takes for its session's image: the
+    /// image, the rows the build sizes beside its state and the arena the region reserves, as the
+    /// open asks its memory for them. `None` past the address space. A `const fn`, so a build that
+    /// lays its images out in its static storage (`crate::arena::StaticBlocks`) sizes each block
+    /// by the layout the open asks for, when it is compiled. Where the tables take their memory at
+    /// their first row the image is its head alone.
+    pub const fn image_block_layout(region: &ShapeRegion) -> Option<core::alloc::Layout> {
+        match region.reserved_bytes() {
+            Some(reserved) => image_block_layout::<L, C, Abi>(reserved),
+            None => None,
+        }
     }
 
     /// The regions an open of this engine by them lays out no row for ([`OpenRegions`]): one for
@@ -13785,8 +13812,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             group_row: Self::GROUP_ROW_BYTES,
             #[cfg(wz_face_spans)]
             face_row: Self::FACE_ROW_BYTES,
-            // A region's places are its held places alone: the config's are laid by an open that
-            // lays its plan out from the config (`Self::from_config`).
+            // The lookup's place is a region's where its shape looks up (`Self::open_region_over`),
+            // and the config's where the open lays its plan out from it (`Self::from_config`).
             #[cfg(feature = "lookup-walk")]
             lookup: None,
         }

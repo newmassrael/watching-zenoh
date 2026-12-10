@@ -421,8 +421,80 @@ variable that may expand to any target), and a target named by a pattern leave e
 
 In C1ay the session core's legs run `--lib`, so a change to that crate's integration tests no
 longer reruns them, and the demo's build legs no longer read the demo's tests. A leg whose test
-arguments come through `WZ_TEST_ARGS` still reads every target, until the reader resolves
-those words.
+arguments come through `WZ_TEST_ARGS` (`scripts/lib/test_target.sh`) reads the test target of
+the file the `wz_test_args` before it names: the target `tests/<name>.rs` is, or the merged
+target whose `files/` holds `<name>.rs`. A conditional `wz_test_args`, one of another crate or
+one with a computed word leaves every target in.
+
+A call that compiles no target that links the package's dev-dependencies (`Ask.dev`) builds
+neither them nor the package's test-only code: `cargo build`, `check`, `clippy`, `doc` or `run`
+of the library and binaries, with no test, example or bench target and no test or bench profile.
+Its key leaves out the root's dev-dependencies (`feature_closure`) and reads the root as a
+dependency is read (`test_free`: no `tests`, `examples` or `benches`, no test-only module,
+each source without its test-only items). `cargo test` and `cargo bench` of any target, a
+profile the reader cannot read and every target leave both in.
+
+### Third step (design): the tests of a module
+
+A leg part is the smallest unit a plan selects today. Within one test target every test shares
+the target's compile closure, so the only finer distinction a key can make is the module file
+that defines a test (Ffile above): a change that touches only some module files of a target
+moves only the tests those files define. Everything else the target reads (its root, a module
+another file names, the library, a dependency, a fixture) moves every test of the target, as
+the leg's key does now.
+
+**Which module file is private to its tests.** Rust's privacy rule makes the narrowing sound
+without a build: an item that is not `pub` in any form (`pub`, `pub(crate)`, `pub(super)`,
+`pub(in ..)`) is visible only in its own module and that module's descendants. A module file F
+of a test target is *private* when:
+- it declares no item in a `pub` form;
+- it exports no macro: no `#[macro_export]` and no `#[macro_use]` on the `mod` that loads it, so
+  a `macro_rules!` in F reaches only F's own later text and F's children;
+- no kept file names it except by the one `mod` that loads it (`lane_graph` already lists the
+  strings, `#[path]` and `include!` targets a file names);
+- it is not the target's root.
+
+A change confined to private files P moves exactly the tests whose path starts with the module
+path of a file of P (`files::t::` for `tests/it/files/t.rs` under `tests/it/main.rs`). The
+prefix also covers F's descendants, which may name F's private items through `super`. A
+run-time read declared with `data("..")` in F, and a fixture asked for in F (K above), belong to
+F's tests when no other file of the closure names them, and to the whole target when another
+file does. A file that is not private, or a change of anything else the leg reads, falls back
+to the whole leg. The scanner is `lane_graph.rust_scan`; it gains the `pub`-form and macro reads,
+and its Rust port in `wz-plan` gains them too.
+
+**What a plan returns.** `plan_for_diff` returns a moved leg part as today. It also returns, for
+each one whose change is confined to private files, the module filters that narrow it:
+`(unit, package, target, [module path prefix])`. With no filter, the whole part runs. The
+part's own digest is unchanged, so every reader of today's units keeps working; the filters are
+an addition to the plan line (`tests` in `unit`), not another unit name. bx unit names stay
+`<lane>:<part>`.
+
+**Running only those tests.** `verify-once.sh` gives a narrowed part its filters through the
+environment, as it gives the part itself (`WZ_<LANE>_PART`): `WZ_<LANE>_PART_TESTS`, one
+`<package>|<target>|<prefix>` per line. `_runci_guarded_test` (`scripts/lib/guarded-test.sh`, judged by
+`scripts/lib/test_legs.py`), the one door every guarded leg goes through, appends the prefixes of its package and target to the
+libtest filter. A leg with a prefix that matches none of its tests is a decline, not a pass. The
+leg's own words (its features, `WZ_TEST_ARGS`) are unchanged, so the tests run in the leg's form.
+
+**Receipts.** Each test a narrowed run ran is recorded by the id `<unit> :: <name>`. <name> is
+the name `test_legs` already writes (`<package>|<target>|<test path>`), so the test records
+(`deploy/test-sets`), a test-case receipt and the red-verification lane's test-case rows name
+one test the same way. The key of a test-case receipt is the part's digest with every private
+file of P replaced by the file that defines the test (and its own `data` and fixture keys). A
+part is passed at a tree when its digest has a pass, or when every test its last whole run
+listed has a test-case pass at its own key. The second form is what lets a narrowed run stand
+for the part. A test the listing gains since that run has no receipt, so the part runs whole.
+
+**Order of work.**
+1. Privacy reading in `rust_scan` and `wz-plan`, red first on each rule.
+2. The filters in the plan line, with the existing part digest unchanged; `--plan` shows them.
+3. `WZ_<LANE>_PART_TESTS` in `_runci_guarded_test` and `test_legs`.
+4. Test-case receipts in `gate_ledger` and the second pass form.
+
+Until step 4 lands, a narrowed run is a speed-up only: its pass is not recorded as the part's.
+Steps 1 and 2 touch `lane_graph`, `lane_digest` and `wz-plan`. Steps 3 and 4 touch
+`test_legs`, `guarded-test.sh`, `verify-once.sh` and `gate_ledger`.
 
 ### How it fits the current pieces
 

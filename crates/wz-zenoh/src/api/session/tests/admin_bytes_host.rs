@@ -25,8 +25,8 @@
 use std::time::{Duration, Instant};
 
 use super::admin_bytes::{
-    client_config, declare_three, differs, holds_the_declarations, line_of, named,
-    one_byte_changed, router_config, space, EXPECTED,
+    client_config, declare_three, differs, expected, holds_the_declarations, line_of, named,
+    one_byte_changed, router_config, space,
 };
 use super::*;
 
@@ -73,11 +73,12 @@ fn a_router_answers_its_admin_space_in_the_bytes_of_the_tokio_engine() {
         std::thread::sleep(Duration::from_millis(200));
         text = answered(&router, &router_at);
     }
-    if let Some(difference) = differs(&text, EXPECTED) {
+    let expected = expected();
+    if let Some(difference) = differs(&text, &expected) {
         panic!("the router answered other bytes than the expected.\n{difference}");
     }
     assert!(
-        differs(&text, &one_byte_changed(EXPECTED)).is_some(),
+        differs(&text, &one_byte_changed(&expected)).is_some(),
         "CONTROL: one byte of the expected changed is judged other bytes"
     );
 }

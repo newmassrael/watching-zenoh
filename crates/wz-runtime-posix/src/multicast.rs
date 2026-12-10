@@ -2118,6 +2118,7 @@ mod tests {
     use core::ffi::c_int;
     // The tests open concrete sockets, whose datagram methods are the trait's; the code above
     // reaches them through the `MulticastSocket` bound alone.
+    #[cfg(feature = "group-destinations")]
     use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
     use wz_runtime_coop::udp_link::DatagramSocket;
 
