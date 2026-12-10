@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- The pico publication, publish-retry, publisher-settings and kept-query session tests run in the mock world on its own time base instead of a host loopback and wall-clock waits: a stream relay is judged by the bytes its program transport carried once the world rests, and a kept query's get waits on world time.
+'''
+changes = '''
+- 2dd929575a test(capi-pico): publication, publish_retry and publisher_settings session tests in the world
+- 2ebba38f07 test(capi-pico): kept_query tests in the world; World::let_go
+'''
+verification = '''
+- By bx: retry and settings 6, publication 3, kept_query 4 and world 12 passed; clippy -D warnings pico in three forms rc 0; 14 static gates; merge_keeps_parents_gate rc 0; feature_public_surface_census --check rc 0.
+'''
+carry = '''
+- The C1bnl census judges which non-default legs now carry the moved tests (hosted CI). 14 pico pending rows remain: pubsub (waits on atomics in the model), scout and multicast (the world needs datagrams), and the tests/ integration files.
+'''

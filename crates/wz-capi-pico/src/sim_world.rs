@@ -764,7 +764,7 @@ impl World {
     /// leaves the world at rest with `done` not holding moves the world's time to the soonest
     /// deadline of its sessions, as nothing but time can then bring `done` about. Asserts nothing,
     /// so a callback of the ABI, whose panic the call catches, may wait by it.
-    pub(crate) fn turn_until(&self, done: impl Fn() -> bool) -> bool {
+    pub(crate) fn turn_until(&self, mut done: impl FnMut() -> bool) -> bool {
         self.turning(|| {
             for _ in 0..TURNS {
                 if done() {
@@ -808,7 +808,7 @@ impl World {
 
     /// Turn the world until `what` holds; past [`TURNS`] passes the run stalled. A step of the
     /// world refused, or an open's turn that never came to rest, fails the test here too.
-    pub(crate) fn turns_until(&self, what: &str, done: impl Fn() -> bool) {
+    pub(crate) fn turns_until(&self, what: &str, done: impl FnMut() -> bool) {
         let reached = self.turn_until(done);
         let (refused, restless) = {
             let state = self.state();
@@ -830,14 +830,19 @@ impl World {
         unsafe { z_close(z_session_loan_mut(&mut *node.0), core::ptr::null()) }
     }
 
+    /// Let go of `node`'s session, which the turns step no more, while the world goes on.
+    pub(crate) fn let_go(&self, mut node: Node) {
+        let key = node.key();
+        self.state().stepped.retain(|&session| session != key);
+        // SAFETY: the session the open wrote, let go of once, here.
+        unsafe { z_session_drop(z_session_move(&mut *node.0)) };
+    }
+
     /// Let go of `nodes`, in order, then of the program's reference to every transport: each
     /// transport goes, and its call's context with it, once the sessions over it are gone.
     pub(crate) fn end(&self, nodes: impl IntoIterator<Item = Node>) {
-        for mut node in nodes {
-            let key = node.key();
-            self.state().stepped.retain(|&session| session != key);
-            // SAFETY: the session the open wrote, let go of once, here.
-            unsafe { z_session_drop(z_session_move(&mut *node.0)) };
+        for node in nodes {
+            self.let_go(node);
         }
         let transports = core::mem::take(&mut self.state().transports);
         for owned in transports {

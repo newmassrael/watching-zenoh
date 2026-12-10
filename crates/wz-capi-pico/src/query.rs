@@ -4202,26 +4202,28 @@ mod pooled_text_tests {
 /// ([`FIRST_KEEP_TAKES`]).
 #[cfg(all(
     test,
-    feature = "os-host",
     feature = "peer",
     feature = "query",
-    feature = "multi-thread"
+    feature = "queryable",
+    feature = "app-transport",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base"
 ))]
 mod kept_query_tests {
     use super::*;
     use core::sync::atomic::{AtomicUsize, Ordering};
     use std::ffi::CString;
     use std::sync::Mutex;
-    use std::time::{Duration, Instant};
 
-    use crate::session::{engine_held, listening_on_loopback, session_handle};
+    use crate::session::{engine_held, session_handle};
+    use crate::sim_world::World;
     use crate::{
-        z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_reply, z_closure_reply_move,
-        z_config_default, z_config_loan_mut, z_config_move, z_get, z_get_options_default,
-        z_get_options_t, z_loaned_reply_t, z_open, z_owned_bytes_t, z_owned_closure_reply_t,
-        z_owned_config_t, z_owned_session_t, z_reply_is_ok, z_session_drop, z_session_loan,
-        z_session_loan_mut, z_session_move, z_view_keyexpr_from_str, z_view_keyexpr_loan,
-        z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
+        z_bytes_copy_from_str, z_bytes_move, z_closure_reply, z_closure_reply_move, z_get,
+        z_get_options_default, z_get_options_t, z_loaned_reply_t, z_owned_bytes_t,
+        z_owned_closure_reply_t, z_reply_is_ok, z_session_loan, z_view_keyexpr_from_str,
+        z_view_keyexpr_loan, z_view_keyexpr_t,
     };
 
     use crate::test_heap::allocations;
@@ -4306,18 +4308,6 @@ mod kept_query_tests {
         asking.ended.store(true, Ordering::SeqCst);
     }
 
-    /// Wait until `done`, at most ten seconds; whether it came.
-    fn within_ten_seconds(done: impl Fn() -> bool) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !done() {
-            if Instant::now() >= deadline {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        true
-    }
-
     /// A payload of `text`.
     fn payload(text: &core::ffi::CStr) -> z_owned_bytes_t {
         // SAFETY: a zeroed payload is the null one, which the constructor overwrites.
@@ -4347,18 +4337,13 @@ mod kept_query_tests {
         // SAFETY: every pointer is to a live owned value of this frame, and `seen` outlives both
         // sessions, whose callbacks read it.
         unsafe {
-            let mut listener = listening_on_loopback();
+            let world = World::new();
+            let mut listener = world.listening();
             let engine = engine_held(
-                session_handle(z_session_loan(&listener)).expect("an open session has its handle"),
+                session_handle(z_session_loan(&*listener)).expect("an open session has its handle"),
             )
             .clone();
             let session = crate::session::EngineHold::downgrade(&engine);
-            let locator = engine
-                .listening()
-                .into_iter()
-                .next()
-                .expect("the listener is bound");
-            let locator = CString::new(locator).expect("a locator");
 
             let mut key: z_view_keyexpr_t = core::mem::zeroed();
             assert_eq!(z_view_keyexpr_from_str(&mut key, KEY.as_ptr()), Z_OK);
@@ -4372,7 +4357,7 @@ mod kept_query_tests {
             let mut queryable: z_owned_queryable_t = core::mem::zeroed();
             assert_eq!(
                 z_declare_queryable(
-                    z_session_loan(&listener),
+                    z_session_loan(&*listener),
                     &mut queryable,
                     z_view_keyexpr_loan(&key),
                     z_closure_query_move(&mut closure),
@@ -4381,30 +4366,16 @@ mod kept_query_tests {
                 Z_OK
             );
 
-            let mut config: z_owned_config_t = core::mem::zeroed();
-            assert_eq!(z_config_default(&mut config), Z_OK);
-            assert_eq!(
-                zp_config_insert(
-                    z_config_loan_mut(&mut config),
-                    Z_CONFIG_CONNECT_KEY,
-                    locator.as_ptr()
-                ),
-                Z_OK
-            );
-            let mut dialler: z_owned_session_t = core::mem::zeroed();
-            assert_eq!(
-                z_open(&mut dialler, z_config_move(&mut config), core::ptr::null()),
-                Z_OK
-            );
+            // The world rests after the dialler's open: the queryable's declaration has reached
+            // the dialler, so its first get reaches the queryable.
+            let mut dialler = world.dialling();
+            world.turns_to_rest();
 
-            // The dialler asks until a query reaches the queryable: the first may leave before
-            // the queryable's declaration reached it. Its gets ask for no consolidation, so a reply
-            // is handed on as it arrives: the default, latest, holds it to the get's end, which
-            // the kept query's Final holds back past the control. Their deadline lies past the
-            // control's wait, so a reply handed on only when its get ends fails the control.
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while seen.kept.lock().expect("an unpoisoned lock").is_none() {
-                assert!(Instant::now() < deadline, "no query reached the queryable");
+            // The dialler's get asks for no consolidation, so a reply is handed on as it arrives:
+            // the default, latest, holds it to the get's end, which the kept query's Final holds
+            // back past the control. Its deadline lies past the control's wait, so a reply handed
+            // on only when its get ends fails the control.
+            {
                 let mut reply: z_owned_closure_reply_t = core::mem::zeroed();
                 assert_eq!(
                     z_closure_reply(&mut reply, Some(heard), None, context),
@@ -4415,14 +4386,16 @@ mod kept_query_tests {
                 get.consolidation = crate::get::z_query_consolidation_none();
                 get.timeout_ms = 60_000;
                 let _ = z_get(
-                    z_session_loan(&dialler),
+                    z_session_loan(&*dialler),
                     z_view_keyexpr_loan(&key),
                     PARAMETERS.as_ptr(),
                     z_closure_reply_move(&mut reply),
                     &mut get,
                 );
-                std::thread::sleep(Duration::from_millis(50));
             }
+            world.turns_until("a query to reach the queryable", || {
+                seen.kept.lock().expect("an unpoisoned lock").is_some()
+            });
             let cloned = *seen.cloned.lock().expect("an unpoisoned lock");
             let (code, cloning) = cloned.expect("the callback cloned the query");
             assert_eq!(code, Z_OK);
@@ -4446,7 +4419,7 @@ mod kept_query_tests {
             });
             assert_eq!(answered, Z_OK, "CONTROL: the open session takes the reply");
             assert!(
-                within_ten_seconds(|| seen.replies.load(Ordering::SeqCst) >= 1),
+                world.turn_until(|| seen.replies.load(Ordering::SeqCst) >= 1),
                 "CONTROL: the reply reaches the asking session"
             );
 
@@ -4454,17 +4427,14 @@ mod kept_query_tests {
                 z_undeclare_queryable(z_queryable_move(&mut queryable)),
                 Z_OK
             );
-            assert_eq!(
-                z_close(z_session_loan_mut(&mut listener), core::ptr::null()),
-                Z_OK
-            );
+            assert_eq!(world.close(&mut listener), Z_OK);
             assert!(
                 session.upgrade().is_none(),
                 "closed, the session is reached by nothing"
             );
-            z_session_drop(z_session_move(&mut listener));
+            world.let_go(listener);
             assert!(
-                within_ten_seconds(|| crate::session::EngineHold::holders(&engine) == 1),
+                world.turn_until(|| crate::session::EngineHold::holders(&engine) == 1),
                 "the copy holds nothing of its session"
             );
             drop(engine);
@@ -4503,11 +4473,8 @@ mod kept_query_tests {
                 "a kept query takes no memory of the heap past its form's first keep"
             );
 
-            assert_eq!(
-                z_close(z_session_loan_mut(&mut dialler), core::ptr::null()),
-                Z_OK
-            );
-            z_session_drop(z_session_move(&mut dialler));
+            assert_eq!(world.close(&mut dialler), Z_OK);
+            world.end([dialler]);
         }
     }
 
@@ -4526,15 +4493,8 @@ mod kept_query_tests {
         // SAFETY: every pointer is to a live owned value of this frame, and `seen` and `asked`
         // outlive both sessions, whose callbacks read them.
         unsafe {
-            let mut listener = listening_on_loopback();
-            let locator = engine_held(
-                session_handle(z_session_loan(&listener)).expect("an open session has its handle"),
-            )
-            .listening()
-            .into_iter()
-            .next()
-            .expect("the listener is bound");
-            let locator = CString::new(locator).expect("a locator");
+            let world = World::new();
+            let mut listener = world.listening();
 
             let mut key: z_view_keyexpr_t = core::mem::zeroed();
             assert_eq!(z_view_keyexpr_from_str(&mut key, KEY.as_ptr()), Z_OK);
@@ -4548,7 +4508,7 @@ mod kept_query_tests {
             let mut queryable: z_owned_queryable_t = core::mem::zeroed();
             assert_eq!(
                 z_declare_queryable(
-                    z_session_loan(&listener),
+                    z_session_loan(&*listener),
                     &mut queryable,
                     z_view_keyexpr_loan(&key),
                     z_closure_query_move(&mut closure),
@@ -4557,27 +4517,13 @@ mod kept_query_tests {
                 Z_OK
             );
 
-            let mut config: z_owned_config_t = core::mem::zeroed();
-            assert_eq!(z_config_default(&mut config), Z_OK);
-            assert_eq!(
-                zp_config_insert(
-                    z_config_loan_mut(&mut config),
-                    Z_CONFIG_CONNECT_KEY,
-                    locator.as_ptr()
-                ),
-                Z_OK
-            );
-            let mut dialler: z_owned_session_t = core::mem::zeroed();
-            assert_eq!(
-                z_open(&mut dialler, z_config_move(&mut config), core::ptr::null()),
-                Z_OK
-            );
+            // The world rests after the dialler's open: the queryable's declaration has reached
+            // the dialler, so its first get reaches the queryable.
+            let mut dialler = world.dialling();
+            world.turns_to_rest();
 
-            // The dialler asks until a query reaches the queryable, each get under parameters that
-            // name it.
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while seen.kept.lock().expect("an unpoisoned lock").is_none() {
-                assert!(Instant::now() < deadline, "no query reached the queryable");
+            // The dialler asks once, under parameters that name the get.
+            {
                 let asking = Box::new(Asking::default());
                 let get_context = core::ptr::from_ref(&*asking).cast_mut().cast::<c_void>();
                 let named = CString::new(format!("n={}", asked.len())).expect("parameters");
@@ -4599,14 +4545,16 @@ mod kept_query_tests {
                 get.consolidation = crate::get::z_query_consolidation_none();
                 get.timeout_ms = 120_000;
                 let _ = z_get(
-                    z_session_loan(&dialler),
+                    z_session_loan(&*dialler),
                     z_view_keyexpr_loan(&key),
                     named.as_ptr(),
                     z_closure_reply_move(&mut reply),
                     &mut get,
                 );
-                std::thread::sleep(Duration::from_millis(50));
             }
+            world.turns_until("a query to reach the queryable", || {
+                seen.kept.lock().expect("an unpoisoned lock").is_some()
+            });
             let mut first = seen
                 .kept
                 .lock()
@@ -4643,17 +4591,17 @@ mod kept_query_tests {
                 Z_OK
             );
             assert!(
-                within_ten_seconds(|| asking.replies.load(Ordering::SeqCst) >= 1),
+                world.turn_until(|| asking.replies.load(Ordering::SeqCst) >= 1),
                 "CONTROL: the clone's reply reaches the get that asked"
             );
-            std::thread::sleep(Duration::from_millis(200));
+            world.turns_to_rest();
             assert!(
                 !asking.ended.load(Ordering::SeqCst),
                 "the get stays open while the clone holds the query"
             );
             z_query_drop(z_query_move(&mut clone));
             assert!(
-                within_ten_seconds(|| asking.ended.load(Ordering::SeqCst)),
+                world.turn_until(|| asking.ended.load(Ordering::SeqCst)),
                 "the last clone let go of, the Final ends the get"
             );
 
@@ -4662,12 +4610,9 @@ mod kept_query_tests {
                 Z_OK
             );
             for session in [&mut listener, &mut dialler] {
-                assert_eq!(
-                    z_close(z_session_loan_mut(session), core::ptr::null()),
-                    Z_OK
-                );
-                z_session_drop(z_session_move(session));
+                assert_eq!(world.close(session), Z_OK);
             }
+            world.end([listener, dialler]);
         }
     }
 
@@ -4687,15 +4632,8 @@ mod kept_query_tests {
         // SAFETY: every pointer is to a live owned value of this frame, and `seen` and `asked`
         // outlive both sessions, whose callbacks read them.
         unsafe {
-            let mut listener = listening_on_loopback();
-            let locator = engine_held(
-                session_handle(z_session_loan(&listener)).expect("an open session has its handle"),
-            )
-            .listening()
-            .into_iter()
-            .next()
-            .expect("the listener is bound");
-            let locator = CString::new(locator).expect("a locator");
+            let world = World::new();
+            let mut listener = world.listening();
 
             let mut key: z_view_keyexpr_t = core::mem::zeroed();
             assert_eq!(z_view_keyexpr_from_str(&mut key, KEY.as_ptr()), Z_OK);
@@ -4709,7 +4647,7 @@ mod kept_query_tests {
             let mut queryable: z_owned_queryable_t = core::mem::zeroed();
             assert_eq!(
                 z_declare_queryable(
-                    z_session_loan(&listener),
+                    z_session_loan(&*listener),
                     &mut queryable,
                     z_view_keyexpr_loan(&key),
                     z_closure_query_move(&mut closure),
@@ -4718,21 +4656,10 @@ mod kept_query_tests {
                 Z_OK
             );
 
-            let mut config: z_owned_config_t = core::mem::zeroed();
-            assert_eq!(z_config_default(&mut config), Z_OK);
-            assert_eq!(
-                zp_config_insert(
-                    z_config_loan_mut(&mut config),
-                    Z_CONFIG_CONNECT_KEY,
-                    locator.as_ptr()
-                ),
-                Z_OK
-            );
-            let mut dialler: z_owned_session_t = core::mem::zeroed();
-            assert_eq!(
-                z_open(&mut dialler, z_config_move(&mut config), core::ptr::null()),
-                Z_OK
-            );
+            // The world rests after the dialler's open: the queryable's declaration has reached
+            // the dialler, so its first get reaches the queryable.
+            let mut dialler = world.dialling();
+            world.turns_to_rest();
 
             // A latest get under parameters that name it, ended by its Final or by `timeout_ms`.
             let ask = |asked: &mut Vec<Box<Asking>>, timeout_ms: u64| {
@@ -4755,7 +4682,7 @@ mod kept_query_tests {
                 get.consolidation = crate::get::z_query_consolidation_latest();
                 get.timeout_ms = timeout_ms;
                 let _ = z_get(
-                    z_session_loan(&dialler),
+                    z_session_loan(&*dialler),
                     z_view_keyexpr_loan(&key),
                     named.as_ptr(),
                     z_closure_reply_move(&mut reply),
@@ -4796,18 +4723,16 @@ mod kept_query_tests {
                 (copy, get)
             };
 
-            // The dialler asks until a query reaches the queryable, with no deadline inside the
-            // test's waits: its Final, sent as the kept query is let go of, ends it.
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while seen.kept.lock().expect("an unpoisoned lock").is_none() {
-                assert!(Instant::now() < deadline, "no query reached the queryable");
-                ask(&mut asked, 120_000);
-                std::thread::sleep(Duration::from_millis(50));
-            }
+            // The dialler asks once, with a deadline past every turn the test waits: its Final,
+            // sent as the kept query is let go of, ends it.
+            ask(&mut asked, 120_000);
+            world.turns_until("a query to reach the queryable", || {
+                seen.kept.lock().expect("an unpoisoned lock").is_some()
+            });
             let (mut answered, get) = take_replied(&asked);
             z_query_drop(z_query_move(&mut answered));
             assert!(
-                within_ten_seconds(|| asked[get].ended.load(Ordering::SeqCst)),
+                world.turn_until(|| asked[get].ended.load(Ordering::SeqCst)),
                 "CONTROL: the Final ends the get"
             );
             assert_eq!(
@@ -4823,7 +4748,7 @@ mod kept_query_tests {
             let get = asked.len() - 1;
             let mut timed = loop {
                 assert!(
-                    within_ten_seconds(|| seen.kept.lock().expect("an unpoisoned lock").is_some()),
+                    world.turn_until(|| seen.kept.lock().expect("an unpoisoned lock").is_some()),
                     "the get's query reaches the queryable"
                 );
                 let (mut copy, of) = take_replied(&asked);
@@ -4833,7 +4758,7 @@ mod kept_query_tests {
                 z_query_drop(z_query_move(&mut copy));
             };
             assert!(
-                within_ten_seconds(|| asked[get].ended.load(Ordering::SeqCst)),
+                world.turn_until(|| asked[get].ended.load(Ordering::SeqCst)),
                 "the deadline ends the get"
             );
             let expected = match crate::session::opening_policy().held_replies_at_deadline() {
@@ -4852,12 +4777,9 @@ mod kept_query_tests {
                 Z_OK
             );
             for session in [&mut listener, &mut dialler] {
-                assert_eq!(
-                    z_close(z_session_loan_mut(session), core::ptr::null()),
-                    Z_OK
-                );
-                z_session_drop(z_session_move(session));
+                assert_eq!(world.close(session), Z_OK);
             }
+            world.end([listener, dialler]);
         }
     }
 
@@ -4887,15 +4809,8 @@ mod kept_query_tests {
         // SAFETY: every pointer is to a live owned value of this frame, and `seen` and `asked`
         // outlive both sessions, whose callbacks read them.
         unsafe {
-            let mut listener = listening_on_loopback();
-            let locator = engine_held(
-                session_handle(z_session_loan(&listener)).expect("an open session has its handle"),
-            )
-            .listening()
-            .into_iter()
-            .next()
-            .expect("the listener is bound");
-            let locator = CString::new(locator).expect("a locator");
+            let world = World::new();
+            let mut listener = world.listening();
 
             let mut key: z_view_keyexpr_t = core::mem::zeroed();
             assert_eq!(z_view_keyexpr_from_str(&mut key, KEY.as_ptr()), Z_OK);
@@ -4909,7 +4824,7 @@ mod kept_query_tests {
             let mut queryable: z_owned_queryable_t = core::mem::zeroed();
             assert_eq!(
                 z_declare_queryable(
-                    z_session_loan(&listener),
+                    z_session_loan(&*listener),
                     &mut queryable,
                     z_view_keyexpr_loan(&key),
                     z_closure_query_move(&mut closure),
@@ -4918,21 +4833,10 @@ mod kept_query_tests {
                 Z_OK
             );
 
-            let mut config: z_owned_config_t = core::mem::zeroed();
-            assert_eq!(z_config_default(&mut config), Z_OK);
-            assert_eq!(
-                zp_config_insert(
-                    z_config_loan_mut(&mut config),
-                    Z_CONFIG_CONNECT_KEY,
-                    locator.as_ptr()
-                ),
-                Z_OK
-            );
-            let mut dialler: z_owned_session_t = core::mem::zeroed();
-            assert_eq!(
-                z_open(&mut dialler, z_config_move(&mut config), core::ptr::null()),
-                Z_OK
-            );
+            // The world rests after the dialler's open: the queryable's declaration has reached
+            // the dialler, so its first get reaches the queryable.
+            let mut dialler = world.dialling();
+            world.turns_to_rest();
             // No deadline inside the test's waits, so only a Final or the undeclaration ends a get.
             let mut declared: z_querier_options_t = core::mem::zeroed();
             z_querier_options_default(&mut declared);
@@ -4940,7 +4844,7 @@ mod kept_query_tests {
             let mut querier: z_owned_querier_t = core::mem::zeroed();
             assert_eq!(
                 z_declare_querier(
-                    z_session_loan(&dialler),
+                    z_session_loan(&*dialler),
                     &mut querier,
                     z_view_keyexpr_loan(&key),
                     &mut declared,
@@ -4948,11 +4852,9 @@ mod kept_query_tests {
                 Z_OK
             );
 
-            // The querier asks until a query reaches the queryable, each get under parameters that
-            // name it and with a token of its own, which the program never cancels.
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while seen.kept.lock().expect("an unpoisoned lock").is_none() {
-                assert!(Instant::now() < deadline, "no query reached the queryable");
+            // The querier asks once, under parameters that name the get and with a token of its
+            // own, which the program never cancels.
+            {
                 let asking = Box::new(Asking::default());
                 let get_context = core::ptr::from_ref(&*asking).cast_mut().cast::<c_void>();
                 let named = CString::new(format!("n={}", asked.len())).expect("parameters");
@@ -4978,8 +4880,10 @@ mod kept_query_tests {
                     z_closure_reply_move(&mut reply),
                     &mut get,
                 );
-                std::thread::sleep(Duration::from_millis(50));
             }
+            world.turns_until("a query to reach the queryable", || {
+                seen.kept.lock().expect("an unpoisoned lock").is_some()
+            });
             let mut kept = seen
                 .kept
                 .lock()
@@ -4995,7 +4899,7 @@ mod kept_query_tests {
                 .and_then(|named| named.strip_prefix("n="))
                 .and_then(|index| index.parse().ok())
                 .expect("the kept query names its get");
-            std::thread::sleep(Duration::from_millis(200));
+            world.turns_to_rest();
             assert!(
                 !asked[get].ended.load(Ordering::SeqCst),
                 "CONTROL: the kept query holds its get open"
@@ -5016,12 +4920,9 @@ mod kept_query_tests {
                 Z_OK
             );
             for session in [&mut listener, &mut dialler] {
-                assert_eq!(
-                    z_close(z_session_loan_mut(session), core::ptr::null()),
-                    Z_OK
-                );
-                z_session_drop(z_session_move(session));
+                assert_eq!(world.close(session), Z_OK);
             }
+            world.end([listener, dialler]);
         }
     }
 }
