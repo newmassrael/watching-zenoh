@@ -1295,11 +1295,13 @@ impl Asked {
     }
 }
 
+/// Manifests' models, by each one's blob and the workspace manifest's.
+type Models = HashMap<(String, String), Option<Rc<FeatureModel>>>;
+
 thread_local! {
-    /// What [`feature_model`] reads of a manifest, by its blob and the workspace manifest's: each
-    /// leg of Layer C1bnl asks the manifests of its package's closure.
-    static MODELS: RefCell<HashMap<(String, String), Option<Rc<FeatureModel>>>> =
-        RefCell::new(HashMap::new());
+    /// What [`feature_model`] reads of a manifest: each leg of Layer C1bnl asks the manifests of
+    /// its package's closure.
+    static MODELS: RefCell<Models> = RefCell::new(HashMap::new());
 }
 
 /// `feature_model` of the manifest `path` of a tree, read once a blob ([`MODELS`]).
