@@ -4294,8 +4294,11 @@ impl<const N: usize, const BYTES: usize> ArenaMemory for StaticBlocks<N, BYTES> 
     }
 
     unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
-        let index = (base.as_ptr() as usize).saturating_sub(self.first() as usize)
-            / core::mem::size_of::<StaticBlock<BYTES>>();
+        // A block of no bytes is given for no reservation, so its index is never asked.
+        let index = (base.as_ptr() as usize)
+            .saturating_sub(self.first() as usize)
+            .checked_div(core::mem::size_of::<StaticBlock<BYTES>>())
+            .unwrap_or(N);
         // SAFETY: the caller's: `base` is the block `reserve` gave for `layout`, which nothing
         // uses after, so its used bytes are written back to zero before another takes it.
         unsafe { base.as_ptr().write_bytes(0, layout.size()) };
