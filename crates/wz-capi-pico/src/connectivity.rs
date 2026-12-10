@@ -3396,18 +3396,18 @@ mod told_tests {
     }
 
     /// A link's two ends are written into the strings handed out from the facts its row holds,
-    /// as the driver's ends write them, an end past a row's bound whole too.
+    /// as the driver's ends write them, an end whose locator is of the longest length a link is
+    /// admitted with whole too.
     ///
     /// # Control
     ///
     /// A door that writes the row's ends with another scheme, or writes none, reds the TCP
-    /// link's assertion; one that writes into the row's bound alone cuts the long name and reds
-    /// the pipe's.
+    /// link's assertion; one that holds a name of the bound in a shorter place reds the pipe's.
     #[test]
     fn a_links_ends_are_written_where_they_are_handed_out() {
         let local = core::net::SocketAddr::from(([10, 0, 0, 2], 40000));
         let peer = core::net::SocketAddr::from(([10, 0, 0, 1], 7447));
-        let long = "p".repeat(wz_session_core::caps::MAX_LOCATOR_LEN + 1);
+        let long = "p".repeat(wz_session_core::caps::MAX_LOCATOR_LEN - "unixpipe/".len());
         for lent in [
             LinkEnds::ip(LinkKind::Tcp, local, peer),
             LinkEnds::named(LinkKind::Unixpipe, "/tmp/a", &long),
@@ -3509,13 +3509,15 @@ mod told_tests {
         assert_eq!(held.0.src.as_bytes(), b"tcp/127.0.0.1:7447");
     }
 
-    /// A group's text longer than the bound of a locator is handed out whole: written on the stack
-    /// and, past the bound, again at its length. Turned red by a group's text cut at the bound, or
-    /// by a writer whose second pass writes other bytes than its first.
+    /// The text of a group whose endpoint is the longest a session joins one by is handed out
+    /// whole. Turned red by a place that holds a group's endpoint in fewer bytes than its join
+    /// takes.
     #[test]
-    fn a_groups_text_past_the_bound_is_written_whole() {
-        let iface = "i".repeat(wz_session_core::caps::MAX_LOCATOR_LEN);
-        let joined = format!("udp/224.0.0.224:7447#iface={iface}");
+    fn a_groups_text_of_the_bound_is_written_whole() {
+        let keys = "udp/224.0.0.224:7447#iface=";
+        let bound = wz_session_core::caps::MAX_GROUP_ENDPOINT_LEN;
+        let iface = "i".repeat(bound - keys.len());
+        let joined = format!("{keys}{iface}");
         let (member, texts) = member_of(&joined);
         let held = HeldLink(link_of_row(&member, &texts).expect("the test's heap"));
         assert_eq!(
@@ -3523,6 +3525,26 @@ mod told_tests {
             format!("udp/224.0.0.224:7447iface={iface}").as_bytes()
         );
         assert_eq!(held.0.dst.as_bytes(), b"udp/192.0.2.9:7447");
+    }
+
+    /// The longest endpoint a link is opened by is one its text holds whole, and one byte more is
+    /// refused where it is opened, so no link stands with a text its readers cannot be told.
+    /// Turned red by an open that takes a longer endpoint than a link's text holds, or by a place
+    /// of a link's text shorter than the longest an open takes.
+    #[cfg(feature = "link-tcp")]
+    #[test]
+    fn an_endpoint_past_what_a_links_text_holds_is_refused_where_it_is_opened() {
+        let bound = wz_session_core::caps::MAX_LOCATOR_LEN;
+        let endpoint = |len: usize| format!("tcp/{}:9000", "h".repeat(len - "tcp/:9000".len()));
+        let longest = endpoint(bound);
+        assert_eq!(crate::endpoint::checked_endpoint(&longest), Ok(()));
+        let (told, texts) = row(3, &longest);
+        let held = HeldLink(link_of_row(&told, &texts).expect("the test's heap"));
+        assert_eq!(held.0.src.as_bytes(), longest.as_bytes());
+        assert_eq!(
+            crate::endpoint::checked_endpoint(&endpoint(bound + 1)),
+            Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
+        );
     }
 
     /// A text, a link and a link's event the heap has no room for are refused as values: the text

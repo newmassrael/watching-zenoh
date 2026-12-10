@@ -5044,11 +5044,19 @@ pub enum OpenError {
     /// ([`wz_session_core::link::HeapRefused`]): the open is refused before its handshake, so
     /// nothing of the session reaches the wire.
     HeapRefused,
+    /// An end of the link has a locator longer than the readers of a session's links hold
+    /// (`MAX_LOCATOR_LEN`): the open is refused before its handshake, so nothing of the session
+    /// reaches the wire.
+    LocatorTooLong(wz_session_core::link::LocatorTooLong),
 }
 
-impl From<wz_session_core::link::HeapRefused> for OpenError {
-    fn from(_: wz_session_core::link::HeapRefused) -> Self {
-        Self::HeapRefused
+impl From<crate::session_glue::SessionNotMade> for OpenError {
+    fn from(refused: crate::session_glue::SessionNotMade) -> Self {
+        use crate::session_glue::SessionNotMade;
+        match refused {
+            SessionNotMade::HeapRefused => Self::HeapRefused,
+            SessionNotMade::LocatorTooLong(refused) => Self::LocatorTooLong(refused),
+        }
     }
 }
 

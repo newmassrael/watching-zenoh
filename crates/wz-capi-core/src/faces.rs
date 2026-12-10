@@ -3023,8 +3023,8 @@ impl Inner {
 pub enum PlaneRefused {
     /// The host had no entropy for the plane's cookie signing key.
     EntropyUnavailable,
-    /// The runtime had no room for the plane's action bundle.
-    HeapRefused,
+    /// The runtime made no action bundle for the plane.
+    NotMade(wz_runtime_tokio::session_glue::SessionNotMade),
 }
 
 impl From<wz_runtime_tokio::session_glue::EntropyUnavailable> for PlaneRefused {
@@ -3033,9 +3033,9 @@ impl From<wz_runtime_tokio::session_glue::EntropyUnavailable> for PlaneRefused {
     }
 }
 
-impl From<wz_session_core::link::HeapRefused> for PlaneRefused {
-    fn from(_: wz_session_core::link::HeapRefused) -> Self {
-        Self::HeapRefused
+impl From<wz_runtime_tokio::session_glue::SessionNotMade> for PlaneRefused {
+    fn from(refused: wz_runtime_tokio::session_glue::SessionNotMade) -> Self {
+        Self::NotMade(refused)
     }
 }
 

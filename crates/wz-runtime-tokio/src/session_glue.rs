@@ -385,6 +385,28 @@ pub type SessionActionsBinding<R = TokioRuntime, T = TokioTime> =
 // `R::Mutex<Option<PeerInitCaps>>` slot stays below (runtime-bound). DP3 leaf.
 pub use wz_session_core::peer_init_caps::PeerInitCaps;
 
+/// Why [`new_session_actions`] made no bundle over the link it was handed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionNotMade {
+    /// The runtime had no room for the bundle.
+    HeapRefused,
+    /// An end of the link has a locator longer than the readers of a session's links hold
+    /// ([`wz_session_core::link::LinkEnds::held_whole`]).
+    LocatorTooLong(wz_session_core::link::LocatorTooLong),
+}
+
+impl From<wz_session_core::link::HeapRefused> for SessionNotMade {
+    fn from(_: wz_session_core::link::HeapRefused) -> Self {
+        Self::HeapRefused
+    }
+}
+
+impl From<wz_session_core::link::LocatorTooLong> for SessionNotMade {
+    fn from(refused: wz_session_core::link::LocatorTooLong) -> Self {
+        Self::LocatorTooLong(refused)
+    }
+}
+
 /// chunk-5 — concrete `R = TokioRuntime` constructor for the session action
 /// bundle. The struct + its generic `new_generic` factory now live in
 /// `wz-session-core::session_actions`; an inherent `impl
@@ -405,14 +427,16 @@ pub use wz_session_core::peer_init_caps::PeerInitCaps;
 /// source ([`OsEntropy`], [`new_session_engine`]) and draws it at each InitAck, so no accept
 /// path can forget it.
 ///
-/// [`HeapRefused`](wz_session_core::link::HeapRefused) when the runtime has no room for the
-/// bundle, as every runtime answers ([`wz_session_core::link::WrapsActions::wrap_actions`]):
-/// the open that asked is refused.
+/// [`SessionNotMade`] when the runtime has no room for the bundle, as every runtime answers
+/// ([`wz_session_core::link::WrapsActions::wrap_actions`]), or when an end of `driver`'s link has
+/// a locator past the build's bound, which no reader of the session's links could be told: the open
+/// that asked is refused.
 pub fn new_session_actions<T: TimeSource>(
     driver: Arc<dyn BoxedLinkDriver + Send + Sync>,
     params: SessionInitParams,
     clock: T,
-) -> Result<Arc<SessionLinkActions<TokioRuntime, T>>, wz_session_core::link::HeapRefused> {
+) -> Result<Arc<SessionLinkActions<TokioRuntime, T>>, SessionNotMade> {
+    wz_session_core::link::LinkEndsText::ends_held_whole(&*driver)?;
     // R311ja — annotate `R = TokioRuntime` explicitly: `new_generic` now
     // returns the non-injective `R::ActionsHandle<T>` (this profile's `Arc`),
     // so neither the `Arc<dyn _>` driver arg nor the declared return type can
@@ -2501,6 +2525,46 @@ mod tests {
         ));
         adapter.close_blocking();
         assert_eq!(*sent.lock().unwrap(), vec![b"frame".to_vec()]);
+    }
+
+    /// A session is not made over a link an end of whose locator is past the build's bound, the
+    /// refusal naming its length, and is over one whose locators are of the bound (the CONTROL).
+    /// Turned red by a bundle made without asking the link for its ends
+    /// (`new_session_actions`'s `ends_held_whole`), whose readers would be told an end that is not
+    /// the link's.
+    #[test]
+    fn a_link_whose_end_is_past_the_bound_makes_no_session() {
+        struct Piped(String);
+        impl BoxedLinkDriver for Piped {
+            fn send_blocking(&self, _: &[u8], _: Reliability) -> LinkSendOutcome {
+                LinkSendOutcome::Sent
+            }
+            fn open_blocking(&self) {}
+            fn close_blocking(&self) {}
+            fn link_ends(&self) -> Option<wz_session_core::link::LinkEnds<'_>> {
+                Some(wz_session_core::link::LinkEnds::named(
+                    LinkKind::Unixpipe,
+                    "/tmp/p",
+                    &self.0,
+                ))
+            }
+        }
+        let bound = wz_session_core::caps::MAX_LOCATOR_LEN;
+        let made = |locator: usize| {
+            new_session_actions(
+                Arc::new(Piped("p".repeat(locator - "unixpipe/".len()))),
+                wz_runtime_tokio_test_support::fixture_session_init_params(),
+                TokioTime::new(),
+            )
+            .map(|_| ())
+        };
+        assert_eq!(made(bound), Ok(()), "CONTROL");
+        assert_eq!(
+            made(bound + 1),
+            Err(SessionNotMade::LocatorTooLong(
+                wz_session_core::link::LocatorTooLong { len: bound + 1 }
+            ))
+        );
     }
 
     /// A loop head reads the clock once: the reassembly sweep and the deadline are decided at one
