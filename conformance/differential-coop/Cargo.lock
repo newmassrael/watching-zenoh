@@ -3619,7 +3619,7 @@ dependencies = [
  "critical-section",
  "portable-atomic",
  "portable-atomic-util",
- "sce-portable-bytes",
+ "sce-forge-runtime",
  "wz-auth",
  "wz-heap",
  "wz-host-sync",
