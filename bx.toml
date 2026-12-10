@@ -293,7 +293,9 @@ path            = "~/.local/mn/{version}/bin/mnemosyne-cli"
 check           = "{version:8}"
 install         = "CARGO_HOME={scratch}/cargo cargo install --git https://github.com/newmassrael/mnemosyne --rev {version} --bin mnemosyne-cli --locked --root {prefix} mnemosyne-cli"
 prefix_file     = "bin/mnemosyne-cli"
-needed_by       = ["file-round", ".githooks/pre-commit", ".githooks/pre-push"]
+# Layers A4 and A5 read the store with it, and a run is given only the tools its command is
+# named in here (docs/rfc/0102, 5.3): without them a build machine runs A4 with no CLI on PATH.
+needed_by       = ["file-round", ".githooks/pre-commit", ".githooks/pre-push", "--layer A4", "--layer A5"]
 
 # THE PINNED ZIG the `abi-file` action writes the pico C ABI's baselines with
 # (scripts/lib/capi_abi_baseline_gate.py, docs/design/abi-revision-at-landing.md). A baseline is the
@@ -830,21 +832,6 @@ outputs = ["deploy/test-sets/*.txt", "deploy/test-sets/times/*.txt", "deploy/tes
 when = ["deploy/test-sets/pending/*.txt", "deploy/test-sets/pending/gone/*.txt",
         "deploy/test-sets/pending/times/*.txt"]
 
-# THE SHERIFF OF HOSTED REDS (docs/design/red-lifecycle.md 5) reads main's hosted runs, which no key
-# of the tree names, so it is no derivation of the landing: `[land] derive` no longer names it. It
-# stays declared for one landing more, because the integrator takes the derive list from main and
-# runs it against the candidate's declaration: an item that took the list entry and the action out
-# together would be refused by the list it removes. The next item removes the action.
-[actions.red-sheriff]
-run = "python3 -I scripts/lib/red_life.py --sheriff --apply"
-inputs = [
-    "deploy/red-lanes.json",
-    "deploy/quarantine.json",
-    ".github/workflows/**",
-    "scripts/lib/**",
-]
-outputs = ["deploy/red-lanes.json"]
-
 # THE SIZE REGISTER'S VIEW (scripts/lib/size_register_gate.py, "The view"): docs/size/README.md is
 # the register rendered, a function of deploy/size_register.toml alone, written whole on every
 # landing. A lane commits the register and never the view, so two lanes that change different rows
@@ -998,9 +985,10 @@ driver = "python3 scripts/lib/atomic_store_merge.py %O %A %B %P"
 paths  = ["deploy/tokio_exit_ratchet.json"]
 driver = "python3 scripts/lib/tokio_exit_ratchet.py --merge %O %A %B --marker-size=%L"
 
-# THE RED LANES FILE IS MERGED BY ITS ROWS. The landing's derive `red-sheriff` opens and closes the
-# rows of hosted reds in deploy/red-lanes.json, and an item names a row's owner or writes the fleet's
-# rows; the two meet there as a text conflict though no row conflicts. scripts/lib/red_lanes.py
+# THE RED LANES FILE IS MERGED BY ITS ROWS. The red sheriff (scripts/lib/red_life.py --sheriff
+# --land, a timer on a machine that reads GitHub) lands the rows of hosted reds in
+# deploy/red-lanes.json as an item of its own, and an item names a row's owner or writes the fleet's
+# rows; two such items meet there as a text conflict though no row conflicts. scripts/lib/red_lanes.py
 # --merge merges row by row: a row one side wrote or closed is that side's, a field both sides
 # changed differently refuses, which returns the item as a conflict (docs/design/red-lifecycle.md 5).
 # .gitattributes names the same driver as `wz-red-lanes` for a session's own clone.

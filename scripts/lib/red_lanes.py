@@ -9,8 +9,8 @@ postsubmit tier lives in the operator's notes, which have no store id.
 
 ## What a row is
 
-A unit red on main is a row here: one hosted CI judged red (`source: hosted`, written by the
-landing queue's derive action `red-sheriff`, `scripts/lib/red_life.py --sheriff`), or one the
+A unit red on main is a row here: one hosted CI judged red (`source: hosted`, landed by the red
+sheriff, `scripts/lib/red_life.py --sheriff --land`), or one the
 fleet's postsubmit tier confirmed red (two failures at one digest, `postsubmit.py`, "Flakes"),
 written by the clone that runs that tier for main (`git config wz.postsubmit-sheriff true`). Its
 life, from the run that saw it to the run that saw it go, is docs/design/red-lifecycle.md. While
@@ -100,7 +100,7 @@ Exit codes: 0 every row holds; 1 a rule failed; 2 usage.
 ## --merge BASE OURS THEIRS (the landing queue's merge driver)
 
 The file is merged row by row (`merge_texts`), as `[land.merge.red-lanes]` of bx.toml asks: an
-item that names an owner and the sheriff's derive that opens or closes rows meet in this file as a
+item that names an owner and the sheriff's item that opens or closes rows meet in this file as a
 text conflict though no row conflicts. A field both sides changed differently refuses, and the item
 is returned as a conflict.
 
@@ -125,10 +125,11 @@ import test_legs  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 RED_LANES = "deploy/red-lanes.json"
 SIZE_LEDGER = "deploy/size_ledger.json"
-ABOUT = ("The units the postsubmit tier confirmed red on main, each closing the landing queue to "
-         "the items that move it until a later tip passes it. Written only by the postsubmit "
-         "sheriff's clone; held by scripts/lib/red_lanes.py --check (Layer C0); read by pre-push "
-         "gate 0t from the merged tree.")
+ABOUT = ("The units red on main until a run sees them go: hosted CI's, landed by the red sheriff "
+         "(scripts/lib/red_life.py --sheriff --land), and the postsubmit tier's, written by its "
+         "sheriff's clone; a test case's row closes the landing queue to the items that move it. "
+         "Held by scripts/lib/red_lanes.py --check (Layer C0); read by pre-push gate 0t from the "
+         "merged tree; life and states in docs/design/red-lifecycle.md.")
 REQUIRED = ("lane", "digest", "tip", "culprit", "since")
 OPTIONAL = ("note", "owner", "source", "evidence")
 SOURCES = ("hosted", "postsubmit")
@@ -378,8 +379,8 @@ def merge_texts(base: str | None, ours: str | None, theirs: str | None) -> str:
     changed or removed is that side's; a row both sides changed is merged field by field, and a
     field both changed differently refuses (ValueError); a row one side removed and the other
     changed is removed, since a removed row is a red closed, and nothing of a closed red is kept.
-    The sheriff's note is the side's that changed it, or ours when both did: the landing's derive
-    writes it again."""
+    The sheriff's note is the side's that changed it, or ours when both did: the sheriff's next
+    reading writes it again."""
     sides = []
     for which, text in (("the ancestor's", base), ("our", ours), ("their", theirs)):
         rows, problems = load(text)
