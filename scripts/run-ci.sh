@@ -3375,6 +3375,12 @@ layer_c0_test_discipline() {
     # file changes, so the test is not run again on the change that can turn it red.
     _runci_leg runtime_read_gate.selftest -- bash scripts/wz-verify.sh runtime_read_gate --selftest
     _runci_leg runtime_read_gate --after runtime_read_gate.selftest -- bash scripts/wz-verify.sh runtime_read_gate
+    # A TOOL'S INSTALL READS ONLY WHAT ITS ENTRY LISTS. bx builds a tool of bx.toml from a copy
+    # holding its install_inputs alone, so an unlisted read, or one of a submodule, fails on the
+    # machine that builds the tool and nowhere before it.
+    _runci_leg tool_install_inputs_gate.selftest -- bash scripts/wz-verify.sh tool_install_inputs_gate --selftest
+    _runci_leg tool_install_inputs_gate --after tool_install_inputs_gate.selftest -- \
+        bash scripts/wz-verify.sh tool_install_inputs_gate
     # WHERE AND WHEN A BUILD RAN STAY OUT OF ITS BYTES (scripts/lib/build_normalization.py).
     # Every lane that holds a binary to a byte figure builds under that one rule: its
     # prefix maps (the order when one prefix starts with another, the refusals) and the
