@@ -138,21 +138,29 @@ so its form is stable and is changed only with the schema (`SCHEMA`):
 
 ### 4.4 Submodules: one store, fetched by the declaration
 
+- **What a placing reads**: of a submodule, the bytes of its manifests, locks, toolchain pins and
+  cargo configurations (`lane_graph.graph_file`), and the presence alone of the paths that decide
+  the targets cargo discovers, each placed empty (`gitlinks.place_graph`, for `cargo_tree` too):
+  cargo reads that they exist, not what they hold. A few blobs of `vendor/sce`, not thousands.
 - **One object store per machine**: `~/.cache/wz-gitlinks/store.git`, a bare repository holding
   every submodule commit the machine's clones lack; one remote per URL (named by the URL's hash),
   each fetched commit kept by a ref of its own namespace (`refs/wz-gitlinks/<remote>/<commit>`), so
   nothing prunes it and every later fetch offers it as a `have`: a new pin brings only what moved.
-  It is never a partial clone (no promisor remote), so no read of it fetches. A reader of the
-  projection reads it through `GIT_ALTERNATE_OBJECT_DIRECTORIES` beside the clone's own objects;
-  nothing is copied. The per-path repositories of the first fix are left unread and removed.
-- **Fetched by the declaration, in two bounded fetches per commit**: the commit's trees
-  (`--filter=blob:none`, negotiated by the store's refs), which give the key and the declared
-  paths' blob ids; then, only on a key the caches lack, the `CONTENT` blobs of the submodule in one
-  fetch of their ids. `PRESENCE` paths are placed empty: cargo reads that they exist, not what
-  they hold. A lazy fetch cannot happen: the store has no promisor, and each read is preceded by
-  `whole`-style check of exactly the blobs it reads (`rev-list --missing=print`).
-- A clone's own module repository is read first when it holds the commit with the declared
-  blobs, as today.
+  It is never a partial clone (a filtered fetch makes its remote a promisor, which the store
+  undoes at once), so no read of it fetches, and git never collects it on its own (`gc.auto 0`:
+  it holds commits without the blobs no placing reads, which a repack cannot pack). The placed
+  files are written below the unpacked tree, as before. The per-path repositories of the first fix
+  are left unread.
+- **Fetched by the declaration, in two bounded fetches per commit**: the commit and its trees
+  (`--depth=1 --filter=blob:none`, negotiated by the store's refs); then the blobs a placing reads
+  that the store lacks, by their ids, in one fetch made without negotiation (a host takes a `have`
+  for every object it reaches, so a negotiated fetch of blobs whose commit the store holds is sent
+  none). A commit the store holds costs nothing. Measured on the selftest's fixture: a first pin
+  is two fetches and six objects (the commit, four trees, the one manifest); a second pin that
+  moved the manifest is two fetches and four (the commit, the two trees that moved, the manifest).
+- A clone's own module repository is read first when it holds the commit's trees and the blobs a
+  placing reads (`gitlinks.readable`, asked with `rev-list --missing=print`, which fetches
+  nothing); a partial clone that lacks them is passed over.
 
 ### 4.5 Made once in the fleet
 
