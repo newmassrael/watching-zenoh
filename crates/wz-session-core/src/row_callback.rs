@@ -76,17 +76,17 @@ trait Word {
 /// The word where the target has an atomic read-modify-write of it: a call may end with no lock.
 #[cfg(target_has_atomic = "32")]
 #[derive(Debug, Default)]
-struct AtomicWord(core::sync::atomic::AtomicU32);
+struct AtomicWord(crate::atomic::AtomicU32);
 
 #[cfg(target_has_atomic = "32")]
 impl Word for AtomicWord {
     #[inline]
     fn load(&self) -> u32 {
-        self.0.load(core::sync::atomic::Ordering::Acquire)
+        self.0.load(crate::atomic::Ordering::Acquire)
     }
 
     fn update(&self, next: impl FnMut(u32) -> Option<u32>) -> Result<u32, u32> {
-        use core::sync::atomic::Ordering;
+        use crate::atomic::Ordering;
         self.0.try_update(Ordering::AcqRel, Ordering::Acquire, next)
     }
 }
@@ -208,7 +208,7 @@ impl CallLatch {
     /// No call running, not retired.
     pub const fn new() -> Self {
         #[cfg(target_has_atomic = "32")]
-        let word = AtomicWord(core::sync::atomic::AtomicU32::new(0));
+        let word = AtomicWord(crate::atomic::AtomicU32::new(0));
         #[cfg(not(target_has_atomic = "32"))]
         let word = HeldWord(core::cell::Cell::new(0));
         Self(Counter(word))

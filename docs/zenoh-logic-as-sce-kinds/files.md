@@ -1110,6 +1110,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/app_link_table/remainder.rs` | S12 | |
 | `crates/wz-session-core/src/app_transport.rs` | S12 | |
 | `crates/wz-session-core/src/ascii_split.rs` | S2 | |
+| `crates/wz-session-core/src/atomic.rs` | excluded: test | The crate's names for the atomics its modules share across threads: `core`'s, or `portable-atomic`'s `AtomicU32` on a core with no compare-and-swap, re-exported, and the model checker's (`wz-host-sync`) in a test build with `model`; no logic of its own. |
 | `crates/wz-session-core/src/atomic_tx.rs` | S1 | |
 | `crates/wz-session-core/src/atomic_update.rs` | S3 | |
 | `crates/wz-session-core/src/attachment.rs` | S2 | |

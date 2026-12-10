@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Search the thread races of the session core's tests with the model checker instead of waiting them out on a wall clock.
+'''
+changes = '''
+- feat(host-sync): Model fences and atomic pointers in the checker.
+- fix(wz-verify): Read a socket type's variant namesake as no socket.
+- test(session-core): Name a lock taken again instead of timing it.
+- test(session-core): Search the verdict and latch races in the model.
+- test(session-core): Search a held conduit's senders in the model.
+- test(session-core): Run the searches as one hook form.
+- fix(session-core): Read the test lock's address within the MSRV.
+- fix(host-sync): Name the model's update as the core now does.
+- fix(wz-verify): Tell a variant from a module's socket type.
+'''
+verification = '''
+- 9 named session-core tests and 12 model tests pass; the determinism gate passes over the whole tree; breaking the product code turns all four tests red.
+'''
+carry = '''
+- The runtime-coop rows still pending are next.
+'''
