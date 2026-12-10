@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Let a program open a session that starts later: zext_open_options_t gains start, ZEXT_OPEN_START_LATER leaves the session prepared with no link or task, zext_session_start opens its links as z_open would and starts the task the options asked, and a task asked before the start answers ZEXT_ERR_SESSION_NOT_STARTED.
+'''
+changes = '''
+- docs(open): Name the closed session's code as the headers spell it.
+- feat(open): Start a prepared session in a second step.
+- docs(design): Describe link-activation and the TLS memory pair.
+- feat(open): Hold a session's links to its read task's first run.
+- feat(policy): Declare link-activation and test each value.
+- feat(capi-pico): Give a node a slot of links by its zid.
+- docs(design): Name a peer by its zid in an entity's set of links.
+- fix(capi-pico): Adapt the doors of this branch to main.
+- feat(capi-pico): Read the id of the REQUEST a query came in.
+- feat(capi-pico): Read an encoding back as the text it was made from.
+- feat(capi-pico): Read the registered clock's time with no session.
+- feat(capi-pico): Tell a named locality from any other value.
+- docs(design): State four small zext doors a surface check asked for.
+'''
+verification = '''
+- Agent through bx: pico lib open_declared and result 13 passed, pico it session_task_door 9 passed (2 new start_later), coop held 1 passed; clippy -D warnings rc 0 for pico in that feature set and coop default; 14 static gates rc 0. The single-thread pico form, wz-capi-c and other coop forms are judged by hosted CI.
+'''
+carry = '''
+- PS (publication settings) follows in lane parsurf.
+'''
