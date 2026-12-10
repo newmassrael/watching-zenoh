@@ -1092,9 +1092,9 @@ pub trait RegionSet {
     }
 }
 
-/// Asked over as many regions as `R` holds: where `R` is an array the open is made for its
-/// number, so a build of one shape admits a session by one comparison of shapes and one of limits,
-/// and walks no list.
+/// Asked over as many regions as `R` holds: a build of one shape admits a session by one
+/// comparison of shapes and one of limits and walks no list; a set of several is walked by one
+/// body for every set ([`first_admitting`]).
 impl<R: AsRef<[Result<ShapeRegion, ArenaRefused>]> + ?Sized> RegionSet for OpenRegions<R> {
     #[inline]
     fn region_of(
@@ -1102,26 +1102,47 @@ impl<R: AsRef<[Result<ShapeRegion, ArenaRefused>]> + ?Sized> RegionSet for OpenR
         shape: PlanShape,
         limits: &SessionLimits,
     ) -> Result<&ShapeRegion, ArenaRefused> {
-        let mut first = None;
-        for held in self.regions.as_ref() {
-            let tried = match held {
-                Ok(region) => admit_shape(&region.shape, shape).map(|()| region),
-                Err(refused) => Err(*refused),
-            };
-            match tried {
-                Ok(region) => return admit_limits(&self.limits, limits).map(|()| region),
-                Err(refused) => {
-                    if first.is_none() {
-                        first = Some(refused);
-                    }
+        match self.regions.as_ref() {
+            [Ok(region)] => {
+                admit_shape(&region.shape, shape)?;
+                admit_limits(&self.limits, limits)?;
+                Ok(region)
+            }
+            regions => first_admitting(regions, &self.limits, shape, limits),
+        }
+    }
+}
+
+/// The first of `regions`, each laid out under `laid`, whose shape admits a session of `shape`,
+/// `limits` then held to `laid` ([`RegionSet::region_of`]). Out of line and over a slice: a
+/// build's regions are constants, and a walk made for their number is unrolled into a copy of the
+/// comparisons for each, folded against that region's shape.
+#[inline(never)]
+fn first_admitting<'r>(
+    regions: &'r [Result<ShapeRegion, ArenaRefused>],
+    laid: &SessionLimits,
+    shape: PlanShape,
+    limits: &SessionLimits,
+) -> Result<&'r ShapeRegion, ArenaRefused> {
+    let mut first = None;
+    for held in regions {
+        let tried = match held {
+            Ok(region) => admit_shape(&region.shape, shape).map(|()| region),
+            Err(refused) => Err(*refused),
+        };
+        match tried {
+            Ok(region) => return admit_limits(laid, limits).map(|()| region),
+            Err(refused) => {
+                if first.is_none() {
+                    first = Some(refused);
                 }
             }
         }
-        Err(first.unwrap_or(ArenaRefused::Limit {
-            limit: ArenaLimit::ShapeDiffersFromBuild,
-            why: UnlentRows::NoCeiling,
-        }))
     }
+    Err(first.unwrap_or(ArenaRefused::Limit {
+        limit: ArenaLimit::ShapeDiffersFromBuild,
+        why: UnlentRows::NoCeiling,
+    }))
 }
 
 impl RegionSet for OpenRegion {
