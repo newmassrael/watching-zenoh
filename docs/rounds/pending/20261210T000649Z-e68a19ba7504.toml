@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- The coop listen-host test counts a put's shared place in every form.
+'''
+changes = '''
+- e68a19ba75 test(coop): Count the shared place a put's leg holds in every form
+'''
+verification = '''
+- Send-lock form: bx check --tests and clippy --all-targets pass.
+'''
+carry = '''
+- none
+'''
