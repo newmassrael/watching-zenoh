@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- An ABI approver is a role: the owner or the owner's delegate.
+- Revisions 41 and 44 are restated by correction records, not edits.
+'''
+changes = '''
+- 2ee4a8c283 docs(abi): Name the approvers of revisions 41 and 44 by r
+- 1f3e17ee05 fix(abi): Hold every ABI approver to a role, never a sess
+'''
+verification = '''
+- abi_register selftest 180/180; baseline gate selftest passes.
+- With the new checks off, 9 register and 2 baseline arms go red.
+- abi_register --check and capi_abi_baseline_gate --check pass.
+'''
+carry = '''
+- The --restate subprocess path first runs in this landing filing.
+- Unlanded branches with a non-role approved_by are refused after this.
+'''
