@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- A face's snapshot is fixed-size and its constructors cannot fail; every bound is enforced where the value comes in: a locator past MAX_LOCATOR_LEN, a peer common name past LINK_COMMON_NAME_BYTES and max_links past MAX_FACE_LINKS are refused at their doors with text naming the CONFIG key to raise. Limits take one path: every bare-metal build gets the no-OS values (locator 64) however it is built, and one judge admits max_links for every engine.
+'''
+changes = '''
+- 60361453cc and 25 commits before: LinkSnapshot and FaceSnapshot fixed-size, refusals at the doors, census and parity rows, size test
+- c9341604a9 and 8 commits before: [limit.no_os] in wz-config.toml, Kconfig WZ_LIMITS_NO_OS, face_links::admit_max_links
+'''
+verification = '''
+- Clippy -D warnings and named tests on every crate touched in each form; wz_config --selftest 856/856 and --check rc 0; no_panic_gate --check rc 0; upstream_feature_census rc 0; merge_keeps_parents_gate rc 0; all static gates.
+'''
+carry = '''
+- LocatorText stays a String outside session-slot builds; seven stack-only enums carry allow(large_enum_variant). Image sizes (nostd, pdef, api and the MCU images) are measured after landing.
+'''
