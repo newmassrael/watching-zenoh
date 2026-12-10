@@ -7124,6 +7124,23 @@
       "carry_forward_bullets": [
         "None beyond the hosted run of this landing."
       ]
+    },
+    "Round 5136": {
+      "decision_summary": "Deal the C1cf members to its shards by their measured cost, the same plan C1cn and C1bnl use, so no shard falls under the budget floor while another runs three times as long.",
+      "changes_bullets": [
+        "fix(ci): Deal C1cf's members to its shards by their measured cost.",
+        "fix(runtime-tokio): Run the quic iface A/B where a device stands by lo.",
+        "fix(capi-coop): Expect a datagram longer than the buffer told cut."
+      ],
+      "verification_bullets": [
+        "Agent: 17 static gates rc 0 on 486fa1cb4c, one command each. Hand-computed deal of the measured costs gives 668 s per shard. Hosted CI judges after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None beyond the hosted run of this landing."
+      ]
     }
   },
   "inventory_entries": {
