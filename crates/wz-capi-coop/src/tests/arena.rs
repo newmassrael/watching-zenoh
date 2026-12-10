@@ -4189,6 +4189,78 @@ fn every_form_of_a_set_of_regions_admits_by_one_rule() {
     }
 }
 
+/// A set of several regions whose type states their number admits every session by the region,
+/// or the refusal, the same set read as a slice admits it by, the first region it admits a session
+/// of a shape in, a later one where an earlier refuses, and the first refusal where none admits.
+/// Turned red by a walk of a set of several that takes a later region over the first that admits
+/// it, or one that answers a later region's refusal over the first's.
+#[test]
+fn a_set_of_several_regions_admits_as_its_walk_over_a_slice() {
+    use crate::arena::{HeldPlaces, OpenRegions, PlanShape, RegionSet, ShapeRegion};
+
+    let client = |batch| {
+        Ok(PlanShape::dial_only(
+            caps::MAX_STATIC_CONNECT,
+            batch,
+            &SessionPolicy::defaults(),
+        ))
+    };
+    let sized = SimEngine::open_regions(
+        SessionLimits::BUILD,
+        [client(1024), Err(ArenaRefused::TooLarge), client(512)],
+        HeldPlaces::NONE,
+    );
+    let unsized_set: &OpenRegions = &sized;
+    let batch_of =
+        |admitted: Result<&ShapeRegion, ArenaRefused>| admitted.map(|region| region.shape().batch);
+    assert_eq!(
+        batch_of(sized.admitted(&dialer_client(1))),
+        Ok(1024),
+        "CONTROL: the first region admits a session of its shape"
+    );
+    assert_eq!(
+        batch_of(sized.admitted(&CoopConfig {
+            batch_size: 512,
+            ..dialer_client(1)
+        })),
+        Ok(512),
+        "a later region admits what the earlier ones refuse"
+    );
+    assert_eq!(
+        batch_of(sized.admitted(&CoopConfig {
+            batch_size: 256,
+            ..dialer_client(1)
+        })),
+        Err(ArenaRefused::Limit {
+            limit: ArenaLimit::ShapeDiffersFromBuild,
+            why: UnlentRows::NoCeiling,
+        }),
+        "refused under the first region's refusal, not the refused shape's"
+    );
+    let sessions = [
+        dialer_client(1),
+        dialer_client(caps::MAX_STATIC_CONNECT + 1),
+        CoopConfig {
+            batch_size: 512,
+            ..dialer_client(1)
+        },
+        CoopConfig {
+            batch_size: 256,
+            ..dialer_client(1)
+        },
+        CoopConfig {
+            limits: other_than_build(),
+            ..dialer_client(1)
+        },
+    ];
+    for config in &sessions {
+        assert_eq!(
+            batch_of(sized.admitted(config)),
+            batch_of(unsized_set.admitted(config))
+        );
+    }
+}
+
 /// An open handed a set of regions takes the region of its config's shape and reserves the plan
 /// that config lays out, and refuses a config of other limits before it dials; an open by the
 /// config's rows alone (`runtime-plan`) reserves the region's plan for the set's own config and
