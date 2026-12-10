@@ -5634,6 +5634,23 @@
       "carry_forward_bullets": [
         "lane_digest --check on main refuses C2 as opaque in presubmit and test-records moving a C0 selftest key (lane verifyinc)."
       ]
+    },
+    "Round 5052": {
+      "decision_summary": "- The dissect document's function list goes out under the key functions, with doors kept one revision as its retiring key; the header vocabulary is judged by capi_manual alone.",
+      "changes_bullets": [
+        "75e6d8b377 readable_surfaces revision 6 adds functions and retires doors",
+        "370d2fbd6d the header example names no function prefix",
+        "a323af77c3 abi_register check 8 is removed; capi_manual owns the header words"
+      ],
+      "verification_bullets": [
+        "wz-capture doc_revision tests 15 and wz-capi-dissect tests 8 pass; clippy -D warnings passes for both; abi_register selftest 201/201 and check pass; capi_manual selftest and check pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Revision 7 removes the doors key once revision 6 has shipped (lane hdrwords2)."
+      ]
     }
   },
   "inventory_entries": {
