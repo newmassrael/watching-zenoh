@@ -140,12 +140,12 @@ impl World {
     }
 
     /// Close `node`'s session and step it no more, keeping its handle for what a program asks
-    /// of a closed session; [`Self::release`] lets it go.
-    pub(crate) fn close_keeping(&self, node: &mut Node) {
+    /// of a closed session; [`Self::release`] lets it go. What `z_close` answered.
+    pub(crate) fn close_keeping(&self, node: &mut Node) -> ZResult {
         let key = node.key();
         self.stepped.borrow_mut().retain(|&at| at != key);
         // SAFETY: a session of the world's, on its drive thread, closed once.
-        unsafe { z_close(z_session_loan_mut(&mut *node.0), core::ptr::null()) };
+        unsafe { z_close(z_session_loan_mut(&mut *node.0), core::ptr::null()) }
     }
 
     /// Let go of `node`, a session [`Self::close_keeping`] closed.
@@ -222,6 +222,11 @@ impl World {
             self.turn();
         }
         assert!(done(), "STALL: {what}, {TURNS} turns on");
+    }
+
+    /// The program's time, in milliseconds.
+    pub(crate) fn now_ms(&self) -> u64 {
+        self.now.load(Ordering::SeqCst) / 1_000_000
     }
 
     /// Turn the world for `ms` of the program's time.
