@@ -573,6 +573,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/whatami.rs` | S7 | |
 | `crates/wz-capi-pico/src/write_filter.rs` | S7 | |
 | `crates/wz-capi-pico/src/zid.rs` | S7 | |
+| `crates/wz-capi-port/src/abi_places.rs` | S7 | |
 | `crates/wz-capi-port/src/answering.rs` | S7 | |
 | `crates/wz-capi-port/src/cancellation.rs` | S7 | |
 | `crates/wz-capi-port/src/column.rs` | S7 | |
