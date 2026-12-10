@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+The rust 1.100.0 pin (4ce85799ad) met the new lints in the default build only; the feature legs of C1pc, C1bd, C1bf, C1ar and C1g still failed clippy (needless_bool on cfg-split guards, manual_is_multiple_of, manual_noop_waker, manual_dangling_ptr, clone_on_copy, needless_range_loop, chunks_exact with a constant). C1ar also failed an unused CalledGuard import built without advanced-recovery, and C1g three tests sized to a 64-byte locator bound that 3c5414d583 raised to 270 and a Listener variant 8d287a21c9 added.
+'''
+changes = '''
+crates/wz-session-core, wz-capi-coop, wz-capi-pico, wz-runtime-tokio, wz-router-core, wz-platform, wz-ext-pubsub, tools/wz-verify/wz-corpus: each cfg-split bool has one body per build; is_multiple_of, Waker::noop, ptr::dangling, as_chunks; CalledGuard import gated; C1g tests sized by the build layout (cherry-picked d6549ea61c).
+'''
+verification = '''
+bx: Layer C1pc pass (653+34+5 tests, clippy legs), Layer C1bd pass (120+1+11 tests, four clippy legs), Layer C1ar pass (16 tests, clippy), Layer C1g pass (5557+11+2+1 tests, clippy legs). C1pc run-ci rc=1 came from the oracle store materialize step (EINTR in shutil.copytree), outside the lane, owned by the toolmem lane.
+'''
+carry = '''
+none
+'''

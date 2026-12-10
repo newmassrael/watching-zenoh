@@ -18243,7 +18243,7 @@ mod tests {
                 let larger = vec![0xFF; 16];
                 let mut round = 0usize;
                 while routing.load(Ordering::Acquire) {
-                    let members: &[Vec<u8>] = if round % 2 == 0 {
+                    let members: &[Vec<u8>] = if round.is_multiple_of(2) {
                         std::slice::from_ref(&larger)
                     } else {
                         &[]
@@ -27181,12 +27181,12 @@ mod tests {
     #[test]
     fn region_values_keep_their_order_inline_and_past_it() {
         let entry = |n: usize| {
-            let region = if n % 2 == 0 {
+            let region = if n.is_multiple_of(2) {
                 Region::North
             } else {
                 Region::Local
             };
-            (region, (n % 3 != 0).then_some(n as u32))
+            (region, (!n.is_multiple_of(3)).then_some(n as u32))
         };
         let mut values: RegionValues<u32> = RegionValues::default();
         assert!(values.as_slice().is_empty());

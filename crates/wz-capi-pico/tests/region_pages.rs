@@ -173,9 +173,10 @@ fn page_entries(start: usize, end: usize) -> Vec<u64> {
         .expect("the page map seeks to the range");
     let mut entries = vec![0u8; pages * 8];
     map.read_exact(&mut entries).expect("the page map reads");
-    entries
-        .chunks_exact(8)
-        .map(|entry| u64::from_le_bytes(entry.try_into().expect("eight bytes")))
+    let (words, _) = entries.as_chunks::<8>();
+    words
+        .iter()
+        .map(|entry| u64::from_le_bytes(*entry))
         .collect()
 }
 

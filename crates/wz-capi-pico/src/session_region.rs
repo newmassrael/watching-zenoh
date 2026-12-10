@@ -114,7 +114,7 @@ impl RegionHead {
         if base.is_null() {
             return Err(NotARegion::Null);
         }
-        if base as usize % ZEXT_SESSION_REGION_ALIGN != 0 {
+        if !(base as usize).is_multiple_of(ZEXT_SESSION_REGION_ALIGN) {
             return Err(NotARegion::Misaligned);
         }
         // SAFETY: the caller's: the head is the library's, aligned as the record is.

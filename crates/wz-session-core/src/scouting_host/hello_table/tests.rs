@@ -129,16 +129,24 @@ fn a_hello_past_the_count_is_refused_and_counted() {
 }
 
 /// The one edge a byte record moves: Hellos larger than a row fill the arena before its count, the
-/// one that does not fit is counted, and a smaller one that still fits after it is recorded.
-/// Turned red by a table that writes past its arena, or stops recording at the first refusal.
+/// one that does not fit is counted, and a smaller one that still fits after it is recorded. A
+/// row is the build's: its Hellos hold as many locators as a row's bytes hold whatever the build's
+/// `MAX_LOCATOR_LEN`. Turned red by a table that writes past its arena, or stops recording at the
+/// first refusal.
 #[test]
 fn a_hello_past_the_bytes_is_refused_and_counted() {
-    let locators: Vec<String> = (0..20)
-        .map(|k| alloc::format!("tcp/192.168.100.{k:03}:7447/{}", "x".repeat(40)))
+    let row = ARENA_BYTES / caps::MAX_SCOUT_HELLOS;
+    // Each locator's length fits the one byte the wire writes it in, and the Hello holds one past
+    // the locators with their lengths a row holds.
+    let tail = "x".repeat(100);
+    let per_locator = alloc::format!("tcp/192.168.100.000:7447/{tail}").len() + 1;
+    let locators: Vec<String> = (0..=row / per_locator)
+        .map(|k| alloc::format!("tcp/192.168.100.{k:03}:7447/{tail}"))
         .collect();
     let refs: Vec<&str> = locators.iter().map(String::as_str).collect();
     let large = |zid: u8| hello_wire(0, &[zid], &refs);
     let size = large(1).len();
+    assert!(size > row, "CONTROL: a Hello larger than a row");
     let arena = ARENA_BYTES;
     let fit = arena / size;
     assert!(
@@ -323,9 +331,10 @@ fn a_lookups_record_waits_past_a_hello_it_cannot_keep() {
     let mut record = FirstHello::new();
     assert!(!record.stage(&hello_wire(0, &[0x33], &[]), true));
     assert!(!record.stage(&hello_wire(0, &[0, 0], &["tcp/10.0.0.1:7447"]), true));
-    // Each locator's length fits the one byte the wire writes it in.
+    // Each locator's length fits the one byte the wire writes it in, and the Hello holds one past
+    // the locators with their lengths the record's bytes hold, whatever the build's bounds.
     let long = String::from("tcp/") + &"a".repeat(100) + ":7447";
-    let many = alloc::vec![long.as_str(); caps::SCOUT_HELLO_LOCATORS + 1];
+    let many = alloc::vec![long.as_str(); FIRST_HELLO_BYTES / (long.len() + 1) + 1];
     let too_long = hello_wire(0, &[0x34], &many);
     assert!(too_long.len() > FIRST_HELLO_BYTES);
     assert!(!record.stage(&too_long, true), "longer than the record");
