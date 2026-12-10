@@ -96,6 +96,10 @@ pub struct Search {
     pub stuck: Duration,
     /// The schedules sampled once the bounded search has ended, if any.
     pub sampled: Option<Sampled>,
+    /// Whether the bounded search runs: a scenario whose runs are long, with many threads woken
+    /// at one deadline, has more schedules within any bound than a search can make, and is
+    /// searched by its sampled runs alone.
+    pub bounded: bool,
 }
 
 impl Default for Search {
@@ -105,6 +109,7 @@ impl Default for Search {
             runs: RUNS,
             stuck: STUCK,
             sampled: None,
+            bounded: true,
         }
     }
 }
@@ -849,13 +854,14 @@ pub fn check(scenario: impl Fn() + Sync + Send + 'static) {
 pub fn check_with(search: Search, scenario: impl Fn() + Sync + Send + 'static) -> usize {
     let _one = SEARCHES.lock().unwrap_or_else(PoisonError::into_inner);
     let scenario: Arc<dyn Fn() + Sync + Send> = Arc::new(scenario);
-    if let (_, Err(failure)) = execute(&scenario, Vec::new(), None, search.stuck) {
+    let (first, outcome) = execute(&scenario, Vec::new(), None, search.stuck);
+    if let Err(failure) = outcome {
         panic!("{failure} (the first run, which makes what the process makes once)");
     }
     let mut replay = Vec::new();
-    let mut searched = None;
-    let mut span = 0;
-    for run in 1..=search.runs {
+    let mut searched = (!search.bounded).then_some(0);
+    let mut span = first.len();
+    for run in (1..=search.runs).take_while(|_| search.bounded) {
         let (decisions, outcome) = execute(&scenario, replay, None, search.stuck);
         if let Err(failure) = outcome {
             panic!("{failure} (run {run} of the search, {})", shown(&decisions));

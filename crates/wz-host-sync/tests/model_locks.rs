@@ -429,4 +429,32 @@ mod models {
         let orders: std::collections::BTreeSet<&Vec<u8>> = first.iter().collect();
         assert!(orders.len() > 1, "the sampled runs ran one schedule only");
     }
+
+    /// A search that is not bounded makes its sampled runs alone, and they still meet the lost
+    /// increment.
+    #[test]
+    #[should_panic(expected = "sampled run")]
+    fn a_search_of_sampled_runs_alone_meets_the_lost_increment() {
+        let search = model::Search {
+            bounded: false,
+            sampled: Some(model::Sampled {
+                seed: 0x5eed,
+                runs: 64,
+                depth: 2,
+            }),
+            ..model::Search::default()
+        };
+        model::check_with(search, lost_increment);
+    }
+
+    /// CONTROL of the one above: with no bounded search and no sampled run, a search makes none
+    /// past the first, so a scenario that fails only under another schedule passes.
+    #[test]
+    fn a_search_with_no_bound_and_no_sample_makes_no_run_past_the_first() {
+        let search = model::Search {
+            bounded: false,
+            ..model::Search::default()
+        };
+        assert_eq!(model::check_with(search, lost_increment), 0);
+    }
 }
