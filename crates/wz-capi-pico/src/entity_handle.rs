@@ -85,7 +85,7 @@ impl EntityHandle {
     #[cfg(any(
         feature = "unstable-api",
         feature = "link-set-reads",
-        all(test, feature = "peer")
+        all(test, feature = "peer", feature = "link-tcp")
     ))]
     pub(crate) fn row(&self) -> EntityRow {
         EntityRow::from_bits(self.row.get())

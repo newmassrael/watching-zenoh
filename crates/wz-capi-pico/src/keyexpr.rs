@@ -850,7 +850,7 @@ impl DeclaredKeyexpr {
     /// pico `_z_declared_keyexpr_declare`: a key whose declaration covers ALL
     /// of it on `shared`, sharing the caller's when it already does: [`Self::declare_on`] for no
     /// set, which the tests declare by.
-    #[cfg(all(test, feature = "peer"))]
+    #[cfg(all(test, feature = "peer", feature = "link-tcp"))]
     pub(crate) fn declare(
         shared: &crate::session::EngineHold,
         literal: &str,
