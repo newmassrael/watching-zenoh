@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- A gitlink the clone has no repository for is read from a per-user cache of its URL: the reader fetches that one commit (depth 1, blobs on read) from the address .gitmodules gives, keeps it under the user's cache and never writes the clone. A package clone that fills only some submodules is enough for a derivation; a fetch that fails is an unjudged result with its reason.
+'''
+changes = '''
+- 122ab3788d fix(gitlinks): read a gitlink the clone lacks from a cache of its URL
+'''
+verification = '''
+- gitlinks --selftest 9 cases including the red fixture (fails on the old code as the package session saw); dll_lanes and lane_verdicts --selftest rc 0; 16 static gates; a real fetch of vendor/freertos-kernel by sha in 7.4 s; merge_keeps_parents_gate rc 0.
+'''
+carry = '''
+- The package's dll pick is re-run once this lands.
+'''
