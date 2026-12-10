@@ -1254,11 +1254,13 @@ fn a_slot_is_taken_again_only_after_its_last_call_and_a_kept_answer_never_names_
 /// names, and a declaration after it, in every schedule the model checker searches: each delivery
 /// begins its row's call whole or not at all, none begins once the undeclaration is done, the row
 /// is let go of by the call that ends last, and a row declared meanwhile takes another slot while a
-/// call of the old one runs. Turned red by a kept answer read past an undeclaration, or a slot let
-/// go of, or taken again, while a call of it runs.
+/// call of the old one runs. The CONTROL is that a call ran across the undeclaration in some of
+/// them. Turned red by a kept answer read past an undeclaration, or a slot let go of, or taken
+/// again, while a call of it runs (`CallLatch::retire`).
 #[cfg(all(feature = "model", not(feature = "key-set-closed")))]
 #[test]
 fn an_undeclaration_racing_deliveries_lets_each_begin_whole_or_not_at_all() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use wz_host_sync::{model, spawn_fn, Mutex};
 
@@ -1276,7 +1278,9 @@ fn an_undeclaration_racing_deliveries_lets_each_begin_whole_or_not_at_all() {
     // the mutex, and a call begun under it is ended by the thread that began it.
     unsafe impl Send for Shared {}
 
-    model::check(|| {
+    let across = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&across);
+    model::check(move || {
         let mut tables = latched_tables();
         let row = tables
             .declare_subscriber("k", Locality::Any, KeyForm::default(), latched(1))
@@ -1289,8 +1293,11 @@ fn an_undeclaration_racing_deliveries_lets_each_begin_whole_or_not_at_all() {
             after: 0,
             released: 0,
         }));
+        // The calls begun and not yet at their end, counted down before each ends: what reads one
+        // here reads a call that runs.
+        let running = Arc::new(AtomicUsize::new(0));
         let reader = {
-            let shared = Arc::clone(&shared);
+            let (shared, running) = (Arc::clone(&shared), Arc::clone(&running));
             spawn_fn(move || {
                 let mut mark = crate::match_set::MatchEntry::NONE;
                 for _ in 0..2 {
@@ -1305,9 +1312,11 @@ fn an_undeclaration_racing_deliveries_lets_each_begin_whole_or_not_at_all() {
                         &mut mark,
                         |_, row| calls.extend(row.row().begin()),
                     );
+                    running.fetch_add(calls.len(), Ordering::SeqCst);
                     drop(held);
                     for call in calls {
                         let heard = call.call;
+                        running.fetch_sub(1, Ordering::SeqCst);
                         let last = ended::<CClosure<u32>>(call);
                         let mut held = shared.lock();
                         held.heard.push(heard);
@@ -1324,12 +1333,18 @@ fn an_undeclaration_racing_deliveries_lets_each_begin_whole_or_not_at_all() {
         let taken_at_once = {
             let mut held = shared.lock();
             let undone = held.tables.undeclare_subscriber(row).expect("declared");
+            let runs = running.load(Ordering::SeqCst) > 0;
+            counted.fetch_add(usize::from(runs), Ordering::SeqCst);
+            assert!(
+                !(runs && undone.taken.is_some()),
+                "the row of a running call is let go of"
+            );
             held.gone = true;
             let second = held
                 .tables
                 .declare_subscriber("other", Locality::Any, KeyForm::default(), latched(2))
                 .unwrap();
-            if held.tables.subscribers().holds_slot(row) {
+            if runs || held.tables.subscribers().holds_slot(row) {
                 assert_ne!(
                     second.handle.place(),
                     row.place(),
@@ -1352,6 +1367,10 @@ fn an_undeclaration_racing_deliveries_lets_each_begin_whole_or_not_at_all() {
         );
         assert!(!held.tables.subscribers().holds_slot(row));
     });
+    assert!(
+        across.load(Ordering::SeqCst) > 0,
+        "CONTROL: a schedule ran a call across the undeclaration"
+    );
 }
 
 #[test]

@@ -1756,7 +1756,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                         return Pushed::Written(Err(self.writer_gone(reliability, on.priority)));
                     }
                 }
-                core::hint::spin_loop();
+                crate::atomic::spin_loop();
                 continue;
             }
             if crate::runtime_cell::FlagCell::load(
@@ -1765,7 +1765,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             ) {
                 return Pushed::NotTaken;
             }
-            core::hint::spin_loop();
+            crate::atomic::spin_loop();
         }
     }
 

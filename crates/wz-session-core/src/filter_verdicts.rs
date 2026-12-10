@@ -1159,17 +1159,19 @@ mod prepared {
             let runs = check_with(search, move || {
                 let puts = Arc::new(PreparedPuts::<WORDS>::new());
                 let row = handle(1);
-                let first = (7, reached(1u64 << 40, &[1]));
-                let second = (9, reached(3, &[64 + 2]));
+                // Shared, as a thread's body holds few bytes.
+                let writes = Arc::new([(7, reached(1u64 << 40, &[1])), (9, reached(3, &[64 + 2]))]);
+                let [first, second] = &*writes;
                 puts.keep(row, KEY, head(first.0), params(None), &first.1);
                 let reader = {
                     let (puts, seen) = (Arc::clone(&puts), Arc::clone(&counted));
+                    let writes = Arc::clone(&writes);
                     wz_host_sync::spawn_fn(move || {
                         // SAFETY: `KEY` is static.
                         let read = unsafe { puts.read(row) }.map(|put| {
                             let (id, faces) = (put.head().id(), *put.reached());
                             assert!(
-                                (id, faces) == first || (id, faces) == second,
+                                writes.contains(&(id, faces)),
                                 "a head and faces of two writes: head {id}, mark {}",
                                 faces.as_of()
                             );
