@@ -7717,6 +7717,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5166": {
+      "decision_summary": "E12 failed because its size check measured the probe log placeholder \"<binary, 1570 bytes>\" (20 chars), not the gzipped metrics reply. The leg returns to pico: pico must see a gzip-headed reply, and the probe reads the document with compression=false.",
+      "changes_bullets": [
+        "crates/wz-integration-tests/tests/it/files/apfull_adminspace_pico_interop.rs: metrics leg read from pico as gzip; scripts/run-ci.sh comment updated."
+      ],
+      "verification_bullets": [
+        "bx -- env WZ_PICO_REQUIRE=1 bash scripts/run-ci.sh --layer E12: Layer E12 pass (335s), six tests listed, run and passed, including apfull_adminspace_plane_decoded_by_a_real_pico_z_get."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-23-adminspace"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
