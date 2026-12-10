@@ -94,7 +94,7 @@ typedef uint8_t zext_event_kind_t;
 
 /* How serious a record of the library's log is (zext_log_record_t's level),
  * and the least serious one zext_log_set_level hands on. Since revision
- * 31. */
+ * @abi-revision(zextlog-1207). */
 typedef uint8_t zext_log_level_t;
 #define ZEXT_LOG_LEVEL_OFF ((zext_log_level_t)0) /* no record */
 #define ZEXT_LOG_LEVEL_ERROR ((zext_log_level_t)1)
@@ -164,7 +164,7 @@ typedef struct zext_event_t {
  * on a 64-bit target, 20 on a 32-bit one. struct_size is the bytes the
  * library filled: a later revision appends members at the end, so a sink
  * reads a member only when it ends at or under struct_size. Since revision
- * 31. */
+ * @abi-revision(zextlog-1207). */
 typedef struct zext_log_record_t {
   size_t struct_size;     /* the bytes the library filled */
   zext_log_level_t level; /* ZEXT_LOG_LEVEL_ERROR to _TRACE */
@@ -187,7 +187,8 @@ typedef struct zext_log_record_t {
 /* The program's sink (zext_log_set_callback). write is required; drop may be
  * NULL. struct_size is sizeof(zext_log_sink_t) as the program's header
  * declares it (THE SIZE OF A TABLE, at zext_transport_new). A vtable: its
- * context comes first, as the receiver. Since revision 31. */
+ * context comes first, as the receiver. Since revision
+ * @abi-revision(zextlog-1207). */
 typedef struct zext_log_sink_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   void *context;
@@ -266,7 +267,7 @@ typedef z_result_t ZEXT_CALL zext_snapshot_source_fn(zext_resource_reading_t *ou
  * no clock registered, z_timestamp_new reads the system clock. A read runs
  * while the library holds the registry, so the release waits for it: read
  * makes and drops none of the library's objects. Since revision
- * 40.
+ * @abi-revision(process-instruments-hold-the-clock-registry).
  *
  * zext_clock_source_unregister removes a clock registered earlier; the
  * library then no longer calls it. Z_OK; Z_EINVAL for a handle that is not
@@ -308,7 +309,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_clock_report(zext_clock_event_t event);
  * answers ZEXT_ERR_PROCESS_NOT_OPEN, and one after the release, until a
  * next first object opens a new ring, ZEXT_ERR_PROCESS_RELEASED: nothing
  * is written or read, and a cursor does not move. Since revision
- * 40. */
+ * @abi-revision(process-instruments-opened-by-first-object). */
 #if defined(ZEXT_FEATURE_EVENT_RING) && ZEXT_FEATURE_EVENT_RING == 1
 /* Write an event. args is arg_count integers (NULL when 0); the log keeps as
  * many as the build allows. The time is the clock's now: the clocks the
@@ -386,14 +387,15 @@ ZEXT_API uint32_t ZEXT_CALL zext_event_get_dropped(void);
  * ZEXT_ERR_UNSUPPORTED for a struct_size past this library's table whose bytes
  * past it are not all zero, or when another logger of the process took the
  * library's log first; ZEXT_ERR_LOG_REENTERED from inside the sink's write or
- * drop. Nothing changed on an error. Since revision 31. */
+ * drop. Nothing changed on an error. Since revision
+ * @abi-revision(zextlog-1207). */
 ZEXT_API z_result_t ZEXT_CALL
 zext_log_set_callback(const zext_log_sink_t *sink);
 
 /* Hand on records at level and more serious ones; ZEXT_LOG_LEVEL_OFF hands
  * on none. Z_OK; Z_EINVAL for a level past ZEXT_LOG_LEVEL_TRACE;
  * ZEXT_ERR_LOG_REENTERED from inside the sink's write or drop. Nothing changed
- * on an error. Since revision 31. */
+ * on an error. Since revision @abi-revision(zextlog-1207). */
 ZEXT_API z_result_t ZEXT_CALL zext_log_set_level(zext_log_level_t level);
 #endif /* ZEXT_FEATURE_LOG_SINK */
 
@@ -482,7 +484,8 @@ zext_supervision_get_state(uint8_t checkpoint);
  * SNAPSHOT_HISTOGRAM_BUCKETS, and fewer where the runtime limits of the node
  * that took it stated fewer. The buckets keep one scale whatever their count,
  * the last holding every interval above it. A reader that takes its own count
- * for the record's is outside this contract. Since revision 40. */
+ * for the record's is outside this contract. Since revision
+ * @abi-revision(snapshot-states-its-bucket-count). */
 #if defined(ZEXT_FEATURE_RESOURCE_SNAPSHOT) && ZEXT_FEATURE_RESOURCE_SNAPSHOT == 1
 /* Set the source, or clear it with a NULL read. With none set, a snapshot is
  * still taken, with the message counts and no part of the platform's. The

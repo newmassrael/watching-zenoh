@@ -1810,8 +1810,8 @@ bool wz_capi_c_internal_time_base_check(
     const wz_capi_c_owned_time_base_t *this_);
 
 /* ------------------------------------------------------------------ *
- * Revision 27: A TRANSPORT THE PROGRAM SUPPLIES, THE APPLICATION'S
- * DRIVE AND ITS STEP.
+ * Revision @abi-revision(capi-c-program-transport-drive-step):
+ * A TRANSPORT THE PROGRAM SUPPLIES, THE APPLICATION'S DRIVE AND ITS STEP.
  *
  * In builds with the `app-transport`, `config-drive` and `session-step`
  * features, each OFF by default (zenoh-c has no such functions), on the

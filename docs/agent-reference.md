@@ -159,7 +159,7 @@ every landing"); bx installs `[land.merge.size-ledger]` the same way.
   The hook's gates are the one writer of main (0p), the queue's refs (0q),
   confidential vocabulary, home paths and identities (0/0b/0b2/0c), the schema
   and tool pins (1), no pending ABI record on main (1b), no gate header citing
-  `R<landing>` on main (1d) and workspace SSOT validation (2). Every other check runs on hosted CI on each push to main
+  `R<landing>` without its row of `deploy/gate-landings.toml` on main (1d) and workspace SSOT validation (2). Every other check runs on hosted CI on each push to main
   (owner, 2026-12-05); the opt-in extended sweep that ran them below a policy
   boundary was deleted as a second copy of hosted CI.
   The gate `hook_default_region_gate` (`scripts/wz-verify.sh`) holds the list: the checks every
