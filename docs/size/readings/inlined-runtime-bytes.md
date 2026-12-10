@@ -108,3 +108,39 @@ line, and is read only by measuring it.
   at no line above 90 B and are the pooled buffer, the handshake sieve, the ws link and the forms of
   the receive buffer, work zenoh-pico does not do; `LinkSupervisor`'s 4,785 B are its methods
   inlined into 30 bodies, which moving the layer does not remove (`docs/design/e2-one-read-turn.md` section 2.2).
+
+## 6. The steps, read on main `66025eb6bf` (lane sz-dleft-1210, 2026-12-10)
+
+Read by the source at that commit, not by a build.
+
+**R1.** The links' wait is asked in milliseconds (`wz_runtime_coop::faces::LinkWaits::wait` and
+`wait_ready`, `timeout_ms: u32`; `IdleWait::Input`'s `ms`), while every due the read waits for is
+on the session's clock in microseconds (`wz_session_core::session_timers`). So each place that hands
+a due to a wait divides it: the engine's wait bounds (`crates/wz-capi-coop/src/engine.rs`, six
+`div_ceil(1000)` sites: the faces' due, the session's due, the timers' bound, a sleep), the kept
+wait (`engine/direct.rs` @ `fn kept_wait_ms`), a room's wait (`engine/room_wait.rs`), the life's
+look (`crates/wz-session-core/src/link_life.rs`); and the operating system's wait then reads the
+milliseconds back where it takes microseconds or a `timespec`. The structure: the wait is asked in
+microseconds from the due to the one call that waits, which makes the one conversion to the
+system's unit (`poll`'s milliseconds in `crates/wz-runtime-posix/src/net.rs` @ `fn poll_on`, the
+Zephyr and Windows waits, the stand-ins of the tests); a program's bound in milliseconds
+(`step_once(most_ms)`) is converted once where it enters.
+
+| step | change | test, red when | estimate (api) |
+|---|---|---|---|
+| R1a | `LinkWaits::wait` and `wait_ready` and `IdleWait` carry microseconds; each implementor converts once at its system call | a wait handed 1,500 µs asks its system for 2 ms and one handed 999 µs for 1 ms, never 0 (red when the conversion rounds down: a due under a millisecond would be polled at once, again and again); the implementors' tests restated in microseconds | 0 to 1,682 (the lines whole, section 3) |
+| R1b | the engine's and the life's bounds handed on in microseconds: the `div_ceil(1000)` sites of the read path go | `a_message_reads_no_clock` and the wait tests of `wz-capi-coop` unchanged; a test that the wait the read asks equals the earliest due in microseconds (red when a bound is rounded to a millisecond on the way) | as R1a, the two together |
+
+**R2.** A refusal is a type of its layer and is converted at each `?` that crosses into the next
+(section 3). The step is taken where the layer below has no reader of its kind but the conversion:
+read crate by crate (`map_err` sites whose target's variant no caller matches), starting where the
+reading put the most (`PosixNetError` into `LinkOpenError` into the engine's `OpenError` into the
+door's code), each crate's conversions one commit.
+
+| step | change | test, red when | estimate (api) |
+|---|---|---|---|
+| R2a | the link layer's refusals answer the door's code where no caller reads their kind | the open's refusal tests read the same code at the door (red when a kind a caller read is folded away: that caller's test) | 0 to 1,500 |
+| R2b | the engine's and the doors' conversions that rewrap a refusal no caller reads | as R2a | 0 to 2,315 |
+
+Order: S1-4 (`docs/size/steps/s1-link-life-owner.md`), then R1, since both write the read's
+wait; R2 after R1.

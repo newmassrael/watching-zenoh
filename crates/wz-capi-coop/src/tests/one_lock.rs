@@ -139,30 +139,23 @@ mod rows {
     use wz_session_core::key_arena::{KeyArena, KeyRef, KeySpace};
     use wz_session_core::limits::SessionLimits;
     use wz_session_core::reliability::Reliability;
-    use wz_session_core::row_callback::RowCallback;
     use wz_session_core::sample::{QosLevel, SampleKind, SourceInfo};
     use wz_session_core::sink::SampleRef;
 
-    use crate::engine::{CallEnd, SubscriberCall, SubscriberRow};
+    use crate::engine::SubscriberRow;
 
-    /// A subscriber's row handing what it hears to `sink`, the timestamp shown when `expose`,
-    /// boxed so it lies where it is while a call of it runs.
-    fn row(sink: SubscriberSink, expose: bool) -> Box<SubscriberRow<wz_capi_port::PortCallbacks>> {
-        Box::new(SubscriberRow::<wz_capi_port::PortCallbacks>::new(
+    /// A subscriber's row handing what it hears to `sink`, the timestamp shown when `expose`.
+    fn row(sink: SubscriberSink, expose: bool) -> SubscriberRow<wz_capi_port::PortCallbacks> {
+        SubscriberRow::<wz_capi_port::PortCallbacks>::new(
             WireKey::literal().into_anchor(),
             sink,
             expose,
-        ))
+        )
     }
 
-    /// Hand `sample` to `row` by a call begun as the session's dispatch begins one, and end it.
+    /// Hand `sample` to `row` as the session's dispatch hands it to a subscriber's row.
     fn hand(row: &SubscriberRow<wz_capi_port::PortCallbacks>, sample: &SampleRef<'_>) {
-        let call = SubscriberCall::new(row.begin().expect("a live row begins a call"));
-        call.hand_pinned(sample);
-        assert!(
-            matches!(call.end(), CallEnd::Running),
-            "the row is not undeclared"
-        );
+        row.hand(sample);
     }
 
     /// A put whose payload, attachment, encoding schema and timestamp id lie in `datagram` (its

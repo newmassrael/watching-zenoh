@@ -5,7 +5,8 @@
 //!
 //! On `x86_64-pc-windows-msvc` and `i686-pc-windows-msvc` the compiler's own code calls what it
 //! expects of the C runtime: the memory functions (`memcpy`, `memmove`, `memset`, `memcmp`) and
-//! `strlen`, which `core` reads a C string with, the floating remainder `fmod` (and `fmodf` on x64)
+//! `strlen`, which `core` reads a C string with, `wcslen`, which the compiler makes of a loop over
+//! 16-bit units to a zero one (a Windows text), the floating remainder `fmod` (and `fmodf` on x64)
 //! a float's `%` is, the stack probe `__chkstk`, the `_fltused`
 //! marker an object that uses floating point names, the DLL's entry `_DllMainCRTStartup`, the
 //! language handler `__CxxFrameHandler3` the prebuilt `core`'s unwind tables name, and on x86 the

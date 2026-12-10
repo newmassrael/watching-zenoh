@@ -1453,7 +1453,7 @@ pub struct z_moved_queryable_t {
 }
 
 impl z_owned_queryable_t {
-    #[cfg(all(test, feature = "peer"))]
+    #[cfg(all(test, feature = "peer", feature = "link-tcp"))]
     #[inline]
     fn null_value() -> Self {
         Self {
@@ -3854,6 +3854,7 @@ mod tests {
     /// declaration outlives the undeclaration.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_queryables_lent_key_is_the_sessions_record_and_a_copy_holds_its_declaration() {
         use crate::abi::z_owned_keyexpr_t;
         use crate::keyexpr::{z_keyexpr_clone, z_keyexpr_drop, z_keyexpr_loan, z_keyexpr_move};
@@ -3954,7 +3955,7 @@ mod tests {
     /// Declare queryables on `key` with closures that call nothing until the session refuses one,
     /// which is answered with the want of room: the session's queryable rows, all held, handed back
     /// to be let go of.
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "link-tcp"))]
     fn fill_the_queryable_rows(
         session: &crate::session::z_owned_session_t,
         key: &z_loaned_keyexpr_t,
@@ -3991,7 +3992,7 @@ mod tests {
     }
 
     /// Let go of every queryable `held` holds.
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "link-tcp"))]
     fn let_go_of_queryables(held: Vec<z_owned_queryable_t>) {
         for mut queryable in held {
             // SAFETY: a queryable declared and held by the caller, let go of once here.
@@ -4006,6 +4007,7 @@ mod tests {
     /// judges the key, which answers `Z_ERR_SYSTEM_OUT_OF_MEMORY` for no key.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_queryable_judges_its_key_before_the_session_takes_a_row() {
         use crate::result::{Z_EINVAL, Z_ERR_SYSTEM_OUT_OF_MEMORY};
         use crate::session::{
@@ -4059,6 +4061,7 @@ mod tests {
     /// caller or drops it twice.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_queryables_door_consumes_its_closure_once_on_every_path() {
         use crate::result::{Z_EINVAL, Z_ERR_SYSTEM_OUT_OF_MEMORY};
         use crate::session::{

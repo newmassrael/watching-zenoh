@@ -281,6 +281,7 @@ unsafe fn put_with(
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_sessions_own_put_reaches_its_own_subscriber_inside_the_call() {
     let _program = crate::programs::admit();
     let world = World::new();
@@ -313,6 +314,7 @@ fn a_sessions_own_put_reaches_its_own_subscriber_inside_the_call() {
 /// session's policy says.
 #[cfg(feature = "config-policy")]
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_session_whose_policies_are_off_delivers_nothing_to_itself() {
     let _program = crate::programs::admit();
     let world = World::new();
@@ -346,6 +348,7 @@ fn a_session_whose_policies_are_off_delivers_nothing_to_itself() {
 
 #[cfg(feature = "locality-options-sub")]
 #[test]
+#[cfg(feature = "link-tcp")]
 fn the_localities_filter_both_ways() {
     let _program = crate::programs::admit();
     let world = World::new();
@@ -426,6 +429,7 @@ unsafe fn matching(publisher: &z_owned_publisher_t) -> bool {
 
 #[cfg(feature = "locality-options-sub")]
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_publishers_matching_counts_the_sessions_own_subscriber_where_its_destination_does() {
     let _program = crate::programs::admit();
     let world = World::new();
@@ -623,6 +627,7 @@ unsafe fn get(session: &z_owned_session_t, keyexpr: &std::ffi::CStr, replied: &'
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_sessions_own_get_reaches_its_own_queryable_inside_the_call() {
     let _program = crate::programs::admit();
     let world = World::new();
@@ -703,6 +708,7 @@ unsafe fn declare_background_answering(
 /// with a handle, and the session's close lets the queryable's closure go once. Turned red by a
 /// background declaration the session's own delivery does not see.
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_sessions_own_get_reaches_its_own_background_queryable_inside_the_call() {
     let _program = crate::programs::admit();
     let world = World::new();

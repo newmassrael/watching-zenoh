@@ -18,6 +18,7 @@
 //!     --features os-host,link-tcp,peer,multi-thread,object-pool \
 //!     --test it files::coop_tcp_teardown::
 //! ```
+#![cfg(feature = "link-tcp")]
 #![cfg(all(feature = "os-host", feature = "peer", feature = "multi-thread"))]
 
 use std::ffi::{c_void, CStr, CString};

@@ -327,6 +327,7 @@ impl FarEnd {
     ///
     /// # Safety
     /// For [`Reach::Dial`], a session of `world` listens on the streams.
+    #[cfg(feature = "link-tcp")]
     unsafe fn open(world: &World, streams: &Arc<Streams>, reach: Reach, answer: &str) -> Self {
         let responder = Box::new(Responder {
             answer: std::ffi::CString::new(answer).unwrap(),
@@ -529,6 +530,7 @@ fn c_get_completes_at_its_timeout_when_the_peer_never_finals() {
 /// pico get client (a `z_get` to a router), so it is pinned on its own. The far end listens and
 /// keeps every query from the start, so the C dialer's face is UP and permanently unanswered.
 #[test]
+#[cfg(feature = "link-tcp")]
 fn c_dialed_get_completes_at_its_timeout_when_the_peer_never_finals() {
     let _program = crate::programs::admit();
     let world = World::new();

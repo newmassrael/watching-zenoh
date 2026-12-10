@@ -2501,6 +2501,26 @@
 "wz-capi-pico:*:ad417909 declarations-synced-event" = ""
 "wz-capi-pico:*:ad417909 remote-declaration-watch" = ""
 
+# The crate's default without `link-tcp` (`Z_FEATURE_LINK_TCP` off), with the pools' door that
+# builds the `it` executable: a test that opens a `tcp/` locator declares `link-tcp`, so this
+# leg runs every other test of the build arm W's images are made like, and refuses a `tcp/`
+# endpoint by scheme. Scope `lane`: the whole crate; its seconds are not measured yet.
+"wz-capi-pico:*:b84a440f" = "wz-capi-pico|lane||"
+"wz-capi-pico:*:b84a440f -default" = ""
+"wz-capi-pico:*:b84a440f lease-expiry-close" = ""
+"wz-capi-pico:*:b84a440f link-udp" = ""
+"wz-capi-pico:*:b84a440f liveliness" = ""
+"wz-capi-pico:*:b84a440f liveliness-get" = ""
+"wz-capi-pico:*:b84a440f multi-thread" = ""
+"wz-capi-pico:*:b84a440f multicast-transport" = ""
+"wz-capi-pico:*:b84a440f object-pool" = ""
+"wz-capi-pico:*:b84a440f os-host" = ""
+"wz-capi-pico:*:b84a440f peer" = ""
+"wz-capi-pico:*:b84a440f query" = ""
+"wz-capi-pico:*:b84a440f queryable" = ""
+"wz-capi-pico:*:b84a440f scout" = ""
+"wz-capi-pico:*:b84a440f tables-on-use" = ""
+
 # The library of the peer build on the cooperative engine with none of the behaviours of wz's own
 # that the zenoh-pico preset turns off, its unit tests whole (`--lib`): every test that reads one
 # of those switches holds the form this build has, and no other row builds the library so. The
@@ -2524,6 +2544,25 @@
 "wz-capi-pico:*:c4075172 multi-thread" = ""
 "wz-capi-pico:*:c4075172 os-host" = ""
 "wz-capi-pico:*:c4075172 peer" = ""
+
+# The crate's default without `link-udp` (`Z_FEATURE_LINK_UDP_UNICAST` off) and the group that
+# implies it, with the pools' door that builds the `it` executable: a test that opens a unicast
+# `udp/` locator declares `link-udp`. Scope `lane`: the whole crate; its seconds are not
+# measured yet.
+"wz-capi-pico:*:da57f7f7" = "wz-capi-pico|lane||"
+"wz-capi-pico:*:da57f7f7 -default" = ""
+"wz-capi-pico:*:da57f7f7 lease-expiry-close" = ""
+"wz-capi-pico:*:da57f7f7 link-tcp" = ""
+"wz-capi-pico:*:da57f7f7 liveliness" = ""
+"wz-capi-pico:*:da57f7f7 liveliness-get" = ""
+"wz-capi-pico:*:da57f7f7 multi-thread" = ""
+"wz-capi-pico:*:da57f7f7 object-pool" = ""
+"wz-capi-pico:*:da57f7f7 os-host" = ""
+"wz-capi-pico:*:da57f7f7 peer" = ""
+"wz-capi-pico:*:da57f7f7 query" = ""
+"wz-capi-pico:*:da57f7f7 queryable" = ""
+"wz-capi-pico:*:da57f7f7 scout" = ""
+"wz-capi-pico:*:da57f7f7 tables-on-use" = ""
 
 # The clock a program registers (`zext_clock_source_register` and its two siblings), which
 # the stamp of `z_timestamp_new` reads: the unit tests of the module, and the target that opens a
@@ -5578,6 +5617,15 @@
 "wz-session-core:extshm::tests:::114ae5fa pubsub-put" = ""
 "wz-session-core:extshm::tests:::114ae5fa transport-shm" = ""
 
+# A put read while it is kept again, under the model checker's sampled schedules and stores
+# (`wz-host-sync`'s `model`, through this crate's `model`); `codec-push` builds the prepared puts.
+"wz-session-core:filter_verdicts::prepared::tests::a_put_read_while_it_is_kept_again:c7b5177a" = "wz-session-core|hook|filter_verdicts::prepared::tests::a_put_read_while_it_is_kept_again|"
+"wz-session-core:filter_verdicts::prepared::tests::a_put_read_while_it_is_kept_again:c7b5177a codec-init-body" = ""
+"wz-session-core:filter_verdicts::prepared::tests::a_put_read_while_it_is_kept_again:c7b5177a codec-push" = ""
+"wz-session-core:filter_verdicts::prepared::tests::a_put_read_while_it_is_kept_again:c7b5177a codec-response-final" = ""
+"wz-session-core:filter_verdicts::prepared::tests::a_put_read_while_it_is_kept_again:c7b5177a model" = ""
+"wz-session-core:filter_verdicts::prepared::tests::a_put_read_while_it_is_kept_again:c7b5177a session-unicast" = ""
+
 # A group endpoint's keys zenoh-pico's multicast link does not read left out
 # (`multicast-locator-keys`, a default of the crate), as the zenoh-pico preset builds the session
 # core: the crate's defaults without it, spelled out. The filter is the endpoint reader's own
@@ -6062,6 +6110,15 @@
 "wz-session-core:serde_format:::1940528c" = "wz-session-core|hook|serde_format::|"
 "wz-session-core:serde_format:::1940528c ext-pubsub-serde-codec" = ""
 "wz-session-core:serde_format:::1940528c serialize-quota" = ""
+
+# Two Finals on one conduit, one of them blocking, in every schedule of the two senders under the
+# model checker (`model`); the form of the crate's other searches.
+"wz-session-core:session_actions::bundle_tests::a_final_sent_blocking_waits_for_its_held_conduit:c7b5177a" = "wz-session-core|hook|session_actions::bundle_tests::a_final_sent_blocking_waits_for_its_held_conduit|"
+"wz-session-core:session_actions::bundle_tests::a_final_sent_blocking_waits_for_its_held_conduit:c7b5177a codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::a_final_sent_blocking_waits_for_its_held_conduit:c7b5177a codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::a_final_sent_blocking_waits_for_its_held_conduit:c7b5177a codec-response-final" = ""
+"wz-session-core:session_actions::bundle_tests::a_final_sent_blocking_waits_for_its_held_conduit:c7b5177a model" = ""
+"wz-session-core:session_actions::bundle_tests::a_final_sent_blocking_waits_for_its_held_conduit:c7b5177a session-unicast" = ""
 "wz-session-core:session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it:9102cf10" = "wz-session-core|hook|session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it|"
 "wz-session-core:session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it:9102cf10 codec-push" = ""
 "wz-session-core:session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it:9102cf10 link-loss-count" = ""
@@ -6610,10 +6667,28 @@
 "wz-session-core:session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone:c5959e5b" = "wz-session-core|hook|session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone|"
 "wz-session-core:session_tables::tests::a_get_narrowed_to_one_node_takes_that_members_replies_and_final_alone:c5959e5b addressed-gets" = ""
 
+# A write filter's verdict read while its row's slot is taken again, under the model checker's
+# every schedule and its memory-order model (`model`); the build of the prepared puts' row.
+"wz-session-core:session_tables::tests::a_verdict_read_while_its_rows_slot:c7b5177a" = "wz-session-core|hook|session_tables::tests::a_verdict_read_while_its_rows_slot|"
+"wz-session-core:session_tables::tests::a_verdict_read_while_its_rows_slot:c7b5177a codec-init-body" = ""
+"wz-session-core:session_tables::tests::a_verdict_read_while_its_rows_slot:c7b5177a codec-push" = ""
+"wz-session-core:session_tables::tests::a_verdict_read_while_its_rows_slot:c7b5177a codec-response-final" = ""
+"wz-session-core:session_tables::tests::a_verdict_read_while_its_rows_slot:c7b5177a model" = ""
+"wz-session-core:session_tables::tests::a_verdict_read_while_its_rows_slot:c7b5177a session-unicast" = ""
+
 # The row an aggregate's subscribers stand on and the filter its publishers share
 # (`declaration-aggregation`), which no default build keeps.
 "wz-session-core:session_tables::tests::an_aggregate:ab253ff5" = "wz-session-core|hook|session_tables::tests::an_aggregate|"
 "wz-session-core:session_tables::tests::an_aggregate:ab253ff5 declaration-aggregation" = ""
+
+# Deliveries racing an undeclaration of their row, under the model checker's every schedule
+# (`model`); the build of the prepared puts' row.
+"wz-session-core:session_tables::tests::an_undeclaration_racing_deliveries:c7b5177a" = "wz-session-core|hook|session_tables::tests::an_undeclaration_racing_deliveries|"
+"wz-session-core:session_tables::tests::an_undeclaration_racing_deliveries:c7b5177a codec-init-body" = ""
+"wz-session-core:session_tables::tests::an_undeclaration_racing_deliveries:c7b5177a codec-push" = ""
+"wz-session-core:session_tables::tests::an_undeclaration_racing_deliveries:c7b5177a codec-response-final" = ""
+"wz-session-core:session_tables::tests::an_undeclaration_racing_deliveries:c7b5177a model" = ""
+"wz-session-core:session_tables::tests::an_undeclaration_racing_deliveries:c7b5177a session-unicast" = ""
 
 # The key ids every node of a deployment shares and the reader of a document's `zext/key-ids`
 # (`shared_key_ids`, a module built with `shared-key-ids` alone). Pure functions over a

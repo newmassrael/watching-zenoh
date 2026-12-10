@@ -1485,9 +1485,7 @@ fn open_planned(
                     key_ids,
                     wz_capi_coop::arena::OpenStorage {
                         memory: &HostPages,
-                        plan: wz_capi_coop::arena::PlanFrom::config(
-                            &wz_capi_coop::arena::HeldPlaces::NONE,
-                        ),
+                        plan: wz_capi_coop::arena::PlanFrom::config(),
                     },
                 )
             })

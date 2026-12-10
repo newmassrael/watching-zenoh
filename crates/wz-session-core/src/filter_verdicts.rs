@@ -26,11 +26,7 @@
 //! that found the plan standing and forgotten by every hold that writes the words; a session whose
 //! puts go to its groups alone keeps there the put its take named for them.
 
-#[cfg(target_has_atomic = "32")]
-use core::sync::atomic::AtomicU32;
-use core::sync::atomic::Ordering;
-#[cfg(not(target_has_atomic = "32"))]
-use portable_atomic::AtomicU32;
+use crate::atomic::{AtomicU32, Ordering};
 
 use crate::bounded::KeyBacking;
 use crate::locality::Locality;
@@ -466,10 +462,10 @@ pub use prepared::{PreparedGroupPut, PreparedPut, PreparedPuts};
 
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 mod prepared {
+    use crate::atomic::{fence, AtomicPtr, AtomicUsize};
     use core::cell::UnsafeCell;
     use core::mem::MaybeUninit;
     use core::ptr::{addr_of_mut, NonNull};
-    use core::sync::atomic::{fence, AtomicPtr, AtomicUsize};
 
     use super::ways::{way_of, way_word};
     use super::*;
@@ -1131,49 +1127,73 @@ mod prepared {
             }
         }
 
-        /// A reader on another thread that reads a row's put while the lock's holder keeps two
-        /// puts by turns and forgets them reads one write's head and faces together, or none,
-        /// never a head of one with the faces of the other. Turned red by a read that does not
-        /// check the count around its words (`PreparedPuts::read`), or a write that moves no
-        /// count (`Slot::write`).
+        /// A reader on another thread that reads a row's put while the lock's holder keeps a second
+        /// put and forgets it reads one write's head and faces together, or none, never a head of
+        /// one with the faces of the other, under the memory model: each word it reads may be of
+        /// either write where the orders let it. The words read are many, so the schedules and the
+        /// stores each read may take are more than a bounded search makes: they are sampled, from a
+        /// fixed seed, so every run of the test searches the same ones. The CONTROL is that both a
+        /// whole put and none were read among them. Turned red by a read that does not check the
+        /// count around its words (`PreparedPuts::read`), or a write that moves no count, or one
+        /// whose odd count is not ordered ahead of its words (`Slot::write`).
+        #[cfg(feature = "model")]
         #[test]
         fn a_put_read_while_it_is_kept_again_is_of_one_write_or_none() {
-            use std::sync::atomic::AtomicBool;
-            let puts = PreparedPuts::<WORDS>::new();
-            let row = handle(1);
-            let key = "demo/torn";
-            let done = AtomicBool::new(false);
-            let (first, second) = ((7, reached(1u64 << 40, &[1])), (9, reached(3, &[64 + 2])));
-            puts.keep(row, key, head(first.0), params(None), &first.1);
-            std::thread::scope(|scope| {
-                let reader = scope.spawn(|| {
-                    let mut read = 0u32;
-                    while !done.load(Ordering::Acquire) {
-                        // SAFETY: `key` outlives the scope.
-                        if let Some(put) = unsafe { puts.read(row) } {
-                            let id = put.head().id();
-                            let faces = *put.reached();
+            use std::sync::atomic::AtomicUsize as Seen;
+            use std::sync::Arc;
+            use wz_host_sync::model::{check_with, Sampled, Search};
+
+            const KEY: &str = "demo/torn";
+            const RUNS: usize = 2_000;
+            let seen = Arc::new([Seen::new(0), Seen::new(0)]);
+            let counted = Arc::clone(&seen);
+            let search = Search {
+                bounded: false,
+                sampled: Some(Sampled {
+                    seed: 0x7072_6570_6172_6564,
+                    runs: RUNS,
+                    depth: 3,
+                }),
+                ..Search::default()
+            };
+            let runs = check_with(search, move || {
+                let puts = Arc::new(PreparedPuts::<WORDS>::new());
+                let row = handle(1);
+                // Shared, as a thread's body holds few bytes.
+                let writes = Arc::new([(7, reached(1u64 << 40, &[1])), (9, reached(3, &[64 + 2]))]);
+                let [first, second] = &*writes;
+                puts.keep(row, KEY, head(first.0), params(None), &first.1);
+                let reader = {
+                    let (puts, seen) = (Arc::clone(&puts), Arc::clone(&counted));
+                    let writes = Arc::clone(&writes);
+                    wz_host_sync::spawn_fn(move || {
+                        // SAFETY: `KEY` is static.
+                        let read = unsafe { puts.read(row) }.map(|put| {
+                            let (id, faces) = (put.head().id(), *put.reached());
                             assert!(
-                                (id, faces) == first || (id, faces) == second,
+                                writes.contains(&(id, faces)),
                                 "a head and faces of two writes: head {id}, mark {}",
                                 faces.as_of()
                             );
-                            read += 1;
-                        }
-                    }
-                    read
-                });
-                for turn in 0..20_000u32 {
-                    let (id, faces) = if turn % 2 == 0 { second } else { first };
-                    puts.keep(row, key, head(id), params(None), &faces);
-                    if turn % 7 == 0 {
-                        puts.forget_all();
-                    }
-                }
-                done.store(true, Ordering::Release);
-                let read = reader.join().expect("every read was of one write");
-                assert!(read > 0, "CONTROL: the reader read a put");
+                        });
+                        seen[usize::from(read.is_some())].fetch_add(1, Ordering::Relaxed);
+                    })
+                    .expect("a thread of the model")
+                };
+                puts.keep(row, KEY, head(second.0), params(None), &second.1);
+                puts.forget_all();
+                reader.join();
             });
+            assert_eq!(runs, RUNS, "the sampled runs alone");
+            let [none, whole] = &*seen;
+            assert!(
+                whole.load(Ordering::Relaxed) > 0,
+                "CONTROL: a whole put was read"
+            );
+            assert!(
+                none.load(Ordering::Relaxed) > 0,
+                "CONTROL: a read found none"
+            );
         }
     }
 }

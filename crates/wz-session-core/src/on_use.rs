@@ -454,6 +454,11 @@ impl<T, const N: usize> SeqBacking<T> for FirstUse<T, N> {
         unsafe { core::slice::from_raw_parts_mut(self.base().as_ptr(), self.len()) }
     }
 
+    fn row_place(&mut self, index: usize) -> Option<NonNull<T>> {
+        // SAFETY: a row the length covers, inside the rows the column took.
+        (index < self.len()).then(|| unsafe { self.base().add(index) })
+    }
+
     fn free_slots(&self) -> usize {
         self.count().wrapping_sub(self.len())
     }

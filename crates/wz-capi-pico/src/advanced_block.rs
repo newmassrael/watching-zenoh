@@ -1190,6 +1190,7 @@ mod tests {
     /// let-go that keeps the place.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_beacon_that_runs_after_its_publisher_went_sends_nothing_and_ends() {
         use crate::object_slot::{keep_entity, retire_entity, Answering, Kind, Slot};
         use crate::session::{
@@ -1259,6 +1260,7 @@ mod tests {
     /// place after the refusal.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_heartbeat_whose_job_is_refused_refuses_the_declaration() {
         use crate::object_slot::{Kind, Slot};
         use crate::session::{
@@ -1346,6 +1348,7 @@ mod tests {
     /// periodic beacon waits for the first sample.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn the_doors_periodic_beacon_beats_before_the_first_sample() {
         use crate::session::{
             listening_on_loopback, session_handle, z_session_drop, z_session_loan, z_session_move,

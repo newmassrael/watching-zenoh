@@ -152,3 +152,80 @@ fn a_clients_put_is_heard_though_a_write_to_it_fails_before_it_is_read() {
         );
     });
 }
+
+/// Have the listener declare a queryable on the client's key: a queryable is told to every face,
+/// whatever its peer asks.
+#[cfg(feature = "queryable")]
+fn the_listener_declares_a_queryable(listener: &HandedSession) {
+    use wz_capi_port::QueryableSink;
+    use wz_session_core::query_sink::QueryRef;
+    listener
+        .declare_entity_on_wire(
+            "home/kitchen/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Any,
+                false,
+                false,
+                QueryableSink::shared(
+                    |_query: &QueryRef<'_>,
+                     _row: wz_capi_port::QueryRow,
+                     _queryable: wz_capi_port::QblId| {},
+                ),
+            ),
+        )
+        .expect("the listener declares its queryable");
+}
+
+/// The put of a client that closed and let its stream go is heard though a declaration the
+/// listener makes before it reads the client finds the stream ended: a link whose sends ended
+/// under its declarations is left to its receive, which reads what the client sent before its end.
+/// Turned red by a refused declaration that ends the link at once whatever ended its sends
+/// (`exclude_refusing`, `Session::leg_refused`). The control is
+/// [`a_clients_put_is_heard_though_a_write_to_it_fails_before_it_is_read`], whose refused write
+/// is a put's.
+#[cfg(feature = "queryable")]
+#[test]
+fn a_clients_put_is_heard_though_a_declaration_to_it_finds_its_stream_ended() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, heard) = a_client_dials_the_listener(&sim);
+        client.send(Command::DeclaredPutThenClose(KEY_ID, KEY, b"declared"));
+        // Declared at once, before the listener's next read: the write of the first finds the
+        // stream's end, and the link whose writer it found gone refuses the second.
+        the_listener_declares_a_queryable(&listener);
+        the_listener_declares_a_queryable(&listener);
+        sim.turns_until("the client's face to go", || listener.faces_up() == 0);
+        sim.turns_to_rest();
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [(KEY.to_owned(), b"declared".to_vec())]
+        );
+    });
+}
+
+/// The put of a client that closed and let its stream go is heard though the listener tells it
+/// everything it holds again before it reads the client, as a link that has just come up is told:
+/// a replay whose send finds the link's sends ended is given up and the link left to its receive.
+/// Turned red by a replay that ends the link on such a refusal (`Replay::end_turn`,
+/// `Session::leg_refused`).
+#[cfg(feature = "queryable")]
+#[test]
+fn a_clients_put_is_heard_though_a_replay_to_it_finds_its_stream_ended() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, heard) = a_client_dials_the_listener(&sim);
+        the_listener_declares_a_queryable(&listener);
+        sim.turns_to_rest();
+        client.send(Command::DeclaredPutThenClose(KEY_ID, KEY, b"declared"));
+        // Told again at once, before the listener's next read: the stream's end refuses it.
+        let _ = listener.redeclare();
+        sim.turns_until("the client's face to go", || listener.faces_up() == 0);
+        sim.turns_to_rest();
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [(KEY.to_owned(), b"declared".to_vec())]
+        );
+    });
+}

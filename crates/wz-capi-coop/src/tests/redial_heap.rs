@@ -648,7 +648,7 @@ fn open_refusing(links: Refusals) -> Option<OpenError> {
         OpenKeyIds::none(),
         crate::arena::OpenStorage {
             memory: &AllocatorMemory,
-            plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
+            plan: crate::arena::PlanFrom::config(),
         },
     )
     .err()
@@ -730,7 +730,7 @@ fn open_counted(source: impl OpenSource) -> u64 {
             OpenKeyIds::none(),
             crate::arena::OpenStorage {
                 memory: &AllocatorMemory,
-                plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
+                plan: crate::arena::PlanFrom::config(),
             },
         )
         .err();
@@ -813,7 +813,7 @@ fn an_open_refused_at_its_dials_leaves_nothing_of_the_heap_held() {
                 OpenKeyIds::none(),
                 crate::arena::OpenStorage {
                     memory: &AllocatorMemory,
-                    plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
+                    plan: crate::arena::PlanFrom::config(),
                 },
             ),
             Err(OpenError::Unreachable(_))
@@ -982,7 +982,7 @@ fn an_origin_past_the_sessions_ring_is_refused_before_anything_is_dialled() {
             OpenKeyIds::none(),
             crate::arena::OpenStorage {
                 memory: &AllocatorMemory,
-                plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
+                plan: crate::arena::PlanFrom::config(),
             },
         )
         .err();

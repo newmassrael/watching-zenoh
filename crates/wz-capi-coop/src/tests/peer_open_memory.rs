@@ -20,7 +20,7 @@ use wz_session_core::session_init_params::TxQueueConf;
 
 use super::arena::plan_over;
 use super::{host_links, Engine, HostLinks, LOOPBACK};
-use crate::arena::{AllocatorMemory, ArenaMemory, HeldPlaces};
+use crate::arena::{AllocatorMemory, ArenaMemory};
 use crate::open_plan::{CoopBuild, CoopChoices, PlannedOpen};
 use crate::OpenKeyIds;
 
@@ -155,8 +155,7 @@ fn print_what_a_peer_of_zenohs_document_reserves_and_makes_resident() {
     ] {
         let opened = planned(connect, listen);
         let config = &opened.config;
-        let plan = plan_over::<HostLinks, host::Clock>(config, &HeldPlaces::NONE)
-            .expect("the plan lays an arena out");
+        let plan = plan_over::<HostLinks, host::Clock>(config).expect("the plan lays an arena out");
         std::println!(
             "peer that {name}: {} faces, {} pending, {} dials, {} listens, batch {}: {} B",
             config.max_faces,

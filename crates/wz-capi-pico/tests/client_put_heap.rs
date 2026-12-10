@@ -17,6 +17,7 @@
 //! entries, and the loader enters this `malloc` while that runtime starts, before the shadow
 //! memory the instrumented count reads is mapped.
 
+#![cfg(feature = "link-tcp")]
 #![cfg(all(target_os = "linux", target_env = "gnu", not(wz_sanitized)))]
 
 use std::backtrace::Backtrace;

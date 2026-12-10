@@ -35,9 +35,10 @@
 #   --keep-going                             when a shape fails, run the lanes none of whose
 #                                            shapes this run saw fail (exit 1 still)
 #   --narrow                                 run of each lane's guarded legs only the tests the
-#                                            branch moves (gate_ledger.py narrowings), and write
-#                                            no receipt: such a run does not stand for the lane,
-#                                            which stays to run whole; with --plan, print them
+#                                            branch moves (gate_ledger.py narrowings); its
+#                                            receipts say so, and a pass stands on a pass at
+#                                            the lane's digest at the merge base (gate_ledger.py
+#                                            stood); with --plan, print them
 #
 # It is not a landing step (owner decision 2026-12-05): a landing is judged by the hooks'
 # publication, pin and SSOT gates alone, and hosted CI runs every lane on each push to main,
@@ -85,7 +86,7 @@ narrow=0
 tier="presubmit"
 
 usage() {
-    sed -n '5,40p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '5,41p' "$0" | sed 's/^# \{0,1\}//'
 }
 set_mode() {
     if [[ "$mode" != "changed" ]]; then
@@ -204,9 +205,13 @@ if [[ -n "$(git status --porcelain)" ]]; then
 fi
 head="$(git rev-parse HEAD)"
 lap "tree"
+# Into FETCH_HEAD alone: a remote-tracking ref is every worktree's, and two fetches that move it race.
 if [[ "$base" == origin/* ]]; then
-    git fetch -q origin "${base#origin/}" 2>/dev/null \
-        || echo "verify-once: could not fetch $base; it is judged as it is here" >&2
+    if git fetch -q --refmap= origin "${base#origin/}" 2>/dev/null; then
+        base="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
+    else
+        echo "verify-once: could not fetch $base; it is judged as it is here" >&2
+    fi
 fi
 lap "fetch"
 
@@ -345,14 +350,6 @@ fi
 echo "verify-once: bx --checks ended $bx_rc after $(( (SECONDS - started_s + 59) / 60 )) min of lanes" \
     "($(( (SECONDS + 59) / 60 )) min in all, tier $tier); recording what it measured"
 
-# A narrowed run ran some tests of each lane: no receipt, no test record and no pending file
-# stands on it (docs/design/test-fixtures.md, "Receipts"); the lanes stay to run whole.
-if [[ $narrow -eq 1 ]]; then
-    echo "verify-once: a narrowed run writes no receipt; the lanes it ran stay to run whole"
-    [[ $bx_rc -eq 0 ]] || exit 1
-    exit 0
-fi
-
 # A passing lane whose output bx kept only part of, so that the tests it ran cannot all be read,
 # is refused: its pass is written as no verdict (`gate_ledger.py record --unjudged`), since a
 # pass is not run again and nothing would compare those tests with the record.
@@ -371,6 +368,12 @@ done <"$work/unjudged"
 # before the pending records below are written and committed.
 record_args=(record --mode "$mode" --head "$head" --started "$started"
     --results "$work/results.jsonl" --ids "$ids" --unjudged "$work/unjudged")
+# A narrowed run ran, of each lane it narrowed, only the tests the change moved: its receipts say
+# so, and such a pass stands on a pass at the lane's digest at the merge base
+# (`gate_ledger.py stood`, docs/design/test-fixtures.md, "Receipts").
+if [[ $narrow -eq 1 ]]; then
+    record_args+=(--narrow-base "$base")
+fi
 if [[ -n "$reason" ]]; then
     record_args+=(--reason "$reason")
 fi
@@ -383,8 +386,14 @@ python3 -I "$ledger" "${record_args[@]}" || record_rc=$?
 # is not run again; the landing checks and files them (the `test-sets` action of bx.toml,
 # scripts/lib/test_sets.py).
 pend_rc=0
-python3 -I scripts/lib/test_sets.py --pend --log "$work/bx.out" --pending deploy/test-sets/pending \
-    || pend_rc=$?
+if [[ $narrow -eq 1 ]]; then
+    # A narrowed leg prints no names for its layer's record (`test_legs.py --narrow`), so the
+    # record is compared and pended by a whole run alone.
+    echo "verify-once: a narrowed run pends no test record; a whole run of the lanes does"
+else
+    python3 -I scripts/lib/test_sets.py --pend --log "$work/bx.out" --pending deploy/test-sets/pending \
+        || pend_rc=$?
+fi
 if [[ -n "$(git status --porcelain -- deploy/test-sets/pending)" ]]; then
     git add -- deploy/test-sets/pending
     printf '%s\n' "chore(ci): Pend the tests and timings the verified lanes printed" \

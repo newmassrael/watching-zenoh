@@ -224,6 +224,7 @@ unsafe fn warm_up(world: &World, publisher: &z_owned_publisher_t, seen: &Arc<Mut
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_declared_publisher_sends_every_put_and_delete_with_the_qos_it_was_declared_with() {
     let _program = crate::programs::admit();
     let world = World::new();

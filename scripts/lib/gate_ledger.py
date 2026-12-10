@@ -505,11 +505,34 @@ def write_receipt(root: Path, record: dict) -> Path:
     return path
 
 
-def receipts(root: Path, lane_id: str, digest: str) -> list[dict]:
+def receipts(root: Path, lane_id: str, digest: str, *, _from: frozenset[str] = frozenset()) -> list[dict]:
     """The sound receipts of one lane at one digest, oldest first. One whose bytes do
     not hash to its name, or that names another lane or digest, is reported and left
-    out: it answers no question this key asks."""
-    return _sound_receipts(digest_dir(root, lane_id, digest), digest, "lane_id", lane_id)
+    out: it answers no question this key asks. A narrowed pass is read as one only where its
+    base stands (`stood`)."""
+    return [stood(root, lane_id, r, _from)
+            for r in _sound_receipts(digest_dir(root, lane_id, digest), digest, "lane_id", lane_id)]
+
+
+def stood(root: Path, lane_id: str, rec: dict, _from: frozenset[str] = frozenset()) -> dict:
+    """A receipt as a plan reads it. A narrowed run (`narrowed`: the digest `from` of the unit at
+    the merge base and the filters it ran, docs/design/test-fixtures.md, "Receipts") ran only the
+    tests of the modules the change moved; every other test of the unit read the same inputs at
+    `from` (`lane_digest.narrow`). So its pass is a pass of the unit where a pass stands at
+    `from`, itself whole or narrowed, and otherwise no verdict: it is read unmeasured, with why.
+    Its failure is a failure either way. A chain that comes back to a digest it left stands on
+    nothing."""
+    narrowed = rec.get("narrowed")
+    if rec.get("verdict") != "pass" or narrowed is None:
+        return rec
+    since = narrowed.get("from") if isinstance(narrowed, dict) else None
+    seen = _from | {str(rec.get("digest"))}
+    if isinstance(since, str) and since not in seen and standing(
+            verdicts_of(receipts(root, lane_id, since, _from=seen))) == "pass":
+        return rec
+    where = since[:12] if isinstance(since, str) else "no digest"
+    return {**rec, "verdict": "unmeasured",
+            "unmeasured_why": f"it ran only the tests the change moved from {where}, where no pass stands"}
 
 
 def _sound_receipts(here: Path, digest: str, field: str, owner: str,
@@ -589,8 +612,9 @@ def line_verdict(root: Path, lane_id: str, head: str) -> dict | None:
         return None
     found: list[dict] = []
     for directory in sorted(p for p in here.glob("*/*") if p.is_dir()):
-        found += [r for r in _sound_receipts(directory, directory.name, "lane_id", lane_id,
-                                             kin=lambda other: isinstance(other, str) and split_id(other)[0] == lane)
+        sound = _sound_receipts(directory, directory.name, "lane_id", lane_id,
+                                kin=lambda other: isinstance(other, str) and split_id(other)[0] == lane)
+        found += [r for r in (stood(root, lane_id, s) for s in sound)
                   if r.get("verdict") in ("pass", "fail") and isinstance(r.get("commit"), str)]
     found.sort(key=lambda r: (int(r.get("recorded_ns") or 0), str(r.get("ended"))))
     for rec in reversed(found):
@@ -943,14 +967,17 @@ def run_verdict(row: dict) -> tuple[str, int | None, str | None]:
 
 def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[str],
            reason: str | None, started: str, *, log: dict | None = None,
-           today: datetime.date | None = None, unjudged: dict[str, str] | None = None) -> int:
+           today: datetime.date | None = None, unjudged: dict[str, str] | None = None,
+           narrowed: dict[str, tuple[str, tuple[tuple[str, str, str], ...]]] | None = None) -> int:
     """A receipt per lane the results name. A unit with no exit status is written
     unmeasured, which is no verdict, and so is a pass `unjudged` names (lane id -> why): its log
     kept part of the tests it ran (`scripts/lib/test_sets.py --unjudged`), and a pass nothing
     compared with its record would never run again to be compared. `log`, when the caller kept the run's log in the
     store, is its {"sha256", "ref"} (a path under the store), named by every receipt. A lane
     the judged tree's quarantine list holds at its digest is recorded as any other and blocks
-    nothing: its failure, its flake and its unmeasured run are printed with the entry."""
+    nothing: its failure, its flake and its unmeasured run are printed with the entry. `narrowed`
+    (lane id -> the unit's digest at the merge base and the filters it ran, `narrowed_from`) marks
+    the receipts of a narrowed run, whose pass stands only on a pass at that digest (`stood`)."""
     head_sha = resolve(root, head)
     if resolve(root, "HEAD") != head_sha or not tree_is_clean(root):
         print("verify-once: the checkout changed while the lanes ran (dirty, untracked or HEAD "
@@ -1008,7 +1035,12 @@ def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[
             "mode": mode,
             "reason": reason or None,
         }
+        if narrowed and lane_id in narrowed:
+            since, tests = narrowed[lane_id]
+            receipt["narrowed"] = {"from": since, "tests": [list(t) for t in tests]}
         write_receipt(root, receipt)
+        read = stood(root, lane_id, receipt)
+        verdict, why = read["verdict"], read.get("unmeasured_why") or why
         print(f"  {verdict:10} {lane_id}" + (f" (exit {exit_status})" if is_exit(exit_status) else "")
               + (f" ({why})" if why else ""))
         flaky = verdict == "pass" and standing(verdicts_of(receipts(root, lane_id, receipt["digest"]))) == "flaky"
@@ -1342,6 +1374,46 @@ def selftest() -> int:
         expect("the narrowings say each unit's filters or that it runs whole",
                {k: v[0] for k, v in quiet(lambda: narrowings(root, lanes, base, fresh, ["B", "A"])).items()}
                == {"B": (("core", "mods", "files::t::"), ("core", "it", "")), "A": None})
+        # Red when a narrowed pass stands without a pass at the digest it was narrowed from, when it
+        # stops standing on one, when a chain that comes back to its own digest stands, or when a
+        # narrowed failure is read as anything but a failure.
+        moved = lanes.narrowed["B"]
+        from_b = narrowed_from(root, lanes, base, fresh, ["B", "A"])
+        expect("a narrowed unit's base is its digest at the merge base, read with head's declaration",
+               from_b == {"B": (lanes.digest(merge_base(root, base, fresh), "B"), moved)}
+               and (merge_base(root, base, fresh), resolve(root, fresh)) in lanes.reads, str(from_b))
+        n_rows = Path(scratch) / "narrowed.jsonl"
+        n_rows.write_text(json.dumps({"name": "N", "exit": 0}) + "\n", encoding="utf-8")
+        lanes.spec["N"] = ("D", "d.txt")
+        d_head = lanes.digest(fresh, "N")
+        orphan = "ab" * 32
+        rc_orphan = quiet(lambda: record(root, lanes, "changed", fresh, n_rows, ["N"], None, now(),
+                                         narrowed={"N": (orphan, moved)}))
+        read = receipts(root, "N", d_head)
+        expect("a narrowed pass with no pass at its base is no verdict, and the run says so",
+               rc_orphan == 1 and [r["verdict"] for r in read] == ["unmeasured"]
+               and read[0]["narrowed"] == {"from": orphan, "tests": [list(t) for t in moved]}
+               and orphan[:12] in read[0]["unmeasured_why"], str((rc_orphan, read)))
+        whole = {"schema": SCHEMA, "lane": "N", "lane_id": "N", "digest": orphan, "verdict": "pass",
+                 "recorded_ns": 1, "ended": "w", "commit": base}
+        write_receipt(root, whole)
+        expect("a narrowed pass stands once a pass stands at its base",
+               [r["verdict"] for r in receipts(root, "N", d_head)] == ["pass"]
+               and standing(verdicts_of(receipts(root, "N", d_head))) == "pass")
+        write_receipt(root, {**whole, "verdict": "fail", "recorded_ns": 2})
+        expect("a narrowed pass stops standing when its base is no longer a pass",
+               [r["verdict"] for r in receipts(root, "N", d_head)] == ["unmeasured"])
+        loop_a, loop_b = "cd" * 32, "ef" * 32
+        for here, there in ((loop_a, loop_b), (loop_b, loop_a)):
+            write_receipt(root, {**whole, "digest": here, "recorded_ns": 3,
+                                 "narrowed": {"from": there, "tests": [["core", "it", ""]]}})
+        expect("a chain of narrowed passes that comes back to its own digest stands on nothing",
+               [r["verdict"] for r in receipts(root, "N", loop_a)] == ["unmeasured"])
+        failing = {**whole, "digest": "12" * 32, "verdict": "fail", "recorded_ns": 4,
+                   "narrowed": {"from": orphan, "tests": [["core", "it", ""]]}}
+        write_receipt(root, failing)
+        expect("a narrowed failure is a failure", [r["verdict"] for r in receipts(root, "N", "12" * 32)] == ["fail"])
+        del lanes.spec["N"]
         lanes.narrowed, lanes.narrow_reads = {}, []
 
         # Red when the round's verification is not read from the receipts.
@@ -1628,6 +1700,17 @@ def narrowings(root: Path, provider, base: str, head: str,
     return out
 
 
+def narrowed_from(root: Path, provider, base: str, head: str,
+                  ids: list[str]) -> dict[str, tuple[str, tuple[tuple[str, str, str], ...]]]:
+    """{lane id: (its digest at the merge base, its filters)} of each unit of `ids` the change
+    narrows (`narrowings`): the base digest is read with head's declaration, as `lane_digest.narrow`
+    compared the two."""
+    head = resolve(root, head)
+    since = merge_base(root, base, head)
+    return {lane_id: (provider.digest(since, lane_id, decls_from=head), tests)
+            for lane_id, (tests, _) in narrowings(root, provider, base, head, ids).items() if tests}
+
+
 def units_for_root(root: Path, provider, head: str, ids: list[str], narrow_base: str | None = None) -> list[dict]:
     """The plan lines of the lanes `ids`, each narrowed to the tests the change from `narrow_base`
     moves when it is given (`narrowings`); what each runs is said on stderr."""
@@ -1688,6 +1771,9 @@ def main() -> int:
     p.add_argument("--log", type=Path, help="the run's log: kept in the store, named by every receipt")
     p.add_argument("--unjudged", type=Path,
                    help="lines '<lane id>\\t<why>': passes whose tests were not judged, written unmeasured")
+    p.add_argument("--narrow-base", metavar="REF",
+                   help="the units ran only the tests the change from the merge base with REF moves "
+                        "(narrowed_from): their receipts say so, and a pass stands on one there")
     p = sub.add_parser("without")
     p.add_argument("--ids", required=True, help="the lane ids, comma-separated")
     p.add_argument("--held", required=True, help="the lanes to leave out, comma-separated")
@@ -1760,8 +1846,11 @@ def main() -> int:
             if args.unjudged is not None:
                 unjudged = dict(line.split("\t", 1) for line in
                                 args.unjudged.read_text(encoding="utf-8").splitlines() if "\t" in line)
+            narrowed = (narrowed_from(REPO_ROOT, provider, args.narrow_base, args.head, ids)
+                        if args.narrow_base else None)
             return record(REPO_ROOT, provider, args.mode, args.head, Path(args.results), ids,
-                          args.reason, args.started or now(), log=kept, unjudged=unjudged)
+                          args.reason, args.started or now(), log=kept, unjudged=unjudged,
+                          narrowed=narrowed)
         lines = summary_lines(REPO_ROOT, provider, args.base, args.head)
         for line in lines:
             print(line)

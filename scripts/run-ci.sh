@@ -3097,6 +3097,9 @@ layer_c0_test_discipline() {
     # a violation. The fixture holds the shapes the line-oriented reader this
     # replaced would have got wrong, and asserts that reader still misses them.
     _runci_leg crossimpl_corpus.selftest -- bash scripts/wz-verify.sh crossimpl_corpus --selftest
+    # The feature closure Layer A4-5 holds a claimed atom to: the forms a test states of the demo
+    # it drives, read from samples and from this tree's lane lines. Asks cargo nothing.
+    _runci_leg feature_closure.selftest -- python3 scripts/lib/feature_closure.py --selftest
     # R2585 — the binary-dep, skip-token NAMING and skip-token OWNERSHIP arms,
     # which lived HERE as a bash loop and a Python heredoc until this round. The
     # push hook's gate 2z ran a population DERIVED from `scripts/lib` modules,
@@ -3666,6 +3669,9 @@ layer_c0_test_discipline() {
     # A commit's submodules placed as cargo reads them, which the plan's cargo check and the DLL
     # lanes' derivation read a commit by (scripts/lib/gitlinks.py).
     _runci_leg gitlinks.selftest --after lane_graph.selftest -- python3 scripts/lib/gitlinks.py --selftest
+    # What a derivation of a commit's DLL lanes reads of it, and the projection onto that by which
+    # a derivation is kept (scripts/lib/derive_inputs.py).
+    _runci_leg derive_inputs.selftest --after git_tree.selftest -- python3 scripts/lib/derive_inputs.py --selftest
     # The lane declaration (scripts/lib/lanes.toml): its reader, then the declaration held to the
     # dispatch table, the hosted jobs and the workspaces (UNDECLARED, ORPHAN, DUPLICATE, FIELD).
     _runci_leg lane_decl.selftest -- python3 scripts/lib/lane_decl.py --selftest
@@ -3729,6 +3735,10 @@ layer_c0_test_discipline() {
     # of bx.toml's [land] derive held to what its code writes, no wider.
     _runci_leg derive_outputs_gate.selftest -- python3 scripts/lib/derive_outputs_gate.py --selftest
     _runci_leg derive_outputs_gate --after derive_outputs_gate.selftest -- python3 scripts/lib/derive_outputs_gate.py --check
+    # A tool's fetch moves no remote-tracking ref (scripts/lib/fetch_ref_gate.py): every worktree
+    # shares them, and two fetches that move one race on its lock.
+    _runci_leg fetch_ref_gate.selftest -- python3 scripts/lib/fetch_ref_gate.py --selftest
+    _runci_leg fetch_ref_gate --after fetch_ref_gate.selftest -- python3 scripts/lib/fetch_ref_gate.py --check
     # Its performance rule (A5): a build's default moves to the cooperative engine only with every
     # cell of its swap measured on both engines and held.
     _runci_leg engine_swap_perf_gate.selftest --after tokio_exit_ratchet.selftest -- python3 scripts/lib/engine_swap_perf_gate.py --selftest
@@ -4110,6 +4120,10 @@ layer_c0_test_discipline() {
     # that writes its row (docs/design/red-lifecycle.md): its states, its rows and where a repay
     # landed, on fixtures and a fixture repository.
     _runci_leg red_life.selftest --after red_lanes.selftest -- python3 scripts/lib/red_life.py --selftest
+    # The DLL lanes of a commit, derived from the shipped DLL's crate closure by the commit's own
+    # definition, and what its runs judged of them (docs/design/capi-library-shipping.md section
+    # 8): its derivation and its reading, on fixtures and fixture repositories.
+    _runci_leg dll_lanes.selftest -- python3 scripts/lib/dll_lanes.py --selftest
     # Pre-push gate 0w: the router pin moves in two landings, declare then move, and the move waits
     # for main to save the declared router. The selftest judges fixture landings and declarations;
     # the check holds the tree's declaration and the action's two cache keys to the module. A text
@@ -4571,7 +4585,8 @@ layer_c0_test_discipline() {
     _runci_leg capi_headers.selftest -- python3 scripts/lib/capi_headers.py --selftest >/dev/null
     # The size register (deploy/size_register.toml, docs/size/README.md): every losing cell of the
     # size ledger's cases with the steps that take it back, the designs, commits and branches they
-    # name, and the view it renders. Reads the explain reports only when a lane hands them over.
+    # name; not the view, which the landing derives. Reads the explain reports only when a lane
+    # hands them over.
     _runci_leg size_register_gate.selftest -- python3 scripts/lib/size_register_gate.py --selftest >/dev/null
     _runci_leg size_register_gate --after size_register_gate.selftest -- python3 scripts/lib/size_register_gate.py --check
     # The reference facts a manual of the pico library is made from (capi_manual.py --export): every
@@ -4711,6 +4726,7 @@ layer_c0_test_discipline() {
     # builds the fixture and wz's own library and compares them.
     _runci_leg shipped_names.selftest -- python3 scripts/lib/shipped_names.py --selftest
     _runci_leg capi_library_build.selftest -- python3 scripts/lib/capi_library_build.py --selftest
+    _runci_leg capi_library_build.check --after capi_library_build.selftest -- python3 scripts/lib/capi_library_build.py --check
     _runci_leg pinned_library_gate.selftest -- python3 scripts/lib/pinned_library_gate.py --selftest
     _runci_leg pinned_library_gate.lint --after pinned_library_gate.selftest -- python3 scripts/lib/pinned_library_gate.py --lint
     # The runner of zenoh-pico's own programs on a built library (the Platform workflow's
@@ -5832,6 +5848,10 @@ layer_c0hb_host_bench_gates() {
     # shared body's cost to its callers and the rules, over synthetic files, and the committed rules table read
     # whole. The runs are a quiet host's, under callgrind.
     _runci_leg op_stages.selftest -- python3 scripts/host-bench/op_stages.py --selftest
+    # Whether two runs of `scripts/pico-compare.sh opcount` on two machines read one count: the record and the
+    # cells read, the settings that refuse, the tolerance and its floor, over synthetic runs. The runs are any
+    # build host's, under callgrind.
+    _runci_leg opcount_agree.selftest -- python3 scripts/host-bench/opcount_agree.py --selftest
     # Where a router's heap peak lies (the AP matrix's heap cell): the massif reader and the attribution of
     # every byte of the peak to the code that asked, over synthetic output. The runs (heap_sites.py) are a
     # quiet host's.
@@ -18281,6 +18301,9 @@ layer_c1bn_passive_dissection_features() {
 # note where the call used to be. Nothing else changed: the same script, the same
 # flag, and the same "a filter that matches no test is a FAIL" guard inside it.
 layer_c1bnl_all_nondefault_test_legs() {
+    # A part is one leg (`runci_plan.LEG_TABLE_PARTED`, `row_table.leg_part`): its key reads that
+    # leg's package closure and rows, so a change moves the legs whose inputs it moved.
+    local -x WZ_LEGS_PART="${WZ_C1BNL_PART:-}"
     _runci_table_legs C1bnl scripts/lib/nondefault_test_legs.toml -- \
         bash scripts/lib/nondefault-tests-gate.sh --all-legs || return 1
 }
@@ -19013,26 +19036,16 @@ layer_d_validate_deploy() {
 # round's own words: "if this is ever built they return with it". This lane is
 # the condition being met, gated.
 #
-# BUILD THE `.so` FIRST, and it is not optional. `wz-plugin-example` is a
-# `cdylib` that nothing depends on — no `cargo test` anywhere pulls it — so
-# without this step the host unit tests SKIP (loudly, but green) and the e2e
-# fails on a missing file. A lane whose subject is dynamic loading must provide
-# the thing to load.
+# The `.so` it loads is `wz-plugin-example`, a `cdylib` that nothing depends on —
+# no `cargo test` anywhere pulls it — so it is a test fixture: each test that loads
+# it asks for it, and the lane asks first, so a test's own time holds no build.
 layer_c1bp_plugin_dynamic_loading() {
     _runci_fixture zenoh-pico || return 1
-    # Open-debt item 776 — this lane OWNS the example cdylib it builds on the next
-    # line, so for the length of this lane its absence is a failure, not a skip.
-    # `plugin.rs` and `plugin_plane.rs` tests step over their subject when the
-    # library is missing, and a skip there reads as a pass (`finished in 0.00s`);
-    # `silent_skip_gate` requires the door and that some lane arms it. `local -x`
-    # scopes the variable to this function and its children, so no later layer
-    # inherits a requirement it did not build for.
-    local -x WZ_EXAMPLE_CDYLIB_REQUIRE=1
     _c1bp_cargo() {
         (cd crates && cargo "$@")
     }
     _runci_legs_open C1bp || return 1
-    _runci_leg build-plugin-example -- _c1bp_cargo build -p wz-plugin-example --quiet
+    _runci_leg build-plugin-example -- _runci_fixture wz-plugin-example
     # The ABI contract's own gate: the compatibility check is a pure function, so
     # it is unit-testable exhaustively in a way the e2e cannot be — a mismatched
     # ABI needs a second plugin built against a different contract.
@@ -19047,11 +19060,9 @@ layer_c1bp_plugin_dynamic_loading() {
         --all-targets -- -D warnings
     # R2820 — the plane's own witnesses. `plugin_plane` compiles only beside
     # the `plugins` section (`adminspace-config-hotreload`), which the leg
-    # above does not turn on, and three of the four load the example library
-    # built at the top of this lane (they return early, loudly, without it —
-    # plugin.rs's convention — so it is that build, not this pin, that makes
-    # them mean something). Pinned so a filter that selects a different set,
-    # or none, reds rather than exits 0.
+    # above does not turn on, and three of the four load the example library.
+    # Pinned so a filter that selects a different set, or none, reds rather than
+    # exits 0.
     _runci_leg plugin-plane --after build-plugin-example -- _runci_guarded_test "C1bp plugin_plane" \
         cargo test -p wz-runtime-tokio \
         --features plugin-dynamic-loading,adminspace-config-hotreload \
@@ -19697,10 +19708,13 @@ layer_ewirez_zenohd_wire_dissection() {
             # has no `Shm` ext compiled in at all; the variant that does installs
             # `zenohd` ALONE, so the dialer is a SECOND zenohd rather than an example.
             #
-            # The shared-memory zenohd is the `zenohd-shm` fixture: `zenohd_shm_binary`
-            # asks for it, and one that cannot be made fails the leg.
+            # The shared-memory zenohd is the `zenohd-shm` fixture, made by a leg of its own
+            # before the test. A store that lacks it builds zenohd in release, which takes
+            # minutes; left to `zenohd_shm_binary` inside the test, that build would run under
+            # the witness's wall clock, which is sized for a hang.
+            _runci_leg zenohd-shm.fixture -- _runci_fixture_unless_named zenohd-shm WZ_ZENOHD_SHM_BIN
             wz_test_args wz-integration-tests zenoh_shm_body_foreign_witness
-            _runci_leg stock-zenoh-shm-bodies --after demo -- _ewirez_then_say \
+            _runci_leg stock-zenoh-shm-bodies --after demo,zenohd-shm.fixture -- _ewirez_then_say \
                 "  Ewirez: the SHM establishment walker read bytes two stock zenohd wrote" \
                 _runci_guarded_test "Ewirez stock-zenoh shm bodies" \
                 timeout "$EWIREZ_WITNESS_BUDGET" cargo test -p wz-integration-tests \
@@ -19757,8 +19771,13 @@ layer_ewirez_zenohd_wire_dissection() {
             # extension: zenoh reads that extension and never writes it (every
             # `ext_tstamp = Some` upstream is in a decoder), so the extension form has
             # no reachable foreign producer at all. The test asserts its ABSENCE too.
+            #
+            # The pico CLI is the `zenoh-pico` fixture, whose recipe fetches: the test runs in
+            # the isolated network, which reaches nothing past its stack, so a leg of the lane
+            # makes it first.
+            _runci_leg pico-cli -- _runci_fixture zenoh-pico
             wz_test_args wz-integration-tests zenoh_timestamp_ext_foreign_witness
-            _runci_leg stock-zenoh-timestamp --after demo -- _ewirez_then_say \
+            _runci_leg stock-zenoh-timestamp --after demo,pico-cli -- _ewirez_then_say \
                 "  Ewirez: the timestamp walker read the stamp a stock zenohd added" \
                 _runci_guarded_test "Ewirez stock-zenoh timestamp" \
                 timeout "$EWIREZ_WITNESS_BUDGET" cargo test -p wz-integration-tests \
@@ -21715,12 +21734,9 @@ layer_p_throughput_differential() {
         _runci_skip not-asked "Layer P SKIP (opt-in measurement lane; --layer P or WZ_RUN_LAYER_P=1)"
         return 0
     fi
-    # The test refuses a stale release cdylib, so it is built first.
-    _p_cargo() {
-        (cd crates && cargo "$@")
-    }
     _runci_legs_open P || return 1
-    _runci_leg capi-c-release -- _p_cargo build --release -p wz-capi-c --quiet
+    # The test asks for the library itself; asked for first, so no build runs inside its own time.
+    _runci_leg capi-c-release -- _runci_fixture wz-capi-c-release
     wz_test_args wz-integration-tests zenoh_c_throughput_diff
     _runci_leg throughput-diff --after capi-c-release -- _runci_guarded_test P cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" --quiet -- --ignored --nocapture --test-threads=1
     _runci_legs_close
@@ -26857,8 +26873,8 @@ layer_e11_apfull_advanced_pubsub_pico() {
 # how the membership drift this lane exists to catch would reach main invisibly.
 layer_e12_apfull_adminspace_pico() {
     _runci_fixture zenoh-pico || return 1
-    # The probe decodes the ONE leg pico cannot: the metrics document outgrew
-    # pico's reassembly bound once it carried the node registry (R2844).
+    # The probe reads the ONE document pico cannot print: the metrics leg reaches
+    # pico gzipped, and pico's CLI prints a payload only up to its first NUL.
     _e12_cargo() {
         (cd crates && cargo "$@")
     }
@@ -28271,10 +28287,6 @@ layer_c1cd_api_compat_c_attachment() {
 }
 
 layer_c1bv_dynamic_volume_loading() {
-    # Open-debt item 776 — this lane builds both cdylibs below and then runs the
-    # `dynamic_volume::` tests against them, so their absence is its failure and
-    # not a skip. Same door, same scoping, as Layer C1bp's; see the note there.
-    local -x WZ_EXAMPLE_CDYLIB_REQUIRE=1
     _c1bv_cargo() {
         (cd crates && cargo "$@")
     }
@@ -28283,7 +28295,8 @@ layer_c1bv_dynamic_volume_loading() {
     # is the honest NEGATIVE — a real loadable shared object that exports
     # `wz_plugin_entry` and no `wz_volume_entry`, which is the leg that justifies
     # the two ABIs having distinct entry symbols.
-    _runci_leg example-cdylibs -- _c1bv_cargo build -p wz-volume-example -p wz-plugin-example --quiet
+    _runci_leg example-volume -- _runci_fixture wz-volume-example
+    _runci_leg example-plugin -- _runci_fixture wz-plugin-example
     # The ABI contract's own gate: the compatibility check is a pure function, so
     # it is unit-testable exhaustively in a way the e2e cannot be — a mismatched
     # ABI needs a volume built against a different contract. It checks TWO layout
@@ -28293,7 +28306,7 @@ layer_c1bv_dynamic_volume_loading() {
     # The host: dlopen, the gate, the mirror rebuild, put/delete/entries across the
     # boundary, and the out-of-band counters that establish the host really called
     # THROUGH the vtable. Drives the REAL `.so` built above.
-    _runci_leg host --after example-cdylibs -- _runci_guarded_test "C1bv host" \
+    _runci_leg host --after example-volume,example-plugin -- _runci_guarded_test "C1bv host" \
         cargo test -p wz-storage-volumes \
         --features storage-mgr-dynamic-volume-loading --lib --quiet dynamic_volume::
     # The WIRE half: the storage-add payload's volume selection, which is what
@@ -28324,7 +28337,8 @@ layer_e14_apfull_dynamic_volume_pico() {
         (cd crates && cargo "$@")
     }
     _runci_legs_open E14 || return 1
-    _runci_leg examples -- _e14_cargo build -p wz-volume-example -p wz-plugin-example --quiet
+    _runci_leg example-volume -- _runci_fixture wz-volume-example
+    _runci_leg example-plugin -- _runci_fixture wz-plugin-example
     _runci_leg demo -- _e14_cargo build -p wz-ap-demo --no-default-features \
         --features preset-ap-full --quiet
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put ]]; then
@@ -28338,7 +28352,7 @@ layer_e14_apfull_dynamic_volume_pico() {
             apfull_without_the_loaded_volume_the_same_payload_mounts_nothing \
             apfull_a_non_volume_shared_object_is_refused_and_the_node_survives; do
             wz_test_args wz-integration-tests apfull_dynamic_volume_pico_interop
-            _runci_leg "dynamic-volume.${leg//_/-}" --after examples,demo -- _runci_guarded_test "E14 dynamic volume $leg" \
+            _runci_leg "dynamic-volume.${leg//_/-}" --after example-volume,example-plugin,demo -- _runci_guarded_test "E14 dynamic volume $leg" \
                 cargo test -p wz-integration-tests \
                 "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
                 --exact "${WZ_TEST_PREFIX}$leg"

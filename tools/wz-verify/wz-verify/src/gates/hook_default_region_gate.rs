@@ -190,6 +190,17 @@ const REQUIRED: &[Required] = &[
         judges: true,
     },
     Required {
+        needles: &["scripts/lib/capi_library_build.py --check"],
+        seconds: "0.5 (the checkout's manifest, 2026-12-11; the hook's read adds one git show)",
+        why: "a repository that pins wz is refused every pico C library it builds while the ABI \
+              crate's \x60pinning-lock\x60 misses a feature of the crate, and no build of wz's \
+              own reads the list; Layer C0 alone read it, after the landing, and named a missed \
+              feature among two dozen other red legs; pre-commit refuses the commit that leaves \
+              one out, and a landing's merge runs no commit hook; this refuses a landing to main \
+              whose list misses a feature",
+        judges: true,
+    },
+    Required {
         needles: &["wz.land-integrator"],
         seconds: "0.0 (one git config read)",
         why: "owner decision 2026-10-27: a push to main raced another session's ledger round \
@@ -1018,7 +1029,7 @@ mod tests {
         );
         assert_eq!(
             lines[1 + REQUIRED.len() + DEFERRED.len()],
-            "hook-default-region: OK -- 11 check(s) run on every push through .githooks/pre-push, \
+            "hook-default-region: OK -- 12 check(s) run on every push through .githooks/pre-push, \
              10 deferral(s) are still deferred, 12 check(s) left to hosted lanes run there"
         );
         let refused = check(

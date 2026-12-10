@@ -100,6 +100,7 @@ mod tests {
     /// Open a session that listens on a port of the host's choosing, lend it to `with`, and
     /// drop it.
     #[cfg(feature = "peer")]
+    #[cfg(feature = "link-tcp")]
     fn on_a_listening_session(with: impl FnOnce(*const z_loaned_session_t)) {
         use crate::abi::z_owned_config_t;
         use crate::config::{
@@ -136,6 +137,7 @@ mod tests {
     /// red by a door that takes a hold, or answers another code, where the engine keeps none.
     #[cfg(all(not(feature = "transmit-hold"), feature = "peer"))]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn without_the_engines_hold_the_door_answers_unsupported() {
         on_a_listening_session(|loaned| {
             // SAFETY: `loaned` is the open session the helper lends for this call.
@@ -160,6 +162,7 @@ mod tests {
     /// would then be given.
     #[cfg(all(feature = "transmit-hold", feature = "peer"))]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn with_the_engines_hold_a_take_and_a_let_go_are_each_done_once() {
         on_a_listening_session(|loaned| {
             // SAFETY: `loaned` is the open session the helper lends for this call.

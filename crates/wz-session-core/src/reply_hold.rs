@@ -29,6 +29,7 @@ use crate::query_mode::ConsolidationMode;
 use crate::reply_sink::{ReplyKind, ReplyRef};
 use crate::reply_stage::TimestampParts;
 use crate::sample::{QosLevel, SourceInfo};
+use core::ptr::NonNull;
 
 /// The row one held reply keeps its bytes in: its key and its payload, and with them its encoding
 /// schema and its attachment, which share the room.
@@ -169,12 +170,12 @@ pub fn flush_latest<H: ReplyHold + ?Sized>(
 }
 
 /// One held reply, read as a reply: the row after it in its chain, what it is, and its bytes (key,
-/// payload, schema, attachment, in that order) in the row. Its parts are copied out of the hold
-/// into a room of the caller's ([`HeldView::take_into`], [`Self::room`]), so it is delivered with
-/// no lock on the hold.
+/// payload, schema, attachment, in that order) in the row. It is delivered from the row where it
+/// lies, lent out of its chain ([`HeldView::lend_next`]), so it is handed on with no lock on the
+/// hold and no copy of it.
 pub struct HeldReply<P: Storage> {
     /// The link of the row after it in its get's chain or in the hold's free rows; [`NIL`] for the
-    /// last, and for a room.
+    /// last, and for a row lent out.
     next: u16,
     rid: crate::wire_id::RequestId,
     kind: ReplyKind,
@@ -222,12 +223,6 @@ fn append<const N: usize, S: SeqsGrow>(
 }
 
 impl<P: Storage> HeldReply<P> {
-    /// A room a reply taken out of a hold is copied into ([`HeldView::take_into`]), in no chain,
-    /// for its caller to hand out with no lock on the hold.
-    pub fn room() -> Self {
-        Self::empty()
-    }
-
     /// An empty row, in no chain, filled by [`Self::fill`].
     fn empty() -> Self {
         Self {
@@ -266,9 +261,7 @@ impl<P: Storage> HeldReply<P> {
     }
 
     /// Make the row `reply`, written where it lies; `TooLarge` leaves it to be let go of. Its
-    /// chain is the caller's to keep. One body for a hold's row and for a room a held reply is copied
-    /// into, so neither caller keeps a copy of it.
-    #[inline(never)]
+    /// chain is the caller's to keep.
     fn fill(&mut self, reply: &ReplyRef<'_>, whole: bool) -> Result<(), HoldRefused> {
         let key = reply.keyexpr.as_bytes();
         let encoding = reply.encoding;
@@ -447,6 +440,28 @@ pub struct HeldChain {
     last: u16,
 }
 
+/// A held reply lent out of its get's chain for one delivery ([`HeldView::lend_next`]): its row is
+/// in no chain and not free, so no hold writes or lends it until its holder gives it back
+/// ([`HeldView::give_back`]), whatever became of the get meanwhile.
+#[must_use = "a lent row is held by no reply until it is given back"]
+pub struct HeldLent<P: Storage> {
+    link: u16,
+    row: NonNull<HeldReply<P>>,
+}
+
+impl<P: Storage> HeldLent<P> {
+    /// The reply, read where its row lies.
+    ///
+    /// # Safety
+    /// The hold it was lent from stands and has not moved, and where the hold was reached since,
+    /// its policy keeps its rows apart from it ([`Storage::ROWS_STAY_APART`]).
+    pub unsafe fn reply(&self) -> &HeldReply<P> {
+        // SAFETY: the row holds a reply, which nothing writes while it is lent, and lies where it
+        // did by the caller's contract.
+        unsafe { self.row.as_ref() }
+    }
+}
+
 /// The session's held replies: one row a key a consolidating get has seen, each in the chain of
 /// its get ([`HeldChain`]), its bytes in the row, and the free rows in a chain of their own. A
 /// fixed number of rows of a fixed size where the policy fixes them ([`caps::MAX_PENDING_REPLIES`]
@@ -553,8 +568,12 @@ where
         self.lend(Default::default()).let_go(chain);
     }
 
-    pub(crate) fn take_into(&mut self, chain: &mut HeldChain, room: &mut HeldReply<P>) -> bool {
-        self.lend(Default::default()).take_into(chain, room)
+    pub(crate) fn lend_next(&mut self, chain: &mut HeldChain) -> Option<HeldLent<P>> {
+        self.lend(Default::default()).lend_next(chain)
+    }
+
+    pub(crate) fn give_back(&mut self, lent: HeldLent<P>) {
+        self.lend(Default::default()).give_back(lent);
     }
 }
 
@@ -614,8 +633,12 @@ impl<'h, P: Storage> HeldView<'h, P> {
         self.rows.as_slice().get(linked(link)?)
     }
 
+    // Its one row and no borrow of the others: a row lent out is read meanwhile.
     fn row_mut(&mut self, link: u16) -> Option<&mut HeldReply<P>> {
-        self.rows.as_mut_slice().get_mut(linked(link)?)
+        let row = self.rows.row_place(linked(link)?)?;
+        // SAFETY: the row holds a reply of the hold's, which the view borrows; a link of a chain or
+        // of the free rows names no row lent out, and one given back is read no more.
+        Some(unsafe { &mut *row.as_ptr() })
     }
 
     /// The row of `chain` that holds `key`, and the link of the row before it ([`NIL`] for the
@@ -724,25 +747,28 @@ impl<'h, P: Storage> HeldView<'h, P> {
         self.let_go(chain);
     }
 
-    /// Copy the next whole reply `chain` holds into `room`, its parts and not its row's room, for
-    /// the caller to deliver once the hold is let go, and free its row where it lies; a key held
-    /// only for its stamp is freed on the way. `false` once none is left.
-    pub fn take_into(&mut self, chain: &mut HeldChain, room: &mut HeldReply<P>) -> bool {
+    /// Give back a row lent out for a delivery that reads it no more: it is freed where it lies.
+    pub fn give_back(&mut self, lent: HeldLent<P>) {
+        self.free_row(lent.link);
+    }
+
+    /// Lend out the next whole reply `chain` holds, for the caller to deliver from its row with the
+    /// hold let go of ([`HeldLent`]); a key held only for its stamp is freed on the way. `None` once
+    /// none is left. Two deliveries of one get lend a row each.
+    pub fn lend_next(&mut self, chain: &mut HeldChain) -> Option<HeldLent<P>> {
         loop {
-            let at = chain.first;
-            let Some(row) = self.row(at) else {
-                return false;
-            };
-            chain.first = row.next;
+            let link = chain.first;
+            let row = self.rows.row_place(linked(link)?)?;
+            // SAFETY: as `Self::row_mut`: a row of a get's chain.
+            let reply = unsafe { &mut *row.as_ptr() };
+            chain.first = core::mem::replace(&mut reply.next, NIL);
             if chain.first == NIL {
                 chain.last = NIL;
             }
-            // A room is a row's size, so what a row holds fits it.
-            let taken = row.whole && room.fill(&row.record(), true).is_ok();
-            self.free_row(at);
-            if taken {
-                return true;
+            if reply.whole {
+                return Some(HeldLent { link, row });
             }
+            self.free_row(link);
         }
     }
 }
@@ -840,12 +866,9 @@ mod tests {
             Consolidated::Held
         );
         assert_eq!(hold.len(), 2, "one row a key a get");
-        let mut taken = HeldReply::room();
-        assert!(
-            hold.take_into(&mut one, &mut taken),
-            "get 1 holds one reply"
-        );
-        let got = taken.record();
+        let taken = hold.lend_next(&mut one).expect("get 1 holds one reply");
+        // SAFETY: the row is lent out of the hold, which nothing changes while it is read.
+        let got = unsafe { taken.reply() }.record();
         assert_eq!(
             (got.keyexpr, got.payload, got.rid),
             ("a", RunRef::from(b"new"), 9)
@@ -859,33 +882,40 @@ mod tests {
                 zid: &[1, 2]
             })
         );
-        assert!(!hold.take_into(&mut one, &mut taken), "get 1 held one key");
-        assert_eq!(hold.len(), 1, "get 2's reply is still held");
+        hold.give_back(taken);
+        assert!(hold.lend_next(&mut one).is_none(), "get 1 held one key");
+        assert_eq!(
+            hold.len(),
+            1,
+            "get 2's reply is still held, get 1's given back"
+        );
         hold.let_go(&mut two);
         assert!(hold.is_empty());
         assert_eq!(two, HeldChain::default(), "a chain let go of holds none");
     }
 
-    /// A row is made once and then filled where it lies: a reply held after another was taken out,
-    /// or after a get let go of its own, takes the row that was freed and makes none, and what is
-    /// taken out of a row is the reply the row held last, whole, with the row free after. Turned
-    /// red by a hold that pushes a row while a free one stands, by a take or a let go that leaves
-    /// a row in a get's chain, and by a take that copies an earlier reply of the row.
+    /// A row is made once and then filled where it lies: a reply held after another was lent out
+    /// and given back, or after a get let go of its own, takes the row that was freed and makes
+    /// none, and what is lent out of a row is the reply the row held last, whole. Turned red by a
+    /// hold that pushes a row while a free one stands, by a give back or a let go that leaves a row
+    /// in a get's chain, and by a lend that reads an earlier reply of the row.
     #[test]
     fn a_freed_row_is_filled_again_where_it_lies() {
         let mut hold = Hold::default();
         let mut gets = [HeldChain::default(); 4];
         let latest = ConsolidationMode::Latest;
-        let mut room = HeldReply::room();
         assert_eq!(
             apply(&mut hold, &mut gets[1], latest, &put("a", b"one", 1)).0,
             Consolidated::Held
         );
         assert_eq!(hold.rows.len(), 1, "the first hold makes a row");
-        assert!(hold.take_into(&mut gets[1], &mut room));
-        let got = room.record();
+        let lent = hold.lend_next(&mut gets[1]).expect("get 1 holds its reply");
+        // SAFETY: the row is lent out of the hold, which nothing changes while it is read.
+        let got = unsafe { lent.reply() }.record();
         assert_eq!((got.keyexpr, got.payload), ("a", RunRef::from(b"one")));
-        assert!(hold.is_empty(), "the row taken out is free");
+        assert_eq!(hold.len(), 1, "the row lent out is not free");
+        hold.give_back(lent);
+        assert!(hold.is_empty(), "the row given back is free");
         assert_eq!(
             apply(&mut hold, &mut gets[2], latest, &put("bb", b"two", 2)).0,
             Consolidated::Held
@@ -899,18 +929,56 @@ mod tests {
         );
         assert_eq!(hold.rows.len(), 1);
         assert!(
-            !hold.take_into(&mut gets[2], &mut room),
+            hold.lend_next(&mut gets[2]).is_none(),
             "get 2 holds nothing after it let go"
         );
-        assert!(hold.take_into(&mut gets[3], &mut room));
+        let lent = hold.lend_next(&mut gets[3]).expect("get 3 holds its reply");
         assert_eq!(
             {
-                let got = room.record();
+                // SAFETY: the row is lent out of the hold, which nothing changes while it is read.
+                let got = unsafe { lent.reply() }.record();
                 (got.keyexpr, got.payload, got.attachment)
             },
             ("c", RunRef::from(b"three"), Some(RunRef::from(b"att"))),
-            "the room holds the row's last reply"
+            "the row lent out holds its last reply"
         );
+    }
+
+    /// A row lent out for delivery is in no chain and not free: a reply another get holds while it
+    /// is lent takes a row of its own, the get's next lend and its let go leave the first lent as
+    /// it was, and the row is free once it is given back. Turned red by a lend that frees the row it
+    /// lends, or frees the one lent before (`HeldView::lend_next`), which another get's reply would
+    /// fill under a delivery, or by a give back that keeps it (`HeldView::give_back`).
+    #[test]
+    fn a_lent_row_is_filled_by_no_hold_until_it_is_given_back() {
+        fn hold_of(hold: &mut Hold, get: &mut HeldChain, key: &str, payload: &'static [u8]) {
+            let (done, _) = apply(hold, get, ConsolidationMode::Latest, &put(key, payload, 1));
+            assert_eq!(done, Consolidated::Held);
+        }
+        let mut hold = Hold::default();
+        let (mut one, mut two) = (HeldChain::default(), HeldChain::default());
+        hold_of(&mut hold, &mut one, "a", b"one");
+        hold_of(&mut hold, &mut one, "b", b"two");
+        let first = hold.lend_next(&mut one).expect("the get holds a reply");
+        let second = hold.lend_next(&mut one).expect("and another");
+        hold_of(&mut hold, &mut two, "c", b"three");
+        assert_eq!(
+            hold.rows.len(),
+            3,
+            "the other get's reply takes a row of its own"
+        );
+        hold.let_go(&mut one);
+        assert_eq!(hold.len(), 3, "a let go frees no row lent out");
+        // The rows themselves, read through the hold: it keeps them inline.
+        let keys: Vec<&str> = hold.rows.as_slice(()).iter().map(HeldReply::key).collect();
+        assert_eq!(keys, ["a", "b", "c"], "each row is as it was lent");
+        hold.give_back(first);
+        assert_eq!(hold.len(), 2, "a row given back is free");
+        hold_of(&mut hold, &mut two, "d", b"four");
+        assert_eq!(hold.rows.len(), 3, "and is filled again");
+        hold.give_back(second);
+        hold.let_go(&mut two);
+        assert!(hold.is_empty());
     }
 
     /// Under `Monotonic` a reply that is not stale goes on at once and only its key and stamp
@@ -934,10 +1002,10 @@ mod tests {
             Consolidated::Forwarded
         );
         assert!(
-            !hold.take_into(&mut get, &mut HeldReply::room()),
+            hold.lend_next(&mut get).is_none(),
             "a stamp record is not a reply to deliver"
         );
-        assert!(hold.is_empty(), "and the take freed its row");
+        assert!(hold.is_empty(), "and the lend freed its row");
     }
 
     /// An Err goes on at once in every mode, and is never held.
@@ -1054,21 +1122,25 @@ mod tests {
             apply(&mut hold, &mut one, latest, &too_large).0,
             Consolidated::Refused(HoldRefused::TooLarge)
         );
-        let mut room = HeldReply::room();
         let mut taken = Vec::new();
-        while hold.take_into(&mut one, &mut room) {
-            taken.push(std::string::String::from(room.record().keyexpr));
+        while let Some(lent) = hold.lend_next(&mut one) {
+            // SAFETY: the row is lent out of the hold, which nothing changes while it is read.
+            taken.push(std::string::String::from(
+                unsafe { lent.reply() }.record().keyexpr,
+            ));
+            hold.give_back(lent);
         }
         assert_eq!(
             taken,
             ["d", "f"],
             "the refused key left the chain, the rest stands"
         );
-        assert!(
-            hold.take_into(&mut two, &mut room),
-            "the other get's reply stands"
-        );
-        assert_eq!(room.record().keyexpr, "z");
+        let lent = hold
+            .lend_next(&mut two)
+            .expect("the other get's reply stands");
+        // SAFETY: as above.
+        assert_eq!(unsafe { lent.reply() }.record().keyexpr, "z");
+        hold.give_back(lent);
         assert!(hold.is_empty());
     }
 
@@ -1143,10 +1215,27 @@ mod tests {
             (NIL, true),
             "the first get's one row, the last of its chain"
         );
-        let mut room = HeldReply::room();
-        assert!(hold.lend(lend).take_into(&mut one, &mut room));
-        let held = room.record();
+        let lent = hold
+            .lend(lend)
+            .lend_next(&mut one)
+            .expect("the first get holds its reply");
+        // SAFETY: the row lies apart from the hold, which fills and frees other rows while this one
+        // is lent out and read.
+        let held = unsafe { lent.reply() }.record();
+        let done = consolidate(
+            latest,
+            &mut hold.lend(lend).of(&mut two),
+            &put("bb", b"two", 2),
+            &mut |_| forwarded += 1,
+        );
+        assert_eq!(done, Consolidated::Held);
+        hold.lend(lend).let_go(&mut two);
         assert_eq!((held.keyexpr, held.payload), ("a", RunRef::from(b"one")));
+        hold.lend(lend).give_back(lent);
+        assert!(
+            hold.lend(lend).is_empty(),
+            "the lent row given back is free"
+        );
         // SAFETY: the lend is the hold's, and its rows are reached by nothing after; the block goes
         // back with the layout it was given with.
         unsafe {
@@ -1189,8 +1278,8 @@ mod link_peer_tests {
     use super::*;
     use crate::bounded::Static;
 
-    /// A reply a consolidating get holds keeps its link's peer, and the room it is copied out
-    /// into hands it on. Turned red by `HeldReply::fill` not copying it, or `HeldReply::record`
+    /// A reply a consolidating get holds keeps its link's peer, and the row it is lent out of hands
+    /// it on. Turned red by `HeldReply::fill` not copying it, or `HeldReply::record`
     /// not reading it.
     #[test]
     fn a_held_reply_keeps_its_link_peer() {
@@ -1202,9 +1291,9 @@ mod link_peer_tests {
         let mut hold = HeldReplies::<Static>::default();
         let mut get = HeldChain::default();
         ReplyHold::hold(&mut hold.of(&mut get), &linked, true).expect("held");
-        let mut room = HeldReply::room();
-        assert!(hold.take_into(&mut get, &mut room), "the reply held");
-        assert_eq!(room.record().link_peer, Some(peer));
+        let lent = hold.lend_next(&mut get).expect("the reply held");
+        // SAFETY: the row is lent out of the hold, which nothing changes while it is read.
+        assert_eq!(unsafe { lent.reply() }.record().link_peer, Some(peer));
     }
 }
 
@@ -1268,7 +1357,7 @@ mod shared_memory_tests {
 
     /// A reply whose payload lies in a chunk of shared memory is held by a reference to the
     /// chunk, whatever its size past a row's room, and handed out as the chunk; the row lets go
-    /// of its reference when it is taken out or let go of, and a room when it is filled again.
+    /// of its reference when it is given back or let go of.
     /// CONTROL: a payload that lies in a frame that is not shared memory is copied into the row
     /// and handed out as its bytes alone. Turned red by a fill that copies the chunk (a row's room
     /// refuses it, or it is handed out as bytes) or a free or a let go that keeps the reference.
@@ -1279,24 +1368,34 @@ mod shared_memory_tests {
         let (chunk, payload) = lying_in(HOLD_ROW_BYTES + 1, true);
         hold(&mut held, &mut one, &put("a/shm", &payload));
         assert_eq!(Arc::strong_count(&chunk), 3, "the row holds a reference");
-        let mut room = HeldReply::room();
-        assert!(held.take_into(&mut one, &mut room));
-        let got = room.record();
+        let lent = held.lend_next(&mut one).expect("the reply held");
+        // SAFETY: the row is lent out of the hold, which nothing changes while it is read.
+        let got = unsafe { lent.reply() }.record();
         assert_eq!(got.payload, payload.as_slice());
         assert!(
             got.payload_shared.is_some_and(RxBytes::is_shared_memory),
             "handed out as the chunk"
         );
-        assert_eq!(Arc::strong_count(&chunk), 3, "the room's, the row's let go");
+        assert_eq!(
+            Arc::strong_count(&chunk),
+            3,
+            "the lent row keeps its reference"
+        );
         hold(&mut held, &mut two, &put("a/shm", &payload));
         held.let_go(&mut two);
         assert_eq!(Arc::strong_count(&chunk), 3, "a row let go of holds none");
         let (frame, plain) = lying_in(8, false);
         hold(&mut held, &mut one, &put("a/frame", &plain));
         assert_eq!(Arc::strong_count(&frame), 2, "CONTROL: a frame is copied");
-        assert!(held.take_into(&mut one, &mut room));
-        assert_eq!(Arc::strong_count(&chunk), 2, "a room filled again lets go");
-        let got = room.record();
+        held.give_back(lent);
+        let lent = held.lend_next(&mut one).expect("the frame's reply held");
+        assert_eq!(
+            Arc::strong_count(&chunk),
+            2,
+            "the lent row given back lets go"
+        );
+        // SAFETY: the row is lent out of the hold, which nothing changes while it is read.
+        let got = unsafe { lent.reply() }.record();
         assert_eq!(got.payload, plain.as_slice());
         assert!(got.payload_shared.is_none(), "CONTROL: handed out as bytes");
     }

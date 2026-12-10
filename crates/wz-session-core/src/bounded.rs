@@ -659,6 +659,13 @@ pub trait SeqBacking<T>: Sized + IntoIterator<Item = T> {
     /// The elements, in order, mutably.
     fn as_mut_slice(&mut self) -> &mut [T];
 
+    /// The place of the element at `index`, if any. A sequence whose rows lie apart from it
+    /// answers it with no borrow of the other rows, so one of them may be read where it lies
+    /// meanwhile.
+    fn row_place(&mut self, index: usize) -> Option<NonNull<T>> {
+        self.as_mut_slice().get_mut(index).map(NonNull::from)
+    }
+
     /// How many more pushes are guaranteed to succeed.
     fn free_slots(&self) -> usize;
 
@@ -3960,6 +3967,11 @@ impl<T> SeqBacking<T> for LentSeq<T> {
     fn as_mut_slice(&mut self) -> &mut [T] {
         // SAFETY: as `as_slice`, and `&mut self` makes this the only borrow of them.
         unsafe { core::slice::from_raw_parts_mut(self.rows().as_ptr(), self.len()) }
+    }
+
+    fn row_place(&mut self, index: usize) -> Option<NonNull<T>> {
+        // SAFETY: a row the length covers, inside the rows the table was lent.
+        (index < self.len()).then(|| unsafe { self.rows().add(index) })
     }
 
     // `len` never passes `room`, so the counts below are exact.

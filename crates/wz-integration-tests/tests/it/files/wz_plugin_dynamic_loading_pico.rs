@@ -68,17 +68,18 @@ use std::time::Duration;
 
 use wz_integration_tests::bounded::BoundedChild as _;
 use wz_integration_tests::common::{
-    artifact, assert_demo_binary_newer_than_sources, read_captured, wait_for_substring,
-    wz_ap_demo_binary, zenoh_pico_cli_binary, ChildGuard, PortReservation,
+    assert_demo_binary_newer_than_sources, read_captured, wait_for_substring, wz_ap_demo_binary,
+    zenoh_pico_cli_binary, ChildGuard, PortReservation,
 };
 
-/// The example plugin `.so` the demo is asked to load.
+/// The example plugin's library the demo is asked to load, the test fixture of that name. Nothing
+/// links it, so what it is built from is in no dep-info: its sources and its build script's are
+/// declared beside it.
 fn example_plugin_so() -> PathBuf {
-    artifact("crates/target/debug").join(if cfg!(target_os = "macos") {
-        "libwz_plugin_example.dylib"
-    } else {
-        "libwz_plugin_example.so"
-    })
+    wz_codegen_build::data_dir("crates/wz-plugin-example");
+    wz_codegen_build::data_dir("crates/wz-plugin-abi");
+    wz_codegen_build::data_dir("crates/wz-cdylib-build");
+    wz_codegen_build::ensure_fixture("wz-plugin-example")
 }
 
 /// Spawn the storage host with `--plugin <path>` for each entry, returning it
@@ -236,13 +237,6 @@ fn pico_get_plugins(root: &str, addr: &str) -> Result<String, String> {
 #[ignore = "binary-dep e2e (wz-ap-demo --features preset-ap-full + wz-plugin-example cdylib + zenoh-pico z_get CLI); Layer C1bp runs via --ignored"]
 fn wz_plugin_dlopened_is_read_by_a_real_pico_beside_the_static_one() {
     let so = example_plugin_so();
-    assert!(
-        so.exists(),
-        "the example plugin `.so` is not built: {}. Run \
-         `cargo build -p wz-plugin-example` (Layer C1bp does). Skipping instead \
-         would be a green test that loaded nothing.",
-        so.display()
-    );
 
     let (mut host, mut host_log, root, addr) =
         spawn_plugin_host(std::slice::from_ref(&so), &[], "with-plugin");
@@ -441,12 +435,6 @@ fn record<'a>(out: &'a str, root: &str, id: &str) -> Option<&'a str> {
 #[ignore = "binary-dep e2e (wz-ap-demo --features preset-ap-full,zenoh-config + wz-plugin-example cdylib + zenoh-pico z_get/z_put CLIs); Layer C1bp runs via --ignored"]
 fn wz_plugin_config_write_starts_and_stops_a_library_plugin_via_pico() {
     let so = example_plugin_so();
-    assert!(
-        so.exists(),
-        "the example plugin `.so` is not built: {}. Run \
-         `cargo build -p wz-plugin-example` (Layer C1bp does).",
-        so.display()
-    );
     let (mut host, mut host_log, root, addr) =
         spawn_plugin_host(&[], &["--config-write-permit"], "plugins-section");
     let get = |host_log: &mut std::fs::File| {
