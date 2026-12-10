@@ -6,3 +6,9 @@ commit = "fd4989347a6632115762ab3a6b936732eef1ce3c"
 base = "088a79d8a088523099f0caa1092d973c58be6955"
 machine = "mf977c53d872e"
 at = 1796885204
+
+[return]
+reason = "conflict"
+detail = "crates/wz-fuzz/Cargo.lock: the repository's merge `derived` refused it (status 1): derived_merge: FAIL crates/wz-fuzz/Cargo.lock: offline resolution needs libfuzzer-sys (cargo metadata --offline in crates/wz-fuzz): error: no matching package named `libfuzzer-sys` found | location searched: crates.io index | required by package `wz-fuzz v0.1.0 (<merged tree>/crates/wz-fuzz)`; git's text merge is left in it"
+report = "m6a944ec3ba29:0000001429-bf41a5dc7e5f/attempt-2.log"
+at = 1796885471
