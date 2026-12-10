@@ -34,6 +34,15 @@ Interface (stable; the modules above and the receipt store of stage M2 call it):
     scratch_objects(root)      a scope whose git writes of `root` go to a directory of this process,
                                removed when the scope ends; git reads it before the repository's
                                own objects, so what was written is read inside the scope alone
+    objects_beside(root, dir)  the same scope over `dir`, kept after it: objects made to be read
+                               again (a projection, `derive_inputs.py`) that no ref names
+    Declaration(content, presence)
+                               what a reader reads of a tree: the globs of the paths whose bytes it
+                               reads and of those whose presence alone it reads
+    guarded(tree, declaration, record=False)
+                               a scope in which every reader of the tree `tree` (a tree id) is held
+                               to `declaration`: a read, glob or listing outside it raises
+                               `Undeclared`, or with `record` is kept in the guard's `asked`
     Fixture()                  a throwaway repository a selftest commits trees into, every commit
                                made with FIXTURE_COMMIT_ENV
 
@@ -48,6 +57,7 @@ from __future__ import annotations
 
 import bisect
 import contextlib
+import functools
 import hashlib
 import os
 import re
@@ -88,6 +98,11 @@ class GitError(RuntimeError):
     """A git command failed; the message carries its arguments, directory and stderr."""
 
 
+class Undeclared(Exception):
+    """A reader of a guarded tree asked for what its declaration does not name (`guarded`). Not a
+    GitError: a reader that takes a failed git read for an absent file must not take this one so."""
+
+
 def clean_env() -> dict[str, str]:
     """The process environment without the repository-locating variables."""
     return {k: v for k, v in os.environ.items() if k not in _LOCATING}
@@ -96,6 +111,8 @@ def clean_env() -> dict[str, str]:
 #: Per repository (its real path), the object directory of the open `scratch_objects` scope and
 #: the repository's own object directory, which the scope reads as an alternate.
 _SCRATCH: dict[str, tuple[str, str]] = {}
+#: The repositories whose open scope is an `objects_beside` one, which a scratch scope nests in.
+_BESIDE: set[str] = set()
 
 
 def _repo_key(root: Path) -> str:
@@ -128,20 +145,54 @@ def scratch_objects(root: Path) -> Iterator[None]:
     repository's own objects and deleted when the scope ends: a commit made only to be read, which
     no ref names, never reaches the repository's object store, where nothing would remove it. An
     object id taken out of the scope names nothing there. A scope inside a scope of the same
-    repository is the outer one."""
+    repository is the outer one; inside an `objects_beside` scope it is a scope of its own, which
+    reads the outer one's objects, so what is made only to be read is not kept there."""
     key = _repo_key(root)
-    if key in _SCRATCH:
+    outer = _SCRATCH.get(key)
+    if outer is not None and key not in _BESIDE:
         yield
         return
-    objects = git(root, "rev-parse", "--path-format=absolute", "--git-path", "objects").decode().strip()
+    if outer is None:
+        reads = git(root, "rev-parse", "--path-format=absolute", "--git-path", "objects").decode().strip()
+    else:
+        reads = os.pathsep.join(outer)
     with tempfile.TemporaryDirectory(prefix="wz-scratch-objects-") as tmp:
         _drop_readers(key)
-        _SCRATCH[key] = (tmp, objects)
+        _SCRATCH[key] = (tmp, reads)
+        _BESIDE.discard(key)
         try:
             yield
         finally:
-            del _SCRATCH[key]
+            if outer is None:
+                del _SCRATCH[key]
+            else:
+                _SCRATCH[key] = outer
+                _BESIDE.add(key)
             _drop_readers(key)
+
+
+@contextlib.contextmanager
+def objects_beside(root: Path, directory: Path, alternates: tuple[Path, ...] = ()) -> Iterator[None]:
+    """A scope like `scratch_objects` whose objects land in `directory`, made when missing and kept
+    after the scope: objects made only to be read (a projection of a commit, `derive_inputs`) that
+    later scopes read again, which no ref of the repository names and its object store never holds.
+    The repository's own objects are read after it, then `alternates`. A scope is not opened inside
+    another of the same repository."""
+    key = _repo_key(root)
+    if key in _SCRATCH:
+        raise ValueError(f"an object scope of {root} is open already")
+    objects = git(root, "rev-parse", "--path-format=absolute", "--git-path", "objects").decode().strip()
+    for sub in ("info", "pack"):
+        (Path(directory) / sub).mkdir(parents=True, exist_ok=True)
+    _drop_readers(key)
+    _SCRATCH[key] = (str(directory), os.pathsep.join([objects, *(str(a) for a in alternates)]))
+    _BESIDE.add(key)
+    try:
+        yield
+    finally:
+        del _SCRATCH[key]
+        _BESIDE.discard(key)
+        _drop_readers(key)
 
 
 def in_scratch(root: Path) -> bool:
@@ -170,6 +221,7 @@ class Entry(NamedTuple):
     oid: str
 
 
+@functools.lru_cache(maxsize=None)
 def glob_regex(pattern: str) -> re.Pattern[str]:
     """The regular expression a declaration glob matches a whole path with."""
     if not pattern or pattern.startswith("/") or "\\" in pattern or "//" in pattern:
@@ -195,14 +247,101 @@ def glob_regex(pattern: str) -> re.Pattern[str]:
     return re.compile("".join(out))
 
 
+_WILD = re.compile(r"[*?]")
+
+
+class Declaration(NamedTuple):
+    """What a reader of a tree reads of it, as globs (`glob_regex`): the paths whose bytes it reads
+    (`content`) and those whose presence alone it reads (`presence`)."""
+
+    content: tuple[str, ...]
+    presence: tuple[str, ...] = ()
+
+    def reads(self, path: str) -> bool:
+        """Whether the bytes of `path` are declared."""
+        return any(glob_regex(g).fullmatch(path) for g in self.content)
+
+    def lists(self, path: str) -> bool:
+        """Whether `path`'s presence is declared (its bytes declared say so too)."""
+        return self.reads(path) or any(glob_regex(g).fullmatch(path) for g in self.presence)
+
+    def covers(self, pattern: str) -> bool:
+        """Whether every path `pattern` can match is declared present, by a sufficient test: the
+        pattern is a declared glob, a path declared, a glob below a declared `<dir>/**`, or ends in
+        the fixed name a declared `**/<name>` names. A pattern this cannot show covered is not."""
+        if not _WILD.search(pattern):
+            return self.lists(pattern)
+        fixed = pattern[:_WILD.search(pattern).start()]
+        for glob in (*self.content, *self.presence):
+            if glob == pattern or glob == "**":
+                return True
+            if glob.endswith("/**") and fixed.startswith(glob[:-2]):
+                return True
+            rest = glob[3:] if glob.startswith("**/") else None
+            if rest and not _WILD.search(rest) and (pattern == rest or pattern.endswith("/" + rest)) \
+                    and not _WILD.search(pattern.rpartition("/")[2]):
+                return True
+        return False
+
+
+class Guard:
+    """What a guarded tree's reader asked outside its declaration (`guarded`): each read, glob and
+    directory listing, by kind. Kept when recording; refused (`Undeclared`) otherwise."""
+
+    def __init__(self, declaration: Declaration, record: bool) -> None:
+        self.declaration = declaration
+        self.record = record
+        self.asked: dict[str, set[str]] = {"read": set(), "glob": set(), "under": set()}
+
+    def ask(self, kind: str, what: str) -> None:
+        d = self.declaration
+        ok = (d.reads(what) if kind == "read" else d.covers(what if kind == "glob" else
+                                                             (what.rstrip("/") + "/**" if what else "**")))
+        if ok:
+            return
+        self.asked[kind].add(what)
+        if not self.record:
+            raise Undeclared(f"{kind} {what!r}: not in the declaration of what this tree's reader reads")
+
+
+#: The guards by the tree id they hold to: every reader of that tree, wherever it was made, asks.
+_GUARDS: dict[str, Guard] = {}
+
+
+@contextlib.contextmanager
+def guarded(tree: str, declaration: Declaration, *, record: bool = False) -> Iterator[Guard]:
+    """A scope in which every reader of the tree `tree` (its id) asks `declaration` before it reads
+    a blob, globs or lists a directory, and is refused what it does not declare (`Undeclared`), or,
+    `record`, has it kept in the guard's `asked`. A path's presence asked of `entries` directly is
+    not asked: the tree a guarded reader is given holds only what is declared."""
+    if tree in _GUARDS:
+        raise ValueError(f"tree {tree} is guarded already")
+    guard = _GUARDS[tree] = Guard(declaration, record)
+    try:
+        yield guard
+    finally:
+        del _GUARDS[tree]
+
+
 class _Tree:
     """What GitTree and WorkTree share: the path table and the readers over it. The table is read
     once and never changes, so the sorted paths and the gitlinks are taken from it once."""
 
     root: Path
     entries: dict[str, Entry]
+    tree: str | None = None
     _paths: list[str] | None = None
     _links: dict[str, str] | None = None
+
+    def _asked(self, kind: str, what: str) -> None:
+        guard = _GUARDS.get(self.tree) if self.tree is not None and _GUARDS else None
+        if guard is None:
+            return
+        entry = self.entries.get(what) if kind == "read" else None
+        # A gitlink holds no blob, and a symbolic link's target is kept by every projection.
+        if entry is not None and entry.mode in ("160000", "120000"):
+            return
+        guard.ask(kind, what)
 
     def paths(self) -> list[str]:
         """Every path of the table, sorted."""
@@ -218,11 +357,13 @@ class _Tree:
         return None if raw is None else raw.decode("utf-8", "replace")
 
     def glob(self, pattern: str) -> list[str]:
+        self._asked("glob", pattern)
         rx = glob_regex(pattern)
         return [p for p in self.paths() if rx.fullmatch(p)]
 
     def under(self, directory: str) -> list[str]:
         """Every path below `directory` ("" is the root), sorted."""
+        self._asked("under", directory)
         paths = self.paths()
         if not directory:
             return list(paths)
@@ -270,6 +411,7 @@ class GitTree(_Tree):
         self.entries = _ls(git(self.root, "ls-tree", "-r", "-z", "--full-tree", self.commit))
 
     def read(self, path: str) -> bytes | None:
+        self._asked("read", path)
         entry = self.entries.get(path)
         if entry is None or entry.kind != "blob":
             return None
@@ -278,6 +420,7 @@ class GitTree(_Tree):
         return _BLOBS[entry.oid]
 
     def text(self, path: str) -> str | None:
+        self._asked("read", path)
         entry = self.entries.get(path)
         if entry is None or entry.kind != "blob":
             return None
@@ -386,6 +529,7 @@ class MemoryTree(_Tree):
         self.commit = self.tree
 
     def read(self, path: str) -> bytes | None:
+        self._asked("read", path)
         entry = self.entries.get(path)
         return self._blobs[path] if entry is not None and entry.kind == "blob" else None
 
@@ -535,6 +679,59 @@ def selftest() -> int:
             os.environ.pop("GIT_DIR", None)
         else:
             os.environ["GIT_DIR"] = saved
+    # A guarded tree: a reader is refused what its declaration does not name, and a recording
+    # guard keeps it instead. Red if a read, a glob or a listing outside the declaration passes, if
+    # a declared one is refused, or if the guard outlives its scope.
+    decl = Declaration(("crates/**", "**/Cargo.toml", "lanes.toml"), ("docs/*.md",))
+    covered = [decl.covers(p) for p in ("crates/a/*.rs", "vendor/**/Cargo.toml", "docs/*.md", "lanes.toml",
+                                         "docs/**", "vendor/**/Cargo.*", "**")]
+    expect("a declaration covers a pattern only where every path it matches is declared",
+           covered == [True, True, True, True, False, False, False], covered)
+    expect("presence alone does not declare the bytes", decl.lists("docs/a.md") and not decl.reads("docs/a.md"))
+    held = MemoryTree({"crates/a/x.rs": "x\n", "docs/a.md": "a\n", "Cargo.toml": "[workspace]\n"})
+    refused = []
+    with guarded(held.tree, decl):
+        ok = (held.text("crates/a/x.rs"), held.read("Cargo.toml"), held.glob("crates/**"), held.under("crates"))
+        for ask in (lambda: held.read("docs/a.md"), lambda: held.glob("docs/**"), lambda: held.under(""),
+                    lambda: held.text("README.md")):
+            try:
+                ask()
+                refused.append(False)
+            except Undeclared:
+                refused.append(True)
+    expect("a guarded reader reads what it declares and is refused the rest",
+           ok == ("x\n", b"[workspace]\n", ["crates/a/x.rs"], ["crates/a/x.rs"]) and refused == [True] * 4,
+           (ok, refused))
+    with guarded(held.tree, Declaration(()), record=True) as guard:
+        kept = (held.text("docs/a.md"), held.glob("crates/*"), held.under("docs"))
+    expect("a recording guard keeps what was asked outside the declaration and refuses nothing",
+           kept[0] == "a\n" and guard.asked == {"read": {"docs/a.md"}, "glob": {"crates/*"}, "under": {"docs"}},
+           guard.asked)
+    expect("a tree is unguarded after its scope", held.read("docs/a.md") == b"a\n" and not _GUARDS)
+
+    # Red if a kept scope writes into the repository, loses its objects when it ends, or keeps what
+    # a scratch scope inside it made.
+    with Fixture() as fx, tempfile.TemporaryDirectory(prefix="wz-git-tree-beside-") as side:
+        fx.commit({"a.txt": "a\n"})
+
+        def stored(oid: str) -> bool:
+            return (Path(side) / oid[:2] / oid[2:]).exists()
+
+        def put(data: bytes) -> str:
+            return subprocess.run(["git", "-C", str(fx.root), "hash-object", "-w", "--stdin"], input=data,
+                                  env=repo_env(fx.root), capture_output=True, check=True).stdout.decode().strip()
+
+        with objects_beside(fx.root, Path(side)):
+            kept_oid = put(b"kept\n")
+            with scratch_objects(fx.root):
+                passing = put(b"passing\n")
+                seen = (git(fx.root, "cat-file", "-p", kept_oid), stored(passing))
+            back = git(fx.root, "cat-file", "-p", kept_oid)
+        in_repo = subprocess.run(["git", "-C", str(fx.root), "cat-file", "-e", kept_oid], env=clean_env(),
+                                 capture_output=True, check=False).returncode == 0
+        expect("a kept scope keeps its objects beside the repository, and a scratch scope inside it apart",
+               seen == (b"kept\n", False) and back == b"kept\n" and stored(kept_oid) and not stored(passing)
+               and not in_repo and not _SCRATCH and not _BESIDE, (seen, stored(kept_oid), in_repo))
     print(f"git_tree selftest: {cases} cases pass")
     return 0
 

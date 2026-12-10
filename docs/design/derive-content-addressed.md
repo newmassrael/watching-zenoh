@@ -63,16 +63,29 @@ by all of them.
 
 `derive_inputs.py` (new, beside `dll_lanes.py`) holds the declaration of the derivation:
 
-- `CONTENT`: globs of the paths whose bytes the derivation reads (manifests and locks, the lane
-  declaration `scripts/lib/lanes.toml`, `.github/workflows/ci.yml`, `scripts/run-ci.sh`, the
-  profiles and Kconfig sources, the crate sources the closure reads for test-only modules and
-  `include!`, the scripts the lanes run as the analyses read them).
-- `PRESENCE`: globs of the paths whose presence alone is read (cargo's target discovery below a
-  manifest's directory: `src/bin`, `examples`, `tests`, `benches`, `build.rs`; a file a lane's
-  glob lists). Their content is not an input.
-- The gitlinks of the tree, by commit id; of each submodule, `CONTENT` and `PRESENCE` as
-  `lane_graph.manifest_inputs` and `graph_file` say (graph files by content, the rest by
-  presence).
+- `CONTENT`: globs of the paths whose bytes the derivation reads: every Rust source (the analyses
+  scan the sources of each package a lane builds, `lane_graph.test_free`), every manifest and lock, the
+  toolchain pins and cargo configurations, `.gitmodules`, `crates/**` and `out/**` (the
+  closure's files, their test-only modules and `include!`), `scripts/**` and `.github/**` (the
+  lane declaration, ci.yml, `run-ci.sh` and what the analyses read of the texts the lanes run),
+  `configs/**`, the Kconfig sources, `deploy/wz-config.toml` and `bx.toml` (its tool entry places
+  the pinned kconfiglib that resolves a profile) (the DLL's builds).
+- `PRESENCE`: `**`. The lanes' analyses list the whole tree (the root a walk covers, a directory
+  a script names, a glob of a lane's entry over `docs/` or `sources/`), so every path's presence
+  is read; the bytes of none outside `CONTENT` are.
+- The gitlinks of the tree, by commit id: what is read of a submodule is the submodule's commit's,
+  so the gitlink names all of it.
+
+Measured at the design's base (2026-12-10, a whole-tree derivation of HEAD recording every
+question, in one process: a forked worker of the analyses keeps what it asks to itself, and the
+first measurement, made with workers, saw 3,312 of the 4,186 blobs read): every blob read is
+under `CONTENT` (crates, out, the Rust sources of `third-party/`, `tools/`, `conformance/`,
+`deploy/` and the other workspaces, manifests, locks, scripts and three workflows); 16 globs and
+every directory listed; the files opened on disk outside the commit's own blobs were the submodules', and `bx.toml`, which the first
+projection left out: its derivation found no kconfiglib, and the differential check of 4.3 named it.
+The listers of the parted lanes (`runci_plan.PARTED_LANES`) are processes of their own, which no
+guard or hook sees; traced, they read `deploy/upstream_parity.json` and
+`deploy/mutation_ratchet.json` besides `CONTENT`, and both are declared.
 
 The globs are measured, not guessed: `dll_lanes.py --check` derives HEAD on its projection and on
 its whole tree and fails on any difference and on any read outside the declaration (4.3), naming
@@ -84,13 +97,27 @@ moves the key whenever it moves.
 
 For the asked commit, the projection is a commit whose tree holds exactly the declared entries:
 each `CONTENT` path with its blob id, each `PRESENCE` path with the empty blob, each gitlink with
-its commit. It is made with `git mktree` from the commit's path table (`ls-tree -r`, no blob
-read) in a `git_tree.scratch_objects` scope, and committed with `FIXTURE_COMMIT_ENV`, so the
-same declared content names the same commit on every machine.
+its commit. Its tree id is computed from the commit's path table (`ls-tree -r`, no blob read),
+so the key is had before anything is written. When it is derived, it is written (`update-index
+--index-info` into an index of its own, `write-tree`, `commit-tree` with `FIXTURE_COMMIT_ENV`,
+so the same declared content names the same commit on every machine) into an object directory
+beside the clone's, `<cache>/objects` (`git_tree.objects_beside`): kept, since a projection is
+read again by every later derivation of it, and never in the clone's own store.
 
 The key is `<projection tree id>-<reader hash>`. It replaces the whole tree id in
 `dll_lanes.derivation`; the local cache (`~/.cache/wz-dll-lanes`) stays as the first place a key is
 looked for.
+
+**The key is a contract.** A pinning repository's watcher reads derivations from the cache by it,
+so its form is stable and is changed only with the schema (`SCHEMA`):
+
+- `<projection tree id>`: the 40 lowercase hex digits of the projection's git tree id (4.2);
+- `<reader hash>`: the first 16 lowercase hex digits of `reader_hash` of the running reader;
+- the record is `<cache>/<key>.json`, `<cache>` being `$XDG_CACHE_HOME/wz-dll-lanes` (default
+  `~/.cache/wz-dll-lanes`), written by a rename, its `schema` `wz-dll-lanes/1`, its `at` the commit
+  that made it (a reader asking of another commit of the same key takes the record with its own
+  commit for `at`);
+- `dll_lanes.py --key REV` prints the key of `REV` without deriving it.
 
 ### 4.3 Reading only what is declared
 
@@ -101,9 +128,11 @@ looked for.
   takes the declaration, and `read`, `text`, `glob` and `under` of a path or pattern that can
   reach an undeclared path raise `Undeclared`, naming it. The derivation refuses (exit 2) with the
   path and the reader's frame.
-- Disk reads below the unpacked tree go through a Python audit hook (`open`, `os.listdir`,
-  `os.scandir`) installed by `--derive`, with the same refusal. A `stat` is not audited by
-  CPython; the differential check of `--check` (4.1) is what finds a probe that way.
+- On disk, a path present alone is an empty file, so a disk read of it reads nothing of the
+  commit. `--check` records the whole tree's derivation through a Python audit hook (`open`,
+  `os.listdir`, `os.scandir`) and the guard recording, names each question outside the
+  declaration, and compares that derivation's answer with the projection's: a read no hook sees
+  (a `stat`, a child process such as `cargo metadata`) shows as a difference.
 - In the fleet (4.5) the action runs traced (bx RFC 0105, 4.3 3 and 11.6): a file read outside the
   action's declared inputs refuses the run, whatever reads it.
 
@@ -195,10 +224,11 @@ Each stage is one commit or a few, its failing test first.
    unchanged trees again, and a placing fetches more than two times.
 4. **Fetches move no shared ref**: the gate red on today's scripts, then the five fixes.
 
-## 7. Decisions
+## 7. Decisions (2026-12-10, the coordinator for the owner)
 
-- Whether `PRESENCE` paths may be placed empty for every reader of a placed submodule, or only for
-  the derivation (`cargo_tree` runs `cargo metadata`, which reads presence alone; a future reader of
-  content would need `CONTENT`). Recommended: every reader, with `place` taking the declaration.
-- Whether the fleet product replaces the local cache or sits behind it. Recommended: behind it; the
-  local cache costs a file read and keeps a machine without bx answering.
+- `PRESENCE` paths are placed empty for every reader of a placed submodule, `cargo_tree` too: it
+  runs `cargo metadata`, which reads their presence alone. `place` takes the declaration.
+- The fleet product sits behind the local cache: the local cache costs a file read and keeps a
+  machine without bx answering.
+- Running `[actions.dll-derive]` in the fleet is the coordinator's: the stage-2 commit names the bx
+  command to run.

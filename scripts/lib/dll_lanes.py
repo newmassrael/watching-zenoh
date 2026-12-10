@@ -13,6 +13,7 @@ that is asked (`--at`), so the lanes move with the commit that defines them.
     dll_lanes.py --lanes [--at REV]
     dll_lanes.py --reds SHA [SHA ...] [--at REV] [--repo OWNER/NAME] [--ask]
     dll_lanes.py --pick PINNED CANDIDATE [CANDIDATE ...] [--at REV] [--repo OWNER/NAME] [--ask]
+    dll_lanes.py --key REV
     dll_lanes.py --check
     dll_lanes.py --selftest
 
@@ -26,10 +27,18 @@ directory, the running reader's modules are written over its `scripts/lib` (`ove
 tree's data, its manifests, configurations, lane declarations and workflow, stay its own), and the
 lanes are derived there (`--derive`, below).
 
-A derivation is a function of `REV`'s tree and of the running reader (every module of
-`scripts/lib` beside this file, `reader_hash`): it is kept under `$XDG_CACHE_HOME/wz-dll-lanes`
-(default `~/.cache`), named by the two hashes and written by a rename, so every clone of the
-machine derives a tree once. A derivation made, not read back, says
+A derivation reads of `REV`'s tree only what `derive_inputs.DECLARATION` names: the bytes of
+some paths, the presence of every one. It runs on `REV`'s projection onto that declaration (a
+commit of its own, every path present alone holding the empty blob, its objects kept beside the
+clone's under the cache's `objects`), held to it (`git_tree.guarded`: a read outside it ends
+the derivation), so it is a function of the projection and of the running reader (every module of
+`scripts/lib` beside this file, `reader_hash`). It is kept under `$XDG_CACHE_HOME/wz-dll-lanes`
+(default `~/.cache`) as `<key>.json`, the key `<projection tree id>-<first 16 digits of the
+reader hash>` (`--key` prints it; a pinning repository's watcher reads a derivation by it), written
+by a rename, so every clone of the machine derives a projection once, and a commit that moves only
+what no derivation reads is not derived again. `--check` measures the declaration: it derives
+`HEAD`'s whole tree recording every read, names each outside the declaration, and compares that
+answer with the projection's. A derivation made, not read back, says
 on stderr what it cost (`spent`: unpacking, the builds, the closure, the lanes' units, the
 planner's context, the analyses, the grounds, and where the planner's analyses came from).
 
@@ -190,7 +199,8 @@ class Unreadable(Exception):
     """The runs could not be read."""
 
 
-# -- the outer process: of the modules beside this file it imports the verdict reader alone -------
+# -- the outer process: of the modules beside this file it imports the verdict reader and the -----
+# -- projection's (`_projector`) alone
 
 
 def _git_env() -> dict[str, str]:
@@ -216,12 +226,12 @@ def commit_of(root: Path, rev: str) -> str:
     return git(root, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}")
 
 
-def unpack(root: Path, commit: str, into: Path) -> None:
+def unpack(root: Path, commit: str, into: Path, env: dict[str, str] | None = None) -> None:
     """`commit`'s tree written into `into`, streamed from `git archive` through `tar` (as
-    `lane_digest` unpacks one; this process imports no module of a tree)."""
+    `lane_digest` unpacks one; this process imports no module of a tree), git run with `env`."""
     with tempfile.TemporaryFile() as said:
         archive = subprocess.Popen(["git", "-C", str(root), "archive", "--format=tar", commit],
-                                   stdout=subprocess.PIPE, stderr=said, env=_git_env())
+                                   stdout=subprocess.PIPE, stderr=said, env=env or _git_env())
         try:
             untar = subprocess.run(["tar", "-x", "-f", "-", "-C", str(into)], stdin=archive.stdout,
                                    capture_output=True, check=False)
@@ -273,30 +283,59 @@ def overlay(lib: Path, tree: Path) -> int:
     return len(reader_files(lib))
 
 
-def derive_at(root: Path, commit: str) -> dict:
+def _projector():
+    """The running reader's `derive_inputs` and `git_tree`: what a derivation reads of a commit,
+    and so what it is kept by, is the reader's to say and not the commit's."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import derive_inputs  # noqa: E402
+    import git_tree  # noqa: E402
+
+    return derive_inputs, git_tree
+
+
+def _objects_env(root: Path, objects: Path) -> dict[str, str]:
+    """`_git_env` reading the objects in `objects` before the clone's own."""
+    own = git(root, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+    return {**_git_env(), "GIT_OBJECT_DIRECTORY": str(objects), "GIT_ALTERNATE_OBJECT_DIRECTORIES": own}
+
+
+def derive_at(root: Path, commit: str, record: Path | None = None, objects: Path | None = None,
+              named: str | None = None) -> dict:
     """The derivation of `commit`'s definition, made by the running reader in `commit`'s unpacked
-    tree (`overlay`, `--derive`)."""
+    tree (`overlay`, `--derive`). With `record`, what it asked of the tree is written there
+    (`recorded`), each analysis made afresh in a store of its own: one read back from the store
+    reads nothing. With `objects`, `commit` is the projection of the commit `named`, its objects
+    there (`derive_projection`), and the derivation is held to the declaration (`held`)."""
     started = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-") as tmp:
+    named = named or commit
+    with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-") as tmp, \
+            tempfile.TemporaryDirectory(prefix="wz-dll-lanes-store-") as fresh:
         tree = Path(tmp)
-        unpack(root, commit, tree)
+        unpack(root, commit, tree, _objects_env(root, objects) if objects is not None else None)
         overlay(running_lib(), tree)
         unpacked = time.monotonic()
         script = tree / SELF
         # A store named by the caller (`plan_store.ENV`) is the one it means.
-        env = {**os.environ, PLAN_STORE_ENV: os.environ.get(PLAN_STORE_ENV) or plan_store_dir(root)}
-        proc = subprocess.run([sys.executable, "-I", str(script), "--derive", commit, "--root", str(root)],
+        store = fresh if record is not None else os.environ.get(PLAN_STORE_ENV) or plan_store_dir(root)
+        env = {**os.environ, PLAN_STORE_ENV: store}
+        if record is not None:
+            # One process: what a forked worker of the analyses asks is kept in that worker alone.
+            env["WZ_JOBS"] = "1"
+        extra = ["--record", str(record)] if record is not None else []
+        if objects is not None:
+            extra += ["--objects", str(objects), "--of", named]
+        proc = subprocess.run([sys.executable, "-I", str(script), "--derive", commit, "--root", str(root), *extra],
                               cwd=tree, capture_output=True, text=True, env=env)
     for line in said_by_derivation(proc.stderr):
         print(line, file=sys.stderr, flush=True)
     if proc.returncode != 0:
-        raise Refusal(f"the derivation at {commit} failed ({proc.returncode}): {proc.stderr.strip()[-2000:]}")
+        raise Refusal(f"the derivation at {named} failed ({proc.returncode}): {proc.stderr.strip()[-2000:]}")
     try:
         out = json.loads(proc.stdout.strip().splitlines()[-1])
     except (IndexError, ValueError) as err:
-        raise Refusal(f"the derivation at {commit} printed no JSON line: {err}") from err
+        raise Refusal(f"the derivation at {named} printed no JSON line: {err}") from err
     if out.get("schema") != SCHEMA:
-        raise Refusal(f"the derivation at {commit} is of schema {out.get('schema')!r}, not {SCHEMA}")
+        raise Refusal(f"the derivation at {named} is of schema {out.get('schema')!r}, not {SCHEMA}")
     out["spent"] = {"unpack": round(unpacked - started, 1), "whole": round(time.monotonic() - started, 1),
                     **(out.get("spent") or {})}
     return out
@@ -342,14 +381,54 @@ def cached(directory: Path | None, key: str, make: Callable[[], dict]) -> tuple[
     return made, False
 
 
-def derivation(root: Path, commit: str, memo: dict[str, dict] | None = None) -> dict:
-    """`derive_at(root, commit)`, kept by what it is a function of: the commit's tree, which holds
-    every definition it reads, and the running reader, which reads it (`reader_hash`,
-    `cache_dir`). `at` is `commit` whichever commit of the tree made it."""
-    key = f"{git(root, 'rev-parse', commit + '^{tree}')}-{reader_hash(running_lib())[:16]}"
+#: The directory under the cache (`cache_dir`) that holds the projections' objects.
+OBJECTS = "objects"
+
+
+def derive_projection(root: Path, commit: str, projection) -> dict:
+    """`derive_at` of `commit`'s `projection` (`derive_inputs`), written as a commit into an object
+    directory beside the clone's (`OBJECTS` under `cache_dir`, kept: one projection is written once
+    a machine; a temporary one when the cache cannot be written)."""
+    derive_inputs, git_tree = _projector()
+    with contextlib.ExitStack() as scope:
+        kept = cache_dir()
+        objects = kept / OBJECTS if kept is not None else None
+        if objects is not None:
+            try:
+                objects.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                objects = None
+        if objects is None:
+            objects = Path(scope.enter_context(tempfile.TemporaryDirectory(prefix="wz-dll-lanes-objects-")))
+        try:
+            with git_tree.objects_beside(root, objects):
+                made = derive_inputs.write(root, projection)
+        except (git_tree.GitError, OSError) as err:
+            raise Refusal(f"the projection of {commit}: {err}") from err
+        return derive_at(root, made, objects=objects, named=commit)
+
+
+def derivation_key(root: Path, commit: str) -> tuple[str, object]:
+    """(the key `commit`'s derivation is kept by, its projection): the contract `--key` prints
+    (module docstring)."""
+    derive_inputs, git_tree = _projector()
+    try:
+        projection = derive_inputs.project(root, commit)
+    except git_tree.GitError as err:
+        raise Refusal(f"the projection of {commit}: {err}") from err
+    return derive_inputs.key(projection.tree, reader_hash(running_lib())), projection
+
+
+def derivation(root: Path, commit: str, memo: dict[str, dict] | None = None,
+               make: Callable[..., dict] | None = None, directory: Path | None = None) -> dict:
+    """`derive_projection(root, commit, projection)` (or `make`'s), kept in `directory` (by
+    default `cache_dir`) by what it is a function of: the commit's projection onto what a
+    derivation reads, and the running reader, which reads it (`derivation_key`). `at` is
+    `commit` whichever commit of the projection made it."""
+    key, projection = derivation_key(root, commit)
     if memo is not None and key in memo:
         return {**memo[key], "at": commit}
-    got, kept = cached(cache_dir(), key, lambda: derive_at(root, commit))
+    got, kept = cached(directory or cache_dir(), key, lambda: (make or derive_projection)(root, commit, projection))
     if not kept:
         spent = got.get("spent") or {}
         print(f"dll-lanes: derived {commit[:12]} in {spent.get('whole', '?')} s: "
@@ -828,9 +907,10 @@ def _no_machine(_channel: str | None) -> dict[str, str]:
     return {}
 
 
-def derive(root: Path, rev: str) -> dict:
+def derive(root: Path, rev: str, named: str | None = None) -> dict:
     """The derivation (module docstring, steps 1 to 4) of the commit `rev` of the repository at
-    `root`, by the definitions of this file's tree, which is `rev`'s."""
+    `root`, by the definitions of this file's tree, which is `rev`'s; `at` is `named`, the commit
+    `rev` is the projection of, or `rev`."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import git_tree  # noqa: E402
     import gitlinks  # noqa: E402
@@ -873,9 +953,10 @@ def derive(root: Path, rev: str) -> dict:
                                                    pwp.LIB_DEPENDENCY)
     files = set(reached).union(*crates.values())
     took("closure")
-    predates = undeclared(tree, tree.commit, lane_decl.DECL_PATH)
+    name = named or tree.commit
+    predates = undeclared(tree, name, lane_decl.DECL_PATH)
     if predates is not None:
-        return {"schema": SCHEMA, "spent": spent, "at": tree.commit,
+        return {"schema": SCHEMA, "spent": spent, "at": name,
                 "builds": [{"profile": p, "features": f} for p, f in builds], "crates": crates,
                 "reached": reached, "gitlinks": links, "read": [], "lanes": [], "why": {}, "not": {},
                 "units": {}, "predates": predates}
@@ -928,7 +1009,7 @@ def derive(root: Path, rev: str) -> dict:
     return {
         "schema": SCHEMA,
         "spent": spent,
-        "at": tree.commit,
+        "at": name,
         "builds": [{"profile": p, "features": f} for p, f in builds],
         "crates": crates,
         "reached": reached,
@@ -941,20 +1022,95 @@ def derive(root: Path, rev: str) -> dict:
     }
 
 
+def held(root: Path, rev: str, objects: Path, named: str) -> dict:
+    """`derive(root, rev, named)` of the projection `rev` of `named`, its objects in `objects`,
+    every read of it held to the declaration (`derive_inputs.DECLARATION`, `git_tree.guarded`):
+    one outside it ends the derivation (`git_tree.Undeclared`)."""
+    derive_inputs, git_tree = _projector()
+    with git_tree.objects_beside(root, objects):
+        tree_id = git_tree.git(root, "rev-parse", f"{rev}^{{tree}}").decode().strip()
+        with git_tree.guarded(tree_id, derive_inputs.DECLARATION):
+            return derive(root, rev, named)
+
+
+def recorded(root: Path, rev: str) -> tuple[dict, dict[str, list[str]]]:
+    """`derive(root, rev)` and what it asked of the commit outside any declaration: each blob it
+    read, glob it matched and directory it listed of the commit's tree (`git_tree.guarded`,
+    recording), and each file or directory of the unpacked tree it opened or listed on disk (a
+    Python audit hook; a `stat` is not audited, and a child process is not seen)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import git_tree  # noqa: E402
+
+    here = Path(__file__).resolve().parents[2]
+    opened: set[str] = set()
+
+    def heard(event: str, args: tuple) -> None:
+        if event not in ("open", "os.listdir", "os.scandir") or not args or not isinstance(args[0], (str, bytes, os.PathLike)):
+            return
+        try:
+            path = Path(os.fsdecode(args[0]))
+            rel = (path if path.is_absolute() else Path.cwd() / path).resolve().relative_to(here)
+        except (ValueError, OSError):
+            return
+        opened.add(rel.as_posix())
+
+    sys.addaudithook(heard)
+    tree_id = git(root, "rev-parse", f"{rev}^{{tree}}")
+    with git_tree.guarded(tree_id, git_tree.Declaration(()), record=True) as guard:
+        derived = derive(root, rev)
+    asked = {kind: sorted(paths) for kind, paths in guard.asked.items()}
+    asked["opened"] = sorted(p for p in opened if not p.startswith(str(Path(SELF).parent) + "/"))
+    return derived, asked
+
+
 # -- the check and the selftest ----------------------------------------------------------------------
+
+
+def outside(root: Path, commit: str, asked: Mapping[str, list[str]]) -> dict[str, list[str]]:
+    """What a derivation of `commit` asked (`recorded`) that the declaration
+    (`derive_inputs.DECLARATION`) does not hold, by kind, as its guard judges (`git_tree.Guard`): a
+    file opened on disk is a read when it is a file of the commit (one under a gitlink is the
+    gitlink's, and a name that is no file is a listing)."""
+    derive_inputs, git_tree = _projector()
+    entries = git_tree._ls(git_tree.git(root, "ls-tree", "-r", "-z", "--full-tree", commit))
+    guard = git_tree.Guard(derive_inputs.DECLARATION, record=True)
+    files = [p for p in asked.get("opened", []) if p in entries and entries[p].mode not in derive_inputs.KEPT_MODES]
+    for kind, what in [*(("read", p) for p in [*asked.get("read", []), *files]),
+                       *(("glob", p) for p in asked.get("glob", [])), *(("under", p) for p in asked.get("under", []))]:
+        guard.ask(kind, what)
+    return {kind: sorted(paths) for kind, paths in guard.asked.items() if paths}
 
 
 def check(root: Path) -> int:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import pico_windows_package as pwp  # noqa: E402
 
-    derived = derive_at(root, commit_of(root, "HEAD"))
+    head = commit_of(root, "HEAD")
+    with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-asked-") as tmp:
+        asked_file = Path(tmp) / "asked.json"
+        derived = derive_at(root, head, record=asked_file)
+        asked = json.loads(asked_file.read_text(encoding="utf-8"))
+    print("dll-lanes: asked of the whole tree -- " + ", ".join(f"{kind} {len(asked[kind])}" for kind in sorted(asked)))
+    # The declaration is measured: what the whole tree's derivation asked outside it, and what its
+    # projection's derivation answers otherwise (a read no guard sees, a child process's).
+    findings = [f"the derivation asked {kind} {what}, which derive_inputs.py does not declare"
+                for kind, paths in outside(root, head, asked).items() for what in paths]
+    try:
+        projected = derivation(root, head)
+    except Refusal as err:
+        findings.append(f"the derivation of HEAD's projection failed where the whole tree's did not: {err}")
+        projected = derived
+    moved = sorted(k for k in set(derived) | set(projected)
+                   if k not in ("spent", "at") and derived.get(k) != projected.get(k))
+    if moved:
+        findings.append("the derivation of HEAD's projection answers otherwise than the whole tree's, in "
+                        + ", ".join(moved))
     spent = derived.get("spent") or {}
     print(f"dll-lanes: derived in {spent.get('whole', '?')} s: "
           + ", ".join(f"{k} {v}" for k, v in sorted(spent.items()) if k not in ("whole", "digest"))
           + f"; {spent.get('digest', '')}")
-    findings = [f"{name} is not in the DLL's closure" for name in (pwp.LIB_CRATE, pwp.CRATE)
-                if name not in derived["crates"]]
+    findings += [f"{name} is not in the DLL's closure" for name in (pwp.LIB_CRATE, pwp.CRATE)
+                 if name not in derived["crates"]]
     if not derived["lanes"]:
         findings.append("no lane of ci.yml reads a file of the DLL")
     findings += [f"lane {lane} has no job in ci.yml" for lane in derived["lanes"] if not derived["units"].get(lane)]
@@ -1370,6 +1526,33 @@ def selftest() -> int:
                cached(blocked / "cache", "t-s", make) == (make(), False) and cached(None, "t-s", make)[1] is False)
 
 
+    # A derivation is kept by the commit's projection (`derive_inputs`): red if a commit that moves
+    # only the bytes of a path no derivation reads is derived again, or one that moves a read path
+    # is not; `at` is each commit asked.
+    with git_tree.Fixture() as fx, tempfile.TemporaryDirectory(prefix="wz-dll-lanes-selftest-") as tmp:
+        p_first = fx.commit({"crates/a/Cargo.toml": "[package]\n", "docs/n.md": "one\n"})
+        p_docs = fx.commit({"docs/n.md": "two\n"})
+        p_crate = fx.commit({"crates/a/src/lib.rs": "fn b() {}\n"})
+        p_runs: list[str] = []
+
+        def p_make(_root: Path, at: str, *_rest: object) -> dict:
+            p_runs.append(at)
+            return {"schema": SCHEMA, "lanes": [], "at": at}
+
+        p_said = [derivation(fx.root, c, {}, make=p_make, directory=Path(tmp)) for c in (p_first, p_docs, p_crate)]
+        expect("a commit that moves only what no derivation reads is not derived again",
+               p_runs == [p_first, p_crate] and [s["at"] for s in p_said] == [p_first, p_docs, p_crate], p_runs)
+        # Red if a read outside the declaration, or a file of the commit opened outside it, is not
+        # found, or a declared read, a listing or a name that is no file of the commit is.
+        p_out = outside(fx.root, p_crate, {"read": ["crates/a/src/lib.rs", "docs/n.md"], "glob": ["docs/*.md"],
+                                            "under": [""], "opened": ["docs/n.md", "abi", "crates/a/Cargo.toml"]})
+        expect("what a derivation asked outside the declaration is found, and only that",
+               p_out == {"read": ["docs/n.md"]}, p_out)
+        p_key, p_proj = derivation_key(fx.root, p_first)
+        expect("the key is the projection's tree and the running reader's hash (--key)",
+               p_key == f"{p_proj.tree}-{reader_hash(running_lib())[:16]}"
+               and p_key == derivation_key(fx.root, p_docs)[0] != derivation_key(fx.root, p_crate)[0], p_key)
+
     # The verdicts are read by the running reader, of every SHA asked and of an old tree that holds
     # no reader: red if a page, a file at a commit or the lanes of a commit (`prints`) are read
     # again for a second SHA, the reader's refusal of the runs is not this file's, or a SHA whose
@@ -1455,7 +1638,11 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--pick", metavar="SHA", nargs="+")
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--selftest", action="store_true")
+    mode.add_argument("--key", metavar="REV")
     mode.add_argument("--derive", metavar="REV", help=argparse.SUPPRESS)
+    ap.add_argument("--record", metavar="FILE", help=argparse.SUPPRESS)
+    ap.add_argument("--objects", metavar="DIR", help=argparse.SUPPRESS)
+    ap.add_argument("--of", metavar="SHA", help=argparse.SUPPRESS)
     ap.add_argument("--at", metavar="REV")
     ap.add_argument("--repo", metavar="OWNER/NAME")
     ap.add_argument("--ask", action="store_true")
@@ -1470,11 +1657,21 @@ def main(argv: list[str]) -> int:
         if args.derive:
             if not args.root:
                 raise Refusal("--derive is run with --root, by --lanes and --reds")
-            print(json.dumps(derive(Path(args.root), args.derive), sort_keys=True))
+            if args.record:
+                derived, asked = recorded(Path(args.root), args.derive)
+                Path(args.record).write_text(json.dumps(asked, sort_keys=True), encoding="utf-8")
+            elif args.objects:
+                derived = held(Path(args.root), args.derive, Path(args.objects), args.of or args.derive)
+            else:
+                derived = derive(Path(args.root), args.derive)
+            print(json.dumps(derived, sort_keys=True))
             return ANSWERED
         root = checkout_root(Path.cwd())
         if args.check:
             return check(root)
+        if args.key:
+            print(derivation_key(root, commit_of(root, args.key))[0])
+            return ANSWERED
         if args.lanes:
             at = commit_of(root, args.at or "HEAD")
             print(json.dumps(derivation(root, at), sort_keys=True))
