@@ -238,7 +238,7 @@
     },
     {
       "id": "engine-clock",
-      "where": {"file": "clock.rs", "anchor": "SceClock::Source(read) => read()"},
+      "where": {"file": "clock.rs", "anchor": "SceClock::SourceUs(read) => read()"},
       "callees": "mac_cyt4bf::now_us$",
       "why": "the clock source the engine was given"
     },
