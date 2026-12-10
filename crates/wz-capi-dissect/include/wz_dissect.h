@@ -7179,7 +7179,7 @@ int wz_dissect_transport_layout_e2e(const unsigned char *bytes, size_t len,
  * a later build may list more. An addition; nothing retires.
  *
  * Revision 6 -- `functions` lists every pcap function this ABI exports, in
- * declaration order, each as {"name":"wz_dissect_pcap_…","subsumed_by":…}:
+ * declaration order, each as {"name":…,"subsumed_by":…}:
  * `subsumed_by` names the function that answers the same question with more
  * arguments, and is null for a function that is the current shape. A program
  * choosing which function to call reads it here or beside the declaration. The
