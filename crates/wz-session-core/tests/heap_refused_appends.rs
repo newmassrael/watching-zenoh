@@ -12,7 +12,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use wz_session_core::bounded::{
-    heap_copy, push_heap_bytes, push_heap_text, CapacityFull, TextBacking,
+    heap_copy, insert_heap_row, push_heap_bytes, push_heap_text, CapacityFull, TextBacking,
 };
 use wz_session_core::encoding_hint::try_parts_to_bytes;
 use wz_session_core::json5::{parse, Json5Value};
@@ -217,4 +217,30 @@ fn a_heap_text_answers_a_refused_write_at_its_end() {
     whole.push('/');
     whole.push_u64(7);
     assert_eq!(whole.finish().ok().as_deref(), Some("key/7"));
+}
+
+/// A row placed at an index moves the rows from there one down and takes that place, at the
+/// front, in the middle and past the last row; an index beyond that, or a heap with no room for
+/// one more row, hands the row back with the rows as they were. Turned red by `insert_heap_row`
+/// placing with `Vec::insert`, which asserts the index and ends the process on the refusal.
+#[test]
+fn a_row_is_placed_at_its_index_or_handed_back() {
+    let mut rows = vec![20u32, 40];
+    assert!(insert_heap_row(&mut rows, 1, 30).is_ok());
+    assert!(insert_heap_row(&mut rows, 0, 10).is_ok());
+    assert!(insert_heap_row(&mut rows, 4, 50).is_ok());
+    assert_eq!(rows, [10, 20, 30, 40, 50]);
+    assert!(matches!(
+        insert_heap_row(&mut rows, 6, 70),
+        Err(CapacityFull(70))
+    ));
+    rows.shrink_to_fit();
+    assert!(matches!(
+        refused(|| insert_heap_row(&mut rows, 2, 25)),
+        Err(CapacityFull(25))
+    ));
+    assert_eq!(rows, [10, 20, 30, 40, 50]);
+    let mut texts = vec![String::from("b")];
+    assert!(insert_heap_row(&mut texts, 0, String::from("a")).is_ok());
+    assert_eq!(texts, ["a", "b"]);
 }

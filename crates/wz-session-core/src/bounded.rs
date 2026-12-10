@@ -1613,6 +1613,28 @@ pub fn push_heap_row<T>(rows: &mut Vec<T>, value: T) -> Result<(), CapacityFull<
     Ok(())
 }
 
+/// Place `value` at `at` in `rows` on the heap, the rows from `at` moved one down, or hand it
+/// back when the heap has no room for one more row or `at` is past the last row. A sorted heap
+/// sequence takes a row in its place through this, where `Vec::insert` would end the program on
+/// a refusal and assert the index.
+#[cfg(feature = "alloc")]
+pub fn insert_heap_row<T>(rows: &mut Vec<T>, at: usize, value: T) -> Result<(), CapacityFull<T>> {
+    let len = rows.len();
+    if at > len || rows.try_reserve(1).is_err() {
+        return Err(CapacityFull(value));
+    }
+    // SAFETY: `at <= len` and room for one more row was reserved above, so the rows from `at` are
+    // moved within the allocation to free the cell at `at`, which `value` is written into, and
+    // the length then covers the one row more.
+    unsafe {
+        let cell = rows.as_mut_ptr().add(at);
+        core::ptr::copy(cell, cell.add(1), len.wrapping_sub(at));
+        core::ptr::write(cell, value);
+        rows.set_len(len.saturating_add(1));
+    }
+    Ok(())
+}
+
 impl<const N: usize> TextBacking for heapless::String<N> {
     #[inline(always)]
     fn empty() -> Self {
