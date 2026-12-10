@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Shrink the extension listeners of the C library (D8-L4a): pico-api-coop-nostd 635 bytes smaller, the client unchanged.
+'''
+changes = '''
+- docs(size): Plan the D rows, S1-4 and irb at main's tip.
+- docs(size): Take the D rows into lane sized-1210, D8-left on the branch.
+- feat(size): A withdrawn step of the register says why.
+- docs(size): Withdraw D9-left on its readings, by the coordinator.
+- refactor(wz-session-core): Hold a listener row's callback as plain data.
+- docs(d8): Read the residue the images hold, step D8-L4a on the branch.
+- docs(size): Leave D7-G3 to the lane that built it, by the coordinator.
+- docs(size): Record D8-L4a's measure on D8-left.
+'''
+verification = '''
+- Size verdict api -635, client +0; size_register check and 14 static gates rc 0; listener tests ran before the merge.
+'''
+carry = '''
+- None.
+'''
