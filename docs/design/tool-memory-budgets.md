@@ -72,26 +72,26 @@ tree's table with `tomllib` too where the interpreter has it, and requires the s
 ### Held while it runs
 
 A tool's `__main__` block calls `tool_memory.hold(__file__)` first. `hold` picks the
-run's table, and holds the tool to its `mem_mb`, or to 15/16 of a smaller bx grant
-(`BX_GRANT_MEM_MB`: the grant is a cgroup, which ends the whole run at once):
+run's table, and holds the tool to its `mem_mb`, or to 15/16 of the line its cgroup ends it
+at where that is less (`memory.max` of each level, less what others there hold). A bx grant
+(`BX_GRANT_MEM_MB`) is what bx planned the run with and no line (bx RFC 0007):
 
 * **Its own process and its forks.** What the tool holds is summed as proportional anonymous
   memory and swap (`Pss_Anon` + `SwapPss`), each page once. A program it runs (git, cmake,
   cargo) is not counted: what a build holds is its compilers' and its job count's, and a
   budget that counted it stopped `fixtures.py` at 517 of 512 MB in the middle of a CMake
   build that did nothing wrong. A tool a tool runs holds itself. What bounds a run whole,
-  its programs with it, is the grant's cgroup.
-* **Wall time in the first process, CPU time in a fork.** The tool's first process reads
-  its own memory every 50 ms of wall time (`ITIMER_REAL`) and its forks' every second:
-  a process waiting on its workers or on a program spends no CPU time, and a CPU-time timer
-  would not read it while what it waits on grows. A fork reads its own memory every 50 ms
-  of its CPU time (`ITIMER_PROF`; a fork has no timer of its parent's). No thread is
-  started: a thread would make every fork of the tool a fork of a threaded process.
-* **Ended, not swapped.** Past its limit a process says so on stderr and raises
-  `OverBudget`, a `SystemExit` of status 75: no `except Exception` catches it, its finally
-  blocks run (`subprocess.run` ends its program), and it ends. A process that catches it
-  anyway and is still past 1.25 times the limit at a later read ends at once, and every
-  process it started is ended with it.
+  its programs with it, is its cgroup.
+* **Read by another process.** A watcher, forked by `hold` before the tool does anything and
+  no child of it, reads the tool and its forks every 50 ms. A first version read in the tool,
+  by an interval timer: its signal cut what the tool was in, an `unlink` or a directory copy
+  that Python does not retry after EINTR, and a sum longer than the timer's turn recursed.
+  A thread would make every fork of the tool a fork of a threaded process.
+* **Ended, not swapped.** Past its limit the watcher says so on stderr and signals the tool,
+  where `OverBudget`, a `SystemExit` of status 75, is raised once: no `except Exception`
+  catches it, its finally blocks run (`subprocess.run` ends its program), uncut, and it
+  ends. A process that catches it and comes to hold 1.25 times the limit is killed, with
+  every process it started.
 * **Stopped with what it runs.** At the first read past its limit a tool's processes (a pool's
   workers, the programs it waits on) are killed, then the stop is raised in it: a pool left
   running while the tool's finally blocks join it went on growing (15 workers took a 16 GB
@@ -99,8 +99,7 @@ run's table, and holds the tool to its `mem_mb`, or to 15/16 of a smaller bx gra
 * **Nothing left behind.** A fork of a held tool asks the kernel for SIGKILL when the process
   that forked it ends (`PR_SET_PDEATHSIG`), and ends at once if that process is already gone:
   a worker of a killed pool no longer runs on under init (63 of them held 29 GB on 12-10). A
-  tool ended by SIGTERM tells what it runs to end and runs its finally blocks. Near its limit
-  (past 3/4) the tool's first process reads its forks at every read, not every second.
+  tool ended by SIGTERM tells what it runs to end and runs its finally blocks.
 * **The machine's share.** A budget bounds one run; a caller that starts a tool once per
   commit and lane starts dozens at once (65 runs of `commit_verdict`, 30 GB, on 12-10). So a
   tool outside bx reserves its MB, before it runs, in a ledger every held tool of the machine
@@ -109,8 +108,7 @@ run's table, and holds the tool to its `mem_mb`, or to 15/16 of a smaller bx gra
   that has ended (its pid and start time no longer a live process's) holds nothing. A tool
   another held tool runs is inside that one's reservation and tree; a bx run is inside its
   grant, which bx admitted.
-* **Not held where it cannot be.** On a platform with no interval timer or no /proc
-  (Windows, macOS) `hold` reads the budget and does not hold it.
+* **Not held where it cannot be.** On a platform with no /proc (Windows, macOS) `hold` reads the budget and does not hold it.
 * **Pools.** `pool_size(most, per_mb)` is how many workers of a size the limit has room
   for beside what the tool and its forks hold now.
 
@@ -131,7 +129,7 @@ runners and build hosts do not give, and a cgroup holds the programs the tool ru
 * a `--selftest` run of a tool the change touches (of every tool with `--all`, and of
   every tool when the table changes) held more than its table allows, or failed.
 
-A run is measured in a child that writes its own `ru_maxrss` at exit; the group is read
+A run is measured in a child that writes its own peak (`VmHWM`) at exit; the group is read
 from /proc while it runs and judged as `hold` judges it, its largest processes named, and a cap stops the whole group, so a measurement cannot take
 a machine down the way the tool it measures did. A selftest takes seconds, so the check
 is a gate a push can run; `--all` is the lane's.
