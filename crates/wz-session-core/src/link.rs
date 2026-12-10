@@ -1738,8 +1738,8 @@ impl core::fmt::Display for LocatorTooLong {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
-            "a locator of {} bytes is longer than MAX_LOCATOR_LEN ({}): raise \
-             CONFIG_WZ_LIMIT_MAX_LOCATOR_LEN",
+            "a locator of {} bytes is longer than MAX_LOCATOR_LEN ({}): raise the build's \
+             MAX_LOCATOR_LEN limit",
             self.len,
             crate::locator_directory::LOCATOR_TEXT_BYTES
         )
@@ -3674,6 +3674,24 @@ mod tests {
             LinkEndpoints::try_new(&past, "udp/10.0.0.1:7447"),
             Err(LocatorTooLong { len: past.len() })
         );
+    }
+
+    /// The refusal of a locator past the bound names the build's limit to raise by the limit's
+    /// own name: it is text of the shipped library, which holds no name of the core. Turned red
+    /// by a text that names the core's configuration symbol for the limit.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_locator_past_the_bound_names_the_limit_to_raise() {
+        let text = alloc::format!("{}", LocatorTooLong { len: 300 });
+        assert!(
+            text.starts_with("a locator of 300 bytes is longer than MAX_LOCATOR_LEN ("),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("raise the build's MAX_LOCATOR_LEN limit"),
+            "{text}"
+        );
+        assert!(!text.contains("WZ"), "{text}");
     }
 
     /// A pair of `String`s holds any locator, so the constructor every driver shares refuses

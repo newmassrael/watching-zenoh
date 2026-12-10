@@ -184,8 +184,8 @@ impl core::fmt::Display for Refusal {
             }
             Refusal::TextTooLong => write!(
                 f,
-                "the endpoint is longer than MAX_LOCATOR_LEN ({} bytes): raise \
-                 CONFIG_WZ_LIMIT_MAX_LOCATOR_LEN",
+                "the endpoint is longer than MAX_LOCATOR_LEN ({} bytes): raise the build's \
+                 MAX_LOCATOR_LEN limit",
                 caps::MAX_LOCATOR_LEN
             ),
             Refusal::GroupEndpoint(why) => write!(f, "{why}"),
@@ -322,11 +322,13 @@ mod tests {
         assert_eq!(
             too_long.reads_as(&long).to_string(),
             std::format!(
-                "{}: the endpoint is longer than MAX_LOCATOR_LEN ({row} bytes): raise \
-                 CONFIG_WZ_LIMIT_MAX_LOCATOR_LEN",
+                "{}: the endpoint is longer than MAX_LOCATOR_LEN ({row} bytes): raise the \
+                 build's MAX_LOCATOR_LEN limit",
                 &long[..row.saturating_sub(1)]
             )
         );
+        // A refusal is text of the shipped library, which names no name of the core.
+        assert!(!Refusal::TextTooLong.to_string().contains("WZ"));
         let taken = EndpointRefusal::new(
             EndpointAt::Listen(2),
             Refusal::Link(LinkOpenError::AddressInUse),
