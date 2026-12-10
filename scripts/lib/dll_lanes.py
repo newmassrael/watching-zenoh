@@ -11,7 +11,7 @@ written down by hand: it is derived from the DLL's crate closure, by the definit
 that is asked (`--at`), so the lanes move with the commit that defines them.
 
     dll_lanes.py --lanes [--at REV]
-    dll_lanes.py --reds SHA [--at REV] [--repo OWNER/NAME]
+    dll_lanes.py --reds SHA [SHA ...] [--at REV] [--repo OWNER/NAME]
     dll_lanes.py --check
     dll_lanes.py --selftest
 
@@ -21,6 +21,17 @@ definition is read: its tree is unpacked from git's objects into a temporary dir
 tree's own copy of this file derives the lanes there (`--derive`, below), so a copy of this file
 taken out of any commit (`git show REV:scripts/lib/dll_lanes.py`) and run with `python3 -I`
 answers by `REV`'s definition, with no import of its own beside it.
+
+A derivation is a function of `REV`'s tree and of this file, which reads it: it is kept under
+`$XDG_CACHE_HOME/wz-dll-lanes` (default `~/.cache`), named by the two hashes and written by a
+rename, so every clone of the machine derives a tree once. A derivation made, not read back, says
+on stderr what it cost (`spent`: unpacking, the builds, the closure, the lanes' units, the
+planner's context, the analyses, the grounds, and where the planner's analyses came from).
+
+A tree no store knows makes every unit's analysis (four hundred and more, ten minutes on one
+worker), as many at once as the caller gives workers: `WZ_JOBS` (`jobs.py`; one when unset, as
+for every pool of the workspace). `WZ_PLAN_STORE` names the planner's store in place of the
+clone's (`plan_store.py`), so a clone that has never planned can read another's.
 
 ## The derivation (`--lanes`, no network)
 
@@ -69,7 +80,8 @@ newest instance across those runs whose lane step judged (`success`, `failure`, 
 step skipped because the run's plan reused a pass, read from its `lane-plan` artifact) is the
 lane's verdict there; with none, the lane is not judged there, and why.
 
-One JSON line, a stable contract (a pinning repository's candidate picker reads it):
+One JSON line for each `SHA`, in their order, a stable contract (a pinning repository's
+candidate picker reads it); the SHAs of one call share each derivation and each page they read:
 
     {"sha": SHA, "at": REV, "run": id or null | "runs": [id, ...], "lanes": [lane, ...],
      "jobs": [job, ...], "reds": [{"lane", "job", "conclusion"}, ...],
@@ -78,7 +90,8 @@ One JSON line, a stable contract (a pinning repository's candidate picker reads 
 `run` when at most one run judges `SHA` (null for none), `runs` in its place when several.
 `conclusion` is `failure` or `timed_out`. `why` is one of `cancelled`, `skipped`, `not run`,
 `in progress`, `no job` (no run has the job). Exit 0 answered, 4 the runs could not be read,
-2 a usage error or a definition that cannot be derived at `REV`; the reason on stderr.
+2 a usage error or a definition that cannot be derived at `REV`; the reason on stderr, and no line
+for that SHA or the ones after it.
 
 `--check` derives HEAD's lanes as `--lanes` does and holds them to having the library crate and the
 ABI crate in the closure, at least one lane, and a job for each lane.
@@ -88,6 +101,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -95,6 +109,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 from typing import Callable
@@ -119,6 +134,10 @@ RED = ("failure", "timed_out")
 REUSED = "reused"
 #: Exit codes.
 ANSWERED, USAGE, UNREADABLE = 0, 2, 4
+#: The directory under the user's cache that keeps derivations (`derivation`).
+CACHE = "wz-dll-lanes"
+#: The variable that names the planner's store (`plan_store.ENV`).
+PLAN_STORE_ENV = "WZ_PLAN_STORE"
 
 Fetch = Callable[[str], bytes]
 
@@ -187,13 +206,16 @@ def plan_store_dir(root: Path) -> str:
 def derive_at(root: Path, commit: str) -> dict:
     """The derivation of `commit`'s definition, made by that commit's own copy of this file in its
     unpacked tree (`--derive`)."""
+    started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-") as tmp:
         tree = Path(tmp)
         unpack(root, commit, tree)
+        unpacked = time.monotonic()
         script = tree / SELF
         if not script.is_file():
             raise Refusal(f"the tree of {commit} has no {SELF}: its DLL lanes are not defined there")
-        env = {**os.environ, "WZ_PLAN_STORE": plan_store_dir(root)}
+        # A store named by the caller (`plan_store.ENV`) is the one it means.
+        env = {**os.environ, PLAN_STORE_ENV: os.environ.get(PLAN_STORE_ENV) or plan_store_dir(root)}
         proc = subprocess.run([sys.executable, "-I", str(script), "--derive", commit, "--root", str(root)],
                               cwd=tree, capture_output=True, text=True, env=env)
     if proc.returncode != 0:
@@ -204,7 +226,62 @@ def derive_at(root: Path, commit: str) -> dict:
         raise Refusal(f"the derivation at {commit} printed no JSON line: {err}") from err
     if out.get("schema") != SCHEMA:
         raise Refusal(f"the derivation at {commit} is of schema {out.get('schema')!r}, not {SCHEMA}")
+    out["spent"] = {"unpack": round(unpacked - started, 1), "whole": round(time.monotonic() - started, 1),
+                    **(out.get("spent") or {})}
     return out
+
+
+def cache_dir() -> Path | None:
+    """Where derivations are kept for every clone of the machine (`CACHE`), or None without a home."""
+    base = os.environ.get("XDG_CACHE_HOME")
+    try:
+        return (Path(base) if base else Path.home() / ".cache") / CACHE
+    except RuntimeError:
+        return None
+
+
+def cached(directory: Path | None, key: str, make: Callable[[], dict]) -> tuple[dict, bool]:
+    """(the derivation kept under `key` in `directory`, or the one `make` makes and keeps there;
+    whether it was kept). A record that does not read back as a derivation is made again, and one
+    that cannot be written is not kept: the cache changes no answer."""
+    path = directory / f"{key}.json" if directory is not None else None
+    if path is not None:
+        try:
+            held = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(held, dict) and held.get("schema") == SCHEMA:
+                return held, True
+        except (OSError, ValueError):
+            pass
+    made = make()
+    if path is not None:
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=directory, prefix=".", suffix=".tmp",
+                                             delete=False) as out:
+                json.dump(made, out, sort_keys=True)
+            os.replace(out.name, path)
+        except OSError:
+            with contextlib.suppress(OSError, UnboundLocalError):
+                os.unlink(out.name)
+    return made, False
+
+
+def derivation(root: Path, commit: str, memo: dict[str, dict] | None = None) -> dict:
+    """`derive_at(root, commit)`, kept by what it is a function of: the commit's tree, which holds
+    every definition it reads and the copy of this file that makes it, and this file, which reads it
+    (`cache_dir`). `at` is `commit` whichever commit of the tree made it."""
+    key = f"{git(root, 'rev-parse', commit + '^{tree}')}-{hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16]}"
+    if memo is not None and key in memo:
+        return {**memo[key], "at": commit}
+    got, kept = cached(cache_dir(), key, lambda: derive_at(root, commit))
+    if not kept:
+        spent = got.get("spent") or {}
+        print(f"dll-lanes: derived {commit[:12]} in {spent.get('whole', '?')} s: "
+              + ", ".join(f"{k} {v}" for k, v in sorted(spent.items()) if k not in ("whole", "digest"))
+              + (f"; {spent['digest']}" if spent.get("digest") else ""), file=sys.stderr)
+    if memo is not None:
+        memo[key] = got
+    return {**got, "at": commit}
 
 
 def origin_repo(root: Path) -> str:
@@ -366,13 +443,25 @@ def verdict(derivation: dict, sha: str, at: str, runs: list[tuple[dict, list[dic
     return answer
 
 
-def reds(root: Path, sha: str, at: str, repo: str, fetch: Fetch = gh_fetch) -> dict:
-    derivation = derive_at(root, at)
+def remembered(fetch: Fetch) -> Fetch:
+    """`fetch` asking each path once in this process: the SHAs of one call share the pages of
+    dispatched runs and a run that judges two of them."""
+    held: dict[str, bytes] = {}
+
+    def get(path: str) -> bytes:
+        if path not in held:
+            held[path] = fetch(path)
+        return held[path]
+    return get
+
+
+def reds(root: Path, sha: str, at: str, repo: str, fetch: Fetch = gh_fetch, memo: dict[str, dict] | None = None) -> dict:
+    derived = derivation(root, at, memo)
     runs = []
-    for run in read_runs(fetch, repo, sha, list(derivation.get("titles") or [])):
+    for run in read_runs(fetch, repo, sha, list(derived.get("titles") or [])):
         run_id = int(run["id"])
         runs.append((run, read_jobs(fetch, repo, run_id), read_reused(fetch, repo, run_id)))
-    return verdict(derivation, sha, at, runs)
+    return verdict(derived, sha, at, runs)
 
 
 # -- the derivation, run in the unpacked tree of the commit it reads ---------------------------------
@@ -556,8 +645,17 @@ def derive(root: Path, rev: str) -> dict:
     import lane_verdicts  # noqa: E402
     import night_dispatch  # noqa: E402
     import pico_windows_package as pwp  # noqa: E402
+    import jobs as wz_jobs  # noqa: E402
     import wz_config  # noqa: E402
     import yaml  # noqa: E402
+
+    spent: dict[str, object] = {}
+    mark = [time.monotonic()]
+
+    def took(phase: str) -> None:
+        now = time.monotonic()
+        spent[phase] = round(now - mark[0], 1)
+        mark[0] = now
 
     tree = git_tree.GitTree(root, rev)
     here = Path(__file__).resolve().parents[2]
@@ -568,6 +666,7 @@ def derive(root: Path, rev: str) -> dict:
     except OSError as err:
         held = f"; submodule(s) not held at their pinned commit in {root}: {', '.join(missing)}" if missing else ""
         raise Refusal(f"the DLL's builds at {rev}: {err}{held}") from err
+    took("builds")
     spaces = lane_graph.workspaces(tree)
     found = lane_graph.resolve(spaces, pwp.LIB_CRATE)
     if len(found) != 1:
@@ -576,16 +675,20 @@ def derive(root: Path, rev: str) -> dict:
     crates, reached, links, crate_dirs = dll_files(lane_graph, tree, spaces, space, key, [f for _, f in builds],
                                                    pwp.LIB_DEPENDENCY)
     files = set(reached).union(*crates.values())
+    took("closure")
     text = tree.text(WORKFLOW_PATH)
     if text is None:
         raise Refusal(f"the tree of {rev} has no {WORKFLOW_PATH}")
     steps = lane_steps(lane_verdicts.units(WORKFLOW, yaml.safe_load(text)))
     try:
         units = lane_digest.lanes(root, rev, only=set(steps))
+        took("units")
         ctx = lane_digest.context(root, rev)
+        took("context")
         wanted = [(lane, part or None) for lane, _, part in (u["id"].partition(":") for u in units)]
         lane_digest.analyse_all(ctx, wanted)
         analyses = [(lane, lane_digest.analyse(ctx, lane, part)) for lane, part in wanted]
+        took("analyses")
     except (lane_digest.DigestError, git_tree.GitError) as err:
         raise Refusal(f"the lanes of {rev}: {err}") from err
     # A reading every lane has (the dispatch script's preamble) judges nothing of one lane.
@@ -614,8 +717,12 @@ def derive(root: Path, rev: str) -> dict:
         else:
             others[lane] = "inputs only" if read[lane] & (files | set(links)) else "no input"
     lanes = sorted(why)
+    took("grounds")
+    spent["digest"] = lane_digest.report().replace("\n", "; ")
+    spent["jobs"] = wz_jobs.jobs()
     return {
         "schema": SCHEMA,
+        "spent": spent,
         "at": tree.commit,
         "builds": [{"profile": p, "features": f} for p, f in builds],
         "crates": crates,
@@ -637,21 +744,25 @@ def check(root: Path) -> int:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import pico_windows_package as pwp  # noqa: E402
 
-    derivation = derive_at(root, commit_of(root, "HEAD"))
+    derived = derive_at(root, commit_of(root, "HEAD"))
+    spent = derived.get("spent") or {}
+    print(f"dll-lanes: derived in {spent.get('whole', '?')} s: "
+          + ", ".join(f"{k} {v}" for k, v in sorted(spent.items()) if k not in ("whole", "digest"))
+          + f"; {spent.get('digest', '')}")
     findings = [f"{name} is not in the DLL's closure" for name in (pwp.LIB_CRATE, pwp.CRATE)
-                if name not in derivation["crates"]]
-    if not derivation["lanes"]:
+                if name not in derived["crates"]]
+    if not derived["lanes"]:
         findings.append("no lane of ci.yml reads a file of the DLL")
-    findings += [f"lane {lane} has no job in ci.yml" for lane in derivation["lanes"] if not derivation["units"].get(lane)]
+    findings += [f"lane {lane} has no job in ci.yml" for lane in derived["lanes"] if not derived["units"].get(lane)]
     for line in findings:
         print(f"dll-lanes: {line}", file=sys.stderr)
-    why = derivation["why"]
+    why = derived["why"]
     by_a = sorted(lane for lane, w in why.items() if "packages" in w)
     by_b = sorted(lane for lane, w in why.items() if "packages" not in w)
-    print(f"dll-lanes: {'FAIL' if findings else 'ok'} -- at {derivation['at'][:12]}, "
-          f"{len(derivation['builds'])} build(s), {len(derivation['crates'])} crate(s), "
-          f"{sum(map(len, derivation['crates'].values()))} file(s) and {len(derivation['reached'])} reached; "
-          f"{len(derivation['lanes'])} of {len(derivation['read'])} lane(s) of ci.yml are the DLL's, "
+    print(f"dll-lanes: {'FAIL' if findings else 'ok'} -- at {derived['at'][:12]}, "
+          f"{len(derived['builds'])} build(s), {len(derived['crates'])} crate(s), "
+          f"{sum(map(len, derived['crates'].values()))} file(s) and {len(derived['reached'])} reached; "
+          f"{len(derived['lanes'])} of {len(derived['read'])} lane(s) of ci.yml are the DLL's, "
           f"{len(by_a)} by (a) the crates they build, {len(by_b)} by (b) alone the files they judge")
     # Each lane's ground: (a) the DLL crates it builds, (b) the first DLL file it judges and the
     # reading that names it; a lane left out, why.
@@ -663,7 +774,7 @@ def check(root: Path) -> int:
         f"{lane} {why[lane]['example']} (+{why[lane]['files'] - 1}) by {why[lane]['by']} in {why[lane]['text'] or '?'}"
         + (" opaque" if why[lane].get("opaque") else "") for lane in sorted(why) if "files" in why[lane]))
     print("dll-lanes: not the DLL's -- " + ("; ".join(
-        f"{lane} {reason}" for lane, reason in sorted(derivation["not"].items())) or "none"))
+        f"{lane} {reason}" for lane, reason in sorted(derived["not"].items())) or "none"))
     return 1 if findings else 0
 
 
@@ -935,6 +1046,40 @@ def selftest() -> int:
     except Refusal as err:
         expect("a profile that does not resolve refuses the derivation", "bad" in str(err), err)
 
+    # A derivation is kept by its key and read back; a record that is not one is made again, and
+    # a directory that cannot be written keeps nothing and answers all the same.
+    made: list[str] = []
+
+    def make() -> dict:
+        made.append("x")
+        return {"schema": SCHEMA, "lanes": ["C1"], "at": "a" * 40}
+
+    with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-selftest-") as tmp:
+        kept = Path(tmp) / "cache"
+        first = cached(kept, "t-s", make)
+        second = cached(kept, "t-s", make)
+        expect("a derivation is made once and read back", first == (make(), False) and second == (make(), True)
+               and len(made) == 3 and sorted(p.name for p in kept.iterdir()) == ["t-s.json"], (first, second, made))
+        (kept / "t-s.json").write_text("{not json", encoding="utf-8")
+        expect("a record that does not read back is made again", cached(kept, "t-s", make)[1] is False
+               and cached(kept, "t-s", make)[1] is True)
+        (kept / "t-o.json").write_text(json.dumps({"schema": "other/1"}), encoding="utf-8")
+        expect("a record of another schema is made again", cached(kept, "t-o", make) == (make(), False))
+        blocked = Path(tmp) / "file"
+        blocked.write_text("", encoding="utf-8")
+        expect("a cache that cannot be written answers all the same",
+               cached(blocked / "cache", "t-s", make) == (make(), False) and cached(None, "t-s", make)[1] is False)
+
+    asked: list[str] = []
+
+    def counted(path: str) -> bytes:
+        asked.append(path)
+        return path.encode()
+
+    once = remembered(counted)
+    expect("each path is fetched once in a process", [once("a"), once("b"), once("a")] == [b"a", b"b", b"a"]
+           and asked == ["a", "b"], asked)
+
     # The command line: a usage error is exit 2, before anything is read.
     with contextlib.redirect_stderr(io.StringIO()):
         usage = [main(["--reds"]), main(["--lanes", "--check"]), main(["--derive", sha])]
@@ -949,7 +1094,7 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="dll_lanes.py", description=__doc__.split("\n\n")[0])
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--lanes", action="store_true")
-    mode.add_argument("--reds", metavar="SHA")
+    mode.add_argument("--reds", metavar="SHA", nargs="+")
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--selftest", action="store_true")
     mode.add_argument("--derive", metavar="REV", help=argparse.SUPPRESS)
@@ -973,12 +1118,15 @@ def main(argv: list[str]) -> int:
             return check(root)
         if args.lanes:
             at = commit_of(root, args.at or "HEAD")
-            print(json.dumps(derive_at(root, at), sort_keys=True))
+            print(json.dumps(derivation(root, at), sort_keys=True))
             return ANSWERED
-        sha = commit_of(root, args.reds)
-        at = commit_of(root, args.at) if args.at else sha
+        shas = [commit_of(root, rev) for rev in args.reds]
+        at = commit_of(root, args.at) if args.at else None
         repo = args.repo or origin_repo(root)
-        print(json.dumps(reds(root, sha, at, repo), sort_keys=True))
+        fetch = remembered(gh_fetch)
+        memo: dict[str, dict] = {}
+        for sha in shas:
+            print(json.dumps(reds(root, sha, at or sha, repo, fetch, memo), sort_keys=True), flush=True)
         return ANSWERED
     except Refusal as err:
         print(f"dll-lanes: {err}", file=sys.stderr)

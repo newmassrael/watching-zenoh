@@ -8,18 +8,33 @@
 //! here would show in any admin space of the same process. The listener starts its admin space; a
 //! dialling session asks `@/<listener zid>/pico/**` before the program has taken a snapshot and
 //! then for `zext/@/<listener zid>/snapshot` after. Before, the other documents answer and this
-//! one does not: the negative arm beside a positive one on the same pair of sessions.
+//! one does not: the negative arm beside a positive one on the same pair of sessions. Each get is
+//! read once it has ended, so an absent reply is the get's whole answer and not an impatience.
+//!
+//! The sessions are sessions of the simulated world (`crate::world`) over streams of the
+//! program's transport (`crate::streams`): every wait is a count of turns, so the outcome is the
+//! same on every host.
 
+// The sessions are driven by the program on its own time over the program's transport.
 #![cfg(all(
     feature = "resource-snapshot",
     feature = "admin-space",
     feature = "peer",
-    feature = "query"
+    feature = "query",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
 ))]
 
+#[path = "support/program_streams.rs"]
+mod streams;
+#[path = "support/program_world.rs"]
+mod world;
+
 use std::ffi::{c_void, CStr, CString};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
 
 use wz_capi_pico::admin_space::zp_start_admin_space;
 use wz_capi_pico::snapshot::{
@@ -28,17 +43,20 @@ use wz_capi_pico::snapshot::{
 };
 use wz_capi_pico::zid::{z_id_to_string, z_info_zid};
 use wz_capi_pico::{
-    z_bytes_to_string, z_close, z_closure_reply, z_closure_reply_move, z_config_default,
-    z_config_loan_mut, z_config_move, z_encoding_to_string, z_get, z_get_options_default,
-    z_get_options_t, z_keyexpr_as_view_string, z_loaned_reply_t, z_loaned_string_t, z_open,
-    z_owned_config_t, z_owned_session_t, z_owned_string_t, z_reply_is_ok, z_reply_ok,
-    z_sample_encoding, z_sample_keyexpr, z_sample_payload, z_session_drop, z_session_loan,
-    z_session_loan_mut, z_session_move, z_string_data, z_string_drop, z_string_len, z_string_loan,
+    z_bytes_to_string, z_closure_reply, z_closure_reply_move, z_config_default,
+    z_encoding_to_string, z_get, z_get_options_default, z_get_options_t, z_keyexpr_as_view_string,
+    z_loaned_reply_t, z_loaned_string_t, z_owned_config_t, z_owned_session_t, z_owned_string_t,
+    z_reply_is_ok, z_reply_ok, z_sample_encoding, z_sample_keyexpr, z_sample_payload,
+    z_session_loan, z_session_loan_mut, z_string_data, z_string_drop, z_string_len, z_string_loan,
     z_string_move, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
-    z_view_string_loan, z_view_string_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
-    Z_CONFIG_LISTEN_KEY, Z_OK,
+    z_view_string_loan, z_view_string_t, Z_OK,
 };
-use wz_host_test_support::free_port;
+
+use streams::Streams;
+use world::World;
+
+/// World time past a declaration by which the other session holds it: a few turns.
+const DECLARED_MS: u64 = 100;
 
 /// One reply as the C side read it: key, payload, encoding.
 type Reply = (String, String, String);
@@ -49,6 +67,8 @@ type Reply = (String, String, String);
 struct Probe {
     replies: Mutex<Vec<Reply>>,
     errors: Mutex<Vec<String>>,
+    /// The gets that have ended: each one's reply closure is dropped once it has its last reply.
+    ended: AtomicUsize,
 }
 
 unsafe fn text(string: *const z_loaned_string_t) -> String {
@@ -95,26 +115,17 @@ unsafe extern "C" fn on_reply(reply: *mut z_loaned_reply_t, ctx: *mut c_void) {
     probe.replies.lock().unwrap().push((key, payload, encoding));
 }
 
-unsafe fn open_with(key: u8, endpoint: &CStr) -> Option<z_owned_session_t> {
-    let mut cfg: z_owned_config_t = std::mem::zeroed();
-    assert_eq!(z_config_default(&mut cfg), Z_OK);
-    assert_eq!(
-        zp_config_insert(z_config_loan_mut(&mut cfg), key, endpoint.as_ptr()),
-        Z_OK
-    );
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    (z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) == Z_OK).then_some(session)
+/// The reply closure's drop: the get it was given to has ended.
+unsafe extern "C" fn on_ended(ctx: *mut c_void) {
+    let probe = &*(ctx as *const Probe);
+    probe.ended.fetch_add(1, Ordering::SeqCst);
 }
 
-/// Dial `endpoint`, retrying while the listener's bind settles.
-unsafe fn dial(endpoint: &CStr) -> z_owned_session_t {
-    for _ in 0..250 {
-        if let Some(session) = open_with(Z_CONFIG_CONNECT_KEY, endpoint) {
-            return session;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    panic!("the dialler's z_open never succeeded");
+/// A config at its defaults.
+unsafe fn config() -> z_owned_config_t {
+    let mut cfg: z_owned_config_t = std::mem::zeroed();
+    assert_eq!(z_config_default(&mut cfg), Z_OK);
+    cfg
 }
 
 unsafe fn zid_of(session: &z_owned_session_t) -> String {
@@ -131,7 +142,7 @@ unsafe fn get_once(session: &z_owned_session_t, keyexpr: &CStr, probe: &Probe) {
     let mut closure = std::mem::zeroed();
     let ctx = probe as *const Probe as *mut c_void;
     assert_eq!(
-        z_closure_reply(&mut closure, Some(on_reply), None, ctx),
+        z_closure_reply(&mut closure, Some(on_reply), Some(on_ended), ctx),
         Z_OK
     );
     let mut options: z_get_options_t = std::mem::zeroed();
@@ -148,25 +159,22 @@ unsafe fn get_once(session: &z_owned_session_t, keyexpr: &CStr, probe: &Probe) {
     );
 }
 
-/// Ask until a reply on `wanted` arrives, bounded; the replies seen by then.
-unsafe fn ask_until(
+/// Ask `keyexpr` once and turn the world until the get has ended: every reply it was answered
+/// with, which the probe kept.
+unsafe fn ask(
+    world: &World,
     session: &z_owned_session_t,
     keyexpr: &CStr,
     probe: &Probe,
-    wanted: &str,
 ) -> Vec<Reply> {
-    for _ in 0..250 {
-        get_once(session, keyexpr, probe);
-        std::thread::sleep(Duration::from_millis(20));
-        let replies = probe.replies.lock().unwrap().clone();
-        if replies.iter().any(|(key, _, _)| key == wanted) {
-            return replies;
-        }
-    }
-    panic!(
-        "no reply on `{wanted}` arrived; replies seen: {:?}",
-        probe.replies.lock().unwrap()
-    );
+    probe.replies.lock().unwrap().clear();
+    let before = probe.ended.load(Ordering::SeqCst);
+    get_once(session, keyexpr, probe);
+    world.until(&format!("the get on {keyexpr:?} to end"), || {
+        probe.ended.load(Ordering::SeqCst) > before
+    });
+    let replies = probe.replies.lock().unwrap().clone();
+    replies
 }
 
 unsafe extern "C" fn platform(out: *mut zext_resource_reading_t, _context: *mut c_void) -> i8 {
@@ -188,14 +196,18 @@ unsafe extern "C" fn platform(out: *mut zext_resource_reading_t, _context: *mut 
 
 #[test]
 fn a_peer_reads_the_snapshot_once_the_program_has_taken_one() {
-    let port = free_port();
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let world = World::new();
+    let streams = Streams::new();
     let probe = Probe::default();
 
-    // SAFETY: fresh configs and sessions, each closed before the function returns.
+    // SAFETY: fresh configs and sessions, each closed before the function returns; the probe
+    // outlives every get, each of which has ended before it is read.
     unsafe {
-        let mut listener = open_with(Z_CONFIG_LISTEN_KEY, &endpoint).expect("listener z_open");
-        let mut dialer = dial(&endpoint);
+        let mut listener = streams.open_listening(&world, &mut config());
+        let dialer = streams.open_dialling(&world, &mut config());
+        world.until("the dialer's link to come up", || {
+            world.faces_up(&dialer) > 0
+        });
         let listener_zid = zid_of(&listener);
         let everything = CString::new(format!("@/{listener_zid}/pico/**")).unwrap();
         let root = format!("@/{listener_zid}/pico");
@@ -204,20 +216,22 @@ fn a_peer_reads_the_snapshot_once_the_program_has_taken_one() {
         let key = wz_session_core::wz_root::snapshot_key(&listener_zid);
         let after_key = CString::new(key.clone()).unwrap();
         assert_eq!(
-            zp_start_admin_space(z_session_loan_mut(&mut listener)),
+            zp_start_admin_space(z_session_loan_mut(&mut *listener)),
             Z_OK
         );
+        world.for_ms(DECLARED_MS);
 
         // Before a snapshot: the admin space answers with pico's documents, and the snapshot's key
         // answers nothing, since nobody took one.
-        ask_until(&dialer, &everything, &probe, &root);
-        probe.replies.lock().unwrap().clear();
-        get_once(&dialer, &after_key, &probe);
-        std::thread::sleep(Duration::from_millis(600));
+        let before = ask(&world, &dialer, &everything, &probe);
         assert!(
-            probe.replies.lock().unwrap().is_empty(),
-            "a snapshot nobody took is not a document: {:?}",
-            probe.replies.lock().unwrap()
+            before.iter().any(|(reply_key, _, _)| *reply_key == root),
+            "no reply on `{root}` arrived; replies seen: {before:?}"
+        );
+        let unasked = ask(&world, &dialer, &after_key, &probe);
+        assert!(
+            unasked.is_empty(),
+            "a snapshot nobody took is not a document: {unasked:?}"
         );
 
         // After: the document is the snapshot, as JSON, with what the source answered.
@@ -225,13 +239,13 @@ fn a_peer_reads_the_snapshot_once_the_program_has_taken_one() {
             zext_snapshot_set_source(Some(platform), std::ptr::null_mut()),
             Z_OK
         );
-        assert_eq!(zext_snapshot_poll(z_session_loan(&listener)), 1);
-        let replies = ask_until(&dialer, &after_key, &probe, &key);
+        assert_eq!(zext_snapshot_poll(z_session_loan(&*listener)), 1);
+        let replies = ask(&world, &dialer, &after_key, &probe);
         assert!(probe.errors.lock().unwrap().is_empty());
         let (_, document, encoding) = replies
             .iter()
             .find(|(reply_key, _, _)| *reply_key == key)
-            .expect("ask_until returned without the snapshot reply");
+            .unwrap_or_else(|| panic!("no reply on `{key}` arrived; replies seen: {replies:?}"));
         assert_eq!(encoding, "application/json");
         for part in [
             "\"version\":1",
@@ -248,9 +262,13 @@ fn a_peer_reads_the_snapshot_once_the_program_has_taken_one() {
 
         // The property the extension root exists for: a query for pico's own documents, asked now
         // that a snapshot exists, still meets exactly the documents pico has and not this one.
-        std::thread::sleep(Duration::from_millis(600));
-        probe.replies.lock().unwrap().clear();
-        let pico_documents = ask_until(&dialer, &everything, &probe, &root);
+        let pico_documents = ask(&world, &dialer, &everything, &probe);
+        assert!(
+            pico_documents
+                .iter()
+                .any(|(reply_key, _, _)| *reply_key == root),
+            "no reply on `{root}` arrived; replies seen: {pico_documents:?}"
+        );
         assert!(
             pico_documents
                 .iter()
@@ -258,9 +276,7 @@ fn a_peer_reads_the_snapshot_once_the_program_has_taken_one() {
             "pico's tree holds only pico's documents: {pico_documents:?}"
         );
 
-        z_close(z_session_loan_mut(&mut dialer), std::ptr::null());
-        z_session_drop(z_session_move(&mut dialer));
-        z_close(z_session_loan_mut(&mut listener), std::ptr::null());
-        z_session_drop(z_session_move(&mut listener));
+        world.close(dialer);
+        world.close(listener);
     }
 }

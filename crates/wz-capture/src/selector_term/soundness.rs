@@ -25,9 +25,9 @@
 //!
 //! * (I1) for each name `n` the document's `capture_interfaces` states (the
 //!   first [`IFACE_NAMES_HELD`]), every judged row reads under `iface == n`
-//!   and under `iface.all == n` the word the document's own `network` entry
-//!   of the row's direction and `capture_interfaces` give it: the selector and
-//!   the document a consumer reads it beside name the same interfaces.
+//!   and under `iface.all == n` the word the interface its `first_byte`
+//!   names and `capture_interfaces` give it: the selector and the document a
+//!   consumer reads it beside name the same interface.
 //!
 //! # How each part is decided: three levels, each exhaustive where it is cheap
 //!
@@ -617,7 +617,8 @@ pub fn hold_document(doors: &mut dyn Doors, proven: &Proven) -> Soundness {
 
 /// I1: under `iface == n` and `iface.all == n`, for each name `n` of the
 /// document `parsed`'s `capture_interfaces`, every judged row of `rows` (the
-/// words `probed` gave them) reads the word [`interface_words`] gives it.
+/// words `probed` gave them) reads the word [`interface_words`] gives it:
+/// both read the one interface the row's packet was read off.
 fn hold_interfaces(
     doors: &mut dyn Doors,
     parsed: &Json5Value,
@@ -627,7 +628,7 @@ fn hold_interfaces(
 ) {
     let described = described_interfaces(parsed);
     let mut names: Vec<&str> = Vec::new();
-    for name in described.iter().filter_map(|(_, name)| name.as_deref()) {
+    for name in described.iter().filter_map(|(_, _, name)| name.as_deref()) {
         if !names.contains(&name) {
             names.push(name);
         }
@@ -658,11 +659,11 @@ fn hold_interfaces(
                 );
                 continue;
             }
-            for (k, (list, row)) in rows.iter().enumerate() {
+            for (k, (_, row)) in rows.iter().enumerate() {
                 if probed[k] == "unjudged" {
                     continue;
                 }
-                let want = interface_words(&described, *list, row, name, every);
+                let want = interface_words(&described, row, name);
                 if !want.contains(&words[k].as_str()) {
                     report.violate(
                         alloc::format!("I1 `{field}` reads `{}`", words[k]),
@@ -678,93 +679,66 @@ fn hold_interfaces(
     }
 }
 
-/// `(id, name)` of every entry of the document's `capture_interfaces`, in
-/// its order; `name` is `None` where the entry's is `null`.
-fn described_interfaces(parsed: &Json5Value) -> Vec<(u64, Option<String>)> {
+/// `(section, id, name)` of every entry of the document's
+/// `capture_interfaces`, in its order; `name` is `None` where the entry's is
+/// `null`.
+fn described_interfaces(parsed: &Json5Value) -> Vec<(u64, u64, Option<String>)> {
     let Some(Json5Value::Array(entries)) = parsed.get("capture_interfaces") else {
         return Vec::new();
     };
     entries
         .iter()
         .filter_map(|entry| {
-            let id = match entry.get("id") {
-                Some(Json5Value::Number(n)) => n.parse::<u64>().ok()?,
-                _ => return None,
-            };
+            let section = number(entry.get("section"))?;
+            let id = number(entry.get("id"))?;
             let name = match entry.get("name") {
                 Some(Json5Value::String(n)) => Some(n.clone()),
                 _ => None,
             };
-            Some((id, name))
+            Some((section, id, name))
         })
         .collect()
 }
 
-/// The words a row may read under `iface == name` (`every` false) or
-/// `iface.all == name`, from what the document says beside it: the `network`
-/// entry of the row's direction in its list object `list`, and the
-/// interfaces `described`. An id is named where every entry that numbers it
-/// states one name. `interface_ids_more` says whether the direction was read
-/// off an interface its ids leave out.
+/// A JSON number that is a whole non-negative one.
+fn number(value: Option<&Json5Value>) -> Option<u64> {
+    match value {
+        Some(Json5Value::Number(n)) => n.parse::<u64>().ok(),
+        _ => None,
+    }
+}
+
+/// The words a row may read under `iface == name` and `iface.all == name`,
+/// from what the document says beside it: the `section` and `interface_id`
+/// of the row's `first_byte`, the interface its packet was read off, and the
+/// interfaces `described`. An interface is named where every entry that
+/// numbers it states one name. A row whose `first_byte` names no interface is
+/// one the document gives nothing to hold the word to (a frame the document
+/// does not place in a packet), so any word holds.
 fn interface_words(
-    described: &[(u64, Option<String>)],
-    list: Option<&Json5Value>,
+    described: &[(u64, u64, Option<String>)],
     row: &Json5Value,
     name: &str,
-    every: bool,
 ) -> &'static [&'static str] {
-    const UNDECIDED: &[&str] = &["undecided"];
-    let direction = row.get("direction");
-    let half = list
-        .and_then(|list| match list.get("network") {
-            Some(Json5Value::Array(halves)) => Some(halves),
-            _ => None,
-        })
-        .and_then(|halves| {
-            halves
-                .iter()
-                .find(|half| direction.is_some() && half.get("direction") == direction)
-        });
-    let Some(half) = half else {
-        return UNDECIDED;
+    const ANY: &[&str] = &["yes", "no", "undecided"];
+    let first_byte = row.get("first_byte");
+    let read_off = first_byte
+        .and_then(|at| Some((number(at.get("section"))?, number(at.get("interface_id"))?)));
+    let Some(read_off) = read_off else {
+        return ANY;
     };
-    let numbers = |key: &str| -> Vec<u64> {
-        match half.get(key) {
-            Some(Json5Value::Array(items)) => items
-                .iter()
-                .filter_map(|item| match item {
-                    Json5Value::Number(n) => n.parse::<u64>().ok(),
-                    _ => None,
-                })
-                .collect(),
-            _ => Vec::new(),
-        }
-    };
-    let ids = numbers("interface_ids");
-    let left_out = matches!(half.get("interface_ids_more"), Some(Json5Value::Bool(true)));
-    let named = |id: u64| -> Option<&str> {
-        let mut names = described
-            .iter()
-            .filter(|(at, _)| *at == id)
-            .map(|(_, n)| n.as_deref());
-        let first = names.next()??;
-        names.all(|n| n == Some(first)).then_some(first)
-    };
-    let unnamed = ids.is_empty() || ids.iter().any(|id| named(*id).is_none());
-    // `iface` is decided by one interface of the name, `iface.all` by one of
-    // another name; failing that, an interface that could be either leaves it
-    // undecided.
-    let decided = if every {
-        ids.iter().any(|id| named(*id).is_some_and(|n| n != name))
-    } else {
-        ids.iter().any(|id| named(*id) == Some(name))
-    };
-    match (decided, unnamed || left_out, every) {
-        (true, _, true) => &["no"],
-        (true, _, false) => &["yes"],
-        (false, true, _) => UNDECIDED,
-        (false, false, true) => &["yes"],
-        (false, false, false) => &["no"],
+    let mut names = described
+        .iter()
+        .filter(|(section, id, _)| (*section, *id) == read_off)
+        .map(|(_, _, n)| n.as_deref());
+    let named = names
+        .next()
+        .flatten()
+        .filter(|first| names.all(|n| n == Some(*first)));
+    match named {
+        None => &["undecided"],
+        Some(named) if named == name => &["yes"],
+        Some(_) => &["no"],
     }
 }
 
@@ -914,7 +888,7 @@ fn view(tree: &crate::field_path::RecordTree) -> RecordView<'_> {
         kind: Record::None,
         payload_bytes: None,
         value: Content::Unavailable,
-        observed_at_ms: None,
+        observed_at_ns: None,
         elapsed_ms: None,
         unit_offset: None,
         source_delay_ms: None,

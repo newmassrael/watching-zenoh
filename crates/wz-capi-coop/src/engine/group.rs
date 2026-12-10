@@ -1647,8 +1647,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             },
             records: FaceRecords {
                 face,
-                actions: MulticastReplySink::new(replies, declare_form)
-                    .answering_errs_with(err_key),
+                actions: MulticastReplySink::new(replies, declare_form, err_key),
                 #[cfg(feature = "queryable")]
                 plane,
                 #[cfg(feature = "queryable")]
@@ -1708,7 +1707,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             #[cfg(feature = "queryable")]
             generation,
             #[cfg(feature = "queryable")]
-            replies: MulticastReplySink::new(replies, declare_form).answering_errs_with(err_key),
+            replies: MulticastReplySink::new(replies, declare_form, err_key),
             counts,
             #[cfg(all(
                 test,
@@ -2795,10 +2794,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 
     #[cfg(feature = "queryable")]
     fn answer(&self, f: &mut dyn FnMut(&dyn ResponseSink)) {
-        f(
-            &MulticastReplySink::new(StageReplies(self), self.stage.declare_form())
-                .answering_errs_with(self.stage.reply_err_key()),
-        );
+        f(&MulticastReplySink::new(
+            StageReplies(self),
+            self.stage.declare_form(),
+            self.stage.reply_err_key(),
+        ));
     }
 
     #[cfg(wz_finals_kept)]

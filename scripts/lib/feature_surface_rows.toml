@@ -378,6 +378,7 @@
 # `wz_capi_c_config_drive` and the drive constants, declared in `wz_capi_c.h`; off by default, as
 # upstream's runtime drives every session.
 "off_axis wz-capi-c config-drive" = ""
+"off_axis wz-capi-c config-surface" = ""
 "off_axis wz-capi-c config-verdict" = ""
 
 # `e2e-sender` gates `pub mod e2e_sender`, wz's own `wz_capi_c_e2e_sender_*` doors declared in

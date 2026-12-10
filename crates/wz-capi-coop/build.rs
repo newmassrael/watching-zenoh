@@ -49,9 +49,11 @@
 //! send-lock form, an operation writes its sends to the faces after the session's lock, from a
 //! plan decided under it, as the cfg `wz_plans` reads it (`src/engine/plan.rs`). Where such a build reads from several
 //! threads at once (`concurrent-reads`), the reads lead and follow each other on the reader's seat,
-//! as the cfg `wz_leaders` reads it (`src/engine/leader_seat.rs`). Where such a build answers
-//! queries (`queryable`), a Final a link has no room for stays in its query's row and is sent
-//! again, as the cfg `wz_finals_kept` reads it. Every form waits for a link's room for a blocking
+//! as the cfg `wz_leaders` reads it (`src/engine/leader_seat.rs`). Where a read task beside the
+//! program's calls steps the faces under the face's locks and the build answers queries
+//! (`queryable`), the plans and the send-lock form alike, an answer the reader's link has no room
+//! for is owed, a Final in its query's row and a reply in the reader's store, and sent again once
+//! the link has room, as the cfg `wz_finals_kept` reads it. Every form waits for a link's room for a blocking
 //! send with nothing held, by the one wait every such send makes (`src/engine/room_wait.rs`); a
 //! build whose only face is the dial role's and whose read steps it under its own place lets go of
 //! that place for it, as the cfg `wz_dial_alone` reads it. Where another thread's droppable send
@@ -251,9 +253,13 @@ fn main() {
     // a heap; in the one-lock form the write is made under that lock.
     if threads && !one_lock && !send_lock {
         println!("cargo:rustc-cfg=wz_plans");
-        if set("CARGO_FEATURE_QUERYABLE") {
-            println!("cargo:rustc-cfg=wz_finals_kept");
-        }
+    }
+    // The session's reader waits for no room, whatever the form of the locks: where a read task
+    // beside the program's calls steps the faces under the face's locks, an answer its link has no
+    // room for is owed (a Final in its query's row, a reply in the reader's store) and sent by the
+    // next pass that finds room, as one implementation for the plans and the send-lock form.
+    if threads && !one_lock && set("CARGO_FEATURE_QUERYABLE") {
+        println!("cargo:rustc-cfg=wz_finals_kept");
     }
     // The dial role's one face, stepped by the read under its own place (on one thread too): a
     // blocking send holds that place and lets go of it, and not of the session's lock, for its

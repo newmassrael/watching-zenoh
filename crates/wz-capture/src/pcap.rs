@@ -145,6 +145,17 @@ pub enum TimestampUnit {
     Nanoseconds,
 }
 
+impl TimestampUnit {
+    /// The resolution of the clock the unit is: what a packet's instant is
+    /// compared at ([`crate::capture_time`]).
+    pub fn resolution(self) -> crate::capture_time::TsResolution {
+        match self {
+            Self::Microseconds => crate::capture_time::TsResolution::MICROS,
+            Self::Nanoseconds => crate::capture_time::TsResolution::NANOS,
+        }
+    }
+}
+
 /// One captured packet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Packet {

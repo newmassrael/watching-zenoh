@@ -76,6 +76,8 @@ extern crate std;
 ))]
 extern crate alloc;
 
+// The process's standard output and standard error, over either host's own call.
+pub mod console;
 #[cfg(unix)]
 pub mod control;
 #[cfg(unix)]

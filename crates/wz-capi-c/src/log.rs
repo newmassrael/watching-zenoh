@@ -340,9 +340,9 @@ pub extern "C" fn zc_stop_z_runtime() {
 mod handed {
     use std::collections::VecDeque;
     use std::fmt::{self, Write as _};
-    use std::io::Write as _;
     use wz_host_sync::{Mutex, MutexGuard, OnceLock};
 
+    use wz_runtime_posix::console::{Line, Stream};
     use wz_session_core::diag::{self, Level, Logger, Sink};
 
     use super::{
@@ -354,6 +354,10 @@ mod handed {
     /// The most records kept between two deliveries: a record past them is dropped, and the next
     /// delivery first says how many were.
     pub(super) const HELD_RECORDS: usize = 1024;
+
+    /// The bytes of a printed line written at once: a line that fits is one write to standard
+    /// output, and a longer one is written whole in pieces of it.
+    const PRINTED_LINE: usize = 256;
 
     /// Where the delivered records go.
     enum Out {
@@ -463,17 +467,20 @@ mod handed {
                 }
             }
             Out::Print(_) => {
-                let _ = writeln!(
-                    std::io::stdout().lock(),
-                    "{}",
-                    printed(record.severity, &record.target, &record.message)
-                );
+                let mut line = Line::<_, PRINTED_LINE>::new(Stream::Out);
+                let _ = printed(&mut line, record.severity, &record.target, &record.message);
+                line.end();
             }
         }
     }
 
-    /// The line a printed record is: its level, its target and its message.
-    pub(super) fn printed(severity: zc_log_severity_t, target: &str, message: &str) -> String {
+    /// Write the line a printed record is to `out`: its level, its target and its message.
+    pub(super) fn printed(
+        out: &mut impl fmt::Write,
+        severity: zc_log_severity_t,
+        target: &str,
+        message: &str,
+    ) -> fmt::Result {
         let level = match severity {
             ZC_LOG_SEVERITY_ERROR => "ERROR",
             ZC_LOG_SEVERITY_WARN => "WARN",
@@ -481,7 +488,7 @@ mod handed {
             ZC_LOG_SEVERITY_DEBUG => "DEBUG",
             _ => "TRACE",
         };
-        format!("{level:>5} {target}: {message}")
+        write!(out, "{level:>5} {target}: {message}")
     }
 
     /// The zenoh-c severity of a record of `level`.
@@ -567,17 +574,21 @@ mod handed {
         }
     }
 
-    /// The level a word names, `Some(None)` for `off`, `None` for a word that is no level.
+    /// The level a word names in any case, `Some(None)` for `off`, `None` for a word that is no
+    /// level.
     fn word_level(word: &str) -> Option<Option<Level>> {
-        match word.to_ascii_lowercase().as_str() {
-            "off" => Some(None),
-            "error" => Some(Some(Level::Error)),
-            "warn" => Some(Some(Level::Warn)),
-            "info" => Some(Some(Level::Info)),
-            "debug" => Some(Some(Level::Debug)),
-            "trace" => Some(Some(Level::Trace)),
-            _ => None,
-        }
+        const WORDS: [(&str, Option<Level>); 6] = [
+            ("off", None),
+            ("error", Some(Level::Error)),
+            ("warn", Some(Level::Warn)),
+            ("info", Some(Level::Info)),
+            ("debug", Some(Level::Debug)),
+            ("trace", Some(Level::Trace)),
+        ];
+        WORDS
+            .iter()
+            .find(|(name, _)| word.eq_ignore_ascii_case(name))
+            .map(|(_, level)| *level)
     }
 
     /// Install the process's log as what `out` makes of `value`, bounded at `level`: `value`
@@ -878,10 +889,9 @@ mod tests {
         }
         assert_eq!(handed::level_of(ZC_LOG_SEVERITY_ERROR + 1), None);
         assert_eq!(handed::level_of(-1), Some(Level::Trace));
-        assert_eq!(
-            handed::printed(ZC_LOG_SEVERITY_WARN, "link", "gone"),
-            " WARN link: gone"
-        );
+        let mut line = String::new();
+        handed::printed(&mut line, ZC_LOG_SEVERITY_WARN, "link", "gone").unwrap();
+        assert_eq!(line, " WARN link: gone");
     }
 
     /// A `RUST_LOG`-shaped filter admits a record by the longest target it names, else by its
@@ -910,5 +920,12 @@ mod tests {
         assert!(!named.admits("session", Level::Warn));
         let later = handed::Filter::parse("link=trace,link=off");
         assert!(!later.admits("link", Level::Error));
+
+        // A level word is read in any case, as upstream's filter reads it.
+        let upper = handed::Filter::parse("WARN,link=Debug");
+        assert!(upper.admits("session", Level::Warn));
+        assert!(!upper.admits("session", Level::Info));
+        assert!(upper.admits("link", Level::Debug));
+        assert!(!upper.admits("link", Level::Trace));
     }
 }

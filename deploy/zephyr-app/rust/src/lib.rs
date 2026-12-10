@@ -156,7 +156,7 @@ pub extern "C" fn wz_app_main() -> i32 {
         return 1;
     };
     // Built with NO peer, as an acceptor is: it learns it from the InitSyn.
-    let Some(driver) = CellRc::try_boxed(LinkBody::Datagram(DatagramFlow::acceptor(link))) else {
+    let Some(driver) = CellRc::try_boxed(LinkBody::from(DatagramFlow::acceptor(link))) else {
         log(c"wz: FAIL - the heap has no room for the session link's cell");
         return 1;
     };

@@ -1,50 +1,31 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! The GET (querier) half of the pico ABI, answered over the wire.
+//! When a session that a read task drives wakes for a GET's deadline.
 //!
-//! Drives the exported `z_get` / `z_closure_reply` C ABI against a second
-//! session of this library that declares a queryable over loopback TCP, the
-//! mirror of `queryable_roundtrip.rs`. It exercises the real wire
-//! (`Request(Query)` -> the far end's queryable -> `Response(Reply)` -> C
-//! callback). The far end holds a query unanswered by keeping it
-//! (`z_query_clone`): a kept query holds its `ResponseFinal` until it is let go,
-//! so a get to it is in flight with its face up for as long as the test wants.
+//! The pico ABI's sessions open with a read task (`multi-thread`): a thread of the
+//! library reads the links and runs the callbacks, and between messages it waits.
+//! A get to a peer that never answers ends at its own deadline only if that wait
+//! wakes for it: a session whose read task slept until its own Established cadence
+//! — the keepalive wake at a third of the 10 s lease, ~3333 ms — would end a 500 ms
+//! get seconds late, silently. On a time base the program supplies, the deadline
+//! is of the program's time, and the program's word that its time moved is what
+//! wakes the wait.
 //!
-//! ## What these tests are really guarding
+//! The thread's wait is the subject, so the far end is a second session of this
+//! library on threads of its own over the host loopback, and the bounds are of
+//! the wall clock with the room a loaded machine needs. What ends a get, and
+//! that it ends exactly once, is `get_completion.rs`'s, in the simulated world.
 //!
-//! The get plane's hard part is not the happy path — it is COMPLETION. pico
-//! signals a get's end by running the reply closure's `drop(context)` exactly
-//! once, and there are five independent ways a get can end: a real
-//! `ResponseFinal`, a timeout, the peer's face dying, `z_close`, and having no
-//! peer at all. Each test below fixes one of those paths against the designs
-//! that would break it:
-//!
-//! - [`c_get_completes_at_its_timeout_when_the_peer_never_finals`] — the get
-//!   ends on its own deadline, not on the session's keepalive cadence.
+//! - [`c_get_completes_at_its_timeout_when_the_peer_never_finals`] — the listen
+//!   role's read task wakes for the deadline, not on its keepalive cadence.
 //! - [`c_dialed_get_completes_at_its_timeout_when_the_peer_never_finals`] — the
 //!   same gate for the `connect` role.
-//! - [`c_get_completes_promptly_when_the_face_dies_mid_flight`] — the case an
-//!   N-finals COUNTER hangs on forever (a dead face's pending entry is dropped,
-//!   never swept, so it fires no final).
-//! - [`c_close_completes_an_in_flight_get`] — the fifth way a get ends: the
-//!   close, which no face of the session reaches by itself.
-//! - [`c_get_with_no_peer_completes_immediately_without_a_reply`] — the
-//!   zero-faces path, which must not wait for a deadline.
-//! - [`c_get_fans_every_face_and_completes_once`] — the fan, which completes
-//!   once however many faces answer.
-//!
-//! `timeout_ms == 0` → `Z_GET_TIMEOUT_DEFAULT` is pinned by a unit test
-//! (`get::tests::timeout_zero_means_picos_default_not_wzs_never_expires`) rather
-//! than here: it is a pure mapping, and an e2e version would have to burn the
-//! full 10 s default to observe it.
-//!
-//! A per-face `query()` erroring AT ISSUE is deliberately NOT given a test of
-//! its own. Forcing one needs a face caught mid-teardown, which is a race — and
-//! a test that only sometimes reproduces its own precondition is the flaky kind
-//! this repo forbids. It ends the get as face death does, which
-//! `c_get_completes_promptly_when_the_face_dies_mid_flight` pins deterministically.
+//! - [`c_get_on_a_time_base_completes_only_when_the_programs_time_passes_its_timeout`]
+//!   — on the program's time base, the wall clock ends nothing and the program's
+//!   word ends the wait at once.
 
+// The read task and its wait are the subject: a session of this library on threads of its own.
 #![cfg(all(
     feature = "peer",
     feature = "query",
@@ -172,10 +153,6 @@ impl GetProbe {
         }
     }
 
-    fn is_complete(&self) -> bool {
-        self.completions.load(Ordering::SeqCst) > 0
-    }
-
     fn replies(&self) -> Vec<String> {
         self.replies.lock().unwrap().clone()
     }
@@ -208,20 +185,6 @@ impl GetProbe {
 /// # Safety
 /// `zs` must be a live loaned session.
 unsafe fn issue_get(zs: *const wz_capi_pico::z_loaned_session_t, timeout_ms: u64) -> GetProbe {
-    let (rc, probe) = issue_get_returning(zs, timeout_ms);
-    assert_eq!(rc, Z_OK);
-    probe
-}
-
-/// [`issue_get`] that hands back the return code of `z_get` instead of asserting it, for the one
-/// caller that asks a session that no longer takes queries.
-///
-/// # Safety
-/// `zs` must be a live loaned session.
-unsafe fn issue_get_returning(
-    zs: *const wz_capi_pico::z_loaned_session_t,
-    timeout_ms: u64,
-) -> (i8, GetProbe) {
     let probe = GetProbe::new();
     let ctx = Box::into_raw(Box::new(RCtx {
         replies: probe.replies.clone(),
@@ -250,18 +213,18 @@ unsafe fn issue_get_returning(
     opts.consolidation = z_query_consolidation_none();
     opts.timeout_ms = timeout_ms;
 
-    let rc = z_get(
-        zs,
-        wz_capi_pico::z_view_keyexpr_loan(&ke),
-        std::ptr::null(),
-        z_closure_reply_move(&mut closure),
-        &mut opts,
+    assert_eq!(
+        z_get(
+            zs,
+            wz_capi_pico::z_view_keyexpr_loan(&ke),
+            std::ptr::null(),
+            z_closure_reply_move(&mut closure),
+            &mut opts,
+        ),
+        Z_OK
     );
-    (rc, probe)
+    probe
 }
-
-/// pico `_Z_ERR_SESSION_CLOSED` (`utils/result.h`), what `z_get` answers on a closed session.
-const Z_ERR_SESSION_CLOSED: i8 = -73;
 
 // --- the far end ----------------------------------------------------------
 
@@ -488,58 +451,6 @@ unsafe fn converge_face_up(zs: *const wz_capi_pico::z_loaned_session_t, expect: 
 
 // --- tests -----------------------------------------------------------------
 
-/// The happy path: a C `z_get` reaches the far end's queryable over real TCP and
-/// its reply lands in the C reply callback, followed by exactly one completion.
-#[test]
-fn c_get_receives_a_far_queryables_reply_over_loopback_tcp() {
-    let _program = crate::programs::admit();
-    let port = free_port();
-    const ANSWER: &str = "answer-to-the-c-getter";
-
-    unsafe {
-        let mut zs = open_c_listener(port);
-        let control = Control::new();
-        let peer = spawn_dialing_far_end(port, ANSWER, control.clone());
-
-        converge_face_up(z_session_loan(&zs), ANSWER);
-
-        // The converged state is the precondition; THIS get is the assertion.
-        let issued_at = Instant::now();
-        let probe = issue_get(z_session_loan(&zs), 3_000);
-        let elapsed = probe
-            .await_completion(issued_at, Duration::from_secs(10))
-            .expect("the get must complete");
-
-        probe.assert_no_callback_errors();
-        assert_eq!(
-            probe.replies(),
-            vec![ANSWER.to_owned()],
-            "the C reply callback must receive the far end's answer"
-        );
-        assert_eq!(
-            probe.completions.load(Ordering::SeqCst),
-            1,
-            "the reply closure's drop — pico's completion signal — fires exactly once"
-        );
-        // A real ResponseFinal ended it, so it must NOT have waited for the
-        // 3 s timeout. This is what separates "the final works" from "the
-        // timeout happens to clean up after it".
-        assert!(
-            elapsed < Duration::from_millis(2_000),
-            "a get answered by a real Final completes on the Final, not on its \
-             timeout (took {elapsed:?})"
-        );
-
-        assert_eq!(
-            z_close(z_session_loan_mut_of(&mut zs), std::ptr::null()),
-            Z_OK
-        );
-        z_session_drop(z_session_move(&mut zs));
-        control.die.store(true, Ordering::SeqCst);
-        let _ = peer.join();
-    }
-}
-
 /// THE TIMEOUT GATE. A peer whose face is up but which never answers must not
 /// hold the get open forever: the C completion has to fire at `timeout_ms`.
 ///
@@ -617,135 +528,6 @@ fn c_get_completes_at_its_timeout_when_the_peer_never_finals() {
         );
         z_session_drop(z_session_move(&mut zs));
         control.die.store(true, Ordering::SeqCst);
-        let _ = peer.join();
-    }
-}
-
-/// A get with NO peer completes immediately and never calls the reply callback.
-///
-/// pico does the same — `_z_query` runs the drop handler on the CALLING thread
-/// when `remaining_finals == 0` (`src/net/primitives.c:560-562`).
-///
-/// The `timeout_ms` here is 30 s precisely so a completion can only come from
-/// the zero-faces path; if this ever waited for the deadline the bound would
-/// catch it.
-#[test]
-fn c_get_with_no_peer_completes_immediately_without_a_reply() {
-    let _program = crate::programs::admit();
-    let port = free_port();
-
-    unsafe {
-        let mut zs = open_c_listener(port);
-
-        let issued_at = Instant::now();
-        let probe = issue_get(z_session_loan(&zs), 30_000);
-        // The completion is synchronous on this thread, so it has already
-        // happened by the time `z_get` returned.
-        assert!(
-            probe.is_complete(),
-            "a get with no connected peer completes on the calling thread, before \
-             z_get returns"
-        );
-        let elapsed = probe
-            .await_completion(issued_at, Duration::from_secs(1))
-            .expect("already complete");
-        assert!(
-            elapsed < Duration::from_millis(500),
-            "a zero-peer get must not wait for its 30 s timeout (took {elapsed:?})"
-        );
-        probe.assert_no_callback_errors();
-        assert!(
-            probe.replies().is_empty(),
-            "no peer means no reply callback"
-        );
-        assert_eq!(probe.completions.load(Ordering::SeqCst), 1);
-
-        assert_eq!(
-            z_close(z_session_loan_mut_of(&mut zs), std::ptr::null()),
-            Z_OK
-        );
-        z_session_drop(z_session_move(&mut zs));
-    }
-}
-
-/// A face dying mid-flight must still complete the get, PROMPTLY — the case
-/// that kills an N-finals counter design.
-///
-/// The dead face's pending entry goes with the face, not with a timeout, so it
-/// fires no final: a counter waiting for one would hang until the session ended.
-///
-/// The face is killed by the PEER going away (it closes its session, and with it
-/// the link) — the real link-loss path. Closing the LOCAL session would be a
-/// different mechanism and would not take one face down at all.
-///
-/// The 30 s `timeout_ms` is the whole point of the bound below: a completion
-/// inside a few seconds cannot have come from the timeout, so it must have come
-/// from the face going down.
-#[test]
-fn c_get_completes_promptly_when_the_face_dies_mid_flight() {
-    let _program = crate::programs::admit();
-    let port = free_port();
-    const ANSWER: &str = "answer-before-dying";
-
-    unsafe {
-        let mut zs = open_c_listener(port);
-        let control = Control::new();
-        let peer = spawn_dialing_far_end(port, ANSWER, control.clone());
-        converge_face_up(z_session_loan(&zs), ANSWER);
-
-        // Go silent so the get below is genuinely IN FLIGHT (unanswered) when
-        // the face dies — otherwise the peer would just answer it and the test
-        // would prove nothing about face death.
-        control.go_silent.store(true, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(200));
-
-        let issued_at = Instant::now();
-        // A 30 s timeout: far beyond the bound below, so the timeout cannot be
-        // what completes this get.
-        let probe = issue_get(z_session_loan(&zs), 30_000);
-        assert!(
-            !probe.is_complete(),
-            "the get must still be in flight — the face is up and unanswered"
-        );
-
-        // Kill the PEER: its link closes, so the C side's face goes down and
-        // takes its pending entry with it.
-        control.die.store(true, Ordering::SeqCst);
-
-        let elapsed = probe
-            .await_completion(issued_at, Duration::from_secs(15))
-            .expect(
-                "a get whose face dies MUST still complete — under an N-finals \
-                 counter it would hang, because a dropped pending entry fires no \
-                 final",
-            );
-        // 2 s, not 10 s. The bound has to discriminate the mechanism, not just
-        // "faster than the timeout": if the link close ever regressed, the face
-        // would STILL go down — via lease expiry, 10 s — and a 10 s bound would
-        // pass. The intended close path lands in milliseconds; 2 s sits ~5x
-        // clear of the fallback while leaving ample headroom for a loaded
-        // machine.
-        assert!(
-            elapsed < Duration::from_secs(2),
-            "face death must complete the get from the PEER's link closing \
-             (milliseconds), not from the 10 s lease expiring and not from the \
-             30 s timeout (took {elapsed:?})"
-        );
-        assert_eq!(
-            probe.completions.load(Ordering::SeqCst),
-            1,
-            "exactly one completion, whatever ended the get"
-        );
-        assert!(
-            probe.replies().is_empty(),
-            "the peer went silent before the get, so no reply can have arrived"
-        );
-
-        assert_eq!(
-            z_close(z_session_loan_mut_of(&mut zs), std::ptr::null()),
-            Z_OK
-        );
-        z_session_drop(z_session_move(&mut zs));
         let _ = peer.join();
     }
 }
@@ -839,145 +621,6 @@ fn c_dialed_get_completes_at_its_timeout_when_the_peer_never_finals() {
     }
     control.die.store(true, Ordering::SeqCst);
     let _ = peer.join();
-}
-
-/// `z_close` must END every in-flight get — pico's `_z_session_close` ->
-/// `_z_flush_pending_queries` (`~/zenoh-pico/src/session/utils.c:194`).
-///
-/// A close that left the faces' pending gets behind would fire their completion
-/// only at `z_session_drop`, and never at all for a program that keeps the
-/// handle (`z_close` does not free it).
-///
-/// The 30 s `timeout_ms` is what makes this test mean something: nothing but the
-/// close can complete the get inside the bound.
-#[test]
-fn c_close_completes_an_in_flight_get() {
-    let _program = crate::programs::admit();
-    let port = free_port();
-    const ANSWER: &str = "answer-before-close";
-
-    unsafe {
-        let mut zs = open_c_listener(port);
-        let control = Control::new();
-        let peer = spawn_dialing_far_end(port, ANSWER, control.clone());
-        converge_face_up(z_session_loan(&zs), ANSWER);
-
-        // Silence the peer so the get is genuinely in flight at close time.
-        control.go_silent.store(true, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(200));
-
-        let issued_at = Instant::now();
-        let probe = issue_get(z_session_loan(&zs), 30_000);
-        assert!(!probe.is_complete(), "the get must still be in flight");
-
-        assert_eq!(
-            z_close(z_session_loan_mut_of(&mut zs), std::ptr::null()),
-            Z_OK
-        );
-
-        // `z_close` is synchronous, so the completion has already fired by the
-        // time it returns.
-        assert!(
-            probe.is_complete(),
-            "z_close MUST end every in-flight get, as pico's \
-             _z_flush_pending_queries does, not leave it until z_session_drop"
-        );
-        let elapsed = probe
-            .await_completion(issued_at, Duration::from_secs(1))
-            .expect("already complete");
-        assert!(
-            elapsed < Duration::from_secs(5),
-            "the close completes the get, not the 30 s timeout (took {elapsed:?})"
-        );
-        assert_eq!(probe.completions.load(Ordering::SeqCst), 1);
-
-        // A get issued AFTER close sees an empty peer set: its closure is dropped at once and the
-        // call answers `_Z_ERR_SESSION_CLOSED` (pico `_z_query`, `net/primitives.c`: no targets
-        // runs the dropper, then `_z_session_is_closed ? _Z_ERR_SESSION_CLOSED : _Z_RES_OK`).
-        let (rc, after) = issue_get_returning(z_session_loan(&zs), 30_000);
-        assert_eq!(
-            rc, Z_ERR_SESSION_CLOSED,
-            "a get on a closed session says so, as pico's _z_query does"
-        );
-        assert!(
-            after.is_complete(),
-            "a get after z_close must complete immediately (empty peer set), not hang"
-        );
-        assert!(after.replies().is_empty());
-
-        z_session_drop(z_session_move(&mut zs));
-        control.die.store(true, Ordering::SeqCst);
-        let _ = peer.join();
-    }
-}
-
-/// A get fans across EVERY connected face: two peers, two replies, and still
-/// exactly ONE completion.
-///
-/// The single completion is the assertion that matters: face 1 answering and
-/// ending its part before face 2's query was issued must not complete the get
-/// early — which would show up here as a completion with only one reply.
-#[test]
-fn c_get_fans_every_face_and_completes_once() {
-    let _program = crate::programs::admit();
-    let port = free_port();
-    const ANSWER_A: &str = "answer-from-peer-a";
-    const ANSWER_B: &str = "answer-from-peer-b";
-
-    unsafe {
-        let mut zs = open_c_listener(port);
-
-        let control = Control::new();
-        let mut peers = Vec::new();
-        for answer in [ANSWER_A, ANSWER_B] {
-            peers.push(spawn_dialing_far_end(port, answer, control.clone()));
-        }
-
-        // Converge until BOTH faces answer one get — the precondition for the
-        // assertion below (one peer converging says nothing about the other).
-        let mut converged = false;
-        for _ in 0..250 {
-            let probe = issue_get(z_session_loan(&zs), 500);
-            std::thread::sleep(Duration::from_millis(40));
-            let replies = probe.replies();
-            if replies.iter().any(|r| r == ANSWER_A) && replies.iter().any(|r| r == ANSWER_B) {
-                converged = true;
-                break;
-            }
-        }
-        assert!(converged, "both faces must come up and answer");
-
-        let issued_at = Instant::now();
-        let probe = issue_get(z_session_loan(&zs), 3_000);
-        probe
-            .await_completion(issued_at, Duration::from_secs(10))
-            .expect("the two-face get must complete");
-
-        probe.assert_no_callback_errors();
-        let mut replies = probe.replies();
-        replies.sort();
-        assert_eq!(
-            replies,
-            vec![ANSWER_A.to_owned(), ANSWER_B.to_owned()],
-            "one C get must fan to EVERY face and thread both replies back"
-        );
-        assert_eq!(
-            probe.completions.load(Ordering::SeqCst),
-            1,
-            "N faces still complete the get exactly ONCE — face A's early final \
-             must not complete it mid-fan"
-        );
-
-        assert_eq!(
-            z_close(z_session_loan_mut_of(&mut zs), std::ptr::null()),
-            Z_OK
-        );
-        z_session_drop(z_session_move(&mut zs));
-        control.die.store(true, Ordering::SeqCst);
-        for peer in peers {
-            let _ = peer.join();
-        }
-    }
 }
 
 /// `z_session_loan_mut` takes `*mut z_owned_session_t`; this keeps the call

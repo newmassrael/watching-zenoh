@@ -204,10 +204,10 @@ For each family:
    hash of what each revision says. So the words are not judged as a shipped text is.
 
 7. (--landed) main holds no pending record: a filing deletes the ones it numbers.
-8. the texts of the family a package ships that this tree writes (wz_capi_c.h and
-   wz_capi_c_revision.h for capi-c) say no word of the core's design (shipped_names.DESIGN_WORDS):
-   a rule's id, a round or an item of its debt register, 'door' for a function, a path of its
-   design documents.
+
+The words of the core's design in a header a family ships (wz_capi_c.h and wz_capi_c_revision.h for
+capi-c) are capi_manual.py --check's to judge, with every other header a package or a bundle ships;
+this program does not read them again.
 
 The index, a commit and the merge base are read with git by --check and --landed alone; the
 selftest reads its fixtures, and runs git only on the repository its landing arms make.
@@ -229,7 +229,6 @@ from typing import Callable
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from wz_config import read_decl_toml  # noqa: E402
 import capi_c_wz_door_header  # noqa: E402  the reader of wz_capi_c.h's declared functions
-import shipped_names  # noqa: E402  the words of the core's design no shipped text says
 
 ROOT = Path(__file__).resolve().parents[2]
 PENDING = Path("docs/abi/pending")
@@ -339,10 +338,6 @@ class Family:
     token_dirs: tuple[Path, ...]
     # The directory capi_abi_baseline_gate.py --write writes at filing, or None.
     baselines: Path | None
-    # The texts of the family a package ships that this tree writes, held to the words of the
-    # core's design (shipped_names.design_words): the pico family's are capi_manual.py's and the
-    # packager's to read, with the rest of the package they ship in.
-    texts: tuple[Path, ...] = ()
 
     @property
     def numbered(self) -> bool:
@@ -842,7 +837,7 @@ CAPI_C = Family(
     render=lambda register: {C_REVISION_H: render_c_header(register),
                              C_REVISION_RS: render_c_revision_rs(register)},
     token_dirs=(Path("crates/wz-capi-c/include"), Path("crates/wz-capi-c/src")),
-    baselines=None, texts=(C_HEADER, C_REVISION_H))
+    baselines=None)
 FAMILIES = (PICO, CAPI_C)
 BY_NAME = {family.name: family for family in FAMILIES}
 
@@ -1081,7 +1076,6 @@ def check(read, names: list[str], notes: dict[str, list[str]], bases: dict[str, 
             except Refusal as err:
                 findings.append(str(err))
         findings += told_findings(register, mine, family)
-        findings += text_findings(read, family)
     return findings
 
 
@@ -1098,18 +1092,6 @@ def shown_revisions(register: dict) -> list[dict]:
     """Each revision of 'register' as a reader is told it (--shown)."""
     return [{"revision": row["revision"], "major": row["major"],
              "summary": shown_summary(register, row["revision"])} for row in register["revisions"]]
-
-
-def text_findings(read, family: Family) -> list[str]:
-    """Each word of the core's design in a text of 'family' a package ships (Family.texts, check
-    8), read with 'read', by its line; a text that is not there is the catalog's or the generated
-    files' finding."""
-    out = []
-    for path in family.texts:
-        text = read(path)
-        out += [f"{path.as_posix()}:{line}: {shipped_names.DESIGN_WORD_KIND}: {word!r}, {why}"
-                for line, word, why in shipped_names.design_words(text or "")]
-    return out
 
 
 def generate(root: Path, families: tuple[Family, ...] = FAMILIES) -> list[str]:
@@ -2212,15 +2194,8 @@ def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
             any(f.startswith("wz_capi_c_new: a function wz_capi_c.h declares that no row") for f in findings()),
             findings())
         lay(header=C_HEADER_FIXTURE.replace("#endif", "/* Each door of the library (R2300). */\n#endif"))
-        found = findings()
-        line = C_HEADER_FIXTURE.split("\n").index("#endif") + 1
-        arm("capi-c: check: a word of the core's design in the header is refused at its line",
-            found == [f"{C_HEADER.as_posix()}:{line}: {shipped_names.DESIGN_WORD_KIND}: 'R2300', "
-                      "a round of the core's record; say what it decided",
-                      f"{C_HEADER.as_posix()}:{line}: {shipped_names.DESIGN_WORD_KIND}: 'door', "
-                      "the core's word for a function; say function"], found)
-        arm("capi-c: check: the generated header is read too, and the pico family's texts are not this "
-            "program's", CAPI_C.texts == (C_HEADER, C_REVISION_H) and PICO.texts == ())
+        arm("capi-c: check: the header's words are capi_manual.py's, not judged here",
+            findings() == [], findings())
         lay(header=C_HEADER_FIXTURE.replace("size_t wz_capi_c_layout(size_t *out, size_t cap);\n", ""))
         arm("capi-c: check: a function the header lost is refused",
             any(f.startswith("wz_capi_c_layout: held by the register") for f in findings()), findings())

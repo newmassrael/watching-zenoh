@@ -52,7 +52,22 @@ source "$ROOT/scripts/lib/artifact-root.sh"
 wz_artifact_root_init "$ROOT" || exit 2
 ARM="${1:?usage: install-zenoh-c-arm.sh <arm> [prefix]}"
 PREFIX="${2:-$WZ_ARTIFACTS/target/zenoh-c-$ARM}"
-REF="${WZ_ZENOH_C_REF:-$HOME/zenoh-c-ref}"
+# The `unstable` arm at its default place, from the fixture's source, is the `zenoh-c-unstable`
+# test fixture (scripts/lib/fixtures.toml): a direct call asks the store for it, and the store runs
+# this script as its recipe, so no call builds through the tree's link into an entry other trees
+# read.
+if [[ "$ARM" == unstable && -z "${2:-}" && -z "${WZ_ZENOH_C_REF:-}" && -z "${WZ_FIXTURE_RECIPE:-}" ]]; then
+    exec python3 "$ROOT/scripts/lib/fixtures.py" ensure zenoh-c-unstable
+fi
+# The zenoh-c source every arm is built from: the `zenoh-c` fixture's source tree unless the
+# caller names its own (scripts/lib/zenoh-c-fixture.sh). As a fixture's recipe the store has
+# already staged it at that path under the entry, from the entry its key names.
+REF="${WZ_ZENOH_C_REF:-$WZ_ARTIFACTS/target/zenoh-c-ref}"
+if [[ -z "${WZ_ZENOH_C_REF:-}" && -z "${WZ_FIXTURE_RECIPE:-}" ]]; then
+    # shellcheck source=scripts/lib/zenoh-c-fixture.sh
+    source "$ROOT/scripts/lib/zenoh-c-fixture.sh"
+    wz_zenoh_c_provide || exit 1
+fi
 
 # Per-arm scratch, so two arms can build CONCURRENTLY. The shm installer
 # hardcoded one `-src` / `-build` pair, which is correct for one arm and silent

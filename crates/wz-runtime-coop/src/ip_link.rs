@@ -23,6 +23,7 @@ use core::ptr::NonNull;
 
 use wz_session_core::link::{BoxedLinkDriver, LostCause};
 
+use crate::erased_socket::PlacedSockets;
 use crate::ip_stack::{heap_link, LinkCell};
 pub use crate::link_body::NoLink;
 use crate::link_body::{write_tagged, LinkBody, ADDED};
@@ -73,7 +74,7 @@ impl<X: SessionDatagramLink + BoxedLinkDriver + 'static> HeldKind for X {}
 /// it for a socket held in its words. A link refused is never made, and what `make` would have
 /// made it of is let go of where it lies.
 #[inline]
-pub(crate) fn open_link<N: CountKind, P: 'static, X: HeldKind>(
+pub(crate) fn open_link<N: CountKind, P: PlacedSockets, X: HeldKind>(
     cell: LinkCell<IpLink<N, P, X>, N>,
     make: impl FnOnce(&mut MaybeUninit<IpLink<N, P, X>>) -> &mut IpLink<N, P, X>,
 ) -> crate::ip_stack::IpOpened<N, P, X> {
@@ -107,7 +108,7 @@ unsafe fn field_of<E, V>(whole: NonNull<E>) -> NonNull<V> {
 impl<N, P, X> HoldsLink<X, N> for LinkBody<P, N::Flag, X>
 where
     N: CountKind,
-    P: 'static,
+    P: PlacedSockets,
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
 {
     unsafe fn hold(link: X) -> Option<HeldLink<Self, X, N>> {
@@ -134,7 +135,7 @@ where
 pub trait PlacesStream<N: CountKind>: SessionLinks<N> {
     /// The place the stack holds every link's socket in ([`crate::erased_socket`]), the wrapping
     /// stack's streams too: a stream that does not fit it does not compile where it is held.
-    type Place: 'static;
+    type Place: PlacedSockets;
 
     /// The link as the wrapping stack holds it until it is the session's: a handle on its cell.
     type Placed;

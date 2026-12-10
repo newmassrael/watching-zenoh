@@ -11,7 +11,12 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::{artifact, checkout_root};
+use crate::{artifact, checkout_root, ensure_fixture};
+
+/// The test fixture that makes every `target/zenoh-pico-*` root and the Mbed TLS prefix
+/// (`scripts/lib/fixtures.toml`). Each resolver of one of them asks for it first, so a test run
+/// by itself has the roots its lane would have built.
+pub const ZENOH_PICO_FIXTURE: &str = "zenoh-pico";
 
 /// The `target/zenoh-pico-build` root `scripts/build-zenoh-pico-cli.sh`
 /// configures — the CMake build tree, as distinct from the
@@ -25,6 +30,7 @@ use crate::{artifact, checkout_root};
 /// `CMakeLists.txt`, so it goes stale with the submodule exactly as the
 /// binaries do.
 pub fn zenoh_pico_build_root() -> PathBuf {
+    ensure_fixture(ZENOH_PICO_FIXTURE);
     let root = artifact("target/zenoh-pico-build");
     assert_zenoh_pico_oracle_fresh(&root);
     root
@@ -42,7 +48,10 @@ pub fn zenoh_pico_build_root() -> PathBuf {
 pub fn mbedtls_prefix() -> PathBuf {
     let prefix = std::env::var("WZ_MBEDTLS_PREFIX")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| artifact("target/mbedtls"));
+        .unwrap_or_else(|_| {
+            ensure_fixture(ZENOH_PICO_FIXTURE);
+            artifact("target/mbedtls")
+        });
     assert_oracle_provenance(
         &prefix,
         mbedtls_pinned_token().as_deref(),

@@ -5904,6 +5904,7 @@ mod tests {
         let sink = MulticastReplySink::new(
             TokioReplyBacking::new(producer.clone()),
             wz_session_core::policy::DeclareQosExt::Stamped,
+            wz_session_core::policy::ReplyErrKey::default(),
         );
 
         let outcome = drive_multicast_session(
@@ -6018,6 +6019,7 @@ mod tests {
         let sink = MulticastReplySink::new(
             TokioReplyBacking::new(producer.clone()),
             wz_session_core::policy::DeclareQosExt::Stamped,
+            wz_session_core::policy::ReplyErrKey::default(),
         );
 
         let outcome = drive_multicast_session(
@@ -6133,6 +6135,7 @@ mod tests {
         let sink = MulticastReplySink::new(
             TokioReplyBacking::new(producer.clone()),
             wz_session_core::policy::DeclareQosExt::Stamped,
+            wz_session_core::policy::ReplyErrKey::default(),
         );
 
         let outcome = drive_multicast_session(

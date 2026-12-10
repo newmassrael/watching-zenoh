@@ -60,9 +60,8 @@
 //! back through `ZBytes::shm_descriptor` (`internal`), by which the legs read the chunk's header
 //! in the provider's metadata.
 //!
-//! Requires `ZENOHD_SHM=1 scripts/build-zenohd.sh`. SKIPs where the oracle is
-//! absent, like the establishment test: hosted CI does not provision a source
-//! build for it.
+//! The oracle is the `zenohd-shm` test fixture (scripts/lib/fixtures.toml), which each leg asks
+//! for; a leg that cannot have it fails.
 
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -330,12 +329,7 @@ struct ZenohToWz {
 /// whether the wz side offers shared memory at establishment; when it does not, zenoh must
 /// send the payload raw, which is this helper's own control.
 fn zenoh_publishes_to_wz_in(offer_shm: bool, mode: RunMode) -> Option<ZenohToWz> {
-    let Some(z_pub) = zenoh_shm_example_binary("z_pub_shm") else {
-        eprintln!(
-            "SKIP: no z_pub_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return None;
-    };
+    let z_pub = zenoh_shm_example_binary("z_pub_shm");
     // The session's reader, over a storage of its own whose POSIX client counts what it attaches.
     let maps = Arc::new(AtomicUsize::new(0));
     let clients = Arc::new(
@@ -761,7 +755,7 @@ struct WzToZenoh {
 /// shares; what a leg sends and what it reads off the far side's bookkeeping is its
 /// scenario.
 fn against_z_sub_shm<T>(scenario: impl FnOnce(&Session, std::fs::File, u32) -> T) -> (String, T) {
-    let z_sub = zenoh_shm_example_binary("z_sub_shm").expect("checked by the caller");
+    let z_sub = zenoh_shm_example_binary("z_sub_shm");
     let port = PortReservation::pick();
     let endpoint = format!("tcp/127.0.0.1:{}", port.port());
     let (mut guard, mut zenoh_log) = spawn_zenoh(
@@ -855,12 +849,6 @@ fn wz_publishes_to_zenoh_subscriber(owner: Owner, key: &str, text: &str) -> WzTo
 #[test]
 #[ignore = "binary-dep e2e (ZENOHD_SHM=1 build-zenohd.sh: z_sub_shm); Layer Z runs via --ignored"]
 fn wz_shm_payload_held_by_its_owner_reaches_a_zenohd_shm_subscriber() {
-    if zenoh_shm_example_binary("z_sub_shm").is_none() {
-        eprintln!(
-            "SKIP: no z_sub_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    }
     let text = "held-payload-from-wz";
     let run = wz_publishes_to_zenoh_subscriber(Owner::HoldsIt, "demo/example/wz-held", text);
     assert!(
@@ -902,12 +890,6 @@ fn wz_shm_payload_held_by_its_owner_reaches_a_zenohd_shm_subscriber() {
 #[test]
 #[ignore = "binary-dep e2e (ZENOHD_SHM=1 build-zenohd.sh: z_sub_shm); Layer Z runs via --ignored"]
 fn wz_shm_payload_its_owner_let_go_of_at_once_is_still_readable_by_a_zenohd_shm_subscriber() {
-    if zenoh_shm_example_binary("z_sub_shm").is_none() {
-        eprintln!(
-            "SKIP: no z_sub_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    }
     let text = "released-payload-from-wz";
     let run =
         wz_publishes_to_zenoh_subscriber(Owner::LetsGoAtOnce, "demo/example/wz-released", text);
@@ -962,12 +944,6 @@ fn signal(pid: u32, name: &str) {
 #[ignore = "binary-dep e2e (ZENOHD_SHM=1 build-zenohd.sh: z_sub_shm); Layer Z runs via --ignored"]
 fn wz_shm_payload_sent_to_a_zenohd_subscriber_that_reads_late_is_still_delivered_as_shared_memory()
 {
-    if zenoh_shm_example_binary("z_sub_shm").is_none() {
-        eprintln!(
-            "SKIP: no z_sub_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    }
     let key = "demo/example/wz-late";
     let text = "payload-for-a-reader-that-is-late";
     let (printed, (invalidated_while_frozen, released_after_acknowledgement)) =
@@ -1032,16 +1008,10 @@ fn wz_shm_payload_sent_to_a_zenohd_subscriber_that_reads_late_is_still_delivered
 #[test]
 #[ignore = "binary-dep e2e (ZENOHD_SHM=1 build-zenohd.sh: z_pub_shm + z_sub_shm); Layer Z runs via --ignored"]
 fn zenohd_shm_payload_sent_to_a_subscriber_that_reads_late_is_still_delivered_as_shared_memory() {
-    let (Some(z_pub), Some(z_sub)) = (
+    let (z_pub, z_sub) = (
         zenoh_shm_example_binary("z_pub_shm"),
         zenoh_shm_example_binary("z_sub_shm"),
-    ) else {
-        eprintln!(
-            "SKIP: no z_pub_shm or z_sub_shm at target/zenohd-shm \
-             (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    };
+    );
     let port = PortReservation::pick();
     let listen_port = port.port();
     let (mut subscriber, mut sub_log) = spawn_zenoh(
@@ -1160,12 +1130,6 @@ struct PoolRun {
 #[test]
 #[ignore = "binary-dep e2e (ZENOHD_SHM=1 build-zenohd.sh: z_sub_shm); Layer Z runs via --ignored"]
 fn wz_shm_pool_chunks_at_two_offsets_reach_a_zenohd_shm_subscriber_and_the_pool_is_reused() {
-    if zenoh_shm_example_binary("z_sub_shm").is_none() {
-        eprintln!(
-            "SKIP: no z_sub_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return;
-    }
     // Half of the page the pool's one segment is: the largest-fit backend keeps no
     // bookkeeping in the segment, so two chunks fill it and a third finds no room.
     const CHUNK: usize = 2048;

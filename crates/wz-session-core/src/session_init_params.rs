@@ -642,6 +642,17 @@ pub struct TxQueueConf {
     /// zenoh-pico's, which sends each reply as its callback makes it and the `Final` after them.
     /// A build without the capability holds none.
     pub replies_with_final: bool,
+    /// How a query's `Final` is sent: as a message that may not be dropped whatever the
+    /// congestion control of the QoS it carries (`true`), as zenoh-pico's queryable sends each,
+    /// with no QoS written into it
+    /// (`vendor/zenoh-pico/src/session/rx.c` @
+    /// `z_result_t ret = _z_send_n_msg(zn, &final, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL);`),
+    /// or by that congestion control (`false`), as zenoh's queue reads it off the `Final`'s
+    /// `ext_qos`
+    /// (`commons/zenoh-protocol/src/network/mod.rs` @
+    /// `NetworkBodyRef::ResponseFinal(msg) => msg.ext_qos.get_congestion_control(),`). The
+    /// profile's, not a key of a zenoh configuration.
+    pub finals_block: bool,
 }
 
 /// What a droppable message does when the conduit it would be staged on is held by another
@@ -755,6 +766,7 @@ impl TxQueueConf {
             held_drop: HeldDrop::WaitForRoom,
             fragment_credit: true,
             replies_with_final: true,
+            finals_block: false,
         }
     }
 
@@ -806,6 +818,7 @@ impl TxQueueConf {
             },
             fragment_credit: policy.tx_fragment_credit(),
             replies_with_final: policy.query_replies_with_final(),
+            finals_block: true,
         }
     }
 
@@ -1294,6 +1307,16 @@ mod no_progress_tests {
                 HeldDrop::DropAtOnce
             }
         );
+    }
+
+    /// zenoh's queue sends a `Final` by the congestion control of the QoS it carries, and pico's
+    /// sends each as one that may not be dropped, as zenoh-pico's queryable does whatever its query
+    /// asked. Turned red by a profile that sends its Finals the other's way.
+    #[test]
+    fn each_profile_states_how_it_sends_a_final() {
+        assert!(!TxQueueConf::upstream().finals_block);
+        assert!(!zenoh_queue().finals_block);
+        assert!(pico_queue().finals_block);
     }
 
     /// pico's queue waits for room behind a held conduit only under the `tx-held-wait` policy, and

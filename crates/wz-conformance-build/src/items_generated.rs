@@ -100,6 +100,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("identity-make", &["core", "c"]),
     ("lifecycle-doors", &["core", "c"]),
     ("layout-doors", &["core", "c"]),
+    ("config-surface", &["core", "c"]),
     ("segment-sender", &["core", "pico", "c"]),
     ("transfer-receiver", &["core", "pico"]),
     ("transfer-sender", &["core", "pico"]),
