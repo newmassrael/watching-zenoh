@@ -5525,6 +5525,38 @@
       "carry_forward_bullets": [
         "wz_dissect.h and wz_replay.h use door throughout; the design-word check is to cover every header a product ships (lane nr-prov)."
       ]
+    },
+    "Round 5045": {
+      "decision_summary": "- No since-mark in a header source is a number: a revision filed without records is named by a correction, so every mark names a record.",
+      "changes_bullets": [
+        "5a72caee29 feat(abi): Name each revision filed without records by a correction",
+        "f083f6a646 docs(abi): Say how a correction names a revision without records"
+      ],
+      "verification_bullets": [
+        "abi_register --selftest 202/202 with six red first, --check passes with 20 pending corrections; the 54 numbered marks are now 52 record tokens and 2 sentences without a number."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5046": {
+      "decision_summary": "- The out-of-workspace downstreams are held to clippy -D warnings in Layer C2, as the workspace crates are.",
+      "changes_bullets": [
+        "9f8a992b6a fix(zephyr): Clear the admin-loopback image's clippy findings",
+        "959e7a7711 build(ci): Hold the Zephyr images and pico fuzz crate to clippy in C2"
+      ],
+      "verification_bullets": [
+        "clippy -D warnings on thumbv7m passes for zephyr-app, tls-loopback and admin-loopback, and for wz-fuzz-pico-ext with all targets and features."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {

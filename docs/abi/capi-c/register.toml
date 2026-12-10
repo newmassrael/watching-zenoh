@@ -586,6 +586,168 @@ delegate for a decision made under the owner's delegation.
 '''
 approved_by = "the owner's delegate, 2026-12-10"
 
+[[correction]]
+revision = 20
+records = ["config-acl-verdicts"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 7
+records = ["config-device-requires"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 15
+records = ["config-not-in-build"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 4
+records = ["config-verdict-rows"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 5
+records = ["e2e-sender"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 3
+records = ["group-membership"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 11
+records = ["identity-make"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 10
+records = ["lifecycle-doors"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 13
+records = ["liveliness-entity-links"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 18
+records = ["liveliness-get-links"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 6
+records = ["message-size-limit"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 16
+records = ["node-clock-timestamp"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 8
+records = ["observation-plane"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 21
+records = ["resource-reading-size"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 17
+records = ["rx-callback-offload"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 14
+records = ["segment-sender"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 12
+records = ["switch-doors"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
+[[correction]]
+revision = 19
+records = ["time-base"]
+reason = '''
+It was filed before the register kept the records a revision is filed from, so the note of
+wz_capi_c.h that says what it brought had no record to name; this names it, its words kept.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+
 [[symbol]]
 name = "wz_capi_c_abi_version"
 since = 1
