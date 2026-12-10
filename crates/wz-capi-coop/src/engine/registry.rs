@@ -2218,7 +2218,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
                 let (told_kept, stopped) = super::replay::answer_link(
                     tables,
                     asked,
-                    super::replay::AnswerProgress::START,
+                    super::replay::AnswerProgress::start(tables),
                     link,
                     sink,
                 );
@@ -2233,8 +2233,8 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
 
     /// Go on with `owed`, the answer to a linked peer's Interest of face `face` that stopped where
     /// its link had no room (`Self::answer_link_interest`), from where it stopped, through `sink`
-    /// as one burst: the rows the scan reaches from there as the tables hold them now, then its
-    /// end. Where the aggregated subscribers are declared by the Interest's kept row's id now, the
+    /// as one burst: the rows from there the tables held when the Interest was read and hold
+    /// still, then its end. Where the aggregated subscribers are declared by the Interest's kept row's id now, the
     /// row holds them as told, as a whole answer leaves it. What is left where the link had no room
     /// again; nothing for a face the face table no longer holds.
     #[cfg(feature = "interest-answer")]
