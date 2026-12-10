@@ -135,10 +135,12 @@ impl GetExt {
         feature = "switch-doors"
     ))]
     pub(crate) const fn refusing(refused: ZResult) -> Self {
-        Self {
-            refused,
-            ..Self::NONE
-        }
+        // Set on a copy of `NONE` rather than by a struct update: in a build whose only field is
+        // `refused` (`get-to-peer` without `get-options` or `link-report`) an update has nothing
+        // left to take, which clippy refuses (`needless_update`).
+        let mut ext = Self::NONE;
+        ext.refused = refused;
+        ext
     }
 
     /// This door's with the program's report of the get's sends, when it read one.
