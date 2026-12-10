@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Lend a held reply's row out of its get's chain in the end walk, instead of copying it into a room.
+'''
+changes = '''
+- refactor(capi-coop): Hand a get's held reply from its row in place.
+'''
+verification = '''
+- 43 get tests and 97 lent tests pass on the merged tip; 17 static gates rc 0.
+'''
+carry = '''
+- None.
+'''
