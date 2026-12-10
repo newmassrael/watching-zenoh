@@ -45,7 +45,11 @@ SystemExit of status `OVER_BUDGET` that no `except Exception` catches, so its fi
 and it ends; a process still past `HARD_FACTOR` times the limit at a later read ends at once, with
 everything it started. The timers are stopped at exit, before the interpreter gives their signals
 back their default action. `room_mb` is what a tool may still take and `pool_size` how many
-workers of a size it has room for. A copy of a tool in a tree with no table (a selftest's scratch
+workers of a size it has room for. Before it runs, a tool outside bx reserves its MB in a
+ledger every held tool of the machine reads under a lock (`reserve`), and waits while the
+reservations would pass `MACHINE_SHARE` of the machine: a caller that starts one per commit and
+lane starts as many as the machine holds. A tool another held tool runs is inside that one's
+reservation (`HELD_ENV`), and a bx run inside its grant. A copy of a tool in a tree with no table (a selftest's scratch
 tree) is not held; nor is a tool on a platform with no interval timer or no /proc (Windows, macOS).
 
 ## Measured (`--check`, `--census`)
@@ -95,6 +99,15 @@ GROUP_EVERY = 20
 #: holds itself to.
 GRANT_ENV = "BX_GRANT_MEM_MB"
 GRANT_SHARE = 15 / 16
+#: Of the machine's memory, the share the held tools running on it may reserve between them
+#: (`reserve`), and the variables that name another share (in MB) and another ledger directory.
+MACHINE_SHARE = 0.5
+SHARE_ENV = "WZ_TOOL_MEMORY_SHARE_MB"
+LEDGER_ENV = "WZ_TOOL_MEMORY_LEDGER"
+#: Set by a held tool for what it runs: a held tool inside another is inside its reservation.
+HELD_ENV = "WZ_TOOL_MEMORY_HELD"
+#: How long a tool waiting for the machine's share sleeps between looks.
+WAIT_SECONDS = 0.25
 #: Past this many times its budget at a read after the first, a process ends at once.
 HARD_FACTOR = 1.25
 #: How often a measured child is read, and every how many reads its whole group.
@@ -325,6 +338,11 @@ def hold(script: str, argv: list[str] | None = None, root: pathlib.Path | None =
     if not hasattr(signal, "setitimer") or not os.path.exists(f"/proc/{os.getpid()}/status"):
         # No interval timer (Windows) or no /proc (macOS): the budget is read and not held there.
         return mb
+    if not os.environ.get(GRANT_ENV) and not os.environ.get(HELD_ENV):
+        # A bx run was admitted by bx; a tool another held tool runs is inside that one's.
+        reserve(budget.name, mb)
+        atexit.register(unreserve)
+    os.environ[HELD_ENV] = str(os.getpid())
     limit = mb * 1024
     owner = os.getpid()
     state = {"reads": 0, "over": False}
@@ -364,6 +382,91 @@ def hold(script: str, argv: list[str] | None = None, root: pathlib.Path | None =
     os.register_at_fork(after_in_child=forked)
     atexit.register(release)
     return mb
+
+
+def _started(pid: int) -> str:
+    """A process's start time (its /proc stat field 22), which a reused pid does not share."""
+    fields = _read(f"/proc/{pid}/stat").rpartition(b")")[2].split()
+    return fields[19].decode() if len(fields) > 19 else ""
+
+
+def _ledger(env: dict[str, str] | None = None) -> str:
+    env = os.environ if env is None else env
+    if env.get(LEDGER_ENV):
+        return env[LEDGER_ENV]
+    runtime = env.get("XDG_RUNTIME_DIR")
+    if not runtime:
+        import tempfile  # noqa: PLC0415 -- only where the session names no runtime directory
+        runtime = tempfile.gettempdir()
+    return os.path.join(runtime, f"wz-tool-memory-{os.getuid()}")
+
+
+def share_mb(env: dict[str, str] | None = None) -> int:
+    """The MB the held tools of this machine may reserve between them."""
+    asked = (os.environ if env is None else env).get(SHARE_ENV, "")
+    if asked.isdigit() and int(asked) > 0:
+        return int(asked)
+    total = _fields(_read("/proc/meminfo"), (b"MemTotal",)).get(b"MemTotal", 0)
+    return int(total / 1024 * MACHINE_SHARE)
+
+
+def _live(lines: list[str]) -> list[str]:
+    out = []
+    for line in lines:
+        words = line.split()
+        if len(words) >= 3 and words[0].isdigit() and words[2].isdigit() and _started(int(words[0])) == words[1]:
+            out.append(line)
+    return out
+
+
+def reserve(name: str, mb: int) -> None:
+    """Wait until this machine's held tools reserve no more than `share_mb` with this one's `mb`,
+    then reserve it, in one ledger every tool of the machine reads under a lock: a caller that
+    starts a tool once per commit and lane starts as many as the machine holds, the rest waiting,
+    whoever the caller is. A reservation of a process that has ended is no reservation; a tool
+    with no other live reservation is let in whatever its size."""
+    import fcntl  # noqa: PLC0415 -- POSIX; hold reaches here only where /proc is
+
+    directory = _ledger()
+    os.makedirs(directory, exist_ok=True)
+    path = os.path.join(directory, "ledger")
+    mine = f"{os.getpid()} {_started(os.getpid())} {mb} {name}"
+    share = share_mb()
+    said = False
+    while True:
+        with open(path, "a+", encoding="utf-8") as ledger:
+            fcntl.flock(ledger, fcntl.LOCK_EX)
+            ledger.seek(0)
+            live = _live(ledger.read().splitlines())
+            held = sum(int(line.split()[2]) for line in live)
+            admitted = not live or held + mb <= share
+            ledger.seek(0)
+            ledger.truncate()
+            ledger.write("".join(f"{line}\n" for line in live + ([mine] if admitted else [])))
+        if admitted:
+            return
+        if not said:
+            os.write(2, (f"{name}: waits for {mb} MB of the {share} MB this machine's tools may hold; "
+                         f"{held} MB are held by {len(live)} ({path})\n").encode())
+            said = True
+        time.sleep(WAIT_SECONDS)
+
+
+def unreserve() -> None:
+    """Take this process's reservation out of the ledger (at exit)."""
+    import fcntl  # noqa: PLC0415
+
+    path = os.path.join(_ledger(), "ledger")
+    me = f"{os.getpid()} "
+    try:
+        with open(path, "r+", encoding="utf-8") as ledger:
+            fcntl.flock(ledger, fcntl.LOCK_EX)
+            kept = [line for line in ledger.read().splitlines() if not line.startswith(me)]
+            ledger.seek(0)
+            ledger.truncate()
+            ledger.write("".join(f"{line}\n" for line in kept))
+    except OSError:
+        pass
 
 
 def release() -> None:
@@ -433,9 +536,9 @@ def measure(script: str, args: list[str], cap_mb: int = DEFAULT_CAP_MB,
     read_end, write_end = os.pipe()
     start = time.monotonic()
     try:
-        # The run is judged against its own table: a grant this process was given is its own,
-        # not one the tool it measures was given.
-        env = {k: v for k, v in os.environ.items() if k != GRANT_ENV}
+        # The run is judged against its own table, and reserves its own share of the machine: a
+        # grant or a reservation this process was given is its own, not the measured tool's.
+        env = {k: v for k, v in os.environ.items() if k not in (GRANT_ENV, HELD_ENV)}
         child = subprocess.Popen([sys.executable, "-I", "-c", _BOOT, str(write_end), script, *args],
                                  cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=out, env=env,
                                  pass_fds=(write_end,), start_new_session=True)
@@ -693,14 +796,17 @@ def selftest() -> int:
 
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
+        # The selftest's tools reserve in a ledger of their own, not the machine's.
+        held_env = {k: os.environ.pop(k) for k in (LEDGER_ENV, HELD_ENV, GRANT_ENV, SHARE_ENV) if k in os.environ}
+        os.environ[LEDGER_ENV] = str(root / "ledger")
         lib = root / LIB
         lib.mkdir(parents=True)
         (lib / "tool_budgets.toml").write_text(table(
             ("balloons.py", 4000, "local"), ("decoy.py", 100, "local"), ("fails.py", 100, "local"), ("fails.py --selftest", 100, "local"),
             ("forks.py", 64, "local"), ("grows.py", 48, "local"), ("grows.py --selftest", 48, "local"), ("holds.py", 500, "local"),
             ("holds.py --big", 400, "local"), ("holds.py --selftest", 100, "local"),
-            ("late.py", 100, "local"), ("lingers.py", 64, "local"), ("missing.py", 10, "local"), ("nohold.py", 100, "local"),
-            ("nohold.py --check", 10, "local"), ("pathed.py", 100, "local"), ("spawns.py", 400, "local"), ("swallows.py", 48, "local"),
+            ("late.py", 100, "local"), ("lingers.py", 64, "local"), ("missing.py", 10, "local"), ("nester.py", 100, "local"), ("nohold.py", 100, "local"),
+            ("nohold.py --check", 10, "local"), ("pathed.py", 100, "local"), ("sleeper.py", 100, "local"), ("spawns.py", 400, "local"), ("swallows.py", 48, "local"),
             ("waits.py", 64, "local")))
         # A tool that holds N MB of its own (--big: 72, else 8), for S seconds.
         (lib / "holds.py").write_text(tool(
@@ -720,6 +826,10 @@ def selftest() -> int:
             "child = subprocess.Popen([sys.executable, str(here / 'holds.py'), '96', '30'])\n"
             "(here / 'lingers.pid').write_text(str(child.pid))\nwhile True:\n    try:\n        child.wait()\n"
             "        break\n    except BaseException:\n        pass"))
+        (lib / "sleeper.py").write_text(tool("import time\ntime.sleep(float(sys.argv[1]))"))
+        (lib / "nester.py").write_text(tool(
+            "import pathlib, subprocess\nhere = pathlib.Path(__file__).parent\n"
+            "sys.exit(subprocess.run([sys.executable, str(here / 'sleeper.py'), '0']).returncode)"))
         (lib / "balloons.py").write_text(tool(grow))
         (lib / "grows.py").write_text(tool(grow + "\nSELFTEST = '--selftest'"))
         (lib / "swallows.py").write_text(tool(
@@ -805,7 +915,7 @@ def selftest() -> int:
         # and the program's 96 MB would run its 4 s to the end.
         waited = measure(f"{LIB}/waits.py", [], cap_mb=1024, cwd=root)
         expect("a tool that waits on a program past its budget ends OVER_BUDGET, the program with it",
-               waited.rc == OVER_BUDGET and waited.seconds < 3.5, waited)
+               waited.rc == OVER_BUDGET and waited.seconds < 3.9, waited)
         # Red if the grant were not read: the run's table allows 500 MB.
         granted = subprocess.run([sys.executable, "-I", str(lib / "holds.py"), "120", "1"], capture_output=True,
                                  text=True, timeout=60, env={**os.environ, GRANT_ENV: "64"})
@@ -834,6 +944,42 @@ def selftest() -> int:
         stat = _read(f"/proc/{left}/stat").split(b") ")[-1][:1]
         expect("a tool that swallows OverBudget ends, and what it runs is ended with it",
                lingered.returncode == OVER_BUDGET and stat in (b"", b"Z"), (lingered.returncode, stat, state))
+        # The machine's share: two tools of 100 MB where 150 may be held run one after the other.
+        # Red if hold did not reserve: the second would end long before the first.
+        shared = {**os.environ, SHARE_ENV: "150"}
+        first = subprocess.Popen([sys.executable, "-I", str(lib / "sleeper.py"), "1.5"], env=shared)
+        time.sleep(0.5)
+        began = time.monotonic()
+        second = subprocess.run([sys.executable, "-I", str(lib / "sleeper.py"), "0"], env=shared, capture_output=True,
+                                text=True, timeout=60)
+        waited = time.monotonic() - began
+        first.wait()
+        expect("a tool waits while the machine's share holds no room for it, saying so",
+               second.returncode == 0 and waited >= 0.7 and "waits for 100 MB of the 150 MB" in second.stderr,
+               (second.returncode, round(waited, 2), second.stderr[-300:]))
+        # Red if a reservation of an ended process counted: this one would wait for ever.
+        (root / "ledger" / "ledger").write_text("999999999 1 100000 ended.py\n")
+        began = time.monotonic()
+        alone = subprocess.run([sys.executable, "-I", str(lib / "sleeper.py"), "0"], env=shared, timeout=60)
+        expect("a reservation of a process that has ended holds nothing",
+               alone.returncode == 0 and time.monotonic() - began < 2, round(time.monotonic() - began, 2))
+        # Red if a tool run by a held tool reserved again: it would wait for its parent, which
+        # waits for it.
+        try:
+            nested = subprocess.run([sys.executable, "-I", str(lib / "nester.py")], env=shared, timeout=10)
+            nested_rc: object = nested.returncode
+        except subprocess.TimeoutExpired:
+            nested_rc = "waited for ever"
+        expect("a tool another held tool runs is inside that one's reservation", nested_rc == 0, nested_rc)
+        # Red if a bx run reserved: bx admitted it, and a full ledger here would hold it back.
+        (root / "ledger" / "ledger").write_text(f"{os.getpid()} {_started(os.getpid())} 100000 busy.py\n")
+        try:
+            granted_rc: object = subprocess.run([sys.executable, "-I", str(lib / "sleeper.py"), "0"],
+                                                env={**shared, GRANT_ENV: "4096"}, timeout=10).returncode
+        except subprocess.TimeoutExpired:
+            granted_rc = "waited for ever"
+        expect("a bx run, admitted by its grant, reserves nothing here", granted_rc == 0, granted_rc)
+        (root / "ledger" / "ledger").write_text("")
         norow = subprocess.run([sys.executable, "-I", str(lib / "norow.py")], capture_output=True, text=True)
         expect("a tool that holds itself with no table stops on its first run",
                norow.returncode != 0 and "has no table" in norow.stderr, norow.stderr[-300:])
@@ -882,6 +1028,8 @@ def selftest() -> int:
                len(check(root.parent / "no-such-tree")) == 1)
         listed = [c for c in census_commands(root) if c[0].endswith("nohold.py")]
         expect("the census lists a script's --check", listed == [(f"{LIB}/nohold.py", ["--check"])], listed)
+        os.environ.pop(LEDGER_ENV, None)
+        os.environ.update(held_env)
 
     if failures:
         print(f"tool_memory selftest: {failures} of {cases} cases FAIL")

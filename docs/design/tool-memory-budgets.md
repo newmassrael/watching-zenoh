@@ -93,6 +93,14 @@ run's table, and holds the tool to its `mem_mb`, or to 15/16 of a smaller bx gra
   blocks run (`subprocess.run` ends its program), and it ends. A process that catches it
   anyway and is still past 1.25 times the limit at a later read ends at once, and every
   process it started is ended with it.
+* **The machine's share.** A budget bounds one run; a caller that starts a tool once per
+  commit and lane starts dozens at once (65 runs of `commit_verdict`, 30 GB, on 12-10). So a
+  tool outside bx reserves its MB, before it runs, in a ledger every held tool of the machine
+  reads under a lock (`$XDG_RUNTIME_DIR/wz-tool-memory-<uid>/ledger`), and waits, saying so,
+  while the reservations would pass half the machine's memory. A reservation of a process
+  that has ended (its pid and start time no longer a live process's) holds nothing. A tool
+  another held tool runs is inside that one's reservation and tree; a bx run is inside its
+  grant, which bx admitted.
 * **Not held where it cannot be.** On a platform with no interval timer or no /proc
   (Windows, macOS) `hold` reads the budget and does not hold it.
 * **Pools.** `pool_size(most, per_mb)` is how many workers of a size the limit has room

@@ -352,6 +352,12 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+# One commit's verdict: 0.6 to 1.4 GB a run as seen on 12-10, unmeasured; what a run reserves
+# of the machine's share.
+[tool."commit_verdict.py --sha"]
+mem_mb = 1536
+where = "local"
+
 [tool."completeness_gate.py"]
 mem_mb = 512
 where = "local"
