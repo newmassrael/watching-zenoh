@@ -178,8 +178,9 @@ fn rust_items_read_a_text_as_plain_only_where_each_module_is_where_its_name_says
 #[test]
 fn rust_items_read_the_features_the_cfg_of_a_module_asks_for() {
     type Asked<'a> = &'a [&'a [&'a str]];
+    type Case<'a> = (&'a str, Asked<'a>, &'a [(&'a str, Asked<'a>)]);
     const NONE: Asked = &[&[]];
-    let cases: [(&str, Asked, &[(&str, Asked)]); 14] = [
+    let cases: [Case; 14] = [
         (
             "#[cfg(feature = \"x\")]\nmod a;\nmod b;\n",
             NONE,

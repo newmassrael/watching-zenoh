@@ -568,9 +568,13 @@ leg moves that leg alone, and by what the leg's build reads (`_leg_reach`): the 
 form compiles (`feature_closure`, which drops the optional dependencies the form does not turn
 on), a dependency without its tests (`test_free`), the package's own tests, and the files a test
 declares it reads at run time, whatever package holds them. So a change to a crate's tests moves
-the legs of that crate and of no crate that depends on it. One step narrower is left: the sources
-a cfg of a feature outside the form leaves out. It is a selection the night sweep holds, as the
-C1bzr part's is.
+the legs of that crate and of no crate that depends on it. Of those packages' sources it leaves
+out the modules a `cfg` of a feature the form leaves off gates (`gated_off`): the file a
+`#[cfg(feature = "..")] mod name;` loads and the files below it, and a file that opens with such a
+`#![cfg]`, as most test files do. It errs to keeping: a feature counts as on when any edge of the
+build asks for it (`feature_sets`), a `cfg` this reader cannot decide is met, and a file another
+source loads or names stays. A `mod` only a macro's expansion spells is not seen, so this is a
+selection the night sweep holds, as the C1bzr part's is.
 
 ### How it fits the current pieces
 
