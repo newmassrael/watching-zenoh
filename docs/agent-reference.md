@@ -96,10 +96,10 @@ every landing"); bx installs `[land.merge.size-ledger]` the same way.
   **Verification lanes run after the landing, not before it** (2026-11-26,
   2026-12-05). Neither `land.sh` nor the queue runs a lane: admission is the
   integrator's judgment by the hook. Hosted CI runs every lane on each push to
-  main, and a red there is paid as a round of its own. `bash
-  scripts/verify-once.sh` (planner and store `scripts/lib/gate_ledger.py`)
-  re-runs lanes on demand, in the fleet, by digest: a red's repair, or a
-  verdict an author wants first; it is not a landing step. It reads the lane set, each
+  main, and a red there is a round with an owner. No lane runs before
+  `land.sh`. `bash scripts/verify-once.sh` (planner and store
+  `scripts/lib/gate_ledger.py`) runs again, in the fleet and by digest, a red
+  lane that run named, on its repair; it is no landing step. It reads the lane set, each
   lane's class and its digest D(L, t) from `scripts/lib/lane_digest.py`, which
   hashes the definitions of `run-ci.sh` the lane runs (its function, what that
   calls, the code outside functions), its environment and every tracked file it
@@ -116,8 +116,8 @@ every landing"); bx installs `[land.merge.size-ledger]` the same way.
   or key do not match is ignored and reported, and a failure is never reused.
   Nothing that admits a candidate to `main` reads receipts.
 
-  `verify-once.sh` modes: the default (the lanes the branch moved, without a
-  pass), `--only-red` (the lanes whose latest verdict at their current digest
+  `verify-once.sh` modes (none is run before a landing): the default (the
+  lanes the branch moved, without a pass), `--only-red` (the lanes whose latest verdict at their current digest
   failed), `--all --reason '<why>'` (every lane; without a reason it is refused
   when the store already holds a verdict at any of their digests, with a line
   starting `verify-once: REFUSED --all:` and exit 3; the reason is kept in each
@@ -162,20 +162,22 @@ every landing"); bx installs `[land.merge.size-ledger]` the same way.
   documentation checks, reduced-feature checks, clippy and workspace builds run
   on hosted CI. Verify the change's focused behavior during development; do not
   repeat a broad CI sweep just because a push is about to happen.
-  `bash scripts/verify-once.sh` re-runs a lane on demand, and
+  `bash scripts/verify-once.sh` re-runs a named red lane, and
   `bash scripts/run-ci.sh` runs the whole local CI.
 
-- **Development speed first** (owner, 2026-10-09). Verification is batched,
-  not repeated per item. A worker on one item verifies only that item: its
-  build, the item's tests, and clippy of the crates it touched (per crate;
-  never two crates with `--all-features` in one command). It does not run the
-  full gate array, the Layer C0 family or the count-guard oracle per item.
-  Finished work is merged into ONE integration branch; the preflight (gate
-  array, C0/C0d/C0e/C0f/U, upstream citation gate, count guards by oracle)
-  runs ONCE there and the branch is pushed ONCE with one acknowledgement row,
-  so a single hosted run is not cancelled by the next push. Do not hold work
-  waiting for a hosted run; read its result when it arrives. Never skip a
-  failing gate and never bypass the hooks.
+- **One lane, one item** (owner, 2026-12-10). A worker on one item verifies
+  only that item: its build and the tests it wrote or changed, by name. It
+  does not run the full gate array, the Layer C0 family or the count-guard
+  oracle. Each lane lands as an item of its own with `bash scripts/land.sh`;
+  lanes are no longer merged by hand on an integration branch and judged
+  there before a push. The queue judges items by their prefixes (bx RFC 0024
+  4.7b) and returns only the item that broke. What the batch of 2026-10-09
+  was for, one verification paid for many items, is now the input-keyed
+  receipts': a lane (its digest) or a build shape (its key) that holds a pass
+  is not run again by any item, and a red re-runs only what failed and what
+  the repair moved. Do not hold work waiting for a hosted run; read its
+  result when it arrives. Never skip a failing gate and never bypass the
+  hooks.
 
 **How complete the tests are.** Two lanes measure the suite rather than the code: a
 change is made to the code and a test has to fail. Layer C0mut does it to every leg of

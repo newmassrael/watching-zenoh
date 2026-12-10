@@ -175,9 +175,9 @@ pub(in crate::engine) fn lend_session<
         lookup,
     )?;
     #[cfg(feature = "advanced-cache")]
-    let cache = CacheRing::claimed(
+    let cache = SessionCacheTable::claimed(
         cache
-            .map(|cells| CacheSpan::claimed(cells, plan.session().cache_bytes()))
+            .map(|cells| CacheChunkSpan::claimed(cells, plan.session().cache_bytes()))
             .transpose()?,
     );
     let ClaimedPlaces {

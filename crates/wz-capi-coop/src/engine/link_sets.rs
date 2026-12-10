@@ -245,8 +245,10 @@ pub(super) fn refused_of_publish(
 /// [`StatementNotHonoured::of_query`] names them: a set of links where `refuses_links` says the
 /// session does not honour one (a build without `link-sets` always), asked only of a query that
 /// states a set; then a target node in a build without `get-to-peer`, and a target's fallback to
-/// its groups in a build that joins none. A target is a zid by its type, so one that names no
-/// node's identity cannot be stated.
+/// its groups in a build that joins none; then a report of the sends link by link in a build
+/// without `link-report`, whose options can hold one where another crate of the graph builds the
+/// session core's `link-report`. A target is a zid by its type, so one that names no node's
+/// identity cannot be stated.
 #[cfg(feature = "query")]
 pub(super) fn refused_of_query(
     opts: &QueryOptionsOf<'_>,
@@ -272,6 +274,9 @@ pub(super) fn refused_of_query(
         && opts.node_fallback == wz_session_core::peer_target::NodeFallback::Groups
     {
         return Err(StatementNotHonoured::TargetPeer);
+    }
+    if cfg!(not(feature = "link-report")) && opts.states_link_report() {
+        return Err(StatementNotHonoured::LinkReport);
     }
     Ok(())
 }
@@ -443,6 +448,35 @@ mod query_target_refusals {
             Ok(()),
             "CONTROL: no node, no fallback read"
         );
+    }
+
+    /// A report of the sends link by link is asked where the build reports links, whether or not
+    /// the session honours a set of links: the report restricts no link. Turned red by a report
+    /// refused in the build that fills it (`refused_of_query`).
+    #[cfg(feature = "link-report")]
+    #[test]
+    fn a_report_of_the_links_is_asked_where_the_build_reports_them() {
+        use wz_session_core::link_report::{LinkOutcome, LinkReport};
+        use wz_session_core::link_restriction::LinkSlot;
+        use wz_session_core::session_zid::SessionZid;
+
+        #[derive(Debug)]
+        struct Nothing;
+        impl LinkReport for Nothing {
+            fn note(
+                &self,
+                _: Option<LinkSlot>,
+                _: Option<&SessionZid>,
+                _: LinkOutcome,
+            ) -> Option<usize> {
+                None
+            }
+            fn settle(&self, _: usize, _: LinkOutcome) {}
+        }
+
+        let stated = QueryOptionsOf::default().with_link_report(&Nothing);
+        assert_eq!(refused_of_query(&stated, || true), Ok(()));
+        assert_eq!(refused_of_query(&stated, || false), Ok(()));
     }
 }
 

@@ -506,7 +506,9 @@
         "wz-capi-c::string_array",
         "wz-capi-c::shm",
         "wz-capi-c::handlers",
-        "wz-capi-c::sync"
+        "wz-capi-c::sync",
+        "wz-capi-c::layout",
+        "wz-capi-c::log"
       ],
       "basis": {
         "at": "docs/c-abi-architecture.md:237",

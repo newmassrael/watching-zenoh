@@ -106,9 +106,9 @@ pub(in crate::engine) fn lend_session<
     // The ABI's value takes a place of its own, as the handle's does, held by the value until its
     // drop has run.
     let abi_value = AbiValue::owned(OwnHandle::taken(plan.abi_value_bytes())?);
-    // The ring is laid out in no row: its bytes are taken at the caches' first use.
+    // The caches' table is laid out in no row: its chunks are taken at the caches' first use.
     #[cfg(feature = "advanced-cache")]
-    let cache = CacheRing::counted(plan.session().cache_bytes());
+    let cache = SessionCacheTable::counted(plan.session().cache_bytes());
     // The lookup's sockets lie in a place of their own taken here.
     #[cfg(feature = "lookup-walk")]
     let lookup = look_up(config, OwnHandle::taken(plan.lookup_bytes())?)?;

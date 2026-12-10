@@ -302,14 +302,15 @@ host-pages = []
 # starts none leaves it out, so the job table, the cut to a read's wait and the run after a step
 # are not in its text (the capability-cost gate measures it).
 ticker = []
-# The ring the advanced publishers' caches keep their samples in (`ADVANCED_CACHE_BYTES`): one
-# span of the session's arena, reserved and zeroed at its open, lent under a lock of its own
-# (`wz_capi_port::CacheBytes`), so a cache's put copies its sample into the session's memory. A
+# The memory the advanced publishers' caches keep their samples in (`ADVANCED_CACHE_BYTES`): one
+# span of the session's arena, reserved and zeroed at its open, which the open lays a table of fixed
+# chunks over, lent under a lock of its own (`wz_capi_port::CacheChunks`), in which each cache keeps
+# a queue of its own, so a cache's put copies its sample into the session's memory. A
 # build with no advanced publisher leaves it out, and its plan has no row for it.
 advanced-cache = []
 # The advanced publishers and subscribers an ABI holds (`MAX_ADVANCED_PUBLISHERS`,
 # `MAX_ADVANCED_SUBSCRIBERS`): a place of the session's arena for each, laid out at its open, and
-# the ring their caches keep their samples in, and the listener rows the session holds for the
+# the memory their caches keep their samples in, and the listener rows the session holds for the
 # subscribers' sample-miss listeners (`wz-capi-port`'s `ext-listeners`), in the engine's place and
 # fixed in number; and an advanced subscriber's machine, held as a column of its row
 # (`wz_capi_port::SessionApi::attach_column`), walked under the session's lock, what it hands on
@@ -573,6 +574,12 @@ publish-target = ["wz-session-core/publish-statements"]
 # then each group whose member table holds it is asked, and that member's replies and Final alone
 # are taken. Without it the engine refuses such a get by name and asks no link.
 get-to-peer = ["query", "wz-session-core/addressed-gets"]
+# `link-report`: a get's options may carry the caller's report of what became of each of its
+# sends, link by link: each face its walk asks is noted by its link's slot and its peer as its leg
+# is decided, and settled once the plan's write came to it; each group by its slot as its leg is
+# written. Without it the engine refuses a report by name and asks no link, as it does in the
+# router role, whose router asks the faces for the session.
+link-report = ["query", "wz-session-core/link-report"]
 # `link-peer`: each sample, query and reply a face's link carried names the node at the link's far
 # end, as its handshake named it (`wz-session-core`'s `link-peer`), read off the face as the
 # message is handed out, in every form (`LINK_PEER_CARRIED`). Without it no message names one and

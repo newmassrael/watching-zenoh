@@ -90,8 +90,8 @@ from that job (`runci_plan.py`, "A lane a schedule runs"), so it is a step of ci
 from its case directory, the other builds it. No push runs it: a hosted push holds six runners
 (ci.yml, PUSH TIER). The tier rule of `two-tier-verification.md` section 4 then applies as it does
 to every lane: if the postsubmit runs measure its median at most 300 s, the entry moves to
-`presubmit` and `scripts/verify-once.sh` reads the twin on a branch before it lands, which is rule 2
-of section 5.1 (a structural step is read at its branch tip). Until measured, it is postsubmit.
+`presubmit`, and hosted CI reads the twin on every push to main that moves it; no lane runs before a
+landing (`two-tier-verification.md` section 11). Until measured, it is postsubmit.
 
 ### 3.2 The ratchet is the tree's: the ceilings are the last landed reading
 

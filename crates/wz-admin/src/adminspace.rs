@@ -8355,11 +8355,12 @@ mod tests {
             };
             self.replies
                 .push((parts.key.unwrap_or_default().to_string(), payload.to_vec()));
-            self.encodings.push(
-                parts
-                    .encoding
-                    .map(wz_session_core::sample::EncodingRef::to_hint),
-            );
+            self.encodings.push(parts.encoding.map(|encoding| {
+                wz_session_core::sample::EncodingHint {
+                    packed_id: encoding.packed_id,
+                    schema: encoding.schema.map(|schema| schema.to_vec()),
+                }
+            }));
             Ok(())
         }
         fn send_err(

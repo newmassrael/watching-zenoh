@@ -9,6 +9,13 @@
 //! holds a private key to: a key the group or the world can read is a key that is no longer the
 //! device's alone, and a program that used it anyway would present an identity it cannot vouch
 //! for.
+//!
+//! The crate is the host's own calls (`libc`) and the identity contract's words, and names no
+//! runtime: a library that reads or makes such a file (the C library's identity door, a declared
+//! node's maker) stands on it without linking an executor or anything an executor asks its program
+//! for (docs/design/crate-layers.md).
+#![cfg(unix)]
+#![cfg_attr(not(test), no_std)]
 
 use core::ffi::CStr;
 
@@ -143,7 +150,37 @@ pub fn read_secret<'b>(path: &CStr, buf: &'b mut [u8]) -> Result<&'b CStr, FileR
     read(path, buf, true)
 }
 
-use crate::net::errno;
+/// The calling thread's `errno`.
+#[cfg(target_os = "linux")]
+fn errno() -> libc::c_int {
+    // SAFETY: `__errno_location` returns the address of the calling thread's `errno`, valid for
+    // the thread's life.
+    unsafe { *libc::__errno_location() }
+}
+
+/// The calling thread's `errno`: bionic's `__errno()`, the same address by another name.
+#[cfg(target_os = "android")]
+fn errno() -> libc::c_int {
+    // SAFETY: `__errno` returns the address of the calling thread's `errno`, valid for the
+    // thread's life.
+    unsafe { *libc::__errno() }
+}
+
+/// The calling thread's `errno`.
+#[cfg(target_os = "nto")]
+fn errno() -> libc::c_int {
+    // SAFETY: `__get_errno_ptr` is what Neutrino's `errno` macro reads: the address of the calling
+    // thread's `errno`, valid for the thread's life.
+    unsafe { *libc::__get_errno_ptr() }
+}
+
+/// The calling thread's `errno`.
+#[cfg(target_os = "macos")]
+fn errno() -> libc::c_int {
+    // SAFETY: `__error` is what Darwin's `errno` macro reads: the address of the calling thread's
+    // `errno`, valid for the thread's life.
+    unsafe { *libc::__error() }
+}
 
 fn read<'b>(path: &CStr, buf: &'b mut [u8], secret: bool) -> Result<&'b CStr, FileRefused> {
     // SAFETY: `path` is NUL-terminated; the descriptor is this call's own, closed below.

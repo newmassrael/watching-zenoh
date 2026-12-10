@@ -2628,3 +2628,51 @@ fn digest_a_lane_reads_what_its_features_build_and_no_other_members_manifest() {
         "the workspace's own manifest does"
     );
 }
+
+/// What a lane's builds name outside their packages (an `include_str!` of a generated file) is an
+/// input of the lane, and a file nothing names is not.
+#[test]
+fn digest_a_file_the_closure_names_outside_its_packages_moves_the_lane_that_builds_it() {
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    let lib = "pub fn f() {}\nconst G: &str = include_str!(\"../../../gen/core.txt\");\n";
+    let mut files = fixture();
+    files.retain(|(p, _)| p != "crates/core/src/lib.rs");
+    for (path, text) in [
+        ("crates/core/src/lib.rs", lib),
+        ("gen/core.txt", "g\n"),
+        ("gen/other.txt", "o\n"),
+    ] {
+        files.push((path.to_string(), text.to_string()));
+    }
+    let fx = Fixture::new();
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let first = fx.commit(&first_files, &links);
+    let named = fx.commit(&[("gen/core.txt", Some("g2\n"))], &[]);
+    let unnamed = fx.commit(&[("gen/other.txt", Some("o2\n"))], &[]);
+    let mut dg = Digester::new(fx.root());
+    let mut d = |rev: &str| dg.digest(rev, "C", Some(reader), None).expect("a digest");
+    let (at_first, at_named, at_unnamed) = (d(&first), d(&named), d(&unnamed));
+    // Red if `named_reach` is left out of a lane's analysis: the generated file a dependency of
+    // the lane's build includes would keep the lane's key.
+    assert_ne!(
+        at_first, at_named,
+        "a file the closure names moves the lane"
+    );
+    // Red if a file no source names is read: the key would be wider than the build.
+    assert_eq!(at_named, at_unnamed, "a file nothing names does not");
+}

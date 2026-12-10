@@ -136,6 +136,9 @@ members = [
     # built from it: the one reading both the tokio runtime and the cooperative host use, so the
     # policy under a multicast socket is written once.
     "wz-host-net",
+    # A hosted OS's files read whole, secrets by the owner-only rule, new files made whole: what
+    # an identity's maker and reader stand on, with no runtime under it.
+    "wz-host-file",
     # Where a datagram was sent, as the host tells it with each one, and which of a group link's
     # datagrams it keeps by that: the one reading both engines' group links read through.
     "wz-dgram-dest",

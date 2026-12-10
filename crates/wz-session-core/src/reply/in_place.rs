@@ -91,8 +91,9 @@ impl LentReply<'_, '_> {
                 ReplyKind::Put => self.put_encoding,
                 ReplyKind::Err => self.err_encoding,
                 ReplyKind::Del => None,
-            },
-            attachment: self.attachment,
+            }
+            .map(|(id, schema)| (id, schema.map(crate::byte_run::RunRef::of))),
+            attachment: self.attachment.map(crate::byte_run::RunRef::of),
             source_info: self.source_info.as_ref(),
             timestamp: self.timestamp.map(|ts| crate::reply_stage::TimestampParts {
                 time: ts.time,
@@ -514,8 +515,10 @@ mod tests {
             keyexpr: String::from(reply.keyexpr),
             kind: reply.kind,
             payload: reply.payload.to_vec(),
-            encoding: reply.encoding.map(|(id, s)| (id, s.map(<[u8]>::to_vec))),
-            attachment: reply.attachment.map(<[u8]>::to_vec),
+            encoding: reply
+                .encoding
+                .map(|(id, s)| (id, s.map(|schema| schema.to_vec()))),
+            attachment: reply.attachment.map(|attachment| attachment.to_vec()),
             source_info: reply.source_info.cloned(),
             timestamp: reply
                 .timestamp

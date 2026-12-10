@@ -612,6 +612,8 @@ fn every_value_the_replay_doors_allocate_has_the_core_s_layout() {
         destination,
         fallback,
         reserved,
+        report,
+        reserved_report,
     );
     same_size!(
         view::decl_watch::zext_declaration_event_t,

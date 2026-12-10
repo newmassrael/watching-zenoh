@@ -2203,57 +2203,35 @@ layer_0_preflight_lints() {
     # gates come in by `include!` from OUT_DIR) is never formatted or checked,
     # and its drift passed this lane. Every tracked source the population of
     # scripts/lib/rust-fmt-scope.sh holds, outside an owed workspace, that no
-    # run above reached is checked by path with the same rustfmt; the
-    # population is pre-commit Check 2's too, so the two cannot disagree.
+    # run above reached (`wz_fmt_unreached`) is graded file by file with the
+    # same rustfmt by `wz_fmt_grade`, the function pre-commit Check 2 grades
+    # with, so the two cannot disagree; its selftest holds both over a fixture.
     # shellcheck disable=SC1091  # constant path, resolved at run time
     if ! source scripts/lib/rust-fmt-scope.sh || ! wz_fmt_scope_load '' 'Layer0 FAIL'; then
         echo "  Layer0 FAIL: scripts/lib/rust-fmt-scope.sh could not place the sources" >&2
         rm -f "$fmt_reached"
         return 1
     fi
-    local repo_phys reached rs place unreached_pkg unreached_ws unreached_ed blind_list="" blind_n=0
-    repo_phys="$(cd "$repo_root" && pwd -P)"
-    local reached_sorted tracked_sorted
-    reached_sorted="$(mktemp)"
-    tracked_sorted="$(mktemp)"
-    while IFS= read -r reached; do
-        reached="${reached#"${repo_root}"/}"
-        printf '%s\n' "${reached#"${repo_phys}"/}"
-    done <"$fmt_reached" | LC_ALL=C sort -u >"$reached_sorted"
-    for rs in "${index_files[@]}"; do
-        if [[ "$rs" == *.rs ]]; then printf '%s\n' "$rs"; fi
-    done | LC_ALL=C sort -u >"$tracked_sorted"
-    while IFS= read -r rs; do
-        place="$(wz_fmt_place "$rs")"
-        [[ -n "$place" ]] || continue
-        IFS=$'\t' read -r unreached_pkg unreached_ws <<<"$place"
-        owed_here=0
-        for owed in "${fmt_owed[@]}"; do
-            if [[ "$unreached_ws" == "$owed" ]]; then owed_here=1; fi
-        done
-        (( owed_here == 0 )) || continue
-        if ! unreached_ed="$(wz_fmt_edition '' "$unreached_pkg" "$unreached_ws")"; then
-            echo "  Layer0 FAIL: no edition resolves for ${rs} ($(wz_fmt_manifest_of "$unreached_pkg"))" >&2
-            fmt_rc=1
-            continue
-        fi
-        [[ "$unreached_ed" != - ]] || continue
-        blind_list="${blind_list}${unreached_ed}"$'\t'"${rs}"$'\n'
-        blind_n=$((blind_n + 1))
-    done < <(LC_ALL=C comm -23 "$tracked_sorted" "$reached_sorted")
-    rm -f "$fmt_reached" "$reached_sorted" "$tracked_sorted"
-    local blind_ed
-    local -a blind_paths
-    for blind_ed in $(printf '%s' "$blind_list" | cut -f1 | LC_ALL=C sort -u); do
-        blind_paths=()
-        while IFS=$'\t' read -r unreached_ed rs; do
-            if [[ "$unreached_ed" == "$blind_ed" ]]; then blind_paths+=("$rs"); fi
-        done <<<"$blind_list"
-        if ! rustfmt "+${fmt_channel}" --check --color=never --edition "$blind_ed" "${blind_paths[@]}"; then
-            echo "  Layer0 FAIL: fmt --check of the sources cargo fmt does not reach (edition ${blind_ed}) — run \`rustfmt +${fmt_channel} --edition ${blind_ed} <path>\` on each file named above" >&2
-            fmt_rc=1
-        fi
-    done
+    local blind blind_n=0 rs WZ_FMT_SKIP_WORKSPACES
+    if ! blind="$(wz_fmt_unreached "$fmt_reached")"; then
+        echo "  Layer0 FAIL: the tracked sources cargo fmt does not reach could not be listed" >&2
+        rm -f "$fmt_reached"
+        return 1
+    fi
+    rm -f "$fmt_reached"
+    WZ_FMT_SKIP_WORKSPACES="$(printf '%s\n' ${fmt_owed[@]+"${fmt_owed[@]}"})"
+    if ! wz_fmt_grade '' 'Layer0 FAIL' rustfmt "+${fmt_channel}" --color=never <<<"$blind"; then
+        fmt_rc=1
+    elif [[ -n "$WZ_FMT_UNFORMATTED" ]]; then
+        printf '%s' "$WZ_FMT_REPORT" >&2
+        echo "  Layer0 FAIL: fmt --check of the sources cargo fmt does not reach — run" \
+             "\`rustfmt +${fmt_channel} --edition <edition> <path>\` on each:" >&2
+        while IFS= read -r rs; do
+            [[ -z "$rs" ]] || echo "    ${rs}" >&2
+        done <<<"$WZ_FMT_UNFORMATTED"
+        fmt_rc=1
+    fi
+    blind_n="$WZ_FMT_GRADED"
     (( fmt_rc == 0 )) || return 1
     echo "  fmt --check OK (${fmt_dirs[*]}; ${blind_n} source(s) cargo fmt does not reach, by path)"
 
@@ -3592,11 +3570,12 @@ layer_c0_test_discipline() {
     # (OVERSIZE): every verdict of the file would be lost at once.
     _runci_leg soft_job_gate.selftest -- python3 scripts/lib/soft_job_gate.py --selftest
     _runci_leg soft_job_gate --after soft_job_gate.selftest -- bash scripts/wz-verify.sh soft_job_gate --check
-    # Every hosted job that may run on Windows lets git write paths past 260 characters before it
-    # checks out: the SCE submodule holds such file names, and a job written without the step
-    # fails at its checkout on every run. A text read of the workflow files.
-    _runci_leg windows_longpaths_gate.selftest -- bash scripts/wz-verify.sh windows_longpaths_gate --selftest
-    _runci_leg windows_longpaths_gate --after windows_longpaths_gate.selftest -- bash scripts/wz-verify.sh windows_longpaths_gate --check
+    # Every hosted job runs its preamble before it checks out. One that may run on Windows lets git
+    # write paths past 260 characters: the SCE submodule holds such file names, and a job written
+    # without the step fails at its checkout on every run. Every job gives the tools' pools the
+    # runner's CPUs (WZ_JOBS, scripts/lib/jobs.py). A text read of the workflow files.
+    _runci_leg workflow_preamble_gate.selftest -- bash scripts/wz-verify.sh workflow_preamble_gate --selftest
+    _runci_leg workflow_preamble_gate --after workflow_preamble_gate.selftest -- bash scripts/wz-verify.sh workflow_preamble_gate --check
     # R4268 — the planner of bx.toml's `[checks.ci]`, which hands this table to
     # the fleet as one unit per lane (docs/verdicts-in-the-fleet.md).
     _runci_leg runci_plan.selftest -- python3 scripts/lib/runci_plan.py --selftest
@@ -3605,6 +3584,9 @@ layer_c0_test_discipline() {
     # scripts/preflight-shapes.sh). Its selftest reads a dispatch script of its own and spawns
     # nothing; its plan runs cargo metadata and the lanes' planners, so no leg here makes one.
     _runci_leg preflight_shapes.selftest -- python3 scripts/lib/preflight_shapes.py --selftest
+    # The program each of those shapes runs, kept apart so that its blob, and not the reader's, is
+    # in a shape's key (docs/design/verify-incremental.md, 4). Its selftest spawns nothing.
+    _runci_leg shape_runner.selftest -- python3 scripts/lib/shape_runner.py --selftest
     # The landing queue's merge of the atomic store (bx.toml, [land.merge.atomic-store]) runs only
     # on the integrator, when an item's store meets the tip's, so a fault in it would first show
     # as an item refused or merged wrongly there. Its selftest drives each merge rule on stores it
@@ -3631,6 +3613,10 @@ layer_c0_test_discipline() {
     # (docs/design/hosted-verdict-flow.md, 2.7): its reading of the workflows and of the records,
     # on fixtures. It reads the lanes' keys, so it runs after their reader's own fixtures.
     _runci_leg lane_verdicts.selftest --after lane_digest.selftest -- python3 scripts/lib/lane_verdicts.py --selftest
+    # The workflows held to the plan: every job carries its guard and runs whatever another job's
+    # outcome (each `if` evaluated on each run the triggers can start), and the plan job falls back
+    # to every job and every row (docs/design/hosted-verdict-flow.md, 2.9).
+    _runci_leg lane_verdicts --after lane_verdicts.selftest -- python3 scripts/lib/lane_verdicts.py --check
     # The traced audit (RFC 0001 4.4): its reading of a trace and its judgment on fixtures. A traced
     # run is the audited lane's own (`lane_input_closure.py --lane <id> --run`), not this lane's.
     _runci_leg lane_input_closure.selftest --after lane_digest.selftest -- python3 scripts/lib/lane_input_closure.py --selftest
@@ -3646,6 +3632,10 @@ layer_c0_test_discipline() {
     # crates and the libraries' features that reach them, read off the manifests, only falling.
     _runci_leg tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --selftest
     _runci_leg tokio_exit_ratchet --after tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --check
+    # The crates' layers and their programs' hooks (docs/design/crate-layers.md): the gate's own
+    # fixtures, then the workspace and the deploy images held to deploy/crate_layers.toml.
+    _runci_leg crate_layer_gate.selftest -- python3 scripts/lib/crate_layer_gate.py --selftest
+    _runci_leg crate_layer_gate --after crate_layer_gate.selftest -- python3 scripts/lib/crate_layer_gate.py --check
     # The row tables (scripts/lib/row_table.py): the reader's fixtures, then every table of the tree
     # in the form its readers take.
     _runci_leg row_table.selftest -- python3 scripts/lib/row_table.py --selftest
@@ -3695,6 +3685,8 @@ layer_c0_test_discipline() {
     _runci_leg zephyr_cargo_lines.selftest -- python3 scripts/lib/zephyr_cargo_lines.py --selftest
     _runci_leg capture_anonymise.selftest -- python3 scripts/lib/capture_anonymise.py --selftest
     _runci_leg capture_provenance_gate.selftest -- bash scripts/lib/capture_provenance_gate.sh --selftest
+    # The grading Layer 0 and the commit hook share, over a fixture with an `include!` module.
+    _runci_leg rust_fmt_scope.selftest -- bash scripts/lib/rust-fmt-scope.sh --selftest
     _runci_leg changed_crate_packages.selftest -- python3 scripts/lib/changed_crate_packages.py --selftest
     _runci_leg merge_tests.selftest -- python3 scripts/lib/merge_tests.py --selftest
     # The landing flow's phases and the hooks' sections, read from the queue's log and from bash's
@@ -5695,6 +5687,9 @@ layer_c0s_test_lane_discipline() {
 # readers, as C0 does, and builds the parity launcher with cc, so its job provisions kconfiglib.
 layer_c0hb_host_bench_gates() {
     _runci_legs_open C0hb || return 1
+    # The one rule of the CPUs a host measurement runs on (scripts/host-bench/cpu_layout.py,
+    # docs/design/measurement-cpu-layout.md), a fan-out's shape among them, over made-up /sys trees.
+    _runci_leg cpu_layout.selftest -- python3 scripts/host-bench/cpu_layout.py --selftest
     # The pico ABI performance matrix's gate: its reading and rules over synthetic runs, and the committed
     # tables of W over P (of Linux, of each Windows width).
     _runci_leg perf_matrix.selftest -- python3 scripts/host-bench/perf_matrix.py --selftest
@@ -16384,14 +16379,16 @@ _c1bz_count_findings() {
     }
     # One `<label> <cargo argument>...` line per set.
     # Each finding is printed with its place on stderr, so a red names the links it counted.
-    local findings
+    local findings finding
     while read -r label args_line; do
         [[ -n "$label" ]] || continue
         read -r -a args <<<"$args_line"
         findings="$(_c1bz_doc_errors "$crate" "${args[@]}")"
         n="$(grep -c . <<<"$findings" || true)"
         if ((n > 0)); then
-            sed "s|^|  C1bz finding: $crate ($label): |" <<<"$findings" >&2
+            while IFS= read -r finding; do
+                printf '  C1bz finding: %s (%s): %s\n' "$crate" "$label" "$finding"
+            done <<<"$findings" >&2
         fi
         total=$((total + n))
     done <<<"$sets"
@@ -29452,7 +29449,7 @@ layer_qzp_pico_abi_mcu_image() {
     fi
 
     # One receiving cell's command line (`cell_args` of mcu_speed.py: the locator, the workload, the
-    # size, the window, the warm-up and the unused timeout), over the matrix's guest MAC. The image
+    # size, the window, the warm-up and the hold switch, off), over the matrix's guest MAC. The image
     # opens its session up to thirty times a second apart, so the backstop leaves room for all of them.
     # Both console patterns end in `[[:space:]]*$` because QEMU's serial console writes CRLF.
     timeout 300 scripts/qemu-arm.sh -machine mps2-an385 -cpu cortex-m3 -nographic -monitor none \

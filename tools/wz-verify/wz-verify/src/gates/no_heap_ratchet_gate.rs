@@ -51,7 +51,11 @@ pub const READS: Reads = Reads {
         "deploy/no_heap_ratchet.json",
     ],
     env: &[],
-    outside: &["the location of the tree"],
+    outside: &[
+        "the location of the tree",
+        "the readings --check or --fill names",
+        "the table --table names",
+    ],
 };
 
 /// Python's `json.loads` over a `str`, as CPython 3.12's C scanner reads it: the error texts

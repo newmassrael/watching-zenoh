@@ -15,7 +15,7 @@
 //! is made; one there, nothing is made and the missing one is named. Either way the two files are
 //! read back as the TLS link reads them (`wz_tls_rustls::Identity`, which refuses a key that is not
 //! the certificate's), and the zid answered is the one a peer computes from the certificate. The
-//! files are made and read by the host's own calls (`wz_runtime_posix::file`), as a declared node
+//! files are made and read by the host's own calls (`wz_host_file`), as a declared node
 //! makes its own, so the door is one on either engine.
 //!
 //! The files are what a configuration names (`transport/link/tls/connect_certificate`,
@@ -32,7 +32,7 @@
 
 use core::ffi::{c_char, CStr};
 
-use wz_runtime_posix::file;
+use wz_host_file as file;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 use wz_session_core::identity_provision::{
     IdentityFile, Provision, HALF_AN_IDENTITY, KEY_NOT_MADE, NOT_ITS_KEY, THE_IDENTITY,
