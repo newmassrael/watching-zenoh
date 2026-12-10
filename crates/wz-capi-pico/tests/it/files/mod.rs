@@ -45,6 +45,7 @@ mod liveliness_two_holders;
 mod local_delivery;
 mod matching_listener_refused;
 mod matching_listener_release;
+mod matching_listener_told_once;
 mod matching_multiface;
 mod message_catalog_doors;
 mod message_payload_doors;

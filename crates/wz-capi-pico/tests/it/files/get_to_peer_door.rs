@@ -10,37 +10,46 @@
 //! one addressed to a node with no link asks nobody and completes; with the policy off, the door
 //! answers `ZEXT_ERR_POLICY_OFF`, sends nothing, and has completed the get (the callback's drop
 //! ran) before it returns.
+//!
+//! The sessions are sessions of the simulated world (`crate::world`) over streams of the
+//! program's transport (`crate::streams`): every wait is a count of turns, so the outcome is the
+//! same on every host.
 
+// The sessions are driven by the program on its own time over the program's transport.
 #![cfg(all(
     feature = "get-to-peer",
     feature = "peer",
     feature = "query",
-    feature = "queryable"
+    feature = "queryable",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
 ))]
 
-use std::ffi::{c_void, CStr, CString};
+use std::ffi::{c_void, CStr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use wz_capi_pico::get_end::{zext_get, zext_get_options_default, zext_get_options_t};
 use wz_capi_pico::result::ZEXT_ERR_POLICY_OFF;
 use wz_capi_pico::zid::{z_id_t, z_info_zid};
 use wz_capi_pico::{
-    z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_query, z_closure_query_move,
-    z_closure_reply, z_closure_reply_move, z_config_default, z_config_loan_mut, z_config_move,
-    z_declare_queryable, z_get, z_get_options_default, z_get_options_t, z_loaned_query_t,
-    z_loaned_reply_t, z_open, z_owned_config_t, z_owned_queryable_t, z_owned_session_t,
-    z_query_keyexpr, z_query_reply, z_queryable_move, z_session_drop, z_session_loan,
-    z_session_loan_mut, z_session_move, z_undeclare_queryable, z_view_keyexpr_from_str,
-    z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
-    Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
+    z_bytes_copy_from_str, z_bytes_move, z_closure_query, z_closure_query_move, z_closure_reply,
+    z_closure_reply_move, z_config_default, z_config_loan_mut, z_declare_queryable, z_get,
+    z_get_options_default, z_get_options_t, z_loaned_query_t, z_loaned_reply_t, z_owned_config_t,
+    z_owned_queryable_t, z_owned_session_t, z_query_keyexpr, z_query_reply, z_queryable_move,
+    z_session_loan, z_undeclare_queryable, z_view_keyexpr_from_str, z_view_keyexpr_loan,
+    z_view_keyexpr_t, zp_config_insert, Z_CONFIG_MODE_KEY, Z_OK,
 };
-use wz_host_test_support::free_port;
 use wz_session_core::policy::SessionPolicy;
 
+use crate::streams::Streams;
+use crate::world::{Node, World};
+
 const KEY: &CStr = c"demo/target/q";
-const BARRIER: Duration = Duration::from_secs(10);
+/// How many plain gets may end before the control has reached every answering peer.
+const ASKS: usize = 100;
 
 /// How many queries one answering peer's queryable was asked.
 unsafe extern "C" fn on_query(query: *const z_loaned_query_t, context: *mut c_void) {
@@ -88,40 +97,27 @@ unsafe extern "C" fn on_reply_drop(context: *mut c_void) {
     get.done.fetch_add(1, Ordering::SeqCst);
 }
 
-unsafe fn open(entries: &[(u8, &CStr)]) -> z_owned_session_t {
+/// A config of the `mode` it states, or of the defaults with `None`.
+unsafe fn config(mode: Option<&CStr>) -> z_owned_config_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    for (key, value) in entries {
+    if let Some(mode) = mode {
         assert_eq!(
-            zp_config_insert(z_config_loan_mut(&mut cfg), *key, value.as_ptr()),
+            zp_config_insert(
+                z_config_loan_mut(&mut cfg),
+                Z_CONFIG_MODE_KEY,
+                mode.as_ptr()
+            ),
             Z_OK
         );
     }
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    assert_eq!(
-        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-        Z_OK
-    );
-    session
+    cfg
 }
 
-/// A session that listens on `endpoint` with its `targeted-query` policy stated on for it.
+/// [`config`], with its `targeted-query` policy stated on.
 #[cfg(feature = "config-policy")]
-unsafe fn open_targeted(endpoint: &CStr) -> z_owned_session_t {
-    open_targeted_with(&[(Z_CONFIG_LISTEN_KEY, endpoint)])
-}
-
-/// A session of the config `entries` state, with its `targeted-query` policy stated on for it.
-#[cfg(feature = "config-policy")]
-unsafe fn open_targeted_with(entries: &[(u8, &CStr)]) -> z_owned_session_t {
-    let mut cfg: z_owned_config_t = std::mem::zeroed();
-    assert_eq!(z_config_default(&mut cfg), Z_OK);
-    for (key, value) in entries {
-        assert_eq!(
-            zp_config_insert(z_config_loan_mut(&mut cfg), *key, value.as_ptr()),
-            Z_OK
-        );
-    }
+unsafe fn config_targeted(mode: Option<&CStr>) -> z_owned_config_t {
+    let mut cfg = config(mode);
     assert_eq!(
         wz_capi_pico::config_policy::zext_config_set_policy(
             z_config_loan_mut(&mut cfg),
@@ -131,40 +127,23 @@ unsafe fn open_targeted_with(entries: &[(u8, &CStr)]) -> z_owned_session_t {
         Z_OK,
         "the test build's domain of targeted-query holds on"
     );
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    assert_eq!(
-        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-        Z_OK
-    );
-    session
+    cfg
 }
 
-unsafe fn close(session: &mut z_owned_session_t) {
-    z_close(z_session_loan_mut(session), std::ptr::null());
-    z_session_drop(z_session_move(session));
-}
-
-/// A peer that dials `endpoint` and answers on [`KEY`], counting the queries into `asked`.
+/// A peer of `world` that dials the listener of `streams` and answers on [`KEY`], counting the
+/// queries into `asked`.
 unsafe fn answering_peer(
-    endpoint: &CStr,
+    world: &World,
+    streams: &Arc<Streams>,
     asked: &Arc<AtomicUsize>,
-) -> (z_owned_session_t, z_owned_queryable_t) {
-    answering(
-        &[
-            (Z_CONFIG_CONNECT_KEY, endpoint),
-            (Z_CONFIG_MODE_KEY, c"peer"),
-        ],
-        asked,
-    )
+) -> (Node, z_owned_queryable_t) {
+    let session = streams.open_dialling(world, &mut config(Some(c"peer")));
+    let queryable = answer(&session, asked);
+    (session, queryable)
 }
 
-/// A session of the config `entries` state that answers on [`KEY`], counting the queries into
-/// `asked`.
-unsafe fn answering(
-    entries: &[(u8, &CStr)],
-    asked: &Arc<AtomicUsize>,
-) -> (z_owned_session_t, z_owned_queryable_t) {
-    let session = open(entries);
+/// A queryable of `session` that answers on [`KEY`], counting the queries into `asked`.
+unsafe fn answer(session: &z_owned_session_t, asked: &Arc<AtomicUsize>) -> z_owned_queryable_t {
     let mut closure = std::mem::zeroed();
     assert_eq!(
         z_closure_query(
@@ -180,7 +159,7 @@ unsafe fn answering(
     let mut queryable: z_owned_queryable_t = std::mem::zeroed();
     assert_eq!(
         z_declare_queryable(
-            z_session_loan(&session),
+            z_session_loan(session),
             &mut queryable,
             z_view_keyexpr_loan(&view),
             z_closure_query_move(&mut closure),
@@ -188,7 +167,7 @@ unsafe fn answering(
         ),
         Z_OK
     );
-    (session, queryable)
+    queryable
 }
 
 /// `zext_get`'s options of this build's size, addressed to `peer` and stating nothing else.
@@ -256,45 +235,52 @@ unsafe fn ask_with(session: &z_owned_session_t, peer: Option<&z_id_t>, told: boo
     (rc, get)
 }
 
-/// Wait for the get to be over: its callback's drop ran.
-fn finished(get: &Get) {
-    let deadline = Instant::now() + BARRIER;
-    while get.done.load(Ordering::SeqCst) == 0 {
-        assert!(Instant::now() < deadline, "the get never completed");
-        std::thread::sleep(Duration::from_millis(10));
+/// Turn `world` until the get is over: its callback's drop ran.
+fn finished(world: &World, get: &Get) {
+    world.until("the get completes", || get.done.load(Ordering::SeqCst) > 0);
+}
+
+/// Ask [`KEY`] from `asker` with plain gets, each ended before the next, until every counter of
+/// `asked` has been asked: the control, without which a silent queryable passes every arm.
+unsafe fn control(world: &World, asker: &z_owned_session_t, asked: &[&AtomicUsize], what: &str) {
+    for _ in 0..ASKS {
+        let (rc, get) = ask(asker, None);
+        assert_eq!(rc, Z_OK);
+        finished(world, &get);
+        if asked.iter().all(|asked| asked.load(Ordering::SeqCst) > 0) {
+            return;
+        }
+        world.for_ms(50);
     }
+    panic!("CONTROL: {what}");
 }
 
 #[test]
 fn a_get_addressed_to_one_peer_asks_that_peer_alone_or_is_refused_while_the_policy_is_off() {
     let _program = crate::programs::admit();
     let policy_on = SessionPolicy::from_build().targeted_query();
-    let port = free_port();
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let world = World::new();
+    let streams = Streams::new();
     // SAFETY: fresh configs, sessions and handles, each closed before the test ends; every
     // context is freed once by its drop.
     unsafe {
-        let mut asker = open(&[(Z_CONFIG_LISTEN_KEY, endpoint.as_c_str())]);
+        let asker = streams.open_listening(&world, &mut config(None));
         let (asked_a, asked_b) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-        let (mut a, mut qbl_a) = answering_peer(&endpoint, &asked_a);
-        let (mut b, mut qbl_b) = answering_peer(&endpoint, &asked_b);
-        let zid_a = z_info_zid(z_session_loan(&a));
+        let (a, mut qbl_a) = answering_peer(&world, &streams, &asked_a);
+        let (b, mut qbl_b) = answering_peer(&world, &streams, &asked_b);
+        // A get from a session with no link up is refused.
+        world.until("both peers' links to come up", || {
+            world.faces_up(&asker) >= 2
+        });
+        let zid_a = z_info_zid(z_session_loan(&*a));
 
         // The control: once both queryables are heard, a plain get reaches both peers.
-        let deadline = Instant::now() + BARRIER;
-        loop {
-            let (rc, get) = ask(&asker, None);
-            assert_eq!(rc, Z_OK);
-            finished(&get);
-            if asked_a.load(Ordering::SeqCst) > 0 && asked_b.load(Ordering::SeqCst) > 0 {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "a plain get never reached both peers"
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        control(
+            &world,
+            &asker,
+            &[&*asked_a, &*asked_b],
+            "a plain get never reached both peers",
+        );
         let (before_a, before_b) = (
             asked_a.load(Ordering::SeqCst),
             asked_b.load(Ordering::SeqCst),
@@ -303,7 +289,7 @@ fn a_get_addressed_to_one_peer_asks_that_peer_alone_or_is_refused_while_the_poli
         let (rc, get) = ask(&asker, Some(&zid_a));
         if policy_on {
             assert_eq!(rc, Z_OK);
-            finished(&get);
+            finished(&world, &get);
             assert!(
                 asked_a.load(Ordering::SeqCst) > before_a,
                 "the named peer was asked"
@@ -323,7 +309,7 @@ fn a_get_addressed_to_one_peer_asks_that_peer_alone_or_is_refused_while_the_poli
             );
             let (rc, get) = ask(&asker, Some(&nobody));
             assert_eq!(rc, Z_OK);
-            finished(&get);
+            finished(&world, &get);
             assert_eq!(get.replies.load(Ordering::SeqCst), 0);
             assert_eq!(asked_a.load(Ordering::SeqCst), before_a);
             assert_eq!(asked_b.load(Ordering::SeqCst), before_b);
@@ -337,7 +323,7 @@ fn a_get_addressed_to_one_peer_asks_that_peer_alone_or_is_refused_while_the_poli
                 1,
                 "the get was reported over before the door returned"
             );
-            std::thread::sleep(Duration::from_millis(500));
+            world.for_ms(500);
             assert_eq!(get.replies.load(Ordering::SeqCst), 0);
             assert_eq!(
                 (
@@ -351,9 +337,9 @@ fn a_get_addressed_to_one_peer_asks_that_peer_alone_or_is_refused_while_the_poli
 
         z_undeclare_queryable(z_queryable_move(&mut qbl_a));
         z_undeclare_queryable(z_queryable_move(&mut qbl_b));
-        close(&mut a);
-        close(&mut b);
-        close(&mut asker);
+        world.close(a);
+        world.close(b);
+        world.close(asker);
     }
 }
 
@@ -367,34 +353,29 @@ fn a_get_addressed_to_one_peer_asks_that_peer_alone_or_is_refused_while_the_poli
 #[test]
 fn with_the_policy_on_a_get_to_one_peer_asks_that_peer_alone() {
     let _program = crate::programs::admit();
-    let port = free_port();
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let world = World::new();
+    let streams = Streams::new();
     // SAFETY: fresh configs, sessions and handles, each closed before the test ends; every
     // context is freed once by its drop.
     unsafe {
-        let mut asker = open_targeted(endpoint.as_c_str());
+        let asker = streams.open_listening(&world, &mut config_targeted(None));
         let (asked_a, asked_b) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-        let (mut a, mut qbl_a) = answering_peer(&endpoint, &asked_a);
-        let (mut b, mut qbl_b) = answering_peer(&endpoint, &asked_b);
+        let (a, mut qbl_a) = answering_peer(&world, &streams, &asked_a);
+        let (b, mut qbl_b) = answering_peer(&world, &streams, &asked_b);
+        world.until("both peers' links to come up", || {
+            world.faces_up(&asker) >= 2
+        });
         let (zid_a, zid_b) = (
-            z_info_zid(z_session_loan(&a)),
-            z_info_zid(z_session_loan(&b)),
+            z_info_zid(z_session_loan(&*a)),
+            z_info_zid(z_session_loan(&*b)),
         );
 
-        let deadline = Instant::now() + BARRIER;
-        loop {
-            let (rc, get) = ask(&asker, None);
-            assert_eq!(rc, Z_OK);
-            finished(&get);
-            if asked_a.load(Ordering::SeqCst) > 0 && asked_b.load(Ordering::SeqCst) > 0 {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "CONTROL: a plain get never reached both peers"
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        control(
+            &world,
+            &asker,
+            &[&*asked_a, &*asked_b],
+            "a plain get never reached both peers",
+        );
 
         for (named, asked_named, asked_other) in
             [(&zid_a, &asked_a, &asked_b), (&zid_b, &asked_b, &asked_a)]
@@ -405,7 +386,7 @@ fn with_the_policy_on_a_get_to_one_peer_asks_that_peer_alone() {
             );
             let (rc, get) = ask(&asker, Some(named));
             assert_eq!(rc, Z_OK, "the engine addresses the get");
-            finished(&get);
+            finished(&world, &get);
             assert_eq!(
                 asked_named.load(Ordering::SeqCst),
                 before_named + 1,
@@ -426,7 +407,7 @@ fn with_the_policy_on_a_get_to_one_peer_asks_that_peer_alone() {
         );
         let (rc, get) = ask(&asker, Some(&nobody));
         assert_eq!(rc, Z_OK);
-        finished(&get);
+        finished(&world, &get);
         assert_eq!(get.replies.load(Ordering::SeqCst), 0);
         assert_eq!(
             (
@@ -439,9 +420,9 @@ fn with_the_policy_on_a_get_to_one_peer_asks_that_peer_alone() {
 
         z_undeclare_queryable(z_queryable_move(&mut qbl_a));
         z_undeclare_queryable(z_queryable_move(&mut qbl_b));
-        close(&mut a);
-        close(&mut b);
-        close(&mut asker);
+        world.close(a);
+        world.close(b);
+        world.close(asker);
     }
 }
 
@@ -457,44 +438,29 @@ fn with_the_policy_on_a_get_to_one_peer_asks_that_peer_alone() {
 fn a_dialling_session_asks_the_one_node_its_get_is_addressed_to() {
     let _program = crate::programs::admit();
     for mode in [c"peer", c"client"] {
-        let port = free_port();
-        let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+        let world = World::new();
+        let streams = Streams::new();
         // SAFETY: fresh configs, sessions and handles, each closed before the round ends; every
         // context is freed once by its drop.
         unsafe {
             let asked = Arc::new(AtomicUsize::new(0));
-            let (mut peer, mut qbl) = answering(
-                &[
-                    (Z_CONFIG_LISTEN_KEY, endpoint.as_c_str()),
-                    (Z_CONFIG_MODE_KEY, c"peer"),
-                ],
-                &asked,
-            );
-            let mut asker = open_targeted_with(&[
-                (Z_CONFIG_CONNECT_KEY, endpoint.as_c_str()),
-                (Z_CONFIG_MODE_KEY, mode),
-            ]);
-            let zid = z_info_zid(z_session_loan(&peer));
+            let peer = streams.open_listening(&world, &mut config(Some(c"peer")));
+            let mut qbl = answer(&peer, &asked);
+            let asker = streams.open_dialling(&world, &mut config_targeted(Some(mode)));
+            world.until("the asker's link to come up", || world.faces_up(&asker) > 0);
+            let zid = z_info_zid(z_session_loan(&*peer));
 
-            let deadline = Instant::now() + BARRIER;
-            loop {
-                let (rc, get) = ask(&asker, None);
-                assert_eq!(rc, Z_OK);
-                finished(&get);
-                if asked.load(Ordering::SeqCst) > 0 {
-                    break;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "CONTROL: a plain get of a {mode:?} never reached the peer"
-                );
-                std::thread::sleep(Duration::from_millis(50));
-            }
+            control(
+                &world,
+                &asker,
+                &[&*asked],
+                &format!("a plain get of a {mode:?} never reached the peer"),
+            );
 
             let before = asked.load(Ordering::SeqCst);
             let (rc, get) = ask_with(&asker, Some(&zid), true);
             assert_eq!(rc, Z_OK, "a {mode:?} addresses the get");
-            finished(&get);
+            finished(&world, &get);
             assert_eq!(
                 asked.load(Ordering::SeqCst),
                 before + 1,
@@ -512,7 +478,7 @@ fn a_dialling_session_asks_the_one_node_its_get_is_addressed_to() {
             let before = asked.load(Ordering::SeqCst);
             let (rc, get) = ask(&asker, Some(&nobody));
             assert_eq!(rc, Z_OK);
-            finished(&get);
+            finished(&world, &get);
             assert_eq!(get.replies.load(Ordering::SeqCst), 0);
             assert_eq!(
                 asked.load(Ordering::SeqCst),
@@ -521,8 +487,8 @@ fn a_dialling_session_asks_the_one_node_its_get_is_addressed_to() {
             );
 
             z_undeclare_queryable(z_queryable_move(&mut qbl));
-            close(&mut asker);
-            close(&mut peer);
+            world.close(asker);
+            world.close(peer);
         }
     }
 }
@@ -532,11 +498,11 @@ fn a_dialling_session_asks_the_one_node_its_get_is_addressed_to() {
 #[test]
 fn a_get_with_options_short_of_their_base_is_refused_and_consumes_its_callback() {
     let _program = crate::programs::admit();
-    let port = free_port();
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let world = World::new();
+    let streams = Streams::new();
     // SAFETY: as the test above.
     unsafe {
-        let mut asker = open(&[(Z_CONFIG_LISTEN_KEY, endpoint.as_c_str())]);
+        let asker = streams.open_listening(&world, &mut config(None));
         let get = Get::default();
         let mut closure = std::mem::zeroed();
         assert_eq!(
@@ -557,7 +523,7 @@ fn a_get_with_options_short_of_their_base_is_refused_and_consumes_its_callback()
         };
         assert_eq!(
             zext_get(
-                z_session_loan(&asker),
+                z_session_loan(&*asker),
                 z_view_keyexpr_loan(&view),
                 std::ptr::null(),
                 z_closure_reply_move(&mut closure),
@@ -571,6 +537,6 @@ fn a_get_with_options_short_of_their_base_is_refused_and_consumes_its_callback()
             1,
             "the callback was consumed"
         );
-        close(&mut asker);
+        world.close(asker);
     }
 }
