@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- A commit that leaves a committed out/** source-hash stale is refused before it is made, with the machines that need regeneration named.
+'''
+changes = '''
+- 7f67adbb23 feat(hooks): Refuse a stale out/** source-hash before the commit
+'''
+verification = '''
+- out_source_hash_gate --check named exactly the three stale machines and computed the hashes the regeneration wrote; selftest red first.
+'''
+carry = '''
+- The gate ports SCE's closure hash; SCE is asked for a hash subcommand of its own so the port retires.
+'''
