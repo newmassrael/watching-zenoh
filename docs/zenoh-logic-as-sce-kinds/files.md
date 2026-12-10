@@ -1110,6 +1110,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/app_transport.rs` | S12 | |
 | `crates/wz-session-core/src/ascii_split.rs` | S2 | |
 | `crates/wz-session-core/src/atomic_tx.rs` | S1 | |
+| `crates/wz-session-core/src/atomic_update.rs` | S3 | |
 | `crates/wz-session-core/src/attachment.rs` | S2 | |
 | `crates/wz-session-core/src/auth_dispatch.rs` | S1 | |
 | `crates/wz-session-core/src/bounded.rs` | S3 | |

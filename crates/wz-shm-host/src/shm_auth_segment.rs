@@ -314,7 +314,7 @@ impl ShmHandoff for PeerHandoff {
         // sender sees that the buffer was acknowledged.
         let _ = self
             .counter(id)
-            .fetch_update(Ordering::Release, Ordering::Relaxed, |n| n.checked_sub(1));
+            .try_update(Ordering::Release, Ordering::Relaxed, |n| n.checked_sub(1));
     }
 }
 

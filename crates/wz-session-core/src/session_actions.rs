@@ -30,6 +30,8 @@ use alloc::vec::Vec;
 // profile uses the native `core::sync::atomic::AtomicU64`. The session_glue
 // origin used portable-atomic unconditionally because the tokio crate always
 // carries it; here it splits across the two session-core profiles.
+#[cfg(feature = "no_std")]
+use crate::atomic_update::TryUpdate;
 use core::ops::Deref;
 #[cfg(not(feature = "no_std"))]
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -46,7 +48,7 @@ use portable_atomic::AtomicU8;
 /// been taken. The counter is a `u64` so that it can stand one past `u32::MAX` and stay there:
 /// an id space that wrapped would hand out an id a live declaration may still hold.
 fn take_u32_id(counter: &AtomicU64) -> Option<u32> {
-    crate::wire_id::u32_id_taken(counter.fetch_update(
+    crate::wire_id::u32_id_taken(counter.try_update(
         Ordering::Relaxed,
         Ordering::Relaxed,
         crate::wire_id::next_u32_id,
@@ -57,7 +59,7 @@ fn take_u32_id(counter: &AtomicU64) -> Option<u32> {
 /// ([`crate::wire_id::SNAPSHOT_INTERESTS`]): `None` once those below are spent, the counter left
 /// where it stands.
 fn take_interest_id(counter: &AtomicU64) -> Option<crate::wire_id::InterestId> {
-    crate::wire_id::u32_id_taken(counter.fetch_update(
+    crate::wire_id::u32_id_taken(counter.try_update(
         Ordering::Relaxed,
         Ordering::Relaxed,
         crate::wire_id::next_interest_id,

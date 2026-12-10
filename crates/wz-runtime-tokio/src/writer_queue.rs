@@ -1857,7 +1857,7 @@ impl ParkBudget {
         let limit = self.limit.load(Ordering::Acquire);
         let took = self
             .parked
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |parked| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |parked| {
                 (parked < limit).then_some(parked + 1)
             })
             .is_ok();

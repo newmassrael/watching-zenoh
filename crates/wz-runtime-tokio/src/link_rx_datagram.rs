@@ -441,8 +441,7 @@ impl<T: RxTable> RxSlotHome for RxClass<T> {
     }
 
     fn release(&self, slot: usize) {
-        match self.refs[slot]
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1))
+        match self.refs[slot].try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1))
         {
             Ok(1) => self.go_home(slot),
             Ok(_) => {}

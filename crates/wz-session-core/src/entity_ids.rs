@@ -153,7 +153,7 @@ impl NodeIds {
 
     /// The next id, now handed out; `None` once every one has been.
     pub fn take(&self) -> Option<EntityId> {
-        crate::wire_id::u32_id_taken(self.next.fetch_update(
+        crate::wire_id::u32_id_taken(self.next.try_update(
             Ordering::Relaxed,
             Ordering::Relaxed,
             next_u32_id,
@@ -164,7 +164,7 @@ impl NodeIds {
     /// snapshots' ([`crate::wire_id::SNAPSHOT_INTERESTS`]), which no Interest but a snapshot's takes;
     /// the node's entities go on numbering past it.
     pub fn take_interest(&self) -> Option<crate::wire_id::InterestId> {
-        crate::wire_id::u32_id_taken(self.next.fetch_update(
+        crate::wire_id::u32_id_taken(self.next.try_update(
             Ordering::Relaxed,
             Ordering::Relaxed,
             crate::wire_id::next_interest_id,

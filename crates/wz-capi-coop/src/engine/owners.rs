@@ -244,7 +244,7 @@ impl Owners {
         let Some(row) = self.of_row.get(at) else {
             return false;
         };
-        row.fetch_update(Ordering::AcqRel, Ordering::Acquire, |mark| {
+        row.try_update(Ordering::AcqRel, Ordering::Acquire, |mark| {
             (mark != NOBODY && Some(mark) == self::mark(place(mark), run)).then_some(NOBODY)
         })
         .is_ok()
