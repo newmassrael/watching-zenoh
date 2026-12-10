@@ -6205,6 +6205,81 @@ mod tests {
         assert_eq!(kept.block.as_ref().map(Block::holders), Some(1));
     }
 
+    /// A sample whose payload lies in a session's counted receive buffer is kept by a share of
+    /// that buffer, as zenoh-pico's `_z_sample_copy` counts its payload's slice: the kept sample
+    /// reads the payload where the link lent it, names the same buffer for a clone of its payload,
+    /// keeps the buffer out of its pool after the link lets it go and gives it back when it is let
+    /// go. Its key is still copied. The CONTROL, a payload lent with no buffer named, is copied
+    /// (`a_kept_sample_copies_what_was_lent_into_one_block`). Turned red by a keep that copies a
+    /// payload whose buffer is named, or one that holds no share of the buffer.
+    #[cfg(target_has_atomic = "8")]
+    #[test]
+    fn a_kept_sample_shares_its_counted_payload() {
+        use core::ptr::NonNull;
+        use core::sync::atomic::AtomicBool;
+        use wz_session_core::bounded::{Arena, ARENA_ALIGN};
+
+        #[derive(Clone, Copy)]
+        #[repr(C, align(16))]
+        struct Region([u8; ARENA_ALIGN]);
+
+        let bytes = Arena::counted_cells_bytes(64, 2).expect("a small pool");
+        let region: &'static mut [Region] =
+            std::vec![Region([0; ARENA_ALIGN]); bytes.div_ceil(ARENA_ALIGN)].leak();
+        // SAFETY: the region is aligned to `ARENA_ALIGN`, holds at least `bytes` bytes, and is
+        // leaked, so nothing else uses it and it outlives the pool and every holder.
+        let mut arena = unsafe { Arena::over(NonNull::from(region).cast::<u8>(), bytes) };
+        let pool = arena
+            .lend_counted_cells_of::<AtomicBool>(64, 2)
+            .expect("the pool");
+
+        let mut link = pool.claim().expect("the link's buffer");
+        link.as_mut_slice()[8..15].copy_from_slice(b"payload");
+        let at = link.as_slice()[8..].as_ptr();
+        // SAFETY: the buffer's bytes lie in the leaked region, unwritten while a holder keeps them.
+        let payload: &'static [u8] = unsafe { core::slice::from_raw_parts(at, 7) };
+        let mut sample = SampleRef::new(
+            "demo/counted",
+            payload,
+            SampleKind::Put,
+            Reliability::Reliable,
+        );
+        sample.payload_cell = pool.payload_cell(at);
+        assert!(
+            sample.payload_cell.is_some(),
+            "the payload lies in the pool"
+        );
+        // SAFETY: the marshal is let go before `sample`.
+        let marshal = unsafe { SampleMarshal::lent(&sample, true) };
+        let kept = SampleParts::kept(&marshal).expect("a share and room for the key");
+        drop(marshal);
+        assert_eq!(
+            kept.sample.payload.as_ptr(),
+            at,
+            "read where the link lent it"
+        );
+        assert_eq!(kept.sample.payload_cell, sample.payload_cell);
+        assert_eq!(kept.sample.keyexpr, "demo/counted");
+        assert_ne!(
+            kept.sample.keyexpr.as_ptr(),
+            sample.keyexpr.as_ptr(),
+            "the key is the copy's own"
+        );
+        drop(link);
+        assert_eq!(
+            pool.in_use(),
+            1,
+            "the kept sample keeps the buffer its link let go"
+        );
+        assert_eq!(kept.sample.payload, b"payload", "as it lies");
+        drop(kept);
+        assert_eq!(
+            pool.in_use(),
+            0,
+            "the last holder gives it back to its pool"
+        );
+    }
+
     /// The largest sample a session hands a program is kept whole: the longest schema, an
     /// attachment and a payload that together fill the largest message are copied with the
     /// longest key the session holds into one block. The CONTROL, where the process pools hold the
