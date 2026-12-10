@@ -2140,6 +2140,7 @@ mod open_persistence_tests {
         connect_exit_on_failure: false,
     };
     /// An open told to fail on each.
+    #[cfg(any(feature = "link-tcp", feature = "device-requires"))]
     const EXITING: OpenPersistence = OpenPersistence {
         listen_exit_on_failure: true,
         connect_exit_on_failure: true,
@@ -2623,9 +2624,9 @@ mod open_config_tests {
 #[cfg(test)]
 mod read_open_tests {
     use super::{read_open, OpenRefused};
-    use crate::config::{
-        ConfigState, Z_CONFIG_CONNECT_KEY, Z_CONFIG_MODE_KEY, Z_CONFIG_SESSION_ZID_KEY,
-    };
+    #[cfg(feature = "link-tcp")]
+    use crate::config::Z_CONFIG_SESSION_ZID_KEY;
+    use crate::config::{ConfigState, Z_CONFIG_CONNECT_KEY, Z_CONFIG_MODE_KEY};
     use crate::config_limits::Stated;
     use crate::result::{Z_EINVAL, Z_ERR_CONFIG_INVALID_MODE};
 
