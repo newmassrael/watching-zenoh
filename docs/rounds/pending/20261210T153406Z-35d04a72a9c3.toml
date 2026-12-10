@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The red sheriff is a bot that lands like anyone: the derive that read GitHub on the integrator is gone, so every derive stays a function of its declared inputs; red_life --sheriff --land commits only deploy/red-lanes.json and submits it through land.sh when it changed, run by a host-neutral systemd timer.
+'''
+changes = '''
+- fix(ci): Land no red sheriff item for a reworded unread note.
+- docs(ci): Say the red sheriff lands its rows as an item of its own.
+- feat(ci): Run the red sheriff from a systemd user timer.
+- feat(ci): Land the red sheriff's rows as an item of its own.
+- refactor(ci): Take the red sheriff out of the landing's derivation.
+'''
+verification = '''
+- Agent: red_life selftest 47 ok, red_lanes and derive_outputs_gate selftests and --check rc 0, each new branch red when reverted; shellcheck and systemd-analyze verify clean; 16 static gates rc 0; bx red_lanes --check rc 0. Hosted CI judges after landing.
+'''
+carry = '''
+- Install the timer on a machine with gh and its own clone after landing (coordinator).
+'''
