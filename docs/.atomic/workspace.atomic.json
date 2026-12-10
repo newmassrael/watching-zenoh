@@ -6793,6 +6793,26 @@
       "carry_forward_bullets": [
         "The gate takes 37 to 44 s on a loaded host; its first landing with a changed tools/wz-verify builds cold on the integrator. discard_site_lint is red on main at wz-capture ip_facts.rs:203 (owned next, lane flakezero)."
       ]
+    },
+    "Round 5120": {
+      "decision_summary": "- A single-threaded sender waits for room on every link it owes at once, not on the first owing link for the whole window, so a second face that reads wakes it before the window ends. The threads path is unchanged. The simulation gives room by its clock and the wait ends there. The droppable-put-beside-the-wait test needs a second thread, so it is a threads-only test.\n- A plan's write tells a face what it owes only past the same room rule as a leg (passes_over), so a blocked blocking publish keeps the room it waits for; two retraction tests read the owed rule of every form.",
+      "changes_bullets": [
+        "0427ed4e69 test(capi-coop): a blocking chain's second face wakes a single-threaded wait (red first)",
+        "0bb5f360ed fix(capi-coop): wait for the room of every owing link without threads",
+        "447c322273 test(capi-coop): a plan and a blocking publish share a full link",
+        "de35930acb fix(capi-coop): write a plan's owed past the room rule of a leg"
+      ],
+      "verification_bullets": [
+        "By bx: tests::tx_expiry, tests::congestion and engine::room_wait pass in STL 11, STD 11, LEG 12, SL 16, PL 17, OL 16, GSL 16; the three default-form congestion tests fail as on main d998c03151 (pre-existing, owned next); clippy -D warnings in seven coop forms and wz-runtime-coop default; 14 static gates; merge_keeps_parents_gate rc 0.",
+        "By bx on de35930acb: default congestion and tx_expiry 38 passed, listen stalled_link 23, one-lock stalled_link 20, send_lock/one_lock/replay/owed_placement/reader_room/decl_watch 19; clippy -D warnings default, listen, one-lock and no-default send_lock rc 0; static gates 14 pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The default-form congestion red (three tests) is next on lane neg3; the no-threads coop leg C1bnl never ran since these tests came in (its nightly table check fails), and presubmit has no no-threads listen coop form.",
+        "The congestion module runs in no presubmit leg; neg3 adds the default-form stalled_link leg to presubmit."
+      ]
     }
   },
   "inventory_entries": {
