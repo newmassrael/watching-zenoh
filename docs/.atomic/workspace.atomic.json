@@ -7217,6 +7217,21 @@
       "carry_forward_bullets": [
         "The pico tests that open tcp/ or udp/ locators get the feature they need and a leg of each link-off form (lane mcuram)."
       ]
+    },
+    "Round 5141": {
+      "decision_summary": "Record codec C10 as landed in the size register: the pin move measured -7,851 B on the api twin, -7,976 on pico default and -1,389 on client, with the share outside the C10 bodies named in its design note.",
+      "changes_bullets": [
+        "docs(size): Record C10 as landed with the pin move that took it."
+      ],
+      "verification_bullets": [
+        "Agent: size_register_gate --check, prose_feature_gate and facade_forward_gate rc 0. Docs and register only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The chain walk grew (walk_chain_with +2,289, ChainAdmission +1,354): C12 and C9b read it next (lane sz-codec)."
+      ]
     }
   },
   "inventory_entries": {
