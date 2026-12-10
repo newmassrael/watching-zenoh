@@ -95,16 +95,19 @@ const SOURCES: &[(&str, &[&str])] = &[
     (
         "socket",
         &[
-            r"\bUdpSocket\b",
-            r"\bTcpListener\b",
-            r"\bTcpStream\b",
+            // A socket type named by a path that ends in it (`Framing::TcpStream`) is a variant or
+            // an import, no socket: a type is read where nothing paths into it or a path goes on
+            // past it (`std::net::TcpStream::connect`).
+            r"\bUdpSocket\b(?:::|(?<!::UdpSocket))",
+            r"\bTcpListener\b(?:::|(?<!::TcpListener))",
+            r"\bTcpStream\b(?:::|(?<!::TcpStream))",
             r"\bPosixLinks\b",
             r"\bhost_links\b",
             r"\bPosixTcpDial\b",
             r"\bRouter::start",
-            r"\bUnixStream\b",
-            r"\bUnixListener\b",
-            r"\bUnixDatagram\b",
+            r"\bUnixStream\b(?:::|(?<!::UnixStream))",
+            r"\bUnixListener\b(?:::|(?<!::UnixListener))",
+            r"\bUnixDatagram\b(?:::|(?<!::UnixDatagram))",
             r"\bsocket2::",
             // The shared test support's port pickers and binders: each binds a host socket to
             // find or hold a port, and a port it hands back is free only until another process
@@ -150,8 +153,9 @@ const SOURCES: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// Each source's needles: the text a match must hold (the pattern without its `\b`s and the
-/// lookbehind that opens it), which is searched for first, and the pattern.
+/// Each source's needles: the text a match must hold (the pattern's leading words and paths,
+/// without its `\b`s and the lookbehind that opens it), which is searched for first, and the
+/// pattern.
 static NEEDLES: LazyLock<Vec<Vec<(String, Re)>>> = LazyLock::new(|| {
     SOURCES
         .iter()
@@ -159,7 +163,12 @@ static NEEDLES: LazyLock<Vec<Vec<(String, Re)>>> = LazyLock::new(|| {
             patterns
                 .iter()
                 .map(|p| {
-                    let literal = p.replace(r"\b", "").replace("(?<!')", "");
+                    let literal = p
+                        .replace(r"\b", "")
+                        .replace("(?<!')", "")
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | ' '))
+                        .collect();
                     (literal, Re::new(p, pyre::NONE))
                 })
                 .collect()
@@ -1638,8 +1647,16 @@ fn fixtures() -> Vec<(&'static str, &'static str)> {
             "// Instant::now() in prose\n#[test]\nfn t() {\n    let _ = \"std::thread::spawn\";\n}\n",
         ),
         (
+            "src/tests/variant.rs",
+            "fn t() {\n    let _ = (crate::Framing::TcpStream, crate::Framing::UdpSocket);\n}\n",
+        ),
+        (
             "tests/integration.rs",
-            "use std::net::UdpSocket;\n\nfn t() {\n    let _ = UdpSocket::bind;\n}\n",
+            "use std::net::UdpSocket;\n\nfn t(_: &UdpSocket) {\n    let _ = std::net::TcpStream::connect;\n}\n",
+        ),
+        (
+            "tests/qualified.rs",
+            "fn t() {\n    let _ = std::net::UdpSocket::bind;\n}\n",
         ),
     ]
 }
@@ -1813,6 +1830,16 @@ fn reach_cases() -> Vec<Case> {
             at("tests/integration.rs"),
             Py::strs(&["socket"]),
         ),
+        (
+            "a socket type a path goes on past is a socket",
+            at("tests/qualified.rs"),
+            Py::strs(&["socket"]),
+        ),
+        (
+            "a variant that bears a socket type's name is no socket",
+            at("src/tests/variant.rs"),
+            Py::strs::<&str>(&[]),
+        ),
     ]
 }
 
@@ -1832,6 +1859,10 @@ const FIXTURE_ROWS: &[(&str, &str)] = &[
     ("src/tests/pathed.rs", "pending\tclock\tthrough the root"),
     (
         "tests/integration.rs",
+        "system\tsocket\tthe host's sockets are its subject",
+    ),
+    (
+        "tests/qualified.rs",
         "system\tsocket\tthe host's sockets are its subject",
     ),
 ];
@@ -2353,6 +2384,31 @@ fn manifest_cases() -> Vec<Case> {
 fn needle_cases() -> Vec<Case> {
     let of = |text: &str| Py::strs(&source_names(direct(text)));
     vec![
+        (
+            "a socket type's constructor is a socket",
+            of("fn t() {\n    let _ = TcpStream::connect(\"a\");\n}\n"),
+            Py::strs(&["socket"]),
+        ),
+        (
+            "a socket type a path goes on past is a socket",
+            of("fn t() {\n    let _ = std::os::unix::net::UnixStream::pair();\n}\n"),
+            Py::strs(&["socket"]),
+        ),
+        (
+            "a socket type named in a signature is a socket",
+            of("fn t(link: &TcpListener) {}\n"),
+            Py::strs(&["socket"]),
+        ),
+        (
+            "a socket type in a use list is a socket",
+            of("use std::net::{TcpListener, UdpSocket};\n"),
+            Py::strs(&["socket"]),
+        ),
+        (
+            "CONTROL: a variant that bears a socket type's name is no socket",
+            of("fn t() {\n    let _ = frame_unit(Framing::TcpStream, &[]);\n}\n"),
+            Py::strs::<&str>(&[]),
+        ),
         (
             "a write of the process's environment is state every test of the process shares",
             of("fn t() {\n    std::env::set_var(\"K\", \"v\");\n}\n"),

@@ -806,7 +806,6 @@ crates/wz-session-core/src/send_gate.rs::tests	system	thread	a reader on another
 crates/wz-session-core/src/session_tables/tests.rs	pending	thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-session-core/src/session_timers.rs::tests	system	thread	a due armed on one thread ends a wait read on another: the ordering of the bound's atomics across threads is its subject
 crates/wz-session-core/src/sn.rs::tests	system	thread	two judges of one channel on threads of their own at once: admissions racing on one baseline are its subject
-crates/wz-session-core/src/transport_compose/tests.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-session-core/tests/it/files/session_slot_pool_deploy.rs	pending	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-session-core/tests/key_set_cost.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-session-core/benches/serde_numbers_cost.rs	system	clock	the cost of the serialization format per number, timed: the time the host takes is its subject; waits on or reads the wall clock
