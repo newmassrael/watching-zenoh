@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: newmassrael <newmassrael@gmail.com>
+Date: Thu, 10 Dec 2026 06:43:43 +0900
+Subject: [PATCH] net: core: Deliver a reassembled datagram in its last
+ fragment's place
+
+A datagram reassembled from IP fragments is fed back to the stack with
+net_recv_data() while the RX thread processes its last fragment, and
+net_queue_rx() appended it to the RX queue. By then the queue holds what
+the interface received after that fragment: a sender that writes a
+datagram past the MTU and then a short one has them handed to the
+interface back to back, and the stack delivered the short one first.
+A protocol that reads datagrams in the order they were sent, as a
+fragmenting transport over UDP does, then sees its pieces out of order
+and drops them: on QEMU's mps2/an385 under user networking, a 2,048-byte
+datagram followed at once by another arrived second every time.
+
+Put a reassembled datagram at the head of its traffic class's RX queue,
+the place of the fragment that completed it. A class processed at once
+(no RX queue) already delivers it in order, in the caller.
+
+Applies-to: daad7c59b8ebd8db8d08c2749802ac74f971eb2a
+Upstream: not fixed on main at db08068f2e68 (2026-12-09)
+---
+ subsys/net/ip/net_core.c    | 11 +++++++++++
+ subsys/net/ip/net_private.h |  1 +
+ subsys/net/ip/net_tc.c      | 23 +++++++++++++++++++++++
+ 3 files changed, 35 insertions(+)
+
+diff --git a/subsys/net/ip/net_core.c b/subsys/net/ip/net_core.c
+index 3ef37b85280..48ca5fc8a9e 100644
+--- a/subsys/net/ip/net_core.c
++++ b/subsys/net/ip/net_core.c
+@@ -534,6 +534,17 @@ static void net_queue_rx(struct net_if *iface, struct net_pkt *pkt)
+ #endif
+ 	if (net_tc_rx_is_immediate(tc, prio)) {
+ 		net_process_rx_packet(pkt);
++	} else if (net_pkt_is_ip_reassembled(pkt)) {
++		/* A datagram reassembled from its fragments is handed back while
++		 * the RX thread processes its last fragment, so it takes that
++		 * fragment's place: ahead of the packets the interface received
++		 * after it, which the queue already holds. Appended, it would be
++		 * delivered after them, and a protocol that reads datagrams in
++		 * the order they were sent would see a later one first.
++		 */
++		if (net_tc_submit_to_rx_queue_head(tc, pkt) != NET_OK) {
++			goto drop;
++		}
+ 	} else {
+ 		if (net_tc_submit_to_rx_queue(tc, pkt) != NET_OK) {
+ 			goto drop;
+diff --git a/subsys/net/ip/net_private.h b/subsys/net/ip/net_private.h
+index 80fa058d8ae..e7c9197661f 100644
+--- a/subsys/net/ip/net_private.h
++++ b/subsys/net/ip/net_private.h
+@@ -212,6 +212,7 @@ static inline void net_tc_rx_init(void) { }
+ enum net_verdict net_tc_try_submit_to_tx_queue(uint8_t tc, struct net_pkt *pkt,
+ 					       k_timeout_t timeout);
+ extern enum net_verdict net_tc_submit_to_rx_queue(uint8_t tc, struct net_pkt *pkt);
++extern enum net_verdict net_tc_submit_to_rx_queue_head(uint8_t tc, struct net_pkt *pkt);
+ extern int net_tc_tx_thread_priority(int tc);
+ extern int net_tc_rx_thread_priority(int tc);
+ static inline bool net_tc_tx_is_immediate(int tc, int prio)
+diff --git a/subsys/net/ip/net_tc.c b/subsys/net/ip/net_tc.c
+index 9bd69ca3964..fcd6a3b3638 100644
+--- a/subsys/net/ip/net_tc.c
++++ b/subsys/net/ip/net_tc.c
+@@ -113,6 +113,29 @@ enum net_verdict net_tc_submit_to_rx_queue(uint8_t tc, struct net_pkt *pkt)
+ #endif
+ }
+ 
++enum net_verdict net_tc_submit_to_rx_queue_head(uint8_t tc, struct net_pkt *pkt)
++{
++#if NET_TC_RX_COUNT > 0
++	net_pkt_set_rx_stats_tick(pkt, k_cycle_get_32());
++
++#if NET_TC_RX_EFFECTIVE_COUNT > 1
++	/* The caller is the RX thread that takes from this queue when the traffic
++	 * classes agree, so waiting for a slot here could not be answered.
++	 */
++	if (k_sem_take(&rx_classes[tc].fifo_slot, K_NO_WAIT) != 0) {
++		return NET_DROP;
++	}
++#endif
++
++	k_queue_prepend(&rx_classes[tc].fifo._queue, pkt);
++	return NET_OK;
++#else
++	ARG_UNUSED(tc);
++	ARG_UNUSED(pkt);
++	return NET_DROP;
++#endif
++}
++
+ int net_tx_priority2tc(enum net_priority prio)
+ {
+ #if NET_TC_TX_COUNT > 0

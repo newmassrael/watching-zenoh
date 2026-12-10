@@ -570,6 +570,17 @@ alone_on_starve = "retry"
 alone_starve_backoff = "15m"
 alone_starve_cycles = 4
 
+# THE MCU SPEED MATRIX (docs/mcu-speed-matrix.md): `bx --command mcu-speed`, the default matrix on the one board.
+# Its held figures are the emulator's instruction counts and memory, which a neighbour does not move, but every
+# cell's samples cross the host's router and the emulator's user network in real time, and a cell that lost them
+# is attributed by the files the run leaves beside its result: each cell's console, probe, QEMU stderr and dump of
+# the guest's link, the router's log and cells.jsonl. They are written under the slot, which the next run on that
+# machine takes, so `artifacts` brings the run's directory back (bx RFC 0008, 4.7); a call through ad hoc words
+# (`bx -- bash scripts/mcu-speed.sh ...`) asks for it with `--artifact target/mcu-speed/runs`.
+[commands.mcu-speed]
+run = "bash scripts/mcu-speed.sh --board mps2/an385 --qemu-machine mps2-an385 --reps 3"
+artifacts = ["target/mcu-speed/runs", "target/mcu-speed/last-run"]
+
 # THE HOST'S MULTICAST GROUP TESTS, each a group joined on the machine's own sockets and sent to with
 # loopback on: they mean something only on a machine whose joined socket gets that datagram back, which
 # a route does not decide (a firewall's input rules dropped it on a workstation with the route), so each

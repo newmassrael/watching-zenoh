@@ -624,7 +624,7 @@ What this reads:
 
 ### 8.4 D1.5c c4: Leader/Followers on the reader's seat
 
-Ruled 2026-12-03 (coordinator) before the code of the step, on c3. The step is the
+Ruled 2026-12-03 under the owner's delegation, before the code of the step, on c3. The step is the
 `concurrent-reads` form of 4.1, built on the one reader's seat (D6, `engine/seat.rs`) and on
 nothing beside it.
 

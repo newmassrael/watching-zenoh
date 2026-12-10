@@ -9,7 +9,7 @@
 // It uses only the zenoh-pico C API the upstream examples use, so the SAME source is built once against
 // zenoh-pico and once against libwz_capi_pico (scripts/pico-compare.sh nodrop).
 //
-//   paced_pub -m peer (-e ENDPOINT | -l ENDPOINT) -s SIZE -r RATE -t SECONDS [-k KEY] [-b] [-d] [-u] [-a START|-]
+//   paced_pub -m peer (-e ENDPOINT | -l ENDPOINT) -s SIZE -r RATE -t SECONDS [-k KEY] [-b] [-d] [-u] [-x] [-a START|-]
 //             [-M SECONDS]
 //
 // The first put waits until the publisher's matching status says a subscriber is known (bench_api.h,
@@ -46,6 +46,10 @@
 // no window, given once the subscriber said it heard this publisher on a group.
 // -g then keeps the session open past the subscriber's window. A RATE of 0 puts nothing for SECONDS: the idle run.
 //
+// With -x a SIGTERM or SIGINT ends the run at the next slot and the last line is still printed, followed by
+// ` stopped_by=signal`: a caller that stops the publisher when its subscriber is done (scripts/host-bench/mcu_speed.py)
+// then reads what it sent. Without it the signal's default ends the process and nothing is printed.
+//
 // Two switches exist to tell where a loss at the end of a run comes from, and are off in a measurement:
 // -g MS waits that long after the last put before anything is closed, and -n leaves the publisher to the
 // session's close instead of dropping it first (a dropped publisher sends the undeclare of its key).
@@ -59,6 +63,7 @@
 // With -u the publisher's reliability is best effort, so a sample larger than a batch reaches its
 // subscriber in best-effort fragments; without it, reliable ones. The option is the unstable API's, and a
 // build without Z_FEATURE_UNSTABLE_API refuses -u rather than publish reliable under its name.
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -74,6 +79,13 @@
 static void free_with_context(void *ptr, void *context) {
     (void)context;
     z_free(ptr);
+}
+
+static volatile sig_atomic_t stop_requested = 0;
+
+static void on_stop(int signo) {
+    (void)signo;
+    stop_requested = 1;
 }
 
 int main(int argc, char **argv) {
@@ -93,14 +105,18 @@ int main(int argc, char **argv) {
     int at_once = 0;
     unsigned match_s = 10;
     int on_group = 0;
+    int stop_on_signal = 0;
 
     z_owned_config_t config;
     z_config_default(&config);
     int opt;
-    while ((opt = getopt(argc, argv, "k:e:l:m:s:r:t:g:a:M:bdwnu")) != -1) {
+    while ((opt = getopt(argc, argv, "k:e:l:m:s:r:t:g:a:M:bdwnux")) != -1) {
         switch (opt) {
             case 'u':
                 best_effort = 1;
+                break;
+            case 'x':
+                stop_on_signal = 1;
                 break;
             case 'a':
                 if (bench_start_is_input(optarg)) {
@@ -155,9 +171,18 @@ int main(int argc, char **argv) {
                 seconds = (unsigned)strtoul(optarg, NULL, 10);
                 break;
             default:
-                fprintf(stderr, "usage: paced_pub -m peer (-e ENDPOINT | -l ENDPOINT) -s SIZE -r RATE -t SECONDS [-k KEY] [-b] [-d] [-w] [-g MS] [-n] [-u] [-a START|-] [-M SECONDS]\n");
+                fprintf(stderr, "usage: paced_pub -m peer (-e ENDPOINT | -l ENDPOINT) -s SIZE -r RATE -t SECONDS [-k KEY] [-b] [-d] [-w] [-g MS] [-n] [-u] [-x] [-a START|-] [-M SECONDS]\n");
                 return 2;
         }
+    }
+
+    if (stop_on_signal) {
+        struct sigaction action;
+        memset(&action, 0, sizeof action);
+        action.sa_handler = on_stop;
+        sigemptyset(&action.sa_mask);
+        sigaction(SIGTERM, &action, NULL);
+        sigaction(SIGINT, &action, NULL);
     }
 
     z_owned_session_t s;
@@ -239,9 +264,9 @@ int main(int argc, char **argv) {
     uint64_t end = t0;
     for (;;) {
         uint64_t target = t0 + slot * slot_ns;
-        if (target >= t0 + run_ns) break;
+        if (target >= t0 + run_ns || stop_requested) break;
         uint64_t now;
-        while ((now = bench_now_ns()) < target) {
+        while ((now = bench_now_ns()) < target && !stop_requested) {
             // With -w the wait sleeps until 50 microseconds before the slot and spins only for those,
             // so the CPU the process is charged is the library's and not the pacer's.
             if (sleep_wait && target - now > 100000ULL) {
@@ -274,6 +299,7 @@ int main(int argc, char **argv) {
     printf("paced_pub sent=%lu failed=%lu elapsed_s=%.3f late_slots=%lu", sent, failed, (double)(end - t0) / 1e9,
            late);
     if (start_ns != 0 && !at_once) printf(" open_lead_ms=%llu", (unsigned long long)((start_ns - opened_ns) / 1000000ULL));
+    if (stop_requested) printf(" stopped_by=signal");
     printf("\n");
     fflush(stdout);
 

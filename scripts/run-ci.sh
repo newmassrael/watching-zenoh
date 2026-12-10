@@ -3692,6 +3692,9 @@ layer_c0_test_discipline() {
     # The landing flow's phases and the hooks' sections, read from the queue's log and from bash's
     # trace by hand around a change to the flow; its selftest holds the arithmetic on a fixture log.
     _runci_leg land_flow_stats.selftest -- python3 scripts/lib/land_flow_stats.py --selftest
+    # What scripts/land.sh says before it submits: an item's conflict with main or with an item
+    # ahead, and a merge gate 0m refuses, on fixture repositories with a queue of literals.
+    _runci_leg land_preflight.selftest -- python3 scripts/lib/land_preflight.py --selftest
     _runci_leg message_catalog.selftest -- python3 scripts/lib/message_catalog.py --selftest
     _runci_leg message_catalog_map.selftest -- python3 scripts/lib/message_catalog_map.py --selftest
     # What the pre-push hook's opt-in sweep ran and no lane did, until the owner decision of
@@ -4036,6 +4039,11 @@ layer_c0_test_discipline() {
     # The one count of every Python pool's workers, the rule of the Rust tools' wz_corpus::jobs:
     # the selftest's table is that rule's test's. A read of its own variables.
     _runci_leg jobs.selftest -- python3 scripts/lib/jobs.py --selftest
+    # The patch queue over the pinned Zephyr tree (deploy/zephyr-patches): the selftest builds the pin
+    # with fixture queues from repositories of its own; the check holds each patch's trailers to the
+    # pin and the queue's numbering. A text read.
+    _runci_leg zephyr_patch_queue.selftest -- python3 scripts/lib/zephyr_patch_queue.py --selftest
+    _runci_leg zephyr_patch_queue --after zephyr_patch_queue.selftest -- python3 scripts/lib/zephyr_patch_queue.py --check
     # The expected time of the units verify-once --plan prints, by bx's own model of its timings;
     # the selftest is bx's cases of that model, on fixture rows.
     _runci_leg unit_times.selftest -- python3 scripts/lib/unit_times.py --selftest
@@ -29453,7 +29461,7 @@ layer_qzp_pico_abi_mcu_image() {
     fi
 
     # One receiving cell's command line (`cell_args` of mcu_speed.py: the locator, the workload, the
-    # size, the window, the warm-up and the unused timeout), over the matrix's guest MAC. The image
+    # size, the window, the warm-up and the hold switch, off), over the matrix's guest MAC. The image
     # opens its session up to thirty times a second apart, so the backstop leaves room for all of them.
     # Both console patterns end in `[[:space:]]*$` because QEMU's serial console writes CRLF.
     timeout 300 scripts/qemu-arm.sh -machine mps2-an385 -cpu cortex-m3 -nographic -monitor none \

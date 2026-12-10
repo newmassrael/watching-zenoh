@@ -5112,6 +5112,146 @@
         "S2-0 level-triggered declaration writer on top of this.",
         "SL form test listen_host.rs:1312 place_tries is pre-existing."
       ]
+    },
+    "Round 5022": {
+      "decision_summary": "- MCU cells are judged by RAM (static outside noinit plus heap peak).\n- Each image adds a worst-cell RAM row and a hold row where both keep\n  the same promise.",
+      "changes_bullets": [
+        "73e43a6c8a fix(mcu-speed): Build the selftest's hold cells with tupl",
+        "47dc99720f feat(mcu-speed): Read both libraries' RAM under the same",
+        "ef2ebdbc9a fix(mcu-speed): Hold each image's RAM, statics and heap,",
+        "86a081cecd test(mcu-speed): Hold the image's RAM, not where its heap"
+      ],
+      "verification_bullets": [
+        "mcu_speed selftest 99/99, with the P1 static-storage red case.",
+        "Static gates pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Image and hold rows are null until a measurement fills them.",
+        "P1 static storage, MTU-sized send slots and the lock table follow."
+      ]
+    },
+    "Round 5023": {
+      "decision_summary": "- The coop listen-host test counts a put's shared place in every form.",
+      "changes_bullets": [
+        "e68a19ba75 test(coop): Count the shared place a put's leg holds in every form"
+      ],
+      "verification_bullets": [
+        "Send-lock form: bx check --tests and clippy --all-targets pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5024": {
+      "decision_summary": "- An MCU cell whose samples are invalid is retried, then NOT-MEASURED.\n- Zephyr reassembly patch: a reassembled datagram joins the RX head.",
+      "changes_bullets": [
+        "eb61ca8cb6 feat(mcu-speed): Fill the frag cells' rows from run 20261",
+        "0417e0183e test(mcu-speed): Judge the retried cell by the row the ga",
+        "1b2a636b7d fix(mcu-speed): Run again a repetition the emulator did n",
+        "2e123a81d9 test(mcu-speed): Run a repetition the emulator did not ca",
+        "dd9e60233a docs(mcu-speed): State the fragmenting cells' sample coun",
+        "ad30e1e5e3 docs(mcu-speed): Record the fragmenting cells with the th",
+        "9966eaee21 fix(zephyr): Deliver a reassembled datagram where its las",
+        "11a161c35f fix(zephyr): Name a patched tree entry by its layout too",
+        "75f1001175 fix(zephyr): Put the patched tree in a west workspace of",
+        "36163a0d0d fix(zephyr): Build the patched tree beside the shared pin",
+        "a6107c1d4d docs(mcu-speed): Attribute the frag and burst losses to t",
+        "965f12908e feat(zephyr): Carry fixes to the pinned tree as a patch q",
+        "7c5501970e fix(mcu-speed): Read a put loop's delivery at the image's",
+        "4cfde48d77 feat(mcu-speed): Count each layer a cell's samples cross",
+        "ea7aa6bc72 fix(mcu-speed): Judge a lost reference only beside a meas",
+        "7675d0bce5 fix(session-core): Copy a forwarded reply without the all",
+        "b49dbfdc4c fix(storage-host): Take an encoding's schema as a byte ru",
+        "a105398608 fix(e2e): Log a reply's byte run in the GET probes",
+        "418cd3977c test: Read a reply's byte run where the tests took a slic",
+        "041ca038e0 fix(storage-host): Answer a Put lent as a byte run in its"
+      ],
+      "verification_bullets": [
+        "mcu_speed selftest 106/106; gate run 132/132 cells measured.",
+        "check-table: 94 rows filled."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "31 rows behind pico stay debt-mcu-speed-behind-pico."
+      ]
+    },
+    "Round 5025": {
+      "decision_summary": "- An ABI approver is a role: the owner or the owner's delegate.\n- Revisions 41 and 44 are restated by correction records, not edits.",
+      "changes_bullets": [
+        "2ee4a8c283 docs(abi): Name the approvers of revisions 41 and 44 by r",
+        "1f3e17ee05 fix(abi): Hold every ABI approver to a role, never a sess"
+      ],
+      "verification_bullets": [
+        "abi_register selftest 180/180; baseline gate selftest passes.",
+        "With the new checks off, 9 register and 2 baseline arms go red.",
+        "abi_register --check and capi_abi_baseline_gate --check pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The --restate subprocess path first runs in this landing filing.",
+        "Unlanded branches with a non-role approved_by are refused after this."
+      ]
+    },
+    "Round 5026": {
+      "decision_summary": "- The hold cell's tie to arm W's held limits is asserted in arm W's build only.",
+      "changes_bullets": [
+        "db9a73c329 fix(mcu-speed): Assert the hold limits in arm W only"
+      ],
+      "verification_bullets": [
+        "The arm P image of the MCU matrix failed the assert at 37fa21ff48 (both arms read Kconfig.limits)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5027": {
+      "decision_summary": "- A get owes every leg in its first hold; one place reads its end.\n- Measured: the twin's text is 185 B smaller; coop cells build no get.",
+      "changes_bullets": [
+        "dd9e9aaefb docs(size): Attribute G1's measured size and estimate G2",
+        "f476c03ca1 refactor(get): Owe every leg of a get in the issue's firs",
+        "abe0f2d289 test(get): Pin a get that stands through a hand-out insid",
+        "8658a2fdf3 docs(size): Answer G1's three questions from the issue's",
+        "bc79a0aec5 docs(size): Design the get's life as one row and one end"
+      ],
+      "verification_bullets": [
+        "size_ledger_gate --measure base and head: three coop cases identical, pico-api-coop-nostd total 580,290 -> 580,105.",
+        "session-core get tests 109; coop get tests 137, 58 and 81; clippy."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "G1b one leg-result record, G2 settle_leg, G3 one end walk (twin only).",
+        "Failing no-default form test without declaration-refusal-excludes."
+      ]
+    },
+    "Round 5028": {
+      "decision_summary": "- land.sh says an item's conflicts with main and with the items ahead of it, and gate 0m's verdict, before it submits.",
+      "changes_bullets": [
+        "fbb950b533 feat(land): Say an item's conflicts before it is submitted"
+      ],
+      "verification_bullets": [
+        "land_preflight --selftest 21 cases; --check on the live queue took 34 s with selftest and found no conflict."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "bx RFC 0103 takes submit-time and while-waiting conflict checks; land.sh moves to it when it lands."
+      ]
     }
   },
   "inventory_entries": {

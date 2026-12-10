@@ -204,10 +204,13 @@ P's is what one cell used. Two readings put them on one footing:
    cell's: zenoh-pico's pool must hold the fragmenting cell's 12,344 whatever cell runs. A row per
    image (`<threads>/image/ram_bytes`, the largest heap of the image's cells) is that need; the
    per-cell rows stay, read and not held. Today 2.71 (st) and 2.71 (mt).
-2. **The same promise.** A workload `hold` in which the program holds the preset's held values at
-   their bounds at once (128 payloads of 48 bytes, 8 of 1,024, 4 of the largest message with a key,
-   5 kept samples, a config) while a fragmented message of each reliability is rejoined: each arm's
-   RAM for the same contract. Arm P then holds each payload with its allocations' heads and counts
+2. **The same promise.** A workload `hold` in which the program holds the preset's payload pools at
+   their bounds at once (128 payloads of 48 bytes, 8 of 1,024, 4 of 4,096) and a config besides the
+   open's while reliable fragmented messages are rejoined: each arm's RAM for the same contract. It
+   keeps no sample, since a kept sample's payload takes a block of the same pools, and rejoins one
+   reliability, since zenoh-pico frees a reliability's buffer when its message is whole and two
+   publishers' chains do not reliably overlap on the link; arm W's reservation for the second
+   reliability stays in its figure as a price of the contract (3.1). Arm P then holds each payload with its allocations' heads and counts
    (est. 36,000 to 41,000 for the payloads, 8,192 for the two reassembly buffers); arm W holds what
    it held before. Est. W/P 1.12 to 1.20 today, 0.97 to 1.07 after H4, H5 and T1 to T4. This is where the
    two storage structures are compared like for like.
