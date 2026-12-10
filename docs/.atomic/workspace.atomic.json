@@ -6110,6 +6110,24 @@
       "carry_forward_bullets": [
         "The large client bodies (dispatch_datagram, look, name_key) are read next (lane sessionsback)."
       ]
+    },
+    "Round 5080": {
+      "decision_summary": "- The runtime-read gate runs in Layer C0, and the test lane C1ay runs as one unit per leg, each keyed by the crate closure its cargo call tests.",
+      "changes_bullets": [
+        "7e4365593c build(ci): wire runtime_read_gate into C0",
+        "4819c5b84c feat(lane-digest): split the test lane C1ay into its legs",
+        "262ce46c86 docs(design): E1 and the C0 wiring",
+        "f646f14f05 merge of origin/main, conflicts none"
+      ],
+      "verification_bullets": [
+        "lane_digest --selftest 326 (new case red first), runci_plan --selftest 71 and --check OK, wz-plan digest_a_ 15 by bx, clippy wz-plan rc 0; 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Other test lanes join LEG_PARTED one at a time (lane testenv)."
+      ]
     }
   },
   "inventory_entries": {
