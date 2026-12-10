@@ -449,10 +449,9 @@ fn run(args: Args) -> i32 {
         host_slot_node_glue::control::host_node(&NODE.peers),
         own_zid,
     );
-    let mut app = app;
     // The line a lab (or a person at the console) waits for, once the node is built: who it claims
-    // to be and the router it dials.
-    node.run(&mut Port::new(), &mut app, |_, zid_hex| {
+    // to be and the router it dials. The application is moved into the run, which lends it.
+    node.run(&mut Port::new(), &mut { app }, |_, zid_hex| {
         // The router is a `Locator`, which is printed through its `Display`: the host has no
         // image size to keep, so this line is the one that does not go through the port's parts.
         match &args.router {
