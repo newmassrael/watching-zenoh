@@ -877,6 +877,18 @@ cases = ["*"]
 owner = "ltx"
 
 [[step]]
+id = "drv-F1"
+title = "a socket read as its one type where the place names one"
+design = "docs/size/steps/fixed-socket-calls.md"
+section = "2"
+status = "branch"
+branch = "sessionsback-1210"
+families = ["links"]
+cases = ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
+owner = "sessionsback"
+estimate = [600, 1500]
+
+[[step]]
 id = "e2d-T2-3"
 title = "a placed link's parts hold its session half, end and handle as fields"
 design = "docs/design/e2d-face-site-steps.md"
@@ -1429,6 +1441,10 @@ about = "B1: the read turn, read against zenoh-pico's read task"
 [[document]]
 path = "docs/size/steps/codec-parity.md"
 about = "Codec parity: the codec job at zenoh-pico's bytes"
+
+[[document]]
+path = "docs/size/steps/fixed-socket-calls.md"
+about = "a socket read as its one type where the place names one, with no table between"
 
 [[document]]
 path = "docs/size/steps/get-one-life.md"
