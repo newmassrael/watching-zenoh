@@ -114,7 +114,10 @@ The unwinding CONTINUATIONS are not entries and are not followed: `_Unwind_Resum
 `core::panicking::panic_cannot_unwind` and `panic_in_cleanup` (the abort a landing pad of an
 `extern "C"` function calls when an unwind reaches it), and the catch side of `catch_unwind`
 (`do_catch`, `cleanup`, `__rust_panic_cleanup`). Each runs only while a panic is already
-unwinding, so it is reached only where a panic entry is, and that entry is what is counted. The
+unwinding, so it is reached only where a panic entry is, and that entry is what is counted. So is
+what the catch side hands back: a call through the vtable a continuation returned in `%rax` or
+`%rdx` (the caught payload's drop, `call *%r` after `mov OFF(%b),%r` or `call *OFF(%b)`, `%b`
+that register through copies alone, in one block) is not read as an indirect call. The
 one way around that is an exception of another language thrown through a C callback, which is
 undefined behaviour of the C program and not read here.
 
@@ -183,7 +186,7 @@ import subprocess
 import sys
 import tempfile
 from collections import deque
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -616,6 +619,49 @@ def _table_word(insns: list[tuple[int, str]], k: int, op: str, starts: set[int])
     return None if base is None else base + int(load.group(1) or "0", 16)
 
 
+def _after_catch(insns: list[tuple[int, str]], k: int, op: str, starts: set[int],
+                 called: Callable[[str], str | None]) -> bool:
+    """Whether the indirect call at `k` calls through the vtable the catch side of `catch_unwind`
+    handed back (module doc, "Panic entries, end entries, and what is neither"): `call *%r` after
+    `mov OFF(%b),%r`, or `call *OFF(%b)`, where `%b` holds, through register copies alone, the
+    `%rax` or `%rdx` of a call to a continuation, in one block. `called` names a call's callee."""
+    reg = _REG_JMP.match(op)
+    slot = _SLOT_CALL.match(op)
+    if reg is not None:
+        found = _definition(insns, k, _REGISTER.get(reg.group(1)), starts)
+        load = _LOAD.match(found[1]) if found is not None else None
+        if found is None or load is None:
+            return False
+        base, at = _REGISTER.get(load.group(2)), found[0]
+    elif slot is not None:
+        base, at = _REGISTER.get(slot.group(2)), k
+    else:
+        return False
+    for j in range(at - 1, max(-1, at - 24), -1):
+        if base is None or any(insns[i][0] in starts for i in range(j + 1, at + 1)):
+            return False
+        text = re.sub(r"\s+#.*$", "", _PREFIX.sub("", insns[j][1])).strip()
+        mnem, _, rest = text.partition(" ")
+        if mnem.startswith("call"):
+            name = called(insns[j][1])
+            return name is not None and is_continuation(name) and base in ("rax", "rdx")
+        if _IMPLICIT.fullmatch(mnem):
+            return False
+        if base not in {_REGISTER.get(r) for r in _OPERAND_REG.findall(rest)}:
+            continue
+        if mnem.startswith(("cmp", "test", "push")) or mnem in ("bt", "btl", "btq"):
+            continue
+        ops = _operands(rest)
+        dst = re.fullmatch(r"%(\w+)", ops[-1]) if ops else None
+        if dst is None or _REGISTER.get(dst.group(1)) != base:
+            continue
+        src = re.fullmatch(r"%(\w+)", ops[0]) if len(ops) == 2 and mnem in ("mov", "movq") else None
+        if src is None:
+            return False
+        base = _REGISTER.get(src.group(1))
+    return False
+
+
 def _slot_of(op: str) -> int | None:
     """The offset of a slot-form call (`call *OFF(%r)`, `%r` no stack register), None for any other
     form: through a register, an indexed operand, the stack or a writable static."""
@@ -674,6 +720,24 @@ def build_graph(image: Image) -> Graph:
         f = function_at(held)
         return None if f is None else f.start
 
+    def callee_name(raw: str) -> str | None:
+        """The function a direct call or a call through a GOT slot calls, by name."""
+        text = _PREFIX.sub("", raw)
+        branch = _BRANCH.match(text)
+        if branch is None:
+            return None
+        op = branch.group(2).strip()
+        target: int | str | None = None
+        if op.startswith("*"):
+            comment = _COMMENT.search(text)
+            if _RIP in op and comment is not None:
+                target = image.relocs.get(int(comment.group(1), 16))
+        else:
+            direct = _DIRECT.match(op)
+            target = int(direct.group(1), 16) if direct is not None else None
+        callee = function_at(target) if isinstance(target, int) else None
+        return names[callee.start] if callee is not None else None
+
     named: set[int] = set()  # every data address any instruction names, a bound of the regions
     for i, f in enumerate(funcs):
         end = funcs[i + 1].start if i + 1 < len(funcs) else 1 << 62
@@ -714,6 +778,8 @@ def build_graph(image: Image) -> Graph:
                     called = constant_word(word) if word is not None else None
                     if called is not None:
                         edges.setdefault(f.start, set()).add((called, "call"))
+                        continue
+                    if landings is not None and _after_catch(f.insns, k, op, landings, callee_name):
                         continue
                     unresolved.setdefault(f.start, []).append(addr)
                     indirect.setdefault(f.start, []).append((addr, _slot_of(op)))
@@ -1397,7 +1463,9 @@ def _synthetic(dis: str = _SYNTH_DIS, relocs: str = _SYNTH_RELOCS, sections: str
 # d_const_panic V's 0x20 word; d_joined does as d_const_panic with a jump landing between, and
 # d_clobbered with a call between that the register does not survive; d_kept keeps V in a register
 # a call preserves; d_loaded loads T's second word and calls it; d_tls loads a GOT slot no
-# relocation fills (a TLS offset), next to a slot that holds a function that panics.
+# relocation fills (a TLS offset), next to a slot that holds a function that panics; d_caught calls
+# through the vtable the catch side of `catch_unwind` hands back (a caught payload's drop), through
+# a GOT slot, and d_uncaught does the same after a call to a function of its own.
 _SYNTH_IND_DIS = """
 libb.so:     file format elf64-x86-64
 
@@ -1445,6 +1513,21 @@ Disassembly of section .text:
     10c0:\tmov    0x1f39(%rip),%rax        # 3000 <_GLOBAL_OFFSET_TABLE_>
     10c7:\tmov    %fs:(%rax),%eax
     10cb:\tret
+00000000000010d0 <d_caught>:
+    10d0:\tcall   *0x1f3a(%rip)        # 3010 <_GLOBAL_OFFSET_TABLE_+0x10>
+    10d6:\tmov    %rax,%rbx
+    10d9:\tmov    %rdx,%r14
+    10dc:\tmov    (%r14),%rax
+    10df:\ttest   %rax,%rax
+    10e2:\tmov    %rbx,%rdi
+    10e5:\tcall   *%rax
+    10e7:\tret
+00000000000010f0 <d_uncaught>:
+    10f0:\tcall   1100 <wz_b::t0>
+    10f5:\tmov    %rdx,%r14
+    10f8:\tmov    (%r14),%rax
+    10fb:\tcall   *%rax
+    10fd:\tret
 0000000000001100 <wz_b::t0>:
     1100:\tret
 0000000000001110 <wz_b::t1>:
@@ -1457,6 +1540,8 @@ Disassembly of section .text:
     1140:\tcall   1300 <core::panicking::panic_bounds_check>
 0000000000001150 <wz_b::hand>:
     1150:\tret
+0000000000001160 <std::panicking::catch_unwind::cleanup>:
+    1160:\tret
 0000000000001300 <core::panicking::panic_bounds_check>:
     1300:\tcall   1400 <core::panicking::panic_fmt>
 0000000000001400 <core::panicking::panic_fmt>:
@@ -1480,9 +1565,10 @@ OFFSET           TYPE              VALUE
 0000000000002058 R_X86_64_RELATIVE  *ABS*+0x0000000000001130
 0000000000002060 R_X86_64_RELATIVE  *ABS*+0x0000000000001140
 0000000000003008 R_X86_64_RELATIVE  *ABS*+0x0000000000001140
+0000000000003010 R_X86_64_RELATIVE  *ABS*+0x0000000000001160
 """
 _SYNTH_IND_DOORS = ["d_slot_clean", "d_slot_panic", "d_any", "d_const", "d_const_panic", "d_joined",
-                    "d_clobbered", "d_kept", "d_loaded", "d_tls"]
+                    "d_clobbered", "d_kept", "d_loaded", "d_tls", "d_caught", "d_uncaught"]
 
 
 def _synthetic_indirect(dis: str = _SYNTH_IND_DIS, relocs: str = _SYNTH_IND_RELOCS) -> tuple[Graph, Reading]:
@@ -1697,6 +1783,13 @@ def cmd_selftest() -> int:
                graph.indirect.get(n(door)) == [(n(door) + 0xc, 0x20)]
                and (n("wz_b::m_panic"), "call") not in graph.edges.get(n(door), set()))
     cpuid = _SYNTH_IND_DIS.replace("    1097:\tcall   1100 <wz_b::t0>\n", "    1097:\tcpuid\n")
+    expect("a call through the vtable the catch side of catch_unwind hands back (the caught payload's "
+           "drop) is not read: it runs only once a panic was caught, which its entry counted",
+           n("d_caught") not in graph.indirect and "d_caught" not in reading.indirect_only
+           and "d_caught" not in reading.reaching)
+    expect("CONTROL: the same call after a call of the library's own is indirect",
+           graph.indirect.get(n("d_uncaught")) == [(n("d_uncaught") + 0xb, None)]
+           and "d_uncaught" in reading.indirect_only)
     cpuid_graph, _ = _synthetic_indirect(dis=cpuid)
     expect("CONTROL: an instruction that writes a register it does not name leaves the call indirect",
            (n("wz_b::m_clean"), "call") not in cpuid_graph.edges.get(n("d_kept"), set())

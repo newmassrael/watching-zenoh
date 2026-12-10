@@ -3598,10 +3598,20 @@ pub fn check_keepalive_deadline<R: SessionRuntime, T: TimeSource>(
 ) -> crate::lease::KeepAliveCheckOutcome {
     // `None`: the worker is not running, never started or stopped by the
     // machine's exit from Established.
-    keepalive_deadlines(actions)
+    let outcome = keepalive_deadlines(actions)
         .map_or(crate::lease::KeepAliveCheckOutcome::Inactive, |deadlines| {
             judge_keepalive(actions, now_ms, deadlines)
-        })
+        });
+    // A retraction owed since its link had no room is tried at each turn as well
+    // (`SessionLinkActions::send_owed_retractions`); one still without room stays owed.
+    #[cfg(feature = "session-reconnect")]
+    let _ = actions.send_owed_retractions();
+    // A KeepAlive owed since its link had no room is tried at each turn, not woken for.
+    if actions.send_owed_keep_alive() {
+        crate::lease::KeepAliveCheckOutcome::Emitted
+    } else {
+        outcome
+    }
 }
 
 /// Judge the keepalive of `actions`' link at `now_ms` by the deadlines a reader of its stamps
@@ -3622,21 +3632,30 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
     // The tick ends once: only if it is still the tick the deadlines were read in, in one
     // compare-and-swap of its stamp, so the tokio pacer beside the loop cannot answer it twice.
     let tick_ended = due(deadlines.link) && actions.link.end_keepalive_tick(deadlines.tick, now_ms);
-    if tick_ended
-        && actions
+    if tick_ended {
+        let mut refused = None;
+        let silent = actions
             .link
             .tx
             .transmitted
-            .end_tick(|| actions.send_keep_alive())
-    {
-        emitted = true;
+            .end_tick(|| refused = actions.send_keep_alive().err());
+        // A KeepAlive its link had no room for stays owed to the link's next turn
+        // (`SessionLinkActions::send_owed_keep_alive`); a tick that ends spoken or with one
+        // sent owes none.
+        crate::runtime_cell::FlagCell::store(
+            &actions.link.tx.keep_alive_owed,
+            silent && refused == Some(crate::send_wire_error::SendWireError::NoRoom),
+            core::sync::atomic::Ordering::Relaxed,
+        );
+        emitted = silent && refused.is_none();
     }
     // Each line by its own clock: the companion's keepalive goes when its own
     // deadline passes, whether or not the link's did.
     #[cfg(feature = "link-wire-reports")]
     if due(deadlines.companion) {
-        actions.send_keep_alive_apart(crate::reliability::Reliability::BestEffort);
-        emitted = true;
+        emitted |= actions
+            .send_keep_alive_apart(crate::reliability::Reliability::BestEffort)
+            .is_ok();
     }
     if emitted {
         K::Emitted

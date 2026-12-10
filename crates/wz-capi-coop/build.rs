@@ -42,6 +42,9 @@
 //! form, whose places are flags no thread takes but under the session's lock, and the send-lock
 //! form, whose places a send tries under the session's send lock. A build whose only face is the
 //! dial role's has neither.
+//! A bare put whose plan stands is sent from what the take that found it standing prepared, with
+//! nothing of the session taken but the place it is sent under, as the cfg `wz_prepared_puts`
+//! reads it: where each face's place is apart, and in the send-lock form.
 //! A hold of every face's send place kept across the program's calls (`transmit-hold`) is built,
 //! as the cfg `wz_transmit_hold` reads it, where those places are locks a read task beside the
 //! program's calls waits on: a `threads` build with the face's locks.
@@ -141,6 +144,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_face_joins)");
     println!("cargo:rustc-check-cfg=cfg(wz_joins_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_places)");
+    println!("cargo:rustc-check-cfg=cfg(wz_prepared_puts)");
     println!("cargo:rustc-check-cfg=cfg(wz_atomic_tx)");
     println!("cargo:rustc-check-cfg=cfg(wz_one_send_place)");
     println!("cargo:rustc-check-cfg=cfg(wz_transmit_hold)");
@@ -233,6 +237,12 @@ fn main() {
         } else {
             println!("cargo:rustc-cfg=wz_one_send_place");
         }
+    }
+    // A bare put sent as the take of its plan prepared it, with nothing of the session taken but
+    // the place it is sent under: each face's own, or the session's send lock, which a thread
+    // holds beside the session's lock as zenoh-pico's transmit lock.
+    if face_places || send_lock {
+        println!("cargo:rustc-cfg=wz_prepared_puts");
     }
     // A publish to all of its faces or none promises each face's room under the hold every send on
     // that face is made under, and sends it under its promise: the face's own place where the

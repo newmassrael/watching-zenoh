@@ -182,7 +182,12 @@ impl core::fmt::Display for Refusal {
             Refusal::FacesFull => {
                 f.write_str("the session holds as many faces as max_faces admits")
             }
-            Refusal::TextTooLong => f.write_str("the endpoint is longer than MAX_LOCATOR_LEN"),
+            Refusal::TextTooLong => write!(
+                f,
+                "the endpoint is longer than MAX_LOCATOR_LEN ({} bytes): raise \
+                 CONFIG_WZ_LIMIT_MAX_LOCATOR_LEN",
+                caps::MAX_LOCATOR_LEN
+            ),
             Refusal::GroupEndpoint(why) => write!(f, "{why}"),
             Refusal::GroupCapBeyondTable => write!(
                 f,
@@ -300,8 +305,9 @@ mod tests {
     /// A refusal reads as its endpoint's text, read where it is reported from the config's row it
     /// names, then why: the text cut at the last whole character within a row's length, so one
     /// refused for its length reads as the part a row would hold, and why alone for a refusal that
-    /// names no endpoint. Turned red by a text read past a row's length, a cut inside a character,
-    /// or a separator written where there is no text.
+    /// names no endpoint, and a refusal for its length names the limit to raise. Turned red by a
+    /// text read past a row's length, a cut inside a character, a separator written where there
+    /// is no text, or a refusal that does not name the limit.
     #[test]
     fn a_refusal_reads_as_its_endpoints_text_to_a_rows_length() {
         let row = caps::MAX_LOCATOR_LEN;
@@ -316,7 +322,8 @@ mod tests {
         assert_eq!(
             too_long.reads_as(&long).to_string(),
             std::format!(
-                "{}: the endpoint is longer than MAX_LOCATOR_LEN",
+                "{}: the endpoint is longer than MAX_LOCATOR_LEN ({row} bytes): raise \
+                 CONFIG_WZ_LIMIT_MAX_LOCATOR_LEN",
                 &long[..row.saturating_sub(1)]
             )
         );

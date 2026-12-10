@@ -1868,12 +1868,14 @@ subprofile_c() {
 # what the larger run executed past the smaller one, over the operations it did past the smaller, is what one
 # operation costs. The operations (op_probe.c states each): put (the publisher's), get (the querier's wait for the
 # final notification included) with the queryable that answers it counted in the same runs, declare-sub,
-# declare-pub and declare-qbl (each with its undeclare), open (a session opened and closed) and none, the paced loop
-# alone, whose cost every other operation carries and which the summary takes off the op role ("net"). The peer of
-# every operation but get is count_sub of the same library, listening and not counted. [ops] is a comma list (all
-# of them), [size] the payload of a put and of a reply (8). The counts: PICO_CMP_OPPROF_BASE and
-# PICO_CMP_OPPROF_COUNT (2000 and 12000), PICO_CMP_OPPROF_GET_BASE and _GET_COUNT (200 and 1200),
-# PICO_CMP_OPPROF_OPEN_BASE and _OPEN_COUNT (20 and 120). Each run's span begins at one instant every counted
+# declare-pub and declare-qbl (each with its undeclare), declare-recv (a declaration the session is told, with its
+# undeclaration; THE DECLARATIONS below), open (a session opened and closed) and none, the paced loop alone, whose
+# cost every other paced operation carries and which the summary takes off the op role ("net"; declare-recv runs no
+# loop, so its net is its line). The peer of every operation but get is count_sub of the same library, listening and
+# not counted. [ops] is a comma list (all of them), [size] the payload of a put and of a reply (8). The counts:
+# PICO_CMP_OPPROF_BASE and PICO_CMP_OPPROF_COUNT (2000 and 12000), PICO_CMP_OPPROF_GET_BASE and _GET_COUNT (200 and
+# 1200), PICO_CMP_OPPROF_OPEN_BASE and _OPEN_COUNT (20 and 120), PICO_CMP_OPPROF_DECL_BASE and _DECL_COUNT (16 and
+# 80). Each run's span begins at one instant every counted
 # process is given (-a -, scripts/host-bench/bench_window.h) once each has said it is ready, an event and not a
 # time: the instant is written to their standard input then, so a slow start of a process under valgrind delays
 # the run and cannot make it miss its instant (opprofile_trial). The peer is ready once its entity is declared,
@@ -1909,6 +1911,19 @@ subprofile_c() {
 # hold every answer to one write is NOT-MEASURED) and the querier's socket reads per get (1 through the relay), the
 # turns the line was made of, apart from its instructions. The queryable's sends and its count are unchanged.
 #
+# THE DECLARATIONS. What a session does with a declaration it is told is a cost apart from the operations that
+# make one, and it was mixed into the open: a peer that declared a subscriber told each opened session of it, and
+# whether the session read that before it closed was how the host scheduled the two processes, so the open's line
+# moved by thousands of instructions between runs of one tree. The two are measured apart, each with the other held
+# out. The open's peer declares nothing (count_sub -N 0), so its line is the open alone. declare-recv's peer
+# (count_sub -N 0 -D COUNT) declares COUNT subscribers at the run's instant, each undeclared at once (so no table
+# holds more than one), and then one on KEY/done, which the operation's publisher on that key waits for: the session
+# has then read the whole burst, on one link in order (op_probe.c); its line is one declaration and its
+# undeclaration. Both record the declarations each run received, by the calls of the functions the arm reads one
+# with (opprofile_declare_fns), and a run whose count is not the cell's is NOT-MEASURED: none in either run of the
+# open, two for each declare-recv operation past the smaller run (op_stages.py declares). Left as declares.tsv and in
+# report.txt.
+#
 # THE STAGES. An operation that has rows in scripts/host-bench/op_stages.tsv (the get) has its op role's line cut
 # into stages beside it (opprofile_stages), from the same two callgrind files of each arm: every function's own
 # instructions go to the stage its row names, a shared body's to the stages of its callers, so the stages of an arm
@@ -1923,7 +1938,7 @@ subprofile_c() {
 # thread started in; then each thread's top functions, and the stages of each thread and of all of them as one
 # where the operation has stages. Left as threads-<op>-<arm>.tsv and in report.txt.
 
-OPPROF_OPS=put,get,declare-sub,declare-pub,declare-qbl,open,none
+OPPROF_OPS=put,get,declare-sub,declare-pub,declare-qbl,declare-recv,open,none
 
 # The operations opprofile measures over multicast (PICO_CMP_TRANSPORT): the put the multicast cells of the
 # performance matrix carry, and the paced loop its net is taken from; [ops] unset there means these.
@@ -1987,11 +2002,60 @@ opprofile_thread_turn() {
     esac
 }
 
+# opprofile_declare_fns <variant>: the counter of the declarations one arm's session received (THE DECLARATIONS),
+# as op_stages.py declares takes it: --add and --less, each with the shell pattern over callgrind's names of a
+# function whose calls are added or taken off. zenoh-pico's are the handlers its read hands a subscriber, queryable
+# or token declaration and their undeclarations to, each in another file than its caller, so no inlining folds them
+# away; wz reads every Declare in one out-of-line function, a Final too, so the Final's own reader is taken off.
+# PICO_CMP_OPPROF_DECLARES_ADD_<P|W> and _LESS_<P|W> name others, each a list of patterns split by |.
+opprofile_declare_fns() {
+    local add less pattern list=()
+    case "$1" in
+        P) add="${PICO_CMP_OPPROF_DECLARES_ADD_P:-_z_interest_process_declares|_z_interest_process_undeclares}"
+           less="${PICO_CMP_OPPROF_DECLARES_LESS_P:-}" ;;
+        *) add="${PICO_CMP_OPPROF_DECLARES_ADD_W:-*::network_message::read_declare}"
+           less="${PICO_CMP_OPPROF_DECLARES_LESS_W:-<wz_codecs::decl_final::DeclFinalView>::read_with::<*>}" ;;
+    esac
+    IFS='|' read -r -a list <<<"$add"
+    for pattern in ${list[@]+"${list[@]}"}; do
+        [ -n "$pattern" ] && printf '%s\n%s\n' --add "$pattern"
+    done
+    list=()
+    [ -z "$less" ] || IFS='|' read -r -a list <<<"$less"
+    for pattern in ${list[@]+"${list[@]}"}; do
+        [ -n "$pattern" ] && printf '%s\n%s\n' --less "$pattern"
+    done
+    return 0
+}
+
+# opprofile_declares <op> <variant> <base> <count> <run>: the declarations the op role's two runs of one arm
+# received, judged against the ones the cell made (THE DECLARATIONS): none in either run of the open, whose peer
+# declares nothing, and two for each declare-recv operation past the smaller run, a subscriber and its
+# undeclaration. Appends to <run>/declares.tsv; returns 2 when they are not the cell's or the read was refused,
+# and the cell is not measured.
+opprofile_declares() {
+    local op="$1" variant="$2" base="$3" count="$4" run="$5" rc=0 counter=() expect=(--per-op 0 --fixed 0)
+    local thread=()
+    [ "$op" = declare-recv ] && expect=(--per-op 2)
+    opprofile_separate && thread=(--thread all)
+    mapfile -t counter < <(opprofile_declare_fns "$variant")
+    python3 -I "$root/scripts/host-bench/op_stages.py" declares --run "$run" --op "$op" --arm "$variant" \
+        --base "$base" --count "$count" "${expect[@]}" ${counter[@]+"${counter[@]}"} ${thread[@]+"${thread[@]}"} \
+        --tsv "$run/declares.tsv" 2>&1 || rc=$?
+    case "$rc" in
+        0) return 0 ;;
+        1) echo "  op=$op arm=$variant: NOT-MEASURED, its runs did not receive the declarations the cell made" ;;
+        *) echo "  op=$op arm=$variant: NOT-MEASURED, op_stages.py declares exit $rc (2: refused)" ;;
+    esac
+    return 2
+}
+
 # opprofile_counts <op>: the smaller and the larger count of <op>.
 opprofile_counts() {
     case "$1" in
         get) echo "${PICO_CMP_OPPROF_GET_BASE:-200} ${PICO_CMP_OPPROF_GET_COUNT:-1200}" ;;
         open) echo "${PICO_CMP_OPPROF_OPEN_BASE:-20} ${PICO_CMP_OPPROF_OPEN_COUNT:-120}" ;;
+        declare-recv) echo "${PICO_CMP_OPPROF_DECL_BASE:-16} ${PICO_CMP_OPPROF_DECL_COUNT:-80}" ;;
         *) echo "${PICO_CMP_OPPROF_BASE:-2000} ${PICO_CMP_OPPROF_COUNT:-12000}" ;;
     esac
 }
@@ -2001,11 +2065,14 @@ opprofile_counts() {
 # window around the span, for get; count_sub, not counted, for the others. The run starts on readiness
 # (bench_launch_ready), not by a time set in advance that a slow host can outrun:
 #   * the peer listens on a port of bench_port and says it is ready once its entity is declared (the queryable,
-#     or count_sub's subscriber); for get the relay then listens on a port the system gives it (opprofile_relay);
+#     or count_sub's subscriber; for open and declare-recv it declares none, and for declare-recv its key
+#     expression, THE DECLARATIONS above); for get the relay then listens on a port the system gives it
+#     (opprofile_relay);
 #   * op_probe, connected to the relay for get and to the peer for the others, says it is ready once its session
-#     knows the peer's entity: a get's querier, a put's publisher or, for the others but open, a publisher
-#     declared for the purpose finds it by its matching status (op_probe.c), and on a group count_sub says it
-#     heard op_probe's session (bench_heard);
+#     knows the peer's entity: a get's querier, a put's publisher or, for the others but open and declare-recv, a
+#     publisher declared for the purpose finds it by its matching status (op_probe.c); declare-recv once its
+#     publisher on KEY/done waits with nothing matched; and on a group count_sub says it heard op_probe's session
+#     (bench_heard);
 #   * then the start instant is taken <guard> ms plus PICO_CMP_OPPROF_START_MS (2000) from then and written to
 #     both processes' standard input (bench_gate), so that the peer's window, which opens <guard> ms before the
 #     instant, opens after every process was ready.
@@ -2020,8 +2087,12 @@ opprofile_trial() {
     local op="$1" variant="$2" count="$3" size="$4" seconds="$5" guard="$6" stem="$7"
     local ready="${PICO_CMP_OPPROF_READY_S:-60}" start_ms="${PICO_CMP_OPPROF_START_MS:-2000}"
     local tries="${PICO_CMP_OPPROF_TRIES:-3}" try port peer probe start life why said peer_gate probe_gate
-    local send_end=() threads=()
+    local send_end=() threads=() peer_args=()
     opprofile_separate && threads=(--separate-threads=yes)
+    case "$op" in
+        open) peer_args=(-N 0) ;;
+        declare-recv) peer_args=(-N 0 -D "$count") ;;
+    esac
     # What a process of the run may live at most, the readiness bounds included: a bound for timeout(1) only.
     life=$((2 * ready + seconds + (start_ms + 3 * guard) / 1000 + 150))
     for try in $(seq 1 "$tries"); do
@@ -2041,7 +2112,7 @@ opprofile_trial() {
         else
             # count_sub is not counted; its window around the span is two stores.
             compose "$variant" "$sub_cpus" timeout "$life" "$out/bin/count_sub_$variant" -m peer "${LISTEN_END[@]}" \
-                -a - -t "$seconds" -g "$guard"
+                ${peer_args[@]+"${peer_args[@]}"} -a - -t "$seconds" -g "$guard"
             bench_launch_ready "the peer on ${LISTEN_END[1]}" "$stem.peer" "$ready" || why="$BENCH_WHY"
         fi
         peer="$BENCH_PID"
@@ -2315,6 +2386,9 @@ opprofile_arm() {
         opprofile_relay_ok "$variant" "$lo" "$base" "$done_lo" || return 2
         opprofile_relay_ok "$variant" "$hi" "$count" "$done_hi" || return 2
     fi
+    if [ "$op" = open ] || [ "$op" = declare-recv ]; then
+        opprofile_declares "$op" "$variant" "$base" "$count" "$run" || return 2
+    fi
     opprofile_role "$op" "$variant" "$lo" "$hi" $((done_hi - done_lo)) "$base" "$count" "$run" || status=2
     if [ "$op" = get ]; then
         opprofile_reads "$variant" "$lo" "$hi" "$base" "$count" $((done_hi - done_lo))
@@ -2358,7 +2432,8 @@ opprofile_stages() {
 }
 
 # opprofile_summary <per-op.tsv>: each operation's instructions for P and W, W over P, and net: for the op role
-# its figure less the paced loop's (op=none, of the same arm), for the peer role the larger run past the idle run.
+# its figure less the paced loop's (op=none, of the same arm), or the figure itself for an operation that runs no
+# loop (declare-recv), for the peer role the larger run past the idle run.
 opprofile_summary() {
     python3 -I - "$1" <<'PY'
 import sys
@@ -2368,6 +2443,8 @@ for line in open(sys.argv[1], encoding="utf-8"):
     op, arm, role, per, net = line.rstrip("\n").split("\t")
     rows[(op, role, arm)] = (float(per), None if net == "-" else float(net))
 loop = {arm: rows[("none", "op", arm)][0] if ("none", "op", arm) in rows else None for arm in "PW"}
+# The operations op_probe does without the paced loop, so nothing of the loop's is in their figure.
+UNPACED = {"declare-recv"}
 
 
 def show(value, width):
@@ -2378,8 +2455,8 @@ def ratio(a, b, width):
     return f"{b / a:>{width}.2f}" if a and b is not None else f"{'-':>{width}}"
 
 
-print("  summary, Ir per operation (net: the op role less the paced loop, op=none, of the same arm; the peer role")
-print("  the larger run past the idle run of the same window):")
+print("  summary, Ir per operation (net: the op role less the paced loop, op=none, of the same arm, declare-recv")
+print("  running none; the peer role the larger run past the idle run of the same window):")
 print(f"    {'operation':<16} {'role':<5} {'P':>12} {'W':>12} {'W/P':>7} {'P net':>12} {'W net':>12} {'W/P net':>8}")
 for op, role in sorted({(op, role) for op, role, _ in rows}):
     if op == "none":
@@ -2388,7 +2465,9 @@ for op, role in sorted({(op, role) for op, role, _ in rows}):
     for arm in "PW":
         value, over_idle = rows.get((op, role, arm), (None, None))
         per[arm] = value
-        if role == "op":
+        if role == "op" and op in UNPACED:
+            net[arm] = value
+        elif role == "op":
             net[arm] = value - loop[arm] if value is not None and loop[arm] is not None else None
         else:
             net[arm] = over_idle
@@ -2451,6 +2530,7 @@ opprofile() {
         for op in "${list[@]}"; do
             echo "counts $op=$(opprofile_counts "$op")"
         done
+        echo "declares_P=$(opprofile_declare_fns P | paste -sd ' ') declares_W=$(opprofile_declare_fns W | paste -sd ' ')"
         echo "op_cpus=$pub_cpus peer_cpus=$sub_cpus wz_env=${wz_env:-none}"
         echo "layout=$layout_json"
         echo "pico_lib=$pico_lib"

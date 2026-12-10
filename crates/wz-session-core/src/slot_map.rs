@@ -250,6 +250,23 @@ impl Slots<'_> {
         let (at, generation) = Core::nth_live(self.meta, rank)?;
         Handle::<()>::at(at, generation).map(Handle::to_bits)
     }
+
+    /// How many slots the table has, free ones among them: the places [`Self::live_at`] reads.
+    pub fn places(self) -> usize {
+        self.meta.len()
+    }
+
+    /// The bits of the handle of the live row in the slot at `place`, `None` for a slot that
+    /// holds none. A slot keeps its place while the rows of other slots come and go, where a
+    /// rank ([`Self::nth_live`]) moves with each row before it, so a walk stopped at a place
+    /// goes on from the same row.
+    pub fn live_at(self, place: usize) -> Option<NonZeroU32> {
+        let slot = self.meta.get(place)?;
+        if slot.state != State::Live {
+            return None;
+        }
+        Handle::<()>::at(place, slot.generation).map(Handle::to_bits)
+    }
 }
 
 /// A row pinned by a call of what it owns: handed back to [`SlotsMut::unpin`] when the call has

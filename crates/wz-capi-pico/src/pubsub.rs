@@ -50,7 +50,7 @@ use crate::door_links::{DoorLinks, DoorRetry};
 use crate::encoding::OwnedEncoding;
 use crate::ffi::{guarded, CClosure as FfiClosure};
 use crate::keyexpr::{declared_of, keyexpr_str, wire_key_of, DeclaredKeyexpr};
-use crate::option_defaults::{preset, write_defaults, Defaults, Preset};
+use crate::option_defaults::{image, preset, write_defaults, Defaults, Preset};
 use crate::option_fields::{field, field_at, unstable_option_fields};
 use crate::publication::WriteStatements;
 use crate::result::{
@@ -1276,8 +1276,6 @@ mod session_timestamp_tests {
 /// the advanced plane's in a build with `advanced-node-clock`.
 #[cfg(all(test, feature = "advanced", feature = "advanced-node-clock"))]
 mod one_session_time_tests {
-    use alloc::vec::Vec;
-
     use wz_node_time::node_clock::{NodeHlc, NodeHlcRef, TimestampingEnabled};
     use wz_session_core::epoch::{EpochSource, EpochUnavailable, SinceEpoch};
     use wz_session_core::ntp64::Ntp64;
@@ -1415,47 +1413,56 @@ mod one_session_time_tests {
         assert_eq!(d1, p1 + 1);
     }
 
-    /// Programs and publishers stamping one session from threads of their own are each given
-    /// times no other stamp of the session has, and each thread's own go forward.
+    /// A program and a publisher stamping one session from threads of their own are each given
+    /// times no other stamp of the session has, and each thread's own go forward, in every
+    /// schedule of the two within the model checker's bound. The search must reach more than one
+    /// schedule, or the session's time was not held under a lock the model switches at.
+    #[cfg(feature = "model")]
     #[test]
     fn programs_and_publishers_on_threads_are_given_distinct_increasing_times() {
-        const EACH: usize = 1_000;
-        let node = node_clock();
-        let hlc = node.view();
-        let time = SessionTime::new();
-        let wall = Ntp64::from_unix(CLOCK_SECS, 0).as_word();
-        let mut all = Vec::new();
-        std::thread::scope(|scope| {
-            let mut threads = Vec::new();
-            for _ in 0..4 {
-                let program_time = time.clone();
-                threads.push(scope.spawn(move || {
-                    (0..EACH)
-                        .map(|_| program(Some(wall), &program_time, hlc))
-                        .collect::<Vec<u64>>()
-                }));
-                let sample_time = time.clone();
-                threads.push(scope.spawn(move || {
-                    (0..EACH)
-                        .map(|_| sample(hlc, &sample_time).1)
-                        .collect::<Vec<u64>>()
-                }));
-            }
-            for thread in threads {
-                let mine = thread.join().expect("the stamping thread ends");
+        use alloc::sync::Arc;
+        use alloc::vec::Vec;
+        use wz_platform::sync::Lock;
+        const EACH: usize = 2;
+        let runs = wz_host_sync::model::check_with(wz_host_sync::model::Search::default(), || {
+            let node = Arc::new(node_clock());
+            let time = SessionTime::new();
+            let wall = Ntp64::from_unix(CLOCK_SECS, 0).as_word();
+            let start = |stamp: fn(NodeHlcRef<'_>, &SessionTime, u64) -> u64| {
+                let (node, time) = (Arc::clone(&node), time.clone());
+                let given = Arc::new(Lock::new(Vec::new()));
+                let kept = Arc::clone(&given);
+                let thread = wz_host_sync::spawn_fn(move || {
+                    for _ in 0..EACH {
+                        let stamped = stamp(node.view(), &time, wall);
+                        kept.with(|kept| kept.push(stamped));
+                    }
+                })
+                .expect("a thread of the model");
+                (thread, given)
+            };
+            let threads = [
+                start(|hlc, time, wall| program(Some(wall), time, hlc)),
+                start(|hlc, time, _| sample(hlc, time).1),
+            ];
+            let mut all = Vec::new();
+            for (thread, given) in threads {
+                thread.join();
+                let mine = given.with(core::mem::take);
                 assert!(
                     mine.windows(2).all(|pair| pair[0] < pair[1]),
                     "one thread's stamps go forward"
                 );
                 all.extend(mine);
             }
+            all.sort_unstable();
+            assert!(
+                all.windows(2).all(|pair| pair[0] < pair[1]),
+                "no two stamps of the session are the same time"
+            );
+            assert_eq!(all.len(), 2 * EACH);
         });
-        all.sort_unstable();
-        assert!(
-            all.windows(2).all(|pair| pair[0] < pair[1]),
-            "no two stamps of the session are the same time"
-        );
-        assert_eq!(all.len(), 8 * EACH);
+        assert!(runs > 1, "the search reached one schedule only");
     }
 }
 
@@ -1548,7 +1555,7 @@ pub(crate) const PUBLISHER_PUT_SET: &[Preset] = &[];
 
 /// The defaults [`z_publisher_put_options_default`] writes.
 static PUBLISHER_PUT_DEFAULTS: Defaults =
-    Defaults::of::<z_publisher_put_options_t>(PUBLISHER_PUT_SET);
+    Defaults::of::<z_publisher_put_options_t>(image!(PUBLISHER_PUT_SET));
 
 /// Fill default publisher-put options (pico `z_publisher_put_options_default`).
 #[no_mangle]
@@ -3961,11 +3968,12 @@ macro_rules! default_levels {
 
 /// The defaults [`z_put_options_default`] writes: pico's levels over a null encoding, stamps
 /// and attachment.
-static PUT_DEFAULTS: Defaults = Defaults::of::<z_put_options_t>(&default_levels!(z_put_options_t));
+static PUT_DEFAULTS: Defaults =
+    Defaults::of::<z_put_options_t>(image!(&default_levels!(z_put_options_t)));
 
 /// The defaults [`z_delete_options_default`] writes: pico's levels over null stamps.
 static DELETE_DEFAULTS: Defaults =
-    Defaults::of::<z_delete_options_t>(&default_levels!(z_delete_options_t));
+    Defaults::of::<z_delete_options_t>(image!(&default_levels!(z_delete_options_t)));
 
 /// The defaults [`z_publisher_delete_options_default`] writes: null stamps.
 static PUBLISHER_DELETE_DEFAULTS: Defaults = Defaults::of::<z_publisher_delete_options_t>(&[]);
@@ -4583,7 +4591,7 @@ crate::locality::locality_option_field!(
 pub(crate) const PUBLISHER_SET: &[Preset] = &default_levels!(z_publisher_options_t);
 
 /// The defaults [`z_publisher_options_default`] writes.
-static PUBLISHER_DEFAULTS: Defaults = Defaults::of::<z_publisher_options_t>(PUBLISHER_SET);
+static PUBLISHER_DEFAULTS: Defaults = Defaults::of::<z_publisher_options_t>(image!(PUBLISHER_SET));
 
 /// Default publisher options (pico `z_publisher_options_default`,
 /// `vendor/zenoh-pico/src/api/api.c` @

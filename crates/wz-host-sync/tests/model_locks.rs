@@ -195,6 +195,40 @@ mod models {
 
     /// Two threads that sleep for different times end in the order of their deadlines in every
     /// schedule: the clock moves only when both sleep, to the nearer deadline first.
+    /// A simulation's one thread sleeps, and the model's clock moves by exactly what it slept,
+    /// however long the host kept the test's thread; the run is the simulation's whole search.
+    #[test]
+    fn a_simulations_sleep_moves_the_models_clock_by_exactly_what_it_slept() {
+        static RAN: AtomicBool = AtomicBool::new(false);
+        model::simulate(|| {
+            let before = wz_host_sync::monotonic_ns();
+            wz_host_sync::sleep_ms(250);
+            assert_eq!(wz_host_sync::monotonic_ns() - before, 250_000_000);
+            RAN.store(true, Ordering::SeqCst);
+        });
+        assert!(
+            RAN.load(Ordering::SeqCst),
+            "the simulation ran its scenario"
+        );
+    }
+
+    /// A simulation that starts a second thread, which takes the lock its first takes, has more
+    /// schedules than its one run: the model could choose between the two at the take, and the
+    /// simulation refuses to stand for the search that would try both.
+    #[test]
+    #[should_panic(expected = "more schedules than one")]
+    fn a_simulation_whose_run_could_choose_between_threads_is_refused() {
+        model::simulate(|| {
+            let counter = Arc::new(Mutex::new(0_u32));
+            let other = {
+                let counter = Arc::clone(&counter);
+                spawn_fn(move || *counter.lock() += 1).expect("a thread of the model")
+            };
+            *counter.lock() += 1;
+            other.join();
+        });
+    }
+
     #[test]
     fn the_shorter_of_two_sleeps_ends_first_in_every_schedule() {
         check(|| {
@@ -456,5 +490,25 @@ mod models {
             ..model::Search::default()
         };
         assert_eq!(model::check_with(search, lost_increment), 0);
+    }
+
+    /// A thread of a run draws the run's own randomness: the same bytes in every run, so a
+    /// schedule that branches on them is replayed as it was found.
+    #[test]
+    fn the_randomness_of_a_run_is_the_same_in_every_run() {
+        let drawn = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = drawn.clone();
+        model::check_with(model::Search::default(), move || {
+            let mut bytes = [0u8; 12];
+            assert!(wz_host_sync::random_fill(&mut bytes));
+            seen.lock().unwrap().push(bytes);
+        });
+        let drawn = drawn.lock().unwrap();
+        assert!(
+            drawn.len() >= 2,
+            "CONTROL: the search made more than one run"
+        );
+        assert!(drawn.iter().all(|bytes| *bytes == drawn[0]), "{drawn:?}");
+        assert_ne!(drawn[0], [0u8; 12], "the run's generator gave no bytes");
     }
 }

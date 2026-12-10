@@ -1519,6 +1519,80 @@ fn a_walk_clears_every_place_no_row_stands_at() {
     assert_eq!(verdicts.holds_back(middle), None, "no row is left");
 }
 
+/// A walk clears the place of every row let go of since the walk before it, wherever the place lies
+/// in the set of places the walks keep (`publish_rows`'s `Written`, a bit a place in words of 32):
+/// the first and last place of a word and the first of the next, and the rows that stand keep their
+/// words. Turned red by a place read into another word or bit of the set (`place_bit`), a word's
+/// places counted from another base, or a walk that clears no place it wrote before.
+#[test]
+fn a_walk_clears_the_places_it_wrote_across_the_words_of_its_set() {
+    use crate::filter_verdicts::{FilterVerdicts, RowVerdict};
+    let mut tables = of_build::<Calls>();
+    let verdicts = FilterVerdicts::new();
+    let rows = FILTER_ROWS.min(70);
+    let filters: Vec<_> = (0..rows)
+        .map(|_| {
+            tables
+                .declare_write_filter(Plane::Subscribers, "k", false)
+                .unwrap()
+                .handle
+        })
+        .collect();
+    let held = |verdicts: &FilterVerdicts, tables: &Tables| {
+        verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict {
+            holds_back: true,
+            ..RowVerdict::default()
+        });
+    };
+    held(&verdicts, &tables);
+    assert!(
+        filters
+            .iter()
+            .all(|filter| verdicts.holds_back(*filter) == Some(true)),
+        "CONTROL: every row written"
+    );
+    let gone_at = [0, 31, 32, 63, 64, rows - 1];
+    let (gone, kept): (Vec<WriteFilterHandle>, Vec<WriteFilterHandle>) = filters
+        .iter()
+        .copied()
+        .partition(|filter| gone_at.contains(&filter.place()));
+    assert_eq!(
+        gone.len(),
+        gone_at.iter().filter(|at| **at < rows).count(),
+        "CONTROL: a row stood at each place let go of"
+    );
+    for filter in &gone {
+        assert!(tables.undeclare_write_filter_quietly(*filter).is_some());
+    }
+    held(&verdicts, &tables);
+    for filter in &gone {
+        assert_eq!(
+            verdicts.holds_back(*filter),
+            None,
+            "the row let go of at place {} answers nothing",
+            filter.place()
+        );
+    }
+    for filter in &kept {
+        assert_eq!(
+            verdicts.holds_back(*filter),
+            Some(true),
+            "the row at place {} keeps its word",
+            filter.place()
+        );
+    }
+    for filter in &kept {
+        assert!(tables.undeclare_write_filter_quietly(*filter).is_some());
+    }
+    verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict::default());
+    assert!(
+        filters
+            .iter()
+            .all(|filter| verdicts.holds_back(*filter).is_none()),
+        "no row is left"
+    );
+}
+
 /// The tables' one-call walks visit what a walk through each table's lend visits, in slot order,
 /// a row let go of left out: the entities (`SessionTables::entity_rows`) and the write filters
 /// (`SessionTables::kept_write_filter_rows`). Turned red by either walking a table other than its

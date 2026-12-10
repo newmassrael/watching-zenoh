@@ -165,6 +165,61 @@ pub fn end_common_name(cert_der: &[u8]) -> Result<Option<&str>, UnreadCertificat
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnreadCertificate;
 
+/// The common name of a peer's leaf certificate as a link keeps it and its snapshot reports it:
+/// in place, at most [`crate::caps::LINK_COMMON_NAME_BYTES`] bytes, whole.
+pub type CommonName = crate::bounded::PlacedText<{ crate::caps::LINK_COMMON_NAME_BYTES }>;
+
+/// Why a link refuses its peer's leaf certificate where it reads the common name
+/// ([`link_common_name`], [`held_common_name`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommonNameRefused {
+    /// The bytes are no certificate RFC 5280 lays out ([`UnreadCertificate`]).
+    Unread,
+    /// The common name is `len` bytes, longer than a link keeps one
+    /// ([`crate::caps::LINK_COMMON_NAME_BYTES`]).
+    TooLong {
+        /// The common name's length in bytes.
+        len: usize,
+    },
+}
+
+impl core::fmt::Display for CommonNameRefused {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Unread => f.write_str("the peer's certificate cannot be read"),
+            Self::TooLong { len } => write!(
+                f,
+                "the common name of the peer's certificate is {len} bytes, longer than \
+                 LINK_COMMON_NAME_BYTES ({}): raise CONFIG_WZ_LIMIT_LINK_COMMON_NAME_BYTES",
+                crate::caps::LINK_COMMON_NAME_BYTES
+            ),
+        }
+    }
+}
+
+/// The common name of the leaf certificate `cert_der` as a link keeps it, `None` for one that
+/// names none ([`end_common_name`]). A certificate that cannot be read, or whose common name is
+/// longer than a link keeps, is refused, and the link with it: a snapshot of a link never meets a
+/// name it could not hold whole.
+pub fn link_common_name(cert_der: &[u8]) -> Result<Option<CommonName>, CommonNameRefused> {
+    match end_common_name(cert_der) {
+        Err(UnreadCertificate) => Err(CommonNameRefused::Unread),
+        Ok(None) => Ok(None),
+        Ok(Some(name)) => held_common_name(name).map(Some),
+    }
+}
+
+/// `name` held as a link keeps a common name, refused when it is longer than the bound: the one
+/// place the bound is applied, for a channel that reads its peer's certificate with a parser of
+/// its own as for [`link_common_name`].
+pub fn held_common_name(name: &str) -> Result<CommonName, CommonNameRefused> {
+    let mut held = CommonName::new();
+    match held.push_str(name) {
+        Ok(()) => Ok(held),
+        Err(_) => Err(CommonNameRefused::TooLong { len: name.len() }),
+    }
+}
+
 /// [`end_common_name`], `None` for bytes that are no certificate.
 fn read_certificate(der: &[u8]) -> Option<Option<&str>> {
     let (certificate, _) = der_take(DER_SEQUENCE, der)?;
@@ -476,6 +531,39 @@ mod tests {
             Ok(None),
             "the issuer's name"
         );
+    }
+
+    /// A link keeps a common name of the bound whole and refuses one byte more, with the
+    /// certificate it is read from, naming the length; a certificate that cannot be read is
+    /// refused as unread, and one that names none is kept as naming none. Turned red by a name
+    /// past the bound kept cut short or blank, or by a refusal of a name at the bound.
+    #[test]
+    fn a_link_refuses_a_common_name_past_the_bound_it_keeps() {
+        let bound = crate::caps::LINK_COMMON_NAME_BYTES;
+        let at_bound = "n".repeat(bound);
+        let kept = held_common_name(&at_bound).expect("a name at the bound");
+        assert_eq!(kept.as_str(), at_bound);
+        let past = "n".repeat(bound + 1);
+        assert_eq!(
+            held_common_name(&past),
+            Err(CommonNameRefused::TooLong { len: bound + 1 })
+        );
+        let long = certificate(
+            true,
+            &[&[(OID_COMMON_NAME, DER_UTF8_STRING, past.as_bytes())]],
+        );
+        assert_eq!(
+            link_common_name(&long),
+            Err(CommonNameRefused::TooLong { len: bound + 1 })
+        );
+        let named = certificate(true, &[&[(OID_COMMON_NAME, DER_UTF8_STRING, b"peer")]]);
+        assert_eq!(
+            link_common_name(&named).map(|name| name.map(|name| name.as_str().len())),
+            Ok(Some(4))
+        );
+        let unnamed = certificate(true, &[&[(ORG, DER_UTF8_STRING, b"acme")]]);
+        assert_eq!(link_common_name(&unnamed), Ok(None));
+        assert_eq!(link_common_name(&[]), Err(CommonNameRefused::Unread));
     }
 
     /// A subject with no `commonName`, and a first common name in a string type upstream does not

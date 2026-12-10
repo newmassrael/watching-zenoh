@@ -106,6 +106,12 @@ const SOURCES: &[(&str, &[&str])] = &[
             r"\bUnixListener\b",
             r"\bUnixDatagram\b",
             r"\bsocket2::",
+            // The shared test support's port pickers and binders: each binds a host socket to
+            // find or hold a port, and a port it hands back is free only until another process
+            // takes it.
+            r"\bfree_port\b",
+            r"\brefusing_port\b",
+            r"\bbind_unautoselected\b",
         ],
     ),
     (
@@ -137,20 +143,25 @@ const SOURCES: &[(&str, &[&str])] = &[
             r"\benv::set_var\b",
             r"\benv::remove_var\b",
             r"\bset_current_dir\b",
-            r"\bstatic mut\b",
+            // An item's keyword, not a lifetime: `&'static mut T` is a reference to a value of
+            // the test's own (a block it leaked), which no other test reaches.
+            r"(?<!')\bstatic mut\b",
         ],
     ),
 ];
 
-/// Each source's needles: the text a match must hold (the pattern without its `\b`s), which
-/// is searched for first, and the pattern.
+/// Each source's needles: the text a match must hold (the pattern without its `\b`s and the
+/// lookbehind that opens it), which is searched for first, and the pattern.
 static NEEDLES: LazyLock<Vec<Vec<(String, Re)>>> = LazyLock::new(|| {
     SOURCES
         .iter()
         .map(|(_, patterns)| {
             patterns
                 .iter()
-                .map(|p| (p.replace(r"\b", ""), Re::new(p, pyre::NONE)))
+                .map(|p| {
+                    let literal = p.replace(r"\b", "").replace("(?<!')", "");
+                    (literal, Re::new(p, pyre::NONE))
+                })
                 .collect()
         })
         .collect()
@@ -2363,6 +2374,11 @@ fn needle_cases() -> Vec<Case> {
             Py::strs(&["global"]),
         ),
         (
+            "CONTROL: a reference that lives as long as the program is a lifetime, no static",
+            of("fn t() {\n    let kept: &'static mut [u8] = vec![0u8; 4].leak();\n}\n"),
+            Py::strs::<&str>(&[]),
+        ),
+        (
             "CONTROL: a read of the environment shares nothing",
             of("fn t() {\n    let _ = std::env::var(\"K\");\n}\n"),
             Py::strs::<&str>(&[]),
@@ -2411,6 +2427,26 @@ fn needle_cases() -> Vec<Case> {
             "a socket made through socket2 is a host socket",
             of("fn t() {\n    let _ = socket2::Socket::new;\n}\n"),
             Py::strs(&["socket"]),
+        ),
+        (
+            "a port the shared picker hands is one it found by binding a host socket",
+            of("fn t() {\n    let port = wz_host_test_support::free_port();\n}\n"),
+            Py::strs(&["socket"]),
+        ),
+        (
+            "a port held refusing is a host socket held open",
+            of("use wz_host_test_support::refusing_port;\n"),
+            Py::strs(&["socket"]),
+        ),
+        (
+            "a listener bound off the host's own choice of port is a host socket",
+            of("fn t() {\n    let (listener, port) = bind_unautoselected();\n}\n"),
+            Py::strs(&["socket"]),
+        ),
+        (
+            "CONTROL: a port a test names in a locator of the simulated world binds nothing",
+            of("fn t() {\n    let locator = Streams::at(7447);\n}\n"),
+            Py::strs::<&str>(&[]),
         ),
     ]
 }

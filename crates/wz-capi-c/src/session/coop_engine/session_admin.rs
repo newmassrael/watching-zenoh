@@ -96,9 +96,9 @@ impl LinkFields {
         if let Some(group) = &link.group {
             return Self {
                 zid: face.zid,
-                src: link.src.clone(),
-                dst: link.dst.clone(),
-                group: Some(group.locator.clone()),
+                src: String::from(link.src.as_str()),
+                dst: String::from(link.dst.as_str()),
+                group: Some(String::from(group.locator.as_str())),
                 mtu: crate::session::ZENOH_UDP_MTU,
                 is_streamed: false,
                 interfaces: Vec::new(),
@@ -110,12 +110,16 @@ impl LinkFields {
         }
         Self {
             zid: face.zid,
-            src: link.src.clone(),
-            dst: link.dst.clone(),
+            src: String::from(link.src.as_str()),
+            dst: String::from(link.dst.as_str()),
             group: None,
             mtu: link.mtu,
             is_streamed: link.is_streamed(),
-            interfaces: link.interfaces.clone().unwrap_or_default(),
+            interfaces: link
+                .interfaces
+                .as_ref()
+                .map(|names| names.iter().map(String::from).collect())
+                .unwrap_or_default(),
             auth_identifier: link.auth_identifier().map(str::to_owned),
             priorities: link.reported_priorities(qos),
             reliability: link.reported_reliable(qos).map(|reliable| {
@@ -352,8 +356,8 @@ impl SessionAdmin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wz_session_core::face::GroupLink;
-    use wz_session_core::link::{LinkCause, LinkKind};
+    use wz_session_core::face::{FaceLinks, GroupLink};
+    use wz_session_core::link::{InterfaceBounds, InterfaceNames, LinkCause, LinkKind};
     use wz_session_core::query_sink::{ErrParts, ReplyError};
 
     /// What a test's replies were: each key and its body.
@@ -388,10 +392,10 @@ mod tests {
 
     fn tcp_link() -> LinkSnapshot {
         LinkSnapshot {
-            src: "tcp/127.0.0.1:7447".to_owned(),
-            dst: "tcp/127.0.0.1:50000".to_owned(),
+            src: "tcp/127.0.0.1:7447".try_into().expect("a locator"),
+            dst: "tcp/127.0.0.1:50000".try_into().expect("a locator"),
             kind: Some(LinkKind::Tcp),
-            interfaces: Some(vec!["lo".to_owned()]),
+            interfaces: InterfaceNames::one(InterfaceBounds::BUILD, "lo"),
             mtu: 65_535,
             group: None,
             cert_common_name: None,
@@ -402,13 +406,17 @@ mod tests {
     }
 
     fn face(qos: bool, links: Vec<LinkSnapshot>) -> FaceSnapshot {
+        let mut held = FaceLinks::new();
+        for link in links {
+            assert!(held.push(link), "a test face within the build's links");
+        }
         FaceSnapshot {
             zid: zid(0xab),
             whatami: 1,
             is_qos: qos,
             is_multicast: false,
             is_shm: false,
-            links,
+            links: held,
             closed_whole: false,
         }
     }
@@ -506,10 +514,7 @@ mod tests {
         let mut member = face(
             true,
             vec![LinkSnapshot {
-                group: Some(GroupLink {
-                    locator: "udp/224.0.0.224:7446".to_owned(),
-                    endpoint: "udp/224.0.0.224:7446".to_owned(),
-                }),
+                group: Some(GroupLink::of_endpoint("udp/224.0.0.224:7446")),
                 ..tcp_link()
             }],
         );

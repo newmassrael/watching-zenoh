@@ -1558,7 +1558,7 @@
               "x-zext-wire": "none"
             },
             "MAX_LOCATOR_LEN": {
-              "description": "The longest locator, in bytes, a node stores: one it is told to connect to, or one it listens on (for example udp/192.168.1.10:7447).",
+              "description": "The longest locator, in bytes, a node stores: one it is told to connect to, or one it listens on (for example udp/192.168.1.10:7447), and the longest named end of a link it reports.",
               "oneOf": [
                 {
                   "type": "integer",

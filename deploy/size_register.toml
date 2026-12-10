@@ -1596,7 +1596,7 @@ about = "MCU heap over zenoh-pico: what each arm holds, and the structure for ea
 
 [[document]]
 path = "docs/size/steps/one-session-config.md"
-about = "one session config the runtime holds, each link borrowing it"
+about = "cfg-L1: one session config the runtime holds, each link borrowing it"
 
 [[document]]
 path = "docs/size/steps/panic-report-parts.md"

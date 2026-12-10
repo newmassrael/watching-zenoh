@@ -33,7 +33,9 @@ use crate::abi::{z_loaned_config_t, z_moved_config_t, z_owned_config_t, Handle};
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_EIO, Z_ENULL, Z_EPARSE, Z_OK};
 use wz_open_plan::configured_zid::ConfiguredZid;
-use wz_session_core::bounded::{heap_text_copy, insert_heap_row, push_heap_row, CapacityFull};
+use wz_session_core::bounded::{
+    heap_text_copy, insert_heap_row, push_heap_bytes, push_heap_row, CapacityFull,
+};
 use wz_session_core::json5::Json5Value;
 use wz_session_core::policy_document::EXT_MEMBER;
 use wz_session_core::text_out::{HeapText, TextOut};
@@ -194,10 +196,7 @@ fn set_below(at: &mut Json5Value, path: &str, value: Json5Value) -> Result<(), I
     let Json5Value::Object(members) = at else {
         return Err(InsertRefused::ThroughAValue);
     };
-    let (head, deeper) = match path.split_once('/') {
-        Some((head, deeper)) => (head, Some(deeper)),
-        None => (path, None),
-    };
+    let (head, deeper) = first_segment(path);
     let Some(deeper) = deeper else {
         match members.iter().position(|(key, _)| key == head) {
             Some(first) => {
@@ -350,14 +349,22 @@ impl ConfigState {
         let Some(path) = below else {
             return Some(member);
         };
-        path.split('/').try_fold(member, |at, step| match at {
-            Json5Value::Object(members) => members
+        // Segment by segment through `first_segment`, which finds the `/` as a byte.
+        let mut at = member;
+        let mut rest = Some(path);
+        while let Some(path) = rest {
+            let (step, deeper) = first_segment(path);
+            let Json5Value::Object(members) = at else {
+                return None;
+            };
+            at = members
                 .iter()
                 .rev()
                 .find(|(key, _)| key == step)
-                .map(|(_, value)| value),
-            _ => None,
-        })
+                .map(|(_, value)| value)?;
+            rest = deeper;
+        }
+        Some(at)
     }
 
     /// Whether storing `value` at `key` would put a value into a key whose own
@@ -935,19 +942,48 @@ pub unsafe extern "C" fn zc_config_from_file(
         let Ok(path) = (unsafe { CStr::from_ptr(path) }).to_str() else {
             return Z_EPARSE;
         };
-        let Ok(text) = std::fs::read_to_string(path) else {
-            // The out-param is left in its gravestone state so a caller that
-            // ignores the code cannot open a session on a config that was never
-            // read.
-            unsafe { *this_ = z_owned_config_t::null_value() };
-            return Z_EIO;
-        };
-        // SAFETY: `this_` is valid; the gravestone above and the caller's
-        // contract leave it in the state `install_parsed` requires.
-        unsafe { *this_ = z_owned_config_t::null_value() };
-        // SAFETY: as above.
-        unsafe { install_parsed(this_, &text) }
+        // SAFETY: `this_` is valid, as checked above and by the caller's contract.
+        unsafe { install_file(this_, path) }
     })
+}
+
+/// Read the json5 document at `path` and install it in `this_`, or leave the gravestone: a
+/// path that does not read, or text that is not UTF-8, is [`Z_EIO`] as upstream's read reports
+/// it, and a heap with no room for the text is [`Z_EINVAL`].
+///
+/// # Safety
+/// `this_` must be valid and writable.
+unsafe fn install_file(this_: *mut z_owned_config_t, path: &str) -> ZResult {
+    // The out-param is left in its gravestone state so a caller that ignores
+    // the code cannot open a session on a config that was never read.
+    // SAFETY: the caller's contract.
+    unsafe { *this_ = z_owned_config_t::null_value() };
+    let text = match read_file_text(path) {
+        Ok(text) => text,
+        Err(code) => return code,
+    };
+    // SAFETY: `this_` is valid and in the gravestone state `install_parsed` requires.
+    unsafe { install_parsed(this_, &text) }
+}
+
+/// The text of the file at `path`, its room asked of the heap a chunk at a time, so a heap with
+/// none refuses the read ([`Z_EINVAL`]) where `read_to_string` would end the program.
+fn read_file_text(path: &str) -> Result<String, ZResult> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).map_err(|_| Z_EIO)?;
+    let mut text = Vec::new();
+    let mut chunk = [0u8; 512];
+    loop {
+        let got = match file.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(got) => got,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(Z_EIO),
+        };
+        let read = chunk.get(..got).ok_or(Z_EIO)?;
+        push_heap_bytes(&mut text, read).map_err(|_| Z_EINVAL)?;
+    }
+    String::from_utf8(text).map_err(|_| Z_EIO)
 }
 
 /// Insert a json5 value at `key` (zenoh-c `zc_config_insert_json5`).
@@ -1123,11 +1159,12 @@ pub unsafe extern "C" fn zc_config_from_file_substr(
         let Ok(path) = std::str::from_utf8(bytes) else {
             return Z_EPARSE;
         };
-        let Ok(owned) = std::ffi::CString::new(path) else {
+        // A NUL inside the span is refused as upstream's `CString` of it refuses it.
+        if bytes.contains(&0) {
             return Z_EPARSE;
-        };
-        // SAFETY: `owned` is a live NUL-terminated string.
-        unsafe { zc_config_from_file(this_, owned.as_ptr()) }
+        }
+        // SAFETY: `this_` is valid, as checked above and by the caller's contract.
+        unsafe { install_file(this_, path) }
     })
 }
 
@@ -1148,20 +1185,22 @@ pub unsafe extern "C" fn zc_config_from_env(this_: *mut z_owned_config_t) -> ZRe
         }
         // The host's own copy of the environment, read in place: a value that is not text is
         // unset, as upstream's `std::env::var` reads it.
+        // The path is copied out so the file is read with the environment let go.
         let path = wz_host_sync::env_var(c"ZENOH_CONFIG", |value| {
             value
-                .filter(|value| !value.is_empty() && core::str::from_utf8(value).is_ok())
-                .map(std::ffi::CString::new)
+                .and_then(|value| core::str::from_utf8(value).ok())
+                .filter(|value| !value.is_empty())
+                .map(|value| heap_text_copy(value).ok_or(()))
         });
         match path {
-            Some(Ok(owned)) => {
-                // SAFETY: `owned` is a live NUL-terminated string.
-                unsafe { zc_config_from_file(this_, owned.as_ptr()) }
+            Some(Ok(path)) => {
+                // SAFETY: `this_` is valid, as checked above and by the caller's contract.
+                unsafe { install_file(this_, &path) }
             }
-            Some(Err(_)) => {
+            Some(Err(())) => {
                 // SAFETY: the caller's contract.
                 unsafe { *this_ = z_owned_config_t::null_value() };
-                Z_EPARSE
+                Z_EINVAL
             }
             // SAFETY: the caller's contract.
             None => unsafe { z_config_default(this_) },

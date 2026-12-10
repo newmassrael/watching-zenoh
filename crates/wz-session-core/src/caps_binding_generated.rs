@@ -982,6 +982,30 @@ pub const LINK_INTERFACE_NAME_BYTES: LimitBinding = LimitBinding {
     wire: Wire::None,
 };
 
+/// Where [`super::LINK_COMMON_NAME_BYTES`] is bound.
+pub const LINK_COMMON_NAME_BYTES: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Remote),
+    range: None,
+    storage: Storage::Capacity,
+    scope: &[Scope::Link],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
+/// Where [`super::MAX_FACE_LINKS`] is bound.
+pub const MAX_FACE_LINKS: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Local),
+    range: None,
+    storage: Storage::Capacity,
+    scope: &[Scope::Session],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
 /// Where [`super::MAX_PEER_NODES`] is bound.
 pub const MAX_PEER_NODES: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,

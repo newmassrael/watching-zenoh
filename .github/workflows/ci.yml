@@ -45,8 +45,10 @@
 #
 # Every job of every workflow here opens with the same step, "Give the tools' pools the runner's
 # CPUs", which writes WZ_JOBS=<the runner's CPUs> to GITHUB_ENV: a pool of the tools starts the
-# workers WZ_JOBS asks, else one (scripts/lib/jobs.py), and a hosted job's runner is the job's
-# alone. The line is copied into each job because no place one copy could live serves:
+# workers WZ_JOBS asks, else the fewest that what the run was given allows (its CPU mask, its
+# cgroup's quota, bx's grant and the workers its memory holds; scripts/lib/jobs.py), and a hosted
+# job's runner is the job's alone, so it asks for all of them. The line is copied into each job
+# because no place one copy could live serves:
 #   - the workflow's `env:` holds expressions, and no context of one names the runner's CPUs;
 #     only a command run on the runner reads them (`nproc`, and `getconf` on macOS, which has
 #     no nproc);
@@ -319,6 +321,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.workflow_sha }}
+          # One commit deep, at this revision's gitlinks: cargo loads a path dependency inside a
+          # submodule, and another commit's gitlink is fetched as deep (scripts/lib/gitlinks.py).
+          submodules: true
       - name: Fetch the commit this run judges
         run: git cat-file -e "$WZ_JUDGED_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$WZ_JUDGED_SHA"
 
@@ -390,6 +395,12 @@ jobs:
           name: lane-plan
           path: lane-verdicts-plan/lane-plan.json
           retention-days: 30
+
+      # A plan not made runs every job and reuses nothing; this red is what says so. The jobs still
+      # run: each one's guard runs it when the plan job did not pass (lane_verdicts.py, JOBS_GUARD).
+      - name: Fail the job when the run was not planned
+        if: ${{ !cancelled() }}
+        run: python3 scripts/lib/lane_verdicts.py --made --plan-file lane-verdicts-plan/lane-plan.json
 
   ci:
     name: validate + verify + test

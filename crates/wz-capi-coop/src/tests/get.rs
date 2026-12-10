@@ -422,6 +422,37 @@ fn a_get_of_one_peer_holds_the_session_once_for_its_links() {
     });
 }
 
+/// A get its Final ends is handed out in one take of the session where it held nothing back, and in
+/// two where it held its reply to its end: the hold that retires it finds that no other get is
+/// ended, and the walk ends there. The CONTROL is each get's end. Turned red by a walk of the ended
+/// gets that takes the session once more after the last get only to find none.
+#[test]
+fn an_ended_get_is_handed_out_in_the_hold_that_retires_it() {
+    use wz_session_core::query_mode::ConsolidationMode;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        let walked = || engine.takes.ended_walk_holds.load(Ordering::SeqCst);
+        for (mode, holds, held) in [
+            (ConsolidationMode::None, 1, "nothing held"),
+            (ConsolidationMode::Latest, 2, "its reply held"),
+        ] {
+            let before = walked();
+            let opts = remote_get().with_consolidation(mode);
+            let (issued, leg) = ask(&engine, "demo/g/a", &opts, None);
+            assert_eq!(issued, Ok(1), "CONTROL: one leg, the link's peer");
+            sim.reads_until(&engine, "CONTROL: the get to end", || ended(&leg));
+            assert_eq!(walked() - before, holds, "{held}");
+            assert_eq!(
+                leg.lock().unwrap().replies.len(),
+                1,
+                "CONTROL: {held}, the get answered"
+            );
+        }
+    });
+}
+
 /// A reply read where its frame lies is handed to the session's gets alone, by its kind, as a Push
 /// is handed to the subscribers alone: the reply reaches its leg and its Final ends the get, each
 /// through that one dispatch, and a subscriber on the reply's key is handed no sample of either.

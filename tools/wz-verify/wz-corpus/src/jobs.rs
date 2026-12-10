@@ -2,27 +2,153 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! How many workers a pool of this workspace's tools starts: the one count every pool follows,
-//! the Python ones' too (`scripts/lib/jobs.py`). The count is the runner's to give: what the
-//! caller asks (`WZ_JOBS`), else what bx granted the run (`BX_GRANT_CORES`), else one, since a
-//! run shares its machine with builds and other runs.
+//! the Python ones' too (`scripts/lib/jobs.py`, whose docstring gives the rule). What the caller
+//! asks (`WZ_JOBS`), else the least of what the run was given: the CPUs of its mask, its
+//! cgroup's CPU quota, the cores bx granted (`BX_GRANT_CORES`) and the workers of [`WORKER_MB`]
+//! the memory it may still take holds; at least one, never more than the mask. The Python pools
+//! say the count on stderr; a gate here does not, since its output is compared byte for byte with
+//! its script's.
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The variable a caller asks for workers with.
 pub const JOBS_ENV: &str = "WZ_JOBS";
-/// The cores bx granted the run, the count where no caller asks.
+/// The cores bx granted the run, one limit of the count where no caller asks.
 pub const GRANT_ENV: &str = "BX_GRANT_CORES";
+/// The memory in MB bx granted the run, one limit of the memory the workers fit in.
+pub const MEM_GRANT_ENV: &str = "BX_GRANT_MEM_MB";
+/// The memory one worker may take at its peak, in MB (`jobs.WORKER_MB`, where it was measured).
+pub const WORKER_MB: u64 = 768;
 
-/// How many workers a pool starts: what `WZ_JOBS` asks, else what `BX_GRANT_CORES` grants, else
-/// one, and never more than the CPUs this process may run on
-/// (`std::thread::available_parallelism`, which reads its affinity mask).
+/// What a run was given (`jobs.Limits`): the CPUs of its mask, its cgroup's CPU quota in whole
+/// CPUs, and the memory in MB it may still take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    pub cpus: usize,
+    pub quota: Option<usize>,
+    pub memory_mb: Option<u64>,
+}
+
+/// How many workers a pool starts: [`derive`] of `WZ_JOBS`, `BX_GRANT_CORES` and [`limits`].
 pub fn jobs() -> usize {
-    let cpus = std::thread::available_parallelism().map_or(1, usize::from);
-    jobs_of(
+    derive(
         std::env::var(JOBS_ENV).ok().as_deref(),
         std::env::var(GRANT_ENV).ok().as_deref(),
-        cpus,
+        &limits(),
     )
+}
+
+/// What this process was given: `jobs.limits`.
+pub fn limits() -> Limits {
+    let text = |p: &Path| std::fs::read_to_string(p).ok();
+    let cgroup = text(Path::new("/proc/self/cgroup")).and_then(|t| cgroup_of(&t));
+    let root = Path::new("/sys/fs/cgroup");
+    let memory = [
+        text(Path::new("/proc/meminfo")).and_then(|t| available_mb(&t)),
+        cgroup_memory_mb(root, cgroup.as_deref()),
+        count(std::env::var(MEM_GRANT_ENV).ok().as_deref()).map(|n| n as u64),
+    ]
+    .into_iter()
+    .flatten()
+    .min();
+    Limits {
+        cpus: std::thread::available_parallelism().map_or(1, usize::from),
+        quota: cpu_quota(root, cgroup.as_deref()),
+        memory_mb: memory,
+    }
+}
+
+/// `jobs.cgroup_of`: the cgroup v2 path of a `/proc/<pid>/cgroup` text.
+pub fn cgroup_of(text: &str) -> Option<String> {
+    text.lines()
+        .find_map(|l| l.strip_prefix("0::"))
+        .filter(|p| p.starts_with('/') && !p.contains(char::is_whitespace))
+        .map(str::to_string)
+}
+
+/// The directories of `cgroup` and of each cgroup above it, below `root`, nearest first.
+fn levels(root: &Path, cgroup: Option<&str>) -> Vec<PathBuf> {
+    let Some(cgroup) = cgroup else {
+        return vec![];
+    };
+    let parts: Vec<&str> = cgroup.split('/').filter(|p| !p.is_empty()).collect();
+    (0..=parts.len())
+        .rev()
+        .map(|n| {
+            parts[..n]
+                .iter()
+                .fold(root.to_path_buf(), |at, p| at.join(p))
+        })
+        .collect()
+}
+
+fn trimmed(path: &Path) -> String {
+    std::fs::read_to_string(path)
+        .map(|t| t.trim().to_string())
+        .unwrap_or_default()
+}
+
+fn digits(s: &str) -> Option<u64> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
+/// `jobs.cpu_quota`: the tightest `cpu.max` of `cgroup` and above it, in whole CPUs rounded up.
+pub fn cpu_quota(root: &Path, cgroup: Option<&str>) -> Option<usize> {
+    levels(root, cgroup)
+        .iter()
+        .filter_map(|level| {
+            let text = trimmed(&level.join("cpu.max"));
+            let (quota, period) = text.split_once(' ')?;
+            let (quota, period) = (digits(quota)?, digits(period)?);
+            (period > 0).then(|| (quota.div_ceil(period) as usize).max(1))
+        })
+        .min()
+}
+
+/// `jobs.cgroup_memory_mb`: the least room in MB of `cgroup` and above it (`memory.max` less
+/// `memory.current`).
+pub fn cgroup_memory_mb(root: &Path, cgroup: Option<&str>) -> Option<u64> {
+    levels(root, cgroup)
+        .iter()
+        .filter_map(|level| {
+            let limit = digits(&trimmed(&level.join("memory.max")))?;
+            let used = digits(&trimmed(&level.join("memory.current")))?;
+            Some(limit.saturating_sub(used) >> 20)
+        })
+        .min()
+}
+
+/// `jobs.available_mb`: `MemAvailable` of a `/proc/meminfo` text, in MB.
+pub fn available_mb(text: &str) -> Option<u64> {
+    text.lines().find_map(|l| {
+        let kb = l
+            .strip_prefix("MemAvailable:")?
+            .trim()
+            .strip_suffix(" kB")?;
+        digits(kb.trim()).map(|kb| kb / 1024)
+    })
+}
+
+/// `jobs.derive`'s count: what `asked` asks, at most the mask; else the least of the mask, the
+/// quota, `granted` and the workers of [`WORKER_MB`] the memory holds; at least one.
+pub fn derive(asked: Option<&str>, granted: Option<&str>, given: &Limits) -> usize {
+    if let Some(wanted) = count(asked) {
+        return wanted.min(given.cpus).max(1);
+    }
+    let fits = given
+        .memory_mb
+        .map(|mb| usize::try_from(mb / WORKER_MB).unwrap_or(usize::MAX));
+    [Some(given.cpus), given.quota, count(granted), fits]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(1)
+        .min(given.cpus)
+        .max(1)
 }
 
 /// A positive count as a variable spells it: ASCII digits alone, as `scripts/lib/jobs.py` reads
@@ -32,11 +158,18 @@ fn count(value: Option<&str>) -> Option<usize> {
     Some(v.parse::<usize>().unwrap_or(usize::MAX)).filter(|n| *n > 0)
 }
 
-/// [`jobs`] of what it reads: the two variables' values and the CPUs. A value that is no positive
+/// [`derive`] where only the CPU mask is known (`jobs.jobs_of`). A value that is no positive
 /// count is read as unset.
 pub fn jobs_of(asked: Option<&str>, granted: Option<&str>, cpus: usize) -> usize {
-    let wanted = count(asked).or_else(|| count(granted)).unwrap_or(1);
-    wanted.min(cpus).max(1)
+    derive(
+        asked,
+        granted,
+        &Limits {
+            cpus,
+            quota: None,
+            memory_mb: None,
+        },
+    )
 }
 
 /// `f` of every item, in their order, over [`jobs`] workers.
@@ -93,9 +226,9 @@ mod tests {
     const CHILD: &str = "WZ_JOBS_TEST_CHILD";
 
     #[test]
-    fn jobs_of_is_the_count_asked_else_granted_else_one_at_most_the_cpus() {
-        // Red if a pool starts more than one worker unasked, more than the variable asks, or more
-        // than the CPUs of its mask.
+    fn jobs_of_is_the_count_asked_else_the_least_of_the_cpus_and_the_grant() {
+        // Red if a pool starts more than the variable asks or the grant gives, more than the CPUs
+        // of its mask, or fewer than the CPUs where nothing else bounds it.
         let got: Vec<usize> = [
             (None, None, 32),
             (Some(""), None, 32),
@@ -115,7 +248,81 @@ mod tests {
         .map(|(asked, granted, cpus)| jobs_of(*asked, *granted, *cpus))
         .collect();
         // Red if the grant is read where WZ_JOBS asks, or not read where it does not.
-        assert_eq!(got, vec![1, 1, 4, 8, 1, 1, 1, 8, 6, 8, 2, 6, 1]);
+        assert_eq!(got, vec![32, 32, 4, 8, 8, 8, 8, 8, 6, 8, 2, 6, 32]);
+    }
+
+    /// `jobs.derive`'s cases. Red if the memory is not read as workers of WORKER_MB, a quota or a
+    /// grant does not bound the count, or WZ_JOBS does not override all of them but the mask.
+    #[test]
+    fn derive_is_the_least_of_what_the_run_was_given() {
+        let given = |cpus, quota, memory_mb| Limits {
+            cpus,
+            quota,
+            memory_mb,
+        };
+        let ample = given(4, None, Some(64000));
+        let tight = given(32, None, Some(3072));
+        assert_eq!(
+            [
+                derive(None, None, &ample),
+                derive(None, None, &tight),
+                derive(None, None, &given(32, Some(6), Some(64000))),
+                derive(None, Some("8"), &given(32, None, Some(64000))),
+                derive(Some("20"), None, &tight),
+                derive(Some("64"), None, &ample),
+                derive(None, None, &given(8, None, Some(500))),
+                derive(None, None, &given(8, None, None)),
+            ],
+            [4, (3072 / WORKER_MB) as usize, 6, 8, 20, 4, 1, 8]
+        );
+    }
+
+    /// `jobs`'s reading of the kernel's files. Red if a quota is not the tightest of the cgroup
+    /// and those above it rounded up, a cgroup's room is not its limit less its use, or `max` is
+    /// read as a limit.
+    #[test]
+    fn the_limits_are_read_from_the_cgroup_and_meminfo() {
+        let dir = std::env::temp_dir().join(format!("wz-jobs-test-{}", std::process::id()));
+        let root = dir.join("cg");
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        for (name, text) in [
+            ("cpu.max", "max 100000\n".to_string()),
+            ("a/cpu.max", "max 100000\n".to_string()),
+            ("a/b/cpu.max", "250000 100000\n".to_string()),
+            ("memory.max", "max\n".to_string()),
+            ("memory.current", "1\n".to_string()),
+            ("a/memory.max", format!("{}\n", 4u64 << 30)),
+            ("a/memory.current", format!("{}\n", 1u64 << 30)),
+            ("a/b/memory.max", "max\n".to_string()),
+            ("a/b/memory.current", "5\n".to_string()),
+        ] {
+            std::fs::write(root.join(name), text).unwrap();
+        }
+        let read = (
+            cgroup_of("1:cpu:/x\n0::/a/b\n"),
+            cpu_quota(&root, Some("/a/b")),
+            cgroup_memory_mb(&root, Some("/a/b")),
+            cpu_quota(&root, Some("/a")),
+            cgroup_memory_mb(&root, None),
+            available_mb("MemTotal:       65536000 kB\nMemAvailable:   32768000 kB\n"),
+            available_mb("MemTotal:       65536000 kB\n"),
+        );
+        std::fs::write(root.join("a/cpu.max"), "100000 100000\n").unwrap();
+        let tighter = cpu_quota(&root, Some("/a/b"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            read,
+            (
+                Some("/a/b".to_string()),
+                Some(3),
+                Some(3072),
+                None,
+                None,
+                Some(32000),
+                None
+            )
+        );
+        assert_eq!(tighter, Some(1));
     }
 
     #[test]
@@ -152,15 +359,17 @@ mod tests {
         };
         let wide = Some((cpus + 7).to_string());
         // Red if `jobs` reads other variables than WZ_JOBS and BX_GRANT_CORES, puts the grant
-        // before the ask, or does not hold to this process's CPU mask.
+        // before the ask, or does not hold to this process's CPU mask. What the machine's other
+        // limits allow moves with its memory, so where they bound the count only its range holds.
+        let open = run(None, None);
+        assert!((1..=cpus).contains(&open), "{open} of {cpus}");
         assert_eq!(
             (
-                run(None, None),
                 run(wide.clone(), None),
-                run(None, wide.clone()),
+                run(None, Some("1".into())),
                 run(Some("1".into()), wide)
             ),
-            (1, cpus, cpus, 1)
+            (cpus, 1, 1)
         );
     }
 

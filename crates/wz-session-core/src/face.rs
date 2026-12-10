@@ -18,13 +18,13 @@
 //! The names are plain code and not links on purpose: rustdoc reads a module's first paragraph
 //! in its parent's scope as well, where these items are not named.
 
-use alloc::string::String;
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 use core::ffi::c_void;
 use core::ptr::NonNull;
 
-use crate::link::{LinkEnd, LinkEnds, LinkKind, LinkSubject};
+use crate::bounded::PlacedText;
+use crate::credential_identity::CommonName;
+use crate::link::{InterfaceNames, LinkEnd, LinkEnds, LinkKind, LinkSubject};
 use crate::text_out::TextOut;
 #[cfg(feature = "session-unicast")]
 use {
@@ -33,18 +33,56 @@ use {
     wz_runtime_core::TimeSource,
 };
 
-/// One PHYSICAL link of an established face.
+/// The bytes a locator of a link's snapshot or row holds in place ([`LinkLocator`]): the most of
+/// the longest locator a program may state ([`crate::caps::MAX_LOCATOR_LEN`]), the longest
+/// endpoint a group is joined by ([`GROUP_ROW_LEN`]), whose locator a group member's link names
+/// as its own end, and the longest IP end ([`crate::link::LONGEST_IP_LOCATOR_LEN`]). Each end a
+/// link reports is one of those, held to its bound by the door it came in by, so a snapshot holds
+/// every end whole.
+pub const LINK_LOCATOR_BYTES: usize = larger(
+    crate::caps::MAX_LOCATOR_LEN,
+    larger(GROUP_ROW_LEN, crate::link::LONGEST_IP_LOCATOR_LEN),
+);
+
+/// The larger of `a` and `b`.
+const fn larger(a: usize, b: usize) -> usize {
+    if a > b {
+        a
+    } else {
+        b
+    }
+}
+
+/// A locator of a link as its snapshot and its row hold it: in place, whole.
+pub type LinkLocator = PlacedText<LINK_LOCATOR_BYTES>;
+
+/// A group's endpoint or locator as a snapshot and a row hold it: in place, whole, up to the
+/// longest endpoint the build joins a group by.
+pub type GroupText = PlacedText<GROUP_ROW_LEN>;
+
+/// `text` held in place. Every text a snapshot or a row is handed was held to the bound of its
+/// place by the door it came in by (a locator a program states, a group it joins, the ends a link
+/// writes), so it fits whole; a text past it would be a door that let it in, and is left empty
+/// rather than cut.
+fn held<const N: usize>(text: &str) -> PlacedText<N> {
+    let mut held = PlacedText::new();
+    let _ = held.push_str(text);
+    held
+}
+
+/// One PHYSICAL link of an established face, held in place: a snapshot takes nothing of the heap
+/// and is copied with nothing allocated.
 #[derive(Debug, Clone)]
 pub struct LinkSnapshot {
     /// This end's locator.
-    pub src: String,
+    pub src: LinkLocator,
     /// The peer end's locator.
-    pub dst: String,
+    pub dst: LinkLocator,
     /// The KIND of link, or `None` when the driver cannot say.
     pub kind: Option<LinkKind>,
     /// The NICs this link's local address sits on, with `None` meaning "could not be
     /// determined" — see [`crate::link::LinkSubject`].
-    pub interfaces: Option<Vec<String>>,
+    pub interfaces: Option<InterfaceNames>,
     /// The negotiated outbound frame budget, clamped into the `u16` both upstreams report.
     pub mtu: u16,
     /// The group a member of a joined group is reached through, `None` on a unicast link.
@@ -53,7 +91,7 @@ pub struct LinkSnapshot {
     /// certificate or whose certificate names none ([`crate::link::LinkSubject::cert_common_name`]
     /// states the collapse). Read it through [`Self::auth_identifier`], which says for which
     /// links a name is the identifier of the link.
-    pub cert_common_name: Option<String>,
+    pub cert_common_name: Option<CommonName>,
     /// The inclusive priority band the transport negotiated for the link, as the wire's bytes,
     /// the highest priority (the lowest number) first: what the QoS extension of the handshake
     /// carried (`prio=` of the endpoint). `None` when none was named, or when the transport did
@@ -72,8 +110,8 @@ impl LinkSnapshot {
     /// interfaces and no certificate.
     pub fn unicast(src: &str, dst: &str, subject: Option<&LinkSubject>, mtu: u16) -> Self {
         Self {
-            src: String::from(src),
-            dst: String::from(dst),
+            src: held(src),
+            dst: held(dst),
             kind: subject.and_then(|s| s.kind),
             interfaces: subject.and_then(interface_list),
             mtu,
@@ -94,7 +132,7 @@ impl LinkSnapshot {
         facts: &SnapshotFacts,
     ) -> Option<Self> {
         let mut link = Self::of_row(row, texts)?;
-        link.interfaces = facts.interfaces.clone();
+        link.interfaces.clone_from(&facts.interfaces);
         link.cert_common_name = facts.cert_common_name.clone();
         link.priorities = facts.priorities;
         link.reliable = facts.reliable;
@@ -110,10 +148,7 @@ impl LinkSnapshot {
         if row.links == 0 {
             return None;
         }
-        let group = row.group_endpoint(texts).map(|endpoint| GroupLink {
-            locator: String::from(group_locator(endpoint)),
-            endpoint: String::from(endpoint),
-        });
+        let group = row.group_endpoint(texts).map(GroupLink::of_endpoint);
         Some(Self {
             src: row.src_text(texts),
             dst: row.dst_text(texts),
@@ -188,23 +223,34 @@ impl LinkSnapshot {
 pub struct GroupLink {
     /// The group's locator, which zenoh reports as the link's `group`
     /// (`io/zenoh-link-commons/src/lib.rs` @ `group: Some(link.get_dst().to_owned()),`).
-    pub locator: String,
+    pub locator: GroupText,
     /// The endpoint the session joined it by, its socket keys included, which zenoh-pico
     /// reports as the link's `src` (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
     /// `entry->common._link_src = _z_endpoint_to_string(&ztm->_common._link->_endpoint);`).
-    pub endpoint: String,
+    pub endpoint: GroupText,
+}
+
+impl GroupLink {
+    /// The group joined by `endpoint`: the endpoint as it was joined by, and its locator, the
+    /// endpoint without its metadata and config ([`group_locator`]).
+    pub fn of_endpoint(endpoint: &str) -> Self {
+        Self {
+            locator: held(group_locator(endpoint)),
+            endpoint: held(endpoint),
+        }
+    }
 }
 
 /// What a link's snapshot says beyond its row ([`FaceLinkRow`]), none of which changes while the
 /// link lives: what a session that keeps its faces' rows reads off a link as it makes a snapshot
-/// of it ([`LinkSnapshot::of_row_with`]). The names it holds are on the heap, as a snapshot's
-/// are, so a session that takes no heap after its open keeps the rows alone.
+/// of it ([`LinkSnapshot::of_row_with`]). The names it holds are held in place, as a snapshot's
+/// are.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SnapshotFacts {
     /// As [`LinkSnapshot::interfaces`].
-    pub interfaces: Option<Vec<String>>,
+    pub interfaces: Option<InterfaceNames>,
     /// As [`LinkSnapshot::cert_common_name`].
-    pub cert_common_name: Option<String>,
+    pub cert_common_name: Option<CommonName>,
     /// As [`LinkSnapshot::priorities`].
     pub priorities: Option<(u8, u8)>,
     /// As [`LinkSnapshot::reliable`].
@@ -281,8 +327,8 @@ pub struct FaceSnapshot {
     /// a session can state either way, and gating the field would make an ABI's shape decide
     /// what the session is allowed to know.
     pub is_shm: bool,
-    /// This face's physical links, one entry each.
-    pub links: Vec<LinkSnapshot>,
+    /// This face's physical links, one entry each, held in place.
+    pub links: FaceLinks,
     /// In the snapshot of a face's departure, whether its transport was closed whole (by this
     /// side, by the peer's Close of the session, by a sender that found no room) rather than lost
     /// with its last link: upstream deletes no link of a transport it closes
@@ -290,6 +336,67 @@ pub struct FaceSnapshot {
     /// `pub(super) async fn delete(&self) -> ZResult<()> {`) and deletes a lost last
     /// link before the transport it ends (`:185-219`). `false` for a face that stands.
     pub closed_whole: bool,
+}
+
+/// The links a face holds at most, and so the links its snapshot holds in place: the build's
+/// [`crate::caps::MAX_FACE_LINKS`] where a face may aggregate links (`transport-multilink`), past
+/// which an open that states `transport/unicast/max_links` is refused, and one link otherwise.
+#[cfg(feature = "transport-multilink")]
+pub const FACE_LINKS: usize = larger(crate::caps::MAX_FACE_LINKS, 1);
+/// See the form of a build whose faces aggregate links: a face of this build holds one.
+#[cfg(not(feature = "transport-multilink"))]
+pub const FACE_LINKS: usize = 1;
+
+/// The links of a face's snapshot, held in place, at most [`FACE_LINKS`] of them: a snapshot is
+/// copied with nothing allocated. Read as a slice of links.
+#[derive(Debug, Clone, Default)]
+pub struct FaceLinks {
+    links: heapless::Vec<LinkSnapshot, FACE_LINKS>,
+}
+
+impl FaceLinks {
+    /// No link.
+    pub const fn new() -> Self {
+        Self {
+            links: heapless::Vec::new(),
+        }
+    }
+
+    /// The one link `link`.
+    pub fn one(link: LinkSnapshot) -> Self {
+        let mut links = Self::new();
+        links.push(link);
+        links
+    }
+
+    /// Add `link` after the others, and say whether there was room. A face holds no more links
+    /// than its open admits, at most [`FACE_LINKS`], so a snapshot of one always has room.
+    pub fn push(&mut self, link: LinkSnapshot) -> bool {
+        self.links.push(link).is_ok()
+    }
+}
+
+impl core::ops::Deref for FaceLinks {
+    type Target = [LinkSnapshot];
+
+    fn deref(&self) -> &[LinkSnapshot] {
+        &self.links
+    }
+}
+
+impl core::ops::DerefMut for FaceLinks {
+    fn deref_mut(&mut self) -> &mut [LinkSnapshot] {
+        &mut self.links
+    }
+}
+
+impl<'a> IntoIterator for &'a FaceLinks {
+    type Item = &'a LinkSnapshot;
+    type IntoIter = core::slice::Iter<'a, LinkSnapshot>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.links.iter()
+    }
 }
 
 impl FaceSnapshot {
@@ -302,7 +409,7 @@ impl FaceSnapshot {
             is_qos: row.is_qos,
             is_multicast: row.is_multicast,
             is_shm: row.is_shm,
-            links: Vec::new(),
+            links: FaceLinks::new(),
             closed_whole: row.closed_whole,
         }
     }
@@ -313,8 +420,9 @@ impl FaceSnapshot {
     #[cfg(feature = "transport-multilink")]
     pub fn of_link_row(told: &NumberedRow) -> Self {
         let mut face = Self::of_face_row(&told.row);
-        face.links
-            .extend(LinkSnapshot::of_row(&told.row, &told.texts));
+        if let Some(link) = LinkSnapshot::of_row(&told.row, &told.texts) {
+            face.links.push(link);
+        }
         face
     }
 }
@@ -344,20 +452,23 @@ impl FaceSnapshot {
         // What the handshake negotiated for the links of the transport: the band and the class the
         // QoS extension carried, which the links of the face share.
         let (priorities, reliable) = negotiated_band(actions);
-        let links = actions
-            .link_endpoints_all()
-            .into_iter()
-            .map(|e| {
-                let mut link =
-                    LinkSnapshot::unicast(e.src.as_str(), e.dst.as_str(), subject.as_ref(), mtu);
-                link.priorities = priorities;
-                link.reliable = reliable;
-                // Why the link went, in the snapshot of a face's departure: what the session was
-                // told its link ended for; unstated while it stands.
-                link.cause = actions.end_cause();
-                link
-            })
-            .collect();
+        let cause = actions.end_cause();
+        let mut links = FaceLinks::new();
+        // The ends each link lends, written into the snapshot's own texts with nothing copied
+        // between; a link whose driver lends none has empty ends.
+        actions.visit_link_ends(|ends| {
+            let mut link = LinkSnapshot::unicast("", "", subject.as_ref(), mtu);
+            if let Some(ends) = ends {
+                ends.write_src(&mut link.src);
+                ends.write_dst(&mut link.dst);
+            }
+            link.priorities = priorities;
+            link.reliable = reliable;
+            // Why the link went, in the snapshot of a face's departure: what the session was
+            // told its link ended for; unstated while it stands.
+            link.cause = cause;
+            links.push(link)
+        });
         // A build without `transport-qos` never negotiates the ext, so `false` is the MEASURED
         // answer there rather than a stand-in: there is no conduit split to report. `is_qos`
         // itself is gated, so this is also the only spelling that compiles in both
@@ -383,101 +494,9 @@ impl FaceSnapshot {
     }
 }
 
-/// A text of at most `N` bytes held in place, copied whole: the inline form of a [`RowTextOf`]. A
-/// plain value of its bytes and their length, so a row that holds one is copied by copying its
-/// bytes and dropped with nothing to free, where a `heapless::String` is cloned a byte at a time.
-#[derive(Clone, Copy)]
-pub struct InlineText<const N: usize> {
-    len: usize,
-    bytes: [u8; N],
-}
-
-impl<const N: usize> InlineText<N> {
-    /// `text`, whole, or `None` when it is longer than `N` bytes.
-    pub fn of(text: &str) -> Option<Self> {
-        let mut bytes = [0u8; N];
-        bytes
-            .get_mut(..text.len())?
-            .copy_from_slice(text.as_bytes());
-        Some(Self {
-            len: text.len(),
-            bytes,
-        })
-    }
-
-    /// The text.
-    pub fn as_str(&self) -> &str {
-        inline_text(&self.bytes, self.len)
-    }
-}
-
-/// The first `len` of `bytes` as the text they hold: [`InlineText::as_str`] of every bound in
-/// one body, where each reader of a face's text inlined the check of its bytes.
-#[inline(never)]
-fn inline_text(bytes: &[u8], len: usize) -> &str {
-    // The bytes up to `len` are those of a `&str`, copied whole by `InlineText::of` and never
-    // written after, so they read as the text they were.
-    core::str::from_utf8(bytes.get(..len).unwrap_or_default()).unwrap_or_default()
-}
-
-impl<const N: usize> PartialEq for InlineText<N> {
-    fn eq(&self, other: &Self) -> bool {
-        self.as_str() == other.as_str()
-    }
-}
-
-impl<const N: usize> Eq for InlineText<N> {}
-
-impl<const N: usize> core::fmt::Debug for InlineText<N> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        core::fmt::Debug::fmt(self.as_str(), f)
-    }
-}
-
-/// A text as a reader is handed it with a row ([`LinkTexts`]), always whole: in place when it is
-/// at most `N` bytes, on the heap when it is longer. Only a heap engine reaches the heap form, for
-/// a locator of upstream's length that no bound sizes (a unix socket path); an engine that
-/// reserves its memory refuses a link or a group whose text would not fit where it admits it, so
-/// its texts are copied out with nothing allocated.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RowTextOf<const N: usize> {
-    /// A text of at most `N` bytes, held in place.
-    Inline(InlineText<N>),
-    /// A longer text, on the heap.
-    Spilled(String),
-}
-
-impl<const N: usize> RowTextOf<N> {
-    /// `text`, whole: in place when it fits.
-    pub fn of(text: &str) -> Self {
-        InlineText::of(text).map_or_else(|| Self::Spilled(String::from(text)), Self::Inline)
-    }
-
-    /// The text.
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::Inline(text) => text.as_str(),
-            Self::Spilled(text) => text.as_str(),
-        }
-    }
-
-    /// Whether the text is held in place, with nothing allocated.
-    pub fn is_inline(&self) -> bool {
-        matches!(self, Self::Inline(_))
-    }
-}
-
-impl<const N: usize> core::ops::Deref for RowTextOf<N> {
-    type Target = str;
-
-    fn deref(&self) -> &str {
-        self.as_str()
-    }
-}
-
-/// A locator, or the name of a link's end, as a reader is handed it: in place up to
-/// [`crate::caps::MAX_LOCATOR_LEN`] bytes.
-pub type RowText = RowTextOf<{ crate::caps::MAX_LOCATOR_LEN }>;
+/// A locator, or the name of a link's end, as a reader is handed it with a row
+/// ([`LinkTexts`]): in place, whole.
+pub type RowText = LinkLocator;
 
 /// A text a row names and does not hold ([`LentEnd::Named`], [`RowEnds::Written`]): an entry of
 /// the table of texts of whoever made the row, read through it ([`RowTexts`]). A row holds no text
@@ -588,48 +607,26 @@ pub enum RowEnds {
     },
 }
 
-/// The texts of a link's two ends held in place, entry `0` the source's and `1` the peer's.
-///
-/// Dropped by the walk every row type shares (`crate::bounded::drop_rows`), out of line: the
-/// array's own drop is written out entry by entry at every place a holder of one goes, and a
-/// face's rows, its walks and each report of a link hold one.
+/// The texts of a link's two ends held in place, entry `0` the source's and `1` the peer's, each
+/// the empty text until one is held. Plain bytes, so it is dropped with nothing to free.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct EndTexts {
-    texts: core::mem::ManuallyDrop<[Option<RowText>; 2]>,
+    texts: [RowText; 2],
 }
 
 impl EndTexts {
     /// The text in entry `at`, the empty text for none.
     fn text(&self, at: usize) -> &str {
-        self.texts
-            .get(at)
-            .and_then(Option::as_ref)
-            .map_or("", RowText::as_str)
+        self.texts.get(at).map_or("", RowText::as_str)
     }
 
     /// `text` held in entry `at`, in place of what was held there; nothing past the two.
-    // Out of line: the text's making and the drop of the one it replaces are written out at each
-    // holder's call otherwise, twice in a walk that keeps a link's two ends.
+    // Out of line: the text's copy into its place is one body for every holder's call, twice in a
+    // walk that keeps a link's two ends.
     #[inline(never)]
     fn hold(&mut self, at: usize, text: &str) {
         if let Some(entry) = self.texts.get_mut(at) {
-            *entry = Some(RowText::of(text));
-        }
-    }
-}
-
-impl Drop for EndTexts {
-    #[inline(never)]
-    fn drop(&mut self) {
-        // SAFETY: each of the two entries holds an `Option<RowText>`, and `texts` is dropped
-        // nowhere else and read by nothing after this.
-        unsafe {
-            crate::bounded::drop_rows(
-                self.texts.as_mut_ptr().cast::<u8>(),
-                self.texts.len(),
-                core::mem::size_of::<Option<RowText>>(),
-                crate::bounded::drop_row::<Option<RowText>>,
-            );
+            *entry = held(text);
         }
     }
 }
@@ -770,14 +767,14 @@ impl LinkTexts {
 
     /// `endpoint`, held as the group's, by the handle that names it.
     fn hold_endpoint(&mut self, endpoint: &str) -> EndpointId {
-        self.group = Some(GroupRowText::of(endpoint));
+        self.group = Some(held(endpoint));
         EndpointId(0)
     }
 }
 
 /// A group's endpoint held in place, its socket keys included, as a reader is handed it: up to
-/// [`GROUP_ROW_LEN`] bytes, on the heap past them.
-pub type GroupRowText = RowTextOf<GROUP_ROW_LEN>;
+/// [`GROUP_ROW_LEN`] bytes, whole.
+pub type GroupRowText = GroupText;
 
 /// The bytes a group's endpoint held in place holds ([`GroupRowText`]): the longest endpoint the
 /// build joins a group by, [`crate::caps::MAX_GROUP_ENDPOINT_LEN`], or a raw Ethernet group's
@@ -980,16 +977,16 @@ impl FaceLinkRow {
         }
     }
 
-    /// The locator of this end, written now ([`Self::write_src`]).
-    pub fn src_text<T: RowTexts + ?Sized>(&self, texts: &T) -> String {
-        let mut text = String::new();
+    /// The locator of this end, written now ([`Self::write_src`]) into a text of its own.
+    pub fn src_text<T: RowTexts + ?Sized>(&self, texts: &T) -> LinkLocator {
+        let mut text = LinkLocator::new();
         self.write_src(texts, &mut text);
         text
     }
 
-    /// The locator of the peer's end, written now ([`Self::write_dst`]).
-    pub fn dst_text<T: RowTexts + ?Sized>(&self, texts: &T) -> String {
-        let mut text = String::new();
+    /// The locator of the peer's end, written now ([`Self::write_dst`]) into a text of its own.
+    pub fn dst_text<T: RowTexts + ?Sized>(&self, texts: &T) -> LinkLocator {
+        let mut text = LinkLocator::new();
         self.write_dst(texts, &mut text);
         text
     }
@@ -1219,16 +1216,13 @@ impl FaceLinkRow {
 /// on, as upstream reports a multicast link
 /// (`io/zenoh-link-commons/src/lib.rs` @ `pub fn new_multicast(link: &LinkMulticast) -> Self {`).
 /// A definite answer, so a rule narrowed by `interfaces` is not applied to it blind.
-fn group_member_interfaces() -> Option<Vec<String>> {
-    Some(Vec::new())
+fn group_member_interfaces() -> Option<InterfaceNames> {
+    Some(InterfaceNames::NONE)
 }
 
 /// The NICs `subject` names, as a snapshot lists them: `None` where it could not say.
-fn interface_list(subject: &LinkSubject) -> Option<Vec<String>> {
-    subject
-        .interfaces
-        .as_ref()
-        .map(|names| names.iter().map(String::from).collect())
+fn interface_list(subject: &LinkSubject) -> Option<InterfaceNames> {
+    subject.interfaces.clone()
 }
 
 /// The locator of the end of a member of the group joined by `endpoint` whose datagrams come
@@ -1264,7 +1258,7 @@ pub fn member_link_kind(endpoint: &str) -> Option<LinkKind> {
 /// ([`crate::raweth_link::member_locator`]), or `reth/<at>` for an address no raweth member is
 /// keyed by, which still names it.
 #[cfg(feature = "transport-link-raweth")]
-fn raweth_member_text(at: core::net::SocketAddr) -> String {
+fn raweth_member_text(at: core::net::SocketAddr) -> alloc::string::String {
     crate::raweth_link::member_locator(&at).unwrap_or_else(|| alloc::format!("reth/{at}"))
 }
 
@@ -1362,6 +1356,7 @@ impl RowGathering {
         if let (Some(face), Some(link)) =
             (self.face.as_mut(), LinkSnapshot::of_row(row, &told.texts))
         {
+            // A face's rows are its links, no more than a snapshot of it holds.
             face.links.push(link);
         }
         if row.is_last_of_face() {
@@ -1495,7 +1490,7 @@ pub struct GroupMemberLink<'a> {
     /// This node's end on the group.
     pub src: &'a str,
     /// The member's end.
-    pub dst: String,
+    pub dst: LinkLocator,
     /// The kind of link the group is, `None` for one no [`LinkKind`] names.
     pub kind: Option<LinkKind>,
     /// The group's locator.
@@ -1516,7 +1511,7 @@ impl<'a> GroupMemberLink<'a> {
         group: &'a str,
         endpoint: &'a str,
     ) -> Self {
-        let mut dst = String::new();
+        let mut dst = LinkLocator::new();
         member_end(member.locator, Some(endpoint), &mut dst);
         Self {
             src,
@@ -1535,7 +1530,7 @@ impl<'a> GroupMemberLink<'a> {
         group: &'a str,
         endpoint: &'a str,
     ) -> Self {
-        let mut dst = String::new();
+        let mut dst = LinkLocator::new();
         member_end(member.locator, None, &mut dst);
         Self {
             src,
@@ -1580,21 +1575,21 @@ impl FaceSnapshot {
             is_qos: false,
             is_multicast: true,
             is_shm,
-            links: alloc::vec![LinkSnapshot {
-                src: String::from(src),
+            links: FaceLinks::one(LinkSnapshot {
+                src: held(src),
                 dst,
                 kind,
                 interfaces: group_member_interfaces(),
                 mtu: 0,
                 group: Some(GroupLink {
-                    locator: String::from(group),
-                    endpoint: String::from(endpoint),
+                    locator: held(group),
+                    endpoint: held(endpoint),
                 }),
                 cert_common_name: None,
                 priorities: None,
                 reliable: None,
                 cause: crate::link::LinkCause::UNSTATED,
-            }],
+            }),
             closed_whole: false,
         }
     }
@@ -1603,6 +1598,8 @@ impl FaceSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::string::String;
+    use alloc::vec::Vec;
 
     /// A link reports its reliability only on a transport of QoS: the class its handshake settled,
     /// else what its kind delivers, and best effort for a link of no known kind; on a transport of
@@ -1640,25 +1637,27 @@ mod tests {
         assert_eq!(tcp.reported_priorities(false), None);
     }
 
-    /// A face of `links` TCP links, each from `tcp/a<n>`.
+    /// A face of `links` TCP links, each from `tcp/a<n>`, as many as a face of the build holds.
     fn tcp_face(first: u8, links: usize) -> FaceSnapshot {
+        let mut held = FaceLinks::new();
+        for at in 0..links {
+            let mut link = LinkSnapshot::unicast(&alloc::format!("tcp/a{at}"), "tcp/b", None, 1500);
+            link.kind = Some(crate::link::LinkKind::Tcp);
+            assert!(held.push(link), "a face of the build holds {links} links");
+        }
         FaceSnapshot {
             zid: [first; 16],
             whatami: 1,
             is_qos: false,
             is_multicast: false,
             is_shm: false,
-            links: (0..links)
-                .map(|at| {
-                    let mut link =
-                        LinkSnapshot::unicast(&alloc::format!("tcp/a{at}"), "tcp/b", None, 1500);
-                    link.kind = Some(crate::link::LinkKind::Tcp);
-                    link
-                })
-                .collect(),
+            links: held,
             closed_whole: false,
         }
     }
+
+    /// The most links a test's face holds: two where a face of the build holds two.
+    const TWO_OR_ONE: usize = if FACE_LINKS < 2 { FACE_LINKS } else { 2 };
 
     /// The rows of a face gather into the face they were made of, handed on once at its last row,
     /// a face with no link by its one row. Turned red by a snapshot handed on before its last
@@ -1666,7 +1665,7 @@ mod tests {
     #[test]
     fn rows_gather_into_the_faces_they_were_made_of() {
         let mut gathering = RowGathering::default();
-        for (first, links) in [(3, 2), (4, 0)] {
+        for (first, links) in [(3, TWO_OR_ONE), (4, 0)] {
             let made = tcp_face(first, links);
             let mut whole = alloc::vec::Vec::new();
             FaceLinkRow::each_of_snapshot(&made, |row, texts| {
@@ -1722,10 +1721,7 @@ mod tests {
     #[test]
     fn a_gathering_keeps_the_group_and_drops_a_face_begun_unseen() {
         let mut member = tcp_face(5, 1);
-        member.links[0].group = Some(GroupLink {
-            locator: alloc::string::String::from("udp/224.0.0.224:7447"),
-            endpoint: alloc::string::String::from("udp/224.0.0.224:7447#iface=lo"),
-        });
+        member.links[0].group = Some(GroupLink::of_endpoint("udp/224.0.0.224:7447#iface=lo"));
         let mut rows = alloc::vec::Vec::new();
         FaceLinkRow::each_of_snapshot(&member, |row, texts| rows.push((row, texts)));
         let (row, texts) = rows.swap_remove(0);
@@ -1760,12 +1756,12 @@ mod tests {
         }
     }
 
-    /// The texts of a link's ends are held, replaced, copied and let go of whole, in place or on
-    /// the heap past the bound, and an entry past the two holds nothing. Under Miri, turned red by
-    /// a text dropped twice or never (the pair's drop walks its entries apart from the array's own).
+    /// The texts of a link's ends are held, replaced and copied whole and in place, a locator of
+    /// the longest a row holds among them, and an entry past the two holds nothing. Turned red by
+    /// a text cut short or blanked, which would name another peer.
     #[test]
-    fn the_texts_of_a_links_ends_are_held_replaced_and_let_go_of_whole() {
-        let long = "h".repeat(crate::caps::MAX_LOCATOR_LEN + 1);
+    fn the_texts_of_a_links_ends_are_held_replaced_and_copied_whole() {
+        let long = "h".repeat(LINK_LOCATOR_BYTES);
         let mut ends = EndTexts::default();
         assert_eq!((ends.text(0), ends.text(1)), ("", ""));
         ends.hold(0, "tcp/a:1");
@@ -1775,19 +1771,8 @@ mod tests {
             (ends.text(0), ends.text(1), ends.text(2)),
             ("tcp/a:1", long.as_str(), "")
         );
-        assert!(ends
-            .texts
-            .first()
-            .and_then(Option::as_ref)
-            .is_some_and(RowText::is_inline));
-        assert!(!ends
-            .texts
-            .get(1)
-            .and_then(Option::as_ref)
-            .is_some_and(RowText::is_inline));
         let copy = ends.clone();
         assert_eq!(copy, ends);
-        // Replaced in place: the heap text goes, the new one is held.
         ends.hold(1, "tcp/b:2");
         ends.hold(0, &long);
         assert_eq!((ends.text(0), ends.text(1)), (long.as_str(), "tcp/b:2"));
@@ -1835,13 +1820,13 @@ mod tests {
             is_qos: true,
             is_multicast: false,
             is_shm: false,
-            links: alloc::vec![LinkSnapshot::unicast("tcp/a:1", "tcp/b:2", None, 1024)],
+            links: FaceLinks::one(LinkSnapshot::unicast("tcp/a:1", "tcp/b:2", None, 1024)),
             closed_whole: false,
         };
         let (row, texts) = FaceLinkRow::of_snapshot(&face, 0).expect("the face's one link");
         let facts = SnapshotFacts {
-            interfaces: Some(alloc::vec![String::from("eth0")]),
-            cert_common_name: Some(String::from("peer")),
+            interfaces: InterfaceNames::one(crate::link::InterfaceBounds::BUILD, "eth0"),
+            cert_common_name: crate::credential_identity::held_common_name("peer").ok(),
             priorities: Some((1, 6)),
             reliable: Some(true),
         };
@@ -1857,61 +1842,56 @@ mod tests {
         assert_eq!(link.mtu, 1024);
     }
 
-    /// The two locators the texts of a row of a face's snapshot hold written whole.
-    fn written(texts: &LinkTexts) -> (&RowText, &RowText) {
-        match &*texts.texts.texts {
-            [Some(src), Some(dst)] => (src, dst),
-            other => panic!("a snapshot's row is handed its locators written: {other:?}"),
-        }
-    }
-
-    /// A face of one TCP link from `src` to `dst`, and a group member's link.
+    /// A face of one TCP link from `src` to `dst`.
     fn face_of(src: &str, dst: &str) -> FaceSnapshot {
         let mut tcp = LinkSnapshot::unicast(src, dst, None, 2048);
         tcp.kind = Some(LinkKind::Tcp);
-        let mut member = LinkSnapshot::unicast("udp/a", "udp/b", None, 0);
-        member.group = Some(GroupLink {
-            locator: String::from("udp/224.0.0.224:7447"),
-            endpoint: String::from("udp/224.0.0.224:7447#iface=lo"),
-        });
         FaceSnapshot {
             zid: [7; 16],
             whatami: 1,
             is_qos: false,
             is_multicast: false,
             is_shm: false,
-            links: alloc::vec![tcp, member],
+            links: FaceLinks::one(tcp),
             closed_whole: false,
         }
     }
 
-    /// A row is the face's transport and one of its links, each link at its own index, and none
-    /// past the last; its locators and its group's endpoint are the texts handed with it. Turned
-    /// red by a row that reads another link than the one asked, or that drops the group's
-    /// endpoint.
+    /// The face of a member of the group joined by `endpoint`, with its one link.
+    fn member_face(endpoint: &str) -> FaceSnapshot {
+        let mut member = LinkSnapshot::unicast("udp/a", "udp/b", None, 0);
+        member.group = Some(GroupLink::of_endpoint(endpoint));
+        FaceSnapshot {
+            is_multicast: true,
+            links: FaceLinks::one(member),
+            ..face_of("", "")
+        }
+    }
+
+    /// A row is the face's transport and one of its links, and none past the last; its locators
+    /// and its group's endpoint are the texts handed with it. Turned red by a row that reads
+    /// another link than the one asked, or that drops the group's endpoint.
     #[test]
     fn a_row_holds_the_face_and_the_link_asked() {
         let face = face_of("tcp/127.0.0.1:1", "tcp/127.0.0.1:2");
         let (first, texts) = FaceLinkRow::of_snapshot(&face, 0).expect("the first link");
         assert_eq!(
             (first.zid, first.whatami, first.link, first.links),
-            ([7; 16], 1, 0, 2)
+            ([7; 16], 1, 0, 1)
         );
         assert_eq!(first.src_text(&texts), "tcp/127.0.0.1:1");
         assert_eq!(first.dst_text(&texts), "tcp/127.0.0.1:2");
         assert_eq!((first.kind, first.mtu), (Some(LinkKind::Tcp), 2048));
         assert!(first.group.is_none());
-        let (src, dst) = written(&texts);
-        assert!(src.is_inline() && dst.is_inline());
-        let (second, texts) = FaceLinkRow::of_snapshot(&face, 1).expect("the second link");
-        assert_eq!(second.link, 1);
-        assert_eq!(
-            second.group_endpoint(&texts),
-            Some("udp/224.0.0.224:7447#iface=lo")
-        );
         assert!(
-            FaceLinkRow::of_snapshot(&face, 2).is_none(),
+            FaceLinkRow::of_snapshot(&face, 1).is_none(),
             "past the last link"
+        );
+        let member = member_face("udp/224.0.0.224:7447#iface=lo");
+        let (row, texts) = FaceLinkRow::of_snapshot(&member, 0).expect("the member's link");
+        assert_eq!(
+            row.group_endpoint(&texts),
+            Some("udp/224.0.0.224:7447#iface=lo")
         );
     }
 
@@ -1921,22 +1901,26 @@ mod tests {
     /// would tell a departure's transport early or never.
     #[test]
     fn a_face_is_its_links_rows_in_order_or_one_row_of_the_face_alone() {
-        let face = face_of("tcp/127.0.0.1:1", "tcp/127.0.0.1:2");
+        let face = tcp_face(7, TWO_OR_ONE);
         let mut rows = Vec::new();
         FaceLinkRow::each_of_snapshot(&face, |row, texts| rows.push((row, texts)));
         let read: Vec<_> = rows
             .iter()
             .map(|(row, _)| (row.link, row.links, row.is_last_of_face()))
             .collect();
-        assert_eq!(read, [(0, 2, false), (1, 2, true)]);
+        let told: Vec<_> = (0..TWO_OR_ONE)
+            .map(|at| (at, TWO_OR_ONE, at + 1 == TWO_OR_ONE))
+            .collect();
+        assert_eq!(read, told);
+        let last = TWO_OR_ONE - 1;
         assert_eq!(
-            rows[1].0.src_text(&rows[1].1),
-            "udp/a",
-            "the second link's row"
+            rows[last].0.src_text(&rows[last].1),
+            alloc::format!("tcp/a{last}").as_str(),
+            "the last link's row"
         );
 
         let alone = FaceSnapshot {
-            links: Vec::new(),
+            links: FaceLinks::new(),
             ..face
         };
         let mut rows = Vec::new();
@@ -1948,8 +1932,8 @@ mod tests {
         assert_eq!(row.ends, RowEnds::None);
         assert_eq!(*texts, LinkTexts::none(), "a face alone names no text");
         assert_eq!(
-            (row.src_text(texts), row.dst_text(texts)),
-            (String::new(), String::new())
+            (row.src_text(texts).as_str(), row.dst_text(texts).as_str()),
+            ("", "")
         );
         assert_eq!((row.kind, row.mtu), (None, 0));
         assert!(
@@ -1964,36 +1948,52 @@ mod tests {
     /// group's locator that keeps the endpoint's config.
     #[test]
     fn a_snapshot_made_from_its_rows_holds_what_the_rows_hold() {
-        let face = face_of("tcp/127.0.0.1:1", "tcp/127.0.0.1:2");
-        let mut rows = Vec::new();
-        FaceLinkRow::each_of_snapshot(&face, |row, texts| rows.push((row, texts)));
-        let mut again = FaceSnapshot::of_face_row(&rows[0].0);
-        again.links.extend(
-            rows.iter()
-                .filter_map(|(row, texts)| LinkSnapshot::of_row(row, texts)),
-        );
-        assert_eq!(
-            (
-                again.zid,
-                again.whatami,
-                again.is_multicast,
-                again.links.len()
-            ),
-            (face.zid, face.whatami, face.is_multicast, 2)
-        );
-        for (made, held) in again.links.iter().zip(&face.links) {
-            assert_eq!((&made.src, &made.dst), (&held.src, &held.dst));
-            assert_eq!((made.kind, made.mtu), (held.kind, held.mtu));
-            assert_eq!(made.group, held.group);
+        for face in [
+            tcp_face(7, TWO_OR_ONE),
+            member_face("udp/224.0.0.224:7447#iface=lo"),
+        ] {
+            let mut rows = Vec::new();
+            FaceLinkRow::each_of_snapshot(&face, |row, texts| rows.push((row, texts)));
+            let mut again = FaceSnapshot::of_face_row(&rows[0].0);
+            for (row, texts) in &rows {
+                if let Some(link) = LinkSnapshot::of_row(row, texts) {
+                    assert!(
+                        again.links.push(link),
+                        "a face of the build holds its links"
+                    );
+                }
+            }
+            assert_eq!(
+                (
+                    again.zid,
+                    again.whatami,
+                    again.is_multicast,
+                    again.links.len()
+                ),
+                (face.zid, face.whatami, face.is_multicast, face.links.len())
+            );
+            for (made, held) in again.links.iter().zip(&face.links) {
+                assert_eq!((&made.src, &made.dst), (&held.src, &held.dst));
+                assert_eq!((made.kind, made.mtu), (held.kind, held.mtu));
+                assert_eq!(made.group, held.group);
+                let interfaces = made.group.as_ref().map(|_| InterfaceNames::NONE);
+                assert_eq!(
+                    made.interfaces, interfaces,
+                    "a unicast link's NICs are not in a row; a group member's link is on no NIC"
+                );
+            }
         }
+        let member = member_face("udp/224.0.0.224:7447#iface=lo");
+        let mut rows = Vec::new();
+        FaceLinkRow::each_of_snapshot(&member, |row, texts| rows.push((row, texts)));
+        let link = LinkSnapshot::of_row(&rows[0].0, &rows[0].1).expect("the member's link");
         assert_eq!(
-            again.links[0].interfaces, None,
-            "a unicast link's NICs are not in a row"
-        );
-        assert_eq!(
-            again.links[1].interfaces,
-            Some(Vec::new()),
-            "a group member's link is on no NIC"
+            link.group.map(|group| (group.locator, group.endpoint)),
+            Some((
+                held("udp/224.0.0.224:7447"),
+                held("udp/224.0.0.224:7447#iface=lo")
+            )),
+            "the group's locator is its endpoint without the config"
         );
     }
 
@@ -2004,66 +2004,103 @@ mod tests {
     #[cfg(feature = "transport-link-raweth")]
     fn a_group_row_holds_a_raweth_endpoint_of_its_bound() {
         let endpoint = "e".repeat(crate::caps::MAX_RAWETH_ENDPOINT_LEN);
-        let row = GroupRowText::of(&endpoint);
+        let row: GroupRowText = held(&endpoint);
         assert_eq!(row.as_str(), endpoint);
-        assert!(row.is_inline());
     }
 
-    /// A locator of the bound and the longest group endpoint within its own bound read whole from
-    /// the texts handed with a row, held in place; a locator past the bound still reads whole, from
-    /// the heap, which only a heap engine's link reaches. Turned red by texts that cut a text short
-    /// or blank it, which would name another peer, or that spill a text that fits.
+    /// A locator of the longest a row holds and the longest group endpoint read whole from the
+    /// texts handed with a row, held in place. Turned red by texts that cut a text short or blank
+    /// it, which would name another peer.
     #[test]
-    fn every_text_reads_whole_from_a_row_and_one_that_fits_is_held_in_place() {
-        let fits = "t".repeat(crate::caps::MAX_LOCATOR_LEN);
-        let mut face = face_of(&fits, "tcp/127.0.0.1:2");
-        let endpoint = "e".repeat(crate::caps::MAX_GROUP_ENDPOINT_LEN);
-        if let Some(group) = face.links[1].group.as_mut() {
-            group.endpoint = endpoint.clone();
-        }
-        let (row, texts) = FaceLinkRow::of_snapshot(&face, 0).expect("the link");
-        assert_eq!(row.src_text(&texts), fits);
-        assert!(
-            written(&texts).0.is_inline(),
-            "a locator of the bound is held in place"
-        );
-        let (member, texts) = FaceLinkRow::of_snapshot(&face, 1).expect("the member's link");
+    fn every_text_reads_whole_from_a_row() {
+        let fits = "t".repeat(LINK_LOCATOR_BYTES);
+        let (row, texts) =
+            FaceLinkRow::of_snapshot(&face_of(&fits, "tcp/127.0.0.1:2"), 0).expect("the link");
+        assert_eq!(row.src_text(&texts), fits.as_str());
+        let endpoint = "e".repeat(GROUP_ROW_LEN);
+        let (member, texts) =
+            FaceLinkRow::of_snapshot(&member_face(&endpoint), 0).expect("the member's link");
         assert_eq!(
             member.group_endpoint(&texts),
             Some(endpoint.as_str()),
             "the group's endpoint reads whole"
         );
-        assert!(texts.group.as_ref().is_some_and(GroupRowText::is_inline));
-
-        let long = "t".repeat(crate::caps::MAX_LOCATOR_LEN + 1);
-        let (row, texts) = FaceLinkRow::of_snapshot(&face_of(&long, "d"), 0).expect("the link");
-        assert_eq!(row.src_text(&texts), long, "a longer locator reads whole");
-        assert!(!written(&texts).0.is_inline());
     }
 
-    /// A row's text held in place is a copy of its bytes: a copy of it reads the same text and is
-    /// equal to it, for every length up to the bound, the empty text included, and two texts are
-    /// equal exactly when they read the same. Turned red by an inline text that reads or compares
-    /// by bytes past its length, or holds a text longer than its bound.
+    /// A text held in place is a copy of its bytes: a copy of it reads the same text and is equal
+    /// to it, for every length up to the bound, the empty text included, and two texts are equal
+    /// exactly when they read the same; a text past its room is left empty, never cut. Turned red
+    /// by a text that reads or compares by bytes past its length, or keeps a part of a longer one.
     #[test]
     fn a_text_held_in_place_is_copied_and_compared_by_its_text() {
-        for len in [0, 1, crate::caps::MAX_LOCATOR_LEN] {
+        for len in [0, 1, LINK_LOCATOR_BYTES] {
             let text = "x".repeat(len);
-            let held = RowText::of(&text);
-            assert!(held.is_inline(), "{len}");
-            let copy = held.clone();
+            let kept: RowText = held(&text);
+            let copy = kept.clone();
             assert_eq!(copy.as_str(), text);
-            assert_eq!(copy, held);
+            assert_eq!(copy, kept);
         }
         assert_ne!(
-            RowText::of("udp/10.0.0.1:1"),
-            RowText::of("udp/10.0.0.1:10")
+            held::<LINK_LOCATOR_BYTES>("udp/10.0.0.1:1"),
+            held::<LINK_LOCATOR_BYTES>("udp/10.0.0.1:10")
         );
-        assert!(InlineText::<4>::of("abcde").is_none());
-        let shorter = InlineText::<8>::of("ab").expect("fits");
-        let longer = InlineText::<8>::of("abc").expect("fits");
-        assert_ne!(shorter, longer);
-        assert_eq!(alloc::format!("{shorter:?}"), alloc::format!("{:?}", "ab"));
+        assert_eq!(held::<4>("abcde").as_str(), "", "left empty, not cut");
+        assert_eq!(
+            alloc::format!("{:?}", held::<8>("ab")),
+            alloc::format!("{:?}", "ab")
+        );
+    }
+
+    /// A link's snapshot holds its fields in place and nothing besides, and a face's holds its
+    /// links in place: the bytes each copy of a snapshot carries, which the design states for the
+    /// default and an MCU build (`docs/c-abi-engine-and-memory.md`, section 8). Turned red by a field added
+    /// to either, or by a link list that holds its links anywhere but in place.
+    #[test]
+    fn a_snapshot_holds_its_fields_in_place_and_nothing_besides() {
+        use core::mem::{align_of, size_of};
+        let rounded = |bytes: usize, align: usize| bytes.div_ceil(align) * align;
+        let link = 2 * size_of::<LinkLocator>()
+            + size_of::<Option<LinkKind>>()
+            + size_of::<Option<InterfaceNames>>()
+            + size_of::<u16>()
+            + size_of::<Option<GroupLink>>()
+            + size_of::<Option<CommonName>>()
+            + size_of::<Option<(u8, u8)>>()
+            + size_of::<Option<bool>>()
+            + size_of::<crate::link::LinkCause>();
+        assert_eq!(
+            size_of::<LinkSnapshot>(),
+            rounded(link, align_of::<LinkSnapshot>())
+        );
+        assert!(size_of::<LinkLocator>() >= LINK_LOCATOR_BYTES);
+        assert_eq!(
+            size_of::<FaceLinks>(),
+            rounded(
+                FACE_LINKS * size_of::<LinkSnapshot>() + size_of::<usize>(),
+                align_of::<FaceLinks>()
+            )
+        );
+        let face = size_of::<FaceLinks>() + 16 + 1 + 4 * size_of::<bool>();
+        assert_eq!(
+            size_of::<FaceSnapshot>(),
+            rounded(face, align_of::<FaceSnapshot>())
+        );
+        // The bytes the design's table states for a 64-bit host built at the defaults.
+        let defaults = (
+            crate::caps::MAX_LOCATOR_LEN,
+            GROUP_ROW_LEN,
+            crate::caps::LINK_COMMON_NAME_BYTES,
+            crate::caps::LINK_INTERFACES,
+            crate::caps::LINK_INTERFACE_NAME_BYTES,
+        ) == (270, 96, 256, 4, 40);
+        if defaults && size_of::<usize>() == 8 {
+            assert_eq!(size_of::<LinkSnapshot>(), 1272);
+            match FACE_LINKS {
+                1 => assert_eq!(size_of::<FaceSnapshot>(), 1304),
+                8 => assert_eq!(size_of::<FaceSnapshot>(), 10208),
+                _ => {}
+            }
+        }
     }
 
     fn named_subject(kind: Option<LinkKind>) -> LinkSubject {
@@ -2072,7 +2109,7 @@ mod tests {
             interfaces: crate::link::InterfaceNames::one(crate::link::InterfaceBounds::BUILD, "lo"),
             ..LinkSubject::default()
         }
-        .with_cert_common_name(Some(String::from("alice")))
+        .with_cert_common_name(crate::credential_identity::held_common_name("alice").ok())
     }
 
     #[test]
@@ -2087,7 +2124,10 @@ mod tests {
         assert_eq!(link.src, "tls/10.0.0.1:7447");
         assert_eq!(link.dst, "tls/10.0.0.2:5000");
         assert_eq!(link.kind, Some(LinkKind::Tls));
-        assert_eq!(link.interfaces, Some(alloc::vec![String::from("lo")]));
+        assert_eq!(
+            link.interfaces,
+            InterfaceNames::one(crate::link::InterfaceBounds::BUILD, "lo")
+        );
         assert_eq!(link.mtu, 1200);
         assert!(link.group.is_none());
         assert_eq!(link.cert_common_name.as_deref(), Some("alice"));
@@ -2244,13 +2284,13 @@ mod tests {
     }
 
     /// A row copied out of its maker's table with its texts reads as it read through the table,
-    /// a name past the bound whole too, and names the texts copied, not the table's: a group's
+    /// a name of the bound whole too, and names the texts copied, not the table's: a group's
     /// endpoint of any row of the list, a link's names of any entry. Turned red by a copy that
     /// keeps the maker's handles (the copy then reads another entry, or none), or that cuts a text.
     #[test]
     fn a_row_copied_out_with_its_texts_reads_as_it_read_through_its_table() {
         let local = core::net::SocketAddr::from(([10, 0, 0, 2], 40000));
-        let long = "p".repeat(crate::caps::MAX_LOCATOR_LEN + 1);
+        let long = "p".repeat(crate::caps::MAX_LOCATOR_LEN - "unixpipe/".len());
         let mut names = EndNames::default();
         let row = FaceLinkRow {
             ends: names.keep(Some(LinkEnds::named(LinkKind::Unixpipe, "/tmp/a", &long))),
@@ -2366,14 +2406,14 @@ mod tests {
 
     /// A row holds the ends its link's driver lent as facts, an IP end's address and another
     /// family's name kept in the face's table of names, and reads as the locators the driver's ends
-    /// write, a name past the bound whole too. Turned red by a row that writes another scheme,
+    /// write, a name of the bound whole too. Turned red by a row that writes another scheme,
     /// suffix or address than the driver's ends, or that keeps the text of an end rather than its
     /// address.
     #[test]
     fn a_row_holds_the_ends_its_driver_lent_and_reads_as_their_locators() {
         let local = core::net::SocketAddr::from(([10, 0, 0, 2], 40000));
         let peer = core::net::SocketAddr::from(([10, 0, 0, 1], 7447));
-        let long = "p".repeat(crate::caps::MAX_LOCATOR_LEN + 1);
+        let long = "p".repeat(crate::caps::MAX_LOCATOR_LEN - "unixpipe/".len());
         let lent = [
             LinkEnds::ip(LinkKind::Tcp, local, peer),
             LinkEnds::ip(LinkKind::UdpReliable, local, peer),
@@ -2389,8 +2429,8 @@ mod tests {
             ends.write_src(&mut src);
             ends.write_dst(&mut dst);
             assert_eq!(
-                (row.src_text(&names), row.dst_text(&names)),
-                (src, dst.clone()),
+                (row.src_text(&names).as_str(), row.dst_text(&names).as_str()),
+                (src.as_str(), dst.as_str()),
                 "{ends:?}"
             );
             assert_eq!(
@@ -2486,11 +2526,10 @@ mod tests {
         assert_eq!(link.dst, "udp/192.0.2.9:7447");
         assert_eq!(link.kind, Some(LinkKind::Udp));
         assert_eq!(
-            link.group,
-            Some(GroupLink {
-                locator: String::from(group),
-                endpoint: String::from(endpoint),
-            })
+            link.group
+                .as_ref()
+                .map(|group| (group.locator.as_str(), group.endpoint.as_str())),
+            Some((group, endpoint))
         );
     }
 
@@ -2517,7 +2556,7 @@ mod tests {
             GroupMemberLink::udp(group, &member, group, endpoint),
             false,
         );
-        assert_eq!(face.links[0].interfaces, Some(Vec::new()));
+        assert_eq!(face.links[0].interfaces, Some(InterfaceNames::NONE));
 
         let endpoints = [endpoint];
         let row = FaceLinkRow::of_group_peer(
@@ -2531,7 +2570,7 @@ mod tests {
             link.group.map(|group| group.endpoint).as_deref(),
             Some(endpoint)
         );
-        assert_eq!(link.interfaces, Some(Vec::new()));
+        assert_eq!(link.interfaces, Some(InterfaceNames::NONE));
 
         let unicast = face_of("tcp/127.0.0.1:1", "tcp/127.0.0.1:2");
         let (row, texts) = FaceLinkRow::of_snapshot(&unicast, 0).expect("the TCP link");

@@ -2024,7 +2024,7 @@ fn an_undeclared_alias_stops_resolving_without_a_second_install() {
     });
     assert_eq!(fired.load(Ordering::SeqCst), 1, "resolves while declared");
 
-    session.actions().send_undeclare_kexpr(7);
+    let _ = session.actions().send_undeclare_kexpr(7);
     crate::session_glue::deliver_frame_for_test(&outcome, |event| {
         session.dispatch_iteration_event(event)
     });
@@ -3184,7 +3184,7 @@ fn publish_aliased_auto_returns_unknown_mapping_after_undeclare() {
         .expect("first publish succeeds after declare");
 
     // Retract the mapping.
-    session.actions().send_undeclare_kexpr(7);
+    let _ = session.actions().send_undeclare_kexpr(7);
 
     // Second publish fails typed.
     let err = session
@@ -8643,7 +8643,7 @@ fn querier_aliased_get_matching_status_false_after_undeclared_mapping_drop() {
     // Local-side retracts the keyexpr mapping — subsequent
     // get_matching_status surfaces UnknownMapping just like
     // QuerierAliased::get does.
-    session.actions().send_undeclare_kexpr(7);
+    let _ = session.actions().send_undeclare_kexpr(7);
     assert_eq!(
         qa.get_matching_status(),
         Err(QueryAliasError::UnknownMapping(7)),
@@ -9993,7 +9993,7 @@ fn publisher_aliased_get_matching_status_false_after_undeclared_mapping_drop() {
         pa.get_matching_status(),
         Ok(MatchingStatus { matching: true })
     );
-    session.actions().send_undeclare_kexpr(7);
+    let _ = session.actions().send_undeclare_kexpr(7);
     assert_eq!(
         pa.get_matching_status(),
         Err(PublishAliasError::UnknownMapping(7)),
@@ -12308,7 +12308,7 @@ fn declare_subscriber_aliased_survives_mapping_retract_after_declare() {
         .expect("declared mapping resolves");
 
     // Retract the mapping.
-    session.actions().send_undeclare_kexpr(7);
+    let _ = session.actions().send_undeclare_kexpr(7);
 
     // Publish on the literal — subscriber still fires (already
     // registered against the resolved literal).
@@ -14280,7 +14280,7 @@ fn declare_liveliness_subscriber_aliased_survives_mapping_retract_after_declare(
     let interest_id = sub.interest_id();
 
     // Retract the mapping.
-    session.actions().send_undeclare_kexpr(7);
+    let _ = session.actions().send_undeclare_kexpr(7);
 
     // Slot still keyed against the resolved literal.
     assert_eq!(

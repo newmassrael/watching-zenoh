@@ -1919,7 +1919,7 @@ mod face_watch_tests {
             is_qos: false,
             is_multicast: false,
             is_shm: false,
-            links: Vec::new(),
+            links: wz_session_core::face::FaceLinks::new(),
             closed_whole: false,
         };
         shared.fire_face_event(FaceEventKind::Down, &face, step);
@@ -6350,12 +6350,12 @@ impl SharedSession {
             .iter()
             .filter(|(face, _)| links.allows(link_slot_of_face(**face)))
         {
-            face.session.actions().send_undeclare_kexpr(mapping_id);
+            let _ = face.session.actions().send_undeclare_kexpr(mapping_id);
         }
         // R311y557 — retract from the local plane too, so a subsequent aliased
         // put on a retracted id answers `UnknownMapping` on BOTH legs rather
         // than continuing to deliver in-process.
-        self.local.actions().send_undeclare_kexpr(mapping_id);
+        let _ = self.local.actions().send_undeclare_kexpr(mapping_id);
         #[cfg(feature = "multicast-transport")]
         if !links.is_restricted() {
             Self::retract_keyexpr_on_groups(guard, mapping_id);
@@ -13888,7 +13888,7 @@ mod declared_key_put_tests {
         let id = shared
             .declare_keyexpr(KEY.to_owned())
             .expect("an id is free");
-        near.resp_actions.send_undeclare_kexpr(id);
+        let _ = near.resp_actions.send_undeclare_kexpr(id);
         let (near_before, far_before) = (
             near.resp_driver.snapshot().sends.len(),
             far.resp_driver.snapshot().sends.len(),

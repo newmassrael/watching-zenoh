@@ -160,9 +160,13 @@ pub fn wire_tls_stream(
     // credential the peer proved by signing the handshake (D1 of
     // `docs/session-lifecycle-intent.md`).
     let subject = ip_link_subject(LinkKind::Tls, stream.get_ref().0.local_addr().ok())
-        .with_cert_common_name(crate::stream_link::peer_chain_common_name(
-            stream.get_ref().1.peer_certificates(),
-        ))
+        // The link was refused for a name past the bound before it was wired
+        // (`DialedLink::holding_its_peer_name`).
+        .with_cert_common_name(
+            crate::stream_link::peer_chain_common_name(stream.get_ref().1.peer_certificates())
+                .ok()
+                .flatten(),
+        )
         .with_cert_credential_zid(crate::stream_link::peer_chain_credential_zid(
             stream.get_ref().1.peer_certificates(),
         ));

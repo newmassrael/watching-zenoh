@@ -4,11 +4,23 @@
 """R<landing> (no register item) -- how many workers a pool of this workspace's Python tools starts.
 
 The one count every pool follows, by the rule of the Rust tools' `wz_corpus::jobs`
-(`tools/wz-verify/wz-corpus/src/jobs.rs`): what the caller asks (`WZ_JOBS`), else the cores bx
-granted the run (`BX_GRANT_CORES`), else one, and never more than the CPUs this process may run
-on (its affinity mask). The count is the runner's to give: a run shares its machine with builds
-and other runs, and takes more of it only where the runner says it may. A hosted job's runner is
-the job's alone, so each job gives its pools every CPU (`WZ_JOBS`, set by the job's first step).
+(`tools/wz-verify/wz-corpus/src/jobs.rs`): what the caller asks (`WZ_JOBS`, an explicit
+override), else what the run was given, read from the run's resources: the fewest of the CPUs
+this process may run on (its affinity mask), the cgroup's CPU quota (the tightest `cpu.max` of
+the process's cgroup and those above it, rounded up), the cores bx granted the run
+(`BX_GRANT_CORES`), and the workers of WORKER_MB that fit the memory the run may still take (the
+least of `MemAvailable`, each cgroup's `memory.max` less its `memory.current`, and the
+memory bx granted, `BX_GRANT_MEM_MB`); at least one, and never more than the CPU mask. A fixed
+default of one left a run without `WZ_JOBS` on one core whatever it held, and a fixed wider one
+is what a run that shares its memory with others is killed for.
+
+A process that counts from its own environment says on stderr, once per count, how many it
+starts and which limit bound it (`say`), in one line a lane that watches its flow reads:
+
+    wz-jobs: <n> worker(s), bound by <limit>; cpus <n>, cpu.max <n|none>, BX_GRANT_CORES <n|none>,
+    memory <MB> MB by <source> / WORKER_MB MB a worker = <n>      (or: memory unknown)
+
+with `, by WZ_JOBS` after the count where the caller asked, the derived count following it.
 
 What a pool finds does not depend on the count; each pool's module holds that in its selftest,
 with a `SerialPool` in the pool's place: a pool function takes the pool it runs on
@@ -21,15 +33,46 @@ with a `SerialPool` in the pool's place: a pool function takes the pool it runs 
 from __future__ import annotations
 
 import concurrent.futures
+import math
 import os
+import re
 import sys
 from collections.abc import Callable, Iterable, Mapping
-from typing import Any
+from pathlib import Path
+from typing import Any, NamedTuple
 
 #: The variable a caller asks for workers with.
 JOBS_ENV = "WZ_JOBS"
-#: The cores bx granted the run, the count where no caller asks.
+#: The cores bx granted the run, one limit of the count where no caller asks.
 GRANT_ENV = "BX_GRANT_CORES"
+#: The memory in MB bx granted the run, one limit of the memory the workers fit in.
+MEM_GRANT_ENV = "BX_GRANT_MEM_MB"
+#: The memory one worker may take at its peak, in MB. Measured on the widest pool of the tools,
+#: `lane_digest`'s fork workers making every analysis of a tree (`dll_lanes.py --check` at
+#: 6d4b339318, 16 workers, an empty plan store, sampled each second, 2026-12-10): the most a worker
+#: held of its own (private pages of `smaps_rollup`) was 738 MB, the next 683 MB; the pages it
+#: shares with the process it forked from are counted once, in that process. Rounded up to a
+#: multiple of 256 MB. A pool whose workers hold less is bound by it all the same: one rule.
+WORKER_MB = 768
+#: The cgroup v2 hierarchy, and where a process names its cgroup in it.
+CGROUP_ROOT = Path("/sys/fs/cgroup")
+PROC_CGROUP = Path("/proc/self/cgroup")
+MEMINFO = Path("/proc/meminfo")
+#: What bound the count where it was read from a variable or a limit.
+MASK = "the CPU mask"
+QUOTA = "cgroup cpu.max"
+MEMORY = "memory"
+
+
+class Limits(NamedTuple):
+    """What a run was given, as `jobs` reads it: the CPUs of the process's mask, the cgroup's
+    CPU quota in whole CPUs (None: no quota), the memory in MB it may still take (None: unknown),
+    and where that memory was read."""
+
+    cpus: int
+    quota: int | None = None
+    memory_mb: int | None = None
+    memory_from: str = ""
 
 
 def cpus() -> int:
@@ -47,26 +90,121 @@ def count(value: str | None) -> int | None:
     return int(value) or None
 
 
+def cgroup_of(text: str) -> str | None:
+    """The cgroup v2 path a `/proc/<pid>/cgroup` text names (its `0::<path>` line), or None."""
+    found = re.search(r"^0::(/\S*)$", text, re.MULTILINE)
+    return found.group(1) if found else None
+
+
+def _levels(root: Path, cgroup: str | None) -> list[Path]:
+    """The directories of `cgroup` and of each cgroup above it, below `root`, nearest first."""
+    if cgroup is None:
+        return []
+    parts = [p for p in cgroup.split("/") if p]
+    return [root.joinpath(*parts[:n]) for n in range(len(parts), -1, -1)]
+
+
+def _text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="ascii").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def cpu_quota(root: Path, cgroup: str | None) -> int | None:
+    """The tightest CPU quota of `cgroup` and the cgroups above it in whole CPUs, rounded up (a
+    `cpu.max` of `<quota> <period>`), or None where none sets one (`max`)."""
+    quotas = []
+    for level in _levels(root, cgroup):
+        found = re.fullmatch(r"(\d+) (\d+)", _text(level / "cpu.max") or "")
+        if found and int(found.group(2)) > 0:
+            quotas.append(max(1, math.ceil(int(found.group(1)) / int(found.group(2)))))
+    return min(quotas) if quotas else None
+
+
+def cgroup_memory_mb(root: Path, cgroup: str | None) -> int | None:
+    """The least memory in MB the cgroups of `cgroup` and above it leave (each one's
+    `memory.max` less its `memory.current`), or None where none sets a limit."""
+    left = []
+    for level in _levels(root, cgroup):
+        limit, used = _text(level / "memory.max") or "", _text(level / "memory.current") or ""
+        if limit.isdigit() and used.isdigit():
+            left.append(max(0, int(limit) - int(used)) // (1 << 20))
+    return min(left) if left else None
+
+
+def available_mb(text: str) -> int | None:
+    """The memory the kernel calls available, in MB, from a `/proc/meminfo` text, or None."""
+    found = re.search(r"^MemAvailable:\s+(\d+) kB$", text, re.MULTILINE)
+    return int(found.group(1)) // 1024 if found else None
+
+
+def limits(env: Mapping[str, str] | None = None, proc_cgroup: Path = PROC_CGROUP, cgroup_root: Path = CGROUP_ROOT,
+           meminfo: Path = MEMINFO) -> Limits:
+    """What this process was given (`Limits`): its CPU mask, its cgroup's quota and the least
+    memory of `MemAvailable`, its cgroups' room and `BX_GRANT_MEM_MB` of `env`."""
+    env = os.environ if env is None else env
+    cgroup = cgroup_of(_text(proc_cgroup) or "")
+    known = [(available_mb(_text(meminfo) or ""), "MemAvailable"),
+             (cgroup_memory_mb(cgroup_root, cgroup), "cgroup memory.max"),
+             (count(env.get(MEM_GRANT_ENV)), MEM_GRANT_ENV)]
+    held = [(mb, name) for mb, name in known if mb is not None]
+    memory, memory_from = min(held, key=lambda h: h[0]) if held else (None, "")
+    return Limits(cpus(), cpu_quota(cgroup_root, cgroup), memory, memory_from)
+
+
+def derive(asked: str | None, granted: str | None, given: Limits,
+           worker_mb: int = WORKER_MB) -> tuple[int, str, str]:
+    """The count of `jobs`, the name of what bound it (JOBS_ENV where the caller asked, else
+    MASK, QUOTA, GRANT_ENV or MEMORY), and the line `say` prints. A variable's value that is no
+    positive count is read as unset."""
+    fits = None if given.memory_mb is None else given.memory_mb // worker_mb
+    bounds = [(given.cpus, MASK), (given.quota, QUOTA), (count(granted), GRANT_ENV), (fits, MEMORY)]
+    held = [(n, name) for n, name in bounds if n is not None]
+    least = min(n for n, _ in held)
+    derived, bound = max(1, min(least, given.cpus)), next(name for n, name in held if n == least)
+    memory = (f"memory {given.memory_mb} MB by {given.memory_from} / {worker_mb} MB a worker = {fits}"
+              if fits is not None else "memory unknown")
+    detail = (f"bound by {bound}; cpus {given.cpus}, cpu.max {given.quota or 'none'}, "
+              f"{GRANT_ENV} {count(granted) or 'none'}, {memory}")
+    wanted = count(asked)
+    if wanted is not None:
+        n = max(1, min(wanted, given.cpus))
+        return n, JOBS_ENV, f"wz-jobs: {n} worker(s), by {JOBS_ENV}; derived {derived}, {detail}"
+    return derived, bound, f"wz-jobs: {derived} worker(s), {detail}"
+
+
 def read(asked: str | None, granted: str | None, cpus: int) -> tuple[int, str]:
-    """The count of `jobs` from what it reads (the two variables' values and the CPUs), and the
-    one it was read from. A value that is no positive count is read as unset."""
-    for value, name in ((asked, JOBS_ENV), (granted, GRANT_ENV)):
-        wanted = count(value)
-        if wanted is not None:
-            return max(1, min(wanted, cpus)), name
-    return 1, "the default of one"
+    """The count of `jobs` where only the CPU mask is known, and what bound it (`derive`)."""
+    n, bound, _line = derive(asked, granted, Limits(cpus))
+    return n, bound
 
 
 def jobs_of(asked: str | None, granted: str | None, cpus: int) -> int:
-    """`jobs` of what it reads."""
+    """`read`'s count."""
     return read(asked, granted, cpus)[0]
 
 
-def jobs(env: Mapping[str, str] | None = None) -> int:
-    """How many workers a pool starts: `WZ_JOBS`, else `BX_GRANT_CORES`, else one, at most the
-    CPUs of this process's mask."""
+#: The lines this process has said, so each count is said once.
+_SAID: set[str] = set()
+
+
+def say(line: str) -> None:
+    """Print `line` on stderr once in this process."""
+    if line not in _SAID:
+        _SAID.add(line)
+        print(line, file=sys.stderr, flush=True)
+
+
+def jobs(env: Mapping[str, str] | None = None, given: Limits | None = None) -> int:
+    """How many workers a pool starts (`derive` of `WZ_JOBS`, `BX_GRANT_CORES` and `given`,
+    else `limits`). Counted from this process's own environment, it is said on stderr (`say`)."""
+    own = env is None
     env = os.environ if env is None else env
-    return jobs_of(env.get(JOBS_ENV), env.get(GRANT_ENV), cpus())
+    n, _bound, line = derive(env.get(JOBS_ENV), env.get(GRANT_ENV), limits(env) if given is None else given)
+    if own:
+        say(line)
+    return n
 
 
 def workers(items: int, env: Mapping[str, str] | None = None) -> int:
@@ -136,22 +274,71 @@ def selftest() -> int:
              ("99999999999999999999999", None, 8),
              (None, "6", 32), (None, "64", 8), ("2", "6", 32), ("x", "6", 32), (None, "0", 32)]
     got = [jobs_of(*row) for row in table]
-    # Red if a pool starts more than one worker unasked, more than the variable asks or the grant
-    # gives, more than the CPUs, or reads the grant where WZ_JOBS asks. The same table as the Rust
-    # rule's test, with a non-ASCII digit, which `str.isdigit` alone would take.
-    expect("the count asked, else granted, else one, at most the CPUs",
-           got == [1, 1, 4, 8, 1, 1, 1, 1, 8, 6, 8, 2, 6, 1], got)
+    # Red if a pool starts more than the variable asks or the grant gives, more than the CPUs,
+    # fewer than the CPUs where nothing else bounds it, or reads the grant where WZ_JOBS asks.
+    # The same table as the Rust rule's test, with a non-ASCII digit, which `str.isdigit` alone
+    # would take.
+    expect("the count asked, else the least of the CPUs and the grant",
+           got == [32, 32, 4, 8, 8, 8, 8, 8, 8, 6, 8, 2, 6, 32], got)
     sources = [read("4", "6", 8)[1], read(None, "6", 8)[1], read("0", "x", 8)[1]]
-    expect("each count names what it was read from",
-           sources == [JOBS_ENV, GRANT_ENV, "the default of one"], sources)
+    expect("each count names what bound it", sources == [JOBS_ENV, GRANT_ENV, MASK], sources)
+    # What the run was given bounds the count: red if the memory is not read as workers of
+    # WORKER_MB, a quota or a grant does not bound it, or WZ_JOBS does not override them all but
+    # the mask.
+    ample = Limits(4, None, 64000, "MemAvailable")
+    tight = Limits(32, None, 3072, "MemAvailable")
+    cases = [derive(None, None, ample)[:2], derive(None, None, tight)[:2],
+             derive(None, None, Limits(32, 6, 64000, "MemAvailable"))[:2],
+             derive(None, "8", Limits(32, None, 64000, "MemAvailable"))[:2],
+             derive("20", None, tight)[:2], derive("64", None, ample)[:2],
+             derive(None, None, Limits(8, None, 500, "cgroup memory.max"))[:2],
+             derive(None, None, Limits(8))[:2]]
+    expect("the least of the mask, the quota, the grant and the workers the memory holds",
+           cases == [(4, MASK), (3072 // WORKER_MB, MEMORY), (6, QUOTA), (8, GRANT_ENV),
+                     (20, JOBS_ENV), (4, JOBS_ENV), (1, MEMORY), (8, MASK)], cases)
+    lines = [derive(None, None, tight)[2], derive("2", "6", Limits(16, 3, None))[2]]
+    expect("the line says the count, what bound it and every limit",
+           lines == [f"wz-jobs: {3072 // WORKER_MB} worker(s), bound by memory; cpus 32, cpu.max none, "
+                     f"BX_GRANT_CORES none, memory 3072 MB by MemAvailable / {WORKER_MB} MB a worker = "
+                     f"{3072 // WORKER_MB}",
+                     "wz-jobs: 2 worker(s), by WZ_JOBS; derived 3, bound by cgroup cpu.max; cpus 16, cpu.max 3, "
+                     "BX_GRANT_CORES 6, memory unknown"], lines)
+    # The limits as the kernel writes them. Red if a quota is not the tightest of the cgroup and
+    # those above it rounded up, a cgroup's memory is not its limit less its use, `max` is read
+    # as a limit, or the least memory of the three is not the one read.
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="wz-jobs-selftest-") as tmp:
+        root = Path(tmp) / "cg"
+        (root / "a" / "b").mkdir(parents=True)
+        files = {"cpu.max": "max 100000\n", "a/cpu.max": "max 100000\n", "a/b/cpu.max": "250000 100000\n",
+                 "memory.max": "max\n", "memory.current": "1\n", "a/memory.max": str(4 << 30) + "\n",
+                 "a/memory.current": str(1 << 30) + "\n", "a/b/memory.max": "max\n", "a/b/memory.current": "5\n"}
+        for name, text in files.items():
+            (root / name).write_text(text, encoding="ascii")
+        proc = Path(tmp) / "cgroup"
+        proc.write_text("0::/a/b\n", encoding="ascii")
+        meminfo = Path(tmp) / "meminfo"
+        meminfo.write_text("MemTotal:       65536000 kB\nMemAvailable:   32768000 kB\n", encoding="ascii")
+        read_cgroup = (cgroup_of(proc.read_text(encoding="ascii")), cpu_quota(root, "/a/b"),
+                       cgroup_memory_mb(root, "/a/b"), cpu_quota(root, "/a"), cgroup_memory_mb(root, None))
+        expect("a cgroup's quota and room, from it and those above it",
+               read_cgroup == ("/a/b", 3, 3072, None, None), read_cgroup)
+        (root / "a" / "cpu.max").write_text("100000 100000\n", encoding="ascii")
+        given = [limits({}, proc, root, meminfo), limits({MEM_GRANT_ENV: "2048"}, proc, root, meminfo),
+                 limits({}, proc, Path(tmp) / "none", meminfo), limits({}, Path(tmp) / "none", root, Path(tmp) / "none")]
+        mask = cpus()
+        expect("the limits: the tightest quota, the least of the three memories",
+               given == [Limits(mask, 1, 3072, "cgroup memory.max"), Limits(mask, 1, 2048, MEM_GRANT_ENV),
+                         Limits(mask, None, 32000, "MemAvailable"), Limits(mask, None, None, "")], given)
     mask = cpus()
-    seen = [jobs({}), jobs({JOBS_ENV: str(mask + 7)}), jobs({GRANT_ENV: str(mask + 7)}),
-            jobs({JOBS_ENV: "1", GRANT_ENV: str(mask + 7)}), jobs({"OTHER": "9"})]
-    # Red if `jobs` reads other variables, puts the grant before the ask, or does not hold to
-    # this process's CPU mask.
-    expect("jobs reads WZ_JOBS, the grant and the mask", seen == [1, mask, mask, 1, 1],
-           (seen, mask))
-    widths = [workers(0, {JOBS_ENV: "4"}), workers(2, {JOBS_ENV: str(mask + 7)}), workers(9, {})]
+    open_ = Limits(mask)
+    seen = [jobs({}, open_), jobs({JOBS_ENV: str(mask + 7)}, open_), jobs({GRANT_ENV: str(mask + 7)}, open_),
+            jobs({JOBS_ENV: "1", GRANT_ENV: str(mask + 7)}, open_), jobs({"OTHER": "9"}, open_),
+            jobs({GRANT_ENV: "1"})]
+    # Red if `jobs` reads other variables, puts the grant before the ask, does not hold to this
+    # process's CPU mask, or does not read the limits where none are given.
+    expect("jobs reads WZ_JOBS, the grant and the limits", seen == [mask, mask, mask, 1, mask, 1], (seen, mask))
+    widths = [workers(0, {JOBS_ENV: "4"}), workers(2, {JOBS_ENV: str(mask + 7)}), workers(9, {JOBS_ENV: "1"})]
     expect("a pool has no more workers than items, and at least one",
            widths == [1, min(2, mask), 1], widths)
     ran: list[int] = []

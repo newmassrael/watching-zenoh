@@ -147,23 +147,23 @@ pub(crate) fn peer_chain_expiry(connection: &Connection) -> Option<i64> {
 /// the module gate alone reaches. Copying the wider gate would make it dead
 /// code in a `transport-link-quic`-only build, which `-D warnings` fails and
 /// neither the default nor the all-features leg would have shown.
-pub(crate) fn peer_chain_common_name(connection: &Connection) -> Option<String> {
-    use x509_parser::prelude::{FromDer, X509Certificate};
-
-    let identity = connection.peer_identity()?;
-    let chain = identity
-        .downcast::<Vec<tokio_rustls::rustls::pki_types::CertificateDer>>()
-        .ok()?;
-    let leaf = chain.first()?;
-    let (_, parsed) = X509Certificate::from_der(leaf.as_ref()).ok()?;
-    // The FIELD rather than the `subject()` accessor, for the borrow reason its
-    // TLS twin records.
-    let common_name = parsed
-        .subject
-        .iter_common_name()
-        .next()
-        .and_then(|cn| cn.as_str().ok())?;
-    Some(common_name.to_string())
+pub(crate) fn peer_chain_common_name(
+    connection: &Connection,
+) -> Result<
+    Option<wz_session_core::credential_identity::CommonName>,
+    wz_session_core::credential_identity::CommonNameRefused,
+> {
+    let chain = connection.peer_identity().and_then(|identity| {
+        identity
+            .downcast::<Vec<tokio_rustls::rustls::pki_types::CertificateDer>>()
+            .ok()
+    });
+    crate::stream_link::leaf_common_name(
+        chain
+            .as_deref()
+            .and_then(|chain| chain.first())
+            .map(AsRef::as_ref),
+    )
 }
 
 /// The zid the public key of the peer's LEAF certificate names, or `None` —
@@ -1340,7 +1340,9 @@ pub fn wire_quic_stream(
     // outlives the wiring, so this is placed beside the subject for symmetry
     // rather than out of necessity.
     let subject = ip_link_subject(LinkKind::Quic, link.endpoint.local_addr().ok())
-        .with_cert_common_name(peer_chain_common_name(&link.connection))
+        // The link was refused for a name past the bound before it was wired
+        // (`DialedLink::holding_its_peer_name`).
+        .with_cert_common_name(peer_chain_common_name(&link.connection).ok().flatten())
         .with_cert_credential_zid(peer_chain_credential_zid(&link.connection));
     // R311y473 — the adminspace `{src,dst}` pair: the endpoint's bound address is
     // this end, quinn's `Connection::remote_address` the peer's.

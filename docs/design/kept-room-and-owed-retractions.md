@@ -1,10 +1,12 @@
-# The send lock's writes: what each face was told, and what it is owed
+# What each face was told, and what it is owed
 
-Where the faces share the session's send lock (`wz_send_lock`, the pico preset's threads with
-listen or group and without `face-send-places`), every write to a link is made under that lock,
-and a write that waited for a link's room there would hold every other operation of the session
-behind it. This note is how a change of the declarations reaches each face without any take of
-the session waiting for a link's room.
+A change of the declarations is made under the session's take, and a write that waited for a
+link's room there would hold every other operation of the session behind it: where the faces
+share the session's send lock (`wz_send_lock`), where one lock holds the state and every link
+(`wz_one_lock`), and in a build of one thread, which has no other thread to make the room. A
+read that waited for room is the cycle of docs/design/reader-stops-for-room.md. This note is how a
+change of the declarations reaches each face without any take of the session, or its read,
+waiting for a link's room, in every form of the coop engine.
 
 ## 1. The tables keep what each face was told
 
@@ -14,8 +16,9 @@ told to none (`wz-session-core`, `session_tables/told.rs`, `ToldRows`). A row to
 keeps its slot past its going (`RawSlots::keep` in `slot_map.rs`): it leaves every lookup and
 its callback is let go of as any row's, but no row takes the slot and its generation stays, so
 its told set still names the faces its retraction is owed to, and what that retraction says is
-kept beside the set. Beside them, a mark of the faces that may be owed something. Every other
-form keeps none of it (`Untold`, zero bytes) and tells each change as it is made.
+kept beside the set. Beside them, a mark of the faces that may be owed something. Every form of
+the coop engine keeps them (`CoopTables::TOLD_KEPT`); tables that keep none (`Untold`, zero
+bytes) are those of the engines outside it, the C ABI core's (`wz-capi-core`) among them.
 
 What a face is owed is read off this state, not kept as copies of messages: a declaration that
 stands and was not told to the face, and a retraction of a row that went while the face was told
@@ -50,7 +53,14 @@ stays owed. The writer runs:
 - in a send made after the take (a put's or a get's pass over the faces), before its own message
   to a face that is marked;
 - in a turn of a replay: a link that comes up holds nothing (`forget_told`) and is owed every
-  declaration that stands, at the replay's pace.
+  declaration that stands, at the replay's pace;
+- in the form that writes plans (`wz_plans`), under the face's own send place and then the
+  session's lock, as a plan's leg is written: after a decision that left a face owing, before the
+  plan's legs, and before a leg to a face still owed, which stands behind it as a face with no
+  room does (`Session::write_told`, `tell_owed_on`); a replay's turn is written the same way.
+  A face another send's wait for its room stands on is passed over there as a leg passes it
+  (`Session::passes_over`): the room its link makes is that send's, and the face's read writes
+  what it is owed after.
 
 A refusal by a link excludes its face where a refusal excludes (`declaration-refusal-excludes`)
 and ends a paced turn as a refused turn does; a client's one link refusing a declaration the
@@ -83,3 +93,31 @@ The take of an operation is one out-of-line body for every operation (`Session::
 the read, the send after a take and the replay's turn alike (`Replays::tell_owed`); a face's
 tell, through an operation's legs or through a link lent to the writer, is one body
 (`tell_face_by`).
+
+## 5. What it costs
+
+A row's told set is its faces' bits, `W` words of eight bytes, and eight bytes beside them
+(the generation, the mark of going and the bound it counts under): `8 + 8W` bytes a row
+(`a_told_set_costs_a_row_eight_bytes_beside_its_faces`). `W` is the words of a bit for each
+face a session holds at most, `ceil((1 + MAX_FACES + GROUP_FACES) / 64)` (`FACE_SLOT_WORDS`
+in `wz-capi-coop`, `arena.rs`), and one word in a build that takes no face beside its dial
+role's (neither `listen` nor `group`, `TAKES_FACES`), whose `MAX_FACES` counts none. The rows are those of the three tables at the build's bounds:
+`MAX_DECLARED_KEYEXPRS` key expressions, `SUBSCRIBER_ROWS` entities and `FILTER_ROWS` write
+filters. Beside them, what each row's retraction says: four bytes a key expression and a write
+filter (an id), one `Debt` an entity; and one set of the faces that may be owed.
+
+| Form | cfg | `W` at the default bounds | bytes a row |
+|---|---|---|---|
+| threads, the send lock | `wz_send_lock` | 16 | 136 |
+| threads, one lock | `wz_one_lock` | 16 | 136 |
+| threads, plans | `wz_plans` | 16 | 136 |
+| one thread, listen | `wz_one_send_place` | 16 | 136 |
+| one thread, dial alone | `wz_dial_alone` | 1 | 16 |
+| threads, one lock, dial alone | `wz_one_lock`, neither `listen` nor `group` | 1 | 16 |
+| threads, groups beside links | `group`, `multicast-beside-unicast` | 16 | 136 |
+
+At the default bounds (`MAX_FACES` 1000, `MAX_TASKS` 16) every form that takes faces counts
+sixteen words. A build for a small part states its faces: with `MAX_FACES` at most 62 (63 with no
+group) `W` is one and a row costs 16 bytes. A build that takes no face beside its dial role's
+holds that face alone, so it counts one face whatever `MAX_FACES` says, and its rows cost 16
+bytes at every bound (`a_build_that_takes_no_face_counts_its_dial_face_alone`).

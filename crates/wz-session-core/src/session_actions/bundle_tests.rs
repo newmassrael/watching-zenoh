@@ -309,6 +309,8 @@ struct CountingLink {
     oversize: AtomicBool,
     /// Whether the link answers that it has no room for a frame.
     full: AtomicBool,
+    /// Whether the link drops each write for want of room, writing nothing.
+    refuses: AtomicBool,
     /// The bytes of each write the link took, in order.
     frames: std::sync::Mutex<alloc::vec::Vec<alloc::vec::Vec<u8>>>,
 }
@@ -317,6 +319,9 @@ impl BoxedLinkDriver for CountingLink {
     fn send_blocking(&self, bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
         if self.oversize.load(Ordering::SeqCst) {
             return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
+        }
+        if self.refuses.load(Ordering::SeqCst) {
+            return LinkSendOutcome::Dropped(LinkDropCause::NoRoom);
         }
         self.written.fetch_add(1, Ordering::SeqCst);
         self.frames
@@ -424,6 +429,27 @@ fn bundle_reading_regions(
         SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
             .expect("the heap has room");
     (actions, link)
+}
+
+/// The Close of a link that is the whole of an established session names the session in a build
+/// of zenoh-pico's transport and the link alone in one of zenoh's (`close-scope-link`), as each
+/// transport writes it; the CONTROL is the same link before its handshake completed, whose Close
+/// names the link in both. Turned red by a scope that does not read the build's flag.
+#[cfg(feature = "codec-close")]
+#[test]
+fn the_close_of_an_established_sessions_last_link_names_what_the_build_says() {
+    let (actions, _link) = bundle();
+    assert!(
+        !actions.close_scope_is_session(),
+        "CONTROL: before its handshake a link closes itself"
+    );
+    actions
+        .link
+        .set_establish_phase(super::EstablishPhase::Established);
+    assert_eq!(
+        actions.close_scope_is_session(),
+        !cfg!(feature = "close-scope-link")
+    );
 }
 
 /// A session holds the keys it declares to canon form only where it states so
@@ -1965,7 +1991,7 @@ mod egress_gate {
     }
 
     fn undeclare(actions: &Actions, key: &str) {
-        actions.send_undeclare_entity(DeclaredKind::Subscriber, 7, Some((0, key)));
+        let _ = actions.send_undeclare_entity(DeclaredKind::Subscriber, 7, Some((0, key)));
     }
 
     fn get(actions: &Actions, key: &str) {
@@ -1996,7 +2022,7 @@ mod egress_gate {
     }
 
     fn answer(actions: &Actions, key: &str) {
-        actions.send_declare_subscriber_reply(9, key, 4);
+        let _ = actions.send_declare_subscriber_reply(9, key, 4);
     }
 
     fn token_interest(actions: &Actions, key: &str) {
@@ -2188,7 +2214,7 @@ mod egress_gate {
             "a Push on an id never declared is refused"
         );
 
-        actions.send_undeclare_kexpr(6);
+        let _ = actions.send_undeclare_kexpr(6);
         let before = written(&link);
         get_on(&actions, WireKey::from_parts(6, None).expect("a key"));
         assert_eq!(
@@ -6326,10 +6352,10 @@ mod facts_lock {
         );
 
         let before = written();
-        actions.send_undeclare_kexpr(3);
+        let _ = actions.send_undeclare_kexpr(3);
         assert_eq!(written(), before, "nor retracted");
         assert_eq!(actions.resolve_outbound_mapping(3), None, "and forgets it");
-        actions.send_undeclare_kexpr(4);
+        let _ = actions.send_undeclare_kexpr(4);
         assert!(written() > before, "CONTROL: a key outside it is retracted");
 
         let (actions, link) = bundle();
@@ -6344,7 +6370,7 @@ mod facts_lock {
             "a router is declared the dictionary's key"
         );
         let before = written();
-        actions.send_undeclare_kexpr(3);
+        let _ = actions.send_undeclare_kexpr(3);
         assert!(written() > before, "and told it went");
     }
 }
@@ -7128,6 +7154,93 @@ mod link_stamps {
         assert_eq!(written(), before + 2, "one keepalive for each silent tick");
     }
 
+    /// A KeepAlive its link has no room for is refused as such, and taken once the link has room.
+    /// Turned red by a KeepAlive answered `Ok` whatever its link did (`send_keep_alive_apart`
+    /// ignoring what `send_unframed` answers).
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn a_keepalive_its_link_has_no_room_for_is_refused_for_want_of_room() {
+        let (actions, link, _) = keeping_alive();
+        link.refuses
+            .store(true, core::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            actions.send_keep_alive(),
+            Err(crate::send_wire_error::SendWireError::NoRoom)
+        );
+        assert!(
+            actions.link.tx.transport_available.is_open(),
+            "the link stays up"
+        );
+        link.refuses
+            .store(false, core::sync::atomic::Ordering::SeqCst);
+        assert_eq!(actions.send_keep_alive(), Ok(()));
+    }
+
+    /// A silent tick whose KeepAlive its link had no room for leaves it owed, not sent: each turn
+    /// tries it again while the link has none, and the first turn with room sends it, before the
+    /// next tick ends, as upstream's KeepAlive waits on its link until it is written. Turned red by
+    /// a refused KeepAlive counted as sent (`judge_keepalive` storing no debt), or by a turn that
+    /// does not pay it (`check_keepalive_deadline` without `send_owed_keep_alive`).
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn a_keepalive_its_link_had_no_room_for_is_sent_at_the_first_turn_with_room() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        let (actions, link, interval) = keeping_alive();
+        let written = || link.written.load(core::sync::atomic::Ordering::SeqCst);
+        let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
+        let before = written();
+        assert!(!actions.owes_keep_alive(), "CONTROL: nothing owed at first");
+        link.refuses
+            .store(true, core::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            check(interval),
+            K::WithinInterval,
+            "the KeepAlive found no room"
+        );
+        assert!(actions.owes_keep_alive(), "and is owed");
+        assert_eq!(check(interval + 1), K::WithinInterval, "still no room");
+        assert!(actions.owes_keep_alive(), "still owed");
+        assert_eq!(written(), before, "nothing left");
+        link.refuses
+            .store(false, core::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            check(interval + 2),
+            K::Emitted,
+            "the turn with room pays it"
+        );
+        assert_eq!(written(), before + 1, "one KeepAlive");
+        assert!(!actions.owes_keep_alive(), "nothing owed after it");
+        assert_eq!(
+            check(interval + 3),
+            K::WithinInterval,
+            "and none sent again"
+        );
+        assert_eq!(written(), before + 1);
+    }
+
+    /// An owed KeepAlive is answered by the line's speech after it: the frame that spoke reset
+    /// the peer's lease as the KeepAlive would have, so none is sent and none is owed. Turned red
+    /// by `send_owed_keep_alive` sending whatever the line said meanwhile.
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn an_owed_keepalive_is_answered_by_the_speech_after_it() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        let (actions, link, interval) = keeping_alive();
+        let written = || link.written.load(core::sync::atomic::Ordering::SeqCst);
+        let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
+        link.refuses
+            .store(true, core::sync::atomic::Ordering::SeqCst);
+        assert_eq!(check(interval), K::WithinInterval);
+        assert!(actions.owes_keep_alive(), "CONTROL: the KeepAlive is owed");
+        link.refuses
+            .store(false, core::sync::atomic::Ordering::SeqCst);
+        let before = written();
+        actions.link.tx.transmitted.mark();
+        assert_eq!(check(interval + 1), K::WithinInterval, "nothing sent");
+        assert_eq!(written(), before);
+        assert!(!actions.owes_keep_alive(), "the speech paid it");
+    }
+
     /// A frame holds back the keepalive of its own tick and of no other: the next tick, silent,
     /// ends in one, so a line that spoke once just after a tick began is silent for two intervals
     /// at most, which is inside the lease. The frame takes no stamp, so it reads no clock and no
@@ -7285,7 +7398,7 @@ mod link_stamps {
         use crate::lease::KeepAliveCheckOutcome as K;
         let (actions, _link) = bundle();
         actions.enter_established();
-        actions.send_keep_alive();
+        let _ = actions.send_keep_alive();
         assert!(
             actions.link.tx.transmitted.spoke(),
             "CONTROL: a frame on a link that writes inline marks the line"
@@ -9962,6 +10075,169 @@ mod room_ask {
             "the declaration left once there was room"
         );
     }
+
+    /// A retraction on a session that tries is refused as `NoRoom` when its link has none, so
+    /// its caller knows it was not told. CONTROL: the declaration before it left. Turned red by a
+    /// retraction that answers `Ok` whatever its link did (`retract_subscriber` dropping
+    /// what `dispatch_declare` answered).
+    #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
+    #[test]
+    fn a_retraction_on_a_session_that_tries_is_refused_for_want_of_room() {
+        let link = RoomLink::new(true);
+        let actions = session(&link);
+        actions.set_room_ask(RoomAsk::Tries);
+        assert_eq!(actions.send_declare_subscriber(3, key()), Ok(()));
+        assert_eq!(link.sent().len(), 1, "CONTROL: the declaration left");
+        link.room.store(false, Ordering::SeqCst);
+        assert_eq!(
+            actions.send_undeclare_subscriber(3),
+            Err(SendWireError::NoRoom)
+        );
+        assert_eq!(link.sent().len(), 1, "nothing more left");
+        assert!(!actions.congestion_close_ordered(), "and nothing closed");
+    }
+
+    /// A retraction its link had no room for is owed and not lost: the next declaration, made once
+    /// the link has room, goes after it, so the peer is told what a link with room all along told
+    /// it. CONTROL: the same three changes on a link with room all along. Turned red by a
+    /// retraction whose entry is dropped before its send is taken (`retract_and_send` removing
+    /// it first), or a declaration sent ahead of a retraction owed.
+    #[cfg(all(
+        feature = "session-reconnect",
+        feature = "declare-subscriber",
+        feature = "declare-undeclare"
+    ))]
+    #[test]
+    fn a_retraction_refused_for_room_reaches_the_peer_before_the_next_declaration() {
+        let control = RoomLink::new(true);
+        let told = session(&control);
+        told.set_room_ask(RoomAsk::Tries);
+        assert_eq!(told.send_declare_subscriber(3, key()), Ok(()));
+        assert_eq!(told.send_undeclare_subscriber(3), Ok(()));
+        assert_eq!(told.send_declare_subscriber(4, key()), Ok(()));
+        assert_eq!(control.sent().len(), 3, "CONTROL: three changes told");
+
+        let link = RoomLink::new(true);
+        let actions = session(&link);
+        actions.set_room_ask(RoomAsk::Tries);
+        assert_eq!(actions.send_declare_subscriber(3, key()), Ok(()));
+        link.room.store(false, Ordering::SeqCst);
+        assert_eq!(
+            actions.send_undeclare_subscriber(3),
+            Err(SendWireError::NoRoom)
+        );
+        link.free();
+        assert_eq!(actions.send_declare_subscriber(4, key()), Ok(()));
+        assert_eq!(
+            link.sent(),
+            control.sent(),
+            "the retraction reached the peer, ahead of the declaration after it"
+        );
+    }
+
+    /// A retraction its link had no room for is sent by the session once the link has room
+    /// (`send_owed_retractions`), and once; while it is owed a declaration finds no room either
+    /// and is kept by none; one asked again by its caller is the one owed, not a second; and a
+    /// peer that holds nothing (a replay begun) is sent none. Turned red by an owed retraction left
+    /// unsent with room, sent twice, a declaration sent ahead of it, or one sent to a new peer.
+    #[cfg(all(
+        feature = "session-reconnect",
+        feature = "declare-subscriber",
+        feature = "declare-undeclare"
+    ))]
+    #[test]
+    fn a_retraction_refused_for_room_is_sent_once_the_link_has_room() {
+        let link = RoomLink::new(true);
+        let actions = session(&link);
+        actions.set_room_ask(RoomAsk::Tries);
+        assert_eq!(actions.send_declare_subscriber(3, key()), Ok(()));
+        link.room.store(false, Ordering::SeqCst);
+        assert_eq!(
+            actions.send_undeclare_subscriber(3),
+            Err(SendWireError::NoRoom)
+        );
+        assert_eq!(
+            actions.send_owed_retractions(),
+            Err(SendWireError::NoRoom),
+            "still no room"
+        );
+        assert_eq!(
+            actions.send_declare_subscriber(4, key()),
+            Err(crate::send_declare_error::SendDeclareError::NoRoom),
+            "a declaration does not go ahead of it"
+        );
+        assert!(
+            actions.declaration_cache_snapshot().is_empty(),
+            "and is kept by none"
+        );
+        assert_eq!(link.sent().len(), 1, "nothing more left");
+        link.free();
+        assert_eq!(actions.send_owed_retractions(), Ok(()));
+        assert_eq!(
+            link.sent().len(),
+            2,
+            "the retraction left once there was room"
+        );
+        assert_eq!(actions.send_owed_retractions(), Ok(()));
+        assert_eq!(link.sent().len(), 2, "and once");
+
+        // Asked again by its caller, the retraction owed is the one sent.
+        assert_eq!(actions.send_declare_subscriber(5, key()), Ok(()));
+        link.room.store(false, Ordering::SeqCst);
+        assert_eq!(
+            actions.send_undeclare_subscriber(5),
+            Err(SendWireError::NoRoom)
+        );
+        link.free();
+        assert_eq!(actions.send_undeclare_subscriber(5), Ok(()));
+        assert_eq!(link.sent().len(), 4, "the declaration and one retraction");
+        assert_eq!(actions.send_owed_retractions(), Ok(()));
+        assert_eq!(link.sent().len(), 4, "none owed after it");
+
+        // A new peer holds nothing and is owed no retraction.
+        assert_eq!(actions.send_declare_subscriber(6, key()), Ok(()));
+        link.room.store(false, Ordering::SeqCst);
+        assert_eq!(
+            actions.send_undeclare_subscriber(6),
+            Err(SendWireError::NoRoom)
+        );
+        actions.begin_paced_replay();
+        link.free();
+        assert_eq!(actions.send_owed_retractions(), Ok(()));
+        assert_eq!(
+            link.sent().len(),
+            5,
+            "no retraction for a peer that holds nothing"
+        );
+    }
+
+    /// The session's turn sends a retraction owed once its link has room, as it does a KeepAlive
+    /// owed (`drive::check_keepalive_deadline`). Turned red by a turn that does not send it.
+    #[cfg(all(
+        feature = "session-reconnect",
+        feature = "transport-keepalive",
+        feature = "declare-subscriber",
+        feature = "declare-undeclare"
+    ))]
+    #[test]
+    fn a_turn_with_room_sends_the_retraction_owed() {
+        let link = RoomLink::new(true);
+        let actions = session(&link);
+        actions.set_room_ask(RoomAsk::Tries);
+        assert_eq!(actions.send_declare_subscriber(3, key()), Ok(()));
+        link.room.store(false, Ordering::SeqCst);
+        assert_eq!(
+            actions.send_undeclare_subscriber(3),
+            Err(SendWireError::NoRoom)
+        );
+        let _ = crate::drive::check_keepalive_deadline(&*actions, 0);
+        assert_eq!(link.sent().len(), 1, "a turn without room sends nothing");
+        link.free();
+        let _ = crate::drive::check_keepalive_deadline(&*actions, 0);
+        assert_eq!(link.sent().len(), 2, "the turn with room sent it");
+        let _ = crate::drive::check_keepalive_deadline(&*actions, 0);
+        assert_eq!(link.sent().len(), 2, "and once");
+    }
 }
 
 /// A link's own transport messages leave by its own door (`TxRoute::send_unframed`), each on
@@ -10035,7 +10311,7 @@ mod unframed_door {
         let actions =
             SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
                 .expect("the heap has room");
-        actions.send_keep_alive_apart(Reliability::BestEffort);
+        let _ = actions.send_keep_alive_apart(Reliability::BestEffort);
         actions.write_close_on_this_link(CloseReason::Generic as u8);
         actions.close_and_take_down(CloseReason::Expired);
         let writes = link.writes.lock().expect("no write panicked").clone();
@@ -10400,13 +10676,13 @@ mod namespace_egress {
             "the subscribers' interest"
         );
         let from = taken(&link);
-        actions.send_undeclare_queryable_naming(3, 0, "demo/q");
+        let _ = actions.send_undeclare_queryable_naming(3, 0, "demo/q");
         assert!(
             wrote(&link, from, "myns/demo/q"),
             "the queryable's retraction"
         );
         let from = taken(&link);
-        actions.send_undeclare_subscriber_naming(2, 0, "demo/s");
+        let _ = actions.send_undeclare_subscriber_naming(2, 0, "demo/s");
         assert!(
             wrote(&link, from, "demo/s") && !wrote(&link, from, "myns/"),
             "the subscriber's retraction names its key as held"
@@ -11463,5 +11739,221 @@ mod handshake_axes {
         assert!(after.patch_was_negotiated());
         assert_eq!(after.negotiated_patch(), crate::extpatch::NO_PATCH);
         assert_eq!(after.is_qos(), actions.negotiated_qos());
+    }
+}
+
+/// A frame sent whole through one call of a link's lender (`LinkLend`'s `send_whole`): written in
+/// the slot its link lends with its room and handed over in the same call, nothing recorded.
+#[cfg(all(
+    feature = "codec-push",
+    feature = "codec-frame",
+    feature = "storage-profile",
+    wz_whole_frames
+))]
+mod sent_whole_lend {
+    use alloc::sync::Arc;
+    use alloc::vec::Vec;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    use sce_forge_runtime::codec::CodecError;
+
+    use super::PlainRuntime;
+    use crate::link::{
+        BoxedLinkDriver, LinkRoom, LinkSendOutcome, RoomAnswer, RoomWait, TxSlot, TxSlotGrant,
+    };
+    use crate::qos::Priority;
+    use crate::reliability::Reliability;
+    use crate::send_place::{BatchLend, WholeFrame};
+    use crate::session_init_params::TxQueueConf;
+    use crate::transport_tx::{GroupTx, GroupTxLimits, LinkLend, LinkWire};
+    use crate::tx_deadline::PushDeadline;
+
+    /// A link with room whose one slot of `width` bytes it lends with its room where `lends` is
+    /// set, keeping each frame sent from it.
+    struct Lender {
+        lends: bool,
+        slot: Mutex<Vec<u8>>,
+        acquired: AtomicUsize,
+        aborted: AtomicUsize,
+        from_slot: Mutex<Vec<Vec<u8>>>,
+    }
+
+    impl Lender {
+        fn new(width: usize, lends: bool) -> Arc<Self> {
+            Arc::new(Self {
+                lends,
+                slot: Mutex::new(alloc::vec![0; width]),
+                acquired: AtomicUsize::new(0),
+                aborted: AtomicUsize::new(0),
+                from_slot: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn sent(&self) -> Vec<Vec<u8>> {
+            self.from_slot.lock().expect("the sends").clone()
+        }
+    }
+
+    impl BoxedLinkDriver for Lender {
+        fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            LinkSendOutcome::Sent
+        }
+
+        fn open_blocking(&self) {}
+
+        fn close_blocking(&self) {}
+
+        fn wait_for_room_lent(
+            &self,
+            _class: Reliability,
+            _priority: Priority,
+            _wait: RoomWait,
+        ) -> (RoomAnswer, Option<crate::link::TxLent>) {
+            let lent = self.lends.then(|| {
+                self.acquired.fetch_add(1, Ordering::SeqCst);
+                TxSlotGrant {
+                    slot: TxSlot(0),
+                    headroom: 0,
+                }
+            });
+            let lent = lent.and_then(|grant| crate::link::TxLent::of(self, grant));
+            (RoomAnswer::at_once(LinkRoom::Free), lent)
+        }
+
+        fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
+            None
+        }
+
+        fn tx_slot_storage(&self, _slot: TxSlot) -> (*mut u8, usize) {
+            let mut slot = self.slot.lock().expect("the slot");
+            (slot.as_mut_ptr(), slot.len())
+        }
+
+        fn tx_slot_send(
+            &self,
+            _slot: TxSlot,
+            start: usize,
+            len: usize,
+            _reliability: Reliability,
+            _priority: Priority,
+        ) -> LinkSendOutcome {
+            let written = self.slot.lock().expect("the slot")[start..start + len].to_vec();
+            self.from_slot.lock().expect("the sends").push(written);
+            LinkSendOutcome::Sent
+        }
+
+        fn tx_slot_abort(&self, _slot: TxSlot) {
+            self.aborted.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// The send queue's waits as the defaults state them.
+    fn tx_queue() -> TxQueueConf {
+        TxQueueConf::of_snapshot(
+            &crate::policy::SessionPolicy::defaults(),
+            &crate::limits::SessionLimits::BUILD,
+        )
+    }
+
+    /// A group of 1,024-byte frames over `link`.
+    fn group(link: &Arc<Lender>) -> GroupTx<PlainRuntime> {
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let limits = GroupTxLimits {
+            frame_budget: 1024,
+            sn_mask: crate::sn::mask_from_res(2),
+            max_reassembly_bytes: usize::MAX,
+            qos: false,
+            compresses: false,
+        };
+        GroupTx::new(sink, 7, limits, tx_queue())
+    }
+
+    /// Send a frame whole of up to `want` bytes that `frame` writes: the answer, and the length
+    /// of the bytes `frame` was handed, where it was called.
+    fn send(
+        link: &Arc<Lender>,
+        lend: &mut LinkLend,
+        want: usize,
+        mut frame: impl FnMut(&mut [u8]) -> Result<usize, CodecError>,
+    ) -> (WholeFrame, Option<usize>) {
+        let group = group(link);
+        let route = group.route();
+        let wire = LinkWire::new(&route);
+        let mut deadline = PushDeadline::new(false, &tx_queue());
+        let mut handed = None;
+        let mut write = |room: &mut [u8]| {
+            handed = Some(room.len());
+            frame(room)
+        };
+        let answer = lend.send_whole(
+            &wire,
+            Priority::DEFAULT,
+            true,
+            want,
+            &mut deadline,
+            &mut write,
+        );
+        (answer, handed)
+    }
+
+    /// Four bytes written at the front of what is handed.
+    fn four(room: &mut [u8]) -> Result<usize, CodecError> {
+        room.get_mut(..4)
+            .ok_or(CodecError::BufferOverflow)?
+            .copy_from_slice(&[1, 2, 3, 4]);
+        Ok(4)
+    }
+
+    /// The frame is written in the slot lent with the room, held to what it asks, handed over
+    /// from there and counted as a slot's frame. Turned red by a frame not handed over in the
+    /// call (`emit_on_link` taken out of `LinkWire::send_whole`), bytes not held to the ask
+    /// (`hold_to` taken out), or the count left out.
+    #[test]
+    fn a_frame_sent_whole_leaves_from_the_slot_lent_with_its_room() {
+        let link = Lender::new(64, true);
+        let mut lend = LinkLend::new();
+        let (answer, handed) = send(&link, &mut lend, 8, four);
+        assert_eq!(answer, WholeFrame::Handed { sent: true, len: 4 });
+        assert_eq!(handed, Some(8), "the slot held to the ask");
+        assert_eq!(link.sent(), [alloc::vec![1, 2, 3, 4]]);
+        assert_eq!(link.aborted.load(Ordering::SeqCst), 0);
+        assert_eq!(lend.frame_counts().slot_frames, 1);
+    }
+
+    /// A link that lends nothing with its room has the frame sent through a claim, its room
+    /// answered, nothing written. Turned red by a frame written with no slot, or the room
+    /// answered as asked for nothing.
+    #[test]
+    fn a_frame_sent_whole_with_no_slot_lent_is_claimed() {
+        let link = Lender::new(64, false);
+        let mut lend = LinkLend::new();
+        let (answer, handed) = send(&link, &mut lend, 8, four);
+        assert_eq!(answer, WholeFrame::Claim { room_asked: true });
+        assert_eq!(handed, None);
+        assert!(link.sent().is_empty());
+        assert_eq!(lend.frame_counts().slot_frames, 0);
+    }
+
+    /// A frame past its slot, and one its codec refuses, give the slot back unsent and are not
+    /// counted. Turned red by a slot kept or sent where the frame was not written.
+    #[test]
+    fn a_frame_sent_whole_not_written_gives_its_slot_back() {
+        let link = Lender::new(2, true);
+        let mut lend = LinkLend::new();
+        assert_eq!(send(&link, &mut lend, 8, four).0, WholeFrame::Past);
+        let link_refusing = Lender::new(64, true);
+        assert_eq!(
+            send(&link_refusing, &mut lend, 8, |_| Err(
+                CodecError::InvalidUtf8
+            ))
+            .0,
+            WholeFrame::Refused(CodecError::InvalidUtf8)
+        );
+        for link in [&link, &link_refusing] {
+            assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
+            assert!(link.sent().is_empty());
+        }
+        assert_eq!(lend.frame_counts().slot_frames, 0);
     }
 }

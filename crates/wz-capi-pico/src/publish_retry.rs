@@ -180,12 +180,19 @@ mod tests {
 
     /// The doors over sessions of the cooperative engine, opened from configs that state the
     /// session's `publisher-admission-retry`.
-    #[cfg(all(feature = "peer", feature = "config-policy"))]
+    #[cfg(all(
+        feature = "peer",
+        feature = "config-policy",
+        feature = "app-transport",
+        feature = "session-step",
+        feature = "config-drive",
+        feature = "connectivity",
+        feature = "time-base"
+    ))]
     mod sessions {
         use core::ffi::{c_void, CStr};
         use core::sync::atomic::{AtomicUsize, Ordering};
-        use std::ffi::CString;
-        use std::time::{Duration, Instant};
+        use std::sync::Arc;
 
         use super::*;
         use crate::abi::{z_loaned_keyexpr_t, z_moved_bytes_t};
@@ -200,12 +207,12 @@ mod tests {
             z_publisher_put, z_publisher_put_options_t, z_put_options_t, z_undeclare_publisher,
         };
         use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_TRANSPORT_NOT_AVAILABLE, Z_OK};
+        use crate::sim_world::{Node, World};
         use crate::{
-            z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_sample, z_closure_sample_move,
-            z_config_default, z_config_loan_mut, z_config_move, z_declare_subscriber, z_open,
-            z_owned_bytes_t, z_owned_closure_sample_t, z_owned_config_t, z_owned_session_t, z_put,
-            z_session_drop, z_session_loan, z_session_loan_mut, z_session_move, z_subscriber_drop,
-            z_subscriber_move, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
+            z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_closure_sample_move,
+            z_declare_subscriber, z_owned_bytes_t, z_owned_closure_sample_t, z_owned_session_t,
+            z_put, z_session_loan, z_subscriber_drop, z_subscriber_move, Z_CONFIG_CONNECT_KEY,
+            Z_CONFIG_LISTEN_KEY,
         };
 
         /// `zext_put` with the retry at `retry` alone, NULL options for a null one.
@@ -254,41 +261,29 @@ mod tests {
             zext_publisher_put(publisher, payload, options, ext)
         }
 
-        /// A session opened from a config that names `locator` under `key`, its
-        /// `publisher-admission-retry` stated `value`, which the test build's domain holds both
-        /// values of.
-        unsafe fn open(key: u8, locator: &str, value: &CStr) -> z_owned_session_t {
-            let locator = CString::new(locator).expect("a locator");
-            let mut config: z_owned_config_t = core::mem::zeroed();
-            assert_eq!(z_config_default(&mut config), Z_OK);
-            assert_eq!(
-                zp_config_insert(z_config_loan_mut(&mut config), key, locator.as_ptr()),
-                Z_OK
-            );
-            assert_eq!(
-                zext_config_set_policy(
-                    z_config_loan_mut(&mut config),
-                    c"publisher-admission-retry".as_ptr(),
-                    value.as_ptr(),
-                ),
-                Z_OK,
-                "the test build's domain of publisher-admission-retry holds {value:?}"
-            );
-            let mut session: z_owned_session_t = core::mem::zeroed();
-            assert_eq!(
-                z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
-                Z_OK
-            );
-            session
-        }
-
-        unsafe fn close(mut session: z_owned_session_t) {
-            z_close(z_session_loan_mut(&mut session), core::ptr::null());
-            z_session_drop(z_session_move(&mut session));
-        }
-
-        fn listen_locator() -> String {
-            format!("tcp/127.0.0.1:{}", wz_host_test_support::free_port())
+        /// A session of `world`, listening when `key` is `Z_CONFIG_LISTEN_KEY` and dialling the
+        /// listener otherwise, its `publisher-admission-retry` stated `value`, which the test
+        /// build's domain holds both values of.
+        fn open(world: &Arc<World>, key: u8, value: &'static CStr) -> Node {
+            world.configure_next_open(move |config| {
+                // SAFETY: the config of the world's next open, loaned mutably.
+                let stated = unsafe {
+                    zext_config_set_policy(
+                        config,
+                        c"publisher-admission-retry".as_ptr(),
+                        value.as_ptr(),
+                    )
+                };
+                assert_eq!(
+                    stated, Z_OK,
+                    "the test build's domain of publisher-admission-retry holds {value:?}"
+                );
+            });
+            if key == Z_CONFIG_LISTEN_KEY {
+                world.listening()
+            } else {
+                world.dialling()
+            }
         }
 
         unsafe extern "C" fn count_sample(
@@ -309,15 +304,6 @@ mod tests {
             payload
         }
 
-        /// Wait until `done`, for at most five seconds, each session stepped by its read task.
-        fn until(what: &str, mut done: impl FnMut() -> bool) {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !done() {
-                assert!(Instant::now() < deadline, "timed out waiting for {what}");
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        }
-
         /// On a session whose `publisher-admission-retry` is off both doors refuse a retry by
         /// name (`ZEXT_ERR_POLICY_OFF`), and a value out of range is `Z_EINVAL` before the
         /// policy is read. The CONTROL is the put door handed no retry, which answers as `z_put`
@@ -327,8 +313,9 @@ mod tests {
         fn both_doors_refuse_a_retry_while_the_policy_is_off() {
             // SAFETY: every pointer is to a live value of this frame; each owned block starts null.
             unsafe {
-                let session = open(Z_CONFIG_LISTEN_KEY, &listen_locator(), c"off");
-                let zs = z_session_loan(&session);
+                let world = World::new();
+                let session = open(&world, Z_CONFIG_LISTEN_KEY, c"off");
+                let zs = z_session_loan(&*session);
                 let key = key("demo/retry/off");
                 let stated = retry(3, 5);
                 let mut moved = payload();
@@ -377,7 +364,7 @@ mod tests {
                     z_delete(zs, &key, core::ptr::null()),
                     "CONTROL: no retry is z_delete"
                 );
-                close(session);
+                world.end([session]);
             }
         }
 
@@ -409,7 +396,8 @@ mod tests {
         fn a_publishers_doors_refuse_a_retry_while_its_sessions_policy_is_off() {
             // SAFETY: every pointer is to a live value of this frame; each owned block starts null.
             unsafe {
-                let session = open(Z_CONFIG_LISTEN_KEY, &listen_locator(), c"off");
+                let world = World::new();
+                let session = open(&world, Z_CONFIG_LISTEN_KEY, c"off");
                 let mut publisher = publisher_on(&session, "demo/retry/publisher/off");
                 let loaned = z_publisher_loan(&publisher);
                 let stated = retry(3, 5);
@@ -461,7 +449,7 @@ mod tests {
                     z_undeclare_publisher(z_publisher_move(&mut publisher)),
                     Z_OK
                 );
-                close(session);
+                world.end([session]);
             }
         }
 
@@ -474,12 +462,12 @@ mod tests {
         /// that keeps its session's policy as off.
         #[test]
         fn a_publishers_retried_put_reaches_the_peer_where_the_engine_carries_it_out() {
-            let locator = listen_locator();
+            let world = World::new();
             // SAFETY: every pointer is to a live value of this frame; each owned block starts
             // null and is dropped once below.
             unsafe {
-                let listener = open(Z_CONFIG_LISTEN_KEY, &locator, c"off");
-                let dialler = open(Z_CONFIG_CONNECT_KEY, &locator, c"on");
+                let listener = open(&world, Z_CONFIG_LISTEN_KEY, c"off");
+                let dialler = open(&world, Z_CONFIG_CONNECT_KEY, c"on");
                 let heard = AtomicUsize::new(0);
                 let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
                 assert_eq!(
@@ -495,7 +483,7 @@ mod tests {
                 let text = "demo/retry/publisher/heard";
                 assert_eq!(
                     z_declare_subscriber(
-                        z_session_loan(&listener),
+                        z_session_loan(&*listener),
                         &mut subscriber,
                         &key(text),
                         z_closure_sample_move(&mut closure),
@@ -507,7 +495,7 @@ mod tests {
                 let stated = retry(3, 5);
                 let carries = wz_capi_coop::CARRIES_ADMISSION_RETRY;
                 let mut answered = Z_ERR_TRANSPORT_NOT_AVAILABLE;
-                until("the publisher's link to be up for its retried put", || {
+                world.turns_until("the publisher's link to be up for its retried put", || {
                     let mut moved = payload();
                     answered = publisher_put_retried(
                         z_publisher_loan(&publisher),
@@ -543,8 +531,7 @@ mod tests {
                     Z_OK
                 );
                 z_subscriber_drop(z_subscriber_move(&mut subscriber));
-                close(dialler);
-                close(listener);
+                world.end([dialler, listener]);
             }
         }
 
@@ -557,12 +544,12 @@ mod tests {
         /// engine that refuses what it carries out (`Session::refuses_retry`).
         #[test]
         fn a_retried_put_reaches_the_peer_where_the_engine_carries_it_out() {
-            let locator = listen_locator();
+            let world = World::new();
             // SAFETY: every pointer is to a live value of this frame; each owned block starts
             // null and is dropped once below.
             unsafe {
-                let listener = open(Z_CONFIG_LISTEN_KEY, &locator, c"off");
-                let dialler = open(Z_CONFIG_CONNECT_KEY, &locator, c"on");
+                let listener = open(&world, Z_CONFIG_LISTEN_KEY, c"off");
+                let dialler = open(&world, Z_CONFIG_CONNECT_KEY, c"on");
                 let heard = AtomicUsize::new(0);
                 let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
                 assert_eq!(
@@ -578,7 +565,7 @@ mod tests {
                 let key = key("demo/retry/heard");
                 assert_eq!(
                     z_declare_subscriber(
-                        z_session_loan(&listener),
+                        z_session_loan(&*listener),
                         &mut subscriber,
                         &key,
                         z_closure_sample_move(&mut closure),
@@ -589,10 +576,10 @@ mod tests {
                 let stated = retry(3, 5);
                 let carries = wz_capi_coop::CARRIES_ADMISSION_RETRY;
                 let mut answered = Z_ERR_TRANSPORT_NOT_AVAILABLE;
-                until("the dialler's link to be up for its retried put", || {
+                world.turns_until("the dialler's link to be up for its retried put", || {
                     let mut moved = payload();
                     answered = put_retried(
-                        z_session_loan(&dialler),
+                        z_session_loan(&*dialler),
                         &key,
                         z_bytes_move(&mut moved),
                         core::ptr::null(),
@@ -606,7 +593,7 @@ mod tests {
                 if carries {
                     assert_eq!(answered, Z_OK, "a retried put the engine carries out");
                     assert_eq!(
-                        delete_retried(z_session_loan(&dialler), &key, core::ptr::null(), &stated),
+                        delete_retried(z_session_loan(&*dialler), &key, core::ptr::null(), &stated),
                         Z_OK
                     );
                 } else {
@@ -618,8 +605,7 @@ mod tests {
                     );
                 }
                 z_subscriber_drop(z_subscriber_move(&mut subscriber));
-                close(dialler);
-                close(listener);
+                world.end([dialler, listener]);
             }
         }
     }

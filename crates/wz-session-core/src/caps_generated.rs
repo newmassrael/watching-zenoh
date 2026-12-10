@@ -20,6 +20,16 @@ const fn zenoh_or(zenoh: usize, own: usize) -> usize {
     }
 }
 
+/// The default of a limit in a build for a target with no operating system (`no_os`): `no_os`
+/// on such a target, a microcontroller's image however it is built, else the declared `own`.
+const fn no_os_or(no_os: usize, own: usize) -> usize {
+    if cfg!(target_os = "none") {
+        no_os
+    } else {
+        own
+    }
+}
+
 pub(super) const MAX_KEYEXPR_BYTES: usize = limit(option_env!("WZ_LIMIT_MAX_KEYEXPR_BYTES"), 256);
 pub(super) const KEY_ARENA_BYTES: usize = limit(option_env!("WZ_LIMIT_KEY_ARENA_BYTES"), 11984);
 pub(super) const MAX_SUBSCRIPTIONS: usize = limit(option_env!("WZ_LIMIT_MAX_SUBSCRIPTIONS"), 100);
@@ -129,7 +139,8 @@ pub(super) const ADVANCED_SUBSCRIBER_PENDING_BYTES: usize = limit(
     option_env!("WZ_LIMIT_ADVANCED_SUBSCRIBER_PENDING_BYTES"),
     1712,
 );
-pub(super) const MAX_LOCATOR_LEN: usize = limit(option_env!("WZ_LIMIT_MAX_LOCATOR_LEN"), 64);
+pub(super) const MAX_LOCATOR_LEN: usize =
+    limit(option_env!("WZ_LIMIT_MAX_LOCATOR_LEN"), no_os_or(64, 270));
 pub(super) const MAX_GROUP_ENDPOINT_LEN: usize =
     limit(option_env!("WZ_LIMIT_MAX_GROUP_ENDPOINT_LEN"), 96);
 pub(super) const MAX_RAWETH_ENDPOINT_LEN: usize =
@@ -146,6 +157,9 @@ pub(super) const MAX_STATIC_CONNECT: usize = limit(option_env!("WZ_LIMIT_MAX_STA
 pub(super) const LINK_INTERFACES: usize = limit(option_env!("WZ_LIMIT_LINK_INTERFACES"), 4);
 pub(super) const LINK_INTERFACE_NAME_BYTES: usize =
     limit(option_env!("WZ_LIMIT_LINK_INTERFACE_NAME_BYTES"), 40);
+pub(super) const LINK_COMMON_NAME_BYTES: usize =
+    limit(option_env!("WZ_LIMIT_LINK_COMMON_NAME_BYTES"), 256);
+pub(super) const MAX_FACE_LINKS: usize = limit(option_env!("WZ_LIMIT_MAX_FACE_LINKS"), 8);
 pub(super) const MAX_PEER_NODES: usize = limit(option_env!("WZ_LIMIT_MAX_PEER_NODES"), 0);
 pub(super) const MAX_FACES: usize = limit(option_env!("WZ_LIMIT_MAX_FACES"), 1000);
 pub(super) const MAX_ACCEPT_PENDING: usize = limit(option_env!("WZ_LIMIT_MAX_ACCEPT_PENDING"), 100);

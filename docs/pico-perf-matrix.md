@@ -516,7 +516,7 @@ build is refused against it), `tolerance`, and `rows`, one per row key, each of 
 | `{"locked": true}` | the cell is WIN, and only a WIN passes; no tolerance |
 | `{"ratio_at_most": R}` | the ratchet: the upper end of the interval may not exceed R times one plus `tolerance` |
 | `{"reference_lost": "<why>"}` | the reference lost every repetition when the row was written; passes while it still does |
-| `null` | not filled: a failure, whose sentence prints the row this run writes |
+| `null` | not filled: a failure, whose sentence prints the row this run sets |
 
 A cell the run has and the table has no row for fails: the population cannot grow without a row. A key
 written twice, a row of another shape or a tolerance outside `[0, 1)` is refused.
@@ -525,8 +525,10 @@ written twice, a row of another shape or a tolerance outside `[0, 1)` is refused
 replacing the row of its key: a null or missing row filled from the reading (a WIN locked at once, any
 other ratio a ratchet at the upper end of its interval rounded up to three decimals), the lock of a
 ratcheted row that read a WIN, and the tighter value of a ratchet whose reading came in under it; and the
-cells that are not WIN, the largest upper end first: the debts, in the order D10 pays them. A table moves
-only by the rows the gate prints for a run, committed with the run's record.
+cells that are not WIN, the largest upper end first: the debts, in the order D10 pays them. Before them it
+prints the run's readings of W over P as one line, `perf-gate reading: ` and a JSON document (each row's
+reading, the build arm W was, the platform, and the commit, host and start of the run), which the run's log
+keeps wherever the run was made. A table moves only by `perf_matrix.py record` of that line (below).
 
 **Exit status.**
 
@@ -541,7 +543,7 @@ only by the rows the gate prints for a run, committed with the run's record.
 the default matrix (every transport arm P has, both batchings, both workloads, sizes 8, 64 and 1024), which
 Layer C0hb holds (`perf_matrix.py --check-table`) with the gate's selftest, on every hosted run and, as a presubmit
 lane, before any branch that moves it lands. Its rows
-are null until a run on a quiet host fills them, as above.
+are null until `record` writes them from the log of a run on a quiet host (below).
 
 **One table per platform.** A run on Windows is judged against a table of its own, never this one (section 6):
 the reading and the table each state their platform, and the gate refuses a pair that differ. Both committed
@@ -566,9 +568,20 @@ bx --host <quiet host> -- env PICO_CMP_CLIENT_CPUS=<...> PICO_CMP_SERVER_CPUS=<.
     bash scripts/pico-compare.sh perf 3
 ```
 
-The gate fails on the null rows and prints them filled; paste them into `deploy/pico_perf_ceiling.json`,
-run `python3 scripts/host-bench/perf_matrix.py --gate <run>/perf.json --table deploy/pico_perf_ceiling.json`
-again over the same result to see it pass, and commit the table with the run's record. With
+The gate fails on the null rows and prints its reading line. Then, in the tree to commit from:
+
+```sh
+python3 scripts/host-bench/perf_matrix.py record <the run's log>
+```
+
+writes the rows that run sets into the committed table of its platform (`--table` names another): a null row
+filled from its reading, a WIN locked, a ratchet read under tightened, a cell the reference lost and now
+measures given its ratio; no row is loosened, and a row the run failed is left as it was (exit 1). The table
+names the run that wrote it (`filled`: its commit, start, host and how many rows). A reading of another
+platform, engine, standard library or build than the table's, of a tree with changes, or a log that holds no
+reading line or two of them, is refused (exit 2), and so is a reading whose verdict its interval does not give.
+Commit the table as `record` wrote it; nothing in it is typed by hand. A run on Windows is recorded the same way
+from the log of its gate (section 6). With
 `WZ_PERF_EXTERNAL_LIB`, `WZ_PERF_EXTERNAL_INCLUDE` and `WZ_PERF_EXTERNAL_TABLE` set as well, the same run
 prints the W over X table to keep outside the repository.
 

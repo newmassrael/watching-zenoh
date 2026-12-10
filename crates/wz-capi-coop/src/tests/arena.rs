@@ -655,6 +655,30 @@ fn the_faces_a_config_opens_with_fit_the_sets_the_arena_lends() {
     }
 }
 
+/// A build that takes no face beside its dial role's counts that face alone: every set of the
+/// faces it keeps, a row's told set among them, is one word whatever the build's `MAX_FACES`.
+/// CONTROL: a build that takes faces counts each its default limits admit. Turned red by a bound
+/// counted from `MAX_FACES` in every form.
+#[test]
+fn a_build_that_takes_no_face_counts_its_dial_face_alone() {
+    use crate::arena::{admitted_faces, FACE_SLOT_WORDS, GROUP_FACES, MAX_FACE_SETS, TAKES_FACES};
+    let beside = admitted_faces(&SessionLimits::defaults()).expect("the build's limits");
+    assert!(
+        MAX_FACE_SETS >= 1 + beside + GROUP_FACES,
+        "CONTROL: every face the default limits admit is counted"
+    );
+    if TAKES_FACES {
+        return;
+    }
+    assert_eq!(MAX_FACE_SETS, 1, "the dial role's face alone");
+    assert_eq!(FACE_SLOT_WORDS, 1);
+    assert_eq!(
+        core::mem::size_of::<wz_session_core::session_tables::told::FaceBits<FACE_SLOT_WORDS>>(),
+        8,
+        "a row's told set is one word"
+    );
+}
+
 /// A session that listens is lent the slots its udp ports share for their datagrams, each a
 /// link's batch long, with the ports' rows; one that listens on nothing is lent none. Turned
 /// red by slots of anything but the links' batch, or slots reserved for a session with no port.

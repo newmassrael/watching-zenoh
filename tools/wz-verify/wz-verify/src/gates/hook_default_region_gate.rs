@@ -176,6 +176,20 @@ const REQUIRED: &[Required] = &[
         judges: true,
     },
     Required {
+        needles: &["scripts/wz-verify.sh", "deterministic_test_layer_gate"],
+        seconds: "not timed in the hook; its --check over this repository took 37 to 44 s in \
+                  the test profile (2026-12-10, a loaded build host of the fleet), and the \
+                  release binary the hook runs is cargo's incremental build, cold once per \
+                  change of tools/wz-verify",
+        why: "a unit test reaches no wall clock, host socket, thread of its own, host entropy, \
+              process or shared state unless its row of the system-layer table declares it, and \
+              the table is held to the code; Layer C0 alone read it, after the landing, and a \
+              change of the gate's needles landed a table with 62 stale sources that no landing \
+              was refused for; this refuses a landing to main whose test modules are outside \
+              the layer their table says",
+        judges: true,
+    },
+    Required {
         needles: &["wz.land-integrator"],
         seconds: "0.0 (one git config read)",
         why: "owner decision 2026-10-27: a push to main raced another session's ledger round \
@@ -1004,7 +1018,7 @@ mod tests {
         );
         assert_eq!(
             lines[1 + REQUIRED.len() + DEFERRED.len()],
-            "hook-default-region: OK -- 10 check(s) run on every push through .githooks/pre-push, \
+            "hook-default-region: OK -- 11 check(s) run on every push through .githooks/pre-push, \
              10 deferral(s) are still deferred, 12 check(s) left to hosted lanes run there"
         );
         let refused = check(

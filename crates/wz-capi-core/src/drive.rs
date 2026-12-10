@@ -8764,7 +8764,7 @@ mod multicast_face_tests {
                     .lock()
                     .expect("events")
                     .iter()
-                    .map(|(kind, s)| (*kind, s.zid, s.links[0].dst.clone()))
+                    .map(|(kind, s)| (*kind, s.zid, String::from(s.links[0].dst.as_str())))
                     .collect();
                 assert_eq!(
                     seen,

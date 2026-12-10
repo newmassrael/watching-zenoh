@@ -78,6 +78,7 @@ use crate::session_drive::{CloseTurn, LinkProto, PostedRead};
 use crate::udp_link::{ends_fit, SERVICE_WAIT_MS};
 use wz_session_core::handshake_sieve::HandshakeSieve;
 use wz_session_core::transport_refusal::LinkOpenError;
+use wz_session_core::tx_ring::Clear;
 // The traits the docs name: a flow answers them through the link body it is a variant of.
 #[cfg(doc)]
 use crate::session_drive::SessionDatagramLink;
@@ -2028,8 +2029,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             not(feature = "session-slot")
         ))]
         let subject = subject.map(|mut subject| {
+            // The stream refused a certificate whose name is past the bound where it opened, so
+            // the name it reads is held whole.
             socket.peer_common_name(&mut |name| {
-                subject.cert_common_name = Some(alloc::string::String::from(name));
+                subject.cert_common_name =
+                    wz_session_core::credential_identity::held_common_name(name).ok();
             });
             subject
         });
@@ -2697,6 +2701,20 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     fn room_for(&self, lend: bool) -> (RoomAnswer, Option<TxLent>) {
         let free = RoomAnswer::at_once(LinkRoom::Free);
         let tx = self.tx.hold();
+        // One take of the ring answers whether it owes the stream and lends, where the framing owes
+        // nothing of its own: the walk of what is owed has nothing to write then.
+        if lend
+            && !self.framing.owes_control()
+            && !self.framing.control_begun()
+            && !self.unwritable()
+        {
+            match tx.region().lend_clear(usize::MAX, self.headroom()) {
+                Clear::Granted(lent) => return (free, Some(lent)),
+                // Held by the frames the session holds lent, as below.
+                Clear::Full => return (free, None),
+                Clear::Owed => {}
+            }
+        }
         self.write_owed(&tx);
         if self.unwritable() {
             return (free, None);
@@ -2888,14 +2906,50 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             ring.abort(slot);
             return LinkSendOutcome::Sent;
         }
-        let sealed = ring.publish(slot, start, len, lane_mark(priority), |bytes, at, end| {
-            self.seal(bytes, at, end)
-        });
-        // A reservation refused here is let go, and may have led the ring: what was published
-        // behind it leads now, and is written with the rest.
-        self.write_owed(&tx);
-        if sealed.is_none() {
+        // A frame that leads is written from where it was sealed, the walk of what is owed
+        // (`Self::write_owed`) left for what it does not settle: a unit of the framing's own the
+        // stream took part of, which goes first, or what is still owed once the frame is written.
+        let mut failed = None;
+        let mut begun = false;
+        let through = ring.publish(
+            slot,
+            start,
+            len,
+            lane_mark(priority),
+            |bytes, at, end| self.seal(bytes, at, end),
+            |rest| {
+                if self.framing.control_begun() {
+                    begun = true;
+                    return 0;
+                }
+                if !self.may_write() {
+                    return 0;
+                }
+                #[cfg(feature = "quic")]
+                let written = self.socket.write_lane(rest, priority);
+                #[cfg(not(feature = "quic"))]
+                let written = self.socket.write(rest);
+                written.unwrap_or_else(|e| {
+                    failed = Some(e);
+                    0
+                })
+            },
+        );
+        if let Some(e) = failed {
+            self.fail(&tx, e);
+            return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
+        }
+        let Some(through) = through else {
+            // A reservation refused here is let go, and may have led the ring: what was published
+            // behind it leads now, and is written with the rest.
+            self.write_owed(&tx);
             return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
+        };
+        // A stream that took part of the frame, or none, has no room now: the rest is written by
+        // the next step that finds it room, as the walk leaves it.
+        let short = through.taken.is_some_and(|taken| taken < through.published);
+        if begun || (!short && (through.owes || self.framing.owes_control())) {
+            self.write_owed(&tx);
         }
         if self.unwritable() {
             LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
@@ -4961,7 +5015,7 @@ mod tests {
         use crate::session_drive::{SerialLine, SerialLocator, SerialPath};
         use wz_session_core::locator_grammar::SerialOptions;
         StreamFraming::Serial(crate::serial_link::SerialFraming::new(SerialLocator {
-            line: SerialLine::Device(SerialPath::new("/dev/ttyTEST0").expect("a path a row holds")),
+            line: SerialLine::device(SerialPath::new("/dev/ttyTEST0").expect("a path a row holds")),
             baudrate: 115_200,
             options: SerialOptions {
                 exclusive: true,
@@ -7401,7 +7455,12 @@ mod tests {
         #[cfg(feature = "transport-keepalive")]
         #[test]
         fn a_keep_alive_sent_while_a_frame_stands_in_part_is_answered_by_it() {
-            wait_behind_a_frame_taken_in_part(|actions| actions.send_keep_alive(), &[]);
+            wait_behind_a_frame_taken_in_part(
+                |actions| {
+                    let _ = actions.send_keep_alive();
+                },
+                &[],
+            );
         }
 
         /// A Close the session sends while its link has written only part of a data frame is
@@ -7428,7 +7487,7 @@ mod tests {
         fn a_close_sent_behind_an_answered_keep_alive_leaves_behind_the_frame() {
             wait_behind_a_frame_taken_in_part(
                 |actions| {
-                    actions.send_keep_alive();
+                    let _ = actions.send_keep_alive();
                     actions
                         .send_close_with_reason(wz_session_core::close_reason::CloseReason::Generic)
                 },
@@ -7492,7 +7551,7 @@ mod tests {
         fn a_close_at_once_behind_an_answered_keep_alive_is_the_links_last_write() {
             wait_behind_a_frame_taken_in_part(
                 |actions| {
-                    actions.send_keep_alive();
+                    let _ = actions.send_keep_alive();
                     actions.close_for_capacity();
                 },
                 &[wz_session_core::wire_const::T_MID_CLOSE],
@@ -7811,7 +7870,7 @@ mod tests {
             actions
                 .send_push_literal_qos("home/first", b"F", true, Priority::Data)
                 .expect("begun: the stream takes a part");
-            actions.send_keep_alive();
+            let _ = actions.send_keep_alive();
             let mut push = wz_session_core::push_build::build_push_literal("home/second", b"S")
                 .expect("a literal Put encodes");
             wz_session_core::declare_ext_qos::set_push_qos(

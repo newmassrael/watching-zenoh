@@ -312,7 +312,8 @@ mod tests {
     feature = "peer",
     feature = "session-step",
     feature = "config-drive",
-    feature = "connectivity"
+    feature = "connectivity",
+    feature = "time-base"
 ))]
 mod world_tests {
     use core::ffi::c_void;

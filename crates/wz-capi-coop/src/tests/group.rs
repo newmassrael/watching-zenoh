@@ -775,7 +775,11 @@ fn a_group_is_joined_again_from_the_plan_its_open_read() {
         let reported: Vec<Option<String>> = wz_capi_port::SessionApi::face_snapshots(&*second)
             .iter()
             .flat_map(|face| face.links.iter())
-            .map(|link| link.group.as_ref().map(|group| group.endpoint.clone()))
+            .map(|link| {
+                link.group
+                    .as_ref()
+                    .map(|group| String::from(group.endpoint.as_str()))
+            })
             .collect();
         assert!(
             !reported.is_empty() && reported.iter().all(|group| group.as_deref() == Some(GROUP)),
@@ -968,6 +972,111 @@ fn a_plain_put_on_a_group_session_is_one_write() {
         sent + 1,
         "one datagram of the member's carries the put"
     );
+    SessionDrive::close(&*member);
+}
+
+/// A publisher's bare puts on a group session after the first are sent as the first one's take
+/// named them for the groups, with nothing of the session taken: the first takes the session and
+/// keeps its put, and each after it takes none and is carried by a datagram of its own. A way
+/// stated again forgets what was kept as its hold lets the session go, so the next bare put takes
+/// the session again. CONTROL: a put that brings its own facts takes the session at each put and
+/// is never sent as kept. Turned red by a kept put sent under a take
+/// (`Session::put_prepared_group`), by one kept past a hold that moved its way
+/// (`PreparedPuts::forget_all`), or by one never kept (`Session::put_on_faces`).
+#[cfg(wz_face_places)]
+#[test]
+fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
+    use wz_capi_port::FilteredPut;
+    use wz_session_core::wire_const::T_MID_JOIN;
+
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let filter = member
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            "demo/group/prepared",
+            &WireKey::literal(),
+            None,
+            Locality::Remote,
+            None,
+        )
+        .expect("a session with ids left declares")
+        .id;
+    let params = PublishOptions::put()
+        .plain_put_params()
+        .expect("a plain put");
+    assert_eq!(
+        member.put_plain_filtered(filter, b"control", &params),
+        FilteredPut::Sent(Ok(0)),
+        "CONTROL: the first plain put is sent"
+    );
+    member.keep_write_filter_plain(filter, Some((params, WireKey::literal().declared())));
+    let frames = || {
+        network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(from, datagram)| {
+                *from == 1
+                    && datagram
+                        .first()
+                        .is_some_and(|head| head & 0x1f != T_MID_JOIN)
+            })
+            .count()
+    };
+    let takes = || member.takes.core.load(Ordering::SeqCst);
+    let prepared = || member.takes.prepared.load(Ordering::SeqCst);
+    let bare_puts = |count: usize| {
+        for _ in 0..count {
+            assert_eq!(
+                member.publish_filtered(filter, b"v", super::bare()),
+                FilteredPut::Sent(Ok(0))
+            );
+        }
+    };
+
+    let (taken, ready, sent) = (takes(), prepared(), frames());
+    bare_puts(4);
+    assert_eq!(
+        takes() - taken,
+        1,
+        "the first bare put takes the session and keeps its put"
+    );
+    assert_eq!(prepared() - ready, 3, "each put after it is sent as kept");
+    assert_eq!(
+        frames(),
+        sent + 4,
+        "a datagram of the member's carries each put"
+    );
+
+    member.keep_write_filter_plain(filter, Some((params, WireKey::literal().declared())));
+    let (taken, ready) = (takes(), prepared());
+    bare_puts(2);
+    assert_eq!(
+        takes() - taken,
+        1,
+        "a way stated again is kept again under a take"
+    );
+    assert_eq!(
+        prepared() - ready,
+        1,
+        "and the put after it is sent as kept"
+    );
+
+    let (taken, ready) = (takes(), prepared());
+    for _ in 0..2 {
+        assert_eq!(
+            member.put_plain_filtered(filter, b"v", &params),
+            FilteredPut::Sent(Ok(0))
+        );
+    }
+    assert_eq!(
+        takes() - taken,
+        2,
+        "CONTROL: a put that brings its facts takes the session at each put"
+    );
+    assert_eq!(prepared(), ready, "and is never sent as kept");
     SessionDrive::close(&*member);
 }
 
@@ -2478,7 +2587,7 @@ mod watched {
                 (
                     face.zid[0],
                     face.is_shm,
-                    group.map(|group| group.endpoint.clone()),
+                    group.map(|group| String::from(group.endpoint.as_str())),
                 )
             })
             .collect();

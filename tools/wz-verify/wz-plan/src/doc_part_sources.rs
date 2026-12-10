@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-//! `doc_part_sources.py`: the sources of a crate that one part `<crate>+<feature>` of Layer
+//! `doc_part_sources.py`: the sources of a crate that one part `<crate>.<feature>` of Layer
 //! C1bzr reads, (a) those that name the feature or sit in a module it gates and (b) those whose
 //! doc links name an item an (a) source defines. The module docstring of the Python file says why
 //! each is read; this port reads the texts with the same patterns, so the two select alike.

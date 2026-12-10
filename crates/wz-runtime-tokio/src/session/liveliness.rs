@@ -525,7 +525,7 @@ fn send_token_retraction<R: SessionRuntime, T: TimeSource>(
     // nothing is sent and `Ok(())` is what happened.
     session
         .actions()
-        .retract_token_recorded(id, || {
+        .retract_token_recorded(id, names_the_key, || {
             session.send_network_message(
                 wz_session_core::network_message::NetworkMessage::Declare(Box::new(declare)),
                 /*reliable=*/ true,

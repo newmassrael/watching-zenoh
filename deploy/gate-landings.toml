@@ -20,6 +20,7 @@
 "engine_swap_perf_gate.py" = "4974"
 "failed_lane_evidence_gate.py" = "5006"
 "formal_tools.py" = "4980"
+"gitlinks.py" = "5107"
 "guarded-test.sh" = "4988"
 "host-tier.sh" = "4984"
 "jobs.py" = "5013"

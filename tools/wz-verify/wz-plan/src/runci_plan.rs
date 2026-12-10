@@ -369,10 +369,29 @@ pub const PARTED_LANES: &[(&str, &str, &[&str])] = &[
 /// `LEG_PARTED`: the parted lanes whose parts are the components of their leg ledger.
 pub const LEG_PARTED: &[&str] = &["C0", "C1ay", "C1mc"];
 
-/// `INPUT_PARTED`: the parted lanes whose part (`<crate>+<feature>`, or `<crate>` for a lane of
+/// `INPUT_PARTED`: the parted lanes whose part (`<crate>.<feature>`, or `<crate>` for a lane of
 /// [`CRATE_PARTED`]) reads less of the tree than the lane run whole
 /// ([`crate::digest::Digester::analyse`]).
 pub const INPUT_PARTED: &[&str] = &["C1bzr", "C1bz"];
+
+/// `FEATURE_PART_SEP`: what parts a crate from its feature in a part of [`INPUT_PARTED`]: a unit
+/// carries it ([`is_unit_name`]), a crate's name never holds it and a feature's name holds it only
+/// after the crate's.
+pub const FEATURE_PART_SEP: char = '.';
+
+/// `UNIT_NAME_MAX`: the longest unit name bx carries.
+pub const UNIT_NAME_MAX: usize = 128;
+
+/// `UNIT_NAME`: a unit's name as bx reads a set's declaration (bx-fleet
+/// `declaration::is_unit_name`): a set with one name past these is refused whole, by bx-provision
+/// as by the run.
+pub fn is_unit_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= UNIT_NAME_MAX
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))
+}
 
 /// `CRATE_PARTED`: the lanes of [`INPUT_PARTED`] whose part is a member alone (`<crate>`), which
 /// reads the crate's closure and every source of the crate.
@@ -1019,7 +1038,7 @@ pub fn read_parts(
         )));
     }
     static PART: OnceLock<Re> = OnceLock::new();
-    let part_re = PART.get_or_init(|| Re::new(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$", pyre::NONE));
+    let part_re = PART.get_or_init(|| Re::new(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", pyre::NONE));
     let bad: Vec<&String> = names
         .iter()
         .filter(|n| part_re.match_(n).is_none())
@@ -1142,14 +1161,28 @@ pub fn plan(
     let asks = lane_asks(text, commands, packages_by_lane, tools_by_lane, doors)
         .map_err(PlanError::Uncaught)?;
     let mut units = vec![];
+    let mut unnamed: Vec<String> = vec![];
     for i in &ids {
         if let Some((_, argv)) = parted.get(i) {
             for part in read_parts(i, argv, cwd, build_checkout)? {
+                let name = format!("{i}:{part}");
+                if !is_unit_name(&name) {
+                    unnamed.push(name);
+                }
                 units.push(unit(i, &asks[i], Some(&part)));
             }
         } else {
+            if !is_unit_name(i) {
+                unnamed.push(i.clone());
+            }
             units.push(unit(i, &asks[i], None));
         }
+    }
+    if !unnamed.is_empty() {
+        return Err(Refused(format!(
+            "unit(s) bx cannot name (at most {UNIT_NAME_MAX} of A-Z a-z 0-9 _ - . :): {}",
+            unnamed.join(", ")
+        )));
     }
     Ok(units)
 }
@@ -1157,8 +1190,8 @@ pub fn plan(
 #[cfg(test)]
 mod tests {
     use super::{
-        doors_in, lane_asks, leg_parts, leg_slice, network_lane, parse_runci, read_parts, unit,
-        NetworkDoor, Table, KCONFIG_TOOL, SANDBOX_CAPABILITY,
+        doors_in, is_unit_name, lane_asks, leg_parts, leg_slice, network_lane, parse_runci,
+        read_parts, unit, NetworkDoor, Table, KCONFIG_TOOL, SANDBOX_CAPABILITY, UNIT_NAME_MAX,
     };
     use std::path::Path;
     use wz_corpus::py::J;
@@ -1335,5 +1368,20 @@ mod tests {
         assert_eq!(told, ["xbuilder"]);
         let untold = read_parts("L", &argv, &cwd, None).unwrap();
         assert_eq!(untold, ["x"]);
+    }
+
+    #[test]
+    fn runci_plan_a_unit_is_named_as_bx_reads_a_name() {
+        assert!(is_unit_name("C1bzr:lwip-sys.tcp"));
+        assert!(is_unit_name(&"p".repeat(UNIT_NAME_MAX)));
+        assert!(!is_unit_name("C1bzr:lwip-sys+tcp"));
+        assert!(!is_unit_name(&"p".repeat(UNIT_NAME_MAX + 1)));
+        assert!(!is_unit_name(""));
+        let argv: Vec<String> = ["sh", "-c", "printf 'p+1\\n'"].map(String::from).to_vec();
+        let refused = read_parts("L", &argv, &std::env::temp_dir(), None);
+        assert!(
+            refused.is_err(),
+            "a part bx cannot carry was read: {refused:?}"
+        );
     }
 }

@@ -104,6 +104,7 @@ from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import plan_store  # noqa: E402
+import git_tree  # noqa: E402
 from git_tree import GitTree, MemoryTree, glob_regex  # noqa: E402
 
 
@@ -342,7 +343,17 @@ def broken(tree) -> dict[str, str]:
     return _read(tree)[1]
 
 
+#: What a reading of the workspaces asks of a tree's paths: its manifests, locks and gitlinks.
+_GRAPH_TABLE = ("match", r"(?:.*/)?Cargo\.(?:toml|lock)")
+
+
 def _read(tree) -> tuple[dict[str, Workspace], dict[str, str]]:
+    git_tree.probe(_GRAPH_TABLE, git_tree.LINKS)
+    with git_tree.unrecorded():
+        return _read_graph(tree)
+
+
+def _read_graph(tree) -> tuple[dict[str, Workspace], dict[str, str]]:
     cache_key = getattr(tree, "commit", None)
     if cache_key is not None and cache_key in _SPACES:
         return _SPACES[cache_key]
@@ -985,6 +996,10 @@ def workspace_files(tree, ws: Workspace) -> list[str]:
 _DISCOVERED = ("build.rs", "src/lib.rs", "src/main.rs", "src/bin", "examples", "tests", "benches")
 
 
+#: The paths `graph_file` holds, as a probe of a tree's paths (`git_tree.probe`).
+_GRAPH_FILES = ("match", r"(?:.*/)?(?:Cargo\.toml|Cargo\.lock|rust-toolchain|rust-toolchain\.toml)|(?:.*/)?\.cargo/.*")
+
+
 def graph_file(path: str) -> bool:
     """Whether cargo reads what `path` holds when it reads the package graph: a manifest, a lock,
     a toolchain pin or a cargo configuration. Of the other paths `manifest_inputs` gives it reads
@@ -1002,26 +1017,33 @@ def manifest_inputs(tree) -> tuple[set[str], dict[str, str]]:
     links = tree.gitlinks()
     paths: set[str] = set()
     discovered: set[str] = set()
-    for p in tree.entries:
-        if p in links:
-            continue
-        if graph_file(p):
-            paths.add(p)
-        if posixpath.basename(p) == "Cargo.toml":
-            d = _dir_of(p)
-            discovered.update(f"{d}/{rel}" if d else rel for rel in _DISCOVERED)
-    for p in tree.entries:
-        if p in links:
-            continue
-        parts = p.split("/")
-        if any("/".join(parts[:i]) in discovered for i in range(1, len(parts) + 1)):
-            paths.add(p)
+    with git_tree.unrecorded():
+        for p in tree.entries:
+            if p in links:
+                continue
+            if graph_file(p):
+                paths.add(p)
+            if posixpath.basename(p) == "Cargo.toml":
+                d = _dir_of(p)
+                discovered.update(f"{d}/{rel}" if d else rel for rel in _DISCOVERED)
+        for p in tree.entries:
+            if p in links:
+                continue
+            parts = p.split("/")
+            if any("/".join(parts[:i]) in discovered for i in range(1, len(parts) + 1)):
+                paths.add(p)
+    # What it asked: the graph's files, and each discovered place and what is below it.
+    git_tree.probe(_GRAPH_FILES, *(("at", d) for d in discovered), *(("under", d) for d in discovered))
     return paths, dict(links)
 
 
 #: The files rustfmt reads beside the sources it formats: its configuration, looked for in each
 #: source's directories, and the toolchain pin that chooses which rustfmt formats.
 FORMAT_CONFIGS = frozenset({"rustfmt.toml", ".rustfmt.toml", "rust-toolchain", "rust-toolchain.toml"})
+
+
+#: The paths `format_file` holds, as a probe of a tree's paths (`git_tree.probe`).
+_FORMAT_FILES = ("match", r".*\.rs|(?:.*/)?(?:Cargo\.toml|rustfmt\.toml|\.rustfmt\.toml|rust-toolchain|rust-toolchain\.toml)")
 
 
 def format_file(path: str) -> bool:
@@ -1037,7 +1059,9 @@ def format_inputs(tree) -> tuple[set[str], dict[str, str]]:
     inside one). A document, a script or a data file formats nothing, so none moves it.
     (tracked paths, {gitlink: commit})."""
     links = tree.gitlinks()
-    return {p for p in tree.entries if p not in links and format_file(p)}, dict(links)
+    git_tree.probe(_FORMAT_FILES)
+    with git_tree.unrecorded():
+        return {p for p in tree.entries if p not in links and format_file(p)}, dict(links)
 
 
 def inputs(tree, ws: Workspace, keys, asks: dict[str, Ask] | None = None
@@ -1467,9 +1491,10 @@ def _manifest_strings(text: str) -> list[str]:
 #: Scans by blob, of trees that are commits (a checkout's file is not its index blob).
 _SCANS: dict[str, RustScan] = {}
 #: The places of a kept file (`_places`) by its blob and how it is read, before the tree's paths
-#: filter them, and after, by the tree's paths too (`shape`).
-_RAW_PLACES: dict[tuple[str, str, str | None, bool], frozenset[str]] = {}
-_PLACES: dict[tuple[str, str, str, str | None, bool], frozenset[str]] = {}
+#: filter them, and after, by the tree's paths too (`shape`), each with what making it asked of
+#: the tree's paths (`git_tree.kept`).
+_RAW_PLACES: dict[tuple[str, str, str | None, bool], tuple[frozenset[str], frozenset[tuple]]] = {}
+_PLACES: dict[tuple[str, str, str, str | None, bool], tuple[frozenset[str], frozenset[tuple]]] = {}
 _DIRS: dict[str, frozenset[str]] = {}
 _SHAPES: dict[str, str] = {}
 
@@ -1553,7 +1578,9 @@ def shape(tree) -> str:
     """A name for the paths of a tree that is a commit: two trees with the same paths share it."""
     commit = tree.commit
     if commit not in _SHAPES:
-        _SHAPES[commit] = hashlib.sha256("\0".join(sorted(tree.entries)).encode("utf-8", "surrogateescape")).hexdigest()
+        # A name for a cache, no answer a reading takes: no probe.
+        with git_tree.unrecorded():
+            _SHAPES[commit] = hashlib.sha256("\0".join(sorted(tree.entries)).encode("utf-8", "surrogateescape")).hexdigest()
     return _SHAPES[commit]
 
 
@@ -1562,11 +1589,13 @@ def tree_dirs(tree) -> frozenset[str]:
     name = shape(tree)
     if name not in _DIRS:
         dirs: set[str] = set()
-        for p in tree.entries:
-            parts = p.split("/")[:-1]
-            for i in range(1, len(parts) + 1):
-                dirs.add("/".join(parts[:i]))
-        _DIRS[name] = frozenset(dirs)
+        # Made from every path; what a reading asks of it is each membership (`git_tree.Dirs`).
+        with git_tree.unrecorded():
+            for p in tree.entries:
+                parts = p.split("/")[:-1]
+                for i in range(1, len(parts) + 1):
+                    dirs.add("/".join(parts[:i]))
+        _DIRS[name] = git_tree.Dirs(dirs)
     return _DIRS[name]
 
 
@@ -1589,11 +1618,12 @@ def _places(tree, path: str, owner: str | None, narrowed: bool) -> frozenset[str
     if commit is None or entry is None:
         return frozenset(_raw_places(tree, path, owner, narrowed))
     key = (shape(tree), entry.oid, path, owner, narrowed)
-    if key not in _PLACES:
+
+    def make() -> frozenset[str]:
         dirs = tree_dirs(tree)
-        _PLACES[key] = frozenset(p for p in _named_places(tree, path, owner, narrowed)
-                                 if p in tree.entries or p in dirs)
-    return _PLACES[key]
+        return frozenset(p for p in _named_places(tree, path, owner, narrowed) if p in tree.entries or p in dirs)
+
+    return git_tree.kept(_PLACES, key, make)
 
 
 def _named_places(tree, path: str, owner: str | None, narrowed: bool) -> frozenset[str]:
@@ -1602,9 +1632,7 @@ def _named_places(tree, path: str, owner: str | None, narrowed: bool) -> frozens
     if entry is None:
         return frozenset(_raw_places(tree, path, owner, narrowed))
     raw_key = (entry.oid, path, owner, narrowed)
-    if raw_key not in _RAW_PLACES:
-        _RAW_PLACES[raw_key] = frozenset(_raw_places(tree, path, owner, narrowed))
-    return _RAW_PLACES[raw_key]
+    return git_tree.kept(_RAW_PLACES, raw_key, lambda: frozenset(_raw_places(tree, path, owner, narrowed)))
 
 
 def _raw_places(tree, path: str, owner: str | None, narrowed: bool) -> set[str]:
@@ -1707,13 +1735,37 @@ def _kind_targets(files: list[str], d: str, kind: str, auto: bool,
     return out
 
 
+def _test_file_target(files: list[str], d: str, tests: dict[str, tuple[str, ...]], name: str) -> str | None:
+    """The test target `wz_test_args <crate> <name>` (scripts/lib/test_target.sh) names of the
+    package in `d`, whose files are `files` and whose test targets are `tests`: the target of the
+    file `tests/<name>.rs`, else the first, by name, of the directory targets that hold
+    `tests/<target>/files/<name>.rs`; None when that is no target of the package."""
+    base = _join(d, "tests") + "/"
+    if base + name + ".rs" in files:
+        return name if name in tests else None
+    for target in sorted(tests):
+        if f"{base}{target}/files/{name}.rs" in files:
+            return target
+    return None
+
+
 def untargeted(tree, d: str, files: list[str], targets: frozenset[str]) -> set[str]:
     """Of `files`, the files of the package in `d`, those below `tests`, `examples` and
     `benches` that belong to no target of `targets` (`Ask.targets`): a whole directory whose kind
     has no target named, else the places of each target of the kind not named. A place that holds
-    a target named, or the library's or a binary's declared root, is never left out."""
+    a target named, or the library's or a binary's declared root, is never left out. A
+    `testfile:<name>` is the test target `_test_file_target` finds, or every test when it finds
+    none."""
     kinds, shared = package_targets(tree.text(_join(d, "Cargo.toml")) or "")
     found = {kind: _kind_targets(files, d, kind, auto, declared) for kind, (auto, declared) in kinds.items()}
+    resolved: set[str] = set()
+    for t in targets:
+        if t.startswith("testfile:"):
+            target = _test_file_target(files, d, found["tests"], t.split(":", 1)[1])
+            resolved.add("tests" if target is None else f"{TARGET_TABLES['tests'][0]}:{target}")
+        else:
+            resolved.add(t)
+    targets = frozenset(resolved)
     keep: set[str] = {p for path in shared for p in _root_places(d, path)}
     for kind, (one, _) in TARGET_TABLES.items():
         for name, places in found[kind].items():
@@ -2322,6 +2374,7 @@ def selftest() -> int:
         "t/tgt/tests/helper/mod.rs": "pub fn h() {}\n",
         "t/tgt/tests/it/main.rs": "mod files;\n",
         "t/tgt/tests/it/files/mod.rs": "#[test]\nfn i() {}\n",
+        "t/tgt/tests/it/files/merged.rs": "#[test]\nfn m() {}\n",
         "t/tgt/tests/it/files/fixture.txt": "f\n",
         "t/tgt/examples/ex.rs": "fn main() {}\n",
         "t/tgt/benches/bn.rs": "fn main() {}\n",
@@ -2358,6 +2411,13 @@ def selftest() -> int:
            "t/tgt/tests/it/files/fixture.txt" not in b and "t/tgt/tests/it/main.rs" in b, sorted(b))
     # Red if a subcommand's own set is not what is kept, or a build that names no target, or two
     # builds of which one names none, read less than the whole package.
+    # Red if the file `wz_test_args` names is not read as the target that compiles it: its own
+    # target, the merged target whose `files` hold it, or, when no target holds it, every test.
+    expect("a test file of its own is its target",
+           left_out(frozenset({"lib", "testfile:a"})) == one, sorted(left_out(frozenset({"lib", "testfile:a"}))))
+    expect("a file of a merged target is that target", left_out(frozenset({"testfile:merged"})) == it)
+    expect("a test file no target holds keeps every test",
+           left_out(frozenset({"testfile:nope"})) == left_out(frozenset({"tests"})))
     expect("cargo test's own set drops the benches alone",
            left_out(frozenset({"lib", "bins", "tests", "examples"})) == {"t/tgt/benches/bn.rs"})
     expect("a build with every target, or merged with one, reads the whole package",

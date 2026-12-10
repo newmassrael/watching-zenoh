@@ -341,6 +341,9 @@ struct NetState {
     withheld: BTreeSet<SocketAddr>,
     /// The peers whose withheld room takes one write more (`room_for_one_write`).
     one_write: BTreeSet<SocketAddr>,
+    /// The peers whose withheld room takes one write more once the clock reaches the time beside
+    /// each (`Sim::room_for_one_write_at`), not reached yet.
+    rooms_at: Vec<(u64, SocketAddr)>,
     /// The most bytes a stream end holds unread before the stream to it takes no more
     /// (`Sim::bound_streams`); `None` holds any.
     window: Option<usize>,
@@ -804,9 +807,49 @@ impl Net {
     }
 
     /// Spend `us` of the world's clock: what a wait for room that finds none takes, as a host's
-    /// wait on a full stream takes its whole bound.
+    /// wait on a full stream takes its whole bound. A room given on the clock
+    /// (`Sim::room_for_one_write_at`) whose time the clock reaches is given.
     fn spend_us(&self, us: u64) {
-        self.state().clock.advance_us(us);
+        uncounted(|| {
+            let mut state = self.state();
+            state.clock.advance_us(us);
+            let now = state.clock.now_us();
+            let mut given = Vec::new();
+            state.rooms_at.retain(|&(at, peer)| {
+                let due = at <= now;
+                if due {
+                    given.push(peer);
+                }
+                !due
+            });
+            state.one_write.extend(given);
+        });
+    }
+
+    /// A wait on `on` with a bound of `us` that found no room: it spends the clock to the first
+    /// room given on the clock to the peer of a stream end it waits on, where one falls within its
+    /// bound, and its whole bound where none does, as a host's wait ends on the room it waits for
+    /// or at its bound. Whether such a room ended it.
+    fn spend_waiting(&self, on: &[WaitOn], us: u64) -> bool {
+        let first = uncounted(|| {
+            let state = self.state();
+            let until = state.clock.now_us().saturating_add(us);
+            let peers: Vec<SocketAddr> = on
+                .iter()
+                .filter_map(|on| match on {
+                    WaitOn::Socket(id) => state.streams.get(id).map(|end| end.peer),
+                    _ => None,
+                })
+                .collect();
+            state
+                .rooms_at
+                .iter()
+                .filter(|(at, peer)| *at <= until && peers.contains(peer))
+                .map(|&(at, _)| at.saturating_sub(state.clock.now_us()))
+                .min()
+        });
+        self.spend_us(first.unwrap_or(us));
+        first.is_some()
     }
 
     /// The datagrams sent to `at` since the network was made, whether or not an end was bound there
@@ -1091,6 +1134,21 @@ pub(super) fn beside_the_next_withheld_room(beside: impl FnOnce() + 'static) {
     WORLD.with(|world| *world.beside.borrow_mut() = Some(Box::new(beside)));
 }
 
+/// Run what the test set beside the world's stream writes (`Sim::beside_stream_writes`), on the
+/// writer's thread, with nothing of the world borrowed while it runs.
+fn run_beside_stream_write() {
+    let Some(mut beside) = WORLD.with(|world| world.beside_writes.borrow_mut().take()) else {
+        return;
+    };
+    beside();
+    WORLD.with(|world| {
+        let mut slot = world.beside_writes.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(beside);
+        }
+    });
+}
+
 /// Run what was set beside a wait for room withheld (`Sim::beside_withheld_room`), once.
 fn run_beside_withheld_room() {
     let beside = WORLD.with(|world| world.beside.borrow_mut().take());
@@ -1124,7 +1182,7 @@ impl LinkWaits for SimWaits {
             if timeout_us > 0 {
                 run_beside_withheld_room();
             }
-            self.net.spend_us(timeout_us);
+            return self.net.spend_waiting(&[on], timeout_us);
         }
         room
     }
@@ -1187,7 +1245,13 @@ impl SimWaits {
                 ready = self.found_ready(on);
             }
             if ready == 0 && timeout_ms != u32::MAX {
-                self.net.spend_us(u64::from(timeout_ms) * 1000);
+                let waited: Vec<WaitOn> = uncounted(|| on.iter().map(|wait| wait.on).collect());
+                if self
+                    .net
+                    .spend_waiting(&waited, u64::from(timeout_ms) * 1000)
+                {
+                    ready = self.found_ready(on);
+                }
                 spent = true;
             }
         } else if rested && ready == 0 && world_rests() {
@@ -1319,6 +1383,8 @@ pub(super) struct DialLinks {
 /// A dial of [`DialLinks`]: one the plain network made as it began, one answered at the first ask
 /// once the session's clock reaches a reading, or one that answers nothing (never answered, or
 /// answered already).
+// A later dial holds its locator in place, as the engine's own steps do (MAX_LOCATOR_LEN).
+#[allow(clippy::large_enum_variant)]
 pub(super) enum PlannedDial {
     /// Made as it began.
     Now(Dialled<SimPump, crate::LinkCount>),
@@ -1641,7 +1707,11 @@ impl StreamSocket for SimStream {
     }
 
     fn write(&self, bytes: &[u8]) -> Result<usize, StreamReset> {
-        uncounted(|| self.net.state().write(self.id, bytes))
+        let taken = uncounted(|| self.net.state().write(self.id, bytes))?;
+        if taken > 0 {
+            uncounted(run_beside_stream_write);
+        }
+        Ok(taken)
     }
 
     // A wait of the world is its owner's, which turns the world; the stream's own takes no time.
@@ -1712,6 +1782,9 @@ struct World {
     turn_in: Cell<u64>,
     /// What the test runs inside the next wait a stream's sender makes for room withheld.
     beside: RefCell<Option<Box<dyn FnOnce()>>>,
+    /// What the test runs after each write a stream of the world takes bytes of
+    /// (`Sim::beside_stream_writes`).
+    beside_writes: RefCell<Option<Box<dyn FnMut()>>>,
     /// The engines handed to the world (`Sim::beside`).
     engines: RefCell<Vec<Handed>>,
     /// The host each engine the simulation opened is on, by where the engine lies
@@ -2566,6 +2639,22 @@ impl Sim {
         self.net.state().window = Some(bytes);
     }
 
+    /// Give the streams to `peer`, whose room is withheld, room for one write once the world's
+    /// clock reaches `at_us`, as [`room_for_one_write`] gives it, as a peer that reads one
+    /// message then: a wait for room on a stream to it ends there, as a host's wait ends on the room
+    /// it waits for, and a wait on anything else spends past it with the room given.
+    #[cfg(feature = "listen")]
+    pub(super) fn room_for_one_write_at(&self, peer: SocketAddr, at_us: u64) {
+        self.net.state().rooms_at.push((at_us, peer));
+    }
+
+    /// How many rooms given on the clock ([`Self::room_for_one_write_at`]) the clock has not
+    /// reached yet.
+    #[cfg(feature = "listen")]
+    pub(super) fn rooms_on_the_clock(&self) -> usize {
+        self.net.state().rooms_at.len()
+    }
+
     /// Give back the room [`Self::withhold_room`] withheld from the streams to `peer`.
     pub(super) fn give_room(&self, peer: SocketAddr) {
         self.net.state().withheld.remove(&peer);
@@ -2588,6 +2677,28 @@ impl Sim {
     /// An ask with no bound runs nothing: it waits for nothing.
     pub(super) fn beside_withheld_room(&self, beside: impl FnOnce() + 'static) {
         beside_the_next_withheld_room(beside);
+    }
+
+    /// Run `beside` on this thread after each write a stream of the world takes bytes of, until
+    /// [`Self::stop_beside_stream_writes`]: what a test reads at the moment a frame is on its way
+    /// to the peer, before the call that sent it returns.
+    #[cfg(all(
+        feature = "transport-shm",
+        feature = "listen",
+        feature = "connectivity"
+    ))]
+    pub(super) fn beside_stream_writes(&self, beside: impl FnMut() + 'static) {
+        WORLD.with(|world| *world.beside_writes.borrow_mut() = Some(Box::new(beside)));
+    }
+
+    /// Run nothing more beside the world's stream writes ([`Self::beside_stream_writes`]).
+    #[cfg(all(
+        feature = "transport-shm",
+        feature = "listen",
+        feature = "connectivity"
+    ))]
+    pub(super) fn stop_beside_stream_writes(&self) {
+        WORLD.with(|world| world.beside_writes.borrow_mut().take());
     }
 
     /// From now on a wait at rest, one that found none of its inputs ready on a turn made while

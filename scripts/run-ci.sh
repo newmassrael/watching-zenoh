@@ -3375,6 +3375,12 @@ layer_c0_test_discipline() {
     # file changes, so the test is not run again on the change that can turn it red.
     _runci_leg runtime_read_gate.selftest -- bash scripts/wz-verify.sh runtime_read_gate --selftest
     _runci_leg runtime_read_gate --after runtime_read_gate.selftest -- bash scripts/wz-verify.sh runtime_read_gate
+    # A TOOL'S INSTALL READS ONLY WHAT ITS ENTRY LISTS. bx builds a tool of bx.toml from a copy
+    # holding its install_inputs alone, so an unlisted read, or one of a submodule, fails on the
+    # machine that builds the tool and nowhere before it.
+    _runci_leg tool_install_inputs_gate.selftest -- bash scripts/wz-verify.sh tool_install_inputs_gate --selftest
+    _runci_leg tool_install_inputs_gate --after tool_install_inputs_gate.selftest -- \
+        bash scripts/wz-verify.sh tool_install_inputs_gate
     # WHERE AND WHEN A BUILD RAN STAY OUT OF ITS BYTES (scripts/lib/build_normalization.py).
     # Every lane that holds a binary to a byte figure builds under that one rule: its
     # prefix maps (the order when one prefix starts with another, the refusals) and the
@@ -3657,6 +3663,9 @@ layer_c0_test_discipline() {
     _runci_leg git_tree.selftest -- python3 scripts/lib/git_tree.py --selftest
     _runci_leg lane_graph.selftest --after git_tree.selftest -- python3 scripts/lib/lane_graph.py --selftest
     _runci_leg lane_graph --after lane_graph.selftest -- python3 scripts/lib/lane_graph.py --check
+    # A commit's submodules placed as cargo reads them, which the plan's cargo check and the DLL
+    # lanes' derivation read a commit by (scripts/lib/gitlinks.py).
+    _runci_leg gitlinks.selftest --after lane_graph.selftest -- python3 scripts/lib/gitlinks.py --selftest
     # The lane declaration (scripts/lib/lanes.toml): its reader, then the declaration held to the
     # dispatch table, the hosted jobs and the workspaces (UNDECLARED, ORPHAN, DUPLICATE, FIELD).
     _runci_leg lane_decl.selftest -- python3 scripts/lib/lane_decl.py --selftest
@@ -3670,7 +3679,7 @@ layer_c0_test_discipline() {
     # The plan by which a hosted run reuses a unit's pass at the key it was judged at
     # (docs/design/hosted-verdict-flow.md, 2.7): its reading of the workflows and of the records,
     # on fixtures. It reads the lanes' keys, so it runs after their reader's own fixtures.
-    _runci_leg lane_verdicts.selftest --after lane_digest.selftest -- python3 scripts/lib/lane_verdicts.py --selftest
+    _runci_leg lane_verdicts.selftest --after lane_digest.selftest,gitlinks.selftest -- python3 scripts/lib/lane_verdicts.py --selftest
     # The workflows held to the plan: every job carries its guard and runs whatever another job's
     # outcome (each `if` evaluated on each run the triggers can start), and the plan job falls back
     # to every job and every row (docs/design/hosted-verdict-flow.md, 2.9).
@@ -5909,13 +5918,16 @@ layer_c1det_simulated_world_seeds() {
 # such scenario under the model checker of wz-host-sync (`model`): one thread at a time on the
 # model's clock, every schedule within a preemption bound and runs drawn by PCT's priorities from a
 # fixed seed, a deadlock a failure rather than a hang. Each verdict is a function of the sources.
+# The reply channel's waits (`src/placed_channel.rs`, its deadline, a put and a close from another
+# thread) and the session's time given to threads at once (`src/last_timestamp.rs`, `src/pubsub.rs`)
+# run under it too, as unit tests of the library behind the same feature.
 #
 # Each leg is a part of its own (`runci_plan.LEG_PARTED`): a test, or the few that take seconds,
 # whose run is a process of its own, so the lane's quarter of an hour is spread over parts. No leg
 # reads what another wrote: each scenario opens its own sessions over its own streams, and the
 # warm-up run a search makes first is made in the process that searches.
 layer_c1mc_model_checked_sessions() {
-    local features="model,app-transport,time-base,session-step,config-drive,advanced,peer,query,queryable,liveliness"
+    local features="model,app-transport,time-base,session-step,config-drive,advanced,peer,query,queryable,liveliness,placed-channels"
     _runci_legs_open C1mc "${WZ_C1MC_PART:-}" "${WZ_C1MC_PART_LEGS:-}" || return 1
     _runci_leg windows -- _runci_guarded_test "C1mc windows" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::the_ --test-threads=1
@@ -5943,6 +5955,20 @@ layer_c1mc_model_checked_sessions() {
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::a_callback_that_blocks_past_the_lease_stops_the_keep_alives_with_the_read --test-threads=1
     _runci_leg quick -- _runci_guarded_test "C1mc quick" \
         cargo test -p wz-capi-pico --features "$features" --test model_sessions -- models::an_idle_close_returns_without_waiting_on_the_clock models::a_get_on_a_time_base_ends_only_when_the_programs_time_passes_its_timeout models::a_callback_that_blocks_briefly_keeps_the_session_and_its_delivery models::a_session_opened_without_its_read_task_is_stepped_by_the_program --test-threads=1
+    _runci_leg channel-waits -- _runci_guarded_test "C1mc channel-waits" \
+        cargo test -p wz-capi-pico --features "$features" --lib -- placed_channel::tests::replies::a_receive_waits_until_its_deadline placed_channel::tests::replies::a_waiting_receive_takes_what_another_thread_puts placed_channel::tests::replies::a_receive_with_no_deadline_wakes_at_the_close --exact --test-threads=1
+    _runci_leg session-time -- _runci_guarded_test "C1mc session-time" \
+        cargo test -p wz-capi-pico --features "$features,advanced-node-clock" --lib -- last_timestamp::tests::threads_reading_one_instant_together_are_given_distinct_increasing_times pubsub::one_session_time_tests::programs_and_publishers_on_threads_are_given_distinct_increasing_times --exact --test-threads=1
+    _runci_leg supervision-doors -- _runci_guarded_test "C1mc supervision-doors" \
+        cargo test -p wz-capi-pico --features "$features,supervision" --test supervision_doors -- --test-threads=1
+    _runci_leg snapshot-doors -- _runci_guarded_test "C1mc snapshot-doors" \
+        cargo test -p wz-capi-pico --features "$features,resource-snapshot" --test snapshot_doors -- --test-threads=1
+    _runci_leg observation-links -- _runci_guarded_test "C1mc observation-links" \
+        cargo test -p wz-capi-pico --features "$features,clock-source,event-ring,supervision,resource-snapshot" --test observation_links -- --test-threads=1
+    _runci_leg stream-task -- _runci_guarded_test "C1mc stream-task" \
+        cargo test -p wz-capi-pico --features "$features,e2e-supervision,object-pool" --test it -- files::stream_supervision_doors::a_task_of_the_library_polls_until_it_is_stopped --exact --test-threads=1
+    _runci_leg app-transport-doors -- _runci_guarded_test "C1mc app-transport-doors" \
+        cargo test -p wz-capi-pico --features "$features,object-pool,config-limits,config-policy,interest-answer,link-event-cause" --test it -- files::app_transport_doors:: --test-threads=1
     _runci_legs_close
 }
 
@@ -15884,7 +15910,7 @@ layer_c1bz_docs_resolve() {
     # (`lane_digest.py`, `_narrow`), so a landing documents the members its change reaches; the
     # stale-budget half and the other members are the lane run whole, which the night shards.
     if [[ -n "${WZ_C1BZ_PART:-}" ]]; then
-        if [[ "$WZ_C1BZ_PART" == *+* || -n "${WZ_C1BZ_ONLY:-}" || "${WZ_C1BZ_SHARDS:-1}" != 1 ]]; then
+        if [[ "$WZ_C1BZ_PART" == *.* || -n "${WZ_C1BZ_ONLY:-}" || "${WZ_C1BZ_SHARDS:-1}" != 1 ]]; then
             echo "  C1bz FAIL: WZ_C1BZ_PART=$WZ_C1BZ_PART is no <crate>, or comes with a shard" \
                 "or WZ_C1BZ_ONLY" >&2
             return 1
@@ -16492,19 +16518,19 @@ layer_c1bzr_reduced_docs_resolve() {
     local shards="${WZ_DOCS_SHARDS:-1}" shard="${WZ_DOCS_SHARD:-0}" part="${WZ_C1BZR_PART:-}" out
     local -a only=()
     _c1bz_check_subset || return 1
-    # A part (`runci_plan.py`, `<crate>+<feature>`) documents the crate's configurations that give
+    # A part (`runci_plan.py`, `<crate>.<feature>`) documents the crate's configurations that give
     # the feature up and judges the rising direction. Its key reads the crate's closure and only the
     # sources whose links the feature can break (`lane_digest.py`, `_narrow`), so it runs nothing
     # else: no selftest, no shard and no settle, which the lane run whole does.
     if [[ -n "$part" ]]; then
-        if [[ "$part" != *+* || "$shards" != 1 || -n "${WZ_C1BZ_ONLY:-}" ]]; then
-            echo "  C1bzr FAIL: WZ_C1BZR_PART=$part is no <crate>+<feature>, or comes with a shard" \
+        if [[ "$part" != *.* || "$shards" != 1 || -n "${WZ_C1BZ_ONLY:-}" ]]; then
+            echo "  C1bzr FAIL: WZ_C1BZR_PART=$part is no <crate>.<feature>, or comes with a shard" \
                 "or WZ_C1BZ_ONLY" >&2
             return 1
         fi
         mkdir -p "$WZ_ARTIFACTS/crates/target/c1bzr" || return 1
         python3 scripts/lib/reduced_docs_gate.py measure --out "$WZ_ARTIFACTS/crates/target/c1bzr/part.json" \
-            --only "${part%%+*}" --without "${part#*+}"
+            --only "${part%%.*}" --without "${part#*.}"
         return
     fi
     [[ -n "${WZ_C1BZ_ONLY:-}" ]] && only=(--only "$WZ_C1BZ_ONLY")

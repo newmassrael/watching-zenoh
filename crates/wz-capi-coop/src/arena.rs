@@ -3630,11 +3630,15 @@ pub(crate) const fn dials_of(endpoints: usize, listens: usize, groups: usize) ->
 }
 
 /// The most faces a session's plan counts ([`PlanShape::faces`]), and so the most sets of face tables
-/// its arena lends: the dial role's, each face the build admits besides it (`MAX_FACES`), and in
-/// a build that joins groups one for each group it counts (`GROUP_FACES`). A
-/// session that dials nothing counts no dial face but is lent a set of no rows for it
-/// ([`FacePeers::sets`]), so the bound is the same.
-pub(crate) const MAX_FACE_SETS: usize = 1 + caps::MAX_FACES + GROUP_FACES;
+/// its arena lends: the dial role's, each face the build admits besides it (`MAX_FACES`, none in a
+/// build that takes no face beside its dial role's, [`TAKES_FACES`], as [`admitted_faces`]
+/// admits none there), and in a build that joins groups one for each group it counts
+/// (`GROUP_FACES`). A session that dials nothing counts no dial face but is lent a set of no rows
+/// for it ([`FacePeers::sets`]), so the bound is the same. Every set of faces a session keeps is
+/// as wide as this bound ([`FACE_SLOT_WORDS`]), so a build that holds its dial role's face alone
+/// keeps one word a set whatever its `MAX_FACES`.
+pub(crate) const MAX_FACE_SETS: usize =
+    1 + if TAKES_FACES { caps::MAX_FACES } else { 0 } + GROUP_FACES;
 
 /// The words of a set of the places of a session's rooms, a bit for each face a session holds at
 /// most ([`MAX_FACE_SETS`]).

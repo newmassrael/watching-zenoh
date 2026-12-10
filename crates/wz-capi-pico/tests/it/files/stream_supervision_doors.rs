@@ -457,13 +457,49 @@ fn what_the_table_cannot_hold_is_refused_with_the_code_the_header_names() {
     );
 }
 
-/// The library's own task polls: a loss reaches the closure with no poll of the program's.
-#[cfg(all(feature = "multi-thread", feature = "time-base"))]
+/// The library's own task polls: a loss reaches the closure with no poll of the program's, and once
+/// the task is stopped none comes until the program polls. Checked under the schedules of the
+/// test's thread and the task's that the model checker's search reaches (`wz_host_sync::model`),
+/// whose clock is the one the task's period runs on and moves only when both threads sleep: the
+/// task's first poll, the loss past the deadline and the stop each come at the same point of the
+/// model's time in every schedule, so the waits below are counts of its milliseconds and never the
+/// host's.
+#[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
 #[test]
 fn a_task_of_the_library_polls_until_it_is_stopped() {
-    let _program = crate::programs::admit();
-    use std::time::{Duration, Instant};
+    use wz_host_sync::model::{self, Sampled, Search};
 
+    let _program = crate::programs::admit();
+    let search = Search {
+        preemptions: 1,
+        runs: model::RUNS,
+        stuck: model::STUCK,
+        bounded: true,
+        sampled: Some(Sampled {
+            seed: 0x5afe_7a5c,
+            runs: 100,
+            depth: 3,
+        }),
+    };
+    let runs = model::check_with(search, task_polls_until_it_is_stopped);
+    assert!(runs > 1, "the search tried more schedules than one: {runs}");
+}
+
+/// Wait on the model's clock until `done`, a millisecond of it at a time, at most ten seconds.
+#[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    for _ in 0..10_000 {
+        if done() {
+            return;
+        }
+        wz_host_sync::sleep_ms(1);
+    }
+    assert!(done(), "{what}, ten seconds of the model's clock on");
+}
+
+/// One run of [`a_task_of_the_library_polls_until_it_is_stopped`].
+#[cfg(all(feature = "multi-thread", feature = "time-base", feature = "model"))]
+fn task_polls_until_it_is_stopped() {
     let mut storage = storage();
     let clock = ModelClock::at(0);
     let losses = Losses::default();
@@ -479,19 +515,17 @@ fn a_task_of_the_library_polls_until_it_is_stopped() {
             "one task polls a supervisor"
         );
     }
-    // Wait for the task to have activated the supervisor at time 0, then move past the deadline.
-    let until = Instant::now() + Duration::from_secs(10);
-    while unsafe { zext_stream_supervisor_get_phase(this) } != ZEXT_STREAM_ACTIVE {
-        assert!(Instant::now() < until, "the task never polled");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    // The task activates the supervisor at the program's time 0; then the time moves past the
+    // deadline.
+    until("the task's first poll", || unsafe {
+        zext_stream_supervisor_get_phase(this) == ZEXT_STREAM_ACTIVE
+    });
     clock.set(21);
     let mut seen = Vec::new();
-    while seen.is_empty() {
-        assert!(Instant::now() < until, "the task never told the loss");
-        std::thread::sleep(Duration::from_millis(5));
+    until("the task's loss", || {
         seen = losses.take();
-    }
+        !seen.is_empty()
+    });
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].stream, stream);
 
@@ -499,13 +533,13 @@ fn a_task_of_the_library_polls_until_it_is_stopped() {
         assert_eq!(zext_stream_supervisor_stop_task(this), Z_OK);
         assert_eq!(zext_stream_supervisor_stop_task(this), Z_OK, "none runs");
     }
-    // Stopped: a new loss waits for a poll of the program's.
+    // Stopped: a new loss waits for a poll of the program's, however long the model's clock runs.
     assert_eq!(
         unsafe { zext_stream_supervisor_received(this, stream, std::ptr::null(), 0) },
         Z_OK
     );
     clock.set(100);
-    std::thread::sleep(Duration::from_millis(50));
+    wz_host_sync::sleep_ms(50);
     assert!(losses.take().is_empty());
     assert_eq!(poll(this), 1);
     drop_supervisor(&mut owned);

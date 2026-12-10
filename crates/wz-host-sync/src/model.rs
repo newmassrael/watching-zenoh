@@ -260,7 +260,13 @@ struct Run {
     priorities: Option<Priorities>,
     decisions: Vec<Decision>,
     outcome: Option<Outcome>,
+    /// The generator a thread of the run draws the host's randomness from: the same bytes in
+    /// every run, so a schedule replayed is the run it replays.
+    entropy: u64,
 }
+
+/// Where every run's randomness starts.
+const ENTROPY_SEED: u64 = 0x6d6f_6465_6c5f_7273;
 
 impl Run {
     fn new(id: u64, replay: Vec<(usize, Vec<usize>)>, priorities: Option<Priorities>) -> Self {
@@ -273,6 +279,7 @@ impl Run {
             priorities,
             threads: std::vec![Status::Ready],
             current: 0,
+            entropy: ENTROPY_SEED,
             now_ns: START_NS,
             next_since: 0,
             points: 0,
@@ -904,6 +911,33 @@ pub fn check_with(search: Search, scenario: impl Fn() + Sync + Send + 'static) -
     searched + sampled.runs
 }
 
+/// Run `scenario`, whose one thread is the only one of its run, once on the model's clock: the
+/// clock moves only where the scenario sleeps, and then by exactly what it sleeps, so a wait on
+/// time is the same on every host however the host schedules the test. A scenario of one thread
+/// has one schedule, so its one run is the whole search; a run in which the model could choose
+/// between threads (a thread the scenario started, or one a call it made started) fails, as a
+/// scenario that has more schedules than one is [`check`]'s to search.
+pub fn simulate(scenario: impl FnOnce() + Send + 'static) {
+    let once = Mutex::new(Some(scenario));
+    let scenario: Arc<dyn Fn() + Sync + Send> = Arc::new(move || {
+        let body = once.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(body) = body {
+            body();
+        }
+    });
+    let _one = SEARCHES.lock().unwrap_or_else(PoisonError::into_inner);
+    let (decisions, outcome) = execute(&scenario, Vec::new(), None, STUCK);
+    if let Err(failure) = outcome {
+        panic!("{failure} (the one run of a simulation)");
+    }
+    assert!(
+        decisions.is_empty(),
+        "a simulation had more schedules than one: its run chose between threads {} times, so \
+         it is a scenario for the search of `check`",
+        decisions.len()
+    );
+}
+
 /// A point where the checker may run another thread, for a test's own step between two reads or
 /// writes that it means to be taken apart.
 pub fn switch_point() {
@@ -938,6 +972,23 @@ pub(crate) mod hooked {
             ),
             None => host::wait(word, expected, deadline_ns),
         }
+    }
+
+    /// The host's randomness to a thread of no run; to one of a run, the run's own generator's,
+    /// which no other source moves.
+    pub(crate) fn random_fill(buf: &mut [u8]) -> bool {
+        let Some(me) = member() else {
+            return host::random_fill(buf);
+        };
+        let mut guard = super::lock();
+        let Some(run) = super::run_of(&mut guard, me) else {
+            return host::random_fill(buf);
+        };
+        for chunk in buf.chunks_mut(8) {
+            let word = super::split_mix(&mut run.entropy).to_le_bytes();
+            chunk.copy_from_slice(&word[..chunk.len()]);
+        }
+        true
     }
 
     pub(crate) fn wake_one(word: &AtomicU32) {

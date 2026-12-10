@@ -2317,29 +2317,31 @@ mod tests {
     feature = "publication-options",
     feature = "peer",
     feature = "config-policy",
-    feature = "config-limits"
+    feature = "config-limits",
+    feature = "app-transport",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "connectivity",
+    feature = "time-base"
 ))]
 mod sessions {
     use core::ffi::{c_int, c_void, CStr};
-    use std::ffi::CString;
-    use std::sync::Mutex;
-    use std::time::{Duration, Instant};
+    use std::sync::{Arc, Mutex};
 
     use super::*;
     use crate::abi::{z_loaned_keyexpr_t, z_owned_bytes_t};
     use crate::config_policy::zext_config_set_policy;
     use crate::result::{ZEXT_ERR_POLICY_OFF, ZEXT_ERR_UNSUPPORTED, Z_EINVAL};
+    use crate::sim_world::{Node, World};
     use crate::zid::z_info_zid;
     use crate::{
-        z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_sample, z_closure_sample_move,
-        z_config_default, z_config_loan_mut, z_config_move, z_declare_publisher,
-        z_declare_subscriber, z_loaned_sample_t, z_open, z_owned_closure_sample_t,
-        z_owned_config_t, z_owned_publisher_t, z_owned_session_t, z_owned_subscriber_t,
-        z_publisher_drop, z_publisher_loan, z_publisher_move, z_publisher_put, z_put,
-        z_put_options_default, z_put_options_t, z_sample_attachment, z_sample_keyexpr,
-        z_sample_kind, z_sample_priority, z_session_drop, z_session_loan, z_session_loan_mut,
-        z_session_move, z_subscriber_drop, z_subscriber_move, zp_config_insert,
-        Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
+        z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_closure_sample_move,
+        z_declare_publisher, z_declare_subscriber, z_loaned_sample_t, z_owned_closure_sample_t,
+        z_owned_publisher_t, z_owned_subscriber_t, z_publisher_drop, z_publisher_loan,
+        z_publisher_move, z_publisher_put, z_put, z_put_options_default, z_put_options_t,
+        z_sample_attachment, z_sample_keyexpr, z_sample_kind, z_sample_priority, z_session_loan,
+        z_subscriber_drop, z_subscriber_move, zp_config_insert, Z_CONFIG_CONNECT_KEY,
+        Z_CONFIG_LISTEN_KEY, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
     };
 
     /// One sample a subscriber heard: its key, kind, priority and attachment.
@@ -2364,45 +2366,37 @@ mod sessions {
         });
     }
 
-    /// A session opened from a config that names `locator` under `key`, its
-    /// `targeted-publication` stated `targeted`, which the test build's domain holds both values
-    /// of, with room for a subscriber and two publishers.
-    unsafe fn open(key: u8, locator: &str, targeted: &CStr) -> z_owned_session_t {
-        let locator = CString::new(locator).expect("a locator");
-        let mut config: z_owned_config_t = core::mem::zeroed();
-        assert_eq!(z_config_default(&mut config), Z_OK);
-        assert_eq!(
-            zp_config_insert(z_config_loan_mut(&mut config), key, locator.as_ptr()),
-            Z_OK
-        );
-        assert_eq!(
-            zp_config_insert(
-                z_config_loan_mut(&mut config),
-                crate::config_limits::ZEXT_CONFIG_LIMITS_KEY,
-                c"MAX_SUBSCRIPTIONS=4,MAX_PUBLISHERS=2,MAX_DECLARED_KEYEXPRS=8".as_ptr(),
-            ),
-            Z_OK
-        );
-        assert_eq!(
-            zext_config_set_policy(
-                z_config_loan_mut(&mut config),
-                c"targeted-publication".as_ptr(),
-                targeted.as_ptr(),
-            ),
-            Z_OK,
-            "the test build's domain of targeted-publication holds {targeted:?}"
-        );
-        let mut session: z_owned_session_t = core::mem::zeroed();
-        assert_eq!(
-            z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
-            Z_OK
-        );
-        session
-    }
-
-    unsafe fn close(mut session: z_owned_session_t) {
-        z_close(z_session_loan_mut(&mut session), core::ptr::null());
-        z_session_drop(z_session_move(&mut session));
+    /// A session of `world`, listening when `key` is `Z_CONFIG_LISTEN_KEY` and dialling the
+    /// listener otherwise, its `targeted-publication` stated `targeted`, which the test build's
+    /// domain holds both values of, with room for a subscriber and two publishers.
+    fn open(world: &Arc<World>, key: u8, targeted: &'static CStr) -> Node {
+        world.configure_next_open(move |config| {
+            // SAFETY: the config of the world's next open, loaned mutably.
+            unsafe {
+                assert_eq!(
+                    zp_config_insert(
+                        config,
+                        crate::config_limits::ZEXT_CONFIG_LIMITS_KEY,
+                        c"MAX_SUBSCRIPTIONS=4,MAX_PUBLISHERS=2,MAX_DECLARED_KEYEXPRS=8".as_ptr(),
+                    ),
+                    Z_OK
+                );
+                assert_eq!(
+                    zext_config_set_policy(
+                        config,
+                        c"targeted-publication".as_ptr(),
+                        targeted.as_ptr()
+                    ),
+                    Z_OK,
+                    "the test build's domain of targeted-publication holds {targeted:?}"
+                );
+            }
+        });
+        if key == Z_CONFIG_LISTEN_KEY {
+            world.listening()
+        } else {
+            world.dialling()
+        }
     }
 
     fn key(text: &'static str) -> z_loaned_keyexpr_t {
@@ -2420,15 +2414,6 @@ mod sessions {
             struct_size: core::mem::size_of::<zext_send_report_t>(),
             outcome: 0xA5,
             reserved: [0xA5; 7],
-        }
-    }
-
-    /// Wait until `done`, for at most ten seconds.
-    fn until(what: &str, mut done: impl FnMut() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !done() {
-            assert!(Instant::now() < deadline, "timed out waiting for {what}");
-            std::thread::sleep(Duration::from_millis(20));
         }
     }
 
@@ -2454,20 +2439,20 @@ mod sessions {
     /// addressed to no one.
     #[test]
     fn a_write_is_sent_as_its_statements_say() {
-        let locator = format!("tcp/127.0.0.1:{}", wz_host_test_support::free_port());
+        let world = World::new();
         let heard = Mutex::new(Vec::<Heard>::new());
         let ctx = core::ptr::from_ref(&heard).cast_mut().cast::<c_void>();
         // SAFETY: every pointer is to a live value of this frame; each owned block starts null
         // and is let go before the frame ends.
         unsafe {
-            let listener = open(Z_CONFIG_LISTEN_KEY, &locator, c"off");
+            let listener = open(&world, Z_CONFIG_LISTEN_KEY, c"off");
             let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
             assert_eq!(z_closure_sample(&mut closure, Some(hear), None, ctx), Z_OK);
             let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
             let all = key("demo/pubopt/**");
             assert_eq!(
                 z_declare_subscriber(
-                    z_session_loan(&listener),
+                    z_session_loan(&*listener),
                     &mut subscriber,
                     &all,
                     z_closure_sample_move(&mut closure),
@@ -2475,10 +2460,10 @@ mod sessions {
                 ),
                 Z_OK
             );
-            let dialler = open(Z_CONFIG_CONNECT_KEY, &locator, c"on");
-            let zs = z_session_loan(&dialler);
+            let dialler = open(&world, Z_CONFIG_CONNECT_KEY, c"on");
+            let zs = z_session_loan(&*dialler);
             let ready = key("demo/pubopt/ready");
-            until("the link", || {
+            world.turns_until("the link", || {
                 let mut bytes = payload();
                 z_put(zs, &ready, z_bytes_move(&mut bytes), core::ptr::null());
                 !heard_on(&heard, "demo/pubopt/ready").is_empty()
@@ -2495,7 +2480,7 @@ mod sessions {
             };
             assert_eq!(zext_delete(zs, &deleted, core::ptr::null(), &stated), Z_OK);
             assert_eq!(report.outcome, ZEXT_SEND_SENT);
-            until("the delete", || {
+            world.turns_until("the delete", || {
                 !heard_on(&heard, "demo/pubopt/deleted").is_empty()
             });
             let delete = &heard_on(&heard, "demo/pubopt/deleted")[0];
@@ -2528,7 +2513,7 @@ mod sessions {
                 z_put(zs, &priority, z_bytes_move(&mut bytes), core::ptr::null()),
                 Z_OK
             );
-            until("both puts", || {
+            world.turns_until("both puts", || {
                 heard_on(&heard, "demo/pubopt/priority").len() == 2
             });
             let both: Vec<c_int> = heard_on(&heard, "demo/pubopt/priority")
@@ -2555,7 +2540,7 @@ mod sessions {
                 },
                 ..zext_publisher_put_options_t::default()
             };
-            until("the publisher's stated put", || {
+            world.turns_until("the publisher's stated put", || {
                 let mut bytes = payload();
                 let code = zext_publisher_put(
                     z_publisher_loan(&publisher),
@@ -2575,7 +2560,7 @@ mod sessions {
                 ),
                 Z_OK
             );
-            until("the publisher's plain put", || {
+            world.turns_until("the publisher's plain put", || {
                 heard_on(&heard, "demo/pubopt/publisher")
                     .iter()
                     .any(|sample| sample.priority == 5)
@@ -2584,7 +2569,7 @@ mod sessions {
                 .iter()
                 .all(|sample| sample.priority == 3 || sample.priority == 5));
             assert_eq!(heard_on(&heard, "demo/pubopt/publisher")[0].priority, 3);
-            let listener_id = z_info_zid(z_session_loan(&listener));
+            let listener_id = z_info_zid(z_session_loan(&*listener));
             let mut report = fresh_report();
             let stated = zext_publisher_put_options_t {
                 destination: &listener_id,
@@ -2661,7 +2646,7 @@ mod sessions {
                 Z_OK
             );
             assert_eq!(report.outcome, ZEXT_SEND_SENT);
-            until("the addressed put", || {
+            world.turns_until("the addressed put", || {
                 !heard_on(&heard, "demo/pubopt/addressed").is_empty()
             });
             let nobody = crate::zid::z_id_t { id: [0xee; 16] };
@@ -2691,7 +2676,7 @@ mod sessions {
                 z_put(zs, &after, z_bytes_move(&mut bytes), core::ptr::null()),
                 Z_OK
             );
-            until("the CONTROL", || {
+            world.turns_until("the CONTROL", || {
                 !heard_on(&heard, "demo/pubopt/after").is_empty()
             });
             assert!(
@@ -2710,7 +2695,7 @@ mod sessions {
             let mut bytes = payload();
             assert_eq!(
                 zext_put(
-                    z_session_loan(&listener),
+                    z_session_loan(&*listener),
                     &after,
                     z_bytes_move(&mut bytes),
                     core::ptr::null(),
@@ -2722,8 +2707,7 @@ mod sessions {
             assert!(bytes.handle.is_null(), "its payload spent");
 
             z_subscriber_drop(z_subscriber_move(&mut subscriber));
-            close(dialler);
-            close(listener);
+            world.end([dialler, listener]);
         }
     }
 
@@ -2732,11 +2716,11 @@ mod sessions {
     /// a door that sends a write with two attachments, or writes a report short of its size.
     #[test]
     fn a_write_refused_spends_what_it_moved_in() {
-        let locator = format!("tcp/127.0.0.1:{}", wz_host_test_support::free_port());
+        let world = World::new();
         // SAFETY: as above.
         unsafe {
-            let session = open(Z_CONFIG_LISTEN_KEY, &locator, c"off");
-            let zs = z_session_loan(&session);
+            let session = open(&world, Z_CONFIG_LISTEN_KEY, c"off");
+            let zs = z_session_loan(&*session);
             let lonely = key("demo/pubopt/lonely");
             let mut options: z_put_options_t = core::mem::zeroed();
             z_put_options_default(&mut options);
@@ -2782,7 +2766,7 @@ mod sessions {
                 "left as it was"
             );
             assert!(bytes.handle.is_null(), "its payload spent");
-            close(session);
+            world.end([session]);
         }
     }
 
@@ -2868,7 +2852,7 @@ mod sessions {
     /// status that counts every face (`declares_at`).
     #[test]
     fn a_publisher_declared_for_one_node_writes_to_it_alone() {
-        let locator = format!("tcp/127.0.0.1:{}", wz_host_test_support::free_port());
+        let world = World::new();
         let (to_x, to_y) = (
             Mutex::new(Vec::<Heard>::new()),
             Mutex::new(Vec::<Heard>::new()),
@@ -2876,33 +2860,33 @@ mod sessions {
         // SAFETY: every pointer is to a live value of this frame; each owned block starts null
         // and is let go before the frame ends.
         unsafe {
-            let hub = open(Z_CONFIG_LISTEN_KEY, &locator, c"on");
-            let x = open(Z_CONFIG_CONNECT_KEY, &locator, c"off");
-            let y = open(Z_CONFIG_CONNECT_KEY, &locator, c"off");
+            let hub = open(&world, Z_CONFIG_LISTEN_KEY, c"on");
+            let x = open(&world, Z_CONFIG_CONNECT_KEY, c"off");
+            let y = open(&world, Z_CONFIG_CONNECT_KEY, c"off");
             let mut subscribers = [
-                subscribe(z_session_loan(&x), "demo/addr/both/**", &to_x),
-                subscribe(z_session_loan(&y), "demo/addr/both/**", &to_y),
-                subscribe(z_session_loan(&y), "demo/addr/y/**", &to_y),
+                subscribe(z_session_loan(&*x), "demo/addr/both/**", &to_x),
+                subscribe(z_session_loan(&*y), "demo/addr/both/**", &to_y),
+                subscribe(z_session_loan(&*y), "demo/addr/y/**", &to_y),
             ];
-            let zs = z_session_loan(&hub);
+            let zs = z_session_loan(&*hub);
             let ready = key("demo/addr/both/ready");
-            until("both links", || {
+            world.turns_until("both links", || {
                 let mut bytes = payload();
                 z_put(zs, &ready, z_bytes_move(&mut bytes), core::ptr::null());
                 !heard_on(&to_x, "demo/addr/both/ready").is_empty()
                     && !heard_on(&to_y, "demo/addr/both/ready").is_empty()
             });
-            let x_id = z_info_zid(z_session_loan(&x));
+            let x_id = z_info_zid(z_session_loan(&*x));
             let hub_id = z_info_zid(zs);
 
             // A session whose policy is off declares none, and leaves the block null.
-            let (refused, code) = declare_for(z_session_loan(&x), "demo/addr/both/off", &hub_id);
+            let (refused, code) = declare_for(z_session_loan(&*x), "demo/addr/both/off", &hub_id);
             assert_eq!(code, ZEXT_ERR_POLICY_OFF);
             assert!(is_null(&refused), "a refused publisher is left null");
 
             let (mut publisher, code) = declare_for(zs, "demo/addr/both/one", &x_id);
             assert_eq!(code, Z_OK);
-            until("the publisher to match", || matching(&publisher));
+            world.turns_until("the publisher to match", || matching(&publisher));
 
             // A write of it naming a node of its own is refused.
             let mut report = fresh_report();
@@ -2964,7 +2948,7 @@ mod sessions {
                 ),
                 Z_OK
             );
-            until("the addressed put", || {
+            world.turns_until("the addressed put", || {
                 !heard_on(&to_x, "demo/addr/both/one").is_empty()
             });
             let after = key("demo/addr/both/after");
@@ -2973,7 +2957,7 @@ mod sessions {
                 z_put(zs, &after, z_bytes_move(&mut bytes), core::ptr::null()),
                 Z_OK
             );
-            until("the CONTROL", || {
+            world.turns_until("the CONTROL", || {
                 !heard_on(&to_y, "demo/addr/both/after").is_empty()
             });
             assert!(
@@ -2986,7 +2970,7 @@ mod sessions {
             // other node subscribes to.
             let (mut plain, code) = declare_for(zs, "demo/addr/y/only", core::ptr::null());
             assert_eq!(code, Z_OK, "no destination is z_declare_publisher");
-            until("CONTROL: the plain publisher to match", || matching(&plain));
+            world.turns_until("CONTROL: the plain publisher to match", || matching(&plain));
             z_publisher_drop(z_publisher_move(&mut plain));
             let (mut lonely, code) = declare_for(zs, "demo/addr/y/only", &x_id);
             assert_eq!(code, Z_OK);
@@ -3015,9 +2999,7 @@ mod sessions {
             for subscriber in &mut subscribers {
                 z_subscriber_drop(z_subscriber_move(subscriber));
             }
-            close(y);
-            close(x);
-            close(hub);
+            world.end([y, x, hub]);
         }
     }
 }

@@ -35,8 +35,11 @@ runs when a unit of it is not reused; a job another job needs, or one with a sta
 whole (its outputs and its instances are one); a job that runs makes every job it needs run; a job
 with no unit (bookkeeping) runs when it needs nothing or a job it needs runs. A dynamic matrix (one
 the plan writes, `matrices`) runs only its instances that are not reused. Outputs: `jobs`, `reuse`
-(the lane steps reused), `matrices`. Any failure of the plan's code is a plan that runs every job.
-The planner is the running workflow's own revision, and the commit it plans is `--rev` (a
+(the lane steps reused), `matrices`. Any failure of the plan's code is a plan that runs every job,
+and a red of the plan job: its last step (`--made`) fails when the plan it kept was not made, so a
+run that reused nothing for want of a plan says so, where a slower run alone would not. The planner
+reads the commit's workspaces with cargo, which loads a path dependency inside a submodule, so the
+plan job checks its submodules out (`gitlinks.py`). The planner is the running workflow's own revision, and the commit it plans is `--rev` (a
 dispatch's `sha`): a run judging an older commit never runs that commit's planner, which need not
 know the workflow's call to it (`check_plan_job`).
 
@@ -72,6 +75,7 @@ not recorded at its attempt (`pending_runs`), so a record that waited and was re
                      [--manifest <file>] --out <file>
     lane_verdicts.py --record --pending --repo <o/r> [--manifest <file>] --out <file>
     lane_verdicts.py --table-key [--rev <rev>]   the cache key of <rev>'s table of lanes
+    lane_verdicts.py --made --plan-file <file>   exit 1, with an error, when the kept plan was not made
     lane_verdicts.py --unjudged --run <id> --repo <o/r> [--attempt <n>] [--plan-file <file>] [--apply]
                      the jobs of a run its plan meant to run that judged nothing (exit 1 when any);
                      --apply sets the status `jobs judged (<workflow>)` on the commit it judged
@@ -675,9 +679,10 @@ class Checkout(NamedTuple):
     listing: Callable[[], str]
     #: The paths of the commit's files (the blobs of its tree).
     files: Callable[[], list[str]]
-    #: A directory holding the commit's files, for cargo to read: the checkout itself when it is the
-    #: commit and nothing tracked is modified, else the commit's tree unpacked
-    #: (`lane_digest._checkout`).
+    #: A directory holding the commit's files, for cargo to read, with each submodule at the commit's
+    #: gitlink as far as cargo reads it: the checkout itself when it is the commit, nothing tracked is
+    #: modified and every submodule is checked out at its gitlink, else the commit's tree unpacked
+    #: with its submodules placed (`gitlinks.cargo_tree`).
     unpacked: Callable[[], contextlib.AbstractContextManager[Path]]
     #: The units of `lane_digest.lanes` at the commit, of the lanes named, or of every lane for None.
     lanes: Callable[[set[str] | None], list[dict]]
@@ -696,6 +701,7 @@ def checkout_at(root: Path, rev: str) -> Checkout:
     import functools
 
     import git_tree
+    import gitlinks
     import lane_digest
 
     commit = functools.lru_cache(maxsize=1)(lambda: git_tree.GitTree(root, rev))
@@ -704,7 +710,7 @@ def checkout_at(root: Path, rev: str) -> Checkout:
         tree=lambda: git(root, "rev-parse", f"{rev}^{{tree}}").strip(),
         listing=lambda: git(root, "ls-tree", "-r", rev),
         files=lambda: [p for p, e in commit().entries.items() if e.kind == "blob"],
-        unpacked=lambda: lane_digest._checkout(root, commit()),
+        unpacked=lambda: gitlinks.cargo_tree(root, commit()),
         lanes=lambda only: lane_digest.lanes(root, rev, only=only),
         digest=lambda unit_id: lane_digest.digest(root, rev, unit_id, env_reader=hosted_reader),
         reader=lane_digest._reader_version,
@@ -1260,9 +1266,11 @@ def check_calls(docs: dict[str, dict], parts: Callable[[dict, str], list[str] | 
 
 def check_plan_job(wf: str, plan: dict) -> list[str]:
     """Findings of a plan job that would run a planner other than its workflow's own: each
-    checkout of this repository is not at `PLANNER_REF`, its env does not name the judged commit
-    (`JUDGED_ENV`), no step fetches that commit before the planner runs, or a call that plans or
-    names a table does not name that commit by `--rev`."""
+    checkout of this repository is not at `PLANNER_REF`, or does not check its submodules out
+    (cargo loads a path dependency in one: `gitlinks.py`), its env does not name the judged commit
+    (`JUDGED_ENV`), no step fetches that commit before the planner runs, a call that plans or
+    names a table does not name that commit by `--rev`, or no step after the plan's fails the job
+    when the plan was not made (`--made`, under `!cancelled()`)."""
     bad: list[str] = []
     if str((plan.get("env") or {}).get(JUDGED_ENV, "")).strip() != JUDGED_REV:
         bad.append(f"{wf} [{PLAN_JOB}]: its env does not set {JUDGED_ENV}: {JUDGED_REV}, the commit it judges")
@@ -1273,6 +1281,10 @@ def check_plan_job(wf: str, plan: dict) -> list[str]:
                 and given.get("ref") != PLANNER_REF:
             bad.append(f"{wf} [{PLAN_JOB}]: it checks out {given.get('ref') or 'the ref of the run'}, not its "
                        f"planner at {PLANNER_REF}")
+        if str(step.get("uses") or "").startswith("actions/checkout@") and "repository" not in given \
+                and given.get("submodules") not in (True, "true", "recursive"):
+            bad.append(f"{wf} [{PLAN_JOB}]: its checkout takes no submodule, and cargo cannot load a workspace "
+                       "whose path dependency lies in one (gitlinks.py)")
     fetch = next((i for i, s in enumerate(steps) if JUDGED_FETCH in str(s.get("run") or "")), None)
     for i, step in enumerate(steps):
         calls = [c for c in map(parse_call, call_argvs(str(step.get("run") or "")))
@@ -1294,6 +1306,13 @@ def check_plan_job(wf: str, plan: dict) -> list[str]:
     if keep is None or "!cancelled()" not in str(keep.get("if") or ""):
         bad.append(f"{wf} [{PLAN_JOB}]: it does not keep its lane-plan artifact whenever the run goes on "
                    "(an upload step whose if holds !cancelled())")
+    planning = next((i for i, s in enumerate(steps) if s.get("id") == "plan"), len(steps))
+    made = [i for i, s in enumerate(steps) if i > planning and "!cancelled()" in str(s.get("if") or "")
+            and any(c is not None and c[0] == "made"
+                    for c in map(parse_call, call_argvs(str(s.get("run") or ""))))]
+    if not made:
+        bad.append(f"{wf} [{PLAN_JOB}]: no step after its step 'plan' fails the job when the plan was not made "
+                   "(lane_verdicts.py --made --plan-file, whose if holds !cancelled())")
     return bad
 
 
@@ -1875,6 +1894,32 @@ def _run_plan(repo: str, run: str) -> dict | None:
             return None
 
 
+def plan_unmade(plan: dict | None) -> str:
+    """Why a kept plan was not made (its `failed`, or a plan of `UNMADE_SCHEMA`), or "" for one made."""
+    if not isinstance(plan, dict):
+        return "no plan was kept"
+    if plan.get("failed"):
+        return str(plan["failed"])
+    return "the planner did not plan" if plan.get("schema") == UNMADE_SCHEMA else ""
+
+
+def cmd_made(plan_file: Path) -> int:
+    """`--made`: 1, with an error a run shows, when the plan the plan job kept was not made: the run
+    then ran every job and reused nothing, which no other red says."""
+    try:
+        plan = json.loads(plan_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as err:
+        plan, why = None, f"the plan cannot be read: {err}"
+    else:
+        why = plan_unmade(plan)
+    if why:
+        print(f"::error title=lane reuse plan::the run was not planned ({why}): every job runs and nothing is reused")
+        return 1
+    units = plan.get("units") or []
+    print(f"lane-verdicts: the run was planned: {len(units)} unit(s), {sum(1 for u in units if u.get('reused'))} reused")
+    return 0
+
+
 def cmd_unjudged(repo: str, run: str, attempt: int | None, plan_file: Path | None, apply: bool) -> int:
     """Names each job of a run its plan meant to run that judged nothing (`unjudged`), reading the
     run's own workflow file, plan and jobs; with `apply`, sets the status `JUDGED_CONTEXT` on the
@@ -2336,7 +2381,7 @@ def selftest() -> int:
     planned_out = {"jobs": "${{ steps.plan.outputs.jobs || '[\"a\",\"b\"]' }}",
                    "reuse": "${{ steps.plan.outputs.reuse || '[]' }}",
                    "matrices": "${{ steps.plan.outputs.matrices || '{}' }}"}
-    planner_steps = [{"name": "Checkout", "uses": "actions/checkout@v4", "with": {"ref": PLANNER_REF}},
+    planner_steps = [{"name": "Checkout", "uses": "actions/checkout@v4", "with": {"ref": PLANNER_REF, "submodules": True}},
                      {"name": "Fetch", "run": f'git cat-file -e "$WZ_JUDGED_SHA^{{commit}}" || {JUDGED_FETCH}'},
                      {"name": "Name the table", "id": "table",
                       "run": 'key="$(python3 scripts/lib/lane_verdicts.py --table-key --rev "$WZ_JUDGED_SHA")" '
@@ -2346,8 +2391,10 @@ def selftest() -> int:
                    f"  jq -n '{{schema: \"{UNMADE_SCHEMA}\"}}' > lane-verdicts-plan/lane-plan.json\nfi\n")
     keep_plan = {"name": "Keep the plan", "if": "${{ !cancelled() }}", "uses": "actions/upload-artifact@v4",
                  "with": {"name": "lane-plan", "path": "lane-verdicts-plan/lane-plan.json"}}
+    made_step = {"name": "Fail when not planned", "if": "${{ !cancelled() }}",
+                 "run": "python3 scripts/lib/lane_verdicts.py --made --plan-file lane-verdicts-plan/lane-plan.json"}
     cdoc = {"jobs": {"plan": {"env": {JUDGED_ENV: JUDGED_REV}, "outputs": planned_out,
-                              "steps": [*planner_steps, keep_plan, {"id": "plan", "run": call + unmade_tail}]},
+                              "steps": [*planner_steps, keep_plan, {"id": "plan", "run": call + unmade_tail}, made_step]},
                      "a": {}, "b": {}}}
     rec = {"jobs": {"record": {"steps": [{"run": "python3 scripts/lib/lane_verdicts.py --record --run 1 "
                                                  "--attempt 1 --plan-file f --repo r --out o"}]}}}
@@ -2356,12 +2403,12 @@ def selftest() -> int:
           check_calls({"ci.yml": cdoc, "lane-verdicts.yml": rec}))
     # Red if the argument the planner of 2026-12-09 refused, at one branch of an expression, passes.
     unknown = json.loads(json.dumps(cdoc))
-    unknown["jobs"]["plan"]["steps"][-1]["run"] = call.replace("'--audit'", "'--nope'") + unmade_tail
+    unknown["jobs"]["plan"]["steps"][-2]["run"] = call.replace("'--audit'", "'--nope'") + unmade_tail
     bad = check_calls({"ci.yml": unknown})
     check("a call the script would refuse is named, and so is the plan step it leaves",
           len(bad) == 2 and "--nope" in bad[0] and "does not plan" in bad[1], bad)
     other = json.loads(json.dumps(cdoc))
-    other["jobs"]["plan"]["steps"][-1]["run"] = call.replace("ci.yml", "nightly.yml") + unmade_tail
+    other["jobs"]["plan"]["steps"][-2]["run"] = call.replace("ci.yml", "nightly.yml") + unmade_tail
     bad = check_calls({"ci.yml": other})
     check("a plan step that plans another workflow is named", len(bad) == 1 and "does not plan ci.yml" in bad[0], bad)
     bare = json.loads(json.dumps(cdoc))
@@ -2377,11 +2424,12 @@ def selftest() -> int:
     judged = json.loads(json.dumps(cdoc))
     judged["jobs"]["plan"].pop("env")
     judged["jobs"]["plan"]["steps"] = [{"name": "Checkout", "uses": "actions/checkout@v4",
-                                        "with": {"ref": "${{ inputs.sha }}"}},
+                                        "with": {"ref": "${{ inputs.sha }}", "submodules": True}},
                                        {"name": "Name the table", "id": "table",
                                         "run": 'key="$(python3 scripts/lib/lane_verdicts.py --table-key)" || key=""'},
                                        keep_plan,
-                                       {"id": "plan", "run": call.replace(' --rev "$WZ_JUDGED_SHA"', "") + unmade_tail}]
+                                       {"id": "plan", "run": call.replace(' --rev "$WZ_JUDGED_SHA"', "") + unmade_tail},
+                                       made_step]
     bad = check_calls({"ci.yml": judged})
     check("a plan job that checks out the judged commit and plans its own checkout is named, each way",
           len(bad) == 6 and "does not set WZ_JUDGED_SHA" in bad[0] and "checks out ${{ inputs.sha }}" in bad[1]
@@ -2501,6 +2549,43 @@ def selftest() -> int:
           elsewhere == "" and entered == [Path("/unpacked")]
           and [a[-1] for a in asked] == ["/unpacked/crates/Cargo.toml"] and cwds == [Path("/unpacked")],
           (elsewhere, entered, asked, cwds))
+    # A commit whose workspace member has a path dependency inside a submodule, read from a clone
+    # at that commit made without submodules (a hosted plan job's checkout). Red if cargo is asked
+    # where the submodule's manifest is not, as every plan from 2026-12-09 was: cargo then cannot
+    # load the workspace, and the plan reuses nothing.
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="wz-lane-verdicts-selftest-") as tmp:
+        def committed(repo: Path, message: str) -> str:
+            git(repo, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=s",
+                "-c", "user.email=s@s", "commit", "-q", "-m", message)
+            return git(repo, "rev-parse", "HEAD").strip()
+        sub, sup = Path(tmp) / "sub", Path(tmp) / "sup"
+        for repo in (sub, sup):
+            repo.mkdir()
+            git(repo, "init", "-q")
+        (sub / "rt").mkdir()
+        (sub / "rt" / "Cargo.toml").write_text('[package]\nname = "rt"\nversion = "0.1.0"\n', encoding="utf-8")
+        git(sub, "add", "-A")
+        pinned = committed(sub, "rt")
+        (sup / "crates" / "a").mkdir(parents=True)
+        (sup / "crates" / "Cargo.toml").write_text('[workspace]\nmembers = ["a"]\n', encoding="utf-8")
+        (sup / "crates" / "Cargo.lock").write_text("version = 3\n", encoding="utf-8")
+        (sup / "crates" / "a" / "Cargo.toml").write_text(
+            '[package]\nname = "a"\nversion = "0.1.0"\n\n[dependencies]\nrt = { path = "../../vendor/sub/rt" }\n',
+            encoding="utf-8")
+        git(sup, "add", "-A")
+        git(sup, "update-index", "--add", "--cacheinfo", f"160000,{pinned},vendor/sub")
+        committed(sup, "pin")
+        git(Path(tmp), "clone", "-q", "--bare", str(sub), str(sup / ".git" / "modules" / "vendor" / "sub"))
+
+        def cargo(argv, **kw):
+            held = (Path(kw["cwd"]) / "vendor" / "sub" / "rt" / "Cargo.toml").is_file()
+            return subprocess.CompletedProcess(argv, 0 if held else 101, "", "" if held else
+                                               "error: failed to load manifest for workspace member a\n")
+        loads = cargo_loads(checkout_at(sup, "HEAD")._replace(cargo=cargo))
+        check("a workspace whose path dependency is in a submodule loads from a clone made without it", loads == "",
+              loads)
     check("the table's calls are the planner's own",
           parse_call(["--table-key"]) == ("table-key", {"--table-key": ""})
           and parse_call(["--plan", "--workflow", "ci.yml", "--out", "p", "--table", "t.json"])[1]["--table"] == "t.json"
@@ -2601,12 +2686,51 @@ def selftest() -> int:
           and parse_call(["--unjudged", "--run", "1"]) is None
           and parse_call(["--unjudged", "--run", "1", "--repo", "o/r", "--out", "x"]) is None)
     bare_step = json.loads(json.dumps(cdoc))
-    bare_step["jobs"]["plan"]["steps"][-1]["run"] = call + " || rc=$?"
-    bare_step["jobs"]["plan"]["steps"][-2].pop("if")
+    bare_step["jobs"]["plan"]["steps"][-2]["run"] = call + " || rc=$?"
+    bare_step["jobs"]["plan"]["steps"][-3].pop("if")
     bad = check_calls({"ci.yml": bare_step})
     # Red if a plan step that leaves a planner's partial outputs, or keeps no plan when it failed, passes.
     check("a plan step with no fallback of its own and a plan kept only on success are named",
           len(bad) == 2 and "empty the outputs" in bad[0] and "keep its lane-plan" in bad[1], bad)
+    # Red if a plan job whose checkout leaves the submodules out passes (cargo then cannot load the
+    # workspace, and no run reuses), or one whose plan failed ends green, as each did from
+    # 2026-12-09 to 2026-12-10 with no red to say so.
+    loose = json.loads(json.dumps(cdoc))
+    loose["jobs"]["plan"]["steps"][0]["with"].pop("submodules")
+    silent = json.loads(json.dumps(cdoc))
+    silent["jobs"]["plan"]["steps"].pop()
+    early = json.loads(json.dumps(cdoc))
+    steps_e = early["jobs"]["plan"]["steps"]
+    steps_e.insert(0, steps_e.pop())
+    unguarded = json.loads(json.dumps(cdoc))
+    unguarded["jobs"]["plan"]["steps"][-1].pop("if")
+    found = [check_calls({"ci.yml": d}) for d in (loose, silent, early, unguarded)]
+    check("a plan job without submodules, or without a step after its plan that fails it unplanned, is named",
+          [len(f) for f in found] == [1, 1, 1, 1] and "takes no submodule" in found[0][0]
+          and all("fails the job when the plan was not made" in f[0] for f in found[1:]), found)
+    check("the check of a kept plan is a call of its own",
+          parse_call(["--made", "--plan-file", "p.json"]) == ("made", {"--made": "", "--plan-file": "p.json"})
+          and parse_call(["--made"]) is None and parse_call(["--made", "--plan-file", "p", "--rev", "x"]) is None)
+    check("a plan made says nothing; one failed, one the planner did not make or none kept say why",
+          [plan_unmade({"schema": SCHEMA, "failed": "", "units": []}), plan_unmade({"schema": SCHEMA, "failed": "PlanError: x"}),
+           plan_unmade({"schema": UNMADE_SCHEMA, "failed": ""}), plan_unmade(None)]
+          == ["", "PlanError: x", "the planner did not plan", "no plan was kept"])
+    import io
+
+    with tempfile.TemporaryDirectory(prefix="wz-lane-verdicts-selftest-") as tmp:
+        kept = Path(tmp) / "lane-plan.json"
+        rcs = []
+        for text in (json.dumps({"schema": SCHEMA, "failed": "", "units": [{"reused": {"run": 1}}, {}]}),
+                     json.dumps({"schema": SCHEMA, "failed": "PlanError: cargo cannot load crates/Cargo.toml"}),
+                     "{"):
+            kept.write_text(text, encoding="utf-8")
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said):
+                rcs.append((cmd_made(kept), said.getvalue().strip()))
+    check("the plan job fails, with an error, when its plan was not made or cannot be read",
+          [rc for rc, _ in rcs] == [0, 1, 1] and rcs[0][1] == "lane-verdicts: the run was planned: 2 unit(s), 1 reused"
+          and rcs[1][1].startswith("::error title=lane reuse plan::the run was not planned (PlanError: cargo")
+          and "the plan cannot be read" in rcs[2][1], rcs)
     mdoc = json.loads(json.dumps(cdoc))
     mdoc["jobs"]["d"] = rdoc["jobs"]["d"]
     mdoc["jobs"]["plan"]["outputs"]["jobs"] = "${{ steps.plan.outputs.jobs || '[\"a\",\"b\",\"d\"]' }}"
@@ -2618,7 +2742,8 @@ def selftest() -> int:
 
 
 #: The words of a call: flags, and options that take the next word as their value.
-FLAGS = ("--plan", "--record", "--pending", "--audit", "--apply", "--profile", "--table-key", "--unjudged")
+FLAGS = ("--plan", "--record", "--pending", "--audit", "--apply", "--profile", "--table-key", "--unjudged",
+         "--made")
 VALUED = ("--workflow", "--out", "--manifest", "--run", "--repo", "--attempt", "--plan-file", "--rev",
           "--simulate", "--table")
 
@@ -2648,6 +2773,8 @@ def parse_call(argv: list[str]) -> tuple[str, dict[str, str]] | None:
         return "plan", opts
     if "--table-key" in opts and set(opts) <= {"--table-key", "--rev"}:
         return "table-key", opts
+    if set(opts) == {"--made", "--plan-file"}:
+        return "made", opts
     pending = {"--record", "--pending", "--repo", "--manifest", "--out"}
     if "--pending" in opts and set(opts) <= pending and {"--record", "--repo", "--out"} <= set(opts):
         return "record-pending", opts
@@ -2675,6 +2802,8 @@ def main(argv: list[str]) -> int:
     if cmd == "table-key":
         print(table_key(ROOT, opts.get("--rev", "HEAD")))
         return 0
+    if cmd == "made":
+        return cmd_made(Path(opts["--plan-file"]))
     if cmd == "unjudged":
         return cmd_unjudged(opts["--repo"], opts["--run"], int(opts["--attempt"]) if opts.get("--attempt") else None,
                             Path(opts["--plan-file"]) if opts.get("--plan-file") else None, "--apply" in opts)

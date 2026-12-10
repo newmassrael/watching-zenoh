@@ -23,9 +23,10 @@
 //! takes its memory is stated by each policy ([`Taken`]):
 //!
 //! - `Heap` (needs `alloc`) -- backed by `alloc::vec::Vec<T>` and
-//!   `alloc::string::String`. [`push`](crate::bounded::BoundedVec::push) never fails; the
-//!   declared capacity `N` is advisory (AP is the dynamic-opt-in side and may
-//!   exceed it).
+//!   `alloc::string::String`. [`push`](crate::bounded::BoundedVec::push) refuses only
+//!   when the heap has no room for the row, which it asks for, so a full heap is answered as
+//!   a full table is and never ends the program; the declared capacity `N` is advisory (AP is
+//!   the dynamic-opt-in side and may exceed it).
 //! - [`Static`] -- backed by `heapless::Vec<T, N>` and
 //!   `heapless::String<N>`. [`push`](crate::bounded::BoundedVec::push) returns
 //!   [`CapacityFull`] when the declared
@@ -913,7 +914,8 @@ impl<const N: usize> KeyMaker<heapless::String<N>> for InlineKeys {
     }
 }
 
-/// The growable policy: the allocator. `N` is advisory; nothing is refused.
+/// The growable policy: the allocator. `N` is advisory; a row is refused only when the heap has
+/// no room for it.
 #[cfg(feature = "alloc")]
 pub struct Heap;
 
@@ -1366,30 +1368,52 @@ impl<T> SeqBacking<T> for Vec<T> {
 }
 
 #[cfg(feature = "alloc")]
+/// The heap's sequence asks the heap for each row's room, so a heap with none refuses the row as
+/// a fixed sequence refuses one past its capacity, and the sequence is left as it was.
 impl<T> SeqGrow<T> for Vec<T> {
     fn remove(&mut self, index: usize) -> T {
         Vec::remove(self, index)
     }
+    fn make_room(&mut self) -> bool {
+        self.try_reserve(1).is_ok()
+    }
     fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
-        Vec::push(self, value);
-        Ok(())
+        push_heap_row(self, value)
     }
     fn push_with<F: FnOnce() -> T>(&mut self, make: F) -> bool {
-        Vec::push(self, make());
-        true
+        if self.try_reserve(1).is_err() {
+            return false;
+        }
+        push_heap_row(self, make()).is_ok()
     }
     fn resize(&mut self, len: usize, fill: T) -> Result<(), CapacityFull<()>>
     where
         T: Clone,
     {
-        Vec::resize(self, len, fill);
+        if len <= self.len() {
+            self.truncate(len);
+            return Ok(());
+        }
+        // All the room first, so a refusal leaves the sequence as it was.
+        self.try_reserve(len.saturating_sub(self.len()))
+            .map_err(|_| CapacityFull(()))?;
+        while self.len() < len {
+            push_heap_row(self, fill.clone()).map_err(|_| CapacityFull(()))?;
+        }
         Ok(())
     }
     fn extend_from_slice(&mut self, src: &[T]) -> Result<(), CapacityFull<()>>
     where
         T: Copy,
     {
-        Vec::extend_from_slice(self, src);
+        self.try_reserve(src.len()).map_err(|_| CapacityFull(()))?;
+        let len = self.len();
+        // SAFETY: room for `src.len()` rows past the length was reserved above; they are copied
+        // there and the length set after them, and a `Copy` row needs no drop.
+        unsafe {
+            core::ptr::copy_nonoverlapping(src.as_ptr(), self.as_mut_ptr().add(len), src.len());
+            self.set_len(len.saturating_add(src.len()));
+        }
         Ok(())
     }
 }
@@ -1991,8 +2015,8 @@ impl<T, const N: usize, P: Storage> BoundedVec<T, N, P> {
         self.inner.as_first_use()
     }
 
-    /// Append `value`. On `Heap` this always returns `Ok(())`. On [`Static`]
-    /// it returns `Err(CapacityFull(value))` once `N` entries are present.
+    /// Append `value`. On `Heap` this returns `Err(CapacityFull(value))` only when the heap
+    /// has no room for the row; on [`Static`] once `N` entries are present.
     pub fn push(&mut self, value: T) -> Result<(), CapacityFull<T>>
     where
         P: SeqsGrow,
@@ -2147,8 +2171,8 @@ impl<const N: usize, P: Storage> BoundedVec<u8, N, P> {
     /// instructions a subscriber executed for a 64 KiB message, about ten per byte.
     ///
     /// All or nothing on [`Static`]: `src` is refused whole when it does not fit,
-    /// where a push loop would have staged a prefix first. `Heap` always
-    /// succeeds, `N` being advisory there.
+    /// where a push loop would have staged a prefix first. `Heap` refuses it whole
+    /// only when the heap has no room for it, `N` being advisory there.
     pub fn extend_from_slice(&mut self, src: &[u8]) -> Result<(), CapacityFull<()>>
     where
         P: SeqsGrow,

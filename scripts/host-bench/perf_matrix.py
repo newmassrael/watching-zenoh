@@ -106,6 +106,14 @@ committed rows.
         measured; a run that does not hold is refused
     perf_matrix.py --check-table TABLE
         the committed table's shape, and that its rows are the population of the default matrix
+    perf_matrix.py record LOG [--table TABLE]
+        write into TABLE (by default the committed table of the reading's platform, PLATFORMS) the rows set by
+        the one reading line the gate printed in LOG, the log of a run of `scripts/pico-compare.sh perf`
+        wherever it was made: a row not filled filled, a WIN locked, a ratchet read under tightened, and no
+        row loosened; the table names the run that wrote it (`filled`). A reading of another platform,
+        engine, standard library or build than the table's, of a tree with changes, or a log of no reading
+        line or of two, is refused. Exit 0 every row held or written, 1 the run failed a row, which is left
+        as it was, 2 refused
     perf_matrix.py windows-plan PACKAGE UDP_PACKAGE OUT [BASE BASE_UDP]
         the plan of a run on Windows (scripts/host-bench/windows/perf_matrix.ps1), written to OUT: arm W is
         the library of the Windows package PACKAGE (the zip pico_windows_package.py builds, without `std`
@@ -222,7 +230,7 @@ below 1 is wz ahead in every row. The ratio of the medians of the measured repet
 WIN when the whole interval is below 1, LOSS when above, TIE otherwise. A row of the pair's table is
 `{"locked": true}` (WIN only), `{"ratio_at_most": R}` (the upper end of the interval at most R, times
 one plus the table's tolerance), `{"reference_lost": WHY}` (the reference lost every repetition, so the
-cell has no ratio), or null (not filled: a failure that prints the row to paste). A cell with no row
+cell has no ratio), or null (not filled: a failure that prints the row the run sets). A cell with no row
 fails: the population cannot grow without one. A WIN on a ratcheted row prints the edit that locks it, a
 reading under the ratchet the tighter value, and the cells that are not WIN print as the debts, largest
 ratio first (decision D10).
@@ -2732,7 +2740,7 @@ def judge(found: dict[str, Reading], rows: dict, tolerance: float) -> list[Judge
             continue
         row = rows[key]
         if row is None:
-            how = ("paste the row below" if fill is not None
+            how = ("`perf_matrix.py record` writes it from this run's log" if fill is not None
                    else f"this run cannot fill it ({reading.why})")
             out.append(Judged(key, "FAIL", f"the row is not filled; {how}", fill, reading))
             continue
@@ -3109,7 +3117,7 @@ def print_pair(pair: str, table: str, tolerance: float | None, judged: list[Judg
         print(f"  NOT-MEASURED {len(left)} row(s) of {len(cells)} cell(s) outside the run's selection", flush=True)
     edits = {j.key: j.edit for j in judged if j.edit is not None}
     if edits:
-        print(f"perf-gate {pair}: rows to write into the table's `rows` (each replaces the row of its key):",
+        print(f"perf-gate {pair}: rows this run sets (`perf_matrix.py record` writes them from its log):",
               flush=True)
         for key, value in edits.items():
             print(f"  {json.dumps(key)}: {json.dumps(value)},", flush=True)
@@ -3122,8 +3130,151 @@ def print_pair(pair: str, table: str, tolerance: float | None, judged: list[Judg
     return outcome
 
 
+#: The schema of the line a gate prints of its run's readings of W over P (`reading_document`), which `record`
+#: writes into the table the run was judged against.
+READING_SCHEMA = "wz-pico-perf-reading/1"
+#: What starts that line in a gate's output, and so in the log of the run that printed it.
+READING_PREFIX = "perf-gate reading: "
+#: The states a reading of a row is in (`Reading.state`).
+READING_STATES = ("ratio", "wz-lost", "reference-lost", "too-few")
+
+
+def reading_document(found: dict[str, Reading], platform: str, engine: str, stdlib: str, preset: str | None,
+                     record: object) -> dict:
+    """What a run read of W over P, as `record` writes it into a table: each row's reading, what arm W was built
+    on, with and as, the platform, and the commit, host and start of the run (`host_record`)."""
+    said = record if isinstance(record, dict) else {}
+    return {"schema": READING_SCHEMA, "pair": PAIR_NAMES["P"], "platform": platform, "engine": engine,
+            "stdlib": stdlib, "preset": preset,
+            "run": {name: said.get(name) for name in ("tree", "tree_dirty", "host", "started")},
+            "readings": {key: {"state": r.state, "why": r.why, "point": r.point, "lo": r.lo, "hi": r.hi,
+                               "verdict": r.verdict}
+                         for key, r in sorted(found.items(), key=lambda item: key_order(item[0]))}}
+
+
+def reading_line(doc: dict) -> str:
+    """`doc` as the one line of a gate's output `record` reads back (`reading_of_log`)."""
+    return READING_PREFIX + json.dumps(doc, sort_keys=True, separators=(",", ":"))
+
+
+def reading_of_log(lines: list[str]) -> dict:
+    """The reading a gate printed in `lines` (a run's log): exactly one line of it, or the log is refused."""
+    said = [line[len(READING_PREFIX):] for line in lines if line.startswith(READING_PREFIX)]
+    if len(said) != 1:
+        raise Refused(f"the log holds {len(said)} reading line(s) of a gate, and a table is written from one run's")
+    try:
+        doc = json.loads(said[0])
+    except ValueError as error:
+        raise Refused(f"the reading line is not JSON: {error}") from None
+    if not isinstance(doc, dict) or doc.get("schema") != READING_SCHEMA or doc.get("pair") != PAIR_NAMES["P"]:
+        raise Refused(f"the reading line is not a reading of {PAIR_NAMES['P']} of schema {READING_SCHEMA}")
+    return doc
+
+
+def readings_of(doc: dict) -> dict[str, Reading]:
+    """The readings of a reading document, each held to what the gate writes: a known state, finite numbers, and
+    for a ratio the verdict its interval gives, so no reading claims a WIN its interval does not hold."""
+    said = doc.get("readings")
+    if not isinstance(said, dict):
+        raise Refused("the reading names no readings")
+    out: dict[str, Reading] = {}
+    for key, value in said.items():
+        if not isinstance(value, dict) or value.get("state") not in READING_STATES:
+            raise Refused(f"{key}: a reading is in one of the states {', '.join(READING_STATES)}")
+        numbers_said = [value.get(name) for name in ("point", "lo", "hi")]
+        if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+                   for v in numbers_said) or not isinstance(value.get("why"), str) \
+                or not isinstance(value.get("verdict"), str):
+            raise Refused(f"{key}: a reading has a reason, a verdict and three finite numbers")
+        point, lo, hi = (float(v) for v in numbers_said)
+        reading = Reading(value["state"], value["why"], point, lo, hi, value["verdict"])
+        if reading.state == "ratio" and (lo > hi or reading.verdict != verdict_of(lo, hi)):
+            raise Refused(f"{key}: the reading says {reading.verdict} of the interval [{lo}, {hi}], which reads "
+                          f"{verdict_of(lo, hi)}")
+        out[key] = reading
+    return out
+
+
+def tightens(old: dict | None, new: dict) -> bool:
+    """Whether writing row `new` over `old` holds the cell at least as tight: a row not filled takes any, a lock
+    is replaced by nothing, a ratchet by a lock or a lower ratchet, and a cell the reference lost by the ratio a
+    run of it reads now (D10 rules 2 to 4)."""
+    if old is None:
+        return True
+    if "locked" in old:
+        return False
+    if "locked" in new:
+        return True
+    if "ratio_at_most" in new:
+        return "reference_lost" in old or new["ratio_at_most"] < old["ratio_at_most"]
+    return False
+
+
+def recorded_table(text: str, doc: dict) -> tuple[str, list[str], int]:
+    """The table `text` with the rows the reading `doc` sets written (`judge`'s edits: a row not filled filled,
+    a WIN locked, a ratchet read under tightened, a cell the reference lost and now measures given its ratio),
+    the keys written, and how many of the table's rows the run failed, which are left as they were. A reading of
+    another platform, engine, standard library or build than the table's, of a tree with changes or one that names
+    no commit, or one that would loosen a row, is refused; a cell the table has no row for is not written, since
+    the rows are the default matrix's. The table says which run wrote how many rows (`filled`)."""
+    rows, tolerance = parse_table(text, PAIR_NAMES["P"])
+    held = {"platform": table_platform(text), "engine": table_engine(text), "stdlib": table_stdlib(text),
+            "preset": table_preset(text)}
+    for what, value in held.items():
+        if doc.get(what) != value:
+            raise Refused(f"the reading is of the {what} {doc.get(what)}, and the table's rows are of {value}")
+    run = doc.get("run") if isinstance(doc.get("run"), dict) else {}
+    if run.get("tree_dirty") is not False:
+        raise Refused("the reading is of a tree with changes, or of one that did not say: a row is written from the "
+                      "reading of a commit")
+    tree = run.get("tree")
+    if not isinstance(tree, str) or not re.fullmatch(r"[0-9a-f]{40}", tree):
+        raise Refused(f"the reading names no commit (tree {tree!r})")
+    judged = judge(readings_of(doc), rows, tolerance)
+    edits = {j.key: j.edit for j in judged if j.edit is not None and j.key in rows}
+    for key, row in edits.items():
+        if not tightens(rows[key], row):
+            raise Refused(f"{key}: writing {json.dumps(row)} over {json.dumps(rows[key])} loosens the row")
+    failed = sum(j.outcome == "FAIL" and j.key in rows and j.key not in edits for j in judged)
+    if not edits:
+        return text, [], failed
+    table = json.loads(text)
+    table["rows"].update(edits)
+    table.setdefault("filled", []).append({"tree": tree, "started": run.get("started"), "host": run.get("host"),
+                                           "rows": len(edits)})
+    return json.dumps(table, indent=2, ensure_ascii=False) + "\n", sorted(edits, key=key_order), failed
+
+
+def cmd_record(log: pathlib.Path, table: pathlib.Path | None) -> int:
+    """Write into `table` (by default the committed table of the reading's platform) the rows the reading line of
+    the run whose gate's output `log` holds sets (`recorded_table`). Exit 0 when every row of the table the run
+    read was held or written, 1 when the run failed a row, which is left as it was, 2 when the log or the table was
+    refused."""
+    try:
+        doc = reading_of_log(log.read_text(encoding="utf-8", errors="replace").splitlines())
+        platform = doc.get("platform")
+        if table is None and platform not in PLATFORMS:
+            raise Refused(f"the reading is of the platform {platform}, which has no table")
+        path = table if table is not None else PLATFORMS[platform]
+        text, written, failed = recorded_table(path.read_text(encoding="utf-8"), doc)
+        if written:
+            path.write_text(text, encoding="utf-8")
+    except (OSError, ValueError, Refused) as why:
+        print(f"perf-record: refused: {why}", file=sys.stderr, flush=True)
+        return 2
+    rows = json.loads(text)["rows"]
+    print(f"perf-record: {len(written)} row(s) written into {path} from the run of {doc['run'].get('tree')} "
+          f"started {doc['run'].get('started')}", flush=True)
+    for key in written:
+        print(f"  {key}: {json.dumps(rows[key])}", flush=True)
+    if failed:
+        print(f"perf-record: the run failed {failed} row(s), left as they were; its gate's lines say why", flush=True)
+    return 1 if failed else 0
+
+
 def gate_pair(ref: str, cells: list[dict], table: pathlib.Path | None, roots: list[pathlib.Path],
-              engine: str, platform: str, stdlib: str, preset: str | None, selected: set[str] | None = None) -> str:
+              engine: str, platform: str, stdlib: str, preset: str | None, selected: set[str] | None = None,
+              record: object = None) -> str:
     """Judge the pair of W and `ref`, arm W measured on `engine` with `stdlib` and built as `preset` in a run on
     `platform`. A table of W over X inside the repository is refused; one that is not named, or does not exist
     yet, fails with the whole table to write printed. A table whose rows were filled from another engine, another
@@ -3170,6 +3321,10 @@ def gate_pair(ref: str, cells: list[dict], table: pathlib.Path | None, roots: li
                       f"measured it built as {build_said(preset)}: judge it against a table of its own build, or "
                       f"build arm W as the table's (perf_matrix.py wz-arm)")
     print(f"perf-gate {pair}: arm W on the {engine} engine, {stdlib}, {build_said(preset)}", flush=True)
+    # The rows of the table are written from this line alone (`record`), which the run's log keeps wherever the
+    # run was made.
+    if ref == "P":
+        print(reading_line(reading_document(found, platform, engine, stdlib, preset, record)), flush=True)
     return print_pair(pair, str(table), tolerance, judge(found, rows, tolerance), selected)
 
 
@@ -3251,7 +3406,8 @@ def cmd_gate(args: argparse.Namespace) -> int:
                   flush=True)
         print(f"perf-gate: the run's layout: {cpu_layout.describe(run_layout(doc.get('record')))}", flush=True)
         table = pathlib.Path(args.table) if args.table else PLATFORMS[platform]
-        outcomes = [gate_pair("P", cells, table, [], engine, platform, stdlib, preset, selected)]
+        outcomes = [gate_pair("P", cells, table, [], engine, platform, stdlib, preset, selected,
+                              doc.get("record"))]
         if external.get("status") == "built":
             named = args.external_table or os.environ.get(EXTERNAL_TABLE, "")
             outcomes.append(gate_pair("X", cells, pathlib.Path(named) if named else None, repository_roots(),
@@ -4761,7 +4917,7 @@ def cmd_selftest() -> int:
 
     def gate(cells, record, table_rows, external_table="", without=False, x_rows=None, schema=SCHEMA,
              table_engine_="coop", table_platform_=None, table_stdlib_="std", x_stdlib="std",
-             table_preset_=PRESETS[0], x_preset=PRESETS[0], lane=False):
+             table_preset_=PRESETS[0], x_preset=PRESETS[0], lane=False, out=None):
         with tempfile.TemporaryDirectory() as scratch:
             base = pathlib.Path(scratch)
             (base / "perf.json").write_text(json.dumps({"schema": schema, "record": record, "cells": cells}),
@@ -4777,8 +4933,12 @@ def cmd_selftest() -> int:
             args = argparse.Namespace(result=str(base / "perf.json"), table=str(base / "table.json"),
                                       external_table=external_table, without_external=without,
                                       measured_lane=lane)
-            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                return cmd_gate(args)
+            printed = io.StringIO()
+            with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(io.StringIO()):
+                status = cmd_gate(args)
+            if out is not None:
+                out.append(printed.getvalue())
+            return status
 
     no_x = {"engine": "coop", "preset": PRESETS[0], "external": {"status": "not-measured", "why": "unset"}}
     expect("a run without arm X is NOT-MEASURED for W/X even when W/P holds",
@@ -5358,6 +5518,67 @@ def cmd_selftest() -> int:
                {"record": dict(long_record, layout=placed), "cells": won},
                {"record": dict(short_record, layout=dict(placed, roles={"client": [1, 5], "server": [2, 6]})),
                 "cells": won})))
+    # The table's writer: a run's reading, as its gate printed it, written into the table it was judged against,
+    # each row only filled, locked or tightened.
+    printed: list[str] = []
+    gate(run_cells, dict(no_x, tree="t" * 40, tree_dirty=False, host="h", started="s"), locked, without=True,
+         out=printed)
+    said = [line for line in "".join(printed).splitlines() if line.startswith(READING_PREFIX)]
+    expect("a gate prints its run's readings of W over P as one line, which reads back as them",
+           len(said) == 1 and reading_of_log(said)["readings"].keys() == set(keys)
+           and readings_of(reading_of_log(said)) == readings(run_cells, "P")
+           and reading_of_log(said)["run"]["tree"] == "t" * 40)
+    expect("a log with no reading line, or two, is refused",
+           refused_call(lambda: reading_of_log(["perf-gate W/P: PASS"]))
+           and refused_call(lambda: reading_of_log(said + said)))
+    wk = [row_key("tcp", b, "thr", 64, m) for b in (False, True) for m in GATED["thr"]]
+    win_read = Reading("ratio", point=0.8, lo=0.7, hi=0.9, verdict="WIN")
+    loss_read = Reading("ratio", point=1.3, lo=1.2, hi=1.4, verdict="LOSS")
+    before = {wk[0]: None, wk[1]: None, wk[2]: {"ratio_at_most": 1.6}, wk[3]: {"ratio_at_most": 1.2},
+              wk[4]: {"locked": True}, wk[5]: {"ratio_at_most": 1.5}}
+    found_rows = {wk[0]: win_read, wk[1]: loss_read, wk[2]: loss_read, wk[3]: loss_read, wk[4]: win_read,
+                  wk[5]: Reading("too-few", "2 repetition(s)"),
+                  row_key("tcp", False, "thr", 2048, "rss_kib"): loss_read}
+    run_said = {"tree": "a" * 40, "tree_dirty": False, "host": "h", "started": "2026-12-09T00:00:00Z"}
+
+    def reading_doc(found=found_rows, run=run_said, **said):
+        facts = dict({"platform": "linux", "engine": "coop", "stdlib": "nostd", "preset": PRESETS[0]}, **said)
+        return reading_document(found, facts["platform"], facts["engine"], facts["stdlib"], facts["preset"], run)
+
+    table_text = table(before, stdlib="nostd")
+    written_text, written, failed = recorded_table(table_text, reading_doc())
+    after = json.loads(written_text)
+    expect("a reading fills a null row, locks a WIN, tightens a ratchet it reads under, and leaves a row it failed, a "
+           "lock and a row it could not read as they were",
+           after["rows"] == {wk[0]: {"locked": True}, wk[1]: {"ratio_at_most": 1.4}, wk[2]: {"ratio_at_most": 1.4},
+                             wk[3]: {"ratio_at_most": 1.2}, wk[4]: {"locked": True}, wk[5]: {"ratio_at_most": 1.5}}
+           and written == [wk[0], wk[1], wk[2]] and failed == 1, (after["rows"], written, failed))
+    expect("a written table says which run wrote how many rows, and keeps the rest of the table",
+           after.get("filled") == [{"tree": "a" * 40, "started": "2026-12-09T00:00:00Z", "host": "h", "rows": 3}]
+           and {k: v for k, v in after.items() if k not in ("rows", "filled")}
+           == {k: v for k, v in json.loads(table_text).items() if k != "rows"})
+    expect("a cell the table has no row for is not written: the population is the default matrix's",
+           row_key("tcp", False, "thr", 2048, "rss_kib") not in after["rows"])
+    again_text, again, _ = recorded_table(written_text, reading_doc())
+    expect("the same reading written again writes nothing", again_text == written_text and again == [])
+    expect("a row is only filled, locked or tightened",
+           tightens(None, {"ratio_at_most": 2.0}) and tightens({"ratio_at_most": 1.2}, {"locked": True})
+           and tightens({"ratio_at_most": 1.2}, {"ratio_at_most": 1.1})
+           and tightens({"reference_lost": "why"}, {"ratio_at_most": 1.3})
+           and not tightens({"ratio_at_most": 1.2}, {"ratio_at_most": 1.3})
+           and not tightens({"ratio_at_most": 1.2}, {"ratio_at_most": 1.2})
+           and not tightens({"locked": True}, {"ratio_at_most": 1.0})
+           and not tightens({"ratio_at_most": 1.2}, {"reference_lost": "why"}))
+    forged = dict(found_rows, **{wk[3]: Reading("ratio", point=1.3, lo=1.2, hi=1.4, verdict="WIN")})
+    expect("a reading whose verdict its interval does not give is refused, so no row is loosened by a forged WIN",
+           refused_call(lambda: recorded_table(table_text, reading_doc(found=forged))))
+    expect("a reading of another engine, standard library, build or platform than the table's is refused",
+           all(refused_call(lambda said=said: recorded_table(table_text, reading_doc(**said)))
+               for said in ({"engine": "tokio"}, {"stdlib": "std"}, {"preset": None}, {"platform": "windows-x64"})))
+    expect("a reading of a tree with changes, or one that does not say, is refused",
+           refused_call(lambda: recorded_table(table_text, reading_doc(run=dict(run_said, tree_dirty=True))))
+           and refused_call(lambda: recorded_table(table_text, reading_doc(run=dict(run_said, tree_dirty=None))))
+           and refused_call(lambda: recorded_table(table_text, reading_doc(run=dict(run_said, tree="unknown")))))
     print(f"  perf-matrix selftest: {ok}/{ok + bad} arm(s) pass")
     return 0 if bad == 0 else 1
 
@@ -5376,6 +5597,12 @@ def main(argv: list[str]) -> int:
         return cmd_selftest()
     if len(argv) == 3 and argv[1] == "--check-table":
         return check_table(pathlib.Path(argv[2]))
+    if len(argv) >= 2 and argv[1] == "record":
+        record = argparse.ArgumentParser(prog="perf_matrix.py record")
+        record.add_argument("log")
+        record.add_argument("--table", default="")
+        asked = record.parse_args(argv[2:])
+        return cmd_record(pathlib.Path(asked.log), pathlib.Path(asked.table) if asked.table else None)
     if len(argv) >= 2 and argv[1] == "--gate":
         gate = argparse.ArgumentParser(prog="perf_matrix.py --gate")
         gate.add_argument("result")

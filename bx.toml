@@ -239,10 +239,11 @@ needed_by = ["--layer Cmut"]
 # (`ARM_GNU_TOOLCHAIN_REV` of its installer), because deploy/c11/footprint.tsv holds wz's units to
 # the compiler SCE's own C11 gate weighs with, and a distribution's arm-none-eabi-gcc of the same
 # name is another build (Ubuntu 22.04 carries 10.3). `needed_by` is the lane's own argument.
-# The release and the digests are read from `scripts/arm-gnu-toolchain.pins`, a copy of the
-# installer's, because bx reads a version from a file of this repository and the installer is the
-# submodule's (bx-provision refused this entry while it named the installer);
-# `sce_pin_copies.py --check` (Layer C0) holds the copy to it.
+# The release and the digests are read from `scripts/arm-gnu-toolchain.pins`, a copy of SCE's
+# installer's, and the install is the repository's own script, which reads only that file: bx
+# builds a tool from a copy holding its install_inputs alone, and no submodule is in it (a
+# provisioning run failed on the script that ran SCE's installer, 2026-12-10).
+# `sce_pin_copies.py --check` (Layer C0) holds the copy to SCE's pins.
 [tools.arm-gnu-toolchain]
 version_file = "scripts/arm-gnu-toolchain.pins"
 version_pattern = '^ARM_GNU_TOOLCHAIN_REV="([0-9]+\.[0-9]+\.rel[0-9]+)"'
@@ -310,7 +311,7 @@ version_args    = ["version"]
 check           = "{version}"
 prefix_link     = "~/.local/share/zig/{version}"
 install         = "ZIG_PREFIX={prefix} bash scripts/provision-zig.sh"
-install_inputs  = ["scripts/provision-zig.sh", "scripts/lib/artifact-root.sh"]
+install_inputs  = ["scripts/provision-zig.sh", "scripts/lib/artifact-root.sh", "scripts/lib/artifact-root-bin/cargo"]
 needed_by       = ["abi-file"]
 
 # THE PINNED KCONFIGLIB the same action resolves the baseline gate's arms with: a virtual
