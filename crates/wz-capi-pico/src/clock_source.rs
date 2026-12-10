@@ -143,7 +143,13 @@ pub extern "C" fn zext_clock_report(event: zext_clock_event_t) -> ZResult {
 pub unsafe extern "C" fn zext_clock_get_time(secs: *mut u64, nanos: *mut u32) -> ZResult {
     crate::ffi::guarded(|| {
         // SAFETY: the caller's.
-        unsafe { write_time(RegisteredOrSystem(&GLOBAL), secs, nanos) }
+        unsafe {
+            write_time(
+                RegisteredOrSystem(wz_node_time::instruments::clocks()),
+                secs,
+                nanos,
+            )
+        }
     })
 }
 
@@ -197,7 +203,7 @@ mod tests {
         assert_eq!(code(ClockRefusal::Released), ZEXT_ERR_PROCESS_RELEASED);
     }
 
-    use wz_node_time::clock_registry::{ClockRegistry, ReadCallback};
+    use wz_node_time::clock_registry::{ClockRegistry, ClockSlot, ReadCallback};
 
     unsafe extern "C" fn reads_a_set_time(
         secs: *mut u64,
@@ -219,8 +225,10 @@ mod tests {
     /// A registry of the test's own, so the process's (which other tests register into) is left
     /// alone; registered with `read` when one is given.
     fn registry(read: Option<zext_clock_read_fn>) -> RegisteredOrSystem {
-        let held: &'static ClockRegistry<ReadCallback, 2> =
-            Box::leak(Box::new(ClockRegistry::new()));
+        let slots: &'static mut [ClockSlot<ReadCallback>] =
+            Box::leak(Box::new([ClockSlot::new(), ClockSlot::new()]));
+        let held: &'static ClockRegistry<'static, ReadCallback> =
+            Box::leak(Box::new(ClockRegistry::over(slots)));
         if let Some(read) = read {
             // SAFETY: both callbacks are safe from any thread and take no context.
             let source = unsafe { ReadCallback::context_last(read, core::ptr::null_mut()) };

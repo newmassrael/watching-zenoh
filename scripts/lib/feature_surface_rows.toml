@@ -699,6 +699,10 @@
 "off_axis wz-capi-pico publish-retry" = ""
 "off_axis wz-capi-pico publisher-settings" = ""
 
+# `query-request-id` gates `pub mod request_id`, wz's own door `zext_query_get_request_id`,
+# declared in `zext.h`; off by default, as upstream lets no program read the id.
+"off_axis wz-capi-pico query-request-id" = ""
+
 # `redeclare` gates `pub mod redeclare`, wz's own doors `zext_subscriber_redeclare`,
 # `zext_queryable_redeclare`, `zext_liveliness_token_redeclare` and `zext_session_redeclare`,
 # declared in `zext.h`; off by default, as upstream has no such doors.

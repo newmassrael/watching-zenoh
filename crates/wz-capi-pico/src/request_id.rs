@@ -8,7 +8,7 @@
 //! query (`_z_query_t`) as the correlator its replies go back under and lets no program read it,
 //! so a queryable that logs or traces what it answers has nothing to match a capture of the link
 //! by. Every query this ABI marshals already carries the id (`QueryRef::rid`) and whether the
-//! session asked it of itself (`QueryRef::is_local`), on both engines, so the door adds no byte
+//! session asked it of itself (`QueryRef::is_local`), so the door adds no byte
 //! to any object. Off by default (capability `query-request-id`), as zenoh-pico has no such door.
 
 use wz_session_core::wire_id::RequestId;
