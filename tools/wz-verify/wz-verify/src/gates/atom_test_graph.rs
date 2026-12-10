@@ -35,13 +35,13 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use serde_json::{Map, Value};
 use wz_corpus::py;
 use wz_corpus::pyre::{Re, NONE};
 use wz_corpus::trace::LOCATION;
-use wz_corpus::{Corpus, SourceFile, Tracer};
+use wz_corpus::{CargoMetadata, Corpus, SourceFile, Tracer};
 
 use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::gates::rust_comments::strip_comments;
@@ -439,9 +439,9 @@ pub fn attribute_pulls(features: &Map<String, Value>) -> Owned {
     pulls
 }
 
-/// (feature -> {dependency it pulls}, dependency name -> its crate directory), from
-/// `cargo metadata --no-deps` in `crates`.
-pub fn dep_forwards(cx: &Context) -> Result<(Owned, BTreeMap<String, String>), String> {
+/// `cargo metadata --no-deps` in `crates`, the one read of the manifests here (the corpus runs it
+/// once for every caller).
+fn cargo_metadata(cx: &Context) -> Result<Arc<CargoMetadata>, String> {
     let corpus = cx.corpus().map_err(|e| e.to_string())?;
     let run = corpus
         .cargo_metadata("crates", &["--no-deps", "--format-version", "1"])
@@ -453,15 +453,46 @@ pub fn dep_forwards(cx: &Context) -> Result<(Owned, BTreeMap<String, String>), S
             py::strip(&run.stderr)
         ));
     }
-    let meta = run.json()?;
+    Ok(run)
+}
+
+/// The packages of a `cargo metadata` run.
+fn packages(run: &CargoMetadata) -> Result<&Vec<Value>, String> {
+    run.json()?
+        .get("packages")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "cargo metadata holds no packages".to_string())
+}
+
+/// The crate whose feature table is the catalog's face in cargo: every catalog atom is one of its
+/// features, so where the store is not read its names stand in for it.
+pub const FACADE: &str = "wz";
+
+/// The facade's feature names: the catalog as the manifests state it, what [`dep_ownership`] is
+/// handed where the store cannot be read. A superset of the atoms (`default`, and the inner half
+/// of a split, are knobs no atom is), so it leaves at least as many pullers as the catalog would: a
+/// crate it credits to an atom, the catalog credits to that atom too. What it leaves out is what
+/// the catalog leaves out, a feature only another package declares.
+pub fn facade_features(cx: &Context) -> Result<BTreeSet<String>, String> {
+    let run = cargo_metadata(cx)?;
+    Ok(packages(&run)?
+        .iter()
+        .find(|pkg| pkg.get("name").and_then(Value::as_str) == Some(FACADE))
+        .and_then(|pkg| pkg.get("features"))
+        .and_then(Value::as_object)
+        .map(|features| features.keys().cloned().collect())
+        .unwrap_or_default())
+}
+
+/// (feature -> {dependency it pulls}, dependency name -> its crate directory), from
+/// `cargo metadata --no-deps` in `crates`.
+pub fn dep_forwards(cx: &Context) -> Result<(Owned, BTreeMap<String, String>), String> {
+    let corpus = cx.corpus().map_err(|e| e.to_string())?;
+    let run = cargo_metadata(cx)?;
     let mut pulls = Owned::new();
     let mut paths = BTreeMap::new();
     let empty = Vec::new();
-    let packages = meta
-        .get("packages")
-        .and_then(Value::as_array)
-        .ok_or("cargo metadata holds no packages")?;
-    for pkg in packages {
+    for pkg in packages(&run)? {
         let deps = pkg
             .get("dependencies")
             .and_then(Value::as_array)
@@ -1433,10 +1464,13 @@ pub fn fixture_failures() -> Vec<String> {
 }
 
 /// The self-check: the fixtures, and the live tree still crediting the atom ARM 3 was built for
-/// by a symbol its own lane names.
+/// by a symbol its own lane names. The live tree is asked as the lane asks it, with the catalog
+/// handed in: with none, every package's own feature is a puller, and a consumer crate's knob over
+/// the runtime (`wz-tls-rustls`'s `channel`) takes the crate from its atom.
 pub fn selftest_failures(cx: &Context) -> Result<Vec<String>, String> {
     let mut bad = fixture_failures();
-    let live = dep_ownership(cx, None)?;
+    let catalog = facade_features(cx)?;
+    let live = dep_ownership(cx, Some(&catalog))?;
     if !live
         .get("runtime-coop")
         .is_some_and(|symbols| symbols.contains("CoopLocalSet"))
@@ -1523,6 +1557,18 @@ mod tests {
     #[test]
     fn atom_test_graph_fixtures_hold() {
         assert_eq!(fixture_failures(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn atom_test_graph_credits_the_live_runtime_coop_with_its_crate() {
+        let cx = Context::new(crate::gate::this_repository());
+        let catalog = facade_features(&cx).expect("cargo reads the manifests");
+        assert!(catalog.contains("runtime-coop"));
+        assert!(!catalog.contains("channel"));
+        assert_eq!(
+            selftest_failures(&cx).expect("the live tree is read"),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

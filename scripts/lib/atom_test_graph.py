@@ -360,6 +360,39 @@ def _scan_lines(lines):
     return owned
 
 
+def _cargo_packages(manifest_dir="crates"):
+    """`cargo metadata --no-deps`'s packages, the one read of the manifests here."""
+    out = subprocess.run(
+        ["cargo", "metadata", "--no-deps", "--format-version", "1"],
+        cwd=manifest_dir,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return json.loads(out)["packages"]
+
+
+#: The crate whose feature table is the catalog's face in cargo: every catalog atom
+#: is one of its features, so where the store is not read its names stand in for it.
+FACADE = "wz"
+
+
+def facade_features(manifest_dir="crates"):
+    """The facade's feature names: the catalog as the manifests state it.
+
+    What `dep_ownership` is handed where the store cannot be read. It is a SUPERSET
+    of the atoms (`default`, and the inner half of a split, are knobs no atom is), so
+    it leaves at least as many pullers as the catalog would: a crate it credits to an
+    atom, the catalog credits to that atom too. What it leaves out is what the
+    catalog leaves out, a feature only another package declares, which is that
+    package's way to get at a crate and no atom's claim on it.
+    """
+    for pkg in _cargo_packages(manifest_dir):
+        if pkg.get("name") == FACADE:
+            return set(pkg.get("features") or {})
+    return set()
+
+
 def _dep_forwards(manifest_dir="crates"):
     """(feature -> {dep name}, dep name -> crate dir). Cargo's OWN parse.
 
@@ -376,17 +409,10 @@ def _dep_forwards(manifest_dir="crates"):
     dependency -- which also settles `[target.'cfg(..)'.dependencies]`, where
     the MCU crates live, without this module knowing that table exists.
     """
-    out = subprocess.run(
-        ["cargo", "metadata", "--no-deps", "--format-version", "1"],
-        cwd=manifest_dir,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
     root = os.path.abspath(os.path.join(manifest_dir, os.pardir))
     pulls = {}
     paths = {}
-    for pkg in json.loads(out)["packages"]:
+    for pkg in _cargo_packages(manifest_dir):
         for dep in pkg.get("dependencies") or []:
             if not dep.get("path"):
                 continue
@@ -1226,8 +1252,12 @@ def _selftest():
     eq("ARM3 split: a crate another feature also pulls stays shared",
        sorted(c for dirs in _split_excl.values() for c in dirs if c.endswith("wz-runtime-core")), [])
     # ARM 3, the TWIN that must not regress: the live tree really does credit
-    # the atom this arm was built for, and by a symbol its own lane names.
-    if "CoopLocalSet" not in dep_ownership().get("runtime-coop", set()):
+    # the atom this arm was built for, and by a symbol its own lane names. Asked
+    # as the lane asks it, with the catalog handed in: with none, every package's
+    # own feature is a puller, and a consumer crate's knob over the runtime
+    # (`wz-tls-rustls`'s `channel`) takes the crate from its atom.
+    _live = dep_ownership(facade_features())
+    if "CoopLocalSet" not in _live.get("runtime-coop", set()):
         bad.append("ARM3 twin: the live tree stopped crediting runtime-coop with "
                    "its own crate's API")
 
