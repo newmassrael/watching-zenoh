@@ -922,13 +922,19 @@ def given_texts(text: str, sites: list[list[str]]) -> list[str]:
 
 # -- what a text names ---------------------------------------------------------------------------
 
-_PATH = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+")
+#: A path of two or more names. Not the directory a wildcard follows (`deploy` of `deploy/*.json`):
+#: that path is a glob, read as the files it matches (`_GLOB_WORD`).
+_PATH = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+(?![A-Za-z0-9_.-]|/[*?])")
 _SIBLING = re.compile(r"(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+\.(?:sh|bash|py|tcl|json|toml|tsv|txt|yaml|yml|cfg|conf|pin))\b")
 _SCRIPT_SUFFIX = (".sh", ".bash", ".py", ".tcl")
 _ROOT_VARS = re.compile(r"^(?:\$\{?(?:ROOT|REPO|repo|root|PWD|REPO_ROOT|repo_root)\}?/|\./)+")
-#: A directory written as one name and a slash (`out/`, `out/*.rs`): a path `_PATH` does not read,
-#: no name following its slash; not the tail of a longer path, nor of a variable.
-_DIR_WORD = re.compile(r"(?<![A-Za-z0-9_./${}-])([A-Za-z0-9_.-]+)/(?![A-Za-z0-9_.-])")
+#: A directory written as one name and a slash (`out/`): a path `_PATH` does not read, no name or
+#: wildcard following its slash (`out/*.rs` is a glob); not the tail of a longer path, nor of a
+#: variable.
+_DIR_WORD = re.compile(r"(?<![A-Za-z0-9_./${}-])([A-Za-z0-9_.-]+)/(?![A-Za-z0-9_.*?-])")
+#: A path with a wildcard, under a root variable or not (`deploy/*.json`, `$ROOT/out/**/*.rs`): read
+#: as the files it matches (`glob_paths`), never as the directory before its wildcard.
+_GLOB_WORD = re.compile(r"(?<![A-Za-z0-9_./*?${}-])((?:\$\{?[A-Za-z_]\w*\}?/)?[A-Za-z0-9_.*?-]*(?:/[A-Za-z0-9_.*?-]*)+)")
 #: One name under the root a variable holds (`"$ROOT/deploy"`): `_PATH` reads it as `ROOT/deploy`,
 #: whose only tail of two segments is itself.
 _ROOT_NAME = re.compile(r"\$\{?(?:ROOT|REPO|repo|root|PWD|REPO_ROOT|repo_root)\}?/([A-Za-z0-9_.-]+)(?![A-Za-z0-9_./-])")
@@ -960,6 +966,102 @@ def pathspec_regex(spec: str) -> re.Pattern[str]:
             out.append(re.escape(c))
         i += 1
     return re.compile("".join(out), re.S)
+
+
+def glob_paths(tree, word: str, base: str) -> tuple[list[str], list[str]]:
+    """The files and gitlinks of `tree` a path with a wildcard names (`_GLOB_WORD`), from the root
+    or from `base`: those it matches as a glob (`glob_regex`: `*` and `?` within a name, `**` across
+    names) and those under a directory it matches. A word under a variable other than a root's, or
+    without a wildcard, names none here."""
+    spec = _ROOT_VARS.sub("", word).rstrip("/")
+    if not spec or "$" in spec or not any(c in spec for c in "*?"):
+        return [], []
+    gitlinks = tree.gitlinks()
+    files: set[str] = set()
+    links: set[str] = set()
+    for candidate in {posixpath.normpath(spec), posixpath.normpath(posixpath.join(base, spec))}:
+        if candidate.startswith(("../", "/")) or candidate in (".", ".."):
+            continue
+        try:
+            matched = tree.glob(candidate) + tree.glob(candidate + "/**")
+        except ValueError:
+            continue
+        for path in matched:
+            (links if path in gitlinks else files).add(path)
+    return sorted(files), sorted(links)
+
+
+def _globs(text: str) -> list[re.Match[str]]:
+    """The paths of `text` with a wildcard (`_GLOB_WORD`)."""
+    return [m for m in _GLOB_WORD.finditer(text) if "*" in m.group(1) or "?" in m.group(1)]
+
+
+#: A value a shell variable is given that names a path from the root and nothing else a run may
+#: change (`$ROOT/deploy`, `out`), once the root variable is taken off.
+_PATH_VALUE = re.compile(r"[A-Za-z0-9_.*?-]+(?:/[A-Za-z0-9_.*?-]+)*/?")
+
+
+def path_vars(body: str) -> dict[str, list[str]]:
+    """The variables of a shell script read whole whose every use the script itself holds, and the
+    paths they hold: each assigned only by plain assignments of a path (`_PATH_VALUE`), bound no
+    other way (`for`, `read`, `mapfile`, `+=`), not exported, in a script that sources nothing and
+    evaluates nothing, so no text but this one reads it. A use of one names the path it holds with
+    what follows it (`"$dir"/*.json`), and its assignment names nothing by itself."""
+    if _SOURCES.search(body) or re.search(r"(?<![\w-])eval\b", body):
+        return {}
+    values: dict[str, set[str]] = {}
+    count: dict[str, int] = {}
+    other: set[str] = set()
+    for line in body.split("\n"):
+        a = _ASSIGN.match(line)
+        if a is None:
+            continue
+        name = a.group(1)
+        count[name] = count.get(name, 0) + 1
+        values.setdefault(name, set()).add(a.group(3))
+        if re.match(r"\s*(?:export|readonly)\s", line) or not _PATH_VALUE.fullmatch(_ROOT_VARS.sub("", a.group(3))):
+            other.add(name)
+    out: dict[str, list[str]] = {}
+    for name, held in values.items():
+        word = re.escape(name)
+        if (name in other
+                or len(re.findall(rf"(?<![\w$]){word}\+?=", body)) != count[name]
+                or re.search(rf"\bfor\s+{word}\b", body)
+                or re.search(rf"\b(?:read|mapfile|readarray|getopts|export|declare|typeset|unset)\b[^\n;|&]*(?<![\w$]){word}\b", body)
+                or re.search(rf"printf\s+-v\s*{word}\b", body)):
+            continue
+        out[name] = sorted(held)
+    return out
+
+
+def _expanded(body: str, held: dict[str, list[str]]) -> str:
+    """`body` with the assignments of `held` (`path_vars`) emptied and each use of one replaced by
+    the path it holds, a line that uses one of several paths once for each."""
+    if not held:
+        return body
+    names = "|".join(re.escape(n) for n in sorted(held, key=len, reverse=True))
+    use = re.compile(rf"\"\$(?:({names})|\{{({names})\}})\"|\$(?:({names})(?!\w)|\{{({names})\}})")
+    out: list[str] = []
+    for line in body.split("\n"):
+        a = _ASSIGN.match(line)
+        if a and a.group(1) in held:
+            out.append("")
+            continue
+        variants = [line]
+        for _ in range(4):
+            more: list[str] = []
+            for v in variants:
+                m = use.search(v)
+                if m is None:
+                    more.append(v)
+                    continue
+                name = next(g for g in m.groups() if g)
+                more.extend(v[:m.start()] + value + v[m.end():] for value in held[name])
+            if more == variants:
+                break
+            variants = more
+        out.append(" ; ".join(variants))
+    return "\n".join(out)
 
 
 @functools.lru_cache(maxsize=16)
@@ -2122,7 +2224,7 @@ def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[s
             for m in _PATH.finditer(node.value):
                 if not _escaped(node.value, m.start(), shell=False):
                     found.append((m.group(0), runs(node)))
-            for m in _DIR_WORD.finditer(node.value):
+            for m in (*_DIR_WORD.finditer(node.value), *_globs(node.value)):
                 if not _escaped(node.value, m.start(1), shell=False):
                     found.append((m.group(1), runs(node)))
             for m in _SIBLING.finditer(node.value):
@@ -2995,24 +3097,26 @@ _NAMED_TREES: dict[str, tuple[str, tuple[str, ...]]] = {}
 
 
 def names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind: str,
-             runs: frozenset[frozenset[str]] | None = None, used: frozenset[str] | None = None) -> Named:
+             runs: frozenset[frozenset[str]] | None = None, used: frozenset[str] | None = None,
+             whole: bool = False) -> Named:
     """What a text names, relative to the root or to `base`, the directory of its file (see
     `_names_in`), once per paths and gitlinks of trees that are commits: `_names_in` reads
     no file's content, and the lanes of a tree, or of a base and a change to its sources, read
     the same texts."""
     commit = getattr(tree, "commit", None)
     if commit is None:
-        return _names_in(text, base, tree, dirs, kind, runs, used)
+        return _names_in(text, base, tree, dirs, kind, runs, used, whole)
     if commit not in _NAMED_TREES:
         _NAMED_TREES[commit] = (lane_graph.shape(tree), tuple(sorted(tree.gitlinks())))
-    key = (_NAMED_TREES[commit], id(dirs), text, base, kind, runs, used)
+    key = (_NAMED_TREES[commit], id(dirs), text, base, kind, runs, used, whole)
     if key not in _NAMED:
-        _NAMED[key] = _names_in(text, base, tree, dirs, kind, runs, used)
+        _NAMED[key] = _names_in(text, base, tree, dirs, kind, runs, used, whole)
     return _NAMED[key]
 
 
 def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind: str,
-              runs: frozenset[frozenset[str]] | None = None, used: frozenset[str] | None = None) -> Named:
+              runs: frozenset[frozenset[str]] | None = None, used: frozenset[str] | None = None,
+              whole: bool = False) -> Named:
     """What a text names, relative to the root or to `base`, the directory of its file.
 
     `kind` "shell": every script it names runs (`bash x.sh`, `source x.sh`, `python3 x.py`) and every
@@ -3025,8 +3129,11 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
     reaches (`python_runs_refs`).
     A shell text names a directory as a name and a slash too (`out/`, `_DIR_WORD`), as one name
     under a root variable (`"$ROOT/deploy"`, `_ROOT_NAME`) and as a git pathspec, a glob of one the
-    files git matches (`_GIT_PATHSPEC`, `pathspec_regex`); the directory a `cd` moves to is where
-    a command runs, not a name of what it reads (`_MOVES_TO`).
+    files git matches (`_GIT_PATHSPEC`, `pathspec_regex`), which git reads and does not run; the
+    directory a `cd` moves to is where a command runs, not a name of what it reads (`_MOVES_TO`).
+    A path with a wildcard names the files it matches (`glob_paths`), in any kind of text. In a
+    script read `whole`, a variable only it can read names its path where it is used
+    (`path_vars`): `dir="$ROOT/deploy"` then `"$dir"/*.json` reads deploy/*.json, not deploy/.
     A name that follows a backslash in a string is no path (`_escaped`), nor one a shell `echo`
     or `printf` only prints (`_said`)."""
     scripts: set[str] = set()
@@ -3045,6 +3152,11 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
         return {p for p in options if not (p.startswith("../") or p in (".", ".."))}
 
     def take(candidate: str, runs: bool) -> None:
+        if "*" in candidate or "?" in candidate:
+            got, got_links = glob_paths(tree, candidate, base)
+            files.update(got)
+            links.update(got_links)
+            return
         for path in places(candidate):
             if path in gitlinks:
                 links.add(path)
@@ -3055,6 +3167,8 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
 
     if kind == "shell":
         body = executed(text)
+        if whole:
+            body = _expanded(body, path_vars(body))
         said = _said(body)
 
         def named(at: int) -> bool:
@@ -3069,7 +3183,7 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
         for m in _SIBLING.finditer(body):
             if named(m.start(1)):
                 take(m.group(1), True)
-        for m in (*_DIR_WORD.finditer(body), *_ROOT_NAME.finditer(body)):
+        for m in (*_DIR_WORD.finditer(body), *_ROOT_NAME.finditer(body), *_globs(body)):
             if named(m.start(1)) and not moves_to(m.start()):
                 take(m.group(1), True)
         for m in _GIT_PATHSPEC.finditer(body):
@@ -3085,7 +3199,7 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
                         if match(path):
                             (links if path in gitlinks else files).add(path)
                 else:
-                    take(spec.rstrip("/") or spec, True)
+                    take(spec.rstrip("/") or spec, False)
         return Named(scripts, files, found_dirs, links, imported)
     refs = python_runs_refs(text, runs, used)
     if refs is None:
@@ -4497,6 +4611,8 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
     while queue:
         text, base, kind, where, modes, used, parent, shell = queue.pop()
         reading = (where, parent)
+        # A script read whole is a shell of its own: no other text reads its variables.
+        whole = kind == "shell" and not shell
         body = executed(text)
         sourced: set[str] = set()
         if kind == "python":
@@ -4573,7 +4689,7 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                 r.unresolved.append("it runs a gate through the wrapper whose name a word computes")
             sourced = {p for m in _SOURCES.finditer(body)
                        for p in names_in(m.group(0), base, tree, ctx.dirs, "shell").scripts if not p.endswith(".py")}
-        named = names_in(text, base, tree, ctx.dirs, kind, modes, used)
+        named = names_in(text, base, tree, ctx.dirs, kind, modes, used, whole)
         for link in named.links:
             r.links[link] = gitlinks[link]
         r.named_dirs |= named.dirs
@@ -8025,6 +8141,51 @@ def selftest() -> int:
            bool(pathspec_regex("*.md").fullmatch("docs/notes/a.md"))
            and bool(pathspec_regex("a[!b]c").fullmatch("axc")) and not pathspec_regex("a[!b]c").fullmatch("abc")
            and not pathspec_regex("a.md").fullmatch("aXmd"), "pathspec_regex")
+    # A glob names the files it matches and not the directory before its wildcard, in a shell text,
+    # through a variable of a script read whole, and in a python string; a variable used alone
+    # names its whole directory.
+    gl_runci = _RUNCI_FIXTURE.replace("run_layer C layer_c_app", (
+        "layer_v_var() {\n    bash scripts/deploy-check.sh || return 1\n}\n"
+        "layer_w_word() {\n    cat deploy/*.json >/dev/null || return 1\n}\n"
+        "layer_x_whole() {\n    bash scripts/deploy-list.sh || return 1\n}\n"
+        "layer_y_py() {\n    python3 scripts/lib/globber.py || return 1\n}\n"
+        "run_layer Dv layer_v_var || overall=1\n"
+        "run_layer Dw layer_w_word || overall=1\n"
+        "run_layer Dx layer_x_whole || overall=1\n"
+        "run_layer Dy layer_y_py || overall=1\n"
+        "run_layer C layer_c_app"))
+    gl_lanes = (("Dv", "layer_v_var"), ("Dw", "layer_w_word"), ("Dx", "layer_x_whole"), ("Dy", "layer_y_py"))
+    gl_decl = _DECL_FIXTURE + "".join(f'\n[[lane]]\nid = "{i}"\nfn = "{f}"\nclass = "D"\n' for i, f in gl_lanes)
+    gl_ci = _CI_FIXTURE + "".join(f"      - run: bash scripts/run-ci.sh --layer {i}\n" for i, _ in gl_lanes)
+    gl_files = {
+        **FIXTURE, RUNCI: gl_runci, lane_decl.DECL_PATH: gl_decl, WORKFLOWS[0]: gl_ci,
+        "deploy/b.json": "{}\n", "deploy/records/r.txt": "a record\n",
+        "scripts/deploy-check.sh": ('#!/usr/bin/env bash\nROOT="$(cd "$(dirname "$0")/.." && pwd)"\n'
+                                    'DEPLOY_DIR="$ROOT/deploy"\nfor f in "$DEPLOY_DIR"/*.json; do\n'
+                                    '    cat "$f"\ndone\n'),
+        "scripts/deploy-list.sh": ('#!/usr/bin/env bash\nROOT="$(cd "$(dirname "$0")/.." && pwd)"\n'
+                                   'DEPLOY_DIR="$ROOT/deploy"\nls -R "$DEPLOY_DIR"\n'),
+        "scripts/lib/globber.py": ('from pathlib import Path\n\nROOT = Path(__file__).resolve().parents[2]\n'
+                                   'for path in sorted(ROOT.glob("deploy/*.json")):\n    print(path.read_text())\n'),
+    }
+    with Fixture() as fxg:
+        grev = fxg.commit(gl_files, lane_graph.FIXTURE_LINKS)
+        gfiles = {lane: {row[0] for row in record(fxg.root, grev, lane, env_reader=reader)["inputs"]["files"]}
+                  for lane, _ in gl_lanes}
+        jsons = {"deploy/table.json", "deploy/b.json"}
+        # Red if a glob is read as the directory before its wildcard (`_DIR_WORD`, `_PATH`), or a
+        # variable's path as its assignment names it: a record written under deploy/ would move them.
+        for lane, how in (("Dv", "through a variable of a script read whole"), ("Dw", "in a shell text"),
+                          ("Dy", "in a python string")):
+            expect(f"a glob {how} names the files it matches and not its directory",
+                   jsons <= gfiles[lane] and "deploy/records/r.txt" not in gfiles[lane], (lane, sorted(gfiles[lane])))
+        # Red if a variable used alone stops naming the directory it holds.
+        expect("a variable used alone names its whole directory", "deploy/records/r.txt" in gfiles["Dx"],
+               sorted(gfiles["Dx"]))
+    expect("a variable a script binds only to a path holds that path, one it binds otherwise none",
+           path_vars('D="$ROOT/deploy"\nX=out\nX=docs\nfor Y in a; do :; done\nY=deploy\nexport Z=deploy\n')
+           == {"D": ["$ROOT/deploy"], "X": ["docs", "out"]}
+           and path_vars('source lib.sh\nD=deploy\n') == {}, path_vars('D="$ROOT/deploy"\nX=out\nX=docs\n'))
     print(f"lane_digest selftest: {cases} cases pass")
     return 0
 

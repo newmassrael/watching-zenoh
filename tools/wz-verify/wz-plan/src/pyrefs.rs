@@ -20,20 +20,44 @@ fn re(cell: &'static OnceLock<Re>, pattern: &str) -> &'static Re {
     cell.get_or_init(|| Re::new(pattern, pyre::NONE))
 }
 
+/// `_PATH`: a path of two or more names; not the directory a wildcard follows, which is a glob
+/// ([`glob_word_re`]).
 pub fn path_re() -> &'static Re {
     static RE: OnceLock<Re> = OnceLock::new();
-    re(&RE, r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+")
+    re(
+        &RE,
+        r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+(?![A-Za-z0-9_.-]|/[*?])",
+    )
 }
 
-/// `_DIR_WORD`: a directory written as one name and a slash (`out/`, `out/*.rs`): a path
-/// [`path_re`] does not read, no name following its slash; not the tail of a longer path, nor of
-/// a variable.
+/// `_DIR_WORD`: a directory written as one name and a slash (`out/`): a path [`path_re`] does
+/// not read, no name or wildcard following its slash; not the tail of a longer path, nor of a
+/// variable.
 pub fn dir_word_re() -> &'static Re {
     static RE: OnceLock<Re> = OnceLock::new();
     re(
         &RE,
-        r"(?<![A-Za-z0-9_./${}-])([A-Za-z0-9_.-]+)/(?![A-Za-z0-9_.-])",
+        r"(?<![A-Za-z0-9_./${}-])([A-Za-z0-9_.-]+)/(?![A-Za-z0-9_.*?-])",
     )
+}
+
+/// `_GLOB_WORD`: a path with a wildcard, under a root variable or not (`deploy/*.json`): read as
+/// the files it matches, never as the directory before its wildcard.
+pub fn glob_word_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(
+        &RE,
+        r"(?<![A-Za-z0-9_./*?${}-])((?:\$\{?[A-Za-z_]\w*\}?/)?[A-Za-z0-9_.*?-]*(?:/[A-Za-z0-9_.*?-]*)+)",
+    )
+}
+
+/// `_globs`: the paths of `text` with a wildcard ([`glob_word_re`]).
+pub fn globs(text: &str) -> Vec<pyre::Caps<'_>> {
+    glob_word_re()
+        .finditer(text)
+        .into_iter()
+        .filter(|m| m.g(1).contains(['*', '?']))
+        .collect()
 }
 
 pub fn sibling_re() -> &'static Re {
@@ -2918,7 +2942,11 @@ pub fn python_refs(
                         found.push((m.g(1).to_string(), runs));
                     }
                 }
-                for m in dir_word_re().finditer(value) {
+                for m in dir_word_re()
+                    .finditer(value)
+                    .into_iter()
+                    .chain(globs(value))
+                {
                     if !escaped(value, m.start(), false) {
                         found.push((m.g(1).to_string(), runs));
                     }

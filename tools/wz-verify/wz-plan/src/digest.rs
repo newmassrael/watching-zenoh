@@ -650,7 +650,158 @@ pub fn pathspec_regex(spec: &str) -> Re {
     Re::new(&out, pyre::S)
 }
 
+/// `glob_paths`: the files and gitlinks a path with a wildcard names, from the root or from
+/// `base`: those it matches as a glob and those under a directory it matches. A word under a
+/// variable other than a root's, or without a wildcard, names none here.
+fn glob_paths(b: &Base, word: &str, base: &str) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut files = BTreeSet::new();
+    let mut links = BTreeSet::new();
+    let spec = root_vars_re().sub_str(word, "");
+    let spec = spec.trim_end_matches('/');
+    if spec.is_empty() || spec.contains('$') || !spec.contains(['*', '?']) {
+        return (files, links);
+    }
+    let candidates: BTreeSet<String> =
+        [py::normpath(spec), py::normpath(&py::join(base, spec))].into();
+    for candidate in candidates {
+        if candidate.starts_with("../")
+            || candidate.starts_with('/')
+            || candidate == "."
+            || candidate == ".."
+        {
+            continue;
+        }
+        let (Ok(direct), Ok(under)) = (
+            b.tree.glob(&candidate),
+            b.tree.glob(&format!("{candidate}/**")),
+        ) else {
+            continue;
+        };
+        for path in direct.into_iter().chain(under) {
+            if b.gitlinks.contains_key(&path) {
+                links.insert(path);
+            } else {
+                files.insert(path);
+            }
+        }
+    }
+    (files, links)
+}
+
+/// `_PATH_VALUE`: a value a shell variable is given that names a path from the root and nothing
+/// else a run may change, once the root variable is taken off.
+fn path_value_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r"[A-Za-z0-9_.*?-]+(?:/[A-Za-z0-9_.*?-]+)*/?")
+}
+
+/// `path_vars`: the variables of a shell script read whole whose every use the script itself
+/// holds, and the paths they hold (see the python reader).
+pub fn path_vars(body: &str) -> IndexMap<String, Vec<String>> {
+    let mut out = IndexMap::new();
+    if sources_re().search(body).is_some()
+        || Re::new(r"(?<![\w-])eval\b", pyre::NONE)
+            .search(body)
+            .is_some()
+    {
+        return out;
+    }
+    let mut values: IndexMap<String, BTreeSet<String>> = IndexMap::new();
+    let mut count: HashMap<String, usize> = HashMap::new();
+    let mut other: HashSet<String> = HashSet::new();
+    let exported = Re::new(r"\s*(?:export|readonly)\s", pyre::NONE);
+    for line in body.split('\n') {
+        let Some(a) = assign_re().match_(line) else {
+            continue;
+        };
+        let name = a.g(1).to_string();
+        *count.entry(name.clone()).or_insert(0) += 1;
+        values
+            .entry(name.clone())
+            .or_default()
+            .insert(a.g(3).to_string());
+        if exported.match_(line).is_some()
+            || path_value_re()
+                .fullmatch(&root_vars_re().sub_str(a.g(3), ""))
+                .is_none()
+        {
+            other.insert(name);
+        }
+    }
+    for (name, held) in values {
+        let word = pyre::escape(&name);
+        let bound_otherwise = other.contains(&name)
+            || Re::new(&format!(r"(?<![\w$]){word}\+?="), pyre::NONE).finditer(body).len() != count[&name]
+            || Re::new(&format!(r"\bfor\s+{word}\b"), pyre::NONE).search(body).is_some()
+            || Re::new(
+                &format!(r"\b(?:read|mapfile|readarray|getopts|export|declare|typeset|unset)\b[^\n;|&]*(?<![\w$]){word}\b"),
+                pyre::NONE,
+            )
+            .search(body)
+            .is_some()
+            || Re::new(&format!(r"printf\s+-v\s*{word}\b"), pyre::NONE).search(body).is_some();
+        if !bound_otherwise {
+            out.insert(name, held.into_iter().collect());
+        }
+    }
+    out
+}
+
+/// `_expanded`: `body` with the assignments of `held` emptied and each use of one replaced by the
+/// path it holds, a line that uses one of several paths once for each.
+fn expanded(body: &str, held: &IndexMap<String, Vec<String>>) -> String {
+    if held.is_empty() {
+        return body.to_string();
+    }
+    let mut sorted: Vec<&String> = held.keys().collect();
+    sorted.sort_by(|a, b| b.chars().count().cmp(&a.chars().count()).then(a.cmp(b)));
+    let names = sorted
+        .iter()
+        .map(|n| pyre::escape(n))
+        .collect::<Vec<_>>()
+        .join("|");
+    let used = Re::new(
+        &format!(r#""\$(?:({names})|\{{({names})\}})"|\$(?:({names})(?!\w)|\{{({names})\}})"#),
+        pyre::NONE,
+    );
+    let mut out: Vec<String> = Vec::new();
+    for line in body.split('\n') {
+        if let Some(a) = assign_re().match_(line) {
+            if held.contains_key(a.g(1)) {
+                out.push(String::new());
+                continue;
+            }
+        }
+        let mut variants = vec![line.to_string()];
+        for _ in 0..4 {
+            let mut more: Vec<String> = Vec::new();
+            for v in &variants {
+                let Some(m) = used.search(v) else {
+                    more.push(v.clone());
+                    continue;
+                };
+                let name = (1..=4).find_map(|i| m.get(i)).unwrap_or("");
+                for value in &held[name] {
+                    more.push(format!("{}{}{}", &v[..m.start()], value, &v[m.end()..]));
+                }
+            }
+            if more == variants {
+                break;
+            }
+            variants = more;
+        }
+        out.push(variants.join(" ; "));
+    }
+    out.join("\n")
+}
+
 fn take(b: &Base, named: &mut Named, base: &str, candidate: &str, runs: bool) {
+    if candidate.contains(['*', '?']) {
+        let (files, links) = glob_paths(b, candidate, base);
+        named.files.extend(files);
+        named.links.extend(links);
+        return;
+    }
     for path in places(base, candidate) {
         if b.gitlinks.contains_key(&path) {
             named.links.insert(path);
@@ -1066,7 +1217,16 @@ enum Step {
 
 /// A text a walk reads, by the commit of its tree, its kind, its file's directory, the place it
 /// is read from, the text, and the modes or names it is read for.
-type TextKey = (String, &'static str, String, String, Rc<str>, Runs, Names);
+type TextKey = (
+    String,
+    &'static str,
+    String,
+    String,
+    Rc<str>,
+    Runs,
+    Names,
+    bool,
+);
 
 /// What the builds ask of each package they name, by workspace.
 type BuildAsks = IndexMap<String, BTreeMap<String, lane_graph::Ask>>;
@@ -1496,7 +1656,9 @@ impl Digester {
         got
     }
 
-    /// `names_in`: what a text names, relative to the root or to `base`, its file's directory.
+    /// `names_in`: what a text names, relative to the root or to `base`, its file's directory; in
+    /// a script read `whole`, through the paths its own variables hold ([`path_vars`]).
+    #[allow(clippy::too_many_arguments)]
     pub fn names_in(
         &mut self,
         b: &Base,
@@ -1505,10 +1667,14 @@ impl Digester {
         kind: &str,
         runs: &Runs,
         used: &Names,
+        whole: bool,
     ) -> Named {
         let mut named = Named::default();
         if kind == "shell" {
-            let body = executed(text);
+            let mut body = executed(text);
+            if whole {
+                body = expanded(&body, &path_vars(&body));
+            }
             let said = said(&body);
             for m in path_re().finditer(&body) {
                 if !escaped(&body, m.start(), true) && !said[m.start()] {
@@ -1534,6 +1700,7 @@ impl Digester {
                 .finditer(&body)
                 .into_iter()
                 .chain(root_name_re().finditer(&body))
+                .chain(globs(&body))
             {
                 let at = m.span(1).map_or(m.start(), |s| s.0);
                 if !escaped(&body, at, true) && !said[at] && !moves_to(m.start()) {
@@ -1576,7 +1743,7 @@ impl Digester {
                             &mut named,
                             base,
                             if trimmed.is_empty() { spec } else { trimmed },
-                            true,
+                            false,
                         );
                     }
                 }
@@ -1586,7 +1753,7 @@ impl Digester {
         let refs = self.python_runs_refs(text, runs, used);
         let Some(refs) = refs else {
             // Not python this reader can parse: read it as a shell text reads, which runs more.
-            return self.names_in(b, text, base, "shell", &None, &None);
+            return self.names_in(b, text, base, "shell", &None, &None, false);
         };
         for module in &refs.imports {
             let candidate = py::join(base, &format!("{module}.py"));
@@ -2061,7 +2228,9 @@ impl Digester {
         while let Some((text, base, kind, where_, modes, used, parent, shell)) = queue.pop() {
             let reading: Reading = (where_.clone(), parent);
             let since = Instant::now();
-            let steps = self.read_text(b, &text, &base, kind, &where_, &modes, &used)?;
+            // A script read whole is a shell of its own: no other text reads its variables.
+            let whole = kind == "shell" && shell.is_empty();
+            let steps = self.read_text(b, &text, &base, kind, &where_, &modes, &used, whole)?;
             self.spent.add("walk: read_text", since);
             let shell = if shell.is_empty() {
                 where_.clone()
@@ -2369,6 +2538,7 @@ impl Digester {
         where_: &str,
         modes: &Runs,
         used: &Names,
+        whole: bool,
     ) -> Result<Rc<Vec<Step>>, Error> {
         let key: TextKey = (
             commit_of(&b.tree).to_string(),
@@ -2378,11 +2548,12 @@ impl Digester {
             text.clone(),
             modes.clone(),
             used.clone(),
+            whole,
         );
         if let Some(found) = self.texts.get(&key) {
             return Ok(found.clone());
         }
-        let steps = Rc::new(self.read_text_now(b, text, base, kind, where_, modes, used)?);
+        let steps = Rc::new(self.read_text_now(b, text, base, kind, where_, modes, used, whole)?);
         self.texts.insert(key, steps.clone());
         Ok(steps)
     }
@@ -2397,6 +2568,7 @@ impl Digester {
         where_: &str,
         modes: &Runs,
         used: &Names,
+        whole: bool,
     ) -> Result<Vec<Step>, Error> {
         let tree = &b.tree;
         let mut steps: Vec<Step> = Vec::new();
@@ -2522,12 +2694,12 @@ impl Digester {
                 ));
             }
             for m in sources_re().finditer(&body) {
-                let named = self.names_in(b, m.whole(), base, "shell", &None, &None);
+                let named = self.names_in(b, m.whole(), base, "shell", &None, &None, false);
                 sourced.extend(named.scripts.into_iter().filter(|p| !p.ends_with(".py")));
             }
             steps.push(Step::Sources(sourced.clone()));
         }
-        let named = self.names_in(b, text, base, kind, modes, used);
+        let named = self.names_in(b, text, base, kind, modes, used, whole);
         // A module imported whose use is not read may run any of its code, as a script does.
         let mut run: BTreeSet<String> = named.scripts.clone();
         run.extend(

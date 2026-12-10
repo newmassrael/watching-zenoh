@@ -77,7 +77,7 @@ fn cd_re() -> &'static Re {
     re(&RE, r#"\bcd\s+["']?([^\s"';&|)]+)"#)
 }
 
-fn assign_re() -> &'static Re {
+pub fn assign_re() -> &'static Re {
     static RE: OnceLock<Re> = OnceLock::new();
     re(
         &RE,

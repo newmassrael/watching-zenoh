@@ -3155,3 +3155,135 @@ fn digest_a_pathspec_glob_is_matched_as_git_matches_it() {
     assert!(pathspec_regex("a[!b]c").fullmatch("abc").is_none());
     assert!(pathspec_regex("a.md").fullmatch("aXmd").is_none());
 }
+
+#[test]
+fn digest_a_glob_names_the_files_it_matches_not_its_directory() {
+    let reading = |_: Option<&str>| {
+        [
+            ("rustc", "rustc 1.0.0 (fixture)"),
+            ("cargo", "cargo 1.0.0"),
+            ("cc", "cc"),
+            ("python", "Python 3"),
+            ("machine", "m1"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect::<Machine>()
+    };
+    let reader: EnvReader = &reading;
+    let lanes = [
+        ("Dv", "layer_v_var"),
+        ("Dw", "layer_w_word"),
+        ("Dx", "layer_x_whole"),
+        ("Dy", "layer_y_py"),
+    ];
+    let runci = RUNCI_FIXTURE.replace(
+        "run_layer C layer_c_app",
+        concat!(
+            "layer_v_var() {\n    bash scripts/deploy-check.sh || return 1\n}\n",
+            "layer_w_word() {\n    cat deploy/*.json >/dev/null || return 1\n}\n",
+            "layer_x_whole() {\n    bash scripts/deploy-list.sh || return 1\n}\n",
+            "layer_y_py() {\n    python3 scripts/lib/globber.py || return 1\n}\n",
+            "run_layer Dv layer_v_var || overall=1\n",
+            "run_layer Dw layer_w_word || overall=1\n",
+            "run_layer Dx layer_x_whole || overall=1\n",
+            "run_layer Dy layer_y_py || overall=1\n",
+            "run_layer C layer_c_app",
+        ),
+    );
+    let decl = lanes.iter().fold(DECL_FIXTURE.to_string(), |acc, (id, f)| {
+        acc + &format!("\n[[lane]]\nid = \"{id}\"\nfn = \"{f}\"\nclass = \"D\"\n")
+    });
+    let ci = lanes.iter().fold(CI_FIXTURE.to_string(), |acc, (id, _)| {
+        acc + &format!("      - run: bash scripts/run-ci.sh --layer {id}\n")
+    });
+    let mut files = fixture();
+    for (path, text) in [
+        (RUNCI, runci.as_str()),
+        (lane_decl::DECL_PATH, decl.as_str()),
+        (WORKFLOW, ci.as_str()),
+    ] {
+        files
+            .iter_mut()
+            .find(|(p, _)| p == path)
+            .expect("a fixture file")
+            .1 = text.to_string();
+    }
+    for (path, text) in [
+        ("deploy/b.json", "{}\n"),
+        ("deploy/records/r.txt", "a record\n"),
+        (
+            "scripts/deploy-check.sh",
+            concat!(
+                "#!/usr/bin/env bash\nROOT=\"$(cd \"$(dirname \"$0\")/..\" && pwd)\"\n",
+                "DEPLOY_DIR=\"$ROOT/deploy\"\nfor f in \"$DEPLOY_DIR\"/*.json; do\n    cat \"$f\"\ndone\n",
+            ),
+        ),
+        (
+            "scripts/deploy-list.sh",
+            concat!(
+                "#!/usr/bin/env bash\nROOT=\"$(cd \"$(dirname \"$0\")/..\" && pwd)\"\n",
+                "DEPLOY_DIR=\"$ROOT/deploy\"\nls -R \"$DEPLOY_DIR\"\n",
+            ),
+        ),
+        (
+            "scripts/lib/globber.py",
+            concat!(
+                "from pathlib import Path\n\nROOT = Path(__file__).resolve().parents[2]\n",
+                "for path in sorted(ROOT.glob(\"deploy/*.json\")):\n    print(path.read_text())\n",
+            ),
+        ),
+    ] {
+        files.push((path.to_string(), text.to_string()));
+    }
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let fx = Fixture::new();
+    let first = fx.commit(&first_files, &links);
+    let mut dg = Digester::new(fx.root());
+    let mut files_for = |lane: &str| -> Vec<String> {
+        let rec = dg
+            .record(&first, lane, Some(reader), None)
+            .expect("a record");
+        files_of(&rec)
+    };
+    let has = |files: &[String], p: &str| files.iter().any(|f| f == p);
+    // Red if a glob is read as the directory before its wildcard, or a variable's path as its
+    // assignment names it: a record written under deploy/ would move the lane.
+    for lane in ["Dv", "Dw", "Dy"] {
+        let got = files_for(lane);
+        assert!(
+            has(&got, "deploy/table.json")
+                && has(&got, "deploy/b.json")
+                && !has(&got, "deploy/records/r.txt"),
+            "a glob of {lane} names the files it matches and not its directory: {got:?}"
+        );
+    }
+    // Red if a variable used alone stops naming the directory it holds.
+    let x = files_for("Dx");
+    assert!(
+        has(&x, "deploy/records/r.txt"),
+        "a variable used alone names its whole directory: {x:?}"
+    );
+}
+
+#[test]
+fn digest_a_variable_a_script_binds_only_to_a_path_holds_that_path() {
+    let got = path_vars(concat!(
+        "D=\"$ROOT/deploy\"\nX=out\nX=docs\nfor Y in a; do :; done\nY=deploy\n",
+        "export Z=deploy\n",
+    ));
+    // Red if a variable bound by a loop or exported is read as holding the path it is also given.
+    assert_eq!(
+        got.into_iter().collect::<Vec<_>>(),
+        vec![
+            ("D".to_string(), vec!["$ROOT/deploy".to_string()]),
+            ("X".to_string(), vec!["docs".to_string(), "out".to_string()]),
+        ]
+    );
+    // Red if a script that sources a library is read as the only reader of its variables.
+    assert!(path_vars("source lib.sh\nD=deploy\n").is_empty());
+}
