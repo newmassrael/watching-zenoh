@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- The shipped C ABI keeps no panic path for a full heap in the session core and its doors: a QUIC offer is a fixed list, a growing sequence asks the heap for room, config file and path doors read in chunks without copies, the match cache sizes to the room the heap has, and a sample's key, payload and attachment are lent for the callback and copied fallibly only when kept.
+'''
+changes = '''
+- 35f4d4ea1a QUIC ALPN offer in a fixed list
+- 2aeeb8fb01 the Heap policy's SeqGrow asks the heap for room
+- b84ff0d795 config file and path doors
+- 8c54b00387 the match cache sizes to the room the heap has
+- 0c014697b6 no-panic gate: a catch_unwind continuation return is not an indirect call
+- e0cbca8941 key, payload and attachment lent for the call
+- 90dd263469 no-panic rows: capic-default 178/271/8936/182/6643
+'''
+verification = '''
+- session-core heap refusal tests 11/11, bounded:: 117/117, clippy; capi-c sample 12/12, bytes 10/10, get 11/11, handlers 6/6, sub 3/3, config::tests 26/26, config_heap_refused 4/4, clippy default form, check zenoh-c-shared-memory; no_panic_gate --selftest (d_caught red first) and --check rc 0; 16 static gates rc 0.
+'''
+carry = '''
+- LinkSnapshot text as fixed text bounded by MAX_LOCATOR_LEN, one commit per crate, is next (lane nopanic); the z_open TLS path stays with the tokio exit.
+'''
