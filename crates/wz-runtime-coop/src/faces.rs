@@ -1067,12 +1067,20 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     }
 
     /// Wake the watcher where a sender asked, as a holder of the place lets go: read after the
-    /// holder's fence, the ask taken once, the waker woken with its lock let go of.
-    #[inline]
+    /// holder's fence. Only the look at the word is inline, as [`Self::carry_next`]'s is.
+    #[inline(always)]
     fn tell_asked(&self) {
-        if self.next.get() & NEXT_ROOM == 0 {
-            return;
+        if self.next.get() & NEXT_ROOM != 0 {
+            self.wake_asked();
         }
+    }
+
+    /// The ask [`Self::tell_asked`] found: taken once, the waker woken with its lock let go of.
+    /// Out of line and cold: every let go of a site looks at the word, and only a sender whose
+    /// try found the place held asks, so the take of the waker is one body, not one in each lend.
+    #[cold]
+    #[inline(never)]
+    fn wake_asked(&self) {
         if self.next.clear(NEXT_ROOM) & NEXT_ROOM == 0 {
             return;
         }
