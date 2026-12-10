@@ -62,7 +62,7 @@ things differ:
   zenoh-pico allocates as it uses. The 2026-12-02 ruling (item 5) counts the no-heap cells of a
   like-for-like case of the zenoh-pico preset as form excess.
 - **Multicast form.** A zenoh-pico session has one transport, unicast or multicast
-  (`vendor/zenoh-pico/src/net/session.c`); wz keeps a group as a group face beside the unicast
+  (`vendor/zenoh-pico/include/zenoh-pico/net/session.h` @ `_z_transport_t _tp;`); wz keeps a group as a group face beside the unicast
   ones (`deploy/wz-config.toml`, the `Z_FEATURE_MULTICAST_TRANSPORT` row's note) and can join
   several.
 - **wz's own doors.** The twin holds `zext_session_step` 620, `zext_redeclare` 370,

@@ -1,0 +1,1063 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The model checker of a build with the `model` feature: a scenario of threads is run under
+//! every schedule of them up to a bound, one schedule after another, and a deadlock, a panic or a
+//! schedule the scenario does not reproduce fails the search instead of hanging it or passing by
+//! luck. A crate's tests turn the feature on (a dev-dependency on this crate with it), so no
+//! library a program links carries it.
+//!
+//! The threads of a model's run are the host's own threads, each with its stack and its
+//! thread-locals, but only one of them runs at a time: each waits for its turn at every point where
+//! it could let another thread run, and the checker says whose turn comes next. The points are this
+//! crate's synchronisations (each take and release of a lock, a park and an unpark, a notification,
+//! a wait on a word, a sleep, a thread's start and end), so the order of the steps between two of
+//! them, which another thread cannot see, is never searched: the systematic testing of CHESS
+//! (Musuvathi, Qadeer, Ball, Basler, Nainar and Neamtiu, "Finding and reproducing heisenbugs in
+//! concurrent programs", OSDI 2008). The search is a depth-first walk of the choices of thread,
+//! each run replaying the choices of the one before up to the last it can change, and it bounds
+//! how many times a run switches away from a thread that could go on ([`PREEMPTIONS`]): iterative
+//! context bounding (Musuvathi and Qadeer, PLDI 2007), whose bound of two reached the faults of
+//! threads its authors found in practice.
+//!
+//! Where the bounded search is too wide to run whole, a search may also sample schedules of any
+//! depth by the randomized scheduler of PCT (Burckhardt, Kothari, Musuvathi and Nagarakatte, "A
+//! randomized scheduler with probabilistic guarantees of finding bugs", ASPLOS 2010): each thread
+//! is given a random priority and the highest that could go on runs, and at `depth - 1` decisions
+//! drawn at random the thread that reaches one drops below every other, so a fault that needs
+//! `depth` orderings of steps to be taken is met by each run with a probability its paper bounds
+//! from below ([`Sampled`]). The draws are a seeded generator's, so the runs a seed makes are the
+//! same on every host and a failure names the seed and the run that reproduce it.
+//!
+//! Every wait of a thread of a run is the model's (this crate's waits on a word, its sleeps and its
+//! joins), and so is its clock: the clock moves only when every thread of the run sleeps, and then to
+//! the earliest deadline one of them sleeps to, waking each thread that sleeps to it. A timed wait
+//! ends at its deadline exactly, no thread is overtaken by the clock while it runs, and every
+//! schedule reads the same times, as a discrete-event simulation does. With every thread asleep and
+//! no deadline left, the run is a deadlock, and says which thread sleeps on what.
+//!
+//! A thread that is not a thread of a run (every thread of a test that does not call [`check`])
+//! waits, wakes and reads the clock through the host, as in a build without the feature. A run's
+//! threads must not wait on a thread outside it: such a wait is a deadlock to the model. One
+//! search runs at a time in a process.
+
+extern crate std;
+
+use core::cell::Cell;
+use core::ffi::c_void;
+use core::panic::AssertUnwindSafe;
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::time::Duration;
+use std::boxed::Box;
+use std::format;
+use std::string::{String, ToString};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::vec::Vec;
+
+use super::host;
+
+/// How many times a run may switch away from a thread that could go on, unless the search says
+/// otherwise ([`Search`]).
+pub const PREEMPTIONS: usize = 2;
+
+/// How many runs a search may make, unless it says otherwise ([`Search`]): a search that needs
+/// more fails, so a search is never cut short without saying so.
+pub const RUNS: usize = 100_000;
+
+/// The most points one run may pass: a run that passes more has a thread that never sleeps, which
+/// waits by reading the clock until it moves, and in the model it never does.
+const POINTS: usize = 1 << 20;
+
+/// How long of the host's time the thread whose turn it is may run without reaching a point of the
+/// model before the run fails, unless the search says otherwise ([`Search`]): a thread that waits
+/// on what the model does not see (a lock, a sleep or a socket of the host's) would otherwise hang
+/// the search, and no step between two points of a test runs this long.
+pub const STUCK: Duration = Duration::from_secs(60);
+
+/// The stack of each thread of a run: the host's default for a thread a program starts.
+const STACK_BYTES: usize = 2 << 20;
+
+/// Where the model's clock starts, in nanoseconds: a reading of zero is one a caller may keep for
+/// "never".
+const START_NS: u64 = 1_000_000_000;
+
+/// The date the model's wall clock reads at the start of each run, in seconds since the Unix
+/// epoch: 2026-01-01T00:00:00Z.
+const WALL_START_SECS: u64 = 1_767_225_600;
+
+/// What a search may do: how many preemptions a run may make and how many runs the search may.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Search {
+    /// The most times a run switches away from a thread that could go on.
+    pub preemptions: usize,
+    /// The most runs; a search that needs more fails.
+    pub runs: usize,
+    /// How long of the host's time a thread may run between two points before its run fails.
+    pub stuck: Duration,
+    /// The schedules sampled once the bounded search has ended, if any.
+    pub sampled: Option<Sampled>,
+    /// Whether the bounded search runs: a scenario whose runs are long, with many threads woken
+    /// at one deadline, has more schedules within any bound than a search can make, and is
+    /// searched by its sampled runs alone.
+    pub bounded: bool,
+}
+
+impl Default for Search {
+    fn default() -> Self {
+        Self {
+            preemptions: PREEMPTIONS,
+            runs: RUNS,
+            stuck: STUCK,
+            sampled: None,
+            bounded: true,
+        }
+    }
+}
+
+/// Schedules drawn by PCT's priorities: `runs` runs, the n-th from the generator seeded with
+/// `seed` and n, each with `depth - 1` changes of priority. A fault that `depth` orderings of
+/// steps bring about is met by each run with a probability of at least `1 / (t * k^(depth - 1))`
+/// for `t` threads and `k` decisions in a run, whatever the program; in practice far more often.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sampled {
+    /// What the generator of every run is seeded from.
+    pub seed: u64,
+    /// How many runs are drawn.
+    pub runs: usize,
+    /// How many orderings a fault met with the bound above may need: at least one.
+    pub depth: usize,
+}
+
+/// The step of SplitMix64 (Steele, Lea and Flood, OOPSLA 2014): the next draw of `state`.
+fn split_mix(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// The priorities of one run of PCT: every thread's, the highest that could go on chosen at each
+/// decision.
+struct Priorities {
+    state: u64,
+    depth: u64,
+    /// Each thread's by its place: at least `depth` until it drops.
+    of: Vec<u64>,
+    /// The decisions, by their index in the run, at which the thread that reached them drops: the
+    /// i-th listed to the priority i + 1, below every priority a thread is given.
+    changes: Vec<usize>,
+}
+
+impl Priorities {
+    /// The priorities of a run seeded with `seed`, its changes drawn among `decisions` decisions.
+    fn new(seed: u64, depth: usize, decisions: usize) -> Self {
+        let mut priorities = Self {
+            state: seed,
+            depth: u64::try_from(depth.max(1)).unwrap_or(u64::MAX),
+            of: Vec::new(),
+            changes: Vec::new(),
+        };
+        let span = u64::try_from(decisions.max(1)).unwrap_or(u64::MAX);
+        for _ in 1..depth {
+            let at = split_mix(&mut priorities.state) % span;
+            priorities
+                .changes
+                .push(usize::try_from(at).unwrap_or(usize::MAX));
+        }
+        priorities
+    }
+
+    /// A priority for a thread that starts: drawn above every one a change gives.
+    fn add(&mut self) {
+        let drawn = split_mix(&mut self.state) >> 24;
+        self.of.push(self.depth.saturating_add(drawn));
+    }
+
+    /// The option to run at the run's decision `at`, which `reaching` reached.
+    fn pick(&mut self, options: &[usize], at: usize, reaching: usize) -> usize {
+        for (index, change) in self.changes.iter().enumerate() {
+            if *change == at {
+                if let Some(priority) = self.of.get_mut(reaching) {
+                    *priority = u64::try_from(index + 1).unwrap_or(0);
+                }
+            }
+        }
+        options
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, place)| {
+                (
+                    self.of.get(**place).copied().unwrap_or(0),
+                    core::cmp::Reverse(**place),
+                )
+            })
+            .map_or(0, |(option, _)| option)
+    }
+}
+
+/// What a thread of a run sleeps on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Key {
+    /// A word, by its address.
+    Word(usize),
+    /// The end of a thread of the run, by its place.
+    End(usize),
+    /// A sleep of a thread, by its place, which nothing wakes but its deadline.
+    Sleep(usize),
+}
+
+/// A thread of a run.
+#[derive(Clone, Copy, Debug)]
+enum Status {
+    /// It may run when its turn comes.
+    Ready,
+    /// Asleep on `on` until woken or until the clock reads its deadline; `since` orders the
+    /// sleepers of one key, so a wake of one wakes the first to sleep.
+    Asleep {
+        on: Key,
+        deadline_ns: Option<u64>,
+        since: u64,
+    },
+    /// Its body has returned.
+    Ended,
+}
+
+/// A point where more than one thread could run: the threads that could, the current one first
+/// when it could go on, and the one chosen.
+struct Decision {
+    options: Vec<usize>,
+    chosen: usize,
+    /// The thread that reached the point, when it could go on: a choice of another is a preemption.
+    continuing: Option<usize>,
+    /// The preemptions the run made before this point.
+    preemptions_before: usize,
+}
+
+/// How a run ended.
+enum Outcome {
+    /// Every thread's body returned.
+    Done,
+    /// A thread panicked, the threads deadlocked, or the run did not reproduce the one it replays.
+    Failed(String),
+}
+
+/// One run of a scenario.
+struct Run {
+    id: u64,
+    /// The run's threads by their place: the scenario's first, then each in the order it started.
+    threads: Vec<Status>,
+    /// The thread whose turn it is.
+    current: usize,
+    now_ns: u64,
+    next_since: u64,
+    points: usize,
+    preemptions: usize,
+    /// The choice to make at each decision, with the threads the run it comes from could choose
+    /// from there, which this run must offer too.
+    replay: Vec<(usize, Vec<usize>)>,
+    /// Where the run is one of PCT's: the choice at each decision, in place of the replay.
+    priorities: Option<Priorities>,
+    decisions: Vec<Decision>,
+    outcome: Option<Outcome>,
+}
+
+impl Run {
+    fn new(id: u64, replay: Vec<(usize, Vec<usize>)>, priorities: Option<Priorities>) -> Self {
+        let mut priorities = priorities;
+        if let Some(priorities) = priorities.as_mut() {
+            priorities.add();
+        }
+        Self {
+            id,
+            priorities,
+            threads: std::vec![Status::Ready],
+            current: 0,
+            now_ns: START_NS,
+            next_since: 0,
+            points: 0,
+            preemptions: 0,
+            replay,
+            decisions: Vec::new(),
+            outcome: None,
+        }
+    }
+
+    /// A thread that starts, ready: its place.
+    fn add_thread(&mut self) -> usize {
+        self.threads.push(Status::Ready);
+        if let Some(priorities) = self.priorities.as_mut() {
+            priorities.add();
+        }
+        self.threads.len() - 1
+    }
+
+    fn fail(&mut self, failure: String) {
+        if self.outcome.is_none() {
+            self.outcome = Some(Outcome::Failed(failure));
+        }
+    }
+
+    fn ready(&self) -> Vec<usize> {
+        self.threads
+            .iter()
+            .enumerate()
+            .filter(|(_, status)| matches!(status, Status::Ready))
+            .map(|(place, _)| place)
+            .collect()
+    }
+
+    /// Wake at most `most` threads asleep on `on`, the first to sleep first.
+    fn wake(&mut self, on: Key, most: usize) {
+        let mut asleep: Vec<(u64, usize)> = self
+            .threads
+            .iter()
+            .enumerate()
+            .filter_map(|(place, status)| match *status {
+                Status::Asleep { on: key, since, .. } if key == on => Some((since, place)),
+                _ => None,
+            })
+            .collect();
+        asleep.sort_unstable();
+        for (_, place) in asleep.into_iter().take(most) {
+            if let Some(status) = self.threads.get_mut(place) {
+                *status = Status::Ready;
+            }
+        }
+    }
+
+    /// Every thread sleeps: move the clock to the earliest deadline one sleeps to and wake each
+    /// that sleeps to it.
+    fn pass_time(&mut self) {
+        let Some(next_ns) = self
+            .threads
+            .iter()
+            .filter_map(|status| match *status {
+                Status::Asleep { deadline_ns, .. } => deadline_ns,
+                _ => None,
+            })
+            .min()
+        else {
+            return;
+        };
+        self.now_ns = self.now_ns.max(next_ns);
+        let now_ns = self.now_ns;
+        for status in &mut self.threads {
+            if let Status::Asleep {
+                deadline_ns: Some(deadline),
+                ..
+            } = *status
+            {
+                if deadline <= now_ns {
+                    *status = Status::Ready;
+                }
+            }
+        }
+    }
+
+    /// Whose turn comes next, made the current thread: `continuing` is the thread at the point
+    /// when it could go on. `None` when the run is over: every thread ended, or it failed.
+    ///
+    /// A thread that `yields` waits by spinning on what another thread does: another ready thread
+    /// is chosen where there is one, the clock first moved on to the earliest deadline where every
+    /// other thread sleeps, and it goes on only where none is, which is no preemption. Without it a
+    /// spin that a preemption left waiting on a thread the bound no longer lets run would spin for
+    /// ever: the fair scheduling of Musuvathi and Qadeer ("Fair stateless model checking",
+    /// PLDI 2008), in which a thread that yields gives way to the threads it waits on.
+    fn choose(&mut self, continuing: Option<usize>, yields: bool) -> Option<usize> {
+        self.points += 1;
+        if self.points > POINTS {
+            self.fail(format!(
+                "a run passed {POINTS} points: a thread of it waits by reading the clock or a \
+                 word until it moves instead of sleeping until it is woken or yielding \
+                 (`crate::spin_loop`, `crate::yield_now`); the thread that passed the last \
+                 one:\n{}",
+                std::backtrace::Backtrace::force_capture()
+            ));
+            return None;
+        }
+        let mut options = self.ready();
+        if let Some(me) = continuing.filter(|_| yields) {
+            let others = |run: &Self| -> Vec<usize> {
+                run.ready()
+                    .into_iter()
+                    .filter(|&other| other != me)
+                    .collect()
+            };
+            let mut rest = others(self);
+            if rest.is_empty() {
+                self.pass_time();
+                rest = others(self);
+            }
+            if !rest.is_empty() {
+                options = rest;
+            }
+        }
+        if options.is_empty() {
+            self.pass_time();
+            options = self.ready();
+        }
+        if options.is_empty() {
+            if self
+                .threads
+                .iter()
+                .all(|status| matches!(status, Status::Ended))
+            {
+                self.outcome.get_or_insert(Outcome::Done);
+            } else {
+                let failure = self.deadlock();
+                self.fail(failure);
+            }
+            return None;
+        }
+        if let Some(at) = continuing.and_then(|me| options.iter().position(|&o| o == me)) {
+            let me = options.remove(at);
+            options.insert(0, me);
+        }
+        let chosen = if options.len() == 1 {
+            0
+        } else {
+            let at = self.decisions.len();
+            let reaching = self.current;
+            let drawn = self
+                .priorities
+                .as_mut()
+                .map(|priorities| priorities.pick(&options, at, reaching));
+            let chosen = match (drawn, self.replay.get(at)) {
+                (Some(chosen), _) => chosen,
+                (None, Some((chosen, offered))) if *offered == options => *chosen,
+                (None, Some((_, offered))) => {
+                    let failure = format!(
+                        "the scenario is not deterministic: at its choice {at} of thread a run \
+                         could run threads {options:?} where the run it replays could run \
+                         {offered:?}: something it reads differs between runs (a clock or a \
+                         number of the host, a map's order, a value its first run made)"
+                    );
+                    self.fail(failure);
+                    return None;
+                }
+                (None, None) => 0,
+            };
+            self.decisions.push(Decision {
+                options: options.clone(),
+                chosen,
+                continuing: continuing.filter(|me| options.first() == Some(me)),
+                preemptions_before: self.preemptions,
+            });
+            chosen
+        };
+        let next = *options.get(chosen)?;
+        if continuing.is_some_and(|me| me != next && options.first() == Some(&me)) {
+            self.preemptions += 1;
+        }
+        self.current = next;
+        Some(next)
+    }
+
+    /// What a deadlock is: each thread and what it sleeps on.
+    fn deadlock(&self) -> String {
+        let mut text =
+            String::from("deadlock: every thread of the run sleeps, none to a deadline:");
+        for (place, status) in self.threads.iter().enumerate() {
+            let thread = place + 1;
+            match *status {
+                Status::Asleep {
+                    on: Key::Word(at), ..
+                } => text.push_str(&format!(" thread {thread} on the word at {at:#x};")),
+                Status::Asleep {
+                    on: Key::End(other),
+                    ..
+                } => text.push_str(&format!(
+                    " thread {thread} on the end of thread {};",
+                    other + 1
+                )),
+                Status::Asleep {
+                    on: Key::Sleep(_), ..
+                } => text.push_str(&format!(" thread {thread} in a sleep;")),
+                Status::Ended => text.push_str(&format!(" thread {thread} ended;")),
+                Status::Ready => text.push_str(&format!(" thread {thread} ready;")),
+            }
+        }
+        text
+    }
+}
+
+/// The run under way, if one is.
+static RUN: Mutex<Option<Run>> = Mutex::new(None);
+/// What a thread of a run waits on for its turn, and the search for the run's end.
+static TURN: Condvar = Condvar::new();
+/// Held by a search for as long as it runs: one search at a time in a process.
+static SEARCHES: Mutex<()> = Mutex::new(());
+/// The number of the next run.
+static NEXT_RUN: AtomicU64 = AtomicU64::new(1);
+
+/// A thread of a run: the run's number and the thread's place in it.
+#[derive(Clone, Copy, Debug)]
+struct Member {
+    run: u64,
+    place: usize,
+}
+
+std::thread_local! {
+    static ME: Cell<Option<Member>> = const { Cell::new(None) };
+}
+
+/// The calling thread as a thread of a run, if it is one.
+fn member() -> Option<Member> {
+    ME.try_with(Cell::get).ok().flatten()
+}
+
+fn lock() -> MutexGuard<'static, Option<Run>> {
+    RUN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The run `me` is a thread of, while it is under way.
+fn run_of(guard: &mut Option<Run>, me: Member) -> Option<&mut Run> {
+    guard.as_mut().filter(|run| run.id == me.run)
+}
+
+/// Wait until it is `me`'s turn. A thread of a run that failed waits for good: what it would do
+/// next is not part of any schedule.
+fn wait_turn(
+    mut guard: MutexGuard<'static, Option<Run>>,
+    me: Member,
+) -> MutexGuard<'static, Option<Run>> {
+    loop {
+        if let Some(run) = guard.as_ref() {
+            if run.id == me.run && run.outcome.is_none() && run.current == me.place {
+                return guard;
+            }
+        }
+        guard = TURN.wait(guard).unwrap_or_else(PoisonError::into_inner);
+    }
+}
+
+/// A point where the checker may run another thread of the calling thread's run. Nothing on a
+/// thread that is not one.
+pub(crate) fn point() {
+    step(false);
+}
+
+/// A point where the calling thread of a run waits by spinning on what another does, and gives
+/// way to the others (`Run::choose`). Nothing on a thread that is not one.
+pub(crate) fn yield_point() {
+    step(true);
+}
+
+fn step(yields: bool) {
+    let Some(me) = member() else {
+        return;
+    };
+    let mut guard = lock();
+    let Some(run) = run_of(&mut guard, me) else {
+        return;
+    };
+    if run.choose(Some(me.place), yields) != Some(me.place) {
+        TURN.notify_all();
+        drop(wait_turn(guard, me));
+    }
+}
+
+/// Sleep `me` on `on` until woken or until the deadline `deadline` makes of the clock, unless
+/// `still` says, under the run's lock, that it no longer has to: the wait of a word on its value
+/// is atomic with every wake of it, as the host's wait on an address is.
+fn sleep_on(
+    me: Member,
+    on: Key,
+    deadline: impl FnOnce(u64) -> Option<u64>,
+    still: impl FnOnce(&Run) -> bool,
+) {
+    let mut guard = lock();
+    let Some(run) = run_of(&mut guard, me) else {
+        return;
+    };
+    let deadline_ns = deadline(run.now_ns);
+    if !still(run) || deadline_ns.is_some_and(|deadline| run.now_ns >= deadline) {
+        return;
+    }
+    let since = run.next_since;
+    run.next_since += 1;
+    if let Some(status) = run.threads.get_mut(me.place) {
+        *status = Status::Asleep {
+            on,
+            deadline_ns,
+            since,
+        };
+    }
+    let _ = run.choose(None, false);
+    TURN.notify_all();
+    drop(wait_turn(guard, me));
+}
+
+/// Wake at most `most` threads of the calling thread's run asleep on `on`. A wake from a thread
+/// outside a run wakes none of its threads: a run's threads never wait on one.
+fn wake(on: Key, most: usize) {
+    let Some(me) = member() else {
+        return;
+    };
+    if let Some(run) = run_of(&mut lock(), me) {
+        run.wake(on, most);
+    }
+}
+
+fn word_key(word: &AtomicU32) -> Key {
+    Key::Word(core::ptr::from_ref(word) as usize)
+}
+
+/// The body of `me` has returned: wake its joiners and hand the turn on.
+fn ended(me: Member) {
+    let mut guard = lock();
+    if let Some(run) = run_of(&mut guard, me) {
+        if let Some(status) = run.threads.get_mut(me.place) {
+            *status = Status::Ended;
+        }
+        run.wake(Key::End(me.place), usize::MAX);
+        let _ = run.choose(None, false);
+    }
+    TURN.notify_all();
+}
+
+/// The body of `me` panicked: the run fails with what it said.
+fn panicked(me: Member, payload: Box<dyn core::any::Any + Send>) {
+    let said = payload
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| String::from("a panic that said nothing"));
+    let mut guard = lock();
+    if let Some(run) = run_of(&mut guard, me) {
+        run.fail(format!("thread {} panicked: {said}", me.place + 1));
+    }
+    TURN.notify_all();
+}
+
+/// Start the host thread of `me`, named `name` where one is given, which waits for its turn, runs
+/// `body` and ends: the thread, or `None` where the host gave none.
+fn start(
+    me: Member,
+    name: Option<String>,
+    body: impl FnOnce() + Send + 'static,
+) -> Option<std::thread::JoinHandle<()>> {
+    let builder = std::thread::Builder::new().stack_size(STACK_BYTES);
+    let builder = match name {
+        Some(name) => builder.name(name),
+        None => builder,
+    };
+    builder
+        .spawn(move || {
+            ME.with(|cell| cell.set(Some(me)));
+            drop(wait_turn(lock(), me));
+            match std::panic::catch_unwind(AssertUnwindSafe(body)) {
+                Ok(()) => ended(me),
+                Err(payload) => panicked(me, payload),
+            }
+            ME.with(|cell| cell.set(None));
+        })
+        .ok()
+}
+
+/// The pointer a thread's start hands it, which the record it points at keeps valid until the
+/// thread has run (`crate::enter`'s contract).
+struct Arg(*mut c_void);
+
+// SAFETY: the record is reached from the started thread alone until it lets the record go
+// (`crate::ThreadRecord`'s `Sync`), as a pointer a host's thread start hands over is.
+unsafe impl Send for Arg {}
+
+/// Start a thread of `me`'s run that calls `crate::enter` with `arg`, and let it run first if
+/// the schedule says so: the thread and its number.
+///
+/// # Safety
+/// `arg` is what `crate::enter` is to be called with, valid until it has run.
+unsafe fn spawn_in_run(me: Member, arg: *mut c_void) -> Option<(usize, usize)> {
+    let place = {
+        let mut guard = lock();
+        let run = run_of(&mut guard, me)?;
+        run.add_thread()
+    };
+    let arg = Arg(arg);
+    let started = start(Member { run: me.run, place }, None, move || {
+        let arg = arg;
+        // SAFETY: `arg` is what this thread was started for (the caller's contract).
+        unsafe { crate::enter(arg.0) };
+    })
+    .is_some();
+    if !started {
+        if let Some(status) = run_of(&mut lock(), me).and_then(|run| run.threads.get_mut(place)) {
+            *status = Status::Ended;
+        }
+        return None;
+    }
+    point();
+    Some((place, place + 1))
+}
+
+/// Start `body` on a thread of `std`'s named `name` as a thread of the calling thread's run, and
+/// let it run first if the schedule says so: the thread and its place, or the host's refusal of
+/// one. `Err` hands `body` back on a thread of no run, which starts it as `std` does.
+#[cfg(feature = "std-thread")]
+pub(crate) fn spawn_named<F: FnOnce() + Send + 'static>(
+    name: &str,
+    body: F,
+) -> Result<std::io::Result<(std::thread::JoinHandle<()>, usize)>, F> {
+    let Some(me) = member() else {
+        return Err(body);
+    };
+    let place = {
+        let mut guard = lock();
+        let Some(run) = run_of(&mut guard, me) else {
+            return Err(body);
+        };
+        run.add_thread()
+    };
+    let Some(handle) = start(Member { run: me.run, place }, Some(name.to_string()), body) else {
+        if let Some(status) = run_of(&mut lock(), me).and_then(|run| run.threads.get_mut(place)) {
+            *status = Status::Ended;
+        }
+        return Ok(Err(std::io::Error::other("the host gave no thread")));
+    };
+    point();
+    Ok(Ok((handle, place)))
+}
+
+/// Wait, on a thread of a run, until the thread of the run at `place` has ended: a sleep of the
+/// model's that its end wakes. Nothing on a thread of no run.
+#[cfg(feature = "std-thread")]
+pub(crate) fn join_place(place: usize) {
+    if let Some(me) = member() {
+        sleep_on(
+            me,
+            Key::End(place),
+            |_| None,
+            |run| !matches!(run.threads.get(place), Some(Status::Ended) | None),
+        );
+    }
+}
+
+/// Whether the thread of the calling thread's run at `place` has ended, as the model says; `true`
+/// once the run is over.
+#[cfg(feature = "std-thread")]
+pub(crate) fn place_ended(place: usize) -> bool {
+    let Some(me) = member() else {
+        return true;
+    };
+    run_of(&mut lock(), me)
+        .is_none_or(|run| matches!(run.threads.get(place), Some(Status::Ended) | None))
+}
+
+/// Run the scenario once, replaying `replay`: the decisions the run made, and how it ended.
+fn execute(
+    scenario: &Arc<dyn Fn() + Sync + Send>,
+    replay: Vec<(usize, Vec<usize>)>,
+    priorities: Option<Priorities>,
+    stuck: Duration,
+) -> (Vec<Decision>, Result<(), String>) {
+    let id = NEXT_RUN.fetch_add(1, Ordering::Relaxed);
+    *lock() = Some(Run::new(id, replay, priorities));
+    let body = Arc::clone(scenario);
+    let first = Member { run: id, place: 0 };
+    if start(first, None, move || body()).is_none() {
+        let run = lock().take();
+        let decisions = run.map(|run| run.decisions).unwrap_or_default();
+        return (
+            decisions,
+            Err(String::from("the host gave the scenario no thread")),
+        );
+    }
+    let mut guard = lock();
+    let mut moved = (std::time::Instant::now(), None);
+    while let Some(run) = guard.as_mut() {
+        if run.outcome.is_some() {
+            break;
+        }
+        let progress = Some((run.points, run.decisions.len(), run.now_ns));
+        if progress != moved.1 {
+            moved = (std::time::Instant::now(), progress);
+        } else if moved.0.elapsed() >= stuck {
+            let current = run.current;
+            run.fail(format!(
+                "thread {current} ran {} ms of the host's time without reaching a point of the \
+                 model: it waits on what the model does not see (a lock, a sleep or a socket of \
+                 the host's)",
+                stuck.as_millis()
+            ));
+            break;
+        }
+        guard = TURN
+            .wait_timeout(guard, stuck)
+            .unwrap_or_else(PoisonError::into_inner)
+            .0;
+    }
+    let Some(run) = guard.take() else {
+        return (Vec::new(), Err(String::from("the run was lost")));
+    };
+    let outcome = match run.outcome {
+        Some(Outcome::Failed(failure)) => Err(failure),
+        _ => Ok(()),
+    };
+    (run.decisions, outcome)
+}
+
+/// The choices of a run as a failure names them: how many it made, and where it chose other than
+/// the first thread it could, with what.
+fn shown(decisions: &[Decision]) -> String {
+    let other: Vec<(usize, usize)> = decisions
+        .iter()
+        .enumerate()
+        .filter(|(_, decision)| decision.chosen != 0)
+        .map(|(at, decision)| (at, decision.chosen))
+        .collect();
+    format!(
+        "{} choices, of which these took other than the first thread offered, by place and \
+         option: {other:?}",
+        decisions.len()
+    )
+}
+
+/// The schedule the search runs next: the choices of `decisions` up to the last that has an
+/// alternative left within `preemptions`, that one changed to it. `None` once none has.
+fn next_schedule(decisions: &[Decision], preemptions: usize) -> Option<Vec<(usize, Vec<usize>)>> {
+    for (at, decision) in decisions.iter().enumerate().rev() {
+        for chosen in decision.chosen + 1..decision.options.len() {
+            let preempts = decision
+                .continuing
+                .is_some_and(|me| decision.options.get(chosen) != Some(&me));
+            if decision.preemptions_before + usize::from(preempts) <= preemptions {
+                let mut next: Vec<(usize, Vec<usize>)> = decisions
+                    .get(..at)?
+                    .iter()
+                    .map(|decision| (decision.chosen, decision.options.clone()))
+                    .collect();
+                next.push((chosen, decision.options.clone()));
+                return Some(next);
+            }
+        }
+    }
+    None
+}
+
+/// Run `scenario` under every schedule of its threads that switches away from a thread that could
+/// go on at most [`PREEMPTIONS`] times: a panic of any of its threads in any run, a deadlock among
+/// them, or a run that does not reproduce the schedule it replays fails the call, with the run that
+/// did. The scenario's threads are those it starts through this crate ([`crate::spawn_fn`]) and
+/// the one it runs on.
+///
+/// The scenario runs once first, alone: a value of the process that its first reach makes (a
+/// [`crate::OnceLock`], a pool's table) is then made before the search, so every run of the
+/// search starts from the same process.
+pub fn check(scenario: impl Fn() + Sync + Send + 'static) {
+    let _runs = check_with(Search::default(), scenario);
+}
+
+/// [`check`] within `search`: how many runs the search made, the first one apart, the sampled
+/// ones counted.
+pub fn check_with(search: Search, scenario: impl Fn() + Sync + Send + 'static) -> usize {
+    let _one = SEARCHES.lock().unwrap_or_else(PoisonError::into_inner);
+    let scenario: Arc<dyn Fn() + Sync + Send> = Arc::new(scenario);
+    let (first, outcome) = execute(&scenario, Vec::new(), None, search.stuck);
+    if let Err(failure) = outcome {
+        panic!("{failure} (the first run, which makes what the process makes once)");
+    }
+    let mut replay = Vec::new();
+    let mut searched = (!search.bounded).then_some(0);
+    let mut span = first.len();
+    for run in (1..=search.runs).take_while(|_| search.bounded) {
+        let (decisions, outcome) = execute(&scenario, replay, None, search.stuck);
+        if let Err(failure) = outcome {
+            panic!("{failure} (run {run} of the search, {})", shown(&decisions));
+        }
+        span = span.max(decisions.len());
+        match next_schedule(&decisions, search.preemptions) {
+            Some(next) => replay = next,
+            None => {
+                searched = Some(run);
+                break;
+            }
+        }
+    }
+    let Some(searched) = searched else {
+        panic!(
+            "the search did not end within {} runs: the scenario has more schedules than its \
+             search may make, so it has fewer threads or steps to give, or a search that says \
+             how many",
+            search.runs
+        );
+    };
+    let Some(sampled) = search.sampled else {
+        return searched;
+    };
+    for drawn in 0..sampled.runs {
+        let mut state = sampled.seed ^ u64::try_from(drawn).unwrap_or(u64::MAX);
+        let seed = split_mix(&mut state);
+        let priorities = Priorities::new(seed, sampled.depth, span);
+        let (decisions, outcome) = execute(&scenario, Vec::new(), Some(priorities), search.stuck);
+        if let Err(failure) = outcome {
+            panic!(
+                "{failure} (sampled run {drawn} of the seed {:#x} at depth {}, {})",
+                sampled.seed,
+                sampled.depth,
+                shown(&decisions)
+            );
+        }
+        span = span.max(decisions.len());
+    }
+    searched + sampled.runs
+}
+
+/// A point where the checker may run another thread, for a test's own step between two reads or
+/// writes that it means to be taken apart.
+pub fn switch_point() {
+    point();
+}
+
+/// The clock of the calling thread's run, or the host's monotonic clock on a thread of none: what
+/// [`crate::monotonic_ns`] reads.
+pub fn now_ns() -> u64 {
+    hooked::monotonic_ns()
+}
+
+/// The host's calls a thread of no run makes and the model's a thread of a run makes: what the
+/// crate reaches as `sys` in a build with the model checker.
+pub(crate) mod hooked {
+    use super::{host, member, sleep_on, word_key, AtomicU32, Key, Member, Ordering, Status};
+
+    pub(crate) use super::host::{env_var, map_pages, page_bytes, resident_bytes, unmap_pages};
+
+    /// The clock of `me`'s run, while it is under way.
+    fn run_now(me: Member) -> Option<u64> {
+        super::run_of(&mut super::lock(), me).map(|run| run.now_ns)
+    }
+
+    pub(crate) fn wait(word: &AtomicU32, expected: u32, deadline_ns: Option<u64>) {
+        match member() {
+            Some(me) => sleep_on(
+                me,
+                word_key(word),
+                |_| deadline_ns,
+                |_| word.load(Ordering::Relaxed) == expected,
+            ),
+            None => host::wait(word, expected, deadline_ns),
+        }
+    }
+
+    pub(crate) fn wake_one(word: &AtomicU32) {
+        host::wake_one(word);
+        super::wake(word_key(word), 1);
+    }
+
+    pub(crate) fn wake_all(word: &AtomicU32) {
+        host::wake_all(word);
+        super::wake(word_key(word), usize::MAX);
+    }
+
+    pub(crate) fn wall_clock() -> Option<(u64, u32)> {
+        let Some(now_ns) = member().and_then(run_now) else {
+            return host::wall_clock();
+        };
+        let since = now_ns.saturating_sub(super::START_NS);
+        let nanos = u32::try_from(since % 1_000_000_000).ok()?;
+        Some((
+            super::WALL_START_SECS.saturating_add(since / 1_000_000_000),
+            nanos,
+        ))
+    }
+
+    pub(crate) fn monotonic_ns() -> u64 {
+        member()
+            .and_then(run_now)
+            .unwrap_or_else(host::monotonic_ns)
+    }
+
+    /// A thread the host started, or one of a run.
+    #[derive(Clone, Copy)]
+    pub(crate) enum Thread {
+        Host(host::Thread),
+        Model(usize),
+    }
+
+    /// # Safety
+    /// `arg` is what `crate::enter` is to be called with, valid until it has run.
+    pub(crate) unsafe fn spawn(arg: *mut core::ffi::c_void) -> Option<(Thread, usize)> {
+        match member() {
+            // SAFETY: the caller's contract.
+            Some(me) => unsafe { super::spawn_in_run(me, arg) }
+                .map(|(place, id)| (Thread::Model(place), id)),
+            // SAFETY: the caller's contract.
+            None => unsafe { host::spawn(arg) }.map(|(thread, id)| (Thread::Host(thread), id)),
+        }
+    }
+
+    pub(crate) fn current_thread() -> usize {
+        member().map_or_else(host::current_thread, |me| me.place + 1)
+    }
+
+    /// # Safety
+    /// `thread` is a started thread that nothing has joined or detached.
+    pub(crate) unsafe fn join(thread: Thread) {
+        match thread {
+            // SAFETY: the caller's contract.
+            Thread::Host(thread) => unsafe { host::join(thread) },
+            Thread::Model(place) => {
+                if let Some(me) = member() {
+                    sleep_on(
+                        me,
+                        Key::End(place),
+                        |_| None,
+                        |run| !matches!(run.threads.get(place), Some(Status::Ended) | None),
+                    );
+                }
+            }
+        }
+    }
+
+    /// # Safety
+    /// As [`join`].
+    pub(crate) unsafe fn detach(thread: Thread) {
+        if let Thread::Host(thread) = thread {
+            // SAFETY: the caller's contract.
+            unsafe { host::detach(thread) };
+        }
+    }
+
+    pub(crate) fn sleep_ms(ms: u64) {
+        if member().is_none() {
+            host::sleep_ms(ms);
+            return;
+        }
+        sleep_us(ms.saturating_mul(1_000));
+    }
+
+    /// A sleep of the model's clock on a thread of a run, a point where another may run even when
+    /// `us` is zero; the host's sleep on any other.
+    pub(crate) fn sleep_us(us: u64) {
+        let Some(me) = member() else {
+            host::sleep_us(us);
+            return;
+        };
+        super::point();
+        sleep_on(
+            me,
+            Key::Sleep(me.place),
+            |now_ns| Some(now_ns.saturating_add(us.saturating_mul(1_000))),
+            |_| true,
+        );
+    }
+
+    /// A yield of the model's on a thread of a run (`super::yield_point`), the host's on any other.
+    pub(crate) fn yield_now() {
+        if member().is_some() {
+            super::yield_point();
+        } else {
+            host::yield_now();
+        }
+    }
+
+    /// One CPU on a thread of a run, so a team made as wide as the CPUs is one thread there.
+    pub(crate) fn cpus_allowed() -> Option<usize> {
+        if member().is_some() {
+            Some(1)
+        } else {
+            host::cpus_allowed()
+        }
+    }
+}

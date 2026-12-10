@@ -20,8 +20,10 @@
 //! Counted at ingest, as the other per-flow facts are, so a retention ceiling
 //! does not move them.
 
+use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
+use crate::capture_time::TsResolution;
 use crate::link::{Checksums, IpFacts, TransportChecksum};
 
 /// How many distinct VLAN ids, and how many interfaces, one direction keeps.
@@ -113,7 +115,7 @@ impl HalfFacts {
             self.vlans.observe(u32::from(vlan));
         }
         if let Some(interface) = ip.interface {
-            self.interfaces.observe(interface);
+            self.interfaces.observe(interface.id);
         }
         self.ip_checksum[match checksums.ip {
             Some(true) => 0,
@@ -135,21 +137,132 @@ impl HalfFacts {
     }
 }
 
+/// THE INTERFACE ONE PACKET WAS READ OFF, as the capture names it: the
+/// section and the id within it (ids restart in each pcapng section), and the
+/// resolution of the clock that stamped the packet there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PacketInterface {
+    /// The section, counted from 0 as [`crate::CapturedFrame::section`] counts.
+    pub section: u32,
+    /// The interface id within the section.
+    pub id: u32,
+    /// The resolution of the interface's clock.
+    pub resolution: TsResolution,
+}
+
+/// THE INTERFACE EACH PACKET OF ONE DIRECTION WAS READ OFF, by packet number:
+/// the packet each stretch of packets read off one interface begins at, a
+/// stretch ending where the next begins. A direction read off one interface
+/// holds one entry however long it runs, and one read off two in turn holds an
+/// entry for each turn.
+///
+/// Asked only about packets the direction was read off: a number between two
+/// of them, which belongs to another flow or another direction, reads as the
+/// stretch before it, and is never asked.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InterfaceRuns {
+    /// `(first packet, interface)` of each stretch, in packet order.
+    runs: VecDeque<(u64, PacketInterface)>,
+}
+
+impl InterfaceRuns {
+    /// The packet `packet` was read off `interface`. A packet earlier than
+    /// one already noted (a caller that numbers packets out of order) splits
+    /// the stretch it falls in, so the packets after it keep their interface.
+    fn note(&mut self, packet: u64, interface: PacketInterface) {
+        let at = self.runs.partition_point(|(from, _)| *from <= packet);
+        let before = at.checked_sub(1).map(|i| self.runs[i]);
+        match before {
+            Some((_, held)) if held == interface => {}
+            Some((from, held)) => {
+                let after = packet.saturating_add(1);
+                if self.runs.get(at).is_some_and(|(next, _)| *next > after) {
+                    self.runs.insert(at, (after, held));
+                }
+                if from == packet {
+                    self.runs[at - 1].1 = interface;
+                } else {
+                    self.runs.insert(at, (packet, interface));
+                }
+            }
+            None => self.runs.insert(at, (packet, interface)),
+        }
+    }
+
+    /// The interface the packet `packet` was read off, or `None` for a packet
+    /// before every stretch held (never noted, or let go of).
+    pub fn at(&self, packet: u64) -> Option<PacketInterface> {
+        let at = self.runs.partition_point(|(from, _)| *from <= packet);
+        Some(self.runs.get(at.checked_sub(1)?)?.1)
+    }
+
+    /// Let go of the stretches that end before packet `packet`, keeping the
+    /// one it is in.
+    fn release_before(&mut self, packet: u64) {
+        while self.runs.get(1).is_some_and(|(from, _)| *from <= packet) {
+            let _ = self.runs.pop_front();
+        }
+    }
+
+    /// Bytes the stretches hold on the heap.
+    fn allocated_bytes(&self) -> usize {
+        wz_session_core::heap_account::vec_deque_bytes(&self.runs)
+    }
+}
+
 /// Both directions of a flow, `A` then `B`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FlowFacts {
     halves: [HalfFacts; 2],
+    /// The interface each packet of each direction was read off, `A` then
+    /// `B`: what a row's `first_byte` names and a selector's `iface` term
+    /// reads, by the packet the row's first byte came in.
+    read_off: [InterfaceRuns; 2],
 }
 
 impl FlowFacts {
-    /// One packet of the flow, travelling `a_to_b` or not.
-    pub fn observe(&mut self, a_to_b: bool, ip: &IpFacts, checksums: &Checksums, rst: bool) {
-        self.halves[usize::from(!a_to_b)].observe(ip, checksums, rst);
+    /// One packet of the flow, the packet numbered `packet`, travelling
+    /// `a_to_b` or not.
+    pub fn observe(
+        &mut self,
+        a_to_b: bool,
+        packet: u64,
+        ip: &IpFacts,
+        checksums: &Checksums,
+        rst: bool,
+    ) {
+        let direction = usize::from(!a_to_b);
+        self.halves[direction].observe(ip, checksums, rst);
+        if let Some(interface) = ip.interface {
+            self.read_off[direction].note(packet, interface);
+        }
     }
 
     /// Direction `A`'s facts, then `B`'s.
     pub fn halves(&self) -> &[HalfFacts; 2] {
         &self.halves
+    }
+
+    /// The interface each packet of direction `A`, then `B`, was read off.
+    pub fn read_off(&self) -> &[InterfaceRuns; 2] {
+        &self.read_off
+    }
+
+    /// Let go of what is kept of the interfaces of the packets numbered below
+    /// `packet`, as a release of the flow's packets lets go of the rest.
+    pub(crate) fn release_before(&mut self, packet: u64) {
+        for runs in &mut self.read_off {
+            runs.release_before(packet);
+        }
+    }
+
+    /// Bytes the facts hold on the heap that grow with the packets: the
+    /// stretches of interfaces.
+    pub(crate) fn allocated_bytes(&self) -> usize {
+        self.read_off
+            .iter()
+            .map(InterfaceRuns::allocated_bytes)
+            .sum()
     }
 }
 
@@ -167,8 +280,17 @@ mod tests {
             ttl: Some(ttl),
             stated_len: Some(len),
             vlan,
-            interface: Some(interface),
+            interface: Some(on(0, interface)),
             reassembled: false,
+        }
+    }
+
+    /// Interface `id` of section `section`, on a microsecond clock.
+    fn on(section: u32, id: u32) -> PacketInterface {
+        PacketInterface {
+            section,
+            id,
+            resolution: TsResolution::MICROS,
         }
     }
 
@@ -184,15 +306,16 @@ mod tests {
     fn a_direction_keeps_its_ranges_ids_verdicts_and_counts() {
         let mut f = FlowFacts::default();
         let ok = checks(Some(true), Some(TransportChecksum::Valid));
-        f.observe(true, &facts(64, Some(10), 0, 100), &ok, false);
-        f.observe(true, &facts(63, Some(10), 1, 9000), &ok, false);
+        f.observe(true, 0, &facts(64, Some(10), 0, 100), &ok, false);
+        f.observe(true, 1, &facts(63, Some(10), 1, 9000), &ok, false);
         f.observe(
             true,
+            2,
             &facts(250, None, 0, 40),
             &checks(Some(false), Some(TransportChecksum::Partial)),
             true,
         );
-        f.observe(false, &IpFacts::default(), &checks(None, None), false);
+        f.observe(false, 3, &IpFacts::default(), &checks(None, None), false);
         let [a, b] = f.halves();
         assert_eq!(a.packets, 3);
         assert_eq!(a.ttl, Some(Range { min: 63, max: 250 }));
@@ -216,11 +339,86 @@ mod tests {
         let mut f = FlowFacts::default();
         let none = checks(None, None);
         for vlan in 0..(IDS_HELD as u16 + 2) {
-            f.observe(true, &facts(1, Some(vlan), 0, 1), &none, false);
+            f.observe(
+                true,
+                u64::from(vlan),
+                &facts(1, Some(vlan), 0, 1),
+                &none,
+                false,
+            );
         }
         assert_eq!(f.halves()[0].vlans.held.len(), IDS_HELD);
         assert!(f.halves()[0].vlans.more);
         assert!(!f.halves()[0].interfaces.more);
+    }
+
+    /// Each packet is read back off the interface it was observed on, by its
+    /// own number and in its own direction, a section apart from another
+    /// section's interface of the same id.
+    #[test]
+    fn each_packet_keeps_the_interface_it_was_read_off() {
+        let mut f = FlowFacts::default();
+        let none = checks(None, None);
+        let read = |section, id| IpFacts {
+            interface: Some(on(section, id)),
+            ..IpFacts::default()
+        };
+        // Direction A alternates eth0 and eth1 of section 0; direction B is
+        // read off id 0 of section 1.
+        for (packet, a_to_b, section, id) in [
+            (0, true, 0, 0),
+            (1, true, 0, 1),
+            (2, false, 1, 0),
+            (3, true, 0, 0),
+            (4, true, 0, 0),
+            (5, true, 0, 1),
+        ] {
+            f.observe(a_to_b, packet, &read(section, id), &none, false);
+        }
+        let [a, b] = f.read_off();
+        let ids: Vec<Option<(u32, u32)>> = [0, 1, 3, 4, 5]
+            .into_iter()
+            .map(|p| a.at(p).map(|i| (i.section, i.id)))
+            .collect();
+        assert_eq!(
+            ids,
+            alloc::vec![
+                Some((0, 0)),
+                Some((0, 1)),
+                Some((0, 0)),
+                Some((0, 0)),
+                Some((0, 1))
+            ]
+        );
+        assert_eq!(a.runs.len(), 4, "a stretch for each turn: {a:?}");
+        assert_eq!(b.at(2), Some(on(1, 0)));
+        assert_eq!(b.at(1), None, "before the direction's first packet");
+        // A packet read without an interface adds none.
+        f.observe(true, 6, &IpFacts::default(), &none, false);
+        assert_eq!(f.read_off()[0].runs.len(), 4);
+    }
+
+    /// A packet numbered before one already noted takes its own interface and
+    /// leaves the packets after it theirs, and a release keeps the stretch the
+    /// first kept packet is in.
+    #[test]
+    fn a_packet_out_of_order_splits_its_stretch_and_a_release_keeps_the_live_one() {
+        let mut runs = InterfaceRuns::default();
+        runs.note(10, on(0, 0));
+        runs.note(20, on(0, 1));
+        runs.note(14, on(0, 1));
+        assert_eq!(runs.at(12), Some(on(0, 0)));
+        assert_eq!(runs.at(14), Some(on(0, 1)));
+        assert_eq!(runs.at(15), Some(on(0, 0)), "the stretch it split goes on");
+        assert_eq!(runs.at(20), Some(on(0, 1)));
+        runs.note(9, on(1, 0));
+        assert_eq!(runs.at(9), Some(on(1, 0)));
+        assert_eq!(runs.at(10), Some(on(0, 0)));
+        runs.release_before(15);
+        assert_eq!(runs.at(14), None, "let go of");
+        assert_eq!(runs.at(15), Some(on(0, 0)));
+        assert_eq!(runs.at(20), Some(on(0, 1)));
+        assert_eq!(runs.runs.len(), 2);
     }
 
     /// One option: code, length, value padded to four.

@@ -30,6 +30,7 @@ use std::ffi::c_char;
 use crate::abi::{z_loaned_string_t, z_moved_string_t, z_owned_string_t, z_view_string_t, Handle};
 use crate::ffi::{guard_val, guarded};
 use crate::result::{ZResult, Z_OK};
+use wz_session_core::bounded::{push_heap_bytes, CapacityFull};
 
 /// Build an OWNED string from bytes, taking a copy the caller then owns.
 ///
@@ -47,6 +48,22 @@ pub(crate) fn owned_string_from(bytes: &[u8]) -> z_owned_string_t {
         owned: Box::into_raw(boxed) as Handle,
         _pad: 0,
     }
+}
+
+/// An OWNED string that takes `text` as its buffer, or the refusal of the heap when it has no
+/// room for the trailing NUL [`owned_string_from`] appends too.
+pub(crate) fn owned_string_of(text: String) -> Result<z_owned_string_t, CapacityFull<()>> {
+    let mut buf = text.into_bytes();
+    let len = buf.len();
+    push_heap_bytes(&mut buf, &[0])?;
+    let boxed = Box::new(buf);
+    let ptr = boxed.as_ptr();
+    Ok(z_owned_string_t {
+        ptr,
+        len,
+        owned: Box::into_raw(boxed) as Handle,
+        _pad: 0,
+    })
 }
 
 /// Build a VIEW string borrowing `text`, which must outlive every use of it.

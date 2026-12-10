@@ -63,7 +63,9 @@ use crate::erased_socket::{DatagramSide, ErasedSocket, HoldsSocket, PlacedSocket
 use crate::link_storage::{RxRegion, TxRegion};
 #[cfg(test)]
 use crate::session_drive::Locator;
-use crate::session_drive::{IpLocator, LinkProto, PostedRead, LONGEST_IP_LOCATOR_LEN};
+use crate::session_drive::{
+    IpLocator, LinkProto, PostedRead, LONGEST_IPV4_LOCATOR_LEN, LONGEST_IP_LOCATOR_LEN,
+};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::{LinkWaits, NoWaits, WaitOn};
 // The traits the docs name: a flow answers them through the link body it is a variant of.
@@ -576,9 +578,17 @@ fn ends_fit_within(
 
 /// Whether a datagram link over `socket` to `peer` names both its ends in the rows of the build
 /// ([`ends_fit`]), asked of what the link is made of before it is made; `true` while the peer is
-/// not known yet (an accepting link, which takes a peer only when its ends fit).
+/// not known yet (an accepting link, which takes a peer only when its ends fit). A socket of a stack
+/// without IPv6 ([`DatagramSocket::IPV6`]) has IPv4 ends alone, which every bound a build admits
+/// holds, so its answer writes no end to measure it.
 pub fn datagram_ends_fit<S: DatagramSocket>(socket: &S, peer: Option<SocketAddr>) -> bool {
     match peer {
+        Some(peer) if !S::IPV6 => {
+            socket.local().is_ipv4()
+                && peer.is_ipv4()
+                && wz_session_core::link::LinkEndpoints::BOUND
+                    .is_none_or(|bound| bound >= LONGEST_IPV4_LOCATOR_LEN)
+        }
         Some(peer) => ends_fit(LinkProto::Udp, socket.local(), peer),
         None => true,
     }

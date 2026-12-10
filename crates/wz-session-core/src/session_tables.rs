@@ -101,6 +101,7 @@ use crate::slot_map::{
 };
 use crate::wire_id::{EntityId, ExprId, InterestId, RequestId, SNAPSHOT_INTERESTS};
 use crate::wire_key::MappedId;
+use told::{Quota, ToldTable};
 
 /// The markers that keep one table's handles from being taken by another.
 pub mod kind {
@@ -511,6 +512,9 @@ pub trait RowCallbacks {
     type FilterPresence: Presence;
     /// Whether the tables keep pending gets at all.
     type GetPresence: Presence;
+    /// What the tables keep of each face's peer's view of the declarations, and the retractions
+    /// owed ([`told::ToldState`]): of no bytes ([`told::Untold`]) where no writer reads it.
+    type Told<K>: told::ToldState<K>;
     /// The column of a pending get's row naming the faces its legs are owed a Final by
     /// ([`crate::get_legs::OwedLegs`], a bit for each place of the engine's face table): of no
     /// word for tables that hold no get's legs.
@@ -1896,6 +1900,48 @@ impl FilterOwner {
             #[cfg(any(feature = "key-matching-listener", feature = "declaration-aggregation"))]
             _ => false,
         }
+    }
+}
+
+impl Quota {
+    /// The bound an entity of `kind`, a history cache's queryable with `cache`, counts under.
+    fn of_entity(kind: ListenerKind, cache: bool) -> Self {
+        match kind {
+            ListenerKind::Samples => Self::Subscribers,
+            ListenerKind::Tokens => Self::LivelinessSubscribers,
+            ListenerKind::Token => Self::Tokens,
+            ListenerKind::Queries if cache => Self::HistoryQueryables,
+            ListenerKind::Queries => Self::Queryables,
+            ListenerKind::Matching => Self::MatchingListeners,
+            #[cfg(feature = "declaration-aggregation")]
+            ListenerKind::Aggregate => Self::Aggregates,
+        }
+    }
+
+    /// The bound a write filter of `plane` declared for `owner` counts under, as
+    /// [`FilterOwner::bound_with`] and the plane's kind hold its filters together.
+    fn of_filter(plane: Plane, owner: FilterOwner) -> Self {
+        match (owner, plane) {
+            (FilterOwner::Entity, Plane::Subscribers) => Self::Publishers,
+            (FilterOwner::Entity, Plane::Queryables { .. }) => Self::Queriers,
+            #[cfg(feature = "key-matching-listener")]
+            (FilterOwner::KeyListener { .. }, _) => Self::KeyListeners,
+            #[cfg(feature = "declaration-aggregation")]
+            (FilterOwner::Aggregate, _) => Self::AggregateFilters,
+        }
+    }
+}
+
+/// Whether a row finds room under a bound of `bound` rows, `held` of them standing and `kept`
+/// slots kept past rows that went until their retractions are told: refused as waiting on those
+/// retractions where the standing rows alone leave room, as full where they do not.
+fn quota_room(held: usize, kept: usize, bound: usize) -> Result<(), RegisterError> {
+    if held.saturating_add(kept) < bound {
+        Ok(())
+    } else if held < bound {
+        Err(RegisterError::RetractionsOwed)
+    } else {
+        Err(RegisterError::TableFull)
     }
 }
 
@@ -3722,6 +3768,9 @@ pub struct GetBegun {
 
 /// The session's one table set. See the module.
 pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
+    /// What each face's peer was told of the declarations, and the retractions owed
+    /// ([`told::ToldState`]): first, so its debts' keys go before the key arena does.
+    told: F::Told<P::Key>,
     keys: P::Keys,
     /// The entity ids handed out.
     next_entity: EntityIds,
@@ -3949,6 +3998,8 @@ pub type HeldKeyexprs = (Option<KeyexprHandle>, Option<KeyexprHandle>);
 /// reads a place ([`ReplayRank`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyexprGone {
+    /// The row it held, which is gone: what the faces it was told to are read by.
+    pub handle: KeyexprHandle,
     /// The id its retraction names.
     pub id: ExprId,
     /// The links it was told to.
@@ -3980,6 +4031,7 @@ fn release_keyexpr<P: Storage>(
         return None;
     }
     let gone = KeyexprGone {
+        handle,
         id: row.id(),
         links: row.links(),
         rank,
@@ -4229,14 +4281,14 @@ impl<'a, P: Storage> Declaring<'a, P> {
         text: &str,
         form: KeyForm,
     ) -> Result<EntityPlace<'a, K, R, P>, RegisterError> {
-        self.admit_if(true, table, lend, text, form)
+        self.admit_if(Ok(()), table, lend, text, form)
     }
 
     /// [`Self::admit`] into a table that holds rows of several kinds, where the entity's kind has
-    /// room under its own bound only when `room`.
+    /// room under its own bound only when `room` says so, refused otherwise as `room` says.
     fn admit_if<K, R, const N: usize>(
         self,
-        room: bool,
+        room: Result<(), RegisterError>,
         table: &'a mut SlotMap<K, R, N, P>,
         lend: SlotsLend<R, N, P>,
         text: &str,
@@ -4247,14 +4299,11 @@ impl<'a, P: Storage> Declaring<'a, P> {
             keyexprs,
             next_entity,
         } = self;
-        let admitted = admit_key::<P>(
-            keys,
-            keyexprs,
-            next_entity.as_deref(),
-            room && !table.is_full(),
-            text,
-            form,
-        )?;
+        room?;
+        if table.is_full() {
+            return Err(RegisterError::TableFull);
+        }
+        let admitted = admit_key::<P>(keys, keyexprs, next_entity.as_deref(), text, form)?;
         // A table that has no slot after all (a growable one that could not grow) refuses as a
         // full one; the key is let go of here, and nothing was held or numbered.
         let vacant = table.vacant_in(lend).ok_or(RegisterError::TableFull)?;
@@ -4303,13 +4352,9 @@ fn admit_key<'a, P: Storage>(
     keys: &P::Keys,
     keyexprs: KeyexprsRef<'a, P>,
     next_entity: Option<&EntityIds>,
-    room: bool,
     text: &str,
     form: KeyForm,
 ) -> Result<KeyAdmitted<'a, P::Key>, RegisterError> {
-    if !room {
-        return Err(RegisterError::TableFull);
-    }
     let found = |handle: KeyexprHandle, row: &'a KeyexprRow<P::Key, P::KeyLen>| FoundDeclaration {
         handle,
         count: row.head.count(),
@@ -4639,6 +4684,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// subscribers' receive match cache `memo`.
     fn of(keys: P::Keys, memo: MatchMemo<P>) -> Self {
         Self {
+            told: Default::default(),
             keys,
             next_entity: EntityIds::default(),
             next_expr: 1,
@@ -4803,39 +4849,62 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
+    /// Whether a row of `kind`, a history cache's queryable with `cache`, finds room in the one
+    /// table of entities: under its kind's own bound ([`Self::subscriber_kind_room`]), then
+    /// under the table's rows ([`Self::table_room`]).
+    fn entity_room(&self, kind: ListenerKind, cache: bool) -> Result<(), RegisterError> {
+        self.subscriber_kind_room(kind, cache)?;
+        self.table_room(ToldTable::Entities, self.subscribers.is_full())
+    }
+
     /// Whether a row of `kind` is under its own bound in the one table of entities: the rows of
-    /// its kind it holds are fewer than the bound the session's open gave. Tables that keep no row
-    /// of a kind besides the subscribers' hold subscribers alone, under the table's own rows.
-    fn subscriber_kind_has_room(&self, kind: ListenerKind, cache: bool) -> bool {
+    /// its kind it holds, with the slots kept past those of its kind that went until their
+    /// retractions are told, are fewer than the bound the session's open gave. Tables that keep no
+    /// row of a kind besides the subscribers' hold subscribers alone, under the table's own rows.
+    fn subscriber_kind_room(&self, kind: ListenerKind, cache: bool) -> Result<(), RegisterError> {
         if !Self::keeps(kind) {
-            return false;
+            return Err(RegisterError::TableFull);
         }
         if !Self::OTHER_ROWS {
-            return true;
+            return Ok(());
         }
         let bound = self.subscriber_bounds.of_kind(kind);
         if kind == ListenerKind::Queries {
-            return self.queryables_have_room(bound, cache);
+            return self.queryables_room(bound, cache);
         }
         let held = self
             .entity_rows()
             .filter(|(_, row)| row.callback.kind() == kind)
             .count();
-        held < bound
+        let kept = self.kept_under(ToldTable::Entities, Quota::of_entity(kind, cache));
+        quota_room(held, kept, bound)
     }
 
     /// Whether a queryable, a history cache's with `cache`, has a row: a cache's takes one of the
     /// share of rows kept for caches while one is free there; past it, and for an application's,
     /// the queryables of the common rows, `MAX_QUERYABLES` (`bound`), are an application's and
     /// every cache's past the share. The rows the open kept for caches are never an application's,
-    /// so a lowered share leaves those it no longer covers idle rather than lend them to it.
-    fn queryables_have_room(&self, bound: usize, cache: bool) -> bool {
+    /// so a lowered share leaves those it no longer covers idle rather than lend them to it. A
+    /// queryable's slot kept until its retraction is told counts as the queryable did.
+    fn queryables_room(&self, bound: usize, cache: bool) -> Result<(), RegisterError> {
         let (_, share) = self.subscriber_bounds.history();
         let (caches, applications) = self.queryables_held();
-        if cache && caches < share {
-            return true;
+        let room = |caches: usize, applications: usize| {
+            (cache && caches < share)
+                || applications.saturating_add(caches.saturating_sub(share)) < bound
+        };
+        let kept_caches = self.kept_under(ToldTable::Entities, Quota::HistoryQueryables);
+        let kept_applications = self.kept_under(ToldTable::Entities, Quota::Queryables);
+        if room(
+            caches.saturating_add(kept_caches),
+            applications.saturating_add(kept_applications),
+        ) {
+            Ok(())
+        } else if room(caches, applications) {
+            Err(RegisterError::RetractionsOwed)
+        } else {
+            Err(RegisterError::TableFull)
         }
-        applications.saturating_add(caches.saturating_sub(share)) < bound
     }
 
     /// The queryables the one table of entities holds: the history caches', and the
@@ -4905,10 +4974,34 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if withdrawn {
             self.published.withdrawn(handle.place());
         }
+        // The table its retraction is told as, and the bound its kept slot counts under, read while
+        // the row stands.
+        let table = self.subscriber(handle).map(|row| {
+            let kind = row.callback.kind();
+            (
+                DeclaredTable::of_listener(kind),
+                Quota::of_entity(kind, row.history),
+            )
+        });
         // The answer is handed back as it was made, so it is built once, in the caller's place.
         let rules = self.keyexpr_rules;
         let (entities, keyexprs) = self.entities_and_keyexprs();
         let undeclared = undeclare_retracted::<_, _, P, _>(entities, keyexprs, handle, rules, into);
+        if let (Some(undeclared), Some((table, quota))) = (&undeclared, table) {
+            // The entity's retraction is owed before those of the declarations its key was named
+            // by, which its going let go of.
+            let row = DeclaredRow {
+                table,
+                row: handle.to_bits(),
+            };
+            self.owe_retraction(row, undeclared.id, quota);
+            for gone in [&undeclared.keyexpr, &undeclared.named]
+                .into_iter()
+                .flatten()
+            {
+                self.owe_keyexpr_retraction(gone);
+            }
+        }
         if undeclared.is_some() {
             self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
             self.declared_epoch = self.declared_epoch.wrapping_add(1);
@@ -5035,9 +5128,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             Some((_, _, Err(RowHoldRefused::Full))) => return Err(RegisterError::TableFull),
             Some((_, _, Err(RowHoldRefused::Released))) | None => {}
         }
-        if self.keyexprs.is_full() {
-            return Err(RegisterError::TableFull);
-        }
+        self.table_room(ToldTable::Keyexprs, self.keyexprs.is_full())?;
         // A key longer than its row can state is refused as one longer than a row keeps.
         let key_len =
             <P::KeyLen as KeyLength>::of(key.len()).ok_or(RegisterError::KeyexprTooLong)?;
@@ -5073,9 +5164,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             retire_at_close: false,
             ..self.keyexpr_rules
         };
-        release_keyexpr::<P>(self.keyexprs_mut(), handle, rules)
-            .filter(|gone| gone.told)
-            .map(|gone| gone.id)
+        let gone = release_keyexpr::<P>(self.keyexprs_mut(), handle, rules)?;
+        self.owe_keyexpr_retraction(&gone);
+        gone.told.then_some(gone.id)
     }
 
     /// Let go of one hold of the declaration `handle` names, as its holder does: what its
@@ -5084,7 +5175,19 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// nothing is answered.
     pub fn let_go_of_keyexpr(&mut self, handle: KeyexprHandle) -> Option<KeyexprGone> {
         let rules = self.keyexpr_rules;
-        release_keyexpr::<P>(self.keyexprs_mut(), handle, rules)
+        let gone = release_keyexpr::<P>(self.keyexprs_mut(), handle, rules)?;
+        self.owe_keyexpr_retraction(&gone);
+        Some(gone)
+    }
+
+    /// The key expression declaration `gone` went: its retraction is owed to the faces it was
+    /// told to ([`Self::owe_retraction`]).
+    fn owe_keyexpr_retraction(&mut self, gone: &KeyexprGone) {
+        self.owe_retraction(
+            DeclaredRow::of(gone.handle),
+            EntityId::from(gone.id),
+            Quota::Table,
+        );
     }
 
     /// State what the session's policies say of its declarations' life on the wire
@@ -5136,12 +5239,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let entry = keyexprs.into_entry(handle)?;
         let row = entry.get()?;
         let gone = KeyexprGone {
+            handle,
             id: row.id(),
             links: row.links(),
             rank,
             told: true,
         };
         let _ = entry.discard();
+        self.owe_keyexpr_retraction(&gone);
         Some(gone)
     }
 
@@ -5175,6 +5280,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // gives its own back to the table, which finds the row gone.
         row.head.count().retract(handle);
         let _ = entry.discard();
+        if let Some(id) = id {
+            self.owe_retraction(DeclaredRow::of(handle), EntityId::from(id), Quota::Table);
+        }
         id
     }
 
@@ -5394,7 +5502,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         form: KeyForm,
         facts: RowFacts,
     ) -> Result<SubscriberPlace<'_, F, P>, RegisterError> {
-        let room = self.subscriber_kind_has_room(facts.kind, facts.history);
+        let room = self.entity_room(facts.kind, facts.history);
         let (keyexprs, entities) = (self.keyexprs_lend(), self.subscribers_lend());
         let place = Declaring {
             keys: &self.keys,
@@ -5892,9 +6000,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Whether a write filter of `plane` declared for `owner` finds room under its own bound in
-    /// the table they all share: the filters of its owner it holds are fewer than the bound. An
-    /// entity's are counted by their plane's kind, a key listener's all together.
-    fn plane_has_room(&self, plane: Plane, owner: FilterOwner) -> bool {
+    /// the table they all share: the filters of its owner it holds, with the slots kept past those
+    /// that went until their Interests' ends are told, are fewer than the bound. An entity's are
+    /// counted by their plane's kind, a key listener's all together.
+    fn plane_room(&self, plane: Plane, owner: FilterOwner) -> Result<(), RegisterError> {
         let kind = plane.interest_kind();
         let held = self
             .kept_write_filter_rows()
@@ -5903,7 +6012,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     && (owner != FilterOwner::Entity || row.plane.interest_kind() == kind)
             })
             .count();
-        held < self.plane_bounds.of_filter(plane, owner)
+        let kept = self.kept_under(ToldTable::Filters, Quota::of_filter(plane, owner));
+        quota_room(held, kept, self.plane_bounds.of_filter(plane, owner))
     }
 
     /// Declare the write filter of a publisher or a querier on `key`, holding an Interest named as
@@ -6016,10 +6126,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let _ = count_peers;
         // Tables that keep no write filter have no room for one, nor has an owner at its own
         // bound, whatever room the table they share has left.
-        match self.write_filters_table() {
-            Some(table) if !table.is_full() && self.plane_has_room(plane, owner) => {}
-            _ => return Err(RegisterError::TableFull),
-        }
+        let Some(full) = self.write_filters_table().map(|table| table.is_full()) else {
+            return Err(RegisterError::TableFull);
+        };
+        self.plane_room(plane, owner)?;
+        self.table_room(ToldTable::Filters, full)?;
         // A filter that asks nothing spends an id all the same unless it is quiet, and its row
         // keeps it.
         let spends = !matches!(number, FilterNumber::Quiet);
@@ -6123,17 +6234,21 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// dropped where it lies, and the row's hold of the declaration its key is named by handed to
     /// the caller ([`FilterUnwatched::held`]).
     fn discard_write_filter(&mut self, handle: WriteFilterHandle) -> Option<FilterUnwatched> {
-        let (interest_final, spent, own) = {
+        let (interest_final, spent, own, quota) = {
             let row = self.kept_write_filter(handle)?;
             let interest_final = match row.named {
                 FilterName::Asks(held) => Some(held.id),
                 FilterName::Spent(_) | FilterName::Quiet => None,
             };
-            (interest_final, row.named.spent(), row.own)
+            let quota = Quota::of_filter(row.plane, row.owner);
+            (interest_final, row.named.spent(), row.own, quota)
         };
         // Its key is the arena's and its drop no program's, so it goes where it lies, with no copy
         // of the row moved out to be dropped by the caller under the same lock.
         self.kept_write_filters_mut()?.discard(handle)?;
+        if let Some(interest) = interest_final {
+            self.owe_retraction(DeclaredRow::of(handle), interest, quota);
+        }
         self.declared_epoch = self.declared_epoch.wrapping_add(1);
         Some(FilterUnwatched {
             interest_final,
@@ -6250,10 +6365,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         peers: bool,
         callback: F::Matching,
     ) -> Result<Watching<kind::MatchingListener>, Refused<F::Matching>> {
-        if !self.subscriber_kind_has_room(ListenerKind::Matching, false)
-            || self.subscribers.is_full()
-        {
-            return Err(Refused::new(RegisterError::TableFull, callback));
+        if let Err(why) = self.entity_room(ListenerKind::Matching, false) {
+            return Err(Refused::new(why, callback));
         }
         let filter = match self.declare_filter(
             plane,
@@ -7771,6 +7884,8 @@ impl<F: RowCallbacks, P: Storage> Default for SessionTables<F, P> {
 // them: the set drops them, where they lie, as it goes.
 impl<F: RowCallbacks, P: Storage> Drop for SessionTables<F, P> {
     fn drop(&mut self) {
+        // The debts' keys go first, while the key arena they were taken from stands.
+        self.end_debts();
         if !P::ROWS_LENT_BY_SET {
             return;
         }
@@ -8950,6 +9065,8 @@ impl<F: RowCallbacks, P: Storage> crate::declare::liveliness_subscriber::LocalLi
         }
     }
 }
+
+pub mod told;
 
 #[cfg(test)]
 pub(crate) mod tests;

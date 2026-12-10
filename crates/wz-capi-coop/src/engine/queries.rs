@@ -58,7 +58,7 @@ pub(super) trait QueryFace {
     /// Leave `to`, the Final of the Request the step refused for want of a row, on the reader's
     /// stack, for the face's send place to keep once the session's lock is let go of
     /// (`Session::keep_refused_final`).
-    #[cfg(wz_finals_kept)]
+    #[cfg(feature = "queryable")]
     fn leave_refused(&self, to: wz_session_core::query_plane::UnsentFinal);
 }
 
@@ -91,7 +91,7 @@ impl<X: RecordActions, Abi: EngineCallbacks> QueryFace for RecordsLent<'_, X, Ab
         wz_session_core::response_sink::ResponseSink::release_replies(self.answer.sink(), raised);
     }
 
-    #[cfg(wz_finals_kept)]
+    #[cfg(feature = "queryable")]
     fn leave_refused(&self, to: wz_session_core::query_plane::UnsentFinal) {
         self.refused.set(Some(to));
     }
@@ -154,19 +154,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some((rid, qos)) = arriving.refused else {
             return;
         };
-        #[cfg(wz_finals_kept)]
-        {
-            let qos = self.plane.with_holds(|holds| holds.final_qos(qos));
-            let to = wz_session_core::query_plane::UnsentFinal::of(
-                records.generation(),
-                rid,
-                records.face().at(),
-                qos,
-            );
-            records.leave_refused(to);
-        }
-        #[cfg(not(wz_finals_kept))]
-        records.owe_query_final(rid, qos);
+        let qos = self.plane.with_holds(|holds| holds.final_qos(qos));
+        let to = wz_session_core::query_plane::UnsentFinal::of(
+            records.generation(),
+            rid,
+            records.face().at(),
+            qos,
+        );
+        records.leave_refused(to);
     }
 
     /// The hand-off of a lent Request (`DirectSink::request`) for one the lent form does not

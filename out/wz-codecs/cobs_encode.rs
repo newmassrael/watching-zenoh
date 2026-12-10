@@ -1,4 +1,4 @@
-// SCE-MAP: cobs_encode:63 :: _forge_body
+// SCE-MAP: cobs_encode:71 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="algorithm")
 // Runtime: sce_forge_runtime
@@ -8,12 +8,20 @@
 // function, no instance state. `#![no_std]`-clean when no `bytes`
 // parameter (this fixture: no_std_clean = false).
 
-use sce_portable_bytes::{SceBytes, CapacityExceeded};
+use sce_forge_runtime::portable::SceBytes;
 
+#[allow(clippy::all)]
+#[inline]
+pub fn cobs_encode<SceStorage: ::sce_forge_runtime::portable::ListStorage>(data: &[u8], out: &mut SceBytes<1516, SceStorage>) -> Result<(), sce_forge_runtime::algorithm::AlgorithmError> {
+    cobs_encode_into(data, &mut out.destination())
+}
+
+/// The body of [`cobs_encode`], which writes the value it returns into
+/// the part of a collection its caller hands it (docs/adr/0210, D8).
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
 #[inline]
-pub fn cobs_encode<SceStorage: ::sce_portable_bytes::ListStorage>(data: &[u8], out: &mut SceBytes<1516, SceStorage>) -> Result<(), CapacityExceeded> {
+pub fn cobs_encode_into<SceStorage: ::sce_forge_runtime::portable::ListStorage, const SCE_ROOM: usize>(data: &[u8], out: &mut ::sce_forge_runtime::portable::Destination<'_, u8, SCE_ROOM, SceStorage>) -> Result<(), sce_forge_runtime::algorithm::AlgorithmError> {
     let n: u32 = data.len() as u32;
     out.clear();
     out.reserve(1516);
@@ -22,7 +30,7 @@ pub fn cobs_encode<SceStorage: ::sce_portable_bytes::ListStorage>(data: &[u8], o
     while done == false {
         let mut q: u32 = p;
         let mut run: u16 = 0;
-        while q < n && run < 254 && sce_forge_runtime::algorithm::proven::at(&data, q) != 0 {
+        while q < n && run < 254 && sce_forge_runtime::algorithm::at(&data, q)? != 0 {
             q = sce_forge_runtime::algorithm::proven::add::<u32>(q, 1);
             run = sce_forge_runtime::algorithm::proven::add::<u16>(run, 1);
         }
@@ -30,7 +38,7 @@ pub fn cobs_encode<SceStorage: ::sce_portable_bytes::ListStorage>(data: &[u8], o
         out.push(code)?;
         let mut k: u32 = p;
         while k < q {
-            out.push(sce_forge_runtime::algorithm::proven::at(&data, k))?;
+            out.push(sce_forge_runtime::algorithm::at(&data, k)?)?;
             k = sce_forge_runtime::algorithm::proven::add::<u32>(k, 1);
         }
         if q >= n {

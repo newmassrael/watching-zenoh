@@ -30,12 +30,12 @@ path = "src/lib.rs"
 crate-type = ["rlib"]
 
 [features]
-# The host: the lock is the process's and the threads are the system's (`wz-host-sync` in its
-# `std` build, which takes no memory when a lock is first taken on any host). Without it the crate
+# The host: the lock is the process's and the threads are the system's (`wz-host-sync`'s, which
+# takes no memory when a lock is first taken on any host). Without it the crate
 # is `no_std` with `alloc`, its lock is the critical section an MCU image links (src/sync.rs), and
 # its mutex and condition variable are the kernel's through the functions the image provides.
 default = ["std"]
-std = ["wz-host-sync/std"]
+std = []
 # The lock, the mutex, the condition variable and the threads made of the host's own calls
 # (`wz-host-sync`: pthreads, or Win32's slim lock) in place of `std`'s and of the critical section an
 # image links, for a host library built without `std`, which runs threads and must export nothing

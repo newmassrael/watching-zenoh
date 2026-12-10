@@ -82,7 +82,7 @@ trait SurveyIo: ScoutIo {
 impl<S: ReadableAmong, C: ClockSource> SurveyIo for HostIo<'_, S, C> {
     // The survey runs on a thread of the host's, which is what rests.
     fn rest(&mut self, ms: u32) {
-        std::thread::sleep(core::time::Duration::from_millis(u64::from(ms)));
+        wz_host_sync::sleep_ms(u64::from(ms));
     }
 }
 

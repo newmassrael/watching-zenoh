@@ -52,7 +52,7 @@
 //! dependency of this crate), so it VERIFIES the pairing instead of assuming it.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use wz_integration_tests::common::{wz_capi_c_cdylib, zenoh_c_oracle};
 
@@ -655,21 +655,6 @@ fn oracle_arm(include: &Path) -> String {
     .to_owned()
 }
 
-/// The oracle's library dir, or `None` with a LOUD note naming what to do.
-fn oracle_or_note() -> Option<(PathBuf, PathBuf)> {
-    match zenoh_c_oracle() {
-        Some((include, libdir, _examples)) => Some((include, libdir)),
-        None => {
-            eprintln!(
-                "skip: the zenoh-c ORACLE is absent. This leg needs zenoh-c's headers \
-                 and libzenohc.so (default prefix ~/.local, override WZ_ZENOH_C_PREFIX). \
-                 Layer C1cc with WZ_C1CC_REQUIRE=1 fails instead of skipping."
-            );
-            None
-        }
-    }
-}
-
 /// The two public-symbol sets, with the ARM PAIRING verified rather than
 /// assumed.
 ///
@@ -750,9 +735,7 @@ fn both_surfaces(include: &Path, libdir: &Path) -> (BTreeSet<String>, BTreeSet<S
 #[test]
 #[ignore = "reads the installed zenoh-c oracle; run by run-ci Layer C1cc"]
 fn the_wz_capi_c_drop_in_surface_gap_does_not_grow() {
-    let Some((include, libdir)) = oracle_or_note() else {
-        return;
-    };
+    let (include, libdir, _) = zenoh_c_oracle();
     let arm = oracle_arm(&include);
     let (baseline, measured_at) = baseline_for(&arm);
     // R2239 — the row must have been measured against THIS oracle's version.
@@ -830,9 +813,7 @@ fn the_wz_capi_c_drop_in_surface_gap_does_not_grow() {
 #[test]
 #[ignore = "reads the installed zenoh-c oracle; run by run-ci Layer C1cc"]
 fn wz_exports_nothing_the_reference_does_not() {
-    let Some((include, libdir)) = oracle_or_note() else {
-        return;
-    };
+    let (include, libdir, _) = zenoh_c_oracle();
     let arm = oracle_arm(&include);
     let (wz, reference) = both_surfaces(&include, &libdir);
     let extra: Vec<&str> = wz
@@ -862,9 +843,7 @@ fn wz_exports_nothing_the_reference_does_not() {
 #[test]
 #[ignore = "reads the installed zenoh-c oracle; run by run-ci Layer C1cc"]
 fn the_census_reads_both_libraries_rather_than_nothing() {
-    let Some((include, libdir)) = oracle_or_note() else {
-        return;
-    };
+    let (include, libdir, _) = zenoh_c_oracle();
     let (wz, reference) = both_surfaces(&include, &libdir);
     assert!(
         wz.len() > 300,

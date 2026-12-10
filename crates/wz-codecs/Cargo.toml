@@ -248,5 +248,9 @@ sce-portable-bytes = { path = "../../vendor/sce/backends/rust/portable-bytes", d
 # for the reason it always gave. The two names now live only in the `xtask`
 # workspace.
 
+[dev-dependencies]
+# The files of the checkout the tests read at run time, each named by its tree path.
+wz-codegen-build = { path = "../wz-codegen-build" }
+
 [lints]
 workspace = true

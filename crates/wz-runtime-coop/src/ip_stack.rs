@@ -2345,6 +2345,26 @@ mod tests {
         );
     }
 
+    /// A datagram link of a stack without IPv6 has its ends answered without writing them: IPv4
+    /// ends fit, and an IPv6 end, which such a socket cannot have, does not; a stack with IPv6
+    /// measures the same IPv6 end and admits it (CONTROL). Turned red by `datagram_ends_fit`
+    /// writing an end of a socket without IPv6 to measure it, which admits the IPv6 one.
+    #[test]
+    fn a_stack_without_ipv6_admits_ipv4_ends_alone() {
+        let local = SocketAddr::new(NODE, 40_001);
+        let v4 = Datagrams::<false>(local);
+        assert!(datagram_ends_fit(&v4, Some(ROUTER)), "both ends IPv4");
+        assert!(
+            !datagram_ends_fit(&v4, Some(ROUTER_V6)),
+            "an IPv6 end of a socket without IPv6"
+        );
+        let v6 = Datagrams::<true>(local);
+        assert!(
+            datagram_ends_fit(&v6, Some(ROUTER_V6)),
+            "CONTROL: a socket with IPv6 measures its IPv6 end"
+        );
+    }
+
     #[cfg(feature = "session-slot")]
     static TLS_RX: ByteCells<66, 1> = ByteCells::new();
     #[cfg(feature = "session-slot")]

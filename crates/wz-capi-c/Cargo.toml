@@ -565,6 +565,14 @@ lifecycle-doors = []
 # (nm, capic-client-coop); the builds those gates read turn it on. The doors read the crate's own types and reach no session, so it selects neither
 # engine.
 layout-doors = []
+# `wz_capi_c_config_honoured_count`, `wz_capi_c_config_honoured` and `wz_capi_c_config_disposition`
+# (`src/config_surface.rs`): which keys of a stock zenoh config this build honours, and what it does
+# with one asked by name. OFF by default: zenoh-c has no such doors, a program hands its document to
+# `z_open`, and the doors' NUL-terminated copy of the key list and their walks cost the client
+# library about 4 KB of code (nm, capic-client-coop); the tools that classify a document or compare
+# two builds' surfaces read a build that turns it on. The doors read the build's own tables and
+# reach no session, so it selects neither engine.
+config-surface = []
 # `wz_capi_c_segment_sender_*` (`src/segment_sender.rs`): one message of the application's own cut
 # into the pieces a declared segment profile describes, put on a publisher or handed to a callback.
 # OFF by default: zenoh-c has no such doors, and they link the piece writer of `wz-app-frame`; a
@@ -889,6 +897,11 @@ wz-capi-port = { path = "../wz-capi-port", features = ["shared-sinks"] }
 # plane do (`observation`), shared with the pico ABI's doors. At its defaults (`std`'s wall clock),
 # as `wz-runtime-tokio` takes it, so the tokio engine's build gains no feature by it.
 wz-node-time = { path = "../wz-node-time" }
+# The host's own clocks and sleep, which the platform doors (`src/platform.rs`) read as the pico
+# ABI's do: a failed system call answers a value there, where `std`'s clocks and sleep panic. Already
+# in the graph through `wz-node-time`'s `std`. The tests hold every thread of its pool
+# (`spawn_fn`) too (`host_threads_bound`).
+wz-host-sync = { path = "../wz-host-sync" }
 # The encoding id table and the `zint` codec, named where they live as the node's clock is.
 wz-codecs = { path = "../wz-codecs", default-features = false }
 # The configuration doors' own reading of a document, which no engine owns: the identity a config
@@ -958,12 +971,9 @@ rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"]
 wz-runtime-tokio = { path = "../wz-runtime-tokio", optional = true, default-features = false, features = [
     "transport-fragmentation",
     # R2172 (open-debt item 548) — `zenoh_config`, which is where
-    # `HONOURED_CONFIG_KEYS` lives. Named UNCONDITIONALLY on purpose: the door
-    # this feeds (`wz_capi_c_config_honoured`) reports which config keys wz's
-    # JSON5 reader honours, and a door that existed only in some builds would
-    # leave a consumer back where item 548 found it -- parsing the module and
-    # getting an empty set when it moves. A symbol a caller cannot rely on
-    # finding is not an answer.
+    # `HONOURED_CONFIG_KEYS` lives: the reader an open of this engine reads a
+    # stock config through, and the list the config-surface doors report
+    # (`wz_capi_c_config_honoured`, `config-surface`).
     "zenoh-config",
     # R2970 — the unicast capabilities a zenoh-c session offers from its config
     # (`session::session_offer`). Upstream compiles QoS and lowlatency into every
@@ -1011,9 +1021,6 @@ zenoh-core = { path = "../wz-zenoh-core", optional = true }
 wz-shm-host = { path = "../wz-shm-host", optional = true }
 
 [dev-dependencies]
-# `host_threads_bound` holds every thread of the host's pool (`spawn_fn`) to show an open past it is
-# refused. Dev-only; already in the graph under the cooperative engine.
-wz-host-sync = { path = "../wz-host-sync" }
 # The joiner the segment sender's integration test reads its pieces back with
 # (`segment_chain`), an oracle that is the analysis plane's and never the
 # library's: the library's `segment-sender` links `wz-app-frame` alone. Named as

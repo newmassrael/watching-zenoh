@@ -29,13 +29,17 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::{artifact, checkout_root};
+use crate::{artifact, checkout_root, ensure_fixture};
 
 /// The variable a lane names its reference router with.
 pub const ZENOHD_BIN_ENV: &str = "WZ_ZENOHD_BIN";
 
 /// The script whose `ZENOHD_VERSION` default is the pin, relative to the checkout.
 pub const ZENOHD_BUILD_SCRIPT: &str = "scripts/build-zenohd.sh";
+
+/// The test fixture that puts the reference router at the pin, its plugins and its examples in
+/// `target/zenohd` (`scripts/lib/fixtures.toml`), from the machine's oracle store or a build into it.
+pub const ZENOHD_FIXTURE: &str = "zenohd";
 
 /// The line of the build script that carries the pin, up to the version.
 const PIN_PREFIX: &str = "ZENOHD_VERSION=\"${ZENOHD_VERSION:-";
@@ -245,17 +249,22 @@ pub fn assert_zenohd_at_pin(binary: &Path) {
 
 /// Locate the reference `zenohd` and hold it to the pin: the `WZ_ZENOHD_BIN`
 /// override, else the install `scripts/build-zenohd.sh` makes at
-/// `target/zenohd/zenohd` under the artifact root (`zenohd.exe` on Windows).
-/// Panics with the build hint when the binary is absent, and through
-/// [`assert_zenohd_at_pin`] when it is not the pinned version.
+/// `target/zenohd/zenohd` under the artifact root (`zenohd.exe` on Windows),
+/// made present first by the [`ZENOHD_FIXTURE`] fixture. Panics with the reason
+/// when the binary cannot be had, and through [`assert_zenohd_at_pin`] when it is
+/// not the pinned version.
 pub fn zenohd_binary() -> PathBuf {
     let path = match std::env::var_os(ZENOHD_BIN_ENV).filter(|p| !p.is_empty()) {
         Some(p) => PathBuf::from(p),
-        None => artifact("target/zenohd").join(format!("zenohd{}", std::env::consts::EXE_SUFFIX)),
+        None => {
+            ensure_fixture(ZENOHD_FIXTURE);
+            artifact("target/zenohd").join(format!("zenohd{}", std::env::consts::EXE_SUFFIX))
+        }
     };
     assert!(
         path.is_file(),
-        "zenohd binary missing at {}; set {ZENOHD_BIN_ENV} or run {ZENOHD_BUILD_SCRIPT} first",
+        "zenohd binary missing at {}: {ZENOHD_BIN_ENV} names it, or the {ZENOHD_FIXTURE} \
+         fixture (scripts/lib/fixtures.toml) was made without it",
         path.display()
     );
     assert_zenohd_at_pin(&path);

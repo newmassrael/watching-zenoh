@@ -273,7 +273,7 @@ fn the_permits_hold_the_programs_running_at_once_to_their_count() {
 /// `PERMIT_LINE`.
 #[test]
 fn every_test_of_the_files_opens_with_its_programs_permit() {
-    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it/files");
+    let files = wz_codegen_build::data_dir("crates/wz-capi-pico/tests/it/files");
     let mut tests = 0usize;
     let mut without = Vec::new();
     for entry in std::fs::read_dir(&files).expect("the files of the executable") {

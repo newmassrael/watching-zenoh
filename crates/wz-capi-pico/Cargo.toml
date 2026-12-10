@@ -1332,6 +1332,11 @@ multi-thread = ["wz-capi-coop?/threads"]
 # this nor `multi-thread` is the single-threaded arm over the host's locks as they are. It is
 # refused beside `multi-thread` (`src/lib.rs`). In a Zephyr image it changes nothing: the locks there are the kernel's.
 single-thread = ["wz-host-sync?/one-thread"]
+# `model`: the model checker of the host's threads (`wz-host-sync`'s `model`). A test's sessions,
+# their read tasks and every lock, wait and clock of theirs run under it one schedule after another,
+# and a deadlock among them fails the test instead of hanging it (`tests/model_sessions.rs`). A
+# test build turns it on; no library a program links carries it.
+model = ["wz-host-sync?/model"]
 # The `unixpipe/<path>[#file_mask=<mode>]` link, dial and accept: a pair of named FIFOs for each
 # peer, made as zenoh's unixpipe link makes them. zenoh-pico has no such link, so this is a link of
 # wz's past the pico preset, off by default. The engine opens it over the host's named FIFOs beside
@@ -1635,9 +1640,34 @@ required-features = ["os-host", "peer", "multi-thread"]
 # What a queryable's session leaves on the heap once it answered and closed: none of the blocks
 # it took. An executable of its own because its `#[global_allocator]` keeps each block it hands
 # out with the stack that took it.
+# Sessions on their read tasks, checked under every schedule of their threads the model checker's
+# search reaches (`wz-host-sync`'s `model`, through this crate's `model`).
+[[test]]
+name = "model_sessions"
+required-features = [
+    "model",
+    "peer",
+    "query",
+    "queryable",
+    "liveliness",
+    "advanced",
+    "app-transport",
+    "time-base",
+    "session-step",
+    "config-drive",
+]
+
 [[test]]
 name = "query_reply_heap"
-required-features = ["os-host", "peer", "query", "queryable", "multi-thread"]
+required-features = [
+    "peer",
+    "query",
+    "queryable",
+    "app-transport",
+    "time-base",
+    "session-step",
+    "config-drive",
+]
 
 # What a client's put to the peer it dials allocates from its open on: nothing. An executable of
 # its own because its own `malloc` and kin stand in front of the C library's for the process.

@@ -24,7 +24,7 @@
 //! own (`src/transport/unicast/lease.c`), so a blocked read task costs the
 //! application its throughput, never its session. A blocked callback of a C
 //! application on the serial drive is the same shape, and
-//! `wz-capi-pico/tests/blocking_callback_keeps_session.rs` pins it.
+//! `wz-capi-pico/tests/model_sessions.rs` pins it under the model checker.
 //!
 //! ## What this is, and is not
 //!

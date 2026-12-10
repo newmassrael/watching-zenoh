@@ -128,6 +128,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/cancellation.rs` | S8 | |
 | `crates/wz-capi-c/src/clock_source.rs` | S8 | |
 | `crates/wz-capi-c/src/config.rs` | S8 | |
+| `crates/wz-capi-c/src/config_surface.rs` | S8 | |
 | `crates/wz-capi-c/src/config_verdict.rs` | S8 | |
 | `crates/wz-capi-c/src/config_verdict_rows.rs` | S8 | |
 | `crates/wz-capi-c/src/conformance.rs` | S8 | |
@@ -152,6 +153,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/loan_at.rs` | S8 | |
 | `crates/wz-capi-c/src/log.rs` | S8 | |
 | `crates/wz-capi-c/src/matching.rs` | S8 | |
+| `crates/wz-capi-c/src/nul_names.rs` | S8 | |
 | `crates/wz-capi-c/src/offload.rs` | S8 | |
 | `crates/wz-capi-c/src/platform.rs` | S8 | |
 | `crates/wz-capi-c/src/publisher.rs` | S8 | |
@@ -664,10 +666,11 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-host-sync/src/in_place.rs` | S9 | |
 | `crates/wz-host-sync/src/limits_generated.rs` | excluded: generated | The value of each limit the crate sizes storage by, written by `scripts/lib/wz_config.py` from `deploy/wz-config.toml`; read with `lib.rs`, which includes it. |
 | `crates/wz-host-sync/src/lib.rs` | S9 | |
+| `crates/wz-host-sync/src/model.rs` | excluded: test | The model checker a test runs threads under, every schedule of them up to a bound; compiled only with the `model` feature, which a test build turns on and no library a program links carries (`lib.rs`). |
 | `crates/wz-host-sync/src/once.rs` | S9 | |
 | `crates/wz-host-sync/src/pages.rs` | S9 | |
 | `crates/wz-host-sync/src/raw.rs` | S9 | |
-| `crates/wz-host-sync/src/std_lock.rs` | S9 | |
+| `crates/wz-host-sync/src/std_thread.rs` | S9 | |
 | `crates/wz-host-sync/src/turn.rs` | S9 | |
 | `crates/wz-host-sync/src/unix.rs` | S9 | |
 | `crates/wz-host-sync/src/windows.rs` | S9 | |
@@ -906,6 +909,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-core/src/spi.rs` | S9 | |
 | `crates/wz-runtime-core/src/time.rs` | S9 | |
 | `crates/wz-runtime-freertos/src/lib.rs` | S9 | |
+| `crates/wz-runtime-posix/src/console.rs` | S9 | |
 | `crates/wz-runtime-posix/src/control.rs` | S9 | |
 | `crates/wz-runtime-posix/src/datagram_loss.rs` | S9 | |
 | `crates/wz-runtime-posix/src/glue.rs` | S9 | |
@@ -1091,6 +1095,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-control/src/change/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-control/src/lib.rs` | S7 | |
 | `crates/wz-session-control/src/message.rs` | S7 | |
+| `crates/wz-session-control/src/owed.rs` | S7 | |
+| `crates/wz-session-control/src/owed/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/accept_cookie.rs` | S1 | |
 | `crates/wz-session-core/src/accept_state.rs` | S1 | |
 | `crates/wz-session-core/src/action_trace.rs` | S3 | |
@@ -1430,6 +1436,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/session_state.rs` | S2 | |
 | `crates/wz-session-core/src/session_tables.rs` | S2 | |
 | `crates/wz-session-core/src/session_tables/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-session-core/src/session_tables/told.rs` | S7 | |
+| `crates/wz-session-core/src/session_tables/told/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/session_timeouts.rs` | S1 | |
 | `crates/wz-session-core/src/session_timers.rs` | S1 | |
 | `crates/wz-session-core/src/session_zid.rs` | S10 | |

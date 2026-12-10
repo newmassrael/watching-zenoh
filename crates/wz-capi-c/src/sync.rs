@@ -12,18 +12,26 @@
 //! guard whose lifetime IS the lock, which cannot model that: there is no frame
 //! to keep the guard in.
 //!
-//! So the lock state is explicit — a `Mutex<bool>` plus a `Condvar` — and
-//! `lock` / `unlock` move that flag. The Rust mutex is held only across the flag
-//! update, never across the C program's critical section, so a C thread that
-//! locks and never unlocks blocks other C threads exactly as `pthread_mutex`
-//! would rather than poisoning anything.
+//! So the lock state is explicit — a flag, the host's lock that guards it and the
+//! host's condition variable its waiters sleep on — and `lock` / `unlock` move
+//! that flag. The host's lock is held only across the flag update, never across
+//! the C program's critical section, so a C thread that locks and never unlocks
+//! blocks other C threads exactly as `pthread_mutex` would.
+//!
+//! The lock and the condition variable are `wz-host-sync`'s raw ones, the words
+//! the host's waiters sleep on, not `std::sync`'s: `std`'s read whether the
+//! thread is panicking to poison the lock, a read that can itself panic, so a door
+//! over them could panic though the program did nothing wrong.
 //!
 //! ## The condvar cannot hold a pointer, which decides its whole design
 //!
 //! `z_loaned_condvar_t` is FOUR bytes (measured; see
 //! [`crate::abi::z_loaned_condvar_t`]). A handle does not fit, so a condvar is a
 //! `u32` key into a process-wide registry and `z_condvar_loan` stays a plain
-//! cast because the key sits at offset 0 of the owned form too.
+//! cast because the key sits at offset 0 of the owned form too. The registry is a
+//! list of the live condvars under the host's lock, each state allocated once and
+//! never freed, so it grows no table: an insertion is a link, not a reservation
+//! that could overflow.
 //!
 //! ## `wait` is a real condvar, and TWO mechanisms cover TWO different gaps
 //!
@@ -60,9 +68,10 @@
 //! loop of its own (zenoh-c's `examples/z_ping.c`, at both of its waits), so a
 //! spurious return there records a bogus round-trip time.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+use wz_host_sync::{HostLock, RawCondvar};
 
 use crate::abi::{
     z_loaned_condvar_t, z_loaned_mutex_t, z_moved_condvar_t, z_moved_mutex_t, z_owned_condvar_t,
@@ -73,25 +82,42 @@ use crate::result::{ZResult, Z_EINVAL_MUTEX, Z_ENULL, Z_OK};
 
 /// Behind a `z_owned_mutex_t` handle: an explicitly-held lock flag.
 pub(crate) struct MutexState {
-    locked: Mutex<bool>,
-    released: Condvar,
+    /// Held only while `locked` is read or written, and released by a wait on
+    /// `released`.
+    guard: HostLock,
+    /// Whether the C program holds the mutex. Read and written under `guard`, so
+    /// relaxed: the lock orders it.
+    locked: AtomicBool,
+    released: RawCondvar,
 }
 
 impl MutexState {
     fn new() -> Self {
         Self {
-            locked: Mutex::new(false),
-            released: Condvar::new(),
+            guard: HostLock::new(),
+            locked: AtomicBool::new(false),
+            released: RawCondvar::new(),
         }
+    }
+
+    /// Run `f` with `guard` held.
+    fn under_guard<R>(&self, f: impl FnOnce() -> R) -> R {
+        self.guard.lock();
+        let out = f();
+        // SAFETY: taken above, on this thread.
+        unsafe { self.guard.unlock() };
+        out
     }
 
     /// Block until the flag is clear, then set it.
     fn lock(&self) {
-        let mut held = self.locked.lock().unwrap_or_else(|e| e.into_inner());
-        while *held {
-            held = self.released.wait(held).unwrap_or_else(|e| e.into_inner());
-        }
-        *held = true;
+        self.under_guard(|| {
+            while self.locked.load(Ordering::Relaxed) {
+                // SAFETY: this thread holds `guard` (`Self::under_guard`).
+                unsafe { self.released.wait(&self.guard) };
+            }
+            self.locked.store(true, Ordering::Relaxed);
+        });
     }
 
     /// Set the flag if it is clear, reporting whether it did.
@@ -99,19 +125,15 @@ impl MutexState {
     /// Never blocks — that is the whole distinction from [`Self::lock`], and it
     /// is what `z_mutex_try_lock` needs.
     fn try_lock(&self) -> bool {
-        let mut held = self.locked.lock().unwrap_or_else(|e| e.into_inner());
-        if *held {
-            return false;
-        }
-        *held = true;
-        true
+        self.under_guard(|| !self.locked.swap(true, Ordering::Relaxed))
     }
 
     /// Clear the flag and wake one waiter.
     fn unlock(&self) {
-        let mut held = self.locked.lock().unwrap_or_else(|e| e.into_inner());
-        *held = false;
-        self.released.notify_one();
+        self.under_guard(|| {
+            self.locked.store(false, Ordering::Relaxed);
+            self.released.notify_one();
+        });
     }
 }
 
@@ -144,17 +166,86 @@ impl MutexState {
 /// `wait_while` re-parks whenever the flag is clear, which `z_ping.c` needs
 /// because it calls `z_condvar_wait` with no predicate loop of its own.
 struct CondvarState {
-    pending: Mutex<bool>,
-    changed: Condvar,
+    /// The key a `z_owned_condvar_t` names this state by.
+    key: u32,
+    /// Held while `pending` is read or written, and released by a wait on
+    /// `changed`.
+    guard: HostLock,
+    /// Whether a signal came that no wait has taken. Under `guard`, so relaxed.
+    pending: AtomicBool,
+    changed: RawCondvar,
+    /// The next live condvar of [`REGISTRY`], read and written under its lock.
+    next: Cell<Option<&'static CondvarState>>,
 }
 
-/// The condvar registry, keyed by the `u32` a `z_owned_condvar_t` carries.
+// SAFETY: `next`, the one field that is not `Sync` by itself, is read and written only
+// under the registry's lock (`Registry::with`).
+unsafe impl Sync for CondvarState {}
+
+/// The live condvars, keyed by the `u32` a `z_owned_condvar_t` carries: a list
+/// under the host's lock, made in a `const` context, so neither its first use nor
+/// an insertion takes a step that could fail.
 ///
 /// A registry rather than a boxed handle because the LOANED form is four bytes
 /// wide and a pointer does not fit in it — see the module doc.
-fn condvars() -> &'static Mutex<HashMap<u32, &'static CondvarState>> {
-    static REGISTRY: OnceLock<Mutex<HashMap<u32, &'static CondvarState>>> = OnceLock::new();
-    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+struct Registry {
+    lock: HostLock,
+    head: Cell<Option<&'static CondvarState>>,
+}
+
+// SAFETY: `head` is read and written only under `lock` (`Registry::with`).
+unsafe impl Sync for Registry {}
+
+static REGISTRY: Registry = Registry {
+    lock: HostLock::new(),
+    head: Cell::new(None),
+};
+
+impl Registry {
+    /// Run `f` with the lock held, over the list's head.
+    fn with<R>(&self, f: impl FnOnce(&Cell<Option<&'static CondvarState>>) -> R) -> R {
+        self.lock.lock();
+        let out = f(&self.head);
+        // SAFETY: taken above, on this thread.
+        unsafe { self.lock.unlock() };
+        out
+    }
+
+    /// Link `state` in at the head.
+    fn insert(&self, state: &'static CondvarState) {
+        self.with(|head| {
+            state.next.set(head.get());
+            head.set(Some(state));
+        });
+    }
+
+    /// The live state of `key`.
+    fn find(&self, key: u32) -> Option<&'static CondvarState> {
+        self.with(|head| {
+            let mut at = head.get();
+            while let Some(state) = at {
+                if state.key == key {
+                    return Some(state);
+                }
+                at = state.next.get();
+            }
+            None
+        })
+    }
+
+    /// Unlink the state of `key`, which stays allocated (see [`z_condvar_init`]).
+    fn remove(&self, key: u32) {
+        self.with(|head| {
+            let mut link = head;
+            while let Some(state) = link.get() {
+                if state.key == key {
+                    link.set(state.next.get());
+                    return;
+                }
+                link = &state.next;
+            }
+        });
+    }
 }
 
 /// Next condvar key. Starts at 1 so 0 stays the gravestone.
@@ -173,11 +264,7 @@ fn condvar_state(key: u32) -> Option<&'static CondvarState> {
     if key == 0 {
         return None;
     }
-    condvars()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&key)
-        .copied()
+    REGISTRY.find(key)
 }
 
 /// Read the [`MutexState`] behind a loaned mutex.
@@ -324,15 +411,15 @@ pub unsafe extern "C" fn z_condvar_init(this_: *mut z_owned_condvar_t) {
         // dropped while a thread waits on it is the C program's error; leaking
         // one small allocation is the safe direction to be wrong in, and the
         // count is bounded by how many condvars the program ever creates.
-        let state: &'static CondvarState = Box::leak(Box::new(CondvarState {
-            pending: Mutex::new(false),
-            changed: Condvar::new(),
-        }));
         let key = next_condvar_key();
-        condvars()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key, state);
+        let state: &'static CondvarState = Box::leak(Box::new(CondvarState {
+            key,
+            guard: HostLock::new(),
+            pending: AtomicBool::new(false),
+            changed: RawCondvar::new(),
+            next: Cell::new(None),
+        }));
+        REGISTRY.insert(state);
         // SAFETY: the caller's contract.
         unsafe { *this_ = z_owned_condvar_t { key, _pad: 0 } };
         Z_OK
@@ -405,9 +492,11 @@ pub unsafe extern "C" fn z_condvar_signal(this_: *const z_loaned_condvar_t) -> Z
         let Some(state) = condvar_state(key) else {
             return Z_EINVAL_MUTEX;
         };
-        let mut pending = state.pending.lock().unwrap_or_else(|e| e.into_inner());
-        *pending = true;
+        state.guard.lock();
+        state.pending.store(true, Ordering::Relaxed);
         state.changed.notify_one();
+        // SAFETY: taken above, on this thread.
+        unsafe { state.guard.unlock() };
         Z_OK
     })
 }
@@ -442,14 +531,15 @@ pub unsafe extern "C" fn z_condvar_wait(
         // that arrived BEFORE this call is consumed here instead of being lost.
         // Together they mean no ordering of the two threads drops the wakeup,
         // which is what the generation counter this replaces could not do.
-        let pending = state.pending.lock().unwrap_or_else(|e| e.into_inner());
+        state.guard.lock();
         mutex.unlock();
-        let mut pending = state
-            .changed
-            .wait_while(pending, |flagged| !*flagged)
-            .unwrap_or_else(|e| e.into_inner());
-        *pending = false;
-        drop(pending);
+        while !state.pending.load(Ordering::Relaxed) {
+            // SAFETY: this thread holds `state.guard`, taken above.
+            unsafe { state.changed.wait(&state.guard) };
+        }
+        state.pending.store(false, Ordering::Relaxed);
+        // SAFETY: held, as above.
+        unsafe { state.guard.unlock() };
         // Upstream's contract: the mutex is held again on return.
         mutex.lock();
         Z_OK
@@ -497,10 +587,7 @@ pub unsafe extern "C" fn z_condvar_drop(this_: *mut z_moved_condvar_t) {
         // SAFETY: the caller's contract.
         let key = unsafe { (*this_)._this.key };
         if key != 0 {
-            condvars()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&key);
+            REGISTRY.remove(key);
             unsafe { (*this_)._this = z_owned_condvar_t::null_value() };
         }
         Z_OK
@@ -514,7 +601,9 @@ pub unsafe extern "C" fn z_condvar_drop(this_: *mut z_moved_condvar_t) {
 /// one signature discipline.
 #[no_mangle]
 pub unsafe extern "C" fn z_sleep_ms(time: usize) -> ZResult {
-    std::thread::sleep(std::time::Duration::from_millis(time as u64));
+    // The host's sleep, as `z_sleep_s` and `z_sleep_us` (`crate::platform`): one
+    // that cannot panic, where `std`'s asserts the result of its system call.
+    wz_host_sync::sleep_us((time as u64).saturating_mul(1_000));
     Z_OK
 }
 
@@ -677,6 +766,42 @@ mod tests {
             z_condvar_drop(&mut moved_cv);
             let mut moved_m = z_moved_mutex_t { _this: m_owned };
             z_mutex_drop(&mut moved_m);
+        }
+    }
+
+    /// A dropped condvar leaves the registry and the others stay: dropping the one
+    /// linked between two others must keep the one behind it reachable. A removal
+    /// that unlinked the rest of the list with it turns the last signal red.
+    #[test]
+    fn dropping_a_condvar_leaves_the_others_signalable() {
+        // SAFETY: live locals driven exactly as a C caller would.
+        unsafe {
+            let mut owned: [z_owned_condvar_t; 3] =
+                std::array::from_fn(|_| z_owned_condvar_t::null_value());
+            for cv in &mut owned {
+                z_condvar_init(cv);
+                assert!(z_internal_condvar_check(cv));
+            }
+            let [first, middle, last] = owned;
+            let dropped = z_loaned_condvar_t { key: middle.key };
+            let mut moved = z_moved_condvar_t { _this: middle };
+            z_condvar_drop(&mut moved);
+            assert!(!z_internal_condvar_check(&moved._this));
+            assert_eq!(z_condvar_signal(&dropped), Z_EINVAL_MUTEX, "a dropped key");
+            assert_eq!(z_condvar_signal(z_condvar_loan(&first)), Z_OK);
+            assert_eq!(
+                z_condvar_signal(z_condvar_loan(&last)),
+                Z_OK,
+                "the one behind the dropped one"
+            );
+            let last_left = z_loaned_condvar_t { key: last.key };
+            z_condvar_drop(&mut z_moved_condvar_t { _this: first });
+            z_condvar_drop(&mut z_moved_condvar_t { _this: last });
+            assert_eq!(
+                z_condvar_signal(&last_left),
+                Z_EINVAL_MUTEX,
+                "dropped in turn"
+            );
         }
     }
 

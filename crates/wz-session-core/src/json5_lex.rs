@@ -28,6 +28,20 @@ pub struct Json5Error {
     pub expected: &'static str,
 }
 
+impl Json5Error {
+    /// What [`Self::expected`] names when the destination of a decoded value had no room for it:
+    /// a fixed buffer that was full, or a heap that refused memory. It is the one refusal that is
+    /// not about the document, so a caller tells it apart ([`Self::is_no_room`]) to answer that the
+    /// reader could not hold the document rather than that the document is malformed.
+    pub const NO_ROOM: &'static str = "room for the decoded value";
+
+    /// Whether the read stopped because a destination had no room ([`Self::NO_ROOM`]), not at a
+    /// fault of the document.
+    pub fn is_no_room(&self) -> bool {
+        self.expected == Self::NO_ROOM
+    }
+}
+
 impl core::fmt::Display for Json5Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "at byte {}: expected {}", self.offset, self.expected)
@@ -105,7 +119,7 @@ impl<'a> Json5Str<'a> {
             let text = core::str::from_utf8(self.raw).unwrap_or("");
             return out.write_str(text).map_err(|_| Json5Error {
                 offset: self.at,
-                expected: "room for the decoded string",
+                expected: Json5Error::NO_ROOM,
             });
         }
         let mut lex = Lexer {
@@ -338,9 +352,7 @@ impl<'a> Lexer<'a> {
     ) -> Result<(), Json5Error> {
         let mut emit = |lex: &Self, s: &str| -> Result<(), Json5Error> {
             match out.as_deref_mut() {
-                Some(w) => w
-                    .write_str(s)
-                    .map_err(|_| lex.err("room for the decoded string")),
+                Some(w) => w.write_str(s).map_err(|_| lex.err(Json5Error::NO_ROOM)),
                 None => Ok(()),
             }
         };
@@ -607,7 +619,8 @@ mod tests {
 
         let mut tight = Fixed::<4>::new();
         let e = s.decode_into(&mut tight).unwrap_err();
-        assert_eq!(e.expected, "room for the decoded string");
+        assert_eq!(e.expected, Json5Error::NO_ROOM);
+        assert!(e.is_no_room());
 
         lex.skip_trivia().unwrap();
         let t = lex.string().unwrap();

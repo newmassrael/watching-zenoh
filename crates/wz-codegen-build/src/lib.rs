@@ -31,6 +31,9 @@ use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
+mod data;
+mod fixture;
+mod network;
 mod oracle_store;
 mod pico_oracle;
 mod plugin_version;
@@ -38,19 +41,53 @@ mod scratch;
 pub mod spawn;
 mod zenohd_oracle;
 
+pub use data::{data, data_dir, data_in, DataKind};
+pub use fixture::{
+    ensure_fixture, ensure_fixture_with, try_ensure_fixture, try_ensure_fixture_with,
+    FIXTURES_PROGRAM,
+};
+pub use network::{enter_network, NetworkRun, BASE_NETWORK, NETWORK_PROGRAM, NET_FIXTURE_ENV};
+
+/// The name libtest knows test function `$test` of the calling file by, for a test binary that
+/// runs one of its own tests again as a child (`<exe> --exact <name>`).
+///
+/// That name is the function's path below the crate root, so it moves when the file moves: a file
+/// that is one of a merged executable is the module `files::<file>`, and the merge of the test
+/// files made every bare name a child was started with match nothing. The child ran 0 tests,
+/// exited 0, and a caller that counted `1 passed` failed (Layer Z, the namespaced zscout legs); one
+/// that did not count would have been green over nothing. Spelling the name from the function and
+/// `module_path!()` here keeps it right wherever the file goes, and naming the function makes a
+/// rename a compile error instead of a child that runs nothing.
+#[macro_export]
+macro_rules! libtest_name {
+    ($test:ident) => {{
+        let _: fn() = $test;
+        $crate::libtest_path(::core::module_path!(), ::core::stringify!($test))
+    }};
+}
+
+/// [`libtest_name!`]'s rule: `module` (a `module_path!()`) less its first segment, the crate,
+/// then `test`. A test at the crate root has no module below it, and its name is itself.
+pub fn libtest_path(module: &str, test: &str) -> String {
+    match module.split_once("::") {
+        Some((_, below_root)) => format!("{below_root}::{test}"),
+        None => test.to_string(),
+    }
+}
 pub use oracle_store::{
     oracle_store_root, oracle_store_root_in, sce_codegen_store_entry, toolchain_channel,
     ORACLE_STORE_ENV, SCE_CODEGEN_RECIPE,
 };
 pub use pico_oracle::{
-    assert_oracle_provenance, assert_zenoh_pico_oracle_fresh, mbedtls_prefix, zenoh_pico_build_root,
+    assert_oracle_provenance, assert_zenoh_pico_oracle_fresh, mbedtls_prefix,
+    zenoh_pico_build_root, ZENOH_PICO_FIXTURE,
 };
 pub use plugin_version::{emit_plugin_long_version, PLUGIN_LONG_VERSION_ENV};
 pub use scratch::ScratchDir;
 pub use spawn::{judge, SceCodegen, SceResources, SpawnRefusal};
 pub use zenohd_oracle::{
     assert_zenohd_at_pin, zenohd_binary, zenohd_pin_in, zenohd_pin_verdict, zenohd_version_in,
-    ZenohdPinVerdict, ZENOHD_BIN_ENV, ZENOHD_BUILD_SCRIPT,
+    ZenohdPinVerdict, ZENOHD_BIN_ENV, ZENOHD_BUILD_SCRIPT, ZENOHD_FIXTURE,
 };
 
 /// The variable that moves every product of this checkout out of it -- the

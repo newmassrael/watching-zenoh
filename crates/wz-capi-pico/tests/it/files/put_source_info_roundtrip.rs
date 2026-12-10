@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
 //! R311y561 — a `z_source_info_t` set on `z_put_options_t` reaches the wire and
-//! surfaces on a real peer's sample, measured over TCP between two sessions.
+//! surfaces on a real peer's sample, measured between two sessions.
 //!
 //! ## Why this leg exists
 //!
@@ -36,25 +36,37 @@
 //! and `_z_source_info_check` rejects it on the zero zid, so an all-zero struct
 //! passed by pointer must behave as absent rather than as "a publisher whose
 //! zid is 0".
+//!
+//! The sessions are sessions of the simulated world (`crate::world`) over streams of the
+//! program's transport (`crate::streams`): every wait is a count of turns, so the outcome is the
+//! same on every host.
 
-#![cfg(all(feature = "peer", feature = "unstable-api"))]
+// The sessions are driven by the program on its own time over the program's transport.
+#![cfg(all(
+    feature = "peer",
+    feature = "unstable-api",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
 
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use wz_capi_pico::entity::z_entity_global_id_t;
 use wz_capi_pico::zid::z_id_t;
 use wz_capi_pico::{
-    z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_sample, z_config_default,
-    z_config_loan_mut, z_config_move, z_declare_subscriber, z_entity_global_id_new,
-    z_loaned_sample_t, z_open, z_owned_config_t, z_owned_session_t, z_owned_subscriber_t, z_put,
-    z_put_options_default, z_put_options_t, z_sample_source_info, z_session_drop, z_session_loan,
-    z_session_loan_mut, z_session_move, z_source_info_id, z_source_info_new, z_source_info_sn,
-    z_source_info_t, z_subscriber_move, z_undeclare_subscriber, z_view_keyexpr_from_str,
-    z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
-    Z_CONFIG_LISTEN_KEY, Z_OK,
+    z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_config_default, z_declare_subscriber,
+    z_entity_global_id_new, z_loaned_sample_t, z_owned_config_t, z_owned_session_t,
+    z_owned_subscriber_t, z_put, z_put_options_default, z_put_options_t, z_sample_source_info,
+    z_session_loan, z_source_info_id, z_source_info_new, z_source_info_sn, z_source_info_t,
+    z_subscriber_move, z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan,
+    z_view_keyexpr_t, Z_OK,
 };
+
+use crate::streams::Streams;
+use crate::world::{Node, World};
 
 /// One delivered sample's source identity, or `None` when the sample carried
 /// none. Recorded per delivery so the negative arm is a distinct observation
@@ -77,22 +89,26 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, ctx: *mut c_voi
     ctx.seen.lock().unwrap().push(entry);
 }
 
-use wz_host_test_support::free_port;
-
-unsafe fn open_with(key: u8, endpoint: &std::ffi::CStr) -> Option<z_owned_session_t> {
+/// A config at its defaults.
+unsafe fn config() -> z_owned_config_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    assert_eq!(
-        zp_config_insert(z_config_loan_mut(&mut cfg), key, endpoint.as_ptr()),
-        Z_OK
-    );
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    if z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) == Z_OK {
-        Some(session)
-    } else {
-        None
-    }
+    cfg
 }
+
+/// A session of `world` over `streams` that dials the listener, its link up: a put from a
+/// session with no link up is refused.
+unsafe fn dial(world: &World, streams: &std::sync::Arc<Streams>) -> Node {
+    let dialer = streams.open_dialling(world, &mut config());
+    world.until("the dialer's link to come up", || {
+        world.faces_up(&dialer) > 0
+    });
+    dialer
+}
+
+/// The program's time in which the calibration's puts still on their way land, so none of
+/// them is read as an answer to what follows.
+const SETTLE_MS: u64 = 100;
 
 /// One `z_put` on `keyexpr` carrying `source_info` (NULL = the option unset).
 unsafe fn put_with_source_info(
@@ -134,9 +150,8 @@ unsafe fn source_info(zid_bytes: [u8; 16], eid: u32, sn: u32) -> z_source_info_t
 #[test]
 fn put_options_source_info_crosses_the_wire_and_null_leaves_it_absent() {
     let _program = crate::programs::admit();
-    let port = free_port();
-    let listen = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
-    let connect = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let world = World::new();
+    let streams = Streams::new();
 
     // A zid no wz session would mint for itself, so "it arrived" and "we sent
     // it" cannot be confused.
@@ -148,7 +163,7 @@ fn put_options_source_info_crosses_the_wire_and_null_leaves_it_absent() {
     const PROBE_SN: u32 = 9001;
 
     unsafe {
-        let mut listener = open_with(Z_CONFIG_LISTEN_KEY, &listen).expect("listener z_open failed");
+        let listener = streams.open_listening(&world, &mut config());
 
         let seen: Arc<Mutex<Vec<Seen>>> = Arc::new(Mutex::new(Vec::new()));
         let ctx = Box::into_raw(Box::new(Ctx { seen: seen.clone() })) as *mut c_void;
@@ -162,7 +177,7 @@ fn put_options_source_info_crosses_the_wire_and_null_leaves_it_absent() {
         assert_eq!(z_view_keyexpr_from_str(&mut ke, c"demo/si".as_ptr()), Z_OK);
         assert_eq!(
             z_declare_subscriber(
-                z_session_loan(&listener),
+                z_session_loan(&*listener),
                 &mut subscriber,
                 z_view_keyexpr_loan(&ke),
                 wz_capi_pico::z_closure_sample_move(&mut closure),
@@ -171,26 +186,19 @@ fn put_options_source_info_crosses_the_wire_and_null_leaves_it_absent() {
             Z_OK
         );
 
-        let mut dialer = None;
-        for _ in 0..250 {
-            if let Some(session) = open_with(Z_CONFIG_CONNECT_KEY, &connect) {
-                dialer = Some(session);
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let mut dialer = dialer.expect("dialer z_open never succeeded");
+        let dialer = dial(&world, &streams);
 
-        // ARM 1 — the option is SET. Republish until the declaration has
-        // propagated (bounded, so a genuine failure fails fast).
+        // ARM 1 — the option is SET. Put again every 20 ms of the program's time until the
+        // declaration has reached the dialer.
         let mut si = source_info(probe_zid, PROBE_EID, PROBE_SN);
-        for _ in 0..250 {
-            if !seen.lock().unwrap().is_empty() {
-                break;
-            }
-            put_with_source_info(&dialer, c"demo/si", &mut si);
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        world.every_until(
+            "CALIBRATION: a sample crosses the wire, or nothing below measures the source_info \
+             option",
+            20,
+            || put_with_source_info(&dialer, c"demo/si", &mut si),
+            || !seen.lock().unwrap().is_empty(),
+        );
+        world.for_ms(SETTLE_MS);
         let first = seen.lock().unwrap().first().copied().expect(
             "CALIBRATION FAILED: no sample crossed the wire at all, so \
                      nothing below measures the source_info option",
@@ -207,17 +215,13 @@ fn put_options_source_info_crosses_the_wire_and_null_leaves_it_absent() {
         // subscriber: the sample still arrives, carrying no source identity.
         // Without this, a build stamping some source_info on every put would
         // pass ARM 1 for the wrong reason.
+        // The subscription has reached the dialer, so one put is delivered.
         let before = seen.lock().unwrap().len();
-        let mut null_seen = None;
-        for _ in 0..250 {
-            put_with_source_info(&dialer, c"demo/si", std::ptr::null_mut());
-            std::thread::sleep(Duration::from_millis(20));
-            let got = seen.lock().unwrap();
-            if got.len() > before {
-                null_seen = Some(got[before]);
-                break;
-            }
-        }
+        put_with_source_info(&dialer, c"demo/si", std::ptr::null_mut());
+        world.until("the sample put with no source_info", || {
+            seen.lock().unwrap().len() > before
+        });
+        let null_seen = seen.lock().unwrap().get(before).copied();
         assert_eq!(
             null_seen,
             Some(None),
@@ -232,16 +236,11 @@ fn put_options_source_info_crosses_the_wire_and_null_leaves_it_absent() {
         // whose zid is 0.
         let before = seen.lock().unwrap().len();
         let mut zero_si = source_info([0u8; 16], 0, 0);
-        let mut zero_seen = None;
-        for _ in 0..250 {
-            put_with_source_info(&dialer, c"demo/si", &mut zero_si);
-            std::thread::sleep(Duration::from_millis(20));
-            let got = seen.lock().unwrap();
-            if got.len() > before {
-                zero_seen = Some(got[before]);
-                break;
-            }
-        }
+        put_with_source_info(&dialer, c"demo/si", &mut zero_si);
+        world.until("the sample put with an all-zero source_info", || {
+            seen.lock().unwrap().len() > before
+        });
+        let zero_seen = seen.lock().unwrap().get(before).copied();
         assert_eq!(
             zero_seen,
             Some(None),
@@ -251,10 +250,8 @@ fn put_options_source_info_crosses_the_wire_and_null_leaves_it_absent() {
         );
 
         z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
-        z_close(z_session_loan_mut(&mut dialer), std::ptr::null());
-        z_session_drop(z_session_move(&mut dialer));
-        z_close(z_session_loan_mut(&mut listener), std::ptr::null());
-        z_session_drop(z_session_move(&mut listener));
+        world.close(dialer);
+        world.close(listener);
         drop(Box::from_raw(ctx as *mut Ctx));
     }
 }
@@ -273,9 +270,8 @@ fn put_options_source_info_crosses_the_wire_and_null_leaves_it_absent() {
 #[test]
 fn source_info_reaches_the_wire_from_delete_and_both_publisher_paths() {
     let _program = crate::programs::admit();
-    let port = free_port();
-    let listen = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
-    let connect = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let world = World::new();
+    let streams = Streams::new();
 
     let mut probe_zid = [0u8; 16];
     for (i, b) in probe_zid.iter_mut().enumerate() {
@@ -287,7 +283,7 @@ fn source_info_reaches_the_wire_from_delete_and_both_publisher_paths() {
     const SN_PUBLISHER_DELETE: u32 = 7003;
 
     unsafe {
-        let mut listener = open_with(Z_CONFIG_LISTEN_KEY, &listen).expect("listener z_open failed");
+        let listener = streams.open_listening(&world, &mut config());
 
         let seen: Arc<Mutex<Vec<Seen>>> = Arc::new(Mutex::new(Vec::new()));
         let ctx = Box::into_raw(Box::new(Ctx { seen: seen.clone() })) as *mut c_void;
@@ -301,7 +297,7 @@ fn source_info_reaches_the_wire_from_delete_and_both_publisher_paths() {
         assert_eq!(z_view_keyexpr_from_str(&mut ke, c"demo/si2".as_ptr()), Z_OK);
         assert_eq!(
             z_declare_subscriber(
-                z_session_loan(&listener),
+                z_session_loan(&*listener),
                 &mut subscriber,
                 z_view_keyexpr_loan(&ke),
                 wz_capi_pico::z_closure_sample_move(&mut closure),
@@ -310,30 +306,18 @@ fn source_info_reaches_the_wire_from_delete_and_both_publisher_paths() {
             Z_OK
         );
 
-        let mut dialer = None;
-        for _ in 0..250 {
-            if let Some(session) = open_with(Z_CONFIG_CONNECT_KEY, &connect) {
-                dialer = Some(session);
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let mut dialer = dialer.expect("dialer z_open never succeeded");
+        let dialer = dial(&world, &streams);
 
         // Wait for the remote declaration to land before the measured puts, so
         // the retry loop does not pollute the observed set with duplicates.
         let mut warmup = source_info(probe_zid, 1, 1);
-        for _ in 0..250 {
-            if !seen.lock().unwrap().is_empty() {
-                break;
-            }
-            put_with_source_info(&dialer, c"demo/si2", &mut warmup);
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(
-            !seen.lock().unwrap().is_empty(),
-            "CALIBRATION FAILED: nothing crossed the wire during warm-up"
+        world.every_until(
+            "CALIBRATION: a sample crosses the wire during warm-up",
+            20,
+            || put_with_source_info(&dialer, c"demo/si2", &mut warmup),
+            || !seen.lock().unwrap().is_empty(),
         );
+        world.for_ms(SETTLE_MS);
         seen.lock().unwrap().clear();
 
         // --- z_delete (z_delete_options_t) ---
@@ -348,7 +332,7 @@ fn source_info_reaches_the_wire_from_delete_and_both_publisher_paths() {
         del_opts.source_info = &mut si_del;
         assert_eq!(
             wz_capi_pico::z_delete(
-                z_session_loan(&dialer),
+                z_session_loan(&*dialer),
                 z_view_keyexpr_loan(&del_ke),
                 &del_opts,
             ),
@@ -364,7 +348,7 @@ fn source_info_reaches_the_wire_from_delete_and_both_publisher_paths() {
         );
         assert_eq!(
             wz_capi_pico::z_declare_publisher(
-                z_session_loan(&dialer),
+                z_session_loan(&*dialer),
                 &mut publisher,
                 z_view_keyexpr_loan(&pub_ke),
                 std::ptr::null(),
@@ -402,21 +386,13 @@ fn source_info_reaches_the_wire_from_delete_and_both_publisher_paths() {
             Z_OK
         );
 
-        // Collect until all three land, bounded.
-        let mut sns: Vec<Option<u32>> = Vec::new();
-        for _ in 0..250 {
-            sns = seen
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|e| e.map(|(_, _, sn)| sn))
-                .collect();
-            if sns.len() >= 3 {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let mut got: Vec<Option<u32>> = sns;
+        world.until("the three samples", || seen.lock().unwrap().len() >= 3);
+        let mut got: Vec<Option<u32>> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| e.map(|(_, _, sn)| sn))
+            .collect();
         got.sort();
         assert_eq!(
             got,
@@ -432,10 +408,8 @@ fn source_info_reaches_the_wire_from_delete_and_both_publisher_paths() {
 
         wz_capi_pico::z_undeclare_publisher(wz_capi_pico::z_publisher_move(&mut publisher));
         z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
-        z_close(z_session_loan_mut(&mut dialer), std::ptr::null());
-        z_session_drop(z_session_move(&mut dialer));
-        z_close(z_session_loan_mut(&mut listener), std::ptr::null());
-        z_session_drop(z_session_move(&mut listener));
+        world.close(dialer);
+        world.close(listener);
         drop(Box::from_raw(ctx as *mut Ctx));
     }
 }

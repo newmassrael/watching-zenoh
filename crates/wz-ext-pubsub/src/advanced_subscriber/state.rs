@@ -41,9 +41,10 @@ use crate::advanced_cache::Overflow;
 #[cfg(feature = "advanced-recovery")]
 use crate::advanced_contract::AdvancedContract;
 use crate::prelude::*;
-use crate::sync::{lock_or_panic, CalledGuard, Mutex};
+use crate::sync::Mutex;
 #[cfg(feature = "advanced-recovery")]
 pub use wz_capi_port::column::{Job, JobOut};
+use wz_host_sync::CalledGuard;
 #[cfg(feature = "advanced-recovery")]
 use wz_session_core::cache_chunk::CacheTable;
 #[cfg(feature = "advanced-recovery")]
@@ -73,9 +74,6 @@ pub(crate) const fn sn_follows(earlier: u32, later: u32) -> bool {
 fn sn_gap(last: u32, sn: u32) -> u32 {
     sn.wrapping_sub(last).wrapping_sub(1)
 }
-
-/// What the state's lock panics with when a panic of its holder poisoned it.
-pub(crate) const STATE_POISONED: &str = "advanced subscriber state mutex poisoned";
 
 /// A detected gap in a sequenced source's stream: `nb` samples between the
 /// last in-order delivery and the just-received `sn` were missed. Mirror of
@@ -384,10 +382,9 @@ pub type StateLock = Mutex<State>;
 ))]
 pub type OnJob = Option<Box<dyn FnMut(JobOut) -> bool + Send>>;
 
-/// The state under `lock`, locked. A lock a panic of its holder poisoned panics with the state's
-/// own message: what it guards may be half changed.
+/// The state under `lock`, locked.
 pub fn lock_state(lock: &StateLock) -> CalledGuard<'_, State> {
-    lock_or_panic(lock, STATE_POISONED)
+    lock.lock_called()
 }
 
 /// What a miss listener reaches its subscriber's state through: the state's own lock, or what

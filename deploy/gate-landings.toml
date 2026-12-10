@@ -15,6 +15,7 @@
 "crate_layer_gate.py" = "5019"
 "derive_outputs_gate.py" = "5030"
 "derived_merge.py" = "4972"
+"doc_part_sources.py" = "5051"
 "doc_rows.py" = "4976"
 "engine_swap_perf_gate.py" = "4974"
 "failed_lane_evidence_gate.py" = "5006"

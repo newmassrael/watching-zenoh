@@ -650,6 +650,13 @@ config WZ_CAP_LAYOUT_DOORS
 	  This build's footprint of each zenoh-c type it lays out, with the type's name, read out of the library by a tool in another language (wz_capi_c_layout, wz_capi_c_layout_name, wz-own doors).
 	  Exported by: c.
 
+config WZ_CAP_CONFIG_SURFACE
+	bool "config-surface"
+	default n
+	help
+	  Which keys of a stock zenoh config this build honours, and what it does with one asked by name, read out of the library by a tool in another language (wz_capi_c_config_honoured, wz_capi_c_config_honoured_count, wz_capi_c_config_disposition, wz-own doors).
+	  Exported by: c.
+
 config WZ_CAP_SEGMENT_SENDER
 	bool "segment-sender"
 	default n

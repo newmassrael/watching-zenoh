@@ -7,7 +7,6 @@
 //! feature it has, so a feature line added anywhere that reaches the compressor from one of them
 //! is found whatever the feature is called.
 
-use std::path::Path;
 use std::process::{Command, Stdio};
 
 /// The package that carries the compressor.
@@ -53,9 +52,8 @@ const WITH: [(&str, &[&str]); 3] = [
 /// line. Pinned to the committed lockfile and taking no build lock, as the demo's graph is read
 /// (`wz-integration-tests`, `cargo_tree_of_demo`).
 fn graph(package: &str, features: &[&str]) -> String {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("the crate lives in the workspace's directory");
+    // The graph is read from every manifest of the workspace and its lockfile.
+    let crates = wz_codegen_build::data_dir("crates");
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let out = Command::new(cargo)
         .current_dir(crates)

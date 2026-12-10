@@ -203,6 +203,10 @@ std = [
     "wz-runtime-coop/std",
     "wz-runtime-coop/single-context",
     "wz-node-time?/std",
+    # The threads of `std`'s the engine starts beside the pool's (the keep-alive turns, a router's
+    # chain of fragments, a scout's survey), through the host's seam, which a model checker's run
+    # schedules as its own.
+    "wz-host-sync/std-thread",
 ]
 # A read task beside the program's calls (pico's multi-threaded arm): the session is stepped by a
 # thread of its own, so a callback's call may end on one thread while another undeclares its row,
@@ -1386,6 +1390,9 @@ stamp-received = ["node-clock", "wz-node-time/codec-push"]
 [dev-dependencies]
 # The serial wire of `tests/host_serial.rs`: two pty pairs whose masters the test pumps.
 libc = "0.2"
+# The network a group test enters for itself (`enter_network`): the host's group tests
+# (`tests::host_group`) need a multicast route, which a network of their own gives them.
+wz-codegen-build = { path = "../wz-codegen-build" }
 # A test build with neither `std` nor `host-sys` links the runtime without a host lock, so the
 # runtime's critical sections need an implementation in the test binary: critical-section's std
 # one, as `wz-runtime-coop`'s and `wz-runtime-posix`'s own tests take. A host build's sections

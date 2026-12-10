@@ -587,3 +587,114 @@ Each commit names the debt it works toward; the repaying round closes the three 
 - **Q4.** The shipped Linux library has no `.symtab` (3.3).
 - **Q5.** `zext_*` stays the contract name (3.5).
 - The `wz-*` strings are classified one by one (3.6).
+
+## 8. The DLL lanes of a commit, for a pinning repository's pin
+
+A repository that pins wz and ships the DLL moves its pin to a newer commit of wz when that
+commit's DLL lanes hold fewer reds than the pinned commit's, and keeps moving it until they are
+all green (owner, 2026-12-09). Which lanes are the DLL's is derived, never listed:
+`scripts/lib/dll_lanes.py` derives them from the DLL's crate closure by the definitions of the
+commit it is asked about, so a lane added, split or moved to another job is counted from the
+commit that makes the change on.
+
+### 8.1 The derivation
+
+1. **The builds.** The shipped library is `wz-capi-pico-lib` (`pico_windows_package.LIB_CRATE`)
+   over the ABI crate, under the name its repository gives it; the name changes no crate of the
+   graph. Its features are those of a profile of the pico ABI, resolved as `--build` resolves
+   them: the profiles of wz's release (`RELEASE_PROFILES`) and every profile of both threading
+   arms (`THREAD_ARMS`), which hold `host-peer-all`, the build with every extension on that a
+   shipping repository's own profile is a subset of.
+2. **The crate closure.** For each build, the packages `lane_graph.feature_closure` reaches from
+   the library crate with its features, read from the commit's `crates/Cargo.lock` and manifests.
+   The local packages are the DLL's crates; each one's files are its tracked files less what a
+   build of it as a dependency does not compile (tests, benches, examples, test-only modules:
+   `lane_graph.test_free`), and what those files name outside every package (a generated source
+   an `include!` names: `lane_graph.named_reach`) is the DLL's too.
+3. **The lanes.** Every lane step of `ci.yml` (`lane_verdicts.units`), and what
+   `lane_digest.analyse` reads of each unit of it (`Analysis.why`). A lane is a DLL lane when
+   what it judges is the DLL's, on one of two grounds:
+   - **(a)** a crate of step 2 is a package the lane builds, tests or lints: a `-p` or
+     `--manifest-path` call of cargo it runs, its entry's `packages`, its leg ledger's;
+   - **(b)** a file of step 2, a generated source under `out/` that a crate includes among them,
+     is a file the lane judges: one a text it runs or a gate port it runs names, one under a
+     directory those name, one a glob of its entry matches.
+
+   A manifest or a lock (every build reads them), a gitlink, a directory above a crate (the root,
+   `crates/`: where a text runs, or the tree a walk covers) and a reading every lane has (the
+   dispatch script's preamble) make no lane the DLL's. A lane that only they tie to the DLL reads
+   its inputs only, and `--check` names it so; it names each DLL lane's ground beside it.
+4. **The jobs.** Each DLL lane's `ci.yml` job by the name a run gives it, and the step that runs
+   the lane.
+
+The commit's definition is read from git's objects alone: its tree is unpacked into a temporary
+directory, with what cargo reads of each submodule at its pinned commit. The code that reads it is
+the code that runs, never the commit's own: a pinned commit is older than the reader and may hold
+none of it. The running reader's modules (`scripts/lib` beside `dll_lanes.py`) are written over
+the unpacked tree's, so the tree's manifests, configurations, lane declarations and workflow are
+read as that commit has them, and the lanes are planned by the commit's own script's parting
+(`lane_digest.lanes`, `judged=False`). The program runs in place, from a checkout or an
+unpacked tree of the reader's commit, and is refused with no `commit_verdict.py` beside it.
+
+### 8.2 What it is not
+
+- The closure is the lock's and the manifests', not cargo's resolve for one target: a dependency
+  of another platform is in it, and a manifest shape the graph reader does not follow makes it
+  wider, never narrower (`lane_graph.py`, "Why the lock file").
+- A lane is judged by what the reader of `lane_digest` sees it name. A gate that walks the
+  whole tree or `crates/` (a license header, a census) judges the DLL's files too and is not
+  counted; a lane whose command names a path the reader does not take (`git diff -- out/`, a
+  path built from a variable) is not counted for it; a python call of cargo whose words are
+  computed counts as building every package, so (a) holds for it. A lane that builds a crate the
+  DLL shares (the session core, the codec) is a DLL lane even when its red is in a file of its
+  own. A path the reader misses may be missing from the lane's key too, so the fix is the reader's.
+- A job of `ci.yml` that runs no lane step (the Windows DLL packages, a hosted-only job) is no
+  lane of the derivation: its inputs are the whole tree, and its verdict is the package's own.
+- Only `ci.yml` is read: the lanes of `nightly.yml`, `mutation.yml` and `platform.yml` are not.
+- A text the reader cannot read the mode of is read whole: an older tree whose guarded-test helper
+  ran `test_legs.py` through an interpreter named by a variable (`"$_wz_gt_python" -I ...`) has
+  every lane that runs a guarded test read that module's selftest, whose cargo lists build every
+  package, so (a) holds for each of them there (146 DLL lanes at such a tree, 76 at one whose
+  helper names `python3`). The reader's key of those lanes holds the same over-count.
+- The running reader reads an older tree's data: a definition the reader no longer reads as that
+  tree wrote it (a profile, a declaration field it now requires) refuses the derivation there, with
+  the reason, and is not guessed.
+
+### 8.3 The contract
+
+`dll_lanes.py --lanes [--at REV]` prints the derivation as one JSON line and reads no network.
+`dll_lanes.py --reds SHA [SHA ...] [--at REV] [--repo OWNER/NAME]`, run in a checkout of the
+clone, prints one JSON line for each `SHA`, in their order, that a pinning repository's candidate
+picker reads:
+
+    {"sha": SHA, "at": REV, "run": id or null | "runs": [id, ...], "lanes": [lane, ...],
+     "jobs": [job, ...], "reds": [{"lane", "job", "conclusion"}, ...],
+     "unjudged": [{"lane", "job", "why", "owed_by"?}, ...]}
+
+- `at` is the commit whose definition names the lanes, `SHA` itself unless `--at` names another.
+- A derivation is kept by the hash of `at`'s tree and of the running reader (every module of
+  `scripts/lib`), under
+  `$XDG_CACHE_HOME/wz-dll-lanes` (default `~/.cache`), written by a rename: a tree is derived once
+  on a machine, and the SHAs of one call share it. One made, not read back, says what it cost on
+  stderr.
+- A tree no store holds analyses for (a clone that never planned, or a commit that changes the
+  planner's reader) makes every unit's analysis: some 440, about ten minutes on one worker. The
+  caller gives the workers with `WZ_JOBS` (`jobs.py`, one when unset) and may name another clone's
+  planner store with `WZ_PLAN_STORE` (`plan_store.py`).
+- The verdicts are `commit_verdict.read_commit`'s, the one reader of a commit's hosted verdicts
+  (`commit-verdicts.md`), the running copy asked of `ci.yml` by `at`'s units: the runs of `SHA` (its push runs, the
+  nights and change runs named for it), each unit's newest judging instance, and a unit a run's plan
+  skipped for a pass at the same key, which is a pass. `run` names the one run read, null for none;
+  `runs` stands in its place when there are several.
+- A unit that runs a DLL lane is in `reds` when its verdict is `fail` (`failure`, `timed_out`)
+  and in `unjudged` when it is `unjudged`, with the reader's `why` (`cancelled`, `skipped`,
+  `not run`, `in progress`, `no job`, `no run`) and its `owed_by` where the reader gives one. A
+  DLL lane no unit of `at` runs is unjudged `not owed`. Not judged is never red.
+- A line is `comparable` only when every DLL lane is judged; otherwise `"comparable": false,
+  "because": "unjudged N"`, and its reds are not counted against another commit's. With `--ask` it
+  asks the dispatcher (`night_dispatch.ask`) for the candidate's runs that judge what it has not,
+  unless an ask newer than its runs waits, and names the ask in `asked`.
+- `--pick PINNED CANDIDATE...` answers the pin: the first candidate given that is comparable and
+  holds fewer reds than the pinned commit, itself comparable; else none, with why.
+- Exit 0 answered; 4 the runs could not be read; 2 a usage error, or a definition that cannot be
+  derived at `REV` (the reason on stderr). On 4 or 2 the SHA it names and those after it have no line.

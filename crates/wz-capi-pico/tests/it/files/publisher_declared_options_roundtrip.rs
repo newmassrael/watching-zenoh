@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
 //! §5.27 `api-compat-pico` — what a publisher is DECLARED with is what every
-//! put and delete it makes is sent with, measured over TCP between two
-//! sessions and read off the sample a peer receives.
+//! put and delete it makes is sent with, measured between two sessions
+//! and read off the sample a peer receives.
 //!
 //! ## What this exists to catch
 //!
@@ -29,30 +29,42 @@
 //! subscriber as the arm that says the defaults still come through when nothing
 //! is declared. The put with its own encoding is the arm that says the
 //! declared encoding is a default and not an override.
+//!
+//! The sessions are sessions of the simulated world (`crate::world`) over streams of the
+//! program's transport (`crate::streams`): every wait is a count of turns, so the outcome is the
+//! same on every host.
 
-#![cfg(all(feature = "peer", feature = "unstable-api"))]
+// The sessions are driven by the program on its own time over the program's transport.
+#![cfg(all(
+    feature = "peer",
+    feature = "unstable-api",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
 
 use std::ffi::{c_int, c_void, CStr};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY;
 use wz_capi_pico::{
-    z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_sample, z_closure_sample_move,
-    z_config_default, z_config_loan_mut, z_config_move, z_declare_publisher, z_declare_subscriber,
-    z_encoding_from_str, z_encoding_move, z_encoding_to_string, z_internal_encoding_check,
-    z_loaned_sample_t, z_open, z_owned_config_t, z_owned_encoding_t, z_owned_publisher_t,
-    z_owned_session_t, z_owned_string_t, z_owned_subscriber_t, z_publisher_delete,
-    z_publisher_delete_options_default, z_publisher_delete_options_t, z_publisher_loan,
-    z_publisher_move, z_publisher_options_default, z_publisher_options_t, z_publisher_put,
-    z_publisher_put_options_default, z_publisher_put_options_t, z_sample_congestion_control,
-    z_sample_encoding, z_sample_express, z_sample_kind, z_sample_priority, z_sample_reliability,
-    z_session_drop, z_session_loan, z_session_loan_mut, z_session_move, z_string_data,
+    z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_closure_sample_move, z_config_default,
+    z_config_loan_mut, z_declare_publisher, z_declare_subscriber, z_encoding_from_str,
+    z_encoding_move, z_encoding_to_string, z_internal_encoding_check, z_loaned_sample_t,
+    z_owned_config_t, z_owned_encoding_t, z_owned_publisher_t, z_owned_string_t,
+    z_owned_subscriber_t, z_publisher_delete, z_publisher_delete_options_default,
+    z_publisher_delete_options_t, z_publisher_loan, z_publisher_move, z_publisher_options_default,
+    z_publisher_options_t, z_publisher_put, z_publisher_put_options_default,
+    z_publisher_put_options_t, z_sample_congestion_control, z_sample_encoding, z_sample_express,
+    z_sample_kind, z_sample_priority, z_sample_reliability, z_session_loan, z_string_data,
     z_string_drop, z_string_len, z_string_loan, z_string_move, z_subscriber_move,
     z_undeclare_publisher, z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan,
-    z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
+    z_view_keyexpr_t, zp_config_insert, Z_OK,
 };
-use wz_host_test_support::free_port;
+
+use crate::streams::Streams;
+use crate::world::World;
 
 /// pico's `Z_PRIORITY_REAL_TIME`, the declared publisher's priority: the one
 /// value that is neither the default (5, Data) nor pico's control (0).
@@ -116,13 +128,10 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, ctx: *mut c_voi
     });
 }
 
-unsafe fn open_with(key: u8, endpoint: &CStr) -> Option<z_owned_session_t> {
+/// A config at its defaults but for the publishers the dialer holds.
+unsafe fn config() -> z_owned_config_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    assert_eq!(
-        zp_config_insert(z_config_loan_mut(&mut cfg), key, endpoint.as_ptr()),
-        Z_OK
-    );
     // The dialer holds four publishers on four keys, past what a session opens with.
     assert_eq!(
         zp_config_insert(
@@ -132,12 +141,7 @@ unsafe fn open_with(key: u8, endpoint: &CStr) -> Option<z_owned_session_t> {
         ),
         Z_OK
     );
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    if z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()) == Z_OK {
-        Some(session)
-    } else {
-        None
-    }
+    cfg
 }
 
 unsafe fn view(text: &CStr) -> z_view_keyexpr_t {
@@ -198,47 +202,35 @@ unsafe fn delete(publisher: &z_owned_publisher_t) {
 
 /// Wait for `n` samples in `seen`, and return them. Fails, naming what arrived,
 /// when they do not.
-fn wait_for(seen: &Arc<Mutex<Vec<Seen>>>, n: usize) -> Vec<Seen> {
-    for _ in 0..250 {
-        if seen.lock().unwrap().len() >= n {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+fn wait_for(world: &World, seen: &Arc<Mutex<Vec<Seen>>>, n: usize) -> Vec<Seen> {
+    world.until("the samples", || seen.lock().unwrap().len() >= n);
     let got = seen.lock().unwrap().clone();
     assert_eq!(got.len(), n, "expected {n} samples, got {got:#?}");
     got
 }
 
-/// Republish `text` on `publisher` until one sample has crossed, so the far
-/// side's declaration has propagated, then forget what crossed.
-unsafe fn warm_up(publisher: &z_owned_publisher_t, seen: &Arc<Mutex<Vec<Seen>>>) {
-    for _ in 0..250 {
-        if !seen.lock().unwrap().is_empty() {
-            break;
-        }
-        put(publisher, c"warm-up", None);
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert!(
-        !seen.lock().unwrap().is_empty(),
-        "CALIBRATION FAILED: no sample crossed the wire at all, so nothing below \
-         measures the declared options"
+/// Put on `publisher` again every 20 ms of the program's time until one sample has crossed,
+/// so the far side's declaration has reached it, then forget what crossed.
+unsafe fn warm_up(world: &World, publisher: &z_owned_publisher_t, seen: &Arc<Mutex<Vec<Seen>>>) {
+    world.every_until(
+        "CALIBRATION: a sample crosses the wire, or nothing below measures the declared options",
+        20,
+        || put(publisher, c"warm-up", None),
+        || !seen.lock().unwrap().is_empty(),
     );
-    // Let the retries in flight land before the record is cleared.
-    std::thread::sleep(Duration::from_millis(300));
+    // The program's time in which the puts still on their way land before the record is cleared.
+    world.for_ms(300);
     seen.lock().unwrap().clear();
 }
 
 #[test]
 fn a_declared_publisher_sends_every_put_and_delete_with_the_qos_it_was_declared_with() {
     let _program = crate::programs::admit();
-    let port = free_port();
-    let listen = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
-    let connect = std::ffi::CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let world = World::new();
+    let streams = Streams::new();
 
     unsafe {
-        let mut listener = open_with(Z_CONFIG_LISTEN_KEY, &listen).expect("listener z_open failed");
+        let listener = streams.open_listening(&world, &mut config());
 
         let seen: Arc<Mutex<Vec<Seen>>> = Arc::new(Mutex::new(Vec::new()));
         let ctx = Box::into_raw(Box::new(Ctx { seen: seen.clone() })).cast::<c_void>();
@@ -251,7 +243,7 @@ fn a_declared_publisher_sends_every_put_and_delete_with_the_qos_it_was_declared_
         let sub_ke = view(c"demo/po/**");
         assert_eq!(
             z_declare_subscriber(
-                z_session_loan(&listener),
+                z_session_loan(&*listener),
                 &mut subscriber,
                 z_view_keyexpr_loan(&sub_ke),
                 z_closure_sample_move(&mut closure),
@@ -260,15 +252,11 @@ fn a_declared_publisher_sends_every_put_and_delete_with_the_qos_it_was_declared_
             Z_OK
         );
 
-        let mut dialer = None;
-        for _ in 0..250 {
-            if let Some(session) = open_with(Z_CONFIG_CONNECT_KEY, &connect) {
-                dialer = Some(session);
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let mut dialer = dialer.expect("dialer z_open never succeeded");
+        let dialer = streams.open_dialling(&world, &mut config());
+        // A put from a session with no link up is refused.
+        world.until("the dialer's link to come up", || {
+            world.faces_up(&dialer) > 0
+        });
 
         // ARM 1 - a publisher declared with every option away from its default.
         let mut declared_encoding = encoding(c"text/plain");
@@ -277,7 +265,7 @@ fn a_declared_publisher_sends_every_put_and_delete_with_the_qos_it_was_declared_
         let mut declared: z_owned_publisher_t = std::mem::zeroed();
         assert_eq!(
             z_declare_publisher(
-                z_session_loan(&dialer),
+                z_session_loan(&*dialer),
                 &mut declared,
                 z_view_keyexpr_loan(&declared_ke),
                 &options,
@@ -289,13 +277,13 @@ fn a_declared_publisher_sends_every_put_and_delete_with_the_qos_it_was_declared_
             !z_internal_encoding_check(&declared_encoding),
             "the declare must consume the options' moved encoding, as pico's steals it"
         );
-        warm_up(&declared, &seen);
+        warm_up(&world, &declared, &seen);
 
         let mut json = encoding(c"application/json");
         put(&declared, c"plain", None);
         put(&declared, c"with-own-encoding", Some(&mut json));
         delete(&declared);
-        let got = wait_for(&seen, 3);
+        let got = wait_for(&world, &seen, 3);
 
         let declared_qos = |kind: c_int, encoding: &str| Seen {
             kind,
@@ -346,17 +334,17 @@ fn a_declared_publisher_sends_every_put_and_delete_with_the_qos_it_was_declared_
         let mut by_null: z_owned_publisher_t = std::mem::zeroed();
         assert_eq!(
             z_declare_publisher(
-                z_session_loan(&dialer),
+                z_session_loan(&*dialer),
                 &mut by_null,
                 z_view_keyexpr_loan(&default_ke),
                 std::ptr::null(),
             ),
             Z_OK
         );
-        warm_up(&by_null, &seen);
+        warm_up(&world, &by_null, &seen);
         put(&by_null, c"by-null", None);
         delete(&by_null);
-        let got = wait_for(&seen, 2);
+        let got = wait_for(&world, &seen, 2);
         assert_eq!(
             got[0],
             defaults(wz_capi_pico::Z_SAMPLE_KIND_PUT as c_int),
@@ -379,16 +367,16 @@ fn a_declared_publisher_sends_every_put_and_delete_with_the_qos_it_was_declared_
         let mut by_default: z_owned_publisher_t = std::mem::zeroed();
         assert_eq!(
             z_declare_publisher(
-                z_session_loan(&dialer),
+                z_session_loan(&*dialer),
                 &mut by_default,
                 z_view_keyexpr_loan(&written_ke),
                 &written_options,
             ),
             Z_OK
         );
-        warm_up(&by_default, &seen);
+        warm_up(&world, &by_default, &seen);
         put(&by_default, c"by-default", None);
-        let got = wait_for(&seen, 1);
+        let got = wait_for(&world, &seen, 1);
         assert_eq!(
             got[0],
             defaults(wz_capi_pico::Z_SAMPLE_KIND_PUT as c_int),
@@ -412,19 +400,19 @@ fn a_declared_publisher_sends_every_put_and_delete_with_the_qos_it_was_declared_
         let mut qos_only: z_owned_publisher_t = std::mem::zeroed();
         assert_eq!(
             z_declare_publisher(
-                z_session_loan(&dialer),
+                z_session_loan(&*dialer),
                 &mut qos_only,
                 z_view_keyexpr_loan(&qos_only_ke),
                 &qos_only_options,
             ),
             Z_OK
         );
-        warm_up(&qos_only, &seen);
+        warm_up(&world, &qos_only, &seen);
         let mut own = encoding(c"application/json");
         put(&qos_only, c"fast", None);
         put(&qos_only, c"general", Some(&mut own));
         put(&qos_only, c"fast-again", None);
-        let got = wait_for(&seen, 3);
+        let got = wait_for(&world, &seen, 3);
         let qos_only_seen = |encoding: &str| Seen {
             kind: wz_capi_pico::Z_SAMPLE_KIND_PUT as c_int,
             priority: PRIORITY_REAL_TIME,
@@ -453,10 +441,8 @@ fn a_declared_publisher_sends_every_put_and_delete_with_the_qos_it_was_declared_
         z_undeclare_publisher(z_publisher_move(&mut by_null));
         z_undeclare_publisher(z_publisher_move(&mut by_default));
         z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
-        z_close(z_session_loan_mut(&mut dialer), std::ptr::null());
-        z_session_drop(z_session_move(&mut dialer));
-        z_close(z_session_loan_mut(&mut listener), std::ptr::null());
-        z_session_drop(z_session_move(&mut listener));
+        world.close(dialer);
+        world.close(listener);
         drop(Box::from_raw(ctx.cast::<Ctx>()));
     }
 }

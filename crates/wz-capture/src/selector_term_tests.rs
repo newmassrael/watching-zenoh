@@ -261,7 +261,7 @@ impl Doors for Library<'_> {
 /// file under `captures/` of at most [`MAX_CAPTURE`] bytes, each content once,
 /// smallest first.
 fn seed_captures() -> Vec<(String, Vec<u8>)> {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../captures");
+    let root = wz_codegen_build::data_dir("captures");
     let mut files: Vec<std::path::PathBuf> = Vec::new();
     let mut dirs = alloc::vec![root.clone()];
     while let Some(dir) = dirs.pop() {

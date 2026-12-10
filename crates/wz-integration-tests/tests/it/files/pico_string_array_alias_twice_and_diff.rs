@@ -59,7 +59,7 @@
 //! in a wz-side test, which is where the sibling ABI keeps its copy of the same
 //! claim.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use wz_integration_tests::bounded::BoundedOutput as _;
@@ -212,20 +212,6 @@ fn run_both_arms() -> (String, String) {
     (wz_stdout, ref_stdout)
 }
 
-/// The oracle, or `None` with a LOUD note naming what to do about it.
-fn oracle_or_note() -> Option<PathBuf> {
-    let lib = zenoh_pico_library_dir().join("libzenohpico.so");
-    if lib.is_file() {
-        return Some(lib);
-    }
-    eprintln!(
-        "skip: the zenoh-pico ORACLE is absent. This leg needs the CMake-built \
-         libzenohpico.so and its generated config.h — run \
-         scripts/build-zenoh-pico-cli.sh."
-    );
-    None
-}
-
 /// THE GATE: wz's two push spellings behave as the real library's do.
 ///
 /// `partial`: the string-array push pair, not the whole ABI.
@@ -233,9 +219,7 @@ fn oracle_or_note() -> Option<PathBuf> {
 #[test]
 #[ignore = "reads the CMake-built libzenohpico.so oracle; run by run-ci Layer E"]
 fn string_array_push_spellings_on_wz_capi_pico_match_real_libzenohpico() {
-    if oracle_or_note().is_none() {
-        return;
-    }
+    zenoh_pico_shared_library();
     let (wz_stdout, ref_stdout) = run_both_arms();
 
     // Asserted BEFORE the diff: two empty captures are equal, and an equality

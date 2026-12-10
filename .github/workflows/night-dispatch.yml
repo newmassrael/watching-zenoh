@@ -15,9 +15,9 @@
 # is in flight, up to `AGING_H` hours (scripts/lib/night_dispatch.py, "The push tier goes first").
 #
 # WHEN IT RUNS. When a run of CI on main ends, an event GitHub does not drop, the moment main has
-# moved; a run that ended cancelled ran nothing new (a pending run replaced by the next landing's)
-# and its job is skipped, which takes no runner. When a night or an asked run ends, so the next
-# one in the queue starts then. When a commit's runs are asked for: the ask is a run of this
+# moved, whatever its conclusion: a run cancelled after its jobs ran (a job's timeout) frees the
+# queue as any run does, and one replaced while it waited costs this job a few seconds. When a
+# night, a change run or an asked run ends, so the next one in the queue starts then. When a commit's runs are asked for: the ask is a run of this
 # workflow, and a pending ask that a later run replaces is still read by that run. And every hour, as the net for a landing whose CI
 # run ended while a night was in flight or under a day after one: no later run of CI would ask
 # again. A run of the net that is not given costs nothing but the hour.
@@ -67,7 +67,6 @@ concurrency:
 jobs:
   dispatch:
     name: start a night when main has moved and its last night is a day old
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'cancelled'
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     permissions:
@@ -97,3 +96,41 @@ jobs:
             args+=(--apply)
           fi
           python3 scripts/lib/night_dispatch.py "${args[@]}"
+
+  # THE CULPRIT OF A CHANGE RUN'S RED (scripts/lib/hosted_ranges.py, "The change runs"). A change
+  # run judges the newest commit when it was asked, so the commits between two change runs were
+  # not run. When one ends, the search reads the change runs of its workflow and, for each lane
+  # red at the newest commit they judged, either names the first red commit as a status of it
+  # (which commit_verdict.py reads) or asks a change run at the commit that halves the commits
+  # that moved the lane's digest; that run ending calls this again, so each step narrows the span.
+  culprit:
+    name: bisect a change run's red lanes over the commits no change run reached
+    if: >-
+      github.event_name == 'workflow_run'
+      && contains(fromJSON('["success", "failure"]'), github.event.workflow_run.conclusion)
+      && contains(github.event.workflow_run.display_title, ' change @ ')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      actions: write
+      contents: read
+      statuses: write
+    steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+      - name: Checkout main and its first-parent history
+        # The default branch's tree: the search reads each candidate's lane digest from the
+        # history, as the fleet's culprit search does.
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Search the red lanes of the change runs of this workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_TITLE: ${{ github.event.workflow_run.display_title }}
+        shell: bash
+        run: |
+          python3 scripts/lib/hosted_ranges.py --repo "$GITHUB_REPOSITORY" --culprits \
+            --change "${RUN_TITLE% @ *}" --apply

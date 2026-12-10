@@ -20,25 +20,30 @@
 # measured is postsubmit until it is. runci_plan.py --check refuses a dispatch lane with no tier,
 # lane_decl.py a presubmit S lane, lane_digest.py --check a presubmit lane that is opaque.
 #
-# cadence: how often hosted CI judges the lane on main. push (the default, left unwritten): every
-# push, by ci.yml. nightly: once a day, by a scheduled run (ci.yml's own, nightly.yml,
-# mutation.yml), for a lane whose job no push can afford: a push holds at most six runners for
-# at most 60 minutes (ci.yml, PUSH TIER). Its red is printed on the next push run (ci.yml's
-# nightly-verdict job). A presubmit lane may be nightly: it still gates, in the fleet, the
-# landing of each branch that moves it. lanes_gate.py holds it to the jobs that run the lane.
+# cadence: which hosted run judges the lane at a commit of main (docs/design/commit-verdicts.md).
+# push (the default, left unwritten): the push run of ci.yml, at every push. change: the change run
+# of its workflow (ci.yml, nightly.yml, mutation.yml; scripts/lib/nights.json, `change`), which the
+# night dispatcher asks at each commit of main, the newest first; its plan reuses each unit whose
+# key holds a pass, so it runs what the commit moved. nightly: the night alone, once a day, for a
+# lane whose job takes longer than the 60 minutes a change run's job may take, the push run's own
+# bound (ci.yml, PUSH TIER); `cadence_reason` says so with the hosted runs that measured it, and a
+# commit the night has not reached reads that lane as unjudged (commit_verdict.py). A push holds
+# at most six runners, so a lane no push can afford is change or nightly. A presubmit lane may be
+# either: it still gates, in the fleet, the landing of each branch that moves it. lanes_gate.py
+# holds the cadence to the jobs that run the lane.
 #
 # sample: S only, how an S lane is judged after the merge (RFC 0001 section 5.5): runs of it at one
 # tree, a pass when at least `passes` of them pass. Every S lane writes it out (lanes_gate.py); every
 # run must pass unless a `sample_reason` in the entry says why fewer may.
 
-schema = "wz-lanes/4"
+schema = "wz-lanes/5"
 
 [[lane]]
 id = "0"
 fn = "layer_0_preflight_lints"
 class = "E"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it runs shellcheck and actionlint, programs the machine provides and the key does not hold"
 
 [[lane]]
@@ -83,7 +88,7 @@ id = "B"
 fn = "layer_b_verify_codegen"
 class = "E"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "its hosted job (codegen-verify) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -91,7 +96,7 @@ id = "B2"
 fn = "layer_b2_regen_diff"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "its hosted job (codegen-verify) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -99,7 +104,7 @@ id = "Bc"
 fn = "layer_bc_c11_freestanding"
 class = "E"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it compiles with the Arm GNU Toolchain release SCE pins and runs vectors with the machine's cc, which the key does not hold"
 decl = ["sources/*/*.scxml", "deploy/codec_node.yaml", "deploy/c11/*.tsv"]
 
@@ -109,6 +114,7 @@ fn = "layer_fm_formal_models"
 class = "E"
 tier = "postsubmit"
 cadence = "nightly"
+cadence_reason = "shard 2 of its job, nightly.yml formal-models, reached its 60 min timeout unfinished in the nights 48024251886 and 48298372495, so one run takes more than the 60 min a change run's job may take"
 reason = "its hosted job (formal-models) builds the pinned sce-codegen and installs the TLA+ tools its judge runs, which the key does not hold"
 # The judge reads the manifests and every module and configuration beside them; the trace checker
 # reads the recorded runs there and the TLA+ tools through formal_tools.py.
@@ -126,7 +132,7 @@ id = "C0det"
 fn = "layer_c0det_python_selftest_determinism"
 class = "E"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "its hosted job (python-determinism) provisions what it runs against on the machine, which the key does not hold"
 # It runs every selftest below scripts/ as a process, which no command of the lane names.
 decl = ["scripts/**/*.py", "docs/deterministic-tests/python-nondeterministic.tsv"]
@@ -136,17 +142,24 @@ id = "C1det"
 fn = "layer_c1det_simulated_world_seeds"
 class = "D"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 # It picks the world's test modules and draws its seeds from the table, which no command names.
 decl = ["docs/deterministic-tests/system-layer.tsv"]
 packages = ["crates:wz-capi-coop"]
+
+[[lane]]
+id = "C1mc"
+fn = "layer_c1mc_model_checked_sessions"
+class = "D"
+tier = "postsubmit"
+cadence = "change"
 
 [[lane]]
 id = "C0mut"
 fn = "layer_c0mut_verdict_legs"
 class = "D"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 # verdict_leg_mutation.py tests the members of crates/ each recipe names, in crates/.
 packages = ["crates:*"]
 
@@ -155,7 +168,7 @@ id = "Cmut"
 fn = "layer_cmut_code_mutation"
 class = "E"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it runs the machine's cargo-mutants (the pin of bx.toml), which the key does not hold"
 # cargo-mutants mutates and tests the members of crates/ that deploy/mutation_ratchet.json scopes.
 packages = ["crates:*"]
@@ -239,7 +252,7 @@ id = "C1cap"
 fn = "layer_c1cap_capture_shard"
 class = "D"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1b"
@@ -252,28 +265,28 @@ id = "C1c"
 fn = "layer_c1c_cargo_test_codec_declare"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1t"
 fn = "layer_c1t_cargo_test_serial"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1u"
 fn = "layer_c1u_cargo_test_tls"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1v"
 fn = "layer_c1v_cargo_test_ws"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it runs zenohd, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -281,14 +294,14 @@ id = "C1aa"
 fn = "layer_c1aa_cargo_test_unixsock"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1ab"
 fn = "layer_c1ab_cargo_test_vsock"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it runs sudo, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -296,28 +309,28 @@ id = "C1ac"
 fn = "layer_c1ac_cargo_test_quic"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1ad"
 fn = "layer_c1ad_cargo_test_lowlatency"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1ae"
 fn = "layer_c1ae_cargo_test_compression"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1af"
 fn = "layer_c1af_cargo_test_shm"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it runs protoc, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -325,84 +338,84 @@ id = "C1ag"
 fn = "layer_c1ag_cargo_test_transport_compose"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1ah"
 fn = "layer_c1ah_cargo_test_time_hlc"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1ai"
 fn = "layer_c1ai_cargo_test_liveliness_history"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1aj"
 fn = "layer_c1aj_cargo_test_quic_datagram"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1ci"
 fn = "layer_c1ci_cargo_test_udp_reliable"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1ak"
 fn = "layer_c1ak_cargo_test_transport_stats"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1al"
 fn = "layer_c1al_cargo_test_unixpipe"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1am"
 fn = "layer_c1am_cargo_test_adminspace"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1an"
 fn = "layer_c1an_cargo_test_adminspace_nodefault"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1ao"
 fn = "layer_c1ao_cargo_test_config_mutate_runtime"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1ap"
 fn = "layer_c1ap_cargo_test_ext_pubsub_serde"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1aq"
 fn = "layer_c1aq_cargo_test_ext_pubsub_advanced"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it runs zenohd, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -410,42 +423,42 @@ id = "C1ar"
 fn = "layer_c1ar_cargo_test_ext_pubsub_advanced_sub"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1as"
 fn = "layer_c1as_cargo_test_reply_source_info"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1at"
 fn = "layer_c1at_cargo_test_ext_pubsub_advanced_recovery"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1au"
 fn = "layer_c1au_cargo_test_ext_pubsub_sample_miss_detection"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1av"
 fn = "layer_c1av_cargo_test_ext_pubsub_advanced_history"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1aw"
 fn = "layer_c1aw_cargo_test_ext_pubsub_group_membership"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it runs zenohd, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -453,14 +466,14 @@ id = "C1ax"
 fn = "layer_c1ax_cargo_test_routing_namespace"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1ay"
 fn = "layer_c1ay_cargo_test_router_hat"
 class = "E"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it runs west, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -468,14 +481,14 @@ id = "C1az"
 fn = "layer_c1az_cargo_test_rest_sse"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1ba"
 fn = "layer_c1ba_cargo_clippy_transport_multilink"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it runs protoc, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -483,7 +496,7 @@ id = "C1bb"
 fn = "layer_c1bb_cargo_test_qos"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it runs protoc, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -491,28 +504,28 @@ id = "C1bc"
 fn = "layer_c1bc_cargo_test_mcast_qos"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1bd"
 fn = "layer_c1bd_locator_iface"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1be"
 fn = "layer_c1be_cargo_test_query_value"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1bf"
 fn = "layer_c1bf_cargo_clippy_all_features"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it runs zephyr, which the machine provides and the key does not hold"
 # It clippies every member of crates/, one plan line each, and the python it runs reads the graph.
 packages = ["crates:*"]
@@ -522,7 +535,7 @@ id = "C1bn"
 fn = "layer_c1bn_passive_dissection_features"
 class = "E"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it arms an oracle the machine provides (a WZ_*_REQUIRE), which the key does not hold"
 # feature_gate_diagnostic.py builds probe crates that depend on members of crates/ by path, offline
 # from the workspace lock.
@@ -533,7 +546,7 @@ id = "C1bnl"
 fn = "layer_c1bnl_all_nondefault_test_legs"
 class = "E"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "its legs link the shared RocksDB engine, built with cmake, a C++ compiler and curl and linked to the codec libraries the machine provides, which the key does not hold"
 legs = "scripts/lib/nondefault_test_legs.toml"
 
@@ -565,6 +578,7 @@ fn = "layer_c1st_abi_stamp"
 class = "E"
 tier = "postsubmit"
 cadence = "nightly"
+cadence_reason = "its job, nightly.yml capi-c-arms, reached GitHub's 360 min job limit in the night 48298372495, past the 60 min a change run's job may take"
 reason = "it traces with the machine's strace and bwrap, which the key does not hold"
 # wz_package.py builds the artifacts capi-pico, capi-c, ap-demo and declared-node, whose packages
 # (deploy/wz-config.toml) are these; the other builders it reaches build nothing in its runs.
@@ -576,6 +590,7 @@ fn = "layer_c1sp_cross_platforms"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, nightly.yml capi-c-arms, reached GitHub's 360 min job limit in the night 48298372495, past the 60 min a change run's job may take"
 reason = "its hosted job (capi-c-arms) provisions what it runs against on the machine, which the key does not hold"
 # wz_package.py builds the artifacts each platform plan names, capi-pico, capi-c, ap-demo and
 # declared-node, whose packages (deploy/wz-config.toml) are these.
@@ -586,21 +601,21 @@ id = "C1bt"
 fn = "layer_c1bt_capture_no_default_features"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1bq"
 fn = "layer_c1bq_zero_copy_arena"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1br"
 fn = "layer_c1br_uring_fixed_buffers"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it runs sudo, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -608,7 +623,7 @@ id = "C1bs"
 fn = "layer_c1bs_live_capture"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it runs sudo, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -616,21 +631,24 @@ id = "C1bw"
 fn = "layer_c1bw_analyze_cli"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1bx"
 fn = "layer_c1bx_tls_record_oracle"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1bz"
 fn = "layer_c1bz_docs_resolve"
 class = "E"
-tier = "postsubmit"
-cadence = "nightly"
+# Its parts gate a landing (`<crate>`, runci_plan.py CRATE_PARTED): a part documents one member in
+# every set it declares and holds its budget line, and its key reads the member's closure, so a
+# change runs the members it reaches. The change runs and the night run it whole, sharded, with the stale-budget half.
+tier = "presubmit"
+cadence = "change"
 reason = "it runs zephyr, which the machine provides and the key does not hold"
 # It documents every member of crates/ that cargo metadata lists.
 packages = ["crates:*"]
@@ -639,8 +657,11 @@ packages = ["crates:*"]
 id = "C1bzr"
 fn = "layer_c1bzr_reduced_docs_resolve"
 class = "D"
-tier = "postsubmit"
-cadence = "nightly"
+# Its parts gate a landing (`<crate>+<feature>`, runci_plan.py INPUT_PARTED): a part's key reads the
+# crate's closure and only the sources whose doc links the feature can break, so a change runs the
+# parts it can move. The change runs and the night run it whole, sharded, and settles both directions.
+tier = "presubmit"
+cadence = "change"
 # reduced_docs_gate.py documents members of crates/ under the feature sets doc_feature_sets.py reads.
 packages = ["crates:*"]
 
@@ -649,21 +670,21 @@ id = "C1w"
 fn = "layer_c1w_cargo_test_routing_accept"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1bl"
 fn = "layer_c1bl_cargo_test_router_failfast"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1bm"
 fn = "layer_c1bm_cargo_test_pico_failfast"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it runs shellcheck, which the machine provides and the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-capi-pico"]
@@ -673,7 +694,7 @@ id = "C1pc"
 fn = "layer_c1pc_capi_pico_engines"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it runs shellcheck, which the machine provides and the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-capi-pico"]
@@ -686,7 +707,7 @@ class = "E"
 # (docs/design/two-tier-verification.md, section 4). It is to be presubmit once measured: it is
 # the one lane that compiles the release profiles (docs/design/hosted-verdict-flow.md, 2.3).
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it resolves the profiles with kconfiglib, which provision-kconfiglib.sh installs on the machine and the key does not hold"
 # The library crate, whose graph holds the ABI crate, and what its build reads besides.
 packages = ["crates:wz-capi-pico-lib"]
@@ -699,7 +720,7 @@ class = "E"
 # Never measured: postsubmit until a run on main measures it under the unit budget
 # (docs/design/two-tier-verification.md, section 4).
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it resolves the profiles with kconfiglib, which provision-kconfiglib.sh installs on the machine and the key does not hold"
 packages = ["crates:wz-capi-pico-lib"]
 decl = ["configs/profiles/host-peer-ext-admin.conf", "configs/profiles/host-peer-ext-admin-st.conf", "crates/.cargo/capi-nostd.toml"]
@@ -709,14 +730,14 @@ id = "C1x"
 fn = "layer_c1x_cargo_test_routing_routes"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1y"
 fn = "layer_c1y_cargo_test_routing_peer"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it runs protoc, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -724,35 +745,35 @@ id = "C1z"
 fn = "layer_c1z_cargo_test_storage_driver"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1d"
 fn = "layer_c1d_cargo_test_pubsub"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1e"
 fn = "layer_c1e_cargo_test_query"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1f"
 fn = "layer_c1f_cargo_test_reply"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1g"
 fn = "layer_c1g_cargo_test_observer"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it arms an oracle the machine provides (a WZ_*_REQUIRE), which the key does not hold"
 
 [[lane]]
@@ -760,14 +781,14 @@ id = "C1own"
 fn = "layer_c1own_own_space_witnesses"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1h"
 fn = "layer_c1h_arbitrary_subset_matrix"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it runs shellcheck, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -775,7 +796,7 @@ id = "C1sb"
 fn = "layer_c1sb_switchboard_crates"
 class = "D"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1ca"
@@ -807,7 +828,7 @@ id = "C1cf"
 fn = "layer_c1cf_reduced_features"
 class = "D"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 # reduced_points_gate.py clippies members of crates/ under their reduced feature sets.
 packages = ["crates:*"]
 
@@ -816,7 +837,7 @@ id = "C1cs"
 fn = "layer_c1cs_capability_cost"
 class = "D"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 # capability_cost_gate.py builds the C library of each case, the artifact crate of wz-capi-pico
 # and wz-capi-c itself (`artifact_package`).
 packages = ["crates:wz-capi-c", "crates:wz-capi-pico-lib"]
@@ -826,7 +847,7 @@ id = "C1tw"
 fn = "layer_c1tw_twin_jobs"
 class = "D"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 # size_ledger_gate.py --landing builds the API twin, the artifact crate of wz-capi-pico, as C1cs's
 # first leg does.
 packages = ["crates:wz-capi-pico-lib"]
@@ -836,7 +857,7 @@ id = "C1pl"
 fn = "layer_c1pl_pinned_library"
 class = "E"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "its git-source leg snapshots this checkout and its vendor/sce submodule with the machine's git program, which the key does not hold"
 # The fixture is a workspace of its own, which no package of crates/ names.
 packages = ["crates:wz-capi-pico-lib"]
@@ -847,7 +868,7 @@ id = "Z8"
 fn = "layer_z8_upstream_suite"
 class = "E"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it runs the upstream suite of the pinned zenoh checkout the machine provides, which the key does not hold"
 # z8_upstream_suite.py generates the suite's manifests and runs cargo over them from argv lists
 # its reader cannot follow: what they build of this tree is the drop-in family it patches in
@@ -862,6 +883,7 @@ fn = "layer_zpu_pico_upstream_linux"
 class = "E"
 tier = "postsubmit"
 cadence = "nightly"
+cadence_reason = "its job, nightly.yml pico-upstream-linux, ran 81 min in the night 48298372495 (timeout 150), past the 60 min a change run's job may take"
 reason = "it plays zenoh-pico's programs beside the router, the Mbed TLS, the C and C++ compilers and the valgrind the machine provides, which the key does not hold"
 # pico_upstream_programs.py builds the library by a cargo argv list its reader cannot follow: the
 # release profile's library without std, by the profile and the configuration named here. It
@@ -875,7 +897,7 @@ id = "C1co"
 fn = "layer_c1co_pico_client_dials_a_listener"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it runs shellcheck, which the machine provides and the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-capi-pico", "crates:wz-integration-tests"]
@@ -886,6 +908,7 @@ fn = "layer_c1p32_pico_i686"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml pico-i686, reached its 90 min timeout in the CI nights 48318019751 and 48433023537, past the 60 min a change run's job may take"
 reason = "it builds 32-bit programs with the machine's C compiler mode (gcc-multilib), which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-abi-stamp", "crates:wz-app-frame", "crates:wz-app-schema", "crates:wz-capi-coop", "crates:wz-capi-core", "crates:wz-capi-pico", "crates:wz-capi-port", "crates:wz-codecs", "crates:wz-ext-pubsub", "crates:wz-host-net", "crates:wz-node-time", "crates:wz-platform", "crates:wz-routing-graph", "crates:wz-runtime-coop", "crates:wz-runtime-core", "crates:wz-runtime-posix", "crates:wz-runtime-tokio", "crates:wz-session-core", "crates:wz-session-mcu", "crates:wz-storage", "crates:wz-workload"]
@@ -895,7 +918,7 @@ id = "C1nh"
 fn = "layer_c1nh_no_heap_after_open"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-capi-pico", "crates:wz-capi-pico-lib", "crates:zenoh-pico-sys"]
 
@@ -904,7 +927,7 @@ id = "C1cn"
 fn = "layer_c1cn_nondefault_features"
 class = "D"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 packages = ["crates:*"]
 
 [[lane]]
@@ -918,21 +941,21 @@ id = "C1k"
 fn = "layer_c1k_cargo_test_scouting_static"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1l"
 fn = "layer_c1l_reassembly"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1m"
 fn = "layer_c1m_session_lwip"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it runs protoc, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -940,7 +963,7 @@ id = "C1n"
 fn = "layer_c1n_mcu_session_acceptor"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it runs ip link, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -948,14 +971,14 @@ id = "C1r"
 fn = "layer_c1r_mcu_multicast_e2e"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1ns"
 fn = "layer_c1ns_nostd_members_isolated"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it runs zephyr, which the machine provides and the key does not hold"
 # Its members are the no_std ones of crates/ that the nostd_workspace_members gate reads from the graph.
 packages = ["crates:*"]
@@ -965,70 +988,70 @@ id = "C1s"
 fn = "layer_c1s_runtime_tokio_multicast_tests"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1o"
 fn = "layer_c1o_keyexpr_gating_behavior"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1p"
 fn = "layer_c1p_multicast"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1q"
 fn = "layer_c1q_multicast_glue"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1j"
 fn = "layer_c1j_runtime_tokio_subset_behavior"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1bg"
 fn = "layer_c1bg_cargo_test_storage_backend_filesystem"
 class = "D"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1bh"
 fn = "layer_c1bh_cargo_test_storage_host_dir"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1bi"
 fn = "layer_c1bi_cargo_test_pubsub_qos"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1bj"
 fn = "layer_c1bj_cargo_test_loopback_metadata_gates"
 class = "D"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C1bk"
 fn = "layer_c1bk_cargo_test_query_pub_field_gates"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C2"
@@ -1042,7 +1065,7 @@ id = "C2m"
 fn = "layer_c2m_mcu_deploy_clippy"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it cross-compiles with the machine's arm-none-eabi-gcc, which the key does not hold"
 
 [[lane]]
@@ -1050,7 +1073,7 @@ id = "C3"
 fn = "layer_c3_per_pkg_isolated_lint"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it runs shellcheck, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -1070,21 +1093,21 @@ id = "C4c"
 fn = "layer_c4c_runtime_tokio_subset_matrix"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C4d"
 fn = "layer_c4d_runtime_tokio_subset_clippy"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "C4e"
 fn = "layer_c4e_transport_axis_matrix"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "D"
@@ -1104,6 +1127,7 @@ fn = "layer_c1bp_plugin_dynamic_loading"
 class = "E"
 tier = "postsubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1118,6 +1142,7 @@ fn = "layer_c1cc_api_compat_c"
 class = "E"
 tier = "postsubmit"
 cadence = "nightly"
+cadence_reason = "its job, nightly.yml capi-c-arms, reached GitHub's 360 min job limit in the night 48298372495, past the 60 min a change run's job may take"
 reason = "it runs the C ABI tests under the machine's valgrind, which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-ap-demo", "crates:wz-capi-c", "crates:wz-capi-core", "crates:wz-capi-pico-lib", "crates:wz-integration-tests"]
@@ -1128,6 +1153,7 @@ fn = "layer_c1ce_api_compat_c_unstable_oracle"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, nightly.yml capi-c-arms, reached GitHub's 360 min job limit in the night 48298372495, past the 60 min a change run's job may take"
 reason = "its hosted job (capi-c-arms) provisions what it runs against on the machine, which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-ap-demo", "crates:wz-capi-c", "crates:wz-integration-tests"]
@@ -1138,6 +1164,7 @@ fn = "layer_c1cd_api_compat_c_attachment"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-ap-demo", "crates:wz-capi-c", "crates:wz-integration-tests"]
@@ -1148,6 +1175,7 @@ fn = "layer_c1cq_capi_c_on_the_coop_engine"
 class = "E"
 tier = "postsubmit"
 cadence = "nightly"
+cadence_reason = "its job, nightly.yml capi-c-arms, reached GitHub's 360 min job limit in the night 48298372495, past the 60 min a change run's job may take"
 reason = "its hosted job (capi-c-arms) provisions what it runs against on the machine, which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-capi-c"]
@@ -1157,7 +1185,7 @@ id = "C1by"
 fn = "layer_c1by_replay_engine"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it runs shellcheck, which the machine provides and the key does not hold"
 
 [[lane]]
@@ -1166,6 +1194,7 @@ fn = "layer_epico_library_oracles"
 class = "E"
 tier = "postsubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-capi-pico-ext", "crates:wz-capi-pico-lib", "crates:wz-integration-tests", "crates:zenoh-pico-sys"]
@@ -1176,6 +1205,7 @@ fn = "layer_ewire_pico_wire_dissection"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1184,6 +1214,7 @@ fn = "layer_ero_read_only_tree"
 class = "E"
 tier = "postsubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1191,7 +1222,7 @@ id = "C1ob"
 fn = "layer_c1ob_offline_build_entry"
 class = "E"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it builds in a bwrap sandbox with the machine's C toolchain and libclang, which the key does not hold"
 # offline_build.py builds the bundles of deploy/offline-build.json, whose packages are these.
 packages = ["crates:wz-ap-demo", "crates:wz-capi-c", "crates:wz-capi-dissect", "crates:wz-capi-replay"]
@@ -1202,6 +1233,7 @@ fn = "layer_ewirez_zenohd_wire_dissection"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1209,7 +1241,7 @@ id = "E"
 fn = "layer_e_ap_demo_round_trip"
 class = "E"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "its hosted job (e2e-demo-pico) provisions what it runs against on the machine, which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-ap-demo", "crates:wz-capi-pico-lib", "crates:wz-e2e-silent-peer", "crates:wz-integration-tests"]
@@ -1220,6 +1252,7 @@ fn = "layer_e2_facade_subset_e2e"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1227,7 +1260,7 @@ id = "E3"
 fn = "layer_e3_router_multi_peer"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "its hosted job (e2e-demo) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1235,7 +1268,7 @@ id = "E4"
 fn = "layer_e4_router_reject"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "its hosted job (e2e-demo) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1243,7 +1276,7 @@ id = "E4i"
 fn = "layer_e4i_demo_inert_flags"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "its hosted job (e2e-demo) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1251,7 +1284,7 @@ id = "E5"
 fn = "layer_e5_router_forward"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "its hosted job (e2e-demo) provisions what it runs against on the machine, which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-ap-demo", "crates:wz-capi-pico-lib", "crates:wz-integration-tests"]
@@ -1261,7 +1294,7 @@ id = "E5u"
 fn = "layer_e5u_router_unixpipe_forward"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "its hosted job (e2e-demo) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1269,7 +1302,7 @@ id = "E6u"
 fn = "layer_e6u_peer_unixpipe_forward"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "its hosted job (e2e-demo) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1278,6 +1311,7 @@ fn = "layer_e6_peer_mesh"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1286,6 +1320,7 @@ fn = "layer_e6b_adminspace_introspection"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1293,14 +1328,14 @@ id = "E6c"
 fn = "layer_e6c_peer_multilink"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "E6d"
 fn = "layer_e6d_peer_multilink_qos"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "E6e"
@@ -1308,6 +1343,7 @@ fn = "layer_e6e_adminspace_plugins"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1316,6 +1352,7 @@ fn = "layer_e6f_adminspace_metrics"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1324,6 +1361,7 @@ fn = "layer_e6g_adminspace_read"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1332,6 +1370,7 @@ fn = "layer_e6h_adminspace_config_hotreload"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1340,6 +1379,7 @@ fn = "layer_e6i_storage_host_adminspace_read_deny"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1348,6 +1388,7 @@ fn = "layer_e6j_admin_permit_per_get_one_session"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1356,6 +1397,7 @@ fn = "layer_e7_router_hat"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1364,6 +1406,7 @@ fn = "layer_e7b_router_connect_reconcile"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1372,6 +1415,7 @@ fn = "layer_e7b2_router_connect_add_over_the_wire"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1380,6 +1424,7 @@ fn = "layer_e7c_router_adminspace_linkstate"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1388,6 +1433,7 @@ fn = "layer_e7g_router_adminspace_read_deny"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1395,7 +1441,7 @@ id = "E7u"
 fn = "layer_e7u_router_hat_unixpipe_forward"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "its hosted job (e2e-demo) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1403,14 +1449,14 @@ id = "E7s"
 fn = "layer_e7s_router_hat_data_plane_scaling"
 class = "D"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "E7m"
 fn = "layer_e7m_wz_mesh_client_conformance"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "E8"
@@ -1418,6 +1464,7 @@ fn = "layer_e8_router_hat_pico"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1426,6 +1473,7 @@ fn = "layer_e8t_router_hat_hlc_stamp_pico"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1434,6 +1482,7 @@ fn = "layer_e9_apfull_preset_pico"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1442,6 +1491,7 @@ fn = "layer_e10_close_frame_on_teardown"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1450,6 +1500,7 @@ fn = "layer_e11_apfull_advanced_pubsub_pico"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1458,6 +1509,7 @@ fn = "layer_e12_apfull_adminspace_pico"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1466,6 +1518,7 @@ fn = "layer_e13_apfull_storage_plane_pico"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 # E13's legs on the storage host of the cooperative engine, on a demo of its own
@@ -1478,6 +1531,7 @@ fn = "layer_e13c_storage_plane_coop_pico"
 class = "E"
 tier = "postsubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1486,6 +1540,7 @@ fn = "layer_e14_apfull_dynamic_volume_pico"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1494,6 +1549,7 @@ fn = "layer_e15_apfull_reconcile_federation_pico"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1502,6 +1558,7 @@ fn = "layer_e16_fs_backend_shares_a_directory_with_upstream"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1510,6 +1567,7 @@ fn = "layer_e17_stats_registry_writes_upstreams_document"
 class = "E"
 tier = "presubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1518,6 +1576,7 @@ fn = "layer_e18_zenoh_family_conformance"
 class = "E"
 tier = "postsubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1525,14 +1584,14 @@ id = "F"
 fn = "layer_f_codec_footprint"
 class = "D"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 
 [[lane]]
 id = "Fz"
 fn = "layer_fz_fuzz_regress"
 class = "D"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 # fuzz.sh builds the packages of the fuzz workspace that fuzz_seeds.py maps its targets to.
 packages = ["crates/wz-fuzz:*"]
 
@@ -1544,7 +1603,7 @@ class = "E"
 # the library, is judged by the fuzz targets that build on both. Measured per package with bx
 # (2026-12-09, clippy of each member): 12 to 76 s, the six together under the unit budget.
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it resolves the release profile with kconfiglib, which provision-kconfiglib.sh installs on the machine and the key does not hold"
 # Every member of the fuzz workspace, whose graph holds wz-capi-pico and the crates the other
 # targets reach, and what the resolution of the pico package's features reads besides.
@@ -1556,7 +1615,7 @@ id = "Vcov"
 fn = "layer_vcov_coverage"
 class = "E"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it runs rustup's pinned nightly, which the machine provides and the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-capi-pico-lib", "crates:zenoh-pico-sys"]
@@ -1566,7 +1625,7 @@ id = "Vtsan"
 fn = "layer_vtsan_thread_sanitizer"
 class = "E"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it runs rustup's pinned nightly and the machine's C toolchain, which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-capi-pico-lib", "crates:zenoh-pico-sys"]
@@ -1576,7 +1635,7 @@ id = "Vasan"
 fn = "layer_vasan_address_sanitizer"
 class = "E"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it runs rustup's pinned nightly and the machine's C toolchain, which the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-capi-pico-lib", "crates:zenoh-pico-sys"]
@@ -1586,7 +1645,7 @@ id = "Vmiri"
 fn = "layer_vmiri_interpreter"
 class = "E"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it runs rustup's pinned nightly, which the machine provides and the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-capi-pico-lib", "crates:zenoh-pico-sys"]
@@ -1596,7 +1655,7 @@ id = "G"
 fn = "layer_g_cross_compile_cortex_m"
 class = "E"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it cross-compiles with the machine's arm-none-eabi-gcc, which the key does not hold"
 
 [[lane]]
@@ -1604,7 +1663,7 @@ id = "Q"
 fn = "layer_q_qemu_mcu_e2e"
 class = "E"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it builds with the machine's arm-none-eabi-gcc and boots under its qemu, which the key does not hold"
 
 [[lane]]
@@ -1612,7 +1671,7 @@ id = "Qa"
 fn = "layer_qa_mcu_admin_node_vs_zenohd"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it builds with the machine's ARM toolchain, boots under its qemu and talks to its zenohd, none of which the key holds"
 # Each firmware build of deploy/offline-build.json is a binary of deploy/mcu-admin-node, run as
 # the argv offline_build.py prints.
@@ -1623,7 +1682,7 @@ id = "Qz"
 fn = "layer_qz_zephyr_boot"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it boots images built with the Zephyr SDK under the machine's qemu, neither of which the key holds"
 
 [[lane]]
@@ -1631,7 +1690,7 @@ id = "Qza"
 fn = "layer_qza_zephyr_admin_node_vs_zenohd"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it boots under the machine's qemu and talks to its zenohd, which the key does not hold"
 
 [[lane]]
@@ -1639,7 +1698,7 @@ id = "Qzp"
 fn = "layer_qzp_pico_abi_mcu_image"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it boots under the machine's qemu with the pico ABI image, which the key does not hold"
 
 [[lane]]
@@ -1647,7 +1706,7 @@ id = "Qzb"
 fn = "layer_qzb_zephyr_board_matrix"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it builds board images with the Zephyr SDK the machine provides, which the key does not hold"
 
 [[lane]]
@@ -1655,7 +1714,7 @@ id = "Qzk"
 fn = "layer_qzk_client_images_build"
 class = "E"
 tier = "presubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it builds client images with the Zephyr SDK the machine provides, which the key does not hold"
 
 [[lane]]
@@ -1664,6 +1723,7 @@ fn = "layer_m_scouting_multicast"
 class = "S"
 tier = "postsubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "it reads the host's multicast interfaces, socket buffers and scheduling"
 nondet = ["interfaces", "host-buffers", "scheduler"]
 sample = { runs = 5, passes = 5 }
@@ -1676,6 +1736,7 @@ fn = "layer_z_zenohd_interop"
 class = "E"
 tier = "postsubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 # platform_surface_matrix.py and rust_api_surface.py build members of crates/, wz_package.py the
 # declared-node artifact of deploy/host-slot-node.
@@ -1687,6 +1748,7 @@ fn = "layer_e5z_router_query_target"
 class = "E"
 tier = "postsubmit"
 cadence = "nightly"
+cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
@@ -1695,6 +1757,7 @@ fn = "layer_p_throughput_differential"
 class = "S"
 tier = "postsubmit"
 cadence = "nightly"
+cadence_reason = "its job, nightly.yml capi-c-arms, reached GitHub's 360 min job limit in the night 48298372495, past the 60 min a change run's job may take"
 reason = "it compares throughput measured in wall-clock time on the host's cores"
 nondet = ["wall-clock", "cores", "scheduler"]
 sample = { runs = 5, passes = 5 }
@@ -1704,7 +1767,7 @@ id = "S"
 fn = "layer_s_pico_stability"
 class = "S"
 tier = "postsubmit"
-cadence = "nightly"
+cadence = "change"
 reason = "it is a stress sample of the pico C ABI under the host's scheduler, timed"
 nondet = ["scheduler", "wall-clock", "cores"]
 sample = { runs = 5, passes = 5 }

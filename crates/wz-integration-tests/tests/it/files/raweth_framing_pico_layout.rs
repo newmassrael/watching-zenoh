@@ -36,7 +36,7 @@ use std::collections::HashMap;
 use std::process::Command;
 
 use wz_integration_tests::bounded::BoundedOutput as _;
-use wz_integration_tests::common::{project_root, zenoh_pico_include_dirs};
+use wz_integration_tests::common::zenoh_pico_include_dirs;
 use wz_session_core::raweth_link::{
     frame, RawEthHeader, ETH_HEADER_LEN, ETH_TYPE_VLAN, ETH_VLAN_HEADER_LEN, MAX_ETH_FRAME_SIZE,
 };
@@ -121,7 +121,6 @@ fn run_probe() -> HashMap<String, String> {
         .arg("-o")
         .arg(&bin)
         .arg(&src)
-        .current_dir(project_root())
         .output_bounded()
         .unwrap_or_else(|e| panic!("could not run {cc}: {e}"));
     assert!(

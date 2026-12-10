@@ -229,6 +229,13 @@ mod ffi;
 #[cfg(feature = "query")]
 pub mod get;
 mod loan_at;
+// The tables of the doors that hand a name to C, each of which is a non-default capability.
+#[cfg(any(
+    feature = "layout-doors",
+    feature = "config-verdict",
+    feature = "config-surface"
+))]
+mod nul_names;
 // R2932 — zenoh-ext's group membership, under wz's own `wz_capi_c_` prefix
 // (upstream zenoh-c has no group surface to be a drop-in for; the module doc
 // states the naming rule). On the unstable arm only, because zenoh-ext's
@@ -248,6 +255,12 @@ pub mod lifecycle;
 // capability that is off by default, as `lifecycle-doors` is (`layout-doors`).
 #[cfg(feature = "layout-doors")]
 pub mod layout;
+// The config surface: which keys of a stock zenoh config this build honours, and what it does with
+// one asked by name, for the tools that classify a document or compare two builds. A wz-own door
+// upstream has no counterpart of, so it is a capability that is off by default, as `layout-doors`
+// is (`config-surface`).
+#[cfg(feature = "config-surface")]
+pub mod config_surface;
 // The SENDING side of a declared segment profile: one message cut into the pieces the profile's
 // header describes, put on a publisher or handed to a callback. A wz-own door upstream has no
 // counterpart of, so it is a capability that is off by default, as `lifecycle-doors` is.

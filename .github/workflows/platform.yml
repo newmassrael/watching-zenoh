@@ -1117,12 +1117,9 @@ jobs:
           # allocator (`wz-cdylib-runtime`: the C library's heap, or the process heap on
           # Windows), beside the report its panic handler writes. A run of no test is not a pass,
           # so the leg is judged by the tests its listing names (scripts/lib/guarded-test.sh).
-          # Its `std` build is the lock every C ABI crate holds with `std` (`std`'s where it lies in
-          # its own bytes, the in-place one on macOS), whose tests count what a first take
-          # allocates and read a panicked holder's lock as poisoned.
+          # Every build holds its locks in place, so the one build is the whole of it.
           sync=FAIL
-          (cd crates && cargo test -p wz-host-sync --lib &&
-            cargo test -p wz-host-sync --lib --features std) && sync=PASS
+          (cd crates && cargo test -p wz-host-sync --lib) && sync=PASS
           verdict "the host's locks, threads and clocks without std (wz-host-sync):" "$sync"
           [ "$sync" = PASS ] || overall=FAIL
           heap=FAIL

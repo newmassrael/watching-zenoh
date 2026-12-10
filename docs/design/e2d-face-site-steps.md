@@ -159,8 +159,8 @@ with its lock and 8- and 64-bit atomics takes the face places, an image the one 
 (`scripts/lib/capability_cost_gate.py` module doc), so it measures the form the release ships.
 
 Taking the one lock for the twin would undo the ruling, measure a form the release does not ship
-unless the release moved too, turn off `wz_plans`, `wz_finals_kept`, `wz_leaders` and
-`wz_transmit_hold` with their tests, and make a program's call wait for the read's step. The
+unless the release moved too, turn off `wz_plans`, `wz_leaders` and `wz_transmit_hold`
+with their tests, and make a program's call wait for the read's step. The
 bodies the face places alone keep, read but not measured: `engine/plan.rs` 1,722 line-owned, the
 lend path 4,208 inclusive (a flag's try in the one-lock form), the carry 1,329: -3,000 to -6,000
 in all. That is the price of the isolation, not a duplicate: it is not taken for bytes.

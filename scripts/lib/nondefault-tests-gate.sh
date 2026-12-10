@@ -257,6 +257,46 @@ a memory leg of Layer S, run by it with --ignored on each engine (10 passed guar
 a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
     "wz-capi-pico|a_declaration_that_meets_a_failed_allocation_leaves_none_of_its_blocks|\
 a memory leg of Layer S, run by it with --ignored on each engine (10 passed guarded); this table never passes --ignored"
+    # The pico C ABI's sessions under the model checker (`tests/model_sessions.rs`, behind `model`):
+    # Layer C1mc runs them, each search a part of its own, and a leg here would run them again.
+    "wz-capi-pico|models::a_subscriber_callback_that_undeclares_its_own_subscriber_returns_in_every_schedule|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::the_subscriber_probes_window_carries_what_a_live_subscriber_receives|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_queryable_callback_that_undeclares_its_own_queryable_returns_in_every_schedule|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::the_queryable_probes_window_carries_what_a_live_queryable_receives|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_liveliness_callback_that_undeclares_its_own_subscriber_returns_in_every_schedule|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::the_liveliness_probes_window_carries_what_a_live_subscriber_receives|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::an_advanced_callback_that_undeclares_its_own_subscriber_returns_in_every_schedule|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::the_advanced_probes_window_carries_what_a_live_subscriber_receives|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_matching_callback_that_reenters_its_session_returns_in_every_schedule|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::undeclaring_a_matching_listener_waits_for_its_running_callback_and_its_drop|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::dropping_a_publisher_waits_for_its_background_listeners_callback_and_its_drop|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_burst_of_small_puts_before_a_close_is_not_left_in_the_open_frame|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::an_idle_close_returns_without_waiting_on_the_clock|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_listening_sessions_get_ends_at_its_timeout_when_its_peer_never_answers|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_dialling_sessions_get_ends_at_its_timeout_when_its_peer_never_answers|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_get_on_a_time_base_ends_only_when_the_programs_time_passes_its_timeout|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_callback_that_blocks_briefly_keeps_the_session_and_its_delivery|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_callback_that_blocks_past_the_lease_stops_the_keep_alives_with_the_read|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|models::a_session_opened_without_its_read_task_is_stepped_by_the_program|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     # The allocations after open counted per operation family (`tests/no_heap_after_open.rs`):
     # `#[ignore]` because it counts the process's allocations, which Layer C1nh reads with
     # --ignored; the leg of the target runs the test beside it.

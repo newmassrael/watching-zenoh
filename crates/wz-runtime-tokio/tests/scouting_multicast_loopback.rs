@@ -29,6 +29,7 @@ use tokio::net::UdpSocket;
 use wz_codecs::hello::HelloOwned;
 use wz_codecs::locator::LocatorOwned;
 use wz_codecs::wire_const;
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 use wz_runtime_tokio::policy::MulticastLoopback;
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::scouting_glue::{
@@ -179,6 +180,14 @@ fn verdicts(observed: &[ScoutRxIgnored], want: &ScoutRxIgnored) -> usize {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 async fn scout_discovers_peer_locator_over_multicast() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(scout_discovers_peer_locator_over_multicast),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     // R2672 (item 774) — ITS OWN PORT, and this is the test the omission cost.
     // It used to bind the file-level `PORT`, which is the COMPILED-IN DEFAULT
     // that `honours_a_configured_scouting_socket`'s control arm deliberately
@@ -262,6 +271,14 @@ async fn scout_discovers_peer_locator_over_multicast() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 async fn a_scouter_told_to_use_another_group_joins_that_group_and_only_that_group() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_scouter_told_to_use_another_group_joins_that_group_and_only_that_group),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     /// Deliberately NOT `224.0.0.224`, and a port that is not `7446`: a network
     /// that has moved its scouting socket has moved both, and pinning only the
     /// group would leave the port half untested.
@@ -352,6 +369,14 @@ async fn a_scouter_told_to_use_another_group_joins_that_group_and_only_that_grou
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 async fn every_datagram_from_a_real_group_lands_in_exactly_one_accumulator() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(every_datagram_from_a_real_group_lands_in_exactly_one_accumulator),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     // Its own group port: the legs in this file run in one binary and a shared
     // port would let one leg's traffic answer another's window.
     // R2672 — moved out of the 74xx range: `multicast_pubsub_loopback.rs` also
@@ -459,6 +484,14 @@ async fn every_datagram_from_a_real_group_lands_in_exactly_one_accumulator() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 async fn an_empty_answer_from_the_group_does_not_end_an_exit_on_first_window() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(an_empty_answer_from_the_group_does_not_end_an_exit_on_first_window),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     // R2672 — 7451 collided with TWO tests in `multicast_pubsub_loopback.rs`.
     const PORT: u16 = 17454;
 
@@ -540,6 +573,7 @@ mod round2 {
 
     use tokio::net::TcpListener;
 
+    use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
     use wz_runtime_tokio::link_pipeline::wire_tcp_stream;
     use wz_runtime_tokio::runtime_impl::TokioTime;
     use wz_runtime_tokio::scouting_glue::{
@@ -611,6 +645,14 @@ mod round2 {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
     async fn active_scout_then_open_reaches_established() {
+        if enter_network(
+            "multicast-loopback",
+            &libtest_name!(active_scout_then_open_reaches_established),
+            &[],
+        ) == NetworkRun::RanInChild
+        {
+            return;
+        }
         // Session endpoint: an inline wz acceptor. Its bound TCP address is
         // what the HELLO advertises as the discovered session locator.
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("tcp bind");
@@ -717,6 +759,7 @@ mod round3_tls {
     use tokio::net::TcpListener;
     use tokio_rustls::rustls::pki_types::ServerName;
 
+    use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
     use wz_runtime_tokio::runtime_impl::TokioTime;
     use wz_runtime_tokio::scouting_glue::{
         drive_scouting_until_resolved, HelloList, ScoutOutcome, ScoutWindow,
@@ -746,6 +789,14 @@ mod round3_tls {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
     async fn active_scout_then_open_over_tls_reaches_established() {
+        if enter_network(
+            "multicast-loopback",
+            &libtest_name!(active_scout_then_open_over_tls_reaches_established),
+            &[],
+        ) == NetworkRun::RanInChild
+        {
+            return;
+        }
         let (server_config, client_config) = loopback_tls_configs();
 
         // Session endpoint: an inline wz TLS acceptor. Its bound TCP address is

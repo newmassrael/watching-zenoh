@@ -144,6 +144,12 @@ impl OwesMark {
         self.0.load(Ordering::Acquire) & OWES != 0
     }
 
+    /// Whether the face's send place keeps a refused Request's Final it has not sent: what stops
+    /// the read of a link until it is sent (`Session::reads_stop_for_room`).
+    pub(super) fn holds_final(&self) -> bool {
+        self.0.load(Ordering::Acquire) & FINAL != 0
+    }
+
     /// Whether the store holds a reply for the face: what a send to it asks before it looks in
     /// the store.
     pub(super) fn holds_replies(&self) -> bool {

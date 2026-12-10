@@ -105,7 +105,9 @@
 //! declares.
 
 use std::ffi::c_void;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::Arc;
+
+use wz_host_sync::{Condvar, Mutex};
 
 use crate::abi::{z_loaned_bytes_t, z_owned_bytes_t, Handle};
 use crate::bytes::BytesState;
@@ -1829,9 +1831,7 @@ impl SessionShm {
         let Some(pool_size) = self.pool_size else {
             return (Z_SHM_PROVIDER_STATE_DISABLED, None);
         };
-        let Ok(mut state) = self.state.lock() else {
-            return (Z_SHM_PROVIDER_STATE_ERROR, None);
-        };
+        let mut state = self.state.lock();
         match &*state {
             SessionProviderInit::Ready(provider) => {
                 (Z_SHM_PROVIDER_STATE_READY, Some(provider.clone()))
@@ -1847,12 +1847,10 @@ impl SessionShm {
                         let built = MemoryLayout::try_from(pool_size)
                             .ok()
                             .and_then(Provider::pool);
-                        if let Ok(mut state) = this.state.lock() {
-                            *state = match built {
-                                Some(provider) => SessionProviderInit::Ready(provider),
-                                None => SessionProviderInit::Failed,
-                            };
-                        }
+                        *this.state.lock() = match built {
+                            Some(provider) => SessionProviderInit::Ready(provider),
+                            None => SessionProviderInit::Failed,
+                        };
                         this.ready.notify_all();
                     });
                 if spawned.is_err() {
@@ -1896,12 +1894,12 @@ impl SessionShm {
     /// Wait for a build that has started: upstream's blocking `recv` on the
     /// initializer.
     fn wait_ready(&self) -> Option<Provider> {
-        let mut state = self.state.lock().ok()?;
+        let mut state = self.state.lock();
         loop {
             match &*state {
                 SessionProviderInit::Ready(provider) => return Some(provider.clone()),
                 SessionProviderInit::Idle | SessionProviderInit::Failed => return None,
-                SessionProviderInit::Initializing => state = self.ready.wait(state).ok()?,
+                SessionProviderInit::Initializing => state = self.ready.wait(state),
             }
         }
     }
@@ -3469,7 +3467,7 @@ impl ForeignBackend {
         if self.threadsafe {
             f(self.context.ptr)
         } else {
-            let _guard = self.serialise.lock().unwrap_or_else(|e| e.into_inner());
+            let _guard = self.serialise.lock();
             f(self.context.ptr)
         }
     }
@@ -5661,7 +5659,7 @@ mod foreign_backend_tests {
     const SEGMENT_ID: z_segment_id_t = 7;
     /// How long the concurrency probe waits for a second caller before deciding
     /// there is not going to be one.
-    const PEER_WAIT: Duration = Duration::from_millis(400);
+    const PEER_WAIT_MS: u64 = 400;
     /// What `defragment_fn` returns: a number no wz book-keeping path could
     /// produce, so an answer that did not come from the backend is visible.
     const DEFRAGMENT_ANSWER: usize = 0xDEF7A6;
@@ -5746,8 +5744,8 @@ mod foreign_backend_tests {
             })
         }
 
-        fn lock(&self) -> std::sync::MutexGuard<'_, HarnessState> {
-            self.state.lock().unwrap_or_else(|e| e.into_inner())
+        fn lock(&self) -> wz_host_sync::MutexGuard<'_, HarnessState> {
+            self.state.lock()
         }
 
         /// The address of slot `n`.
@@ -5806,12 +5804,9 @@ mod foreign_backend_tests {
             // together both see `in_flight == 2`; two that wz serialised each
             // time out alone.
             while state.in_flight < 2 {
-                let (guard, timeout) = harness
-                    .peer
-                    .wait_timeout(state, PEER_WAIT)
-                    .unwrap_or_else(|e| e.into_inner());
+                let (guard, timed_out) = harness.peer.wait_timeout_ms(state, PEER_WAIT_MS);
                 state = guard;
-                if timeout.timed_out() {
+                if timed_out {
                     break;
                 }
             }

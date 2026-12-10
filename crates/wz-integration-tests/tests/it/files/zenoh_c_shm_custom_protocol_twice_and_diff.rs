@@ -391,21 +391,6 @@ int main(int argc, char** argv) {
 
 const KEY: &str = "demo/example/custom-protocol";
 
-/// The oracle, or `None` with a LOUD note naming what to do about it.
-fn oracle_or_note() -> Option<PathBuf> {
-    match zenoh_c_oracle() {
-        Some((include, _libdir, _examples)) => Some(include),
-        None => {
-            eprintln!(
-                "skip: the zenoh-c ORACLE is absent. This leg needs zenoh-c's headers \
-                 and libzenohc.so (default prefix ~/.local, override WZ_ZENOH_C_PREFIX). \
-                 Layer C1cc with WZ_C1CC_REQUIRE=1 fails instead of skipping."
-            );
-            None
-        }
-    }
-}
-
 fn needs_the_shm_oracle(include: &Path) -> bool {
     let configure = std::fs::read_to_string(include.join("zenoh_configure.h")).unwrap_or_default();
     let defines = |name: &str| {
@@ -523,9 +508,7 @@ fn without_text(row: String) -> String {
             ABI arm this needs)"]
 fn a_chunk_of_a_custom_protocol_is_sent_as_bytes_to_a_receiver_that_cannot_read_it_on_wz_and_libzenohc(
 ) {
-    let Some(include) = oracle_or_note() else {
-        return;
-    };
+    let (include, _, _) = zenoh_c_oracle();
     if needs_the_shm_oracle(&include) {
         eprintln!(
             "skip: this zenoh-c oracle is built without Z_FEATURE_SHARED_MEMORY and \
@@ -537,7 +520,7 @@ fn a_chunk_of_a_custom_protocol_is_sent_as_bytes_to_a_receiver_that_cannot_read_
     assert_zenoh_c_arm_pairing(&include);
     let work = tempfile::tempdir().expect("tempdir for the compiled programs");
 
-    let reference = zenoh_c_shared_library().expect("the oracle resolved above");
+    let reference = zenoh_c_shared_library();
     let ref_libdir = reference.parent().expect("libzenohc.so has a parent");
     let wz_lib = wz_capi_c_cdylib();
     let wz_libdir = wz_lib.parent().expect("cdylib has a parent");
@@ -687,9 +670,7 @@ fn assert_matches_the_oracle(
 #[ignore = "reads a zenoh-c oracle; run by run-ci Layer C1cc (which builds the matching \
             ABI arm this needs)"]
 fn a_receiver_over_a_client_storage_reads_what_the_real_sender_puts_on_wz_and_libzenohc() {
-    let Some(include) = oracle_or_note() else {
-        return;
-    };
+    let (include, _, _) = zenoh_c_oracle();
     if needs_the_shm_oracle(&include) {
         eprintln!(
             "skip: this zenoh-c oracle is built without Z_FEATURE_SHARED_MEMORY and \
@@ -700,7 +681,7 @@ fn a_receiver_over_a_client_storage_reads_what_the_real_sender_puts_on_wz_and_li
     }
     assert_zenoh_c_arm_pairing(&include);
     let work = tempfile::tempdir().expect("tempdir for the compiled programs");
-    let reference = zenoh_c_shared_library().expect("the oracle resolved above");
+    let reference = zenoh_c_shared_library();
     let ref_libdir = reference.parent().expect("libzenohc.so has a parent");
     let wz_lib = wz_capi_c_cdylib();
     let wz_libdir = wz_lib.parent().expect("cdylib has a parent");
