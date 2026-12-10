@@ -34,8 +34,9 @@ on stderr what it cost (`spent`: unpacking, the builds, the closure, the lanes' 
 planner's context, the analyses, the grounds, and where the planner's analyses came from).
 
 A tree no store knows makes every unit's analysis (four hundred and more, ten minutes on one
-worker), as many at once as the caller gives workers: `WZ_JOBS` (`jobs.py`; one when unset, as
-for every pool of the workspace). `WZ_PLAN_STORE` names the planner's store in place of the
+worker), as many at once as the run was given workers (`jobs.py`, as for every pool of the workspace: the
+least of its CPUs, its cgroup's quota, bx's grant and the workers its memory holds, unless
+`WZ_JOBS` asks; the count and what bound it are said on stderr). `WZ_PLAN_STORE` names the planner's store in place of the
 clone's (`plan_store.py`), so a clone that has never planned can read another's.
 
 ## The derivation (`--lanes`, no network)
@@ -115,7 +116,12 @@ was refused); the verdict is asked of this program again when those runs end.
 in the order given (newest first), that is comparable and holds fewer reds than the pinned commit,
 which must be comparable itself; when the pinned commit holds none, the first that holds none
 either (the newest green). None, and why, otherwise. A candidate not comparable, or that is the
-pinned commit, is never picked.
+pinned commit, is never picked. The candidates are read newest first and the reading stops at the
+first that qualifies (`pick` says why that is the same answer), so `lines` holds the pinned
+commit and the candidates read, in order; a pinned commit not comparable reads none. Each line read
+is said on stderr as `dll-lanes: pick <sha12>: <pinned|picked|passed>, reds N, unjudged M,
+<comparable|not comparable (why)>; derive X s, verdict Y s`; `--reds` says
+`dll-lanes: reds <sha12>: derive X s, verdict Y s` after each line.
 
 `--check` derives HEAD's lanes as `--lanes` does and holds them to having the library crate and the
 ABI crate in the closure, at least one lane, and a job for each lane.
@@ -135,7 +141,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Callable, Iterable, Iterator, Mapping
 
 SCHEMA = "wz-dll-lanes/1"
 #: The workflow whose lanes and runs are read.
@@ -261,6 +267,8 @@ def derive_at(root: Path, commit: str) -> dict:
         env = {**os.environ, PLAN_STORE_ENV: os.environ.get(PLAN_STORE_ENV) or plan_store_dir(root)}
         proc = subprocess.run([sys.executable, "-I", str(script), "--derive", commit, "--root", str(root)],
                               cwd=tree, capture_output=True, text=True, env=env)
+    for line in said_by_derivation(proc.stderr):
+        print(line, file=sys.stderr, flush=True)
     if proc.returncode != 0:
         raise Refusal(f"the derivation at {commit} failed ({proc.returncode}): {proc.stderr.strip()[-2000:]}")
     try:
@@ -272,6 +280,11 @@ def derive_at(root: Path, commit: str) -> dict:
     out["spent"] = {"unpack": round(unpacked - started, 1), "whole": round(time.monotonic() - started, 1),
                     **(out.get("spent") or {})}
     return out
+
+
+def said_by_derivation(stderr: str) -> list[str]:
+    """The lines of a derivation's stderr its caller says again: the worker count (`jobs.say`)."""
+    return [line for line in stderr.splitlines() if line.startswith("wz-jobs: ")]
 
 
 def cache_dir() -> Path | None:
@@ -471,53 +484,94 @@ def candidate_titles() -> tuple[list[str], list[str]]:
     return [t for t in titles if t not in nights], titles
 
 
-def pick(lines: list[dict], pinned: str, candidates: list[str]) -> dict:
+def pick(lines: Iterable[dict], pinned: str, candidates: list[str],
+         say: Callable[[str], None] | None = None,
+         spent: Mapping[str, tuple[float, float]] | None = None) -> dict:
     """`--pick`: the first of `candidates` (in the order given, newest first) whose DLL lanes are
     all judged and hold fewer reds than the pinned commit's, which must be all judged too; when the
     pinned commit has none, the first that has none either, which moves a green pin to the newest
-    green commit. Null and why when none is; a candidate that is the pinned commit is passed by."""
-    by = {line["sha"]: line for line in lines}
-    rows = [{"sha": line["sha"], "reds": len(line["reds"]), "unjudged": len(line["unjudged"]),
-             "comparable": line["comparable"], **({"because": line["because"]} if "because" in line else {}),
-             **({"asked": line["asked"]} if "asked" in line else {})} for line in lines]
-    base = by[pinned]
+    green commit. Null and why when none is; a candidate that is the pinned commit is passed by.
+
+    `lines` is read lazily, the pinned commit's first and then the candidates' in their order, and
+    no further than the answer needs. Whether a candidate qualifies is a function of its own line
+    and the pinned commit's alone, and the answer is the first in order that qualifies: so the
+    candidates are judged in that order and the first that qualifies ends the reading, every one
+    before it having been judged and found not to; none after it can change which is first. A
+    pinned commit that is not comparable ends it before any candidate: no candidate can be picked
+    against it. `lines` of the answer are those read, in order.
+
+    With `say`, each line read is said as it is judged, with what its derivation and its verdict
+    cost (`spent`, as `reds` records it): the source of a flow record of the pick."""
+    stream = iter(lines)
+    by: dict[str, dict] = {}
+
+    def line_of(sha: str) -> dict:
+        while sha not in by:
+            line = next(stream)
+            by[line["sha"]] = line
+        return by[sha]
+
+    def judged(sha: str, verdict: str) -> None:
+        if say is None:
+            return
+        line = by[sha]
+        took = (spent or {}).get(sha)
+        cost = f"; derive {took[0]:.1f} s, verdict {took[1]:.1f} s" if took else ""
+        state = "comparable" if line["comparable"] else f"not comparable ({line.get('because', '')})"
+        say(f"dll-lanes: pick {sha[:12]}: {verdict}, reds {len(line['reds'])}, unjudged {len(line['unjudged'])}, "
+            f"{state}{cost}")
+
+    def answer(sha: str | None, because: str) -> dict:
+        rows = [{"sha": line["sha"], "reds": len(line["reds"]), "unjudged": len(line["unjudged"]),
+                 "comparable": line["comparable"], **({"because": line["because"]} if "because" in line else {}),
+                 **({"asked": line["asked"]} if "asked" in line else {})} for line in by.values()]
+        return {"pinned": pinned, "pick": sha, "because": because, "lines": rows}
+
+    base = line_of(pinned)
+    judged(pinned, "pinned")
     if not base["comparable"]:
-        return {"pinned": pinned, "pick": None, "because": f"the pinned commit is not comparable: {base['because']}",
-                "lines": rows}
+        return answer(None, f"the pinned commit is not comparable: {base['because']}")
     skipped = 0
     held = len(base["reds"])
     for sha in candidates:
-        line = by[sha]
         if sha == pinned:
             continue
+        line = line_of(sha)
         if not line["comparable"]:
             skipped += 1
+            judged(sha, "passed")
             continue
         if len(line["reds"]) < held:
-            return {"pinned": pinned, "pick": sha,
-                    "because": f"reds {len(line['reds'])} < {held}, every DLL lane judged", "lines": rows}
+            judged(sha, "picked")
+            return answer(sha, f"reds {len(line['reds'])} < {held}, every DLL lane judged")
         if held == 0 and not line["reds"]:
-            return {"pinned": pinned, "pick": sha,
-                    "because": "reds 0 = 0, the newest green candidate, every DLL lane judged", "lines": rows}
+            judged(sha, "picked")
+            return answer(sha, "reds 0 = 0, the newest green candidate, every DLL lane judged")
+        judged(sha, "passed")
     wanted = "is green as the pinned commit is" if held == 0 else f"has fewer reds than {held}"
-    return {"pinned": pinned, "pick": None,
-            "because": f"no comparable candidate {wanted}" + (f"; {skipped} not comparable" if skipped else ""),
-            "lines": rows}
+    return answer(None, f"no comparable candidate {wanted}" + (f"; {skipped} not comparable" if skipped else ""))
 
 
 def reds(root: Path, shas: list[str], at: str | None, read: Callable[[str, str], dict],
          derive: Callable[[Path, str, dict], dict] = derivation,
          ask: Callable[[str, list[str], str], dict] | None = None,
-         titles: tuple[list[str], list[str]] = ([], [])) -> Iterator[dict]:
+         titles: tuple[list[str], list[str]] = ([], []),
+         spent: dict[str, tuple[float, float]] | None = None) -> Iterator[dict]:
     """`--reds`: the line of each of `shas`, in their order, as it is read, each by the
     definition of `at` or else of its own tree; the SHAs that share a tree share its derivation.
     With `ask`, a line that is not comparable asks for the runs that judge what it has not
-    (`ask_titles` of `titles`) and says so (`asked`); its verdict is read again when they end."""
+    (`ask_titles` of `titles`) and says so (`asked`); its verdict is read again when they end.
+    With `spent`, the seconds of each SHA's derivation and verdict are recorded there."""
     memo: dict[str, dict] = {}
     for sha in shas:
         here = at or sha
+        started = time.monotonic()
+        derived = derive(root, here, memo)
+        derived_at = time.monotonic()
         answer = read(sha, here)
-        line = project(derive(root, here, memo), answer)
+        if spent is not None:
+            spent[sha] = (derived_at - started, time.monotonic() - derived_at)
+        line = project(derived, answer)
         wanted = ask_titles(line["unjudged"], *titles) if ask is not None and not line["comparable"] else []
         if wanted:
             since = max((str(r.get("created_at") or "") for r in answer.get("runs") or []), default="")
@@ -963,8 +1017,7 @@ def selftest() -> int:
     expect("a pinned commit that predates the declaration picks none, and --pick says why",
            pick([early, judged_c], sha, ["c" * 40])
            == {"pinned": sha, "pick": None, "because": f"the pinned commit is not comparable: {reason}",
-               "lines": [{"sha": sha, "reds": 0, "unjudged": 0, "comparable": False, "because": reason},
-                         {"sha": "c" * 40, "reds": 0, "unjudged": 0, "comparable": True}]})
+               "lines": [{"sha": sha, "reds": 0, "unjudged": 0, "comparable": False, "because": reason}]})
 
     # What is asked for a commit not judged: red if a unit owed by the push asks for a night, a
     # lane no unit runs asks for anything, a waiting ask is asked again, or a non-comparable line
@@ -993,8 +1046,18 @@ def selftest() -> int:
                      "units": [{**unit, "job": "clippy", "lane": "C1", "verdict": "unjudged", "why": "cancelled",
                                 "conclusion": "cancelled", "owed_by": ["push"]}]},
                "c" * 40: {"sha": "c" * 40, "at": "c" * 40, "runs": [], "units": [{**unit, "job": "clippy", "lane": "C1"}]}}
+    took_each: dict[str, tuple[float, float]] = {}
     lines = list(reds(Path("."), [sha, "c" * 40], None, lambda s_, at: answers[s_],
-                      lambda _root, rev, _memo: {"lanes": ["C1"]}, fake_ask, (push, every)))
+                      lambda _root, rev, _memo: {"lanes": ["C1"]}, fake_ask, (push, every), took_each))
+    # Red if the worker count a derivation's process said is lost with its stderr: the flow lane
+    # reads that line from the program that runs the derivation.
+    expect("a derivation's wz-jobs line is passed on, its other stderr not",
+           said_by_derivation("x\nwz-jobs: 8 worker(s), bound by memory; cpus 32\ndll-lanes: y\n")
+           == ["wz-jobs: 8 worker(s), bound by memory; cpus 32"])
+    # Red if a SHA's derivation and verdict are not timed, which the pick's flow lines read.
+    expect("each SHA's derivation and verdict are timed",
+           list(took_each) == [sha, "c" * 40] and all(len(v) == 2 and min(v) >= 0 for v in took_each.values()),
+           took_each)
     expect("a commit not comparable asks for its runs and says so; a comparable one asks nothing",
            asked == [(sha, ["CI"], "2026-12-10T00:00:00Z")] and lines[0]["asked"] == {"run": 9, "titles": ["CI"], "new": True}
            and "asked" not in lines[1], (asked, lines))
@@ -1017,6 +1080,26 @@ def selftest() -> int:
     expect("a green pin moves to the newest green candidate, past itself and one not comparable",
            (moved["pick"], moved["because"]) == ("f" * 40, "reds 0 = 0, the newest green candidate, every DLL lane judged"),
            moved)
+    # The newest candidate that qualifies is the answer, so no older one is read. Red if `pick`
+    # reads a line it does not need: forty candidates whose newest qualifies read two lines.
+    read_lines: list[str] = []
+
+    def lazily(shas: list[str]):
+        for s_ in shas:
+            read_lines.append(s_)
+            yield {**green, "sha": s_}
+
+    many = [f"{n:040x}" for n in range(1, 41)]
+    first_said: list[str] = []
+    early_pick = pick(lazily(["c" * 40, *many]), "c" * 40, many, say=first_said.append,
+                      spent={"c" * 40: (1.0, 2.0), many[0]: (0.0, 3.5)})
+    expect("the newest candidate that qualifies stops the reading",
+           early_pick["pick"] == many[0] and read_lines == ["c" * 40, many[0]]
+           and [r["sha"] for r in early_pick["lines"]] == ["c" * 40, many[0]], (early_pick, read_lines))
+    expect("each line read is said with its judgement and what it cost",
+           first_said == [f"dll-lanes: pick {'c' * 12}: pinned, reds 0, unjudged 0, comparable; derive 1.0 s, verdict 2.0 s",
+                          f"dll-lanes: pick {many[0][:12]}: picked, reds 0, unjudged 0, comparable; derive 0.0 s, "
+                          "verdict 3.5 s"], first_said)
     expect("a green pin with no green candidate picks none and says why",
            pick([green, unjudged_line, red], "c" * 40, [sha, "d" * 40])["because"]
            == "no comparable candidate is green as the pinned commit is; 1 not comparable")
@@ -1357,13 +1440,20 @@ def main(argv: list[str]) -> int:
         shas = [commit_of(root, rev) for rev in (args.reds or args.pick)]
         at = commit_of(root, args.at) if args.at else None
         repo = args.repo or origin_repo(root)
+        spent: dict[str, tuple[float, float]] = {}
         lines = reds(root, list(dict.fromkeys(shas)), at, verdict_reader(root, repo),
-                     ask=asker(repo) if args.ask else None, titles=candidate_titles())
+                     ask=asker(repo) if args.ask else None, titles=candidate_titles(), spent=spent)
         if args.reds:
             for line in lines:
                 print(json.dumps(line, sort_keys=True), flush=True)
+                took = spent[line["sha"]]
+                print(f"dll-lanes: reds {line['sha'][:12]}: derive {took[0]:.1f} s, verdict {took[1]:.1f} s",
+                      file=sys.stderr, flush=True)
         else:
-            print(json.dumps(pick(list(lines), shas[0], shas[1:]), sort_keys=True))
+            def said(text: str) -> None:
+                print(text, file=sys.stderr, flush=True)
+
+            print(json.dumps(pick(lines, shas[0], shas[1:], say=said, spent=spent), sort_keys=True))
         return ANSWERED
     except Refusal as err:
         print(f"dll-lanes: {err}", file=sys.stderr)

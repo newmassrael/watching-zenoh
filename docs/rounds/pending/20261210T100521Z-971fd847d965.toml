@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- A pool's worker count is derived from what the run was given (CPU mask, cgroup quota, bx grant, and memory over a measured 768 MB a worker) instead of one, and says which limit bound it; the DLL pin pick reads candidates newest first and stops at the first that qualifies, with a progress line per commit.
+'''
+changes = '''
+- f35252d5bd feat(jobs): derive the worker count from the run's grant
+- 872772d408 wz_corpus::jobs follows the same rule
+- 3967d641e3 feat(dll-lanes): pick reads newest first and stops at the first qualifying
+- 96a183e6b8 the derivation's worker line reaches the caller
+- 971fd847d9 docs(ci): the pool comment states the derived rule
+'''
+verification = '''
+- jobs, capability_cost_gate and dll_lanes selftests (red first; dll_lanes 49); dll_lanes --check without WZ_JOBS 17 workers 485 s; bx cargo test -p wz-corpus jobs ran 6; clippy wz-corpus -D warnings; 16 static gates rc 0.
+'''
+carry = '''
+- A real --pick under cProfile follows the landing to attribute the old 56-minute run.
+'''
