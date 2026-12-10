@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- The export pins follow the two filed ABI moves (layout doors off by default, scout storage in peer-all).
+'''
+changes = '''
+- 75a965309a build(cost): Pin the export counts the two filed ABI moves set
+'''
+verification = '''
+- capability_cost_gate --selftest 230/230; the moves are filed in docs/abi pending records.
+'''
+carry = '''
+- The C1cs text budget reds are being attributed by symbol diff (lane nr-c1cs).
+'''
