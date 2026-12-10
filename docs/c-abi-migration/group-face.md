@@ -29,7 +29,7 @@ and a link. What is still a second form, read on the lane tip `b64939998d` and o
 | the open | `place_link_session` in the row's slot | `join_group`/`group_joining`/`GroupFace::made`, the arena's second table (`lay_group_rows`) | `engine.rs` @ `fn join_group(`; `arena.rs` @ `fn lay_group_rows(` |
 | a frame's gate | `admit_head_in_place` over the link's `PeerRx` | `ingest_frame_by_src_qos` / `ingest_fragment_by_src_qos` over the member's `PeerRx` | `crates/wz-session-core/src/drive.rs`, `multicast_dispatch.rs` |
 
-The Windows multicast lane read the cost of the third and fourth rows (`docs/win-budget/ir-multicast.md`
+The Windows multicast lane read the cost of the third and fourth rows (`docs/size/win-budget/ir-multicast.md`
 7.12 on `win-mc-1129`): a put sends to each group with the session held, so the host's looped-back
 datagram woke the read thread while the publisher still held the lock; its R1 to R3 took the read's
 take of the session off an own datagram, and left the send under the lock, because the group's whole

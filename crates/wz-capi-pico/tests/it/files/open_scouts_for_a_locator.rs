@@ -13,6 +13,11 @@
 //!
 //! A build that scouts over one datagram socket of its stack (`scout-mcu`, the window a Zephyr
 //! image scouts with, here over the host's socket on the cooperative engine) opens the same way.
+//!
+//! Each test enters the `multicast-loopback` network first: a scout needs a route to its group,
+//! and in a stack with none the send fails at once and the open answers before the budget, which
+//! is no scout. MEASURED in the `isolated` stack a lane runs its tests in: the open answered after
+//! 271 µs.
 #![cfg(any(feature = "scout", feature = "scout-mcu"))]
 
 use std::ffi::CString;
@@ -31,8 +36,18 @@ const BUDGET: Duration = Duration::from_millis(300);
 
 #[test]
 fn an_open_with_no_locator_scouts_and_fails_when_nobody_answers() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            an_open_with_no_locator_scouts_and_fails_when_nobody_answers
+        ),
+        &[],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let _program = crate::programs::admit();
-    // A group and port nobody else on the host scouts on, so no node can answer.
+    // A group and port nobody else in the stack scouts on, so no node can answer.
     let group = CString::new(format!("udp/224.0.0.225:{}", free_port())).unwrap();
     let budget = CString::new(BUDGET.as_millis().to_string()).unwrap();
     unsafe {
@@ -88,6 +103,16 @@ impl Handed {
 #[cfg(feature = "time-base")]
 #[test]
 fn an_open_on_a_time_base_scouts_for_a_budget_of_the_programs_time() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            an_open_on_a_time_base_scouts_for_a_budget_of_the_programs_time
+        ),
+        &[],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let _program = crate::programs::admit();
     use std::sync::atomic::{AtomicU64, Ordering};
     use wz_capi_pico::time_base::{

@@ -30,6 +30,7 @@ use wz_capi_c::abi::{z_moved_config_t, z_owned_config_t, z_owned_session_t};
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
 use wz_capi_c::result::{Z_ENETWORK, Z_OK};
 use wz_capi_c::session::{z_close, z_open, z_session_loan_mut};
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 /// A group of this file's own, apart from the ones `scouting_open.rs` and `session_roles.rs`
 /// use: the receiver must meet only the Scouts of the session the test opens.
@@ -251,6 +252,16 @@ impl TtlReader {
 #[test]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 fn a_scout_leaves_with_the_ttl_the_config_names_and_with_one_when_it_names_none() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(
+            a_scout_leaves_with_the_ttl_the_config_names_and_with_one_when_it_names_none
+        ),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let arms: [(u16, Option<u32>, u8); 3] = [(1, None, 1), (2, Some(7), 7), (3, Some(31), 31)];
     for (n, ttl, expected) in arms {
         let (group_ip, group_port, group_text) = group(n);

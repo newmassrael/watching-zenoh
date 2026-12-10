@@ -90,7 +90,6 @@ Exit: 0 printed; 1 the log, a commit or a hook could not be read or run, or a ho
 from __future__ import annotations
 
 import argparse
-import concurrent.futures
 import json
 import math
 import os
@@ -659,14 +658,14 @@ def read_accounts(root: Path, items: dict[int, dict], landed: list[int]) -> dict
             return None
         return r.stdout if r.returncode == 0 else None
 
-    return accounts_read(items, landed, read)
+    return accounts_read(items, landed, read, wz_jobs.thread_pool)
 
 
 def accounts_read(items: dict[int, dict], landed: list[int], read: Callable[[str], str | None],
-                  workers: int | None = None) -> dict[int, Account]:
+                  pool: wz_jobs.PoolOf) -> dict[int, Account]:
     """`read_accounts` by `read`, which gives a report's text or None where none answers: the
-    items are asked `workers` at a time (`wz_jobs.workers` unless given), which the accounts
-    read do not depend on."""
+    items are asked on `pool` (`wz_jobs.thread_pool` for a run), which the accounts read do not
+    depend on."""
     ids = integrator_ids(items)
 
     def one(seq: int) -> tuple[int, Account | None]:
@@ -679,9 +678,8 @@ def accounts_read(items: dict[int, dict], landed: list[int], read: Callable[[str
                 return seq, parse_account(text)
         return seq, None
 
-    width = wz_jobs.workers(len(landed)) if workers is None else workers
-    with concurrent.futures.ThreadPoolExecutor(max_workers=width) as pool:
-        got = dict(pool.map(one, landed))
+    with pool(len(landed)) as running:
+        got = dict(running.map(one, landed))
     return {s: a for s, a in got.items() if a is not None}
 
 
@@ -1122,11 +1120,11 @@ def selftest() -> int:
     reports = {"mb:0000000007-a7/attempt-1.log": "land: | Merge made",
                "mb:0000000007-a7/attempt-2.log": account,
                "ma:0000000008-a8/attempt-1.log": "land: | " + ACCOUNT_IDLE}
-    by_width = [accounts_read(asked, [7, 8, 9], reports.get, workers) for workers in (1, 2, 5)]
+    read_back = accounts_read(asked, [7, 8, 9], reports.get, wz_jobs.SerialPool)
     # Red if an item's account is not its last attempt's, is read from an integrator that holds
-    # none, or depends on how many items are asked at once.
-    expect("each item's last attempt is read, the same for any number of workers", by_width,
-           [{7: parse_account(account), 8: Account([], False, True)}] * 3)
+    # none, or depends on the order the items' reads end in (the serial pool runs them last first).
+    expect("each item's last attempt is read, whatever order the reads end in", read_back,
+           {7: parse_account(account), 8: Account([], False, True)})
 
     # By day: an item counts on the day it landed; a row's dwell runs from its tip to the pass that
     # removed it, a row still standing is listed and not counted; a head's first plan alone counts.

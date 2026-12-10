@@ -46,21 +46,6 @@ use wz_integration_tests::common::{
     zenoh_c_shared_library,
 };
 
-/// The oracle, or `None` with a LOUD note naming what to do about it.
-fn oracle_or_note() -> Option<PathBuf> {
-    match zenoh_c_oracle() {
-        Some((include, _libdir, _examples)) => Some(include),
-        None => {
-            eprintln!(
-                "skip: the zenoh-c ORACLE is absent. This leg needs zenoh-c's headers \
-                 and libzenohc.so (default prefix ~/.local, override WZ_ZENOH_C_PREFIX). \
-                 Layer C1cc with WZ_C1CC_REQUIRE=1 fails instead of skipping."
-            );
-            None
-        }
-    }
-}
-
 const PROBE: &str = r#"#include <stdio.h>
 #include "zenoh.h"
 
@@ -200,9 +185,7 @@ fn run_arm(
 #[ignore = "reads a zenoh-c oracle and writes /dev/shm; run by run-ci Layer C1cc \
             (which builds the matching ABI arm this needs)"]
 fn orphaned_shm_segments_are_cleaned_up_identically_on_wz_and_libzenohc() {
-    let Some(include) = oracle_or_note() else {
-        return;
-    };
+    let (include, _, _) = zenoh_c_oracle();
     // The function exists only on the shared-memory-with-unstable arm, upstream's
     // and wz's alike, so an oracle built without it has nothing to adjudicate.
     let configure = std::fs::read_to_string(include.join("zenoh_configure.h")).unwrap_or_default();
@@ -221,7 +204,7 @@ fn orphaned_shm_segments_are_cleaned_up_identically_on_wz_and_libzenohc() {
     assert_zenoh_c_arm_pairing(&include);
 
     let dir = tempfile::tempdir().expect("tempdir for the compiled probes");
-    let reference = zenoh_c_shared_library().expect("the oracle resolved above");
+    let reference = zenoh_c_shared_library();
     let libdir_ref = reference.parent().expect("libzenohc.so has a parent");
     let ref_dir = dir.path().join("reference");
     std::fs::create_dir_all(&ref_dir).expect("reference build dir");

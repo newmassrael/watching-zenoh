@@ -3929,6 +3929,7 @@ dependencies = [
  "wz",
  "wz-abi-stamp",
  "wz-ap-demo-app",
+ "wz-codegen-build",
  "wz-runtime-tokio-test-support",
  "wz-storage-volumes",
  "wz-workload",
@@ -3994,6 +3995,7 @@ dependencies = [
  "wz-codegen-build",
  "wz-conformance-build",
  "wz-ext-pubsub",
+ "wz-host-file",
  "wz-host-net",
  "wz-host-sync",
  "wz-host-test-support",
@@ -4023,6 +4025,7 @@ dependencies = [
  "wz-auth",
  "wz-capi-port",
  "wz-codecs",
+ "wz-codegen-build",
  "wz-ext-pubsub",
  "wz-host-net",
  "wz-host-sync",
@@ -4357,6 +4360,14 @@ name = "wz-heap"
 version = "0.1.0"
 dependencies = [
  "wz-runtime-core",
+]
+
+[[package]]
+name = "wz-host-file"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "wz-session-core",
 ]
 
 [[package]]
@@ -4717,6 +4728,7 @@ dependencies = [
  "critical-section",
  "libc",
  "windows-sys 0.61.2",
+ "wz-codegen-build",
  "wz-dgram-dest",
  "wz-host-sync",
  "wz-runtime-coop",

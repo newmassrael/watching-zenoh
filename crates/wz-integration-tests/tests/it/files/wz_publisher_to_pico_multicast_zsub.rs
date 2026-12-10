@@ -25,6 +25,7 @@
 
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use zenoh::Wait;
 
@@ -53,10 +54,17 @@ const STALL: Duration = Duration::from_secs(12);
 // wz-proves: codec-push wz->pico
 // wz-proves: pubsub-put wz->pico
 // wz-proves: keyexpr-literal wz->pico
-// wz-proves: transport-link-udp wz->pico
 #[test]
 #[ignore = "binary-dep multicast e2e (zenoh-pico CLI z_sub); Layer M runs via --ignored"]
 fn wz_publisher_reaches_pico_multicast_zsub() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(wz_publisher_reaches_pico_multicast_zsub),
+        &[wz_codegen_build::ZENOH_PICO_FIXTURE],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let locator = group_locator(PORT);
     let mut pico = pico_member("z_sub", &locator, &["-k", SUB_KEY], DECLARED);
     let wz = group_member(&locator, LEASE_MS);

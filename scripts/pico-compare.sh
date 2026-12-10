@@ -107,7 +107,7 @@
 #   scripts/pico-compare.sh run-text
 #                                             the list of the code a run of the perf matrix executes, by which the
 #                                             library without `std` lays that code out ahead of the rest of its
-#                                             text (docs/win-budget/rss.md section 5.4): the arms built as `perf`
+#                                             text (docs/size/win-budget/rss.md section 5.4): the arms built as `perf`
 #                                             builds them, every tcp, udp and multicast cell run once and short
 #                                             with each probe under callgrind (perf_matrix.py run --trace-text),
 #                                             and the functions each library executed read from the profiles
@@ -170,19 +170,21 @@ cd "$root" || exit 2
 
 wz_env="${PICO_CMP_WZ_ENV:-}"
 
-# THE CPUS EACH SIDE OF A PAIR RUNS ON. A variable that names them is used as given; an unset one takes its side
-# from this host's topology (perf_matrix.py pin-sides), so a host of another shape than the one the fixed layout
-# was measured on is pinned to CPUs it has instead of every cell failing in taskset. A host with too few cores is
-# refused here, before anything is built or run, and the CPUs chosen are printed and carried into each record.
+# THE CPUS EACH SIDE OF A PAIR RUNS ON, by the one rule of scripts/host-bench/cpu_layout.py (plan pair). A variable
+# that names them is held to them once checked (online, runnable, off the system's core, no CPU or physical core
+# shared with the other side); an unset one takes its side from this host's topology. A host the plan does not fit
+# is refused here, before anything is built or run, and the layout is printed and carried into each record.txt
+# (`layout=`, the record as JSON), so a reading states the CPUs it ran on.
 client_cpus=""
 server_cpus=""
+layout_json=""
 pin_sides() {
-    local client_var="$1" server_var="$2" words how
-    words="$(python3 -I "$root/scripts/host-bench/perf_matrix.py" pin-sides "$client_var=${!client_var:-}" \
-        "$server_var=${!server_var:-}")" \
-        || { echo "pico-compare: NOT-MEASURED, no pinning on this host (perf_matrix.py pin-sides said why above)"; exit 2; }
-    read -r client_cpus server_cpus how <<<"$words"
-    echo "pico-compare: pinning $client_var=$client_cpus $server_var=$server_cpus ($how)"
+    local client_role="$1" client_var="$2" server_role="$3" server_var="$4" out how harness
+    out="$(python3 -I "$root/scripts/host-bench/cpu_layout.py" pair "$client_role:$client_var=${!client_var:-}" \
+        "$server_role:$server_var=${!server_var:-}")" \
+        || { echo "pico-compare: NOT-MEASURED, no layout on this host (cpu_layout.py said why above)"; exit 2; }
+    { read -r client_cpus server_cpus harness; read -r how; read -r layout_json; } <<<"$out"
+    echo "pico-compare: pinning $client_var=$client_cpus $server_var=$server_cpus, harness $harness ($how)"
 }
 ping_cpus=""
 pong_cpus=""
@@ -190,17 +192,17 @@ pub_cpus=""
 sub_cpus=""
 case "${1:-}" in
     rtt)
-        pin_sides PICO_CMP_PING_CPUS PICO_CMP_PONG_CPUS
+        pin_sides ping PICO_CMP_PING_CPUS pong PICO_CMP_PONG_CPUS
         ping_cpus="$client_cpus"
         pong_cpus="$server_cpus"
         ;;
     thr | nodrop | nodrop-c | profile | tids | subprofile | subprofile-c | opprofile)
-        pin_sides PICO_CMP_PUB_CPUS PICO_CMP_SUB_CPUS
+        pin_sides pub PICO_CMP_PUB_CPUS sub PICO_CMP_SUB_CPUS
         pub_cpus="$client_cpus"
         sub_cpus="$server_cpus"
         ;;
     parity | perf | run-text)
-        pin_sides PICO_CMP_CLIENT_CPUS PICO_CMP_SERVER_CPUS
+        pin_sides client PICO_CMP_CLIENT_CPUS server PICO_CMP_SERVER_CPUS
         ;;
 esac
 
@@ -216,7 +218,7 @@ pico_lib="$WZ_ARTIFACTS/target/zenoh-pico-build/lib"
 wz_profile=ship
 wz_lib="$WZ_ARTIFACTS/crates/target/$wz_profile"
 # The pico C library is a crate of its own, wz-capi-pico-lib (wz-capi-pico is the ABI's rlib). It has no `std`
-# (docs/win-budget/std-heap.md, S1) and is built as that library ships: the `capi-nostd` profile and its
+# (docs/size/win-budget/std-heap.md, S1) and is built as that library ships: the `capi-nostd` profile and its
 # configuration, for the host's own target, in a directory of its own. pico_form sets the words and the directory
 # of that build.
 wz_pico_args=()
@@ -503,16 +505,15 @@ build_get_relay() {
 # build_zenoh_c_family: the zenoh-c counterpart of the pico family, for `nodrop-c`. Variant P is the zenoh-c
 # release (its headers and libzenohc.so at the pinned version), variant W the wz library that stands in for it
 # (wz-capi-c built for the features of that release's zenoh_configure.h, the way Layer C1cc builds it). The
-# release is install-zenoh-c.sh's, at that installer's own default prefix: it is the published archive's arm,
-# which Layer C1cc already reads there, and a second install of one arm elsewhere is what
+# release is install-zenoh-c.sh's, the `zenoh-c` fixture unless the caller names its own: the published
+# archive's arm, which Layer C1cc already reads there, and a second install of one arm elsewhere is what
 # scripts/lib/zenoh_c_oracle_arms.py refuses. The benches are the same source (scripts/host-bench, BENCH_ZENOHC)
 # built against each, into $out/bin-c under the names the search program looks for.
 build_zenoh_c_family() {
-    local prefix="${WZ_ZENOH_C_PREFIX:-$HOME/.local}"
-    local ref="${WZ_ZENOH_C_REF:-$HOME/zenoh-c-ref}"
+    local prefix="${WZ_ZENOH_C_PREFIX:-$WZ_ARTIFACTS/target/zenoh-c}"
     local wz_c_lib="$wz_lib" args bench variant lib libname
     mkdir -p "$out/bin-c"
-    WZ_ZENOH_C_PREFIX="$prefix" WZ_ZENOH_C_REF="$ref" bash scripts/install-zenoh-c.sh >"$out/build-zenoh-c.log" 2>&1 \
+    bash scripts/install-zenoh-c.sh >"$out/build-zenoh-c.log" 2>&1 \
         || { echo "pico-compare: NOT-MEASURED, the zenoh-c release did not install (see $out/build-zenoh-c.log)"; exit 2; }
     bash scripts/provision-kconfiglib.sh >"$out/build-kconfiglib.log" 2>&1 \
         || { echo "pico-compare: NOT-MEASURED, kconfiglib did not install (see $out/build-kconfiglib.log)"; exit 2; }
@@ -784,6 +785,7 @@ rtt_tool() {
         echo "tool=$tool events=$rtt_events"
         echo "size=8 base=$base count=$count warmup_ms=0 transport=tcp mode=peer"
         echo "ping_cpus=$ping_cpus pong_cpus=$pong_cpus wz_env=${wz_env:-none} wz_engine=$wz_engine"
+        echo "layout=$layout_json"
     } >"$run/record.txt"
     echo "round trip under $tool, 8 B, n=$base and n=$count round trips, no warm-up; ping on $ping_cpus, pong on $pong_cpus; wz env: ${wz_env:-none}; wz engine: $wz_engine" \
         | tee -a "$run/report.txt"
@@ -965,7 +967,7 @@ tids() {
 # PICO_CMP_TRANSPORT (subprofile, opprofile): tcp, the default, where the receiving side listens on
 # tcp/127.0.0.1:<port> and the sending side connects to it, or multicast, where both listen on the group
 # udp/224.0.0.224:<port>#iface=lo as the multicast cells of the performance matrix do (perf_matrix.py
-# endpoint_args), so the counts are of the group's send and receive paths (docs/win-budget/ir-multicast.md).
+# endpoint_args), so the counts are of the group's send and receive paths (docs/size/win-budget/ir-multicast.md).
 # The window and the idle run are the same on either.
 bench_transport="${PICO_CMP_TRANSPORT:-tcp}"
 
@@ -1774,6 +1776,7 @@ subprofile() {
         echo "callgraph=${PICO_CMP_SUBPROF_CALLGRAPH:-dwarf} events=$SUBPROF_EVENTS"
         echo "separate_threads=$(subprofile_separate && echo 1 || echo 0) callback=${PICO_CMP_SUBPROF_CALLBACK:-on_sample*}"
         echo "sub_cpus=$sub_cpus pub_cpus=$pub_cpus wz_env=${wz_env:-none} wz_engine=$wz_engine"
+        echo "layout=$layout_json"
     } >"$run/record.txt"
     echo "subscriber profile over $bench_transport, $size B, n=$base and n=$count over the seconds n=$count takes at $rate msg/s (callgrind $cg_rate, in a window with an idle run); subscriber on $sub_cpus, publisher on $pub_cpus; wz env: ${wz_env:-none}; wz engine: $wz_engine" \
         | tee -a "$run/report.txt"
@@ -1828,7 +1831,7 @@ subprofile() {
 # paced_pub (scripts/host-bench, BENCH_ZENOHC) against the original, zenoh-c's default build from its pinned source,
 # and against wz-capi-c for configs/zenoh-c_defconfig in the arm of the original's headers, both built by
 # parity_build_c as `parity c` builds its arms.
-# So the zenoh-c preset's Ir per received message (docs/win-budget/std-heap.md 3.2) is read of the same two
+# So the zenoh-c preset's Ir per received message (docs/size/win-budget/std-heap.md 3.2) is read of the same two
 # libraries whose text, heap peak and resident set `parity c` reads. PICO_CMP_STDLIB and PICO_CMP_ENGINE do not
 # apply: the preset states its library. Its callgrind runs keep each thread apart (--separate-threads=yes) and the
 # verdict is the receiving threads' instructions per received message, those that called count_sub's callback
@@ -2323,7 +2326,7 @@ opprofile_arm() {
 # opprofile_stages <op> <base> <count> <run>: the op role's line of each arm cut into the stages of
 # scripts/host-bench/op_stages.tsv, read from the same callgrind files (op_stages.py), into report.txt and
 # <run>/stages-<op>.tsv. An operation with no row in the table has no stages. A stage is a reading aid beside the
-# line and not its verdict (docs/win-budget/ir-send-query.md D5), so a read the reader refuses, or leaves with
+# line and not its verdict (docs/size/win-budget/ir-send-query.md D5), so a read the reader refuses, or leaves with
 # functions no row names, is reported and changes no exit status.
 opprofile_stages() {
     local op="$1" base="$2" count="$3" run="$4" table="$root/scripts/host-bench/op_stages.tsv" rc thread
@@ -2449,6 +2452,7 @@ opprofile() {
             echo "counts $op=$(opprofile_counts "$op")"
         done
         echo "op_cpus=$pub_cpus peer_cpus=$sub_cpus wz_env=${wz_env:-none}"
+        echo "layout=$layout_json"
         echo "pico_lib=$pico_lib"
         echo "wz=$wz_engine"
     } >"$run/record.txt"
@@ -2604,11 +2608,11 @@ $built"
 # original's headers.
 #
 # parity_c_cargo_words <preset words> <zenoh_configure.h>: the cargo words of wz-capi-c for programs compiled against
-# that header: the preset's (parity_preset_args zenoh-c) and the arm the header's layout switches select
-# (wz_config.py --drop-in-features c, the rule Layer C1cc builds its oracle's library by). The defconfig states
-# capabilities, and an arm is none: without it the library is the unstable arm, whose option structs are larger
-# than the ones a program of the default header allocates, so z_publisher_options_default writes past the
-# program's struct. Refuses, saying why, a header absent or one the rule cannot read.
+# that header: the preset's (parity_preset_args zenoh-c), the arm the header's layout switches select and the
+# capabilities its switches carry (the unstable arm's advanced doors), by wz_config.py --drop-in-features c, the
+# rule Layer C1cc builds its oracle's library by. The defconfig states capabilities, and an arm is none: without
+# it the library is the unstable arm, whose option structs are larger than the ones a program of the default
+# header allocates, so z_publisher_options_default writes past the program's struct. Refuses, saying why, a header absent or one the rule cannot read.
 parity_c_cargo_words() {
     local arm
     [ -f "$2" ] || { echo "no $2 to read the programs' layout arm from"; return 1; }
@@ -2622,7 +2626,7 @@ parity_c_cargo_words() {
 parity_zenoh_c_original() {
     local dir="$1" prefix="$2" ref="$3"
     if [ ! -f "$ref/examples/z_ping.c" ]; then
-        WZ_ZENOH_C_REF="$ref" bash scripts/install-zenoh-c.sh >"$dir/build-zenoh-c-source.log" 2>&1 \
+        bash scripts/install-zenoh-c.sh >"$dir/build-zenoh-c-source.log" 2>&1 \
             || parity_fail "the zenoh-c source did not install (see $dir/build-zenoh-c-source.log)"
     fi
     WZ_ZENOH_C_REF="$ref" bash scripts/install-zenoh-c-arm.sh nounstable "$prefix" >"$dir/build-zenoh-c.log" 2>&1 \
@@ -2630,7 +2634,7 @@ parity_zenoh_c_original() {
 }
 
 parity_build_c() {
-    local dir="$1" prefix="$WZ_ARTIFACTS/target/zenoh-c-nounstable" ref="${WZ_ZENOH_C_REF:-$HOME/zenoh-c-ref}"
+    local dir="$1" prefix="$WZ_ARTIFACTS/target/zenoh-c-nounstable" ref="${WZ_ZENOH_C_REF:-$WZ_ARTIFACTS/target/zenoh-c-ref}"
     local args env_lines example variant name
     local -a build_env=()
     parity_zenoh_c_original "$dir" "$prefix" "$ref"
@@ -2686,7 +2690,7 @@ parity_engine_words() {
 # limits or policies: both build at the same constants. The programs are compiled from zenoh-c's own examples and
 # headers, as `parity c` compiles them.
 parity_build_c_engines() {
-    local dir="$1" prefix="$WZ_ARTIFACTS/target/zenoh-c-nounstable" ref="${WZ_ZENOH_C_REF:-$HOME/zenoh-c-ref}"
+    local dir="$1" prefix="$WZ_ARTIFACTS/target/zenoh-c-nounstable" ref="${WZ_ZENOH_C_REF:-$WZ_ARTIFACTS/target/zenoh-c-ref}"
     local engine variant words example notes=""
     parity_zenoh_c_original "$dir" "$prefix" "$ref"
     for variant in P W; do
@@ -2845,6 +2849,7 @@ parity() {
         echo "boots=$boots of each image, alternating; sizes=$sizes"
         echo "steps=${steps:-all} fan_in=${fan:-none}"
         echo "client_cpus=$client_cpus server_cpus=$server_cpus"
+        echo "layout=$layout_json"
         echo "reference=$PARITY_REFERENCE image=$PARITY_IMAGE"
         echo "$PARITY_NOTES"
         echo "parity_exit=$rc"
@@ -3106,7 +3111,7 @@ perf_matrix() {
 }
 
 # perf_run_text: the list of the code a run of the perf matrix executes, which the library without `std` is linked
-# by (docs/win-budget/rss.md section 5.4, cell R6). The arms are built as `perf` builds them (perf_build); every
+# by (docs/size/win-budget/rss.md section 5.4, cell R6). The arms are built as `perf` builds them (perf_build); every
 # cell of the tcp, udp and multicast transports, at every size and with batching off and on, runs once and short
 # with each probe under callgrind (perf_matrix.py run --trace-text: the figures are the tracer's and nothing judges
 # them); then the functions each library executed are read from the profiles (perf_matrix.py run-text), arm P's
@@ -3499,9 +3504,9 @@ time.sleep(30)' "$port" &
         "$(parity_c_cargo_words "--no-default-features --features peer" "$dir/zenoh_configure.h")" \
         "--no-default-features --features peer --features wz-capi-c/zenoh-c-no-unstable-api"
     printf '%s\n' '#define Z_FEATURE_UNSTABLE_API' >"$dir/zenoh_configure.h"
-    selftest_check "parity_c_cargo_words: a header of the unstable arm leaves the preset's words as they are" \
+    selftest_check "parity_c_cargo_words: a header of the unstable arm adds no arm, only the advanced doors it carries" \
         "$(parity_c_cargo_words "--no-default-features --features peer" "$dir/zenoh_configure.h")" \
-        "--no-default-features --features peer"
+        "--no-default-features --features peer --features wz-capi-c/advanced"
     printf '%s\n' '#define Z_FEATURE_TRANSPORT_TCP' >"$dir/zenoh_configure.h"
     selftest_check "parity_engine_words: an arm of the engine pair is its engine and the peer role, with the header's arm" \
         "$(parity_engine_words os-host "$dir/zenoh_configure.h")" \

@@ -25,12 +25,19 @@
 # ## What it does
 #
 #   1. refuses a dirty tree (the item is a commit, and the change would not be in it);
-#   2. when append-round arguments follow `--`, writes them as a round descriptor
+#   2. says before the item waits its turn what the queue would return it for that git alone
+#      decides, and does not submit it (exit 1): a conflict with `origin/main`, a merge of the
+#      item that gate 0m of the integrator's pre-push hook refuses, and a conflict with an open
+#      item ahead of it, each merged in the queue's order as the integrator stacks them
+#      (`scripts/lib/land_preflight.py --check`; its words name the paths, the other side's
+#      commits on them and how to land the item);
+#   3. when append-round arguments follow `--`, writes them as a round descriptor
 #      (`docs/rounds/pending/`, `round_descriptor.py write`), checks it the way the
 #      append would (`file-round.sh --check`) and commits it; an item the queue
 #      returns keeps that commit, and `bash scripts/land.sh` alone lands it again;
-#   3. submits HEAD with `bx --land` and waits for its end;
-#   4. once it landed, moves the branch onto `origin/main`, which holds the
+#   4. submits HEAD with `bx --land` (never before the items `--land-after` names) and waits for
+#      its end;
+#   5. once it landed, moves the branch onto `origin/main`, which holds the
 #      landed commits and the round the integrator filed.
 #
 # It never pushes `main`, and it passes nothing that turns a hook off.
@@ -38,10 +45,12 @@
 # It runs no verification lane, and neither does the queue: admission is the
 # integrator's judgment by the pre-push hook's publication, pin and SSOT gates (owner
 # decision 2026-12-05, a landing within five minutes). Hosted CI runs every lane on each
-# push to main, and a red there is paid as a round of its own; `scripts/verify-once.sh`
-# re-runs a lane on demand, by digest. A lane run here would stand between every item
+# push to main, and a red there is a round with an owner; `scripts/verify-once.sh`
+# runs again, by digest, a red lane that run named. A lane run here or before here would stand between every item
 # and the queue and judge a tree the queue has not merged yet
 # (docs/rfc/0001-a-lane-lands-alone-and-a-verdict-is-keyed-by-what-it-read.md, 7).
+# Step 2 is no lane: it reads git's objects for seconds, the merges the integrator will make and
+# the judgment of gate 0m, and builds, tests and derives nothing.
 #
 # ## Usage
 #
@@ -50,6 +59,9 @@
 #   bash scripts/land.sh -- --decision-file d --changes-file c \
 #       --verification-file v --carry-file k --impact <id>[,<id>...]
 #   bash scripts/land.sh --status                 # the queue (`bx --land-queue`)
+#   bash scripts/land.sh --land-after <item>      # never before that open item (repeatable): a
+#                                                 # branch that merged its commit to resolve a
+#                                                 # conflict with it
 #
 # The arguments after `--` are `scripts/append-round.sh`'s own, without
 # `--entry-id`: the number is the store's on the tree the item lands on.
@@ -77,11 +89,20 @@ fi
 
 status=0
 ledger_args=()
+after_args=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
     --status)
         status=1
         shift
+        ;;
+    --land-after)
+        if [[ $# -lt 2 ]]; then
+            echo "land: --land-after takes an item of the queue (see the header of scripts/land.sh)" >&2
+            exit 2
+        fi
+        after_args+=(--land-after "$2")
+        shift 2
         ;;
     --ack-red | --round)
         echo "land: $1 is gone (see the header of scripts/land.sh): a red hosted run holds no item back and is paid as a round of its own" >&2
@@ -114,6 +135,22 @@ fi
 
 git fetch -q origin main
 
+# Before the descriptor's commit, so a refused item leaves none; that commit adds a file of a
+# name no other commit has, which no merge can conflict on.
+preflight_rc=0
+python3 -I -B scripts/lib/land_preflight.py --check --bx "$bx_bin" || preflight_rc=$?
+case "$preflight_rc" in
+0) ;;
+1)
+    echo "land: not submitted: the queue would return the item (the lines above say why and how to land it)" >&2
+    exit 1
+    ;;
+*)
+    echo "land: not submitted: the preflight could not judge the item (rc=$preflight_rc; the lines above say why)" >&2
+    exit 1
+    ;;
+esac
+
 if [[ ${#ledger_args[@]} -gt 0 ]]; then
     shopt -s nullglob
     pending=(docs/rounds/pending/*.toml)
@@ -144,7 +181,7 @@ fi
 
 submitted="$(git rev-parse HEAD)"
 rc=0
-"$bx_bin" --land "$submitted" || rc=$?
+"$bx_bin" --land "$submitted" ${after_args[@]+"${after_args[@]}"} || rc=$?
 case "$rc" in
 0) ;;
 1)

@@ -2,41 +2,50 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
 //! A reply names the session that answered it, and the querier reads it back
-//! (`z_reply_replier_id`), between two sessions of this library over TCP, on whichever engine
+//! (`z_reply_replier_id`), between two sessions of this library, on whichever engine
 //! the build runs: the answering session's zid with entity id 0, as zenoh-pico names itself on
 //! every reply it sends. Held for a sample, a delete and an error answered inside the callback,
 //! and for a sample answered later through a query the callback kept (`z_query_clone`), which
 //! leaves on the kept query's route. The replier is never the asking session: a querier that
 //! named itself, or read the sample's source, would read the asker's zid or none.
+//!
+//! The sessions are sessions of the simulated world (`crate::world`) over streams of the
+//! program's transport (`crate::streams`): every wait is a count of turns, so the outcome is the
+//! same on every host.
 
+// The sessions are driven by the program on its own time over the program's transport.
 #![cfg(all(
     feature = "peer",
     feature = "query",
     feature = "queryable",
-    feature = "unstable-api"
+    feature = "unstable-api",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
 ))]
 
-use std::ffi::{c_void, CStr, CString};
+use std::ffi::{c_void, CStr};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use wz_capi_pico::entity::z_entity_global_id_t;
 use wz_capi_pico::zid::{z_id_t, z_info_zid};
 use wz_capi_pico::{
-    z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_query, z_closure_query_move,
-    z_closure_reply, z_closure_reply_move, z_config_default, z_config_loan_mut, z_config_move,
-    z_declare_queryable, z_get, z_get_options_default, z_get_options_t, z_loaned_query_t,
-    z_loaned_reply_t, z_open, z_owned_config_t, z_owned_query_t, z_owned_queryable_t,
-    z_owned_session_t, z_query_clone, z_query_drop, z_query_keyexpr, z_query_loan, z_query_move,
-    z_query_reply, z_query_reply_del, z_query_reply_err, z_queryable_move, z_reply_replier_id,
-    z_session_drop, z_session_loan, z_session_loan_mut, z_session_move, z_undeclare_queryable,
-    z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert,
-    Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
+    z_bytes_copy_from_str, z_bytes_move, z_closure_query, z_closure_query_move, z_closure_reply,
+    z_closure_reply_move, z_config_default, z_declare_queryable, z_get, z_get_options_default,
+    z_get_options_t, z_loaned_query_t, z_loaned_reply_t, z_owned_config_t, z_owned_query_t,
+    z_owned_queryable_t, z_owned_session_t, z_query_clone, z_query_drop, z_query_keyexpr,
+    z_query_loan, z_query_move, z_query_reply, z_query_reply_del, z_query_reply_err,
+    z_queryable_move, z_reply_replier_id, z_session_loan, z_undeclare_queryable,
+    z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, Z_OK,
 };
-use wz_host_test_support::free_port;
+
+use crate::streams::Streams;
+use crate::world::World;
 
 const KEY: &CStr = c"demo/replier/q";
-const BARRIER: Duration = Duration::from_secs(10);
+/// How many gets may complete empty before one reaches the queryable.
+const ASKS: usize = 100;
 
 /// How the queryable answers the next query.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -130,24 +139,11 @@ unsafe extern "C" fn on_reply_drop(context: *mut c_void) {
     asked.lock().unwrap().done = true;
 }
 
-unsafe fn open(key: u8, endpoint: &CStr) -> z_owned_session_t {
+/// A config at its defaults.
+unsafe fn config() -> z_owned_config_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
-    assert_eq!(
-        zp_config_insert(z_config_loan_mut(&mut cfg), key, endpoint.as_ptr()),
-        Z_OK
-    );
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    assert_eq!(
-        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-        Z_OK
-    );
-    session
-}
-
-unsafe fn close(session: &mut z_owned_session_t) {
-    z_close(z_session_loan_mut(session), std::ptr::null());
-    z_session_drop(z_session_move(session));
+    cfg
 }
 
 /// Ask [`KEY`] from `session`; what the get's replies named, shared with its closure.
@@ -182,25 +178,23 @@ unsafe fn ask(session: &z_owned_session_t) -> Arc<Mutex<Asked>> {
     asked
 }
 
-/// Wait until `ready` holds of what the get's replies named.
-fn wait_for(asked: &Mutex<Asked>, what: &str, ready: impl Fn(&Asked) -> bool) {
-    let deadline = Instant::now() + BARRIER;
-    while !ready(&asked.lock().unwrap()) {
-        assert!(Instant::now() < deadline, "{what}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+/// Turn the world until the get is over.
+fn wait_done(world: &World, asked: &Mutex<Asked>, what: &str) {
+    world.until(what, || asked.lock().unwrap().done);
 }
 
 #[test]
 fn a_reply_names_the_session_that_answered_it() {
     let _program = crate::programs::admit();
-    let port = free_port();
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let world = World::new();
+    let streams = Streams::new();
     // SAFETY: fresh configs, sessions and handles, each released before the test ends; the
     // queryable's context is freed once by its drop, each get's by its own.
     unsafe {
-        let mut answering_session = open(Z_CONFIG_LISTEN_KEY, &endpoint);
-        let mut asker = open(Z_CONFIG_CONNECT_KEY, &endpoint);
+        let answering_session = streams.open_listening(&world, &mut config());
+        let asker = streams.open_dialling(&world, &mut config());
+        // A get from a session with no link up is refused.
+        world.until("the asker's link to come up", || world.faces_up(&asker) > 0);
         let answering = Arc::new(Answering {
             arm: Mutex::new(Arm::Sample),
             kept: Mutex::new(None),
@@ -220,7 +214,7 @@ fn a_reply_names_the_session_that_answered_it() {
         let mut queryable: z_owned_queryable_t = std::mem::zeroed();
         assert_eq!(
             z_declare_queryable(
-                z_session_loan(&answering_session),
+                z_session_loan(&*answering_session),
                 &mut queryable,
                 z_view_keyexpr_loan(&view),
                 z_closure_query_move(&mut closure),
@@ -228,23 +222,21 @@ fn a_reply_names_the_session_that_answered_it() {
             ),
             Z_OK
         );
-        let replier: z_id_t = z_info_zid(z_session_loan(&answering_session));
-        let asking: z_id_t = z_info_zid(z_session_loan(&asker));
+        let replier: z_id_t = z_info_zid(z_session_loan(&*answering_session));
+        let asking: z_id_t = z_info_zid(z_session_loan(&*asker));
         assert_ne!(replier.id, asking.id, "CONTROL: two sessions, two zids");
 
         // Until the asker has heard the queryable, a get completes with no reply.
-        let deadline = Instant::now() + BARRIER;
+        let mut asks = 0;
         let first = loop {
             let asked = ask(&asker);
-            wait_for(&asked, "the get never completed", |asked| asked.done);
+            wait_done(&world, &asked, "the get completes");
             if !asked.lock().unwrap().repliers.is_empty() {
                 break asked;
             }
-            assert!(
-                Instant::now() < deadline,
-                "no get ever reached the queryable"
-            );
-            std::thread::sleep(Duration::from_millis(50));
+            asks += 1;
+            assert!(asks < ASKS, "no get ever reached the queryable");
+            world.for_ms(50);
         };
         let named = |asked: &Mutex<Asked>, arm: Arm| {
             let repliers = asked.lock().unwrap().repliers.clone();
@@ -261,7 +253,7 @@ fn a_reply_names_the_session_that_answered_it() {
         for arm in [Arm::Delete, Arm::Error] {
             *answering.arm.lock().unwrap() = arm;
             let asked = ask(&asker);
-            wait_for(&asked, "the get never completed", |asked| asked.done);
+            wait_done(&world, &asked, "the get completes");
             named(&asked, arm);
         }
 
@@ -269,26 +261,24 @@ fn a_reply_names_the_session_that_answered_it() {
         // ends when the copy is let go of.
         *answering.arm.lock().unwrap() = Arm::Kept;
         let asked = ask(&asker);
-        let deadline = Instant::now() + BARRIER;
-        let mut copy = loop {
-            if let Some(copy) = answering.kept.lock().unwrap().take() {
-                break copy;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "the query never reached the queryable"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        };
+        world.until("the query reaches the queryable", || {
+            answering.kept.lock().unwrap().is_some()
+        });
+        let mut copy = answering
+            .kept
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the kept query");
         // The get's default consolidation hands its replies over at its Final, which leaves when
         // the copy is let go of.
         answer_sample(z_query_loan(&copy));
         z_query_drop(z_query_move(&mut copy));
-        wait_for(&asked, "the kept query never ended", |asked| asked.done);
+        wait_done(&world, &asked, "the kept query ends");
         named(&asked, Arm::Kept);
 
         z_undeclare_queryable(z_queryable_move(&mut queryable));
-        close(&mut asker);
-        close(&mut answering_session);
+        world.close(asker);
+        world.close(answering_session);
     }
 }

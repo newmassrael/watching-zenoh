@@ -4913,6 +4913,765 @@
         "Jobs: a workflow lint row for the WZ_JOBS first step.",
         "Core defect: an interest answer sends no current state."
       ]
+    },
+    "Round 5014": {
+      "decision_summary": "- No lane runs before land.sh; hosted CI judges lanes (owner 12-05).\n- One lane, one landing item; receipts share the cost (owner 12-10).",
+      "changes_bullets": [
+        "d82c7d96f7 docs(claude): state the landing rule as the owner set it"
+      ],
+      "verification_bullets": [
+        "CLAUDE.md only; no gate reads these sentences (git grep, 0 hits).",
+        "commit-msg hook passed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Remove every pre-landing step from docs and scripts (verifyinc)."
+      ]
+    },
+    "Round 5015": {
+      "decision_summary": "- Measurement scripts derive their CPU pins from each host's topology.\n- No core numbers are written for one machine any more.",
+      "changes_bullets": [
+        "376c7a8f8b build(bx): Ask the fan-out cell's layout before the lane'",
+        "93ca1245dc feat(host-bench): Run each fan-out cell on the layout it",
+        "07bb0b48d1 feat(host-bench): Give a fan-out's subscribers' side CPUs",
+        "243d16673a build(bx): Print what the fan-out lane's measurements rea",
+        "8bd37f8e69 build(bx): Declare the router fan-out lane's measurements",
+        "f5257a1d2e test(host-bench): Expect the advanced doors of zenoh-c's",
+        "c564f21d68 feat(host-bench): Pin the AP matrix by the CPU layout",
+        "c1ca14b9fd feat(host-bench): Pin the pico matrix by the CPU layout",
+        "83172398f0 feat(host-bench): Pin the no-drop and parity runs by the",
+        "6abb325c15 fix(host-bench): Give a derived role two CPUs at the leas",
+        "3abc51b204 feat(host-bench): Derive a measurement's CPUs from the ho",
+        "65bf8eb01e docs(design): Derive a measurement's CPUs from the host's"
+      ],
+      "verification_bullets": [
+        "cpu_layout selftest and the measurement scripts' selftests passed.",
+        "Static gates passed; not measured on a host yet."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Windows runner idle-cpus mode and ratio table on the layout.",
+        "Measurement tolerates declaration lands after bx RFC 0100 4.2."
+      ]
+    },
+    "Round 5016": {
+      "decision_summary": "- Land the size lane's readings and step designs as documents first.\n- Code steps land later, each after its size measurement.",
+      "changes_bullets": [
+        "23 docs(size) commits from the size lane, 9 design notes, no code.",
+        "api twin over peer, get life G1-G3, S1/S3-1, read turn, closures."
+      ],
+      "verification_bullets": [
+        "Each note equals its last source commit byte for byte (git diff).",
+        "Documents only; static gates passed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "G1 (get life) in progress on sizestruct-g1; measured before landing.",
+        "B1b2 and earlier size refactors await their size measurement."
+      ]
+    },
+    "Round 5017": {
+      "decision_summary": "- Land batch 33: nightly and CI reds repaid by their lane owners.\n- Lands with no lane run first; hosted CI judges every lane (12-05).",
+      "changes_bullets": [
+        "6e12a14cd5 refactor(verify): Name the job-preamble gate for what it ju",
+        "eee9eb6824 test(capi-coop): Ask a dialled peer's token Interest of a s",
+        "234eebd7bb test(capi-pico): Build the lent scout's file leg with objec",
+        "0cfbfd69c7 chore(legs): Weigh the link report's legs by their measured",
+        "9b3a02b525 build(sce): Model the session core features its manifest no",
+        "59cf291c9a fix(ci): Plan a run with its workflow's planner, not the ju",
+        "cc6f86607f fix(zenoh): Keep the coop link doors in a build of both eng",
+        "9f9528c5f4 refactor(session-core): Take a pool's chunk off the place i",
+        "b8405406fc fix(capi-coop): Fill the owner pool's slots only where seen",
+        "6600919595 docs(design): Cite the upstream lines of two designs by the",
+        "fb51f9b9a8 fix(verdicts): Lay the filter words with no look-ahead adap",
+        "c2e0e2a924 test(capi-c): Gate the advanced plane's same-session tests",
+        "59db06e958 fix(ci): Judge every job a run meant to run, whatever anoth",
+        "d43fe7673b fix(z8): Read the names after an option in part-rows",
+        "a66d7b114c test(capi-pico): Expect pooled writer states under a full h",
+        "b34575a1f4 refactor(ci): Grade unreached Rust with the commit hook's f",
+        "ab4ee034de Merge commit '59db06e958' into c0red3-1209",
+        "b55f26e58c test(ci): Hold the per-package edition rust-fmt-scope grade",
+        "b49dbfdc4c fix(storage-host): Take an encoding's schema as a byte run",
+        "7675d0bce5 fix(session-core): Copy a forwarded reply without alloc"
+      ],
+      "verification_bullets": [
+        "Each lane ran its own crate tests and clippy through bx by name.",
+        "Coordinator ran the static gates its agents could not run.",
+        "Not run locally: the lane sweep; hosted CI judges it after push."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Hosted reds left after this push get owners in the next round.",
+        "Batch 34 lands lane by lane as queue items."
+      ]
+    },
+    "Round 5018": {
+      "decision_summary": "- Read the MCU heap gap by owner: contract, movable, and the measure.\n- heap_peak alone misjudges; ram_bytes is proposed (owner to decide).",
+      "changes_bullets": [
+        "ad456e50da docs(mcu): the MCU heap over pico, by allocation site"
+      ],
+      "verification_bullets": [
+        "Document only; static gates passed. No build or measurement."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Owner ruling: at-open with structural rows, or on-use pools.",
+        "Alloc-trace measurement of the four images (doc section 6)."
+      ]
+    },
+    "Round 5019": {
+      "decision_summary": "- One lane, one item: no lane before land.sh; hosted CI judges lanes.\n- Shapes and lanes keyed by what they read; failures are never reused.\n- A key that misses a file the build read is UNSOUND and red.",
+      "changes_bullets": [
+        "5352aa6f3e docs(verify): Say verify-once runs a named red again, nev",
+        "f9c47c0551 refactor(land): Drop land.sh --verify; no lane runs befor",
+        "20d94fbcee docs(verify): Name no lane run before a landing anywhere",
+        "15edefea19 docs(verify): Land one lane as one item; receipts share t",
+        "9d8151e347 feat(land): Land one lane as one verified item with --ver",
+        "f80c927bc9 feat(verify): Check each shape's key against what its bui",
+        "f16b36ed0b refactor(verify): Remove the batch split; the queue lands",
+        "20ed3e6fdc fix(verify): Keep a shape's failure as a mark to compile",
+        "febde4a86b fix(verify): Follow a repaired red lane in the Rust ledge",
+        "684a483803 fix(verify): Key a lane by what its builds name outside p",
+        "d48c4c3f26 test(ci): Read a commit's facts for the hosted plan throu",
+        "a203342c04 test(plan): Read the plan store's bound on a clock a self",
+        "5adf7c3019 test(ci): Hand the pools' selftests a pool that starts no",
+        "2666587375 feat(verify): Split a red batch by the keys its members m",
+        "0011a2bd9b feat(verify): Run the unheld lanes past a red shape, as l",
+        "237f953eba feat(verify): Compile only the shapes with no pass at the",
+        "6ebf3787ba feat(verify): Keep shape verdicts by key; follow a repair",
+        "8ebb6ed317 refactor(ci): Run a build shape from a program of its own",
+        "157186267a feat(plan): Key one cargo build by the files its closure",
+        "4f15a4c021 feat(plan): Follow what a build's inputs name outside the",
+        "34d1af8ddd docs(verify): Key every verification action by what it re"
+      ],
+      "verification_bullets": [
+        "Selftests: gate_ledger, preflight_shapes, shape_runner, lane_digest.",
+        "Mutations went red: unkeyed input, flaky shape, land ordering.",
+        "wz-plan tests and clippy through bx before the merge."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "bx RFC 0084 stages 1-4 take over shape and lane keys from wz.",
+        "Owner: whether a flaky lane follows 0020 like shapes do.",
+        "dep-info audit on a real cargo build not yet run."
+      ]
+    },
+    "Round 5020": {
+      "decision_summary": "- Crates sit on layers and programs fill their hooks; a gate holds both.\n- The identity reads its files through a runtime-free crate.",
+      "changes_bullets": [
+        "b9ce41f6a5 build(layers): Run the crate layer gate in the C0 lane",
+        "a228c476e8 fix(identity): Read the identity's files with no runtime",
+        "d42bb13717 feat(layers): Hold the crates to layers and programs to t",
+        "9f8bb74e6e docs(census): Classify the channel's tests of the rustls",
+        "9e91d92ba2 fix(tls-rustls): Keep the identity material apart from th"
+      ],
+      "verification_bullets": [
+        "crate_layer_gate selftest (six mutations went red) and --check pass.",
+        "wz-host-file tests 3/3; clippy of the touched crates; static gates."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "D1-D6 accepted layer findings, each with its repaying item.",
+        "library_imports left_to_the_program within the hook symbols."
+      ]
+    },
+    "Round 5021": {
+      "decision_summary": "- Reading never waits for send room; owed replies park requests.\n- Parked requests live in one batch of fixed session storage.",
+      "changes_bullets": [
+        "eec06339d4 docs(census): Cite the kept Requests in the finals-kept r",
+        "94771403f6 fix(coop): Keep the arithmetic of the kept Requests total",
+        "e227b3c309 docs(coop): Say the read of a link owed answers goes on",
+        "5e34aa2f5c test(coop): Hand the first session before the second dial",
+        "65be861499 fix(coop): Read on a link owed answers, keeping its Reque",
+        "348a3743fe test(coop): Ask that a link owed answers is read on"
+      ],
+      "verification_bullets": [
+        "Coop LF form tests incl. parked 142/142; runtime-coop faces 84/84.",
+        "clippy of coop, session-core, runtime-coop, capi-port, capi-pico."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "S2-0 level-triggered declaration writer on top of this.",
+        "SL form test listen_host.rs:1312 place_tries is pre-existing."
+      ]
+    },
+    "Round 5022": {
+      "decision_summary": "- MCU cells are judged by RAM (static outside noinit plus heap peak).\n- Each image adds a worst-cell RAM row and a hold row where both keep\n  the same promise.",
+      "changes_bullets": [
+        "73e43a6c8a fix(mcu-speed): Build the selftest's hold cells with tupl",
+        "47dc99720f feat(mcu-speed): Read both libraries' RAM under the same",
+        "ef2ebdbc9a fix(mcu-speed): Hold each image's RAM, statics and heap,",
+        "86a081cecd test(mcu-speed): Hold the image's RAM, not where its heap"
+      ],
+      "verification_bullets": [
+        "mcu_speed selftest 99/99, with the P1 static-storage red case.",
+        "Static gates pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Image and hold rows are null until a measurement fills them.",
+        "P1 static storage, MTU-sized send slots and the lock table follow."
+      ]
+    },
+    "Round 5023": {
+      "decision_summary": "- The coop listen-host test counts a put's shared place in every form.",
+      "changes_bullets": [
+        "e68a19ba75 test(coop): Count the shared place a put's leg holds in every form"
+      ],
+      "verification_bullets": [
+        "Send-lock form: bx check --tests and clippy --all-targets pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5024": {
+      "decision_summary": "- An MCU cell whose samples are invalid is retried, then NOT-MEASURED.\n- Zephyr reassembly patch: a reassembled datagram joins the RX head.",
+      "changes_bullets": [
+        "eb61ca8cb6 feat(mcu-speed): Fill the frag cells' rows from run 20261",
+        "0417e0183e test(mcu-speed): Judge the retried cell by the row the ga",
+        "1b2a636b7d fix(mcu-speed): Run again a repetition the emulator did n",
+        "2e123a81d9 test(mcu-speed): Run a repetition the emulator did not ca",
+        "dd9e60233a docs(mcu-speed): State the fragmenting cells' sample coun",
+        "ad30e1e5e3 docs(mcu-speed): Record the fragmenting cells with the th",
+        "9966eaee21 fix(zephyr): Deliver a reassembled datagram where its las",
+        "11a161c35f fix(zephyr): Name a patched tree entry by its layout too",
+        "75f1001175 fix(zephyr): Put the patched tree in a west workspace of",
+        "36163a0d0d fix(zephyr): Build the patched tree beside the shared pin",
+        "a6107c1d4d docs(mcu-speed): Attribute the frag and burst losses to t",
+        "965f12908e feat(zephyr): Carry fixes to the pinned tree as a patch q",
+        "7c5501970e fix(mcu-speed): Read a put loop's delivery at the image's",
+        "4cfde48d77 feat(mcu-speed): Count each layer a cell's samples cross",
+        "ea7aa6bc72 fix(mcu-speed): Judge a lost reference only beside a meas",
+        "7675d0bce5 fix(session-core): Copy a forwarded reply without the all",
+        "b49dbfdc4c fix(storage-host): Take an encoding's schema as a byte ru",
+        "a105398608 fix(e2e): Log a reply's byte run in the GET probes",
+        "418cd3977c test: Read a reply's byte run where the tests took a slic",
+        "041ca038e0 fix(storage-host): Answer a Put lent as a byte run in its"
+      ],
+      "verification_bullets": [
+        "mcu_speed selftest 106/106; gate run 132/132 cells measured.",
+        "check-table: 94 rows filled."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "31 rows behind pico stay debt-mcu-speed-behind-pico."
+      ]
+    },
+    "Round 5025": {
+      "decision_summary": "- An ABI approver is a role: the owner or the owner's delegate.\n- Revisions 41 and 44 are restated by correction records, not edits.",
+      "changes_bullets": [
+        "2ee4a8c283 docs(abi): Name the approvers of revisions 41 and 44 by r",
+        "1f3e17ee05 fix(abi): Hold every ABI approver to a role, never a sess"
+      ],
+      "verification_bullets": [
+        "abi_register selftest 180/180; baseline gate selftest passes.",
+        "With the new checks off, 9 register and 2 baseline arms go red.",
+        "abi_register --check and capi_abi_baseline_gate --check pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The --restate subprocess path first runs in this landing filing.",
+        "Unlanded branches with a non-role approved_by are refused after this."
+      ]
+    },
+    "Round 5026": {
+      "decision_summary": "- The hold cell's tie to arm W's held limits is asserted in arm W's build only.",
+      "changes_bullets": [
+        "db9a73c329 fix(mcu-speed): Assert the hold limits in arm W only"
+      ],
+      "verification_bullets": [
+        "The arm P image of the MCU matrix failed the assert at 37fa21ff48 (both arms read Kconfig.limits)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5027": {
+      "decision_summary": "- A get owes every leg in its first hold; one place reads its end.\n- Measured: the twin's text is 185 B smaller; coop cells build no get.",
+      "changes_bullets": [
+        "dd9e9aaefb docs(size): Attribute G1's measured size and estimate G2",
+        "f476c03ca1 refactor(get): Owe every leg of a get in the issue's firs",
+        "abe0f2d289 test(get): Pin a get that stands through a hand-out insid",
+        "8658a2fdf3 docs(size): Answer G1's three questions from the issue's",
+        "bc79a0aec5 docs(size): Design the get's life as one row and one end"
+      ],
+      "verification_bullets": [
+        "size_ledger_gate --measure base and head: three coop cases identical, pico-api-coop-nostd total 580,290 -> 580,105.",
+        "session-core get tests 109; coop get tests 137, 58 and 81; clippy."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "G1b one leg-result record, G2 settle_leg, G3 one end walk (twin only).",
+        "Failing no-default form test without declaration-refusal-excludes."
+      ]
+    },
+    "Round 5028": {
+      "decision_summary": "- land.sh says an item's conflicts with main and with the items ahead of it, and gate 0m's verdict, before it submits.",
+      "changes_bullets": [
+        "fbb950b533 feat(land): Say an item's conflicts before it is submitted"
+      ],
+      "verification_bullets": [
+        "land_preflight --selftest 21 cases; --check on the live queue took 34 s with selftest and found no conflict."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "bx RFC 0103 takes submit-time and while-waiting conflict checks; land.sh moves to it when it lands."
+      ]
+    },
+    "Round 5029": {
+      "decision_summary": "- The determinism gate reads every crate, process-global state and multi-thread runtimes; a host-reaching test needs a row or a move.\n- flake-zero.md lays out a suite where flakes cannot arise.",
+      "changes_bullets": [
+        "950226bdee test(verify): Hold the test layer gate to every crate and s",
+        "2c363215fe feat(verify): Read shared state and every crate's inline te",
+        "4b373165c3 test(pico): Run three peer tests in the simulated world",
+        "65dd0d16cb docs(tests): Give every newly read test module its row",
+        "9314b56287 docs(design): Lay out a test suite where flakes cannot aris",
+        "a13ffcb867 test(pico): Take main's world form of the three moved pico",
+        "6f610b9e7a docs(tests): Tie the tokio runtime's pending rows to its ex",
+        "81f5522808 test(coop): Ask the world's seed list for the seeds a run n",
+        "ef3f9ed8ca feat(coop): Run the world under the seeds a run names",
+        "71a287281e docs(tests): Give the scout tests from main their rows",
+        "6169f25b85 build(lanes): Run the simulated world under its seeds every",
+        "0af6195421 test(pico): Move four loopback peer tests into the simulate",
+        "1d42088201 test(pico): Link the remote-only test's peer before the own",
+        "1ee6d1dec2 test(pico): Move the link facts, queryable and step report",
+        "9e8e4c30ef test(pico): Hold the queryable test's own get to the answer",
+        "0ba45f476c fix(capi-pico): Build a refusing get end without a struct u"
+      ],
+      "verification_bullets": [
+        "deterministic_test_layer_gate --check passes (2687 modules).",
+        "Gate selftest 13/13; clippy of wz-verify."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "533 pending rows each name the seam that moves them (F2).",
+        "Nightly seed-determinism lane (F3)."
+      ]
+    },
+    "Round 5030": {
+      "decision_summary": "- A derive action's outputs in bx.toml are exactly the paths its code writes, held by derive_outputs_gate.",
+      "changes_bullets": [
+        "c50e93c2fc feat(land): Hold each derive action's outputs to what it writes",
+        "cda966ce7d fix(land): Narrow the derive outputs to the paths written"
+      ],
+      "verification_bullets": [
+        "derive_outputs_gate --check was red on the old bx.toml and is green on the narrowed one; selftest 19 cases.",
+        "An audit of the 12-09 and 12-10 merges found no item change dropped."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "In-place fills (gate header R numbers, ABI revision tokens) still make scripts/lib and the token directories derive outputs; they move to files of their own."
+      ]
+    },
+    "Round 5031": {
+      "decision_summary": "- The measurement commands tolerate the measure taint, so only they are placed on a measurement machine (pc5, owner 12-10).",
+      "changes_bullets": [
+        "e37cbe8569 build(bx): Let the measurement commands onto a measurement machine"
+      ],
+      "verification_bullets": [
+        "bx release 6ab0f14f reads tolerates (RFC 0100); the registry marks pc5 after this lands."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5032": {
+      "decision_summary": "- Size work has one source: deploy/size_register.toml, held by size_register_gate, with every size design and reading under docs/size.",
+      "changes_bullets": [
+        "6c329ab93f feat(size): Hold the size work in one register and its gate",
+        "ee7e8e42fa docs(size): Move the size readings and designs under docs/size",
+        "f952b201cc feat(size): Fold a register step into the steps that carry it",
+        "76932c12f3 fix(size): Read the ledger's areas by id and judge branches apart",
+        "5767028c65 docs(size): Point the MCU notes at the heap design's new place",
+        "78d9fbd125 feat(size): Fill the size register and render its view",
+        "35a90d6b36 docs(size): Carry the readings kept outside the tree into docs/size"
+      ],
+      "verification_bullets": [
+        "size_register_gate --check, --check --explain, --check --branches pass; --refresh and --render leave no diff.",
+        "reason_citation_gate --check passes after the moves."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "One store reason still cites a pre-move size path; it moves through a typed mutation.",
+        "The pico doors query-get 807 B row is a ledger question (docs/size/readings/open-questions.md)."
+      ]
+    },
+    "Round 5033": {
+      "decision_summary": "- Committed out/** again equals what the pinned SCE regenerates from the sources.",
+      "changes_bullets": [
+        "71303270ab build(sce): Regenerate the machines that import the feature model"
+      ],
+      "verification_bullets": [
+        "regen-codegen through bx changed only the source-hash line of the three machines."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A pre-commit check that refuses a feature model change without the regeneration it needs (lane nr-b2)."
+      ]
+    },
+    "Round 5034": {
+      "decision_summary": "- The lane digest keys a formatter by the sources it formats and a sourced shell library by the functions a lane reaches.",
+      "changes_bullets": [
+        "f5e2096aeb fix(plan): Key a formatter by the sources it formats, not the tree",
+        "b372b3fe1f fix(plan): Read a sourced library as the functions a lane reaches"
+      ],
+      "verification_bullets": [
+        "lane_digest selftest 316 pass; lane_digest --check at b372b3fe1f passes through bx."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A cargo call with a computed toolchain word is read as opaque, not dropped (same lane)."
+      ]
+    },
+    "Round 5035": {
+      "decision_summary": "- The export pins follow the two filed ABI moves (layout doors off by default, scout storage in peer-all).",
+      "changes_bullets": [
+        "75a965309a build(cost): Pin the export counts the two filed ABI moves set"
+      ],
+      "verification_bullets": [
+        "capability_cost_gate --selftest 230/230; the moves are filed in docs/abi pending records."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The C1cs text budget reds are being attributed by symbol diff (lane nr-c1cs)."
+      ]
+    },
+    "Round 5036": {
+      "decision_summary": "- The live twin of the atom test graph is asked with the catalog handed in, as the lane asks.",
+      "changes_bullets": [
+        "43bd864943 fix(atom-test-graph): Ask the live twin with the catalog handed in"
+      ],
+      "verification_bullets": [
+        "atom_test_graph --selftest red on the old call and green on the new; retired_script_gate, prose_feature_gate and facade_forward_gate pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The catalog-less graph call goes away; depth_axis_census and token_plane_parity_gate hand the catalog in (lane a3twin)."
+      ]
+    },
+    "Round 5037": {
+      "decision_summary": "- A measurement command requires the quiet-measurement capability as well as tolerating the measure taint, so it runs only on the measurement machine.",
+      "changes_bullets": [
+        "8023814f14 build(bx): Require a quiet measurement machine for measurement commands"
+      ],
+      "verification_bullets": [
+        "bx --explain-candidates --command pico-perf names pc5 as the only candidate."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5038": {
+      "decision_summary": "- A commit that leaves a committed out/** source-hash stale is refused before it is made, with the machines that need regeneration named.",
+      "changes_bullets": [
+        "7f67adbb23 feat(hooks): Refuse a stale out/** source-hash before the commit"
+      ],
+      "verification_bullets": [
+        "out_source_hash_gate --check named exactly the three stale machines and computed the hashes the regeneration wrote; selftest red first."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The gate ports SCE's closure hash; SCE is asked for a hash subcommand of its own so the port retires."
+      ]
+    },
+    "Round 5039": {
+      "decision_summary": "- Doc links on public items point only at items every doc build has; the broken links the night C1bz lane found are fixed.",
+      "changes_bullets": [
+        "6ab6a5e4c6 cherry-pick of the session-core reduced-form doc and cfg fix",
+        "0469b59a9c cherry-pick of the runtime doc link fix",
+        "d95547ed7d docs(crates): Keep doc links on public items every doc build has"
+      ],
+      "verification_bullets": [
+        "clippy -D warnings of the fifteen changed crates passes; the 44 findings of the night C1bz logs are each handled."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Doc links are checked per crate in presubmit, so a broken link is refused the day it is written (lane nr-c1bz)."
+      ]
+    },
+    "Round 5040": {
+      "decision_summary": "- Every revision a reader is shown names its approver by role; corrections carry the history there and abi_register --shown is the reader's door.",
+      "changes_bullets": [
+        "2aa6e38797 docs(abi): Name every filed approval by role through corrections",
+        "0a203d1cf8 fix(abi): Hold what every revision tells a reader to the approver roles"
+      ],
+      "verification_bullets": [
+        "abi_register --selftest 185/185, --check passes and --shown prints each family's revisions with corrections applied."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The package release notes read revisions through abi_register --shown."
+      ]
+    },
+    "Round 5041": {
+      "decision_summary": "- The Zephyr images and the pico fuzz crate, workspaces outside crates/, compile on every push in Layer C2, not only at night.",
+      "changes_bullets": [
+        "afef938c79 the Zephyr app reads Received and drops a cut datagram; admin-loopback copies through RunRef::each",
+        "4f9ee89c31 pico_tls names the two link counters the stats record now has",
+        "481eb499cf Layer C2 checks the Zephyr images and the pico fuzz crate"
+      ],
+      "verification_bullets": [
+        "Before the fix the three checks failed with E0308, E0277 and E0063; after it they pass, with clippy of zephyr-app and pico_tls clean."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The Qzb and Qzk pinned stack and text values are red on the same night job (lane nr-build)."
+      ]
+    },
+    "Round 5042": {
+      "decision_summary": "- Cross-impl proof claims a coop leg cannot witness are retired: a leg claims only atoms whose feature its build closure contains.",
+      "changes_bullets": [
+        "3539224b09 test(crossimpl): Retire the claims coop legs cannot witness"
+      ],
+      "verification_bullets": [
+        "crossimpl_audit passes with A4-9 links at 1104; the seven refused claims are the ones whose feature only the tokio engine declares."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Four atoms gate only tokio engine code; the coop implementation needs the same feature gate so coop legs can witness them (tokio exit)."
+      ]
+    },
+    "Round 5043": {
+      "decision_summary": "- A derived value lives in a derived file: gate landings in deploy/gate-landings.toml, ABI since-marks as a record name resolved at header staging.",
+      "changes_bullets": [
+        "c24e165bc9..8f9757bdf8 the gate-landings table, symbolic since-marks with one staging function, and derive outputs classified by how they are written"
+      ],
+      "verification_bullets": [
+        "derive_outputs_gate, gate_provenance_lint, abi_register, capi_headers, capi_manual and pico_windows_package selftests pass; merge gate passes over the range."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "54 numbered since-marks have no register record yet; corrections are to name one each so the numbered list reaches zero (lane fileroundout)."
+      ]
+    },
+    "Round 5044": {
+      "decision_summary": "- A shipped header speaks of functions, not of the internal word door.",
+      "changes_bullets": [
+        "6d83017d72 fix(capi): Say function, not door, in the shipped error and testing headers"
+      ],
+      "verification_bullets": [
+        "Every include directory was searched for door; the two prose uses left in the zext headers are changed, capability names are kept."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "wz_dissect.h and wz_replay.h use door throughout; the design-word check is to cover every header a product ships (lane nr-prov)."
+      ]
+    },
+    "Round 5045": {
+      "decision_summary": "- No since-mark in a header source is a number: a revision filed without records is named by a correction, so every mark names a record.",
+      "changes_bullets": [
+        "5a72caee29 feat(abi): Name each revision filed without records by a correction",
+        "f083f6a646 docs(abi): Say how a correction names a revision without records"
+      ],
+      "verification_bullets": [
+        "abi_register --selftest 202/202 with six red first, --check passes with 20 pending corrections; the 54 numbered marks are now 52 record tokens and 2 sentences without a number."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5046": {
+      "decision_summary": "- The out-of-workspace downstreams are held to clippy -D warnings in Layer C2, as the workspace crates are.",
+      "changes_bullets": [
+        "9f8a992b6a fix(zephyr): Clear the admin-loopback image's clippy findings",
+        "959e7a7711 build(ci): Hold the Zephyr images and pico fuzz crate to clippy in C2"
+      ],
+      "verification_bullets": [
+        "clippy -D warnings on thumbv7m passes for zephyr-app, tls-loopback and admin-loopback, and for wz-fuzz-pico-ext with all targets and features."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 5047": {
+      "decision_summary": "- The DLL lanes are the lanes whose subject is in the DLL: they build or test a DLL crate, or judge a DLL file; a lane that only shares manifests, the SCE pin or common scripts is not one.\n- scripts/lib/dll_lanes.py derives them from the judged commit and reads a commit's hosted reds among them, for the package pin rule.",
+      "changes_bullets": [
+        "f66ec1e9ec..0105c74716 dll_lanes.py: derivation from the shipped profiles' crate closure, --reds over every ci.yml run of a commit, --check with each lane's reason"
+      ],
+      "verification_bullets": [
+        "dll_lanes --selftest 33 cases with new cases red first; --check names 76 of 171 lanes, 67 by crate and 9 by judged file, and gives each left-out lane as inputs only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "lane_digest does not read the out/ paths B and B2 judge, so they fall out of the DLL lanes and may miss those paths in their digest key (lane verifyinc)."
+      ]
+    },
+    "Round 5048": {
+      "decision_summary": "- Pico C ABI tests that only needed a peer step in the deterministic world instead of on threads and timers; a test whose subject is a thread waits as a model-check row.",
+      "changes_bullets": [
+        "75cfcc6c1a..253a6b1835 seven test(capi-pico) commits move fifteen tests into the world and reclassify three rows"
+      ],
+      "verification_bullets": [
+        "Each moved file passes in every leg form it runs in, by name with ran counted; clippy -D warnings passes for the seven forms."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The remaining pico rows (queryable and get round trips, fragmentation, listener multipeer, pubsub, teardown drain, admin space snapshot) move next (lane flakezero)."
+      ]
+    },
+    "Round 5049": {
+      "decision_summary": "- The C0 provenance gates hold again: every limit read, policy read, doc row and bare citation they refused is named, anchored or moved to its source.",
+      "changes_bullets": [
+        "cf92ebc118..e09efe3b3a nine commits: release-proof row, limit_read allowances, reply sink key from its constructor, doc rows renamed, the interest QoS builder fixed point, and bare citations anchored"
+      ],
+      "verification_bullets": [
+        "The named tests of the touched crates pass with ran counted; the over_this_repository holds of limit_read, upstream_citation, policy_read, router_interest_qos and deterministic_test_layer pass; clippy -D warnings passes for each touched crate and form."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The shipped-header vocabulary check is to cover every header a product ships (lane nr-prov)."
+      ]
+    },
+    "Round 5050": {
+      "decision_summary": "- Every header a shipped bundle carries speaks the reader's vocabulary: the design-word check reads the bundles in deploy/offline-build.json and covers each bundle's include headers.",
+      "changes_bullets": [
+        "4f9f2f90e8 docs(capi): Say function, not door, in the dissect and replay headers, and drop round ids",
+        "403161af95 feat(capi-manual): Check every header a shipped bundle carries"
+      ],
+      "verification_bullets": [
+        "capi_manual --selftest 87 and --check over 20 headers pass; shipped_names --selftest 60; the dissect header tests (18) and the replay revision macro test pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The dissect readable-surfaces JSON key doors is renamed functions with an ABI revision; one gate owns the header vocabulary rule (lane nr-prov)."
+      ]
+    },
+    "Round 5051": {
+      "decision_summary": "- Rustdoc links are judged on a landing, one crate a part keyed by that crate's closure, so a broken link is refused the day it is written.",
+      "changes_bullets": [
+        "1de6b88f1d..903dff5bce cherry-picks of the parted-input machinery and the C1bzr presubmit move",
+        "3b7ed9288a feat(ci): Judge Layer C1bz on a landing, one member a part"
+      ],
+      "verification_bullets": [
+        "reduced_docs_gate, runci_plan, lane_digest and doc_part_sources selftests pass; runci_plan --check plans 1788 units; the named wz-plan and wz-verify tests pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "lane_digest --check on main refuses C2 as opaque in presubmit and test-records moving a C0 selftest key (lane verifyinc)."
+      ]
+    },
+    "Round 5052": {
+      "decision_summary": "- The dissect document's function list goes out under the key functions, with doors kept one revision as its retiring key; the header vocabulary is judged by capi_manual alone.",
+      "changes_bullets": [
+        "75e6d8b377 readable_surfaces revision 6 adds functions and retires doors",
+        "370d2fbd6d the header example names no function prefix",
+        "a323af77c3 abi_register check 8 is removed; capi_manual owns the header words"
+      ],
+      "verification_bullets": [
+        "wz-capture doc_revision tests 15 and wz-capi-dissect tests 8 pass; clippy -D warnings passes for both; abi_register selftest 201/201 and check pass; capi_manual selftest and check pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Revision 7 removes the doors key once revision 6 has shipped (lane hdrwords2)."
+      ]
+    },
+    "Round 5053": {
+      "decision_summary": "- Every test a guarded lane step runs goes through a cargo runner that puts it in an isolated network with only lo; a test that needs a network enters it by a declared door, and only fixtures that fetch may miss the store inside it.",
+      "changes_bullets": [
+        "3e5547e260 the isolated base network is declared",
+        "fb11b33667 the two locator scout tests enter multicast-loopback",
+        "5ba6754f9c guarded-test.sh runs every test isolated; guarded lanes ask for userns-netns",
+        "d7e11c8b37 wz-builds.sh cites the moved size budget path",
+        "104cc95fe4 run-ci.sh sources wz-builds.sh at its top again",
+        "23e9aada1d fixtures declare fetches and the check holds it to their scripts",
+        "61a1e12eba zenoh-pico is declared a fetching fixture"
+      ],
+      "verification_bullets": [
+        "network_isolation, datagram carrier loss and pico raweth tests pass 8/8 isolated; capi-c 24, capi-pico 4 and ap-demo 14 pass isolated; runci_plan, lanes_gate and fixtures selftest and check pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Network doors for wz-capi-coop host_group and wz-runtime-posix multicast tests, then per-test selection E (lane testenv)."
+      ]
     }
   },
   "inventory_entries": {

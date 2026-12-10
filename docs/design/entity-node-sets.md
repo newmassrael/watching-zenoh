@@ -158,7 +158,7 @@ zext_link_report_t  { size_t struct_size; [reserved_size]; zext_link_outcome_t *
   `uint64_t`). On a 64-bit target nothing before `links` moves; on a 32-bit
   one the members after `struct_size` move by 4 bytes: a break, allowed while
   no major has shipped (`docs/design/zext-conventions.md` R0), recorded in a
-  pending ABI record (break, approved by the coordinator).
+  pending ABI record (break, approved by the owner's delegate).
 - The door passes the set to `SessionApi::get_on_link_set`, which refuses a
   set where the session honours none.
 

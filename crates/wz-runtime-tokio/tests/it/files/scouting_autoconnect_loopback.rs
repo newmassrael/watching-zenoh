@@ -73,6 +73,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 use wz_codecs::whatami::{WhatAmI, WhatAmIMatcher};
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 use wz_routing_graph::{AutoConnect, AutoConnectStrategies, AutoConnectStrategy, Zid};
 use wz_runtime_tokio::accept_loop::{
     accept_loop, peer_loop, AcceptEvent, AcceptLoopSummary, FaceSources, NoOpForwarder,
@@ -318,6 +319,14 @@ async fn leg(port: u16, matcher: WhatAmIMatcher) -> AcceptLoopSummary {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 async fn a_scouted_responder_the_policy_admits_is_dialed() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_scouted_responder_the_policy_admits_is_dialed),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     // The zenoh PEER default for `scouting/multicast/autoconnect`:
     // `["router", "peer"]` (DEFAULT_CONFIG.json5).
     let summary = leg(PORT_ADMITTED, WhatAmIMatcher::empty().router().peer()).await;
@@ -355,6 +364,14 @@ async fn a_scouted_responder_the_policy_admits_is_dialed() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 async fn a_scouted_responder_the_policy_refuses_is_not_dialed() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_scouted_responder_the_policy_refuses_is_not_dialed),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let summary = leg(PORT_REFUSED, WhatAmIMatcher::empty().client()).await;
 
     assert_eq!(

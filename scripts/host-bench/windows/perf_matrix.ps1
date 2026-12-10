@@ -74,7 +74,7 @@ Every run records the host's timer resolution (NtQueryTimerResolution: the curre
 coarsest) and its power plan as it starts, and each measured cell the resolution read while its two programs
 ran, so the gate refuses a run whose arms of a row waited on different ticks.
 
-A counted cell (-Mode count, docs/win-budget/win-io-structure.md W0a) runs once, untimed: the kernel's
+A counted cell (-Mode count, docs/size/win-budget/win-io-structure.md W0a) runs once, untimed: the kernel's
 system-call and thread events and the Winsock AFD provider's events are traced from before its programs start
 to after they end (xperf -on PROC_THREAD+LOADER+SYSCALL and Microsoft-Windows-Winsock-AFD, -Xperf naming
 xperf.exe where the Windows Performance Toolkit's is not found), and each program's system calls by service, its
@@ -1952,7 +1952,8 @@ function Invoke-IdleCpus {
         $busy[$cpu] = if ($whole -gt 0) { ($second[0][$cpu] - $first[0][$cpu]) / $whole } else { 1.0 }
         [Console]::Out.WriteLine(('  cpu{0,-3} core {1,-3} busy {2,5:F1}%' -f $cpu, $coreOf[$cpu], ($busy[$cpu] * 100)))
     }
-    # suggest_pinning of perf_matrix.py: whole cores, a core as busy as its busiest CPU, the least busy first.
+    # Windows has no /sys for scripts/host-bench/cpu_layout.py: whole cores, a core as busy as its busiest CPU,
+    # the least busy first.
     $cores = @{}
     foreach ($cpu in @($busy.Keys)) {
         $core = $coreOf[$cpu]

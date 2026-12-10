@@ -132,6 +132,16 @@ reason = "its hosted job (python-determinism) provisions what it runs against on
 decl = ["scripts/**/*.py", "docs/deterministic-tests/python-nondeterministic.tsv"]
 
 [[lane]]
+id = "C1det"
+fn = "layer_c1det_simulated_world_seeds"
+class = "D"
+tier = "postsubmit"
+cadence = "nightly"
+# It picks the world's test modules and draws its seeds from the table, which no command names.
+decl = ["docs/deterministic-tests/system-layer.tsv"]
+packages = ["crates:wz-capi-coop"]
+
+[[lane]]
 id = "C0mut"
 fn = "layer_c0mut_verdict_legs"
 class = "D"
@@ -619,7 +629,10 @@ cadence = "nightly"
 id = "C1bz"
 fn = "layer_c1bz_docs_resolve"
 class = "E"
-tier = "postsubmit"
+# Its parts gate a landing (`<crate>`, runci_plan.py CRATE_PARTED): a part documents one member in
+# every set it declares and holds its budget line, and its key reads the member's closure, so a
+# change runs the members it reaches. The night runs it whole, sharded, with the stale-budget half.
+tier = "presubmit"
 cadence = "nightly"
 reason = "it runs zephyr, which the machine provides and the key does not hold"
 # It documents every member of crates/ that cargo metadata lists.
@@ -629,7 +642,10 @@ packages = ["crates:*"]
 id = "C1bzr"
 fn = "layer_c1bzr_reduced_docs_resolve"
 class = "D"
-tier = "postsubmit"
+# Its parts gate a landing (`<crate>+<feature>`, runci_plan.py INPUT_PARTED): a part's key reads the
+# crate's closure and only the sources whose doc links the feature can break, so a change runs the
+# parts it can move. The night runs it whole, sharded, and settles both directions.
+tier = "presubmit"
 cadence = "nightly"
 # reduced_docs_gate.py documents members of crates/ under the feature sets doc_feature_sets.py reads.
 packages = ["crates:*"]

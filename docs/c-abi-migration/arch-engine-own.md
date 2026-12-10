@@ -2,7 +2,7 @@
 
 Status: design of the lane, with its first step (E1) landed beside it. It reads
 `docs/c-abi-architecture.md` (principles P1 to P12, layers L0 to L4, sections 4 and 5),
-`docs/c-abi-size-diet.md` (round 6, "the next list", item 2) and `docs/win-budget/size.md`
+`docs/c-abi-size-diet.md` (round 6, "the next list", item 2) and `docs/size/win-budget/size.md`
 (sections 3.1.1, 6.1 and 8), and does not change them: four other lanes write beside it
 (arch-l3-rows: section 5 step 4; arch-l4-facade: step 5; arch-l0-driver: step 6; arch-win-ext:
 Windows). Nothing here was built or measured by this lane; every byte figure is either **read**
@@ -38,7 +38,7 @@ The largest bodies that carry `wz_capi_coop::engine` lines, each with its total 
 
 On the session core's send side (transport area, read): `write_n_msg` 1,649,
 `dispatch_network_message_in::<false>` 1,611, `write_push` 1,615 (codec), the fragment chain
-1,302, `send_control_lent` 376. `docs/win-budget/size.md` 6.1 reads these as one writer each
+1,302, `send_control_lent` 376. `docs/size/win-budget/size.md` 6.1 reads these as one writer each
 whose bytes are behaviours the parity contract states (the Control barrier, the probe, the expiry
 run, the chain's credit); they are not layers held twice, and this lane leaves them.
 
@@ -88,7 +88,7 @@ One put, as zenoh-pico's `_z_write` is one function over its transmit path:
 ## 4. Steps
 
 Each lands alone, with its tests, and is read on the case's total and on the bodies named.
-"Put Ir" is the instructions of one put on the opprofile line (`docs/win-budget/ir-send-query.md`);
+"Put Ir" is the instructions of one put on the opprofile line (`docs/size/win-budget/ir-send-query.md`);
 "receive Ir" is the receive's slope (about 3,073 a message), which no step here touches.
 
 | step | change | bodies read | expected (estimate) | receive Ir | put Ir | tests that hold it |

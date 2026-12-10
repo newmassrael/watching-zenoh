@@ -44,15 +44,15 @@
 // --workspace`) builds no sce-codegen, so there they printed a skip and
 // passed, and no lane named them -- they have not run in any hosted job
 // since the jobs were split. They are `#[ignore]`d now and owned by Layer
-// B, which runs in the job that builds `vendor/sce/target/release/sce-codegen`
-// and arms `WZ_SCE_ORACLE_REQUIRE` on its step. `scripts/run-ci.sh` selects
+// B, which runs in the job that builds `vendor/sce/target/release/sce-codegen`.
+// `scripts/run-ci.sh` selects
 // them with `--ignored` and a count guard, and Layer E's sweep skips them by
 // the `sce_b6` token in their names (they need no pico CLI and no demo).
 //
-// Skip behaviour is kept as the second line behind that lane's own
-// `sce_codegen_ensure`: with the oracle absent a local `--ignored` run prints
-// a remediation hint and passes, and `skip_or_fail` turns the same absence into
-// a failure wherever `WZ_SCE_ORACLE_REQUIRE` is set.
+// The binary is the `sce-codegen` test fixture (`scripts/lib/fixtures.toml`),
+// which each test asks for, so a run by name builds it or takes the machine's
+// stored build; one that cannot be made, or whose provenance cannot be read,
+// fails the test rather than passing it unjudged.
 
 use std::ffi::OsStr;
 use std::path::PathBuf;
@@ -69,46 +69,28 @@ fn link_scxml(name: &str) -> PathBuf {
     PathBuf::from(manifest).join(format!("../../sources/links/{name}.scxml"))
 }
 
-/// The skip, or a FAILURE when the job that provisions sce-codegen declared it
-/// required. `WZ_SCE_ORACLE_REQUIRE` is the variable `verify-codegen.sh` already
-/// reads for the same oracle, so one switch means one thing across both consumers.
-/// Open-debt item 776: without a door a skip and a pass are the same line of
-/// output.
-fn skip_or_fail(why: &str) -> Option<String> {
-    if std::env::var("WZ_SCE_ORACLE_REQUIRE").is_ok_and(|v| !v.is_empty()) {
+fn emit_link_c11(scxml_name: &str) -> String {
+    wz_codegen_build::ensure_fixture("sce-codegen");
+    let codegen = wz_codegen_build::SceCodegen::find(&sce_workspace()).unwrap_or_else(|bin| {
         panic!(
-            "{why}; WZ_SCE_ORACLE_REQUIRE is set, so the job that provisions the oracle did not"
-        );
-    }
-    eprintln!("skip: {why}; set WZ_SCE_ORACLE_REQUIRE=1 to make this a failure");
-    None
-}
+            "sce-codegen is absent at {} although the sce-codegen fixture \
+             (scripts/lib/fixtures.toml) was made",
+            bin.display()
+        )
+    });
 
-fn emit_link_c11(scxml_name: &str) -> Option<String> {
-    let codegen = match wz_codegen_build::SceCodegen::find(&sce_workspace()) {
-        Ok(codegen) => codegen,
-        Err(bin) => {
-            return skip_or_fail(&format!(
-                "sce-codegen binary missing at {}; run scripts/build-sce.sh \
-                 from the workspace root",
-                bin.display()
-            ))
-        }
-    };
-
-    // ABSENT may skip; FOREIGN may not. The two are not the same answer, and
-    // the existence test above cannot tell them apart. A binary built from
+    // PRESENT is not PINNED: the existence test above cannot tell them apart. A binary built from
     // another vendor/sce revision emits confidently from that revision's
     // templates, so this test would compare wz's link SCXML against an SCE it
     // is not pinned to and report the difference as a wz defect — the shape
     // R311y774 walked into with a stale demo binary and R311y776 had to
     // retract. Refuse, and name the one command that repairs it: a test cannot
     // rebuild the toolchain it is testing with.
+    // A provenance that cannot be read (a tree without vendor/sce's history)
+    // is no evidence of a foreign binary and none of the pinned one either, so
+    // the test cannot judge and fails with that reason.
     match wz_codegen_build::sce_codegen_provenance(&sce_workspace()) {
         wz_codegen_build::Provenance::Matches => {}
-        // Unverifiable is the first-clone / tarball case the skip above serves;
-        // it is not evidence of a foreign binary, so it stays a skip.
-        v @ wz_codegen_build::Provenance::Unverifiable => return skip_or_fail(&v.explain()),
         v => panic!("{}", v.explain()),
     }
 
@@ -137,7 +119,7 @@ fn emit_link_c11(scxml_name: &str) -> Option<String> {
         "expected exactly one .h emit for {scxml_name}"
     );
 
-    Some(std::fs::read_to_string(entries[0].path()).expect("read emit"))
+    std::fs::read_to_string(entries[0].path()).expect("read emit")
 }
 
 fn assert_b6_tokens(emit: &str, tokens: &[&str]) {
@@ -150,11 +132,9 @@ fn assert_b6_tokens(emit: &str, tokens: &[&str]) {
 }
 
 #[test]
-#[ignore = "binary-dep e2e (vendor/sce sce-codegen built by scripts/build-sce.sh); Layer B runs via --ignored"]
+#[ignore = "builds or takes the sce-codegen fixture, minutes on a cold machine; Layer B runs via --ignored"]
 fn r63_sce_b6_link_emitter_emits_expected_c11_shape() {
-    let Some(emit) = emit_link_c11("lwip_udp_scout") else {
-        return;
-    };
+    let emit = emit_link_c11("lwip_udp_scout");
 
     let must_contain = [
         // pulls in the forge-runtime C contract
@@ -183,11 +163,9 @@ fn r63_sce_b6_link_emitter_emits_expected_c11_shape() {
 // transport frame codec wrapping session-fsm sec 6 outbound 3:
 // init / open / close bodies) where scout uses `scout`.
 #[test]
-#[ignore = "binary-dep e2e (vendor/sce sce-codegen built by scripts/build-sce.sh); Layer B runs via --ignored"]
+#[ignore = "builds or takes the sce-codegen fixture, minutes on a cold machine; Layer B runs via --ignored"]
 fn r311ah_sce_b6_link_emitter_emits_expected_session_c11_shape() {
-    let Some(emit) = emit_link_c11("lwip_udp_session") else {
-        return;
-    };
+    let emit = emit_link_c11("lwip_udp_session");
 
     let must_contain = [
         r#"#include "sce/forge/link.h""#,

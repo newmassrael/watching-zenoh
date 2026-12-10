@@ -246,10 +246,9 @@ pub const ZEXT_ERR_NOT_FOUND: ZResult = -11;
 
 // -17 to -24: a session's open, its scout, its drive and its step.
 
-/// A scout (`z_scout`, or the lookup of a `z_open` whose config names no locator) was asked on a
-/// thread whose own scouting window is still delivering: from inside a scout's callback. The
-/// cooperative engine has one table of Hellos, which that window holds until its callbacks return,
-/// so the scout is refused at once rather than wait on itself.
+/// Answered by no door: each scout's window lies in storage lent for its call, so a scout asked
+/// from inside a scout's callback runs a window of its own. Kept, as a code once given, so a program
+/// that names it still builds.
 pub const ZEXT_ERR_SCOUT_REENTERED: ZResult = -17;
 
 /// A step of a session the program runs on its own cycle (`zext_session_step`) was asked while

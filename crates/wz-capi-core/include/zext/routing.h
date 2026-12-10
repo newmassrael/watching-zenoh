@@ -21,6 +21,7 @@
 #include "errors.h"
 #include "handles.h"
 #include "links.h"
+#include "publication.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -67,7 +68,7 @@ typedef uint8_t zext_get_end_t;
 /* How a get's destination no link reaches is asked (the fallback member of
  * zext_get_options_t): by nobody (0), or of each multicast group whose
  * members include the destination, its replies and final alone taken. Since
- * revision 48. */
+ * revision @abi-revision(close-keep-open-refuse-pending). */
 #define ZEXT_GET_FALLBACK_NONE ((uint8_t)0)
 #define ZEXT_GET_FALLBACK_GROUP ((uint8_t)1)
 
@@ -283,10 +284,20 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * that member alone: the other members' answers never reach the callback. A
  * link that reaches the destination is asked instead, and no group. A session
  * that joins no group answers ZEXT_ERR_UNSUPPORTED. Since revision
- * 48. ZEXT_GET_FALLBACK_NONE (0) asks nobody.
+ * @abi-revision(close-keep-open-refuse-pending). ZEXT_GET_FALLBACK_NONE (0)
+ * asks nobody.
+ *
+ * report (link-report): where what became of each send of the get is
+ * written, link by link (zext_link_report_t, zext/publication.h); NULL for
+ * none. A report the call cannot fill refuses the get with the code its
+ * reading answers, nothing asked; an engine that cannot say what became of
+ * each send apart (the tokio engine) answers ZEXT_ERR_UNSUPPORTED, nothing
+ * asked. Since revision
+ * @abi-revision(get-link-report): the base of the struct ends where
+ * report begins, so a program built before it states none.
  *
  * Another fallback, a fallback without a destination or a reserved byte not
- * zero is ZEXT_ERR_UNSUPPORTED. */
+ * zero (reserved_report's included) is ZEXT_ERR_UNSUPPORTED. */
 typedef struct zext_get_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -297,6 +308,10 @@ typedef struct zext_get_options_t {
   const z_id_t *destination;
   uint8_t fallback;
   uint8_t reserved[7];
+  zext_link_report_t *report;
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_report; /* zero; report takes 8 bytes on every target */
+#endif
 } zext_get_options_t;
 
 /* A liveliness get's options beside upstream's.
@@ -309,7 +324,7 @@ typedef struct zext_get_options_t {
  * get's set; a set of no slot states none, and the snapshot is asked of every
  * link, as zenoh-pico asks it. The session's entity-link-restriction policy
  * decides whether a set is allowed, as for a get. Since revision
- * 44. */
+ * @abi-revision(liveliness-get-on-a-link-set). */
 typedef struct zext_liveliness_get_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu

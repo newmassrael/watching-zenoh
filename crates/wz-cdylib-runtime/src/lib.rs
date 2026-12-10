@@ -683,7 +683,7 @@ macro_rules! c_library_runtime {
 
         // The prebuilt `core`'s and `alloc`'s cleanup paths call the unwinder's resume, which
         // left undefined makes every program of the library map `libgcc_s` for that one name
-        // (docs/win-budget/rss.md, R4). No cleanup path is entered: an unwind reaches one only
+        // (docs/size/win-budget/rss.md, R4). No cleanup path is entered: an unwind reaches one only
         // through a personality routine, and the one above aborts. The name is local to the
         // library's object, so it is not exported and never stands for the unwinder of a program
         // that links the static form.

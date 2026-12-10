@@ -76,7 +76,7 @@ typedef uint8_t zext_e2e_status_t;
 /* of a sender no slot holds */
 #define ZEXT_E2E_UNSLOTTED ((zext_e2e_status_t)6)
 /* no frame in the cycle (zext_e2e_receiver_judge_no_data). Since revision
- * 28. */
+ * @abi-revision(e2egaps-1207). */
 #define ZEXT_E2E_NO_NEW_DATA ((zext_e2e_status_t)7)
 
 /* The bits of a verdict's failed. */
@@ -89,10 +89,10 @@ typedef uint8_t zext_e2e_failed_t;
 /* ends before the header does */
 #define ZEXT_E2E_FAILED_SHORT ((zext_e2e_failed_t)8)
 /* a field or part the profile's judge.expect lists is not the expected one.
- * Since revision 28. */
+ * Since revision @abi-revision(e2egaps-1207). */
 #define ZEXT_E2E_FAILED_FIELD ((zext_e2e_failed_t)16)
 /* the frame's size lies outside the profile's frame bounds. Since revision
- * 28. */
+ * @abi-revision(e2egaps-1207). */
 #define ZEXT_E2E_FAILED_SIZE ((zext_e2e_failed_t)32)
 
 /* The values of a verdict's unslotted. */
@@ -375,7 +375,7 @@ typedef struct zext_e2e_sender_options_t {
  * place of the values the sender was made with: each value is taken when its
  * states_ flag is set. A node that answers several peers on one message states
  * each answer's peer, kind and result here, and every answer takes the
- * stream's one counter. Since revision 28. */
+ * stream's one counter. Since revision @abi-revision(e2egaps-1207). */
 typedef struct zext_e2e_cell_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -441,7 +441,7 @@ zext_e2e_sender_protect(const zext_loaned_e2e_sender_t *this_, size_t stream,
  * cell does not name, one derived from the node's address, a value that does
  * not fit its part), refusal saying why; ZEXT_ERR_UNSUPPORTED for a reserved
  * byte of cell set. Anything but Z_OK writes nothing to out and consumes no
- * counter value. Since revision 28. */
+ * counter value. Since revision @abi-revision(e2egaps-1207). */
 ZEXT_API z_result_t ZEXT_CALL zext_e2e_sender_protect_cell(
     const zext_loaned_e2e_sender_t *this_, size_t stream,
     const zext_e2e_cell_t *cell, const uint8_t *payload, size_t len,
@@ -583,7 +583,7 @@ zext_e2e_receiver_judge(const zext_loaned_e2e_receiver_t *this_, size_t stream,
  * ZEXT_E2E_NO_NEW_DATA, with the stream's timeout and silence then; it moves
  * nothing. Under sender keying stream is a slot. Z_OK; Z_EINVAL for no such
  * stream (out zeroed); ZEXT_ERR_NULL for a NULL receiver or out. Since
- * revision 28. */
+ * revision @abi-revision(e2egaps-1207). */
 ZEXT_API z_result_t ZEXT_CALL
 zext_e2e_receiver_judge_no_data(const zext_loaned_e2e_receiver_t *this_,
                                 size_t stream, uint64_t now_ms,
@@ -594,7 +594,7 @@ zext_e2e_receiver_judge_no_data(const zext_loaned_e2e_receiver_t *this_,
  * starts from a known counter. Under sender keying stream is a slot. Z_OK;
  * Z_EINVAL for no such stream or a counter the counter field cannot hold
  * (nothing changed); ZEXT_ERR_NULL for a NULL receiver. Since revision
- * 28. */
+ * @abi-revision(e2egaps-1207). */
 ZEXT_API z_result_t ZEXT_CALL
 zext_e2e_receiver_preset_counter(const zext_loaned_e2e_receiver_t *this_,
                                  size_t stream, uint64_t counter);
@@ -629,7 +629,8 @@ zext_internal_e2e_receiver_check(const zext_owned_e2e_receiver_t *this_);
  * A session opened from a config whose document states zext/e2e (see
  * zext_config_apply_document) protects each put on a key of a protected
  * message its node publishes and judges each sample of one it subscribes to,
- * once, before any subscriber is handed it. Since revision 33. */
+ * once, before any subscriber is handed it. Since revision
+ * @abi-revision(cfge2e-1207-config-e2e). */
 
 /* The verdict the session's judge gave sample, written to out. Z_OK;
  * ZEXT_ERR_NOT_FOUND for a sample of a key no protected message of the node
@@ -768,7 +769,7 @@ typedef void (ZEXT_CALL *zext_pfn_internal_e2e_receiver_null_t)(
     zext_owned_e2e_receiver_t *this_);
 typedef bool (ZEXT_CALL *zext_pfn_internal_e2e_receiver_check_t)(
     const zext_owned_e2e_receiver_t *this_);
-/* Since revision 33. */
+/* Since revision @abi-revision(cfge2e-1207-config-e2e). */
 typedef z_result_t (ZEXT_CALL *zext_pfn_sample_get_e2e_verdict_t)(
     const z_loaned_sample_t *sample, zext_e2e_verdict_t *out);
 typedef zext_loaned_stream_supervisor_t *(

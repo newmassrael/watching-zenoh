@@ -1571,7 +1571,7 @@ pub struct SessionFacts {
     /// (`SessionLinkActions::negotiate_compression_against_peer`, zenoh
     /// `is_compression &= other_ext.is_some()`). When true post-establishment,
     /// every outbound batch is lz4-wrapped at `TransportTx::emit_on_link` and every
-    /// inbound batch is un-wrapped at [`crate::drive::dispatch_datagram`]
+    /// inbound batch is un-wrapped at `drive::dispatch_datagram`
     /// (the wz mirror of zenoh's per-batch compression).
     #[cfg(feature = "transport-compression")]
     pub is_compression: bool,
@@ -1917,7 +1917,7 @@ pub struct LinkState<R: SessionRuntime> {
     /// R3123 (session-extshm) -- this link's handoff as a RECEIVER: the means of acknowledging the
     /// shared-memory slices its peer sends, opened from the counters the peer named in the Open
     /// message of THIS link. The other half of what
-    /// [`crate::transport_tx::LinkTx::shm_tx`] is, and for the same reason: the peer of a joined
+    /// `transport_tx::LinkTx::shm_tx` is, and for the same reason: the peer of a joined
     /// link names counters of its own, and a slice that arrives on the joined link is owed to that
     /// peer, not to the peer of the session's first link.
     #[cfg(feature = "session-extshm")]
@@ -2400,11 +2400,14 @@ impl<R: SessionRuntime> LinkState<R> {
     /// and reddened Layer C1ba's standalone clippy leg. The two move together.
     #[cfg(all(
         feature = "transport-multilink",
+        feature = "session-unicast",
         any(
-            feature = "codec-init-body",
-            feature = "codec-open-body",
-            wz_data_send,
-            feature = "transport-batching"
+            all(
+                not(feature = "tx-lend-only"),
+                any(feature = "codec-init-body", feature = "codec-open-body"),
+                any(feature = "session-unicast-open", feature = "session-unicast-accept")
+            ),
+            wz_data_send
         )
     ))]
     pub(crate) fn reliability(&self) -> Option<crate::reliability::Reliability> {
@@ -3120,7 +3123,7 @@ pub enum EgressVerdict {
     AdmitWith(crate::sample::QosLevel),
 }
 
-/// What a send asks of a link's egress gate ([`EgressGate`]), which its caller names where it
+/// What a send asks of a link's egress gate (`EgressGate`), which its caller names where it
 /// sends a message it offered the link before: upstream asks a message's interceptors once,
 /// before the message is scheduled, and a rule that keeps what it admitted (a rate limit) answers
 /// a second ask of the same message as a second message, so a message offered again is not asked
@@ -7065,7 +7068,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// R3b — run `f` against the auth dispatch under its mutex. The recv-stage
-    /// driver ([`crate::drive::dispatch_datagram`]) calls this to feed a
+    /// driver (`drive::dispatch_datagram`) calls this to feed a
     /// parsed handshake frame's ext chain into the matching demux stage; the
     /// mutex detail stays here while the per-event stage routing stays at the
     /// drive seam (beside the existing per-event admission match).
@@ -7097,7 +7100,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// The name this session's peer authenticated as, for an ACL `usernames` subject: the one
     /// reading of it every interceptor context and every router face goes through, so they
     /// cannot drift. The bytes-to-name decision is
-    /// [`AuthIdentity::acl_username`](crate::auth_dispatch::AuthIdentity::acl_username)'s.
+    /// `AuthIdentity::acl_username`'s.
     /// Without `session-extauth` no handshake can carry a name, and the answer is `None`. A name
     /// is held on the heap, so a build without `alloc` has no such reading.
     #[cfg(feature = "alloc")]
@@ -7209,7 +7212,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     // drops it and a once-per-bundle draw would leave a second handshake none.
 
     /// Run `f` against the installed multilink dispatch (the recv-stage driver at
-    /// [`crate::drive::dispatch_datagram`] feeds a parsed handshake frame's ext
+    /// `drive::dispatch_datagram` feeds a parsed handshake frame's ext
     /// chain into the matching 0x4 demux stage, beside the auth demux).
     /// `None` when no dispatch is installed (max_links=1) — the peer's 0x4 ext, if
     /// any, is then ignored (this node did not negotiate multilink).
@@ -7651,7 +7654,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// into the local capability: zenoh
     /// `state.is_lowlatency &= other_ext.is_some()`
     /// (`establishment/ext/lowlatency.rs:78`). Called from the establishment
-    /// demux ([`crate::drive::dispatch_datagram`]) on every inbound Init
+    /// demux (`drive::dispatch_datagram`) on every inbound Init
     /// frame, so the result is `local_offer && peer_offer`. The acceptor's merge
     /// lands on InitSyn arrival BEFORE it emits its InitAck (so the reflect is
     /// "still true after the AND"); the initiator's lands on InitAck arrival,
@@ -8215,7 +8218,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// transport-lowlatency — the negotiated lowlatency capability for this
     /// session. Read by the lean tx seam (`Self::dispatch_network_message_at`)
-    /// and the lean rx seam ([`crate::drive::dispatch_datagram`]); true only
+    /// and the lean rx seam (`drive::dispatch_datagram`); true only
     /// when BOTH peers offered the ext.
     #[cfg(feature = "transport-lowlatency")]
     pub fn is_lowlatency(&self) -> bool {
@@ -8253,7 +8256,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// offer into the local capability: zenoh treats "either side NoQoS" as
     /// NoQoS (`establishment/ext/qos.rs` `recv_init_*` `else { NoQoS }`), which
     /// `&=` reproduces. Called from the establishment demux
-    /// ([`crate::drive::dispatch_datagram`]) on every inbound Init frame, so
+    /// (`drive::dispatch_datagram`) on every inbound Init frame, so
     /// the result is `local_offer && peer_offer`. The acceptor's merge lands on
     /// InitSyn arrival BEFORE its InitAck reflect; the initiator's lands on
     /// InitAck arrival, finalizing the capability (QoS is negotiated at the Init
@@ -8757,7 +8760,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// transport-compression — the negotiated compression capability for this
     /// session. Read by the lz4 tx wrap (`TransportTx::emit_on_link`) and the rx un-wrap
-    /// ([`crate::drive::dispatch_datagram`]); true only when BOTH peers offered
+    /// (`drive::dispatch_datagram`); true only when BOTH peers offered
     /// the ext. The getter lives under `transport-compression` (the wrap reads
     /// it) while the setters live under `session-extcompression` (the handshake
     /// sets it) -- a bare `transport-compression` build has the inert wrap but no
@@ -8769,7 +8772,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// transport-compression (R311y434) — whether the lz4 batch wrap is ACTIVE on this
     /// session's link right now: the one answer BOTH the TX wrap (`TransportTx::emit_on_link`, which
-    /// reads the link it writes on) and the RX un-wrap ([`crate::drive::dispatch_datagram`])
+    /// reads the link it writes on) and the RX un-wrap (`drive::dispatch_datagram`)
     /// read, so the two cannot drift apart and leave one side wrapping what the other does not
     /// un-wrap. The link keeps it, settled at its establishment from
     /// `negotiated_batch_compression` and withdrawn by a reopen, so before the link is
@@ -9016,7 +9019,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// session-extcompression — AND the peer's InitSyn / InitAck compression offer
     /// into the local capability: zenoh `is_compression &= other_ext.is_some()`
     /// (`establishment/ext/compression.rs:79/165`). Called from the establishment
-    /// demux ([`crate::drive::dispatch_datagram`]) on every inbound Init frame,
+    /// demux (`drive::dispatch_datagram`) on every inbound Init frame,
     /// so the result is `local_offer && peer_offer`, finalized at the Init
     /// exchange (zenoh's Open stages are NOP).
     #[cfg(feature = "session-extcompression")]
@@ -16605,7 +16608,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Send `bytes`, a reply [`Self::write_reply_parts`] wrote as `written` says, as
     /// [`ResponseSink::send_reply_parts`] sends one: on the band of its query's QoS, under the way
-    /// the caller asks for room ([`Self::set_room_ask`]).
+    /// the caller asks for room (`Self::set_room_ask`).
     ///
     /// [`ResponseSink::send_reply_parts`]: crate::response_sink::ResponseSink::send_reply_parts
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]

@@ -1011,8 +1011,6 @@ impl<C, P: Storage, I> LocalQueryables for QueryableRegistry<C, P, I> {
 
 /// A table lent exclusively is asked as the table: what a set of tables that hands its own
 /// queryables out as a reference (`QueryTables::queries_mut`) lends.
-///
-/// [`QueryTables::queries_mut`]: crate::slot_observer::QueryTables::queries_mut
 impl<L: LocalQueryables> LocalQueryables for &mut L {
     type Sink = L::Sink;
     type RowId = L::RowId;
@@ -1247,11 +1245,11 @@ impl QueryReply {
                 },
                 encoding: encoding.map(|e| EncodingHint {
                     packed_id: e.packed_id,
-                    schema: e.schema.map(<[u8]>::to_vec),
+                    schema: e.schema.map(|schema| schema.to_vec()),
                 }),
                 timestamp: timestamp.and_then(|ts| TimestampHint::new(ts.time, ts.zid)),
                 responder,
-                attachment: attachment.map(<[u8]>::to_vec),
+                attachment: attachment.map(|attachment| attachment.to_vec()),
                 source_info: source_info.cloned(),
                 qos: parts.qos,
                 #[cfg(feature = "pubsub-ts-stack")]

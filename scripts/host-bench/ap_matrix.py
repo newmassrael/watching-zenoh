@@ -48,13 +48,26 @@ configuration to each router and compare what each answers to one scripted excha
         with --write, written into TABLE. A row only moves toward WIN.
     ap_matrix.py cells [SELECTOR]
         the cells of the matrix, each with its kind and, where it has none, why it has no harness
-    ap_matrix.py run --cells SELECTOR[,SELECTOR...] --run DIR [--reps 5] [--client-cpus 4-7]
-                     [--server-cpus 8-11] [--router-cpus 12-19] [--warmup-s 3] [--window-s 10]
+    ap_matrix.py plan --cells SELECTOR[,SELECTOR...] [--client-cpus CPUS] [--server-cpus CPUS]
+                      [--router-cpus CPUS]
+        the layout each selected cell runs on here, or why this host cannot hold it, as `run` derives
+        them, building and measuring nothing. Exit 0 every cell has a layout, 2 no layout of the plan
+        fits this host, 3 a cell is refused
+    ap_matrix.py run --cells SELECTOR[,SELECTOR...] --run DIR [--reps 5] [--client-cpus CPUS]
+                     [--server-cpus CPUS] [--router-cpus CPUS] [--warmup-s 3] [--window-s 10]
                      [--pings 20000] [--queries 20000] [--bin-dir DIR] [--table TABLE]
                      [--router-engines]
         build both sides (unless --bin-dir names the programs of an earlier run), measure the
         selected cells and write DIR/reading.json, then judge it. SELECTOR is a shell pattern over
-        cell keys (<pair>/<workload>/<topology>/<parameter>), or all.
+        cell keys (<pair>/<workload>/<topology>/<parameter>), or all. The client, server and router
+        sides are the roles of cpu_layout.py's plan `routed`: a side whose flag names CPUs is held to
+        them once checked, a side whose flag is unset is derived from the host's topology, and a host
+        no tier of the plan fits is refused before anything is built. A cell that asks a side more
+        CPUs than the plan's tiers give (a fan-out's subscribers' side, in proportion to its
+        subscribers: cell_floor) runs on a layout of its own, which the record states under
+        `cell_layouts`; a cell no layout of this host holds is not measured, its reason under
+        `not_measured`, and its rows are NOT-MEASURED. The runner pins itself to the harness's core
+        once its build is done, and the reading's record carries the run's layout (`layout`).
 
 A ROW is one figure of one cell, keyed <pair>/<workload>/<topology>/<parameter>/<figure>. A
 performance or size row reads the COST RATIO of D10 (wz's figure over upstream's when lower is
@@ -96,8 +109,9 @@ LIB = ROOT / "scripts" / "lib"
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(LIB))
 
+import cpu_layout  # noqa: E402  -- the one rule of the CPUs a measurement runs on
 import perf_matrix as pm  # noqa: E402  -- D10's reading, verdict and ratchet
-from nodrop import FOREIGN_LIMIT, MAX_RUNS, busy_seconds, cpu_list, foreign_tasks, task_seconds  # noqa: E402
+from nodrop import FOREIGN_LIMIT, MAX_RUNS, busy_seconds, foreign_tasks, task_seconds  # noqa: E402
 from parity import BARE_NUMBER, MIN_REPORTS, RTT_TAGGED, Lost, Process  # noqa: E402
 
 TABLE = ROOT / "deploy" / "ap_superiority.json"
@@ -107,6 +121,10 @@ PAIRS = ("router", "api")
 #: U upstream zenoh (zenohd, or a program built against upstream's crates), W wz.
 ARMS = ("U", "W")
 DEBT_PLACEHOLDER = "debt-TBD"
+#: The roles of a run's layout and the keys its record states their CPU lists under; and the CPUs a reading
+#: made before the layout record ran on when it records none: the flags' old fixed defaults.
+LAYOUT_FLAGS = {"client": "client_cpus", "server": "server_cpus", "router": "router_cpus"}
+LEGACY_LAYOUT = {"client": "4-7", "server": "8-11", "router": "12-19"}
 DEBT_ID = re.compile(r"debt-[a-z0-9][a-z0-9-]*")
 COMPLETE_KINDS = ("locked", "shortfall_at_most")
 
@@ -169,8 +187,9 @@ LOAD = "ap_load"
 #: must hold for its 99th percentile.
 PROBE_US = 1000
 MIN_PROBES = 100
-#: The share of a side's CPUs over a stream's window at which that side, not the one the figure reads, bound it.
-SIDE_SATURATED = 0.9
+#: The share of a side's CPUs over a stream's window at which that side, not the one the figure reads, bound it:
+#: the layout rule's, which sizes a fan-out's subscribers' side to stay under it.
+SIDE_SATURATED = cpu_layout.SIDE_SATURATED
 #: The keys the churn declarer cycles its tokens through.
 CHURN_KEYS = 1000
 #: The queries the getter keeps outstanding in its rate phase.
@@ -254,7 +273,8 @@ class Refusal(Exception):
 
 
 class Skipped(Exception):
-    """A cell this host cannot run as asked (too few CPUs on a side): neither arm's loss."""
+    """A cell this host cannot run as asked (too few cores on a side, a side the stream saturated): neither
+    arm's loss."""
 
 
 # -- the matrix -------------------------------------------------------------------------------------
@@ -314,6 +334,15 @@ def no_harness(cell: str) -> str | None:
         if fnmatch.fnmatchcase(cell, pattern):
             return why
     return None
+
+
+def cell_floor(cell: str) -> dict[str, cpu_layout.Floor]:
+    """What a cell asks of a side of the routed plan beyond its tiers: a fan-out's N subscribers each take the
+    whole stream, so its subscribers' (server) side is given CPUs in proportion to N (cpu_layout.fanout_floor),
+    whichever pair's figure the cell reads. No other cell asks one."""
+    if workload_of(cell) != "fanout":
+        return {}
+    return {"server": cpu_layout.fanout_floor(int(cell.rsplit("/", 1)[1]))}
 
 
 def row_order(key: str) -> tuple[int, str]:
@@ -617,7 +646,29 @@ def check_reading(doc: object, where: str) -> dict:
     for cell in doc["cells"]:
         if not isinstance(cell, dict) or not {"cell", "arm", "rep", "status"} <= set(cell):
             raise pm.Refused(f"{where}: a cell record lacks one of cell, arm, rep, status: {json.dumps(cell)[:120]}")
+    try:
+        if doc["cells"] or doc["sizes"]:
+            reading_layout(doc)
+        cell_layouts(doc)
+    except (cpu_layout.Refused, ValueError) as why:
+        raise pm.Refused(f"{where}: {why}") from None
     return doc
+
+
+def cell_layouts(doc: dict) -> dict[str, dict]:
+    """The layout of each cell a reading ran on a layout of its own (`record.cell_layouts`), each checked as a
+    layout record; none for a reading made before a cell could ask one."""
+    record = doc.get("record")
+    found = record.get("cell_layouts", {}) if isinstance(record, dict) else {}
+    if not isinstance(found, dict):
+        raise cpu_layout.Refused("`record.cell_layouts` is not an object of cells")
+    return {cell: cpu_layout.check_record(layout, f"the layout of {cell}") for cell, layout in found.items()}
+
+
+def reading_layout(doc: dict) -> dict:
+    """The CPU layout a reading ran on: its record's, or for a reading made before the record, the CPUs of its
+    recorded flags (or the flags' old defaults), marked LEGACY."""
+    return cpu_layout.recorded(doc.get("record"), LAYOUT_FLAGS, LEGACY_LAYOUT)
 
 
 # -- the gate ---------------------------------------------------------------------------------------
@@ -629,11 +680,14 @@ def grade(doc: dict, rows: dict[str, dict], tolerance: float) -> list[pm.Judged]
     found = readings(doc.get("cells", []))
     found.update(size_readings(doc.get("sizes", {})))
     perf_rows = {key: row["held"] for key, row in rows.items() if not is_complete(key)}
+    unread = doc.get("not_measured") or {}
     judged = []
     for j in pm.judge(found, perf_rows, tolerance):
         why = no_harness(cell_of(j.key))
         if j.outcome == "NOT-MEASURED" and j.reading is None and why:
             j = dataclasses.replace(j, sentence=f"no harness: {why}")
+        elif j.outcome == "NOT-MEASURED" and j.reading is None and cell_of(j.key) in unread:
+            j = dataclasses.replace(j, sentence=f"this run could not measure the cell: {unread[cell_of(j.key)]}")
         judged.append(j)
     figures = {name: (int(value["shortfall"]), str(value.get("said", "")))
                for name, value in doc.get("completeness", {}).items()}
@@ -714,6 +768,10 @@ def cmd_gate(reading: pathlib.Path, table: pathlib.Path) -> int:
     except (KeyError, TypeError, ValueError, pm.Refused) as why:
         print(f"ap-gate: refused: {why}", file=sys.stderr, flush=True)
         return 2
+    if doc["cells"] or doc["sizes"]:
+        print(f"ap-gate: the reading's layout: {cpu_layout.describe(reading_layout(doc))}", flush=True)
+    for cell, layout in sorted(cell_layouts(doc).items()):
+        print(f"ap-gate: the layout of {cell}: {cpu_layout.describe(layout)}", flush=True)
     return pm.exit_status([print_judged(judged, rows, str(table), tolerance)])
 
 
@@ -850,21 +908,77 @@ def window_median(lines: list[str], figure: str) -> float:
     return median
 
 
-def harness_bound(pair: str, router_cpu_s: float, subscriber_cpu_s: float, window_s: float, router_cpus: int,
-                  server_cpus: int) -> str | None:
+def harness_bound(pair: str, router_cpu_s: float, subscriber_cpu_s: float, publisher_cpu_s: float,
+                  window_s: float, router_cpus: int, server_cpus: int, client_cpus: int) -> str | None:
     """Why a stream's figure reads the harness rather than the preset, or None. The router pair's figure is the
-    router's, so its subscribers, upstream's programs on the server side, must have had CPU to spare; the API pair's
-    is the programs', so its router, zenohd in both arms, must have. A side that used at least SIDE_SATURATED of
-    its CPUs over the window bounded the stream, and the cell says so instead of crediting either arm with it."""
+    router's, so its programs, upstream's in both arms, must have had CPU to spare on both their sides: the
+    subscribers on the server side and the publishers on the client side, either of which a small host's layout
+    of one core a side can saturate. The API pair's figure is the programs', so its router, zenohd in both arms,
+    must have had CPU to spare. A side that used at least SIDE_SATURATED of its CPUs over the window bounded the
+    stream, and the cell says so instead of crediting either arm with it."""
+    shares = side_shares(router_cpu_s, subscriber_cpu_s, publisher_cpu_s, window_s, router_cpus, server_cpus,
+                         client_cpus)
     if pair == "router":
-        side, used, cpus = "subscribers' (server)", subscriber_cpu_s, server_cpus
+        sides = [("subscribers' (server)", "server", server_cpus), ("publishers' (client)", "client", client_cpus)]
     else:
-        side, used, cpus = "router", router_cpu_s, router_cpus
-    share = used / (window_s * cpus) if window_s > 0 and cpus > 0 else 0.0
-    if share < SIDE_SATURATED:
-        return None
-    return (f"the {side} side used {share * 100:.0f}% of its {cpus} CPU(s) over the window, so the stream read "
-            f"that side, not the {pair}'s: give it more CPUs")
+        sides = [("router", "router", router_cpus)]
+    for side, role, cpus in sides:
+        share = shares[role]
+        if share >= SIDE_SATURATED:
+            return (f"the {side} side used {share * 100:.0f}% of its {cpus} CPU(s) over the window, so the stream "
+                    f"read that side, not the {pair}'s: give it more CPUs")
+    return None
+
+
+def side_shares(router_cpu_s: float, subscriber_cpu_s: float, publisher_cpu_s: float, window_s: float,
+                router_cpus: int, server_cpus: int, client_cpus: int) -> dict[str, float]:
+    """Each side's share of its CPUs over a stream's window: the router side, the subscribers' (server) and the
+    publishers' (client); 0 for a side of no CPU or a window of no length."""
+    def share(used: float, cpus: int) -> float:
+        return used / (window_s * cpus) if window_s > 0 and cpus > 0 else 0.0
+
+    return {"router": share(router_cpu_s, router_cpus), "server": share(subscriber_cpu_s, server_cpus),
+            "client": share(publisher_cpu_s, client_cpus)}
+
+
+def run_layouts(given: dict[str, str], cells: list[str], topology: cpu_layout.Topology | None = None
+                ) -> tuple[cpu_layout.Layout, dict[str, cpu_layout.Layout], dict[str, str]]:
+    """The run's layout (the routed plan, each side held to its flag's CPUs when `given` names them), and of
+    `cells` the layout of each that asks a floor (cell_floor) and why each this host cannot hold is refused.
+    cpu_layout.Refused when no layout of the plan fits the host at all. This host's topology unless one is
+    given."""
+    topology = topology or cpu_layout.read_topology()
+    roles = tuple(LAYOUT_FLAGS)
+    labels = {role: f"--{role}-cpus" for role in roles}
+    base = cpu_layout.derive(topology, "routed", roles, given, labels)
+    placed: dict[str, cpu_layout.Layout] = {}
+    refused: dict[str, str] = {}
+    for cell in cells:
+        floor = cell_floor(cell)
+        if not floor:
+            continue
+        try:
+            placed[cell] = cpu_layout.derive(topology, "routed", roles, given, labels, floor=floor)
+        except cpu_layout.Refused as why:
+            refused[cell] = f"no layout of this host holds the cell: {why}"
+    return base, placed, refused
+
+
+def record_plan(doc: dict, placed: dict[str, cpu_layout.Layout], refused: dict[str, str]) -> None:
+    """A run's plan in its reading: the layout of each cell that asked one of its own, beside the run's
+    (`record.cell_layouts`), and each cell this host could not hold as not measured, with why."""
+    doc["record"]["cell_layouts"] = {cell: layout.record() for cell, layout in sorted(placed.items())}
+    doc["not_measured"].update(refused)
+
+
+def scaling_cpus(layout: cpu_layout.Layout, cores: int) -> str:
+    """The router CPUs of a core-scaling cell of `cores` cores: one CPU of each of the router side's first
+    `cores` physical cores, since that many CPUs of SMT siblings would read the threads of fewer cores; Skipped
+    when the router side has fewer."""
+    have = len(layout.cores("router"))
+    if have < cores:
+        raise Skipped(f"the router side has {have} physical core(s) and the cell asks {cores}")
+    return ",".join(map(str, layout.spread("router")[:cores]))
 
 
 def flows_figures(sink: list[str], driver: list[str]) -> dict[str, float]:
@@ -1246,12 +1360,14 @@ def engine_routers(bins: pathlib.Path, logs: pathlib.Path) -> dict:
     scripts/pico-compare.sh builds its engine pair (`parity_build_c_engines`), so the one thing the
     two differ in is the engine."""
     import capability_cost_gate as ccg
+    import zenoh_c_archive_arm
     from artifact_root import artifact
 
-    ref = pathlib.Path(os.environ.get("WZ_ZENOH_C_REF") or pathlib.Path.home() / "zenoh-c-ref")
+    ref = zenoh_c_archive_arm.oracle_source()
     prefix = artifact("target/zenoh-c-nounstable")
     if not (ref / "examples" / "z_ping.c").is_file():
-        capture(["bash", "scripts/install-zenoh-c.sh"], logs / "zenoh-c-source.log", {"WZ_ZENOH_C_REF": str(ref)})
+        # The zenoh-c fixture, unless the caller names its own oracle (install-zenoh-c.sh).
+        capture(["bash", "scripts/install-zenoh-c.sh"], logs / "zenoh-c-source.log")
     capture(["bash", "scripts/install-zenoh-c-arm.sh", "nounstable", str(prefix)], logs / "zenoh-c.log",
             {"WZ_ZENOH_C_REF": str(ref)})
     layout = capture(["python3", "-I", "scripts/lib/wz_config.py", "--drop-in-features", "c",
@@ -1329,19 +1445,38 @@ def heap_peak(proc: Process) -> int:
 
 
 class Runner:
-    def __init__(self, args: argparse.Namespace, run: pathlib.Path, bins: dict[str, pathlib.Path]):
+    def __init__(self, args: argparse.Namespace, run: pathlib.Path, bins: dict[str, pathlib.Path],
+                 layout: cpu_layout.Layout, cell_layouts: dict[str, cpu_layout.Layout] | None = None):
         self.args = args
+        # The run's layout, the layout of each cell that asked one of its own, and the layout of the cell being
+        # measured, whose sides every program of that cell is started on.
+        self.base = layout
+        self.cell_layouts = dict(cell_layouts or {})
+        self.layout = layout
         self.bins = bins
         self.logs = run / "logs"
         self.logs.mkdir(parents=True, exist_ok=True)
         self.sizes = run / "sizes"
         self.serial = 0
-        self.cpus = sorted(set(cpu_list(args.client_cpus)) | set(cpu_list(args.server_cpus))
-                           | set(cpu_list(args.router_cpus)))
         self.engines = bool(getattr(args, "router_engines", False))
         # The CPU seconds of the processes a timed run starts beside its workload (an engine
         # router's probe), counted as the run's own and not as something else on its CPUs.
         self.side_s = 0.0
+        # Each side's share of its CPUs over the last stream's window (side_shares), kept with the repetition.
+        self.sides: dict[str, float] | None = None
+
+    @property
+    def cpus(self) -> list[int]:
+        """The measured CPUs of the layout of the cell being measured."""
+        return self.layout.measured()
+
+    def side(self, role: str) -> str:
+        """The CPUs of one side of the layout of the cell being measured."""
+        return self.layout.spec(role)
+
+    def place(self, cell: str) -> None:
+        """Puts the cell's own layout in force, or the run's when it asked none."""
+        self.layout = self.cell_layouts.get(cell, self.base)
 
     def log(self, label: str) -> pathlib.Path:
         self.serial += 1
@@ -1360,7 +1495,7 @@ class Runner:
         doc.write_text(json.dumps(router_document(port, connect) if document is None else document),
                        encoding="utf-8")
         argv = router_argv(arm, doc, port, connect, self.engines)
-        proc = self.start("router", arm, argv, cpus or self.args.router_cpus, label, heap)
+        proc = self.start("router", arm, argv, cpus or self.side("router"), label, heap)
         deadline = time.monotonic() + ROUTER_WAIT_S
         while True:
             try:
@@ -1387,7 +1522,7 @@ class Runner:
                 raise Lost(f"the router of arm {arm} did not say it is ready ({pm.last_words(proc.text())})")
             time.sleep(0.05)
         probe = Process([str(self.bins[f"router_{arm}"]), "probe", "--connect", f"tcp/127.0.0.1:{port}",
-                         "--zid", zid], self.args.client_cpus, self.log(f"{label}.probe"), {})
+                         "--zid", zid], self.side("client"), self.log(f"{label}.probe"), {})
         ended = probe.reap(CLIENT_BOUND_S)
         if not ended:
             probe.stop()
@@ -1430,12 +1565,12 @@ class Runner:
             for i in range(subs):
                 where = peer_args("listen", port) if topo == "p2p" else client_args(sub_port)
                 subscribers.append(self.start("z_sub_thr", ca, ["-s", "1000000", "-n", str(round_size(size, subs)),
-                                                                *where], self.args.server_cpus, f"{label}.sub{i}",
+                                                                *where], self.side("server"), f"{label}.sub{i}",
                                               heap == "clients"))
             time.sleep(SETTLE_S)
             for i in range(pubs):
                 where = peer_args("connect", port) if topo == "p2p" else client_args(pub_port)
-                publishers.append(self.start("z_pub_thr", ca, [str(size), *where], self.args.client_cpus,
+                publishers.append(self.start("z_pub_thr", ca, [str(size), *where], self.side("client"),
                                              f"{label}.pub{i}", heap == "clients"))
             time.sleep(self.args.warmup_s)
             marks = [len(p.text().splitlines()) for p in subscribers]
@@ -1471,11 +1606,11 @@ class Runner:
         try:
             port = free_port()
             where = peer_args("listen", port) if topo == "p2p" else client_args(pong_port)
-            pong = self.start("z_pong", ca, where, self.args.server_cpus, f"{label}.pong")
+            pong = self.start("z_pong", ca, where, self.side("server"), f"{label}.pong")
             time.sleep(SETTLE_S)
             where = peer_args("connect", port) if topo == "p2p" else client_args(ping_port)
             ping = self.start("z_ping", ca, [str(size), "-n", str(self.args.pings), "-w", f"{self.args.warmup_s:g}",
-                                             *where], self.args.client_cpus, f"{label}.ping")
+                                             *where], self.side("client"), f"{label}.ping")
             done = ping.reap(self.args.warmup_s + PING_BOUND_S)
         finally:
             for p in [ping, pong, *routers[::-1]]:
@@ -1490,7 +1625,7 @@ class Runner:
 
     def one_open(self, arm: str, where: list[str], label: str) -> tuple[float, float]:
         """One z_put of the arm: the microseconds of its open, and the CPU seconds it used."""
-        argv = ["taskset", "-c", self.args.client_cpus, str(self.bins[f"z_put_{arm}"]), *where]
+        argv = ["taskset", "-c", self.side("client"), str(self.bins[f"z_put_{arm}"]), *where]
         proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         stamps: list[tuple[float, str]] = []
 
@@ -1532,7 +1667,7 @@ class Runner:
         try:
             if topo == "p2p":
                 port = free_port()
-                standing.append(self.start("z_sub", arm, peer_args("listen", port), self.args.server_cpus,
+                standing.append(self.start("z_sub", arm, peer_args("listen", port), self.side("server"),
                                            f"{label}.sub"))
                 time.sleep(SETTLE_S)
             where = peer_args("connect", port) if topo == "p2p" else client_args(port)
@@ -1555,10 +1690,10 @@ class Runner:
         try:
             port = free_port()
             where = peer_args("listen", port) if topo == "p2p" else client_args(stand_port)
-            roles.append(self.start(LOAD, ca, [*standing, *where], self.args.server_cpus, f"{label}.stand"))
+            roles.append(self.start(LOAD, ca, [*standing, *where], self.side("server"), f"{label}.stand"))
             time.sleep(SETTLE_S)
             where = peer_args("connect", port) if topo == "p2p" else client_args(drive_port)
-            roles.append(self.start(LOAD, ca, [*driving, *where], self.args.client_cpus, f"{label}.drive"))
+            roles.append(self.start(LOAD, ca, [*driving, *where], self.side("client"), f"{label}.drive"))
             time.sleep(self.args.warmup_s)
             marks = [len(p.text().splitlines()) for p in roles]
             time.sleep(self.args.window_s)
@@ -1582,13 +1717,13 @@ class Runner:
         try:
             port = free_port()
             where = peer_args("listen", port) if topo == "p2p" else client_args(serve_port)
-            roles.append(self.start(LOAD, ca, ["query-serve", *where], self.args.server_cpus, f"{label}.serve"))
+            roles.append(self.start(LOAD, ca, ["query-serve", *where], self.side("server"), f"{label}.serve"))
             time.sleep(SETTLE_S)
             where = peer_args("connect", port) if topo == "p2p" else client_args(get_port)
             roles.append(self.start(LOAD, ca, ["query-get", "-w", f"{self.args.warmup_s:g}", "-n",
                                                str(self.args.queries), "--window", f"{self.args.window_s:g}",
                                                "--inflight", str(QUERY_INFLIGHT), *where],
-                                    self.args.client_cpus, f"{label}.get"))
+                                    self.side("client"), f"{label}.get"))
             done = roles[1].reap(self.args.warmup_s + self.args.window_s + QUERY_BOUND_S)
         finally:
             for p in roles[::-1] + routers[::-1]:
@@ -1605,7 +1740,7 @@ class Runner:
     def client(self, program: str, argv: list[str], label: str) -> str:
         """One of upstream's client programs, built against upstream zenoh, run to its end: what it
         printed."""
-        command = ["taskset", "-c", self.args.client_cpus, str(self.bins[f"{program}_U"]), *argv]
+        command = ["taskset", "-c", self.side("client"), str(self.bins[f"{program}_U"]), *argv]
         try:
             done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                   timeout=CLIENT_BOUND_S, check=False)
@@ -1644,8 +1779,8 @@ class Runner:
         to the subscriber, and the plugin's admin keys."""
         where = client_args(port)
         standing = [self.start("z_queryable", "U", ["-k", f"{REST}/q", "-p", "answer", *where],
-                               self.args.server_cpus, f"{label}.queryable"),
-                    self.start("z_sub", "U", ["-k", f"{REST}/**", *where], self.args.server_cpus, f"{label}.sub")]
+                               self.side("server"), f"{label}.queryable"),
+                    self.start("z_sub", "U", ["-k", f"{REST}/**", *where], self.side("server"), f"{label}.sub")]
         try:
             time.sleep(SETTLE_S)
             out = {"starts": "listening",
@@ -1683,6 +1818,7 @@ class Runner:
         """A plugin cell: zenohd's configuration of the plugin given to each router, the same checks
         asked of both, and the shortfall of the wz router's answers against zenohd's."""
         plugin = PLUGIN_CELLS[cell]
+        self.place(cell)
         library = self.bins.get(PLUGIN_LIBRARIES[plugin])
         if library is None:
             raise Lost(f"no {PLUGIN_LIBRARIES[plugin]} beside zenohd (scripts/build-zenohd.sh installs it from a "
@@ -1722,6 +1858,7 @@ class Runner:
         pair, workload, topo, param = cell.split("/")
         value = int(param)
         label = f"{cell.replace('/', '_')}.{arm}.r{rep}"
+        self.place(cell)
         if workload in ("thr", "fanout"):
             size, subs = (8, value) if workload == "fanout" else (value, 1)
 
@@ -1744,14 +1881,11 @@ class Runner:
                          "rtt_p99_us": percentile(rtts, 0.99)}, s.own() + sum(p.own_seconds() for p in procs))
             return self.timed(body)
         if workload == "scaling":
-            side = cpu_list(self.args.router_cpus)
-            if len(side) < value:
-                raise Skipped(f"the router side has {len(side)} CPU(s) and the cell asks {value}")
-            cpus = ",".join(map(str, side[:value]))
+            cpus = scaling_cpus(self.layout, value)
 
             def body():
                 s = self.stream(pair, topo, arm, label, 8, subs=value, pubs=value, cpus=cpus)
-                self.refuse_harness_bound(pair, s, len(side[:value]))
+                self.refuse_harness_bound(pair, s, value)
                 return {"msgs_per_s": s.delivered}, s.own()
             return self.timed(body)
         if workload == "flows":
@@ -1789,10 +1923,13 @@ class Runner:
         raise Lost(f"no harness measures {cell}")
 
     def refuse_harness_bound(self, pair: str, s: Stream, router_cpus: int | None = None) -> None:
-        """Skipped when the side a stream's figure does not read was saturated (`harness_bound`)."""
-        bound = harness_bound(pair, s.cpu_routers, s.cpu_subscribers, s.window_s,
-                              router_cpus or len(cpu_list(self.args.router_cpus)),
-                              len(cpu_list(self.args.server_cpus)))
+        """Skipped when the side a stream's figure does not read was saturated (`harness_bound`); each side's share
+        is kept with the repetition either way."""
+        counts = (router_cpus or len(self.layout.cpus("router")), len(self.layout.cpus("server")),
+                  len(self.layout.cpus("client")))
+        figures = (s.cpu_routers, s.cpu_subscribers, s.cpu_clients - s.cpu_subscribers, s.window_s)
+        self.sides = {role: round(share, 4) for role, share in side_shares(*figures, *counts).items()}
+        bound = harness_bound(pair, *figures, *counts)
         if bound is not None:
             raise Skipped(bound)
 
@@ -1800,7 +1937,7 @@ class Runner:
         if pair == "router":
             proc = self.router(arm, free_port(), None, label)
         else:
-            proc = self.start("z_sub", arm, peer_args("listen", free_port()), self.args.server_cpus, label)
+            proc = self.start("z_sub", arm, peer_args("listen", free_port()), self.side("server"), label)
         try:
             time.sleep(IDLE_S)
             pid = proc.program_pid
@@ -1847,6 +1984,7 @@ def measure_all(runner: Runner, cells: list[str], reps: int, sink) -> list[dict]
 
 def measure_one(runner: Runner, cell: str, arm: str, rep: int, sink) -> dict:
     record: dict = {"cell": cell, "arm": arm, "rep": rep}
+    runner.sides = None
     try:
         record.update(status="measured", figures=runner.measure(cell, arm, rep))
     except Skipped as why:
@@ -1855,6 +1993,8 @@ def measure_one(runner: Runner, cell: str, arm: str, rep: int, sink) -> dict:
         record.update(status="lost", disturbed=True, why=str(why))
     except Lost as why:
         record.update(status="lost", why=str(why))
+    if runner.sides is not None:
+        record["sides"] = runner.sides
     sink(record)
     return record
 
@@ -1901,8 +2041,29 @@ def cmd_run(args: argparse.Namespace) -> int:
     if run.exists() and any(run.iterdir()):
         print(f"ap-matrix: {run} is not empty; a run writes a directory of its own", file=sys.stderr)
         return 2
+    measured = [c for c in cells if kind_of(c) != STATIC and not no_harness(c)]
+    layout = None
+    placed: dict[str, cpu_layout.Layout] = {}
+    refused: dict[str, str] = {}
+    if measured:
+        try:
+            layout, placed, refused = run_layouts({role: getattr(args, key) for role, key in LAYOUT_FLAGS.items()},
+                                                  measured)
+        except cpu_layout.Refused as why:
+            print(f"ap-matrix: NOT-MEASURED, no layout on this host: {why}", flush=True)
+            return 2
+        for role, key in LAYOUT_FLAGS.items():
+            setattr(args, key, layout.spec(role))
+        print(f"ap-matrix: layout {layout.said()}", flush=True)
+        for cell, own in sorted(placed.items()):
+            print(f"ap-matrix: layout of {cell}: {own.said()}", flush=True)
+        for cell, why in sorted(refused.items()):
+            print(f"  ap-matrix {cell}: not measured, {why}", flush=True)
+        measured = [c for c in measured if c not in refused]
     run.mkdir(parents=True, exist_ok=True)
     doc = reading_document([], record=host_record(args))
+    doc["record"]["layout"] = layout.record() if layout is not None else None
+    record_plan(doc, placed, refused)
     for cell in cells:
         why = no_harness(cell)
         if why:
@@ -1916,8 +2077,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         for cell in cells:
             if cell in figures:
                 doc["completeness"][cell] = {"shortfall": figures[cell][0], "said": figures[cell][1]}
-    measured = [c for c in cells if kind_of(c) != STATIC and not no_harness(c)]
-    if measured:
+    if measured and layout is not None:
         try:
             if args.bin_dir:
                 bins = given_bins(pathlib.Path(args.bin_dir), engines)
@@ -1928,7 +2088,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         except Refusal as why:
             print(f"ap-matrix: NOT-MEASURED, {why}", flush=True)
             return 2
-        runner = Runner(args, run, bins)
+        layout.pin_harness()
+        runner = Runner(args, run, bins, layout, placed)
         for cell in measured:
             if kind_of(cell) == SINGLE:
                 doc["sizes"][cell] = runner.size(cell)
@@ -1975,7 +2136,9 @@ def engine_report(doc: dict, run: pathlib.Path, cells: list[str]) -> int:
     read = {cell for rows in figures["swaps"].values() for cell in rows}
     for cell_name, (cell, _) in ENGINE_SWAP_CELLS.items():
         if cell in cells and cell_name not in read and cell_name not in figures["not_measured"]:
-            figures["not_measured"][cell_name] = f"{cell} was selected and has no record"
+            why = (doc.get("not_measured") or {}).get(cell)
+            figures["not_measured"][cell_name] = (f"{cell} was not measured: {why}" if why else
+                                                  f"{cell} was selected and has no record")
     out = run / "engine_swap.json"
     out.write_text(json.dumps(figures, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     for rows in figures["swaps"].values():
@@ -1989,6 +2152,31 @@ def engine_report(doc: dict, run: pathlib.Path, cells: list[str]) -> int:
     print(f"ap-matrix: the engine cells are {out}; python3 scripts/lib/engine_swap_perf_gate.py --fill {out} "
           "puts them in the table", flush=True)
     return 3 if figures["not_measured"] else 0
+
+
+def cmd_plan(args: argparse.Namespace) -> int:
+    """The layout of each selected cell on this host, or why the host cannot hold it, as `run` derives them."""
+    try:
+        cells = select(args.cells)
+    except ValueError as why:
+        print(f"ap-plan: {why}", file=sys.stderr)
+        return 64
+    measured = [c for c in cells if kind_of(c) in (TIMED, FUNCTIONAL) and not no_harness(c)]
+    try:
+        base, placed, refused = run_layouts({role: getattr(args, key) for role, key in LAYOUT_FLAGS.items()},
+                                            measured)
+    except cpu_layout.Refused as why:
+        print(f"ap-plan: no layout on this host: {why}", flush=True)
+        return 2
+    print(f"ap-plan: the run's layout: {base.said()}", flush=True)
+    for cell in measured:
+        if cell in refused:
+            print(f"ap-plan: {cell}: refused, {refused[cell]}", flush=True)
+        elif cell in placed:
+            print(f"ap-plan: {cell}: {placed[cell].said()}", flush=True)
+    print(f"ap-plan: {len(measured) - len(placed) - len(refused)} cell(s) on the run's layout, {len(placed)} on a "
+          f"layout of its own, {len(refused)} refused", flush=True)
+    return 3 if refused else 0
 
 
 def cmd_cells(spec: str) -> int:
@@ -2208,6 +2396,18 @@ def cmd_selftest() -> int:
     expect("a run that wins every measured cell is still NOT-MEASURED while a cell has no harness",
            pm.outcome_of(full) == "NOT-MEASURED" and not any(j.outcome == "FAIL" for j in full)
            and pm.exit_status([pm.outcome_of(full)]) == 3)
+    fan16 = "router/fanout/r1/16"
+    every_but = [c for cell in cells if kind_of(cell) in (TIMED, FUNCTIONAL) and cell != fan16
+                 for c in won_by_wz(cell)]
+    held_out = judged_of(every_but, all_locked, {c: {"W": 1, "U": 2} for c in cells if kind_of(c) == SINGLE},
+                         {c: {"shortfall": 0, "said": "met"} for c in cells if kind_of(c) in (STATIC, PROBED)},
+                         {fan16: "no layout of this host holds the cell: too few cores"})
+    fan_rows = [held_out[f"{fan16}/{m}"] for m in THR]
+    expect("a cell the layout refused is NOT-MEASURED with its reason, and the run is not green",
+           all(j.outcome == "NOT-MEASURED" and j.sentence == "this run could not measure the cell: no layout of "
+               "this host holds the cell: too few cores" for j in fan_rows)
+           and pm.outcome_of(list(held_out.values())) == "NOT-MEASURED"
+           and pm.exit_status([pm.outcome_of(list(held_out.values()))]) == 3)
 
     # The completeness rows.
     def complete(value: int, held: object) -> pm.Judged:
@@ -2335,11 +2535,83 @@ def cmd_selftest() -> int:
     expect("the churn figure is the watcher's median rate",
            window_median([f"ap tokens_per_s {r}" for r in (5, 1, 3, 4, 2)], "tokens_per_s") == 3.0)
     expect("a router-pair stream whose subscribers' side was saturated read the harness, not the router",
-           harness_bound("router", 1.0, 36.0, 10.0, 8, 4) is not None
-           and harness_bound("router", 79.0, 35.0, 10.0, 8, 4) is None)
+           harness_bound("router", 1.0, 36.0, 1.0, 10.0, 8, 4, 4) is not None
+           and harness_bound("router", 79.0, 35.0, 1.0, 10.0, 8, 4, 4) is None)
+    expect("a router-pair stream whose publishers' side was saturated read the harness, not the router",
+           (harness_bound("router", 30.0, 5.0, 37.0, 10.0, 8, 4, 4) or "").startswith("the publishers' (client)")
+           and harness_bound("router", 30.0, 5.0, 35.0, 10.0, 8, 4, 4) is None)
+    expect("on a small host's layout of one two-thread core a side, a side is saturated sooner and caught",
+           (harness_bound("router", 30.0, 2.0, 18.5, 10.0, 2, 2, 2) or "").startswith("the publishers' (client)")
+           and (harness_bound("router", 30.0, 19.0, 2.0, 10.0, 2, 2, 2) or "").startswith("the subscribers'")
+           and harness_bound("router", 30.0, 17.0, 17.0, 10.0, 2, 2, 2) is None)
     expect("an API-pair stream whose router was saturated read the router, not the programs",
-           harness_bound("api", 72.0, 39.0, 10.0, 8, 4) is not None
-           and harness_bound("api", 0.0, 40.0, 10.0, 0, 4) is None)
+           harness_bound("api", 72.0, 39.0, 39.0, 10.0, 8, 4, 4) is not None
+           and harness_bound("api", 0.0, 40.0, 40.0, 10.0, 0, 4, 4) is None)
+    with tempfile.TemporaryDirectory(prefix="ap-matrix-selftest-") as tmp:
+        # Sixteen cores of two threads, core i holding CPUs i and i + 16: the router side's eight cores.
+        wide = cpu_layout.read_topology(cpu_layout.fake_sys(pathlib.Path(tmp) / "wide",
+                                                            [[i, i + 16] for i in range(16)]),
+                                        set(range(32)), pathlib.Path(tmp) / "none")
+        # Four cores of two threads, core i holding CPUs i and i + 4: one core a side.
+        small = cpu_layout.read_topology(cpu_layout.fake_sys(pathlib.Path(tmp) / "small",
+                                                             [[i, i + 4] for i in range(4)]),
+                                         set(range(8)), pathlib.Path(tmp) / "none")
+    routed = cpu_layout.derive(wide, "routed", tuple(LAYOUT_FLAGS))
+    expect("a core-scaling cell takes one CPU of each of its cores, never two threads of one",
+           scaling_cpus(routed, 2) == "5,6" and scaling_cpus(routed, 8) == "5,6,7,8,9,10,11,12")
+    one_core = cpu_layout.derive(small, "routed", tuple(LAYOUT_FLAGS))
+    expect("a core-scaling cell of more cores than the router side has is skipped, though it has the CPUs",
+           len(one_core.cpus("router")) == 2 and raises(Skipped, lambda: scaling_cpus(one_core, 2))
+           and scaling_cpus(one_core, 1) == "3")
+    # A fan-out's shape: its subscribers' side in proportion to its subscribers, refused where it does not fit.
+    expect("a fan-out cell asks its subscribers' side CPUs in proportion, and no other cell asks a floor",
+           cell_floor("router/fanout/r1/16") == {"server": cpu_layout.fanout_floor(16)}
+           and cell_floor("api/fanout/r1/128") == {"server": cpu_layout.fanout_floor(128)}
+           and all(not cell_floor(c) for c in cells if workload_of(c) != "fanout"))
+    fan_cells = ["router/thr/r1/8", "router/fanout/r1/1", "router/fanout/r1/16", "router/fanout/r1/128"]
+    derive_all = {role: "" for role in LAYOUT_FLAGS}
+    small_base, small_placed, small_refused = run_layouts(derive_all, fan_cells, small)
+    small_why = small_refused.get("router/fanout/r1/16", "")
+    expect("on eight threads the sixteen-subscriber cell is refused before anything runs, and says why",
+           set(small_refused) == {"router/fanout/r1/16", "router/fanout/r1/128"}
+           and small_why.startswith("no layout of this host holds the cell: this host has 3 whole cores")
+           and "server 3 CPUs at the least for a fan-out to 16 subscribers" in small_why
+           and set(small_placed) == {"router/fanout/r1/1"}
+           and small_placed["router/fanout/r1/1"].groups == small_base.groups == one_core.groups)
+    wide_base, wide_placed, wide_refused = run_layouts(derive_all, fan_cells, wide)
+    expect("on thirty-two threads every fan-out cell is placed, its subscribers' side in whole cores enough",
+           not wide_refused and wide_base.groups == routed.groups
+           and wide_placed["router/fanout/r1/16"].cpus("server") == [3, 4, 19, 20]
+           and len(wide_placed["router/fanout/r1/128"].cpus("server")) == 18
+           and wide_placed["router/fanout/r1/128"].whole("server")
+           and "router/thr/r1/8" not in wide_placed)
+    given_small = run_layouts({"client": "", "server": "2,6", "router": ""}, fan_cells, wide)[2]
+    expect("a subscribers' side given by hand with fewer CPUs than a fan-out cell asks refuses that cell",
+           set(given_small) == {"router/fanout/r1/16", "router/fanout/r1/128"}
+           and "server (--server-cpus=2,6) gives 2 CPUs" in given_small["router/fanout/r1/16"])
+    planned = reading_document([], record={"layout": small_base.record()})
+    record_plan(planned, small_placed, small_refused)
+    planned = check_reading(json.loads(json.dumps(planned)), "the planned reading")
+    expect("a reading carries the layout of each cell that asked one and the reason of each refused",
+           cell_layouts(planned)["router/fanout/r1/1"]["floor"]["server"]["cpus"] == 1
+           and cell_layouts(planned)["router/fanout/r1/1"]["roles"] == small_base.record()["roles"]
+           and planned["not_measured"]["router/fanout/r1/16"] == small_why)
+    expect("a reading whose cell layout is no layout record is refused",
+           raises(pm.Refused, lambda: check_reading(reading_document(
+               [], record={"cell_layouts": {"router/fanout/r1/16": {"schema": "x"}}}), "r"))
+           and raises(pm.Refused, lambda: check_reading(reading_document([], record={"cell_layouts": []}), "r")))
+    expect("each side's share of its CPUs is read over the window, and a side of no CPU reads none",
+           side_shares(5.0, 20.0, 9.0, 10.0, 1, 2, 3) == {"router": 0.5, "server": 1.0, "client": 0.3}
+           and side_shares(5.0, 20.0, 9.0, 10.0, 0, 2, 3)["router"] == 0.0)
+    expect("a reading with no layout is read as its recorded flags, or the old fixed layout, marked LEGACY",
+           reading_layout(reading_document([], record={"client_cpus": "1,5", "server_cpus": "2,6",
+                                                        "router_cpus": "3,7"}))["legacy"] == "flags"
+           and reading_layout(reading_document([]))["roles"]["router"] == list(range(12, 20)))
+    expect("a reading's own layout is read, and one of another shape is refused",
+           reading_layout(reading_document([], record={"layout": routed.record()})) == routed.record()
+           and raises(pm.Refused, lambda: check_reading(
+               reading_document([{"cell": "c", "arm": "W", "rep": 1, "status": "lost"}],
+                                record={"layout": {"schema": "x"}}), "r")))
     import nodrop
     stat_line = "4242 (kworker/12:1-events) S 2 0 0 0 -1 69238880 0 0 0 0 30 20 " + " ".join(["0"] * 23) + " 12 0"
     parsed = nodrop.task_stat(stat_line)
@@ -2525,16 +2797,18 @@ def main(argv: list[str]) -> int:
         return cmd_gate(pathlib.Path(args.reading), pathlib.Path(args.table))
     if len(argv) in (2, 3) and argv[1] == "cells":
         return cmd_cells(argv[2] if len(argv) == 3 else "all")
-    if len(argv) < 2 or argv[1] != "run":
+    if len(argv) < 2 or argv[1] not in ("run", "plan"):
         print(__doc__, file=sys.stderr)
         return 64
-    parser = argparse.ArgumentParser(prog="ap_matrix.py run")
+    parser = argparse.ArgumentParser(prog=f"ap_matrix.py {argv[1]}")
     parser.add_argument("--cells", required=True)
+    parser.add_argument("--client-cpus", default="", help="the client side's CPUs; unset, derived (cpu_layout.py)")
+    parser.add_argument("--server-cpus", default="", help="the server side's CPUs; unset, derived (cpu_layout.py)")
+    parser.add_argument("--router-cpus", default="", help="the router side's CPUs; unset, derived (cpu_layout.py)")
+    if argv[1] == "plan":
+        return cmd_plan(parser.parse_args(argv[2:]))
     parser.add_argument("--run", required=True)
     parser.add_argument("--reps", type=int, default=5)
-    parser.add_argument("--client-cpus", default="4-7")
-    parser.add_argument("--server-cpus", default="8-11")
-    parser.add_argument("--router-cpus", default="12-19")
     parser.add_argument("--warmup-s", type=float, default=3.0)
     parser.add_argument("--window-s", type=float, default=10.0)
     parser.add_argument("--pings", type=int, default=20000)

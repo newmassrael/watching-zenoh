@@ -100,11 +100,16 @@
 use std::net::Ipv4Addr;
 use std::process::{Command, Stdio};
 use std::time::Duration;
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use wz_integration_tests::common::{
     graceful_terminate, group_route_iface, read_captured, spawn_on_ephemeral_port,
-    wait_for_substring, wait_for_tcp_accept, wz_ap_demo_binary, zenoh_pico_cli_binary, ChildGuard,
+    wait_for_substring, wait_for_tcp_accept, wz_ap_demo_binary_with, zenoh_pico_cli_binary,
+    ChildGuard,
 };
+
+/// The `wz-ap-demo` features this file's node needs, the form of its test fixture it asks for.
+const DEMO_FEATURES: &[&str] = &["router-multicast-faces", "locator-iface"];
 
 const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 225);
 const PORT: u16 = 7452;
@@ -115,7 +120,7 @@ const VALUE: &str = "WZ-MCAST-I3C-FEDERATION";
 fn spawn_router_hat(label: &str, args: &[&str]) -> (ChildGuard, std::fs::File, u16) {
     let stderr = tempfile::tempfile().expect("tempfile for router stderr");
     spawn_on_ephemeral_port(
-        &wz_ap_demo_binary(),
+        &wz_ap_demo_binary_with(DEMO_FEATURES),
         args,
         "router-hat: listening on 127.0.0.1:",
         label,
@@ -129,7 +134,7 @@ fn spawn_router_hat(label: &str, args: &[&str]) -> (ChildGuard, std::fs::File, u
 fn spawn_peer(label: &str, args: &[&str]) -> (ChildGuard, std::fs::File, u16) {
     let stderr = tempfile::tempfile().expect("tempfile for peer stderr");
     spawn_on_ephemeral_port(
-        &wz_ap_demo_binary(),
+        &wz_ap_demo_binary_with(DEMO_FEATURES),
         args,
         "peer: listening on 127.0.0.1:",
         label,
@@ -152,6 +157,14 @@ fn spawn_peer(label: &str, args: &[&str]) -> (ChildGuard, std::fs::File, u16) {
 #[test]
 #[ignore = "binary-dep multicast e2e (wz-ap-demo --features router-multicast-faces + zenoh-pico z_pub); Layer M runs via --ignored"]
 fn wz_router_hat_multicast_ingress_federates_loop_safe_from_pico_zpub() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(wz_router_hat_multicast_ingress_federates_loop_safe_from_pico_zpub),
+        &[wz_codegen_build::ZENOH_PICO_FIXTURE],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let z_pub = zenoh_pico_cli_binary("z_pub");
     let iface = group_route_iface(GROUP);
     let locator = format!("udp/{GROUP}:{PORT}#iface={iface}");

@@ -5129,7 +5129,7 @@ mod staged_replies {
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
             kind: PartsKind::Reply {
-                body: PartsBody::Put(b"answer"),
+                body: PartsBody::Put(crate::byte_run::RunRef::of(b"answer")),
                 encoding: None,
                 timestamp: None,
                 attachment: None,

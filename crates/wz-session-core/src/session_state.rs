@@ -507,7 +507,6 @@ mod tests {
             kind: GetKind::Query,
             accept: ReplyAcceptance::Any,
             mode: ConsolidationMode::None,
-            legs: 1,
             deadline,
             told: DeadlineTold::Reply,
         };

@@ -2292,8 +2292,8 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
     /// added first where none is free ([`Self::lend_for_insert`]): `None`, nothing taken, when the
     /// table is at its bound or has no slot to add. The caller writes its row in the slot, built
     /// there, so no row is moved through a refusal. The slot is taken by one body for every table of
-    /// the region and the on-use policies, whatever its rows' type ([`take_span_slot`],
-    /// [`take_first_use_slot`]): a body for each table type was the take's glue again, for tables
+    /// the region and the on-use policies, whatever its rows' type (`take_span_slot`,
+    /// `take_first_use_slot`): a body for each table type was the take's glue again, for tables
     /// one caller inserts into.
     pub fn vacant_in(&mut self, lend: SlotsLend<T, N, P>) -> Option<Vacant<'_, K, T>> {
         let raw = if let Some((cols, handle)) = self.cols.spans(lend) {

@@ -6,7 +6,7 @@ enum chosen by the build's features, a stream link and a datagram link differ on
 and their write, and the links' storage is one cell type. This note reads where the cooperative
 engine stands against that ruling at the twin's scale, names every implementor and caller the
 change reaches, and lays the steps in the order they land. It is lane T-LINK's design
-(`docs/c-abi-migration/twin-areas.md` section 9 is its reading of the faces' links; its steps
+(`docs/size/readings/twin-areas.md` section 9 is its reading of the faces' links; its steps
 TL1 to TL4 are folded in below). Section 8 carries the lane past the closed set: the residue
 the size justification ledger of 2026-12-03 leaves in the links job, and lane S10's one endpoint
 grammar for the text job, as one design.
@@ -1149,7 +1149,7 @@ Judged on the finished replacement (L1 to L7, T1 to T5), not step by step:
    session reads U3's merge against).
 2. **client** (`pico-client-coop-nostd`): links at least 1,500 B lower, text not higher, the image
    not larger.
-3. **Receive Ir**: the window harness of `docs/win-budget/ir-receive.md` (shipped nostd form) per
+3. **Receive Ir**: the window harness of `docs/size/win-budget/ir-receive.md` (shipped nostd form) per
    received message not above its base; the send count of a put not above its base.
 4. **No old path beside the new**: none of `UdpDriver`, `StreamDriver`, `FixedUdpDriver`,
    `FixedStreamDriver`, `IpDriver`, `UdpStack`, `AddedLink`, `Kinds`, `PlacesLink`,

@@ -47,9 +47,8 @@
 //! and then finds the queryable parked in its allocator (MEASURED, before wz read a
 //! reply at all).
 //!
-//! Requires `ZENOHD_SHM=1 scripts/build-zenohd.sh`, which builds the examples
-//! beside the shared-memory `zenohd`. SKIPs where the oracle is absent: hosted CI
-//! does not provision a source build for it.
+//! Requires the `zenohd-shm` test fixture (scripts/lib/fixtures.toml), which installs the
+//! examples beside the shared-memory `zenohd`; each leg asks for it and fails without it.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -292,12 +291,7 @@ struct GetterRun {
 /// arrived and then twelve in all. The queryable answers with a shared-memory
 /// buffer, so a wz that cannot read one hands the getter nothing.
 fn wz_getter_against_shm_queryable(value: GetterValue) -> Option<GetterRun> {
-    let Some(z_queryable) = zenoh_shm_example_binary("z_queryable_shm") else {
-        eprintln!(
-            "SKIP: no z_queryable_shm at target/zenohd-shm (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return None;
-    };
+    let z_queryable = zenoh_shm_example_binary("z_queryable_shm");
     let maps = Arc::new(AtomicUsize::new(0));
     let port = PortReservation::pick();
     let endpoint = format!("tcp/127.0.0.1:{}", port.port());
@@ -644,14 +638,7 @@ struct QueryableRun {
 /// BEFORE the getter starts, and a getter that still saw no queryable is run again,
 /// up to four times, against the same router and the same wz session.
 fn shm_get_to_wz_queryable(offer_shm: bool) -> Option<QueryableRun> {
-    let (Some(zenohd), Some(z_get)) = (zenohd_shm_binary(), zenoh_shm_example_binary("z_get_shm"))
-    else {
-        eprintln!(
-            "SKIP: no shared-memory zenohd or z_get_shm at target/zenohd-shm \
-             (run `ZENOHD_SHM=1 scripts/build-zenohd.sh`)"
-        );
-        return None;
-    };
+    let (zenohd, z_get) = (zenohd_shm_binary(), zenoh_shm_example_binary("z_get_shm"));
     let port = PortReservation::pick();
     let listen_port = port.port();
     let router_log = tempfile::tempfile().expect("capture");

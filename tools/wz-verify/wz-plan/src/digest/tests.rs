@@ -1249,6 +1249,218 @@ fn digest_a_ledger_part_reads_its_own_legs_alone() {
     );
 }
 
+#[test]
+fn digest_an_input_part_reads_what_its_feature_can_break() {
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    // The fixture's lane W, which builds the whole workspace, becomes C1bzr, the lane
+    // `runci_plan::INPUT_PARTED` names; its part `core+f` reads `a.rs`, which gates an item.
+    assert!(runci_plan::INPUT_PARTED.contains(&"C1bzr"));
+    let runci = RUNCI_FIXTURE.replace(
+        "run_layer W layer_w_workspace",
+        "run_layer C1bzr layer_w_workspace",
+    );
+    assert!(runci.contains("run_layer C1bzr layer_w_workspace"));
+    let mut files = fixture();
+    let overrides = [
+        (RUNCI, runci),
+        (
+            lane_decl::DECL_PATH,
+            DECL_FIXTURE.replace("id = \"W\"", "id = \"C1bzr\""),
+        ),
+        (WORKFLOW, CI_FIXTURE.replace("--layer W", "--layer C1bzr")),
+        (
+            "crates/core/src/lib.rs",
+            "pub mod a;\npub mod b;\n".to_string(),
+        ),
+        (
+            "crates/core/src/a.rs",
+            "#[cfg(feature = \"f\")]\npub fn gated() {}\n".to_string(),
+        ),
+        ("crates/core/src/b.rs", "pub fn plain() {}\n".to_string()),
+    ];
+    for (path, text) in overrides {
+        match files.iter_mut().find(|(p, _)| p == path) {
+            Some(found) => found.1 = text,
+            None => files.push((path.to_string(), text)),
+        }
+    }
+    let fx = Fixture::new();
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let start = fx.commit(&first_files, &links);
+    let plain_b = fx.commit(
+        &[("crates/core/src/b.rs", Some("pub fn plain() { 1; }\n"))],
+        &[],
+    );
+    let linking_b = fx.commit(
+        &[(
+            "crates/core/src/b.rs",
+            Some("/// See [`crate::a::gated`].\npub fn plain() { 1; }\n"),
+        )],
+        &[],
+    );
+    let app = fx.commit(
+        &[("crates/app/src/main.rs", Some("fn main() { 2; }\n"))],
+        &[],
+    );
+    let gating = fx.commit(
+        &[(
+            "crates/core/src/a.rs",
+            Some("#[cfg(feature = \"f\")]\npub fn gated() { 3; }\n"),
+        )],
+        &[],
+    );
+    let mut dg = Digester::new(fx.root());
+    let mut at = |rev: &str, unit: &str| -> String {
+        dg.digest(rev, unit, Some(reader), None).expect("a digest")
+    };
+    assert_ne!(
+        at(&start, "C1bzr"),
+        at(&plain_b, "C1bzr"),
+        "the lane reads b.rs"
+    );
+    assert_eq!(
+        at(&start, "C1bzr:core+f"),
+        at(&plain_b, "C1bzr:core+f"),
+        "a source with no link the feature can break moves no part"
+    );
+    assert_ne!(
+        at(&plain_b, "C1bzr:core+f"),
+        at(&linking_b, "C1bzr:core+f"),
+        "a link added to an item the feature gates moves the part"
+    );
+    assert_eq!(
+        at(&linking_b, "C1bzr:core+f"),
+        at(&app, "C1bzr:core+f"),
+        "a package outside the crate's closure moves no part of the crate"
+    );
+    assert_ne!(
+        at(&app, "C1bzr:core+f"),
+        at(&gating, "C1bzr:core+f"),
+        "the source that gates the item moves the part"
+    );
+    assert_eq!(
+        at(&app, "C1bzr:core+g"),
+        at(&gating, "C1bzr:core+g"),
+        "another feature's part does not read that source"
+    );
+    let mut dg = Digester::new(fx.root());
+    for bad in ["C1bzr:core", "C1bzr:nope+f"] {
+        assert!(
+            matches!(
+                dg.digest(&start, bad, Some(reader), None),
+                Err(Error::Digest(_))
+            ),
+            "a part that is no <crate>+<feature> of a member has no digest: {bad}"
+        );
+    }
+}
+
+/// Red if a part of a lane parted by member (`runci_plan::CRATE_PARTED`) stops reading a source of
+/// its crate (a link written there would land unjudged), or reads a package outside the crate's
+/// closure (every member would run on any change).
+#[test]
+fn digest_a_member_part_reads_its_crates_closure() {
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    // The fixture's lane W, which builds the whole workspace, becomes C1bz, the lane
+    // `runci_plan::CRATE_PARTED` names; its part `core` reads every source of the crate.
+    assert!(runci_plan::CRATE_PARTED.contains(&"C1bz"));
+    assert!(runci_plan::INPUT_PARTED.contains(&"C1bz"));
+    let runci = RUNCI_FIXTURE.replace(
+        "run_layer W layer_w_workspace",
+        "run_layer C1bz layer_w_workspace",
+    );
+    assert!(runci.contains("run_layer C1bz layer_w_workspace"));
+    let mut files = fixture();
+    let overrides = [
+        (RUNCI, runci),
+        (
+            lane_decl::DECL_PATH,
+            DECL_FIXTURE.replace("id = \"W\"", "id = \"C1bz\""),
+        ),
+        (WORKFLOW, CI_FIXTURE.replace("--layer W", "--layer C1bz")),
+        (
+            "crates/core/src/lib.rs",
+            "pub mod a;\npub mod b;\n".to_string(),
+        ),
+        (
+            "crates/core/src/a.rs",
+            "#[cfg(feature = \"f\")]\npub fn gated() {}\n".to_string(),
+        ),
+        ("crates/core/src/b.rs", "pub fn plain() {}\n".to_string()),
+    ];
+    for (path, text) in overrides {
+        match files.iter_mut().find(|(p, _)| p == path) {
+            Some(found) => found.1 = text,
+            None => files.push((path.to_string(), text)),
+        }
+    }
+    let fx = Fixture::new();
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let start = fx.commit(&first_files, &links);
+    let plain_b = fx.commit(
+        &[("crates/core/src/b.rs", Some("pub fn plain() { 1; }\n"))],
+        &[],
+    );
+    let app = fx.commit(
+        &[("crates/app/src/main.rs", Some("fn main() { 2; }\n"))],
+        &[],
+    );
+    let mut dg = Digester::new(fx.root());
+    let mut at = |rev: &str, unit: &str| -> String {
+        dg.digest(rev, unit, Some(reader), None).expect("a digest")
+    };
+    assert_ne!(
+        at(&start, "C1bz:core"),
+        at(&plain_b, "C1bz:core"),
+        "a source of the crate that gates nothing moves the member's part"
+    );
+    assert_eq!(
+        at(&plain_b, "C1bz:core"),
+        at(&app, "C1bz:core"),
+        "a package outside the crate's closure moves no part of the crate"
+    );
+    let mut dg = Digester::new(fx.root());
+    for bad in ["C1bz:core+f", "C1bz:nope"] {
+        assert!(
+            matches!(
+                dg.digest(&start, bad, Some(reader), None),
+                Err(Error::Digest(_))
+            ),
+            "a part that is no <crate> of a member has no digest: {bad}"
+        );
+    }
+}
+
 /// The planner and the hosted workflows: what every lane runs through, and what none reads but a
 /// lane that names them. The fixture's code outside the functions holds a pattern that spells the
 /// workflows' directory, as run-ci.sh's annotation of a hosted red does.
@@ -2626,5 +2838,292 @@ fn digest_a_lane_reads_what_its_features_build_and_no_other_members_manifest() {
     assert!(
         moved(&mut h, "feat/Cargo.toml", &manifest("feat/Cargo.toml")),
         "the workspace's own manifest does"
+    );
+}
+
+/// What a lane's builds name outside their packages (an `include_str!` of a generated file) is an
+/// input of the lane, and a file nothing names is not.
+#[test]
+fn digest_a_file_the_closure_names_outside_its_packages_moves_the_lane_that_builds_it() {
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    let lib = "pub fn f() {}\nconst G: &str = include_str!(\"../../../gen/core.txt\");\n";
+    let mut files = fixture();
+    files.retain(|(p, _)| p != "crates/core/src/lib.rs");
+    for (path, text) in [
+        ("crates/core/src/lib.rs", lib),
+        ("gen/core.txt", "g\n"),
+        ("gen/other.txt", "o\n"),
+    ] {
+        files.push((path.to_string(), text.to_string()));
+    }
+    let fx = Fixture::new();
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let first = fx.commit(&first_files, &links);
+    let named = fx.commit(&[("gen/core.txt", Some("g2\n"))], &[]);
+    let unnamed = fx.commit(&[("gen/other.txt", Some("o2\n"))], &[]);
+    let mut dg = Digester::new(fx.root());
+    let mut d = |rev: &str| dg.digest(rev, "C", Some(reader), None).expect("a digest");
+    let (at_first, at_named, at_unnamed) = (d(&first), d(&named), d(&unnamed));
+    // Red if `named_reach` is left out of a lane's analysis: the generated file a dependency of
+    // the lane's build includes would keep the lane's key.
+    assert_ne!(
+        at_first, at_named,
+        "a file the closure names moves the lane"
+    );
+    // Red if a file no source names is read: the key would be wider than the build.
+    assert_eq!(at_named, at_unnamed, "a file nothing names does not");
+}
+
+#[test]
+fn digest_a_formatter_in_a_workspace_not_seen_reads_the_sources_and_no_document() {
+    let reading = |_: Option<&str>| {
+        [
+            ("rustc", "rustc 1.0.0 (fixture)"),
+            ("cargo", "cargo 1.0.0"),
+            ("cc", "cc"),
+            ("python", "Python 3"),
+            ("machine", "m1"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect::<Machine>()
+    };
+    let reader: EnvReader = &reading;
+    let runci = RUNCI_FIXTURE.replace(
+        "run_layer C layer_c_app",
+        "layer_f_format() {\n    local dir tool\n    for tool in git cargo rustfmt; do\n        command -v \"$tool\" >/dev/null || return 1\n    done\n    for dir in $(git ls-files \"*Cargo.toml\"); do\n        (cd \"$(dirname \"$dir\")\" && cargo fmt -- --check) || return 1\n    done\n}\nrun_layer F layer_f_format || overall=1\nrun_layer C layer_c_app",
+    );
+    let decl = DECL_FIXTURE.to_string()
+        + "\n[[lane]]\nid = \"F\"\nfn = \"layer_f_format\"\nclass = \"D\"\n";
+    let ci = CI_FIXTURE.to_string() + "      - run: bash scripts/run-ci.sh --layer F\n";
+    let mut files = fixture();
+    for (path, text) in [
+        (RUNCI, runci.as_str()),
+        (lane_decl::DECL_PATH, decl.as_str()),
+        (WORKFLOW, ci.as_str()),
+    ] {
+        files
+            .iter_mut()
+            .find(|(p, _)| p == path)
+            .expect("a fixture file")
+            .1 = text.to_string();
+    }
+    files.push(("rustfmt.toml".into(), "max_width = 100\n".into()));
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let fx = Fixture::new();
+    let first = fx.commit(&first_files, &links);
+    let mut dg = Digester::new(fx.root());
+    let mut h = History {
+        fx,
+        revs: vec![first.clone()],
+    };
+    let rec = dg
+        .record(&first, "F", Some(reader), None)
+        .expect("a record");
+    // Red if the formatter's call is read as one this reader cannot resolve, or the `cargo` of the
+    // `for` list is read as a call: the lane would be keyed by the whole tree.
+    assert!(
+        matches!(rec.get("opaque"), Some(J::List(v)) if v.is_empty()),
+        "a formatter in a directory not seen leaves its lane readable: {:?}",
+        rec.get("opaque")
+    );
+    let listed = files_of(&rec);
+    // Red if `format_inputs` leaves out a source, a manifest or rustfmt's configuration.
+    assert!(
+        [
+            "crates/core/src/inner.rs",
+            "crates/core/Cargo.toml",
+            "rustfmt.toml"
+        ]
+        .iter()
+        .all(|p| listed.iter().any(|l| l == p)),
+        "a formatter's lane reads the sources, manifests and rustfmt's configuration: {listed:?}"
+    );
+    let mut moved = |dg: &mut Digester, change: &[(&str, Option<&str>)]| {
+        let pair = h.step(change, &[]);
+        dg.digest(&pair.0, "F", Some(reader), None)
+            .expect("a digest")
+            != dg
+                .digest(&pair.1, "F", Some(reader), None)
+                .expect("a digest")
+    };
+    // Red if a document, a script or a data file moves the formatter's lane.
+    assert!(
+        !moved(
+            &mut dg,
+            &[
+                ("README.md", Some("moved\n")),
+                ("docs/other.md", Some("moved\n")),
+                ("deploy/table.json", Some("[]\n")),
+            ]
+        ),
+        "a document, a script or a data file moves no formatter's lane"
+    );
+    assert!(
+        moved(
+            &mut dg,
+            &[("crates/core/src/inner.rs", Some("pub fn j() {}\n"))]
+        ),
+        "a Rust source moves the formatter's lane"
+    );
+    assert!(
+        moved(&mut dg, &[("rustfmt.toml", Some("max_width = 99\n"))]),
+        "rustfmt's configuration moves the formatter's lane"
+    );
+}
+
+#[test]
+fn digest_a_sourced_library_is_read_as_the_functions_a_lane_reaches() {
+    let reading = |_: Option<&str>| {
+        [
+            ("rustc", "rustc 1.0.0 (fixture)"),
+            ("cargo", "cargo 1.0.0"),
+            ("cc", "cc"),
+            ("python", "Python 3"),
+            ("machine", "m1"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect::<Machine>()
+    };
+    let reader: EnvReader = &reading;
+    let lib = "#!/usr/bin/env bash\n# the builds a lane may run\nBUILDS_READY=1\nb_package() {\n    (cd crates && cargo build -p \"$1\" --quiet)\n}\nb_core() {\n    (cd crates && cargo build -p core --quiet)\n}\nb_tool() {\n    cargo build --manifest-path tool/Cargo.toml --quiet\n}\n";
+    let runci = RUNCI_FIXTURE
+        .replacen("overall=0\n", "overall=0\nsource scripts/lib/builds.sh\n", 1)
+        .replace(
+            "run_layer C layer_c_app",
+            "layer_s_sourced() {\n    b_core || return 1\n    b_package leaf || return 1\n}\nlayer_v_variable() {\n    local which\n    read -r which\n    b_package \"$which\" || return 1\n}\nrun_layer S layer_s_sourced || overall=1\nrun_layer V layer_v_variable || overall=1\nrun_layer C layer_c_app",
+        );
+    let decl = DECL_FIXTURE.to_string()
+        + "\n[[lane]]\nid = \"S\"\nfn = \"layer_s_sourced\"\nclass = \"D\"\n"
+        + "\n[[lane]]\nid = \"V\"\nfn = \"layer_v_variable\"\nclass = \"D\"\n";
+    let ci = CI_FIXTURE.to_string()
+        + "      - run: bash scripts/run-ci.sh --layer S\n"
+        + "      - run: bash scripts/run-ci.sh --layer V\n";
+    let mut files = fixture();
+    for (path, text) in [
+        (RUNCI, runci.as_str()),
+        (lane_decl::DECL_PATH, decl.as_str()),
+        (WORKFLOW, ci.as_str()),
+    ] {
+        files
+            .iter_mut()
+            .find(|(p, _)| p == path)
+            .expect("a fixture file")
+            .1 = text.to_string();
+    }
+    files.push(("scripts/lib/builds.sh".into(), lib.into()));
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let fx = Fixture::new();
+    let first = fx.commit(&first_files, &links);
+    let mut dg = Digester::new(fx.root());
+    let mut h = History {
+        fx,
+        revs: vec![first.clone()],
+    };
+    let opaque_of = |rec: &J| match rec.get("opaque") {
+        Some(J::List(v)) => v
+            .iter()
+            .map(|w| py::py_str(Some(w)))
+            .collect::<Vec<String>>(),
+        _ => vec!["no opaque list".into()],
+    };
+    let crec = dg
+        .record(&first, "C", Some(reader), None)
+        .expect("a record");
+    // Red if a sourced library is read whole: its build of a positional package would make every
+    // lane of the script opaque, those that call none of its functions too.
+    assert!(
+        opaque_of(&crec).is_empty(),
+        "a lane that calls no function of a sourced library is not opaque for it: {:?}",
+        opaque_of(&crec)
+    );
+    assert!(
+        !files_of(&crec).iter().any(|p| p == "tool/src/main.rs"),
+        "a lane builds nothing a sourced library's unreached function builds"
+    );
+    let srec = dg
+        .record(&first, "S", Some(reader), None)
+        .expect("a record");
+    let sfiles = files_of(&srec);
+    // Red if the positional argument of the call is not read as the package the function builds.
+    assert!(
+        opaque_of(&srec).is_empty()
+            && ["crates/leaf/src/lib.rs", "crates/core/src/lib.rs"]
+                .iter()
+                .all(|p| sfiles.iter().any(|f| f == p))
+            && !sfiles.iter().any(|p| p == "tool/src/main.rs"),
+        "a library function called with a literal word builds that package: {:?} {sfiles:?}",
+        opaque_of(&srec)
+    );
+    let vrec = dg
+        .record(&first, "V", Some(reader), None)
+        .expect("a record");
+    // Red if a positional argument no call site spells as a word is taken as resolved.
+    assert!(
+        opaque_of(&vrec)
+            .iter()
+            .any(|why| why.contains("through a variable")),
+        "a library function called with a variable leaves its lane opaque: {:?}",
+        opaque_of(&vrec)
+    );
+    let mut moved = |dg: &mut Digester, text: &str| -> String {
+        let pair = h.step(&[("scripts/lib/builds.sh", Some(text))], &[]);
+        ["C", "S"]
+            .into_iter()
+            .filter(|lane| {
+                dg.digest(&pair.0, lane, Some(reader), None)
+                    .expect("a digest")
+                    != dg
+                        .digest(&pair.1, lane, Some(reader), None)
+                        .expect("a digest")
+            })
+            .collect()
+    };
+    let unreached = lib.replace(
+        "tool/Cargo.toml --quiet",
+        "tool/Cargo.toml --quiet --locked",
+    );
+    // Red if a library is keyed by its blob: an edit to a function no lane reaches moves them all.
+    assert_eq!(
+        moved(&mut dg, &unreached),
+        "",
+        "an edit to a library function no lane reaches moves no lane"
+    );
+    let reached = unreached.replace("-p core --quiet", "-p core --quiet --locked");
+    assert_eq!(
+        moved(&mut dg, &reached),
+        "S",
+        "an edit to a library function a lane reaches moves that lane alone"
+    );
+    let top = reached.replace("BUILDS_READY=1", "BUILDS_READY=2");
+    // Red if the library's top, which runs where it is sourced, is left out of a lane's key.
+    assert_eq!(
+        moved(&mut dg, &top),
+        "CS",
+        "an edit to a library's top moves every lane of the script that sources it"
     );
 }

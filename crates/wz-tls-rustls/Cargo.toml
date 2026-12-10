@@ -10,7 +10,7 @@
 # rustls is driven through its unbuffered API, which reads and writes byte slices the caller
 # holds and never a socket, so the channel is a computation over memory as the stream asks, and
 # links no `std`: the pico C library's cooperative engine links none
-# (`docs/win-budget/std-heap.md`, S1). The crypto provider is upstream zenoh's at the pinned
+# (`docs/size/win-budget/std-heap.md`, S1). The crypto provider is upstream zenoh's at the pinned
 # version, 1.10.2: `ring`, with TLS 1.2 beside TLS 1.3, as its workspace manifest names `rustls`
 # (features `logging`, `ring`, `tls12`; `logging` is left out, as nothing here logs).
 
@@ -37,13 +37,22 @@ webpki-roots = "1"
 # heap form of its task pool: a rustls session lives on the heap, so the channel has no slot form.
 # Its streams hold records and handshakes of their own, which a link and a port over them ask of
 # them (`secure-stream`).
-wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["session-unicast", "alloc", "secure-stream"] }
+# The channel's alone (`channel`): the material links no runtime.
+wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["session-unicast", "alloc", "secure-stream"], optional = true }
 # This crate IS a secure channel, so it states one (`secure-channel`, decision D2), and the zid a
 # peer's key names (`credential_identity`).
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["no_std", "secure-channel"] }
 # The lock each session is held under, the host's in place, and the host's wall clock the
 # certificates' dates are read against.
 wz-host-sync = { path = "../wz-host-sync" }
+
+[features]
+default = ["channel"]
+# The channel (`RustlsChannel`, `RustlsPolicy`, `QuicTls`) over the cooperative runtime's stream
+# port. Off, the crate is the material a channel is made of (`Identity`, `Roots`, `RustlsTrust`),
+# for a library that reads an identity as the TLS link reads it and runs no channel: it links no
+# runtime, and so no critical section a program would have to define.
+channel = ["dep:wz-runtime-coop"]
 
 [dev-dependencies]
 # The certificate authorities and end certificates the tests verify, as an operator makes them.

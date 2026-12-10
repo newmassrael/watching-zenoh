@@ -233,19 +233,18 @@ impl<Q: Clone> Clone for MulticastReplySink<Q> {
 
 impl<Q> MulticastReplySink<Q> {
     /// Wrap an enqueue backing as the reply sink of a group session whose Declares are written in
-    /// `form` (its `declare-qos-ext`).
-    pub fn new(queue: Q, form: crate::policy::DeclareQosExt) -> Self {
+    /// `form` (its `declare-qos-ext`) and whose Errs name the key `err_key` says (its
+    /// `reply-err-key`), both read off the snapshot the session's creator handed it.
+    pub fn new(
+        queue: Q,
+        form: crate::policy::DeclareQosExt,
+        err_key: crate::policy::ReplyErrKey,
+    ) -> Self {
         Self {
             queue,
             form: crate::declare_ext_qos::DeclareForm::of(form),
-            err_key: crate::policy::ReplyErrKey::default(),
+            err_key,
         }
-    }
-
-    /// The sink naming on each Err the key `err_key` says (the group's `reply-err-key`); one
-    /// made by [`Self::new`] names the build's default.
-    pub fn answering_errs_with(self, err_key: crate::policy::ReplyErrKey) -> Self {
-        Self { err_key, ..self }
     }
 
     /// The enqueue backing the sink wraps, as its holder made it.
@@ -710,7 +709,11 @@ mod tests {
     fn an_owned_response_is_queued_as_its_owned_item() {
         use crate::response_sink::OwnedResponseSink;
         let doors = Doors::default();
-        let sink = MulticastReplySink::new(&doors, crate::policy::DeclareQosExt::Stamped);
+        let sink = MulticastReplySink::new(
+            &doors,
+            crate::policy::DeclareQosExt::Stamped,
+            crate::policy::ReplyErrKey::default(),
+        );
         let response = crate::response_build::build_response_reply(
             42,
             crate::wire_key::WireKey::literal("k").expect("a literal key"),
@@ -729,11 +732,59 @@ mod tests {
     #[test]
     fn a_group_sink_takes_a_whole_drain_and_prunes_nothing() {
         let recorded = Recorded(RefCell::new(Vec::new()));
-        let sink = MulticastReplySink::new(&recorded, crate::policy::DeclareQosExt::Stamped);
+        let sink = MulticastReplySink::new(
+            &recorded,
+            crate::policy::DeclareQosExt::Stamped,
+            crate::policy::ReplyErrKey::default(),
+        );
         drains_a_whole_observer(&sink);
         #[cfg(feature = "liveliness-get")]
         sink.prune_liveliness_get_interest(7);
         assert!(recorded.0.borrow().is_empty());
+    }
+
+    /// The key each reply's parts a backing was handed names.
+    #[cfg(all(feature = "codec-response", feature = "query-reply-err"))]
+    #[derive(Default)]
+    struct Keys(RefCell<Vec<alloc::string::String>>);
+
+    #[cfg(all(feature = "codec-response", feature = "query-reply-err"))]
+    impl MulticastReplyEnqueue for &Keys {
+        fn enqueue(&self, _item: OwnedSend) {
+            panic!("a reply's parts reached the backing as an owned item");
+        }
+
+        fn enqueue_reply(&self, reply: MulticastReply<'_>) {
+            match reply {
+                MulticastReply::Parts(parts) => self.0.borrow_mut().push(parts.keyexpr.into()),
+                _ => panic!("only a query's replies are sent here"),
+            }
+        }
+    }
+
+    /// The group's sink names on an Err the key the `reply-err-key` it was made with says: none
+    /// under `empty`, the query's under `query-key`. Turned red by a sink that names the build's
+    /// default rather than the value its creator handed it.
+    #[cfg(all(feature = "codec-response", feature = "query-reply-err"))]
+    #[test]
+    fn the_group_sink_names_an_errs_key_as_its_creator_says() {
+        use crate::policy::ReplyErrKey;
+        use crate::reply_stage::{PartsKind, ReplyParts};
+        for (key, named) in [(ReplyErrKey::Empty, ""), (ReplyErrKey::QueryKey, "demo/q")] {
+            let keys = Keys::default();
+            let sink = MulticastReplySink::new(&keys, crate::policy::DeclareQosExt::Stamped, key);
+            sink.send_reply_parts(ReplyParts::new(
+                7,
+                "demo/q",
+                None,
+                crate::sample::QosLevel::DEFAULT,
+                PartsKind::Err {
+                    encoding: None,
+                    payload: b"refused",
+                },
+            ));
+            assert_eq!(*keys.0.borrow(), [named], "under {}", key.id());
+        }
     }
 
     /// What a backing that writes its replies where they wait was handed: each answer to an
@@ -778,7 +829,11 @@ mod tests {
     #[test]
     fn the_group_sink_hands_each_answer_to_its_backing_as_its_parts() {
         let parts = Parts::default();
-        let sink = MulticastReplySink::new(&parts, crate::policy::DeclareQosExt::Stamped);
+        let sink = MulticastReplySink::new(
+            &parts,
+            crate::policy::DeclareQosExt::Stamped,
+            crate::policy::ReplyErrKey::default(),
+        );
         sink.send_declare_final_reply(42);
         #[cfg(feature = "declare-subscriber")]
         sink.send_declare_subscriber_reply(9, "demo/s", 42);
@@ -830,7 +885,11 @@ mod tests {
     #[test]
     fn an_answer_reaches_an_owned_backing_as_its_builders_reply() {
         let recorded = Recorded(RefCell::new(Vec::new()));
-        let sink = MulticastReplySink::new(&recorded, crate::policy::DeclareQosExt::Stamped);
+        let sink = MulticastReplySink::new(
+            &recorded,
+            crate::policy::DeclareQosExt::Stamped,
+            crate::policy::ReplyErrKey::default(),
+        );
         sink.send_declare_final_reply(42);
         #[cfg(feature = "declare-subscriber")]
         {
@@ -980,7 +1039,11 @@ mod tests {
     #[test]
     fn a_token_reply_reaches_an_owned_backing_as_the_owned_reply() {
         let recorded = Recorded(RefCell::new(Vec::new()));
-        let sink = MulticastReplySink::new(&recorded, crate::policy::DeclareQosExt::Stamped);
+        let sink = MulticastReplySink::new(
+            &recorded,
+            crate::policy::DeclareQosExt::Stamped,
+            crate::policy::ReplyErrKey::default(),
+        );
         sink.send_declare_token_reply(9, "demo/token", 42);
         let past = "k".repeat(usize::from(u16::MAX) + 1);
         sink.send_declare_token_reply(10, &past, 42);
@@ -1250,7 +1313,11 @@ mod tests {
         };
         let table = [(6, "other/y"), (0, "demo/none"), (5, "demo/a/x")];
         let recorded = Recorded(RefCell::new(Vec::new()));
-        let sink = MulticastReplySink::new(&recorded, crate::policy::DeclareQosExt::Stamped);
+        let sink = MulticastReplySink::new(
+            &recorded,
+            crate::policy::DeclareQosExt::Stamped,
+            crate::policy::ReplyErrKey::default(),
+        );
         let mut asks = 0usize;
         crate::driver_loop::deliver_frame(&frame, |event| {
             if let IterationEvent::InPlace(record) = &event {

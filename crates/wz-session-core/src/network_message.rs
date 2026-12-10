@@ -3948,7 +3948,7 @@ pub fn reply_parts_stats_class(
             body, attachment, ..
         } => {
             #[cfg(feature = "pubsub-attachment")]
-            let attachment = attachment.map_or(0, <[u8]>::len);
+            let attachment = attachment.map_or(0, |attachment| attachment.len());
             #[cfg(not(feature = "pubsub-attachment"))]
             let attachment = {
                 let _ = attachment;

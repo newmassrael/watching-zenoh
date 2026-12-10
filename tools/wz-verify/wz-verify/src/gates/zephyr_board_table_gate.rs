@@ -96,6 +96,9 @@ static KCONFIG_BACKEND: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^config\s+WZ_NET_BACKEND_([A-Z0-9_]+)", pyre::M));
 static CONF_BACKEND: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^CONFIG_WZ_NET_BACKEND_([A-Z0-9_]+)=y", pyre::M));
+static FUNCTION_HEAD: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"^([A-Za-z_]\w*)\(\)\s*\{", pyre::M));
+static SHELL_WORD: LazyLock<Re> = LazyLock::new(|| Re::new(r"[A-Za-z_]\w*", pyre::NONE));
 
 // ---- Python's reading of a JSON value ------------------------------------------------------------
 
@@ -160,6 +163,31 @@ fn function_body(run_ci: &str, name: &str) -> String {
     body.search(run_ci)
         .map(|m| m.g(1).to_string())
         .unwrap_or_default()
+}
+
+/// The text of shell function `name` and of every function of `run_ci` it calls, to a fixed
+/// point: a lane that runs a step as a leg of its ledger hands the command to a helper
+/// (`_runci_leg app.boot -- _qz_boot_sentinel ...`), which is where QEMU starts.
+fn lane_text(run_ci: &str, name: &str) -> String {
+    let defined: HashSet<&str> = FUNCTION_HEAD
+        .finditer(run_ci)
+        .iter()
+        .map(|m| m.g(1))
+        .collect();
+    let mut seen: HashSet<String> = HashSet::from([name.to_string()]);
+    let mut todo = vec![name.to_string()];
+    let mut parts = Vec::new();
+    while let Some(function) = todo.pop() {
+        let body = function_body(run_ci, &function);
+        for m in SHELL_WORD.finditer(&body) {
+            let word = m.g(0);
+            if defined.contains(word) && seen.insert(word.to_string()) {
+                todo.push(word.to_string());
+            }
+        }
+        parts.push(body);
+    }
+    parts.join("\n")
 }
 
 /// Every layer a hosted job invokes through `run-ci.sh --layer X`.
@@ -904,7 +932,7 @@ impl<'a> Tree<'a> {
                         )),
                         Some(function) => {
                             let machine = s(machine);
-                            let body = function_body(&run_ci, function);
+                            let body = lane_text(&run_ci, function);
                             let boots = Re::new(
                                 &format!(r"(?:-machine|-M)\s+{}\b", pyre::escape(&machine)),
                                 pyre::NONE,
@@ -1171,6 +1199,32 @@ type Files = BTreeMap<String, String>;
 
 const FIX_RUN_CI: &str = "layer_qz_boot() {
     qemu-system-arm -cpu cortex-m3 -machine mps2-an385 -nographic
+}
+layer_qzb_matrix() {
+    :
+}
+run_layer Qz layer_qz_boot || overall=1
+run_layer Qzb layer_qzb_matrix || overall=1
+";
+/// The QEMU lane as a ledger runs it: the boot is a leg whose helper starts QEMU.
+const FIX_RUN_CI_HELPER: &str = "_qz_boot_leg() {
+    qemu-system-arm -cpu cortex-m3 -machine mps2-an385 -nographic
+}
+layer_qz_boot() {
+    _runci_leg app.boot -- _qz_boot_leg
+}
+layer_qzb_matrix() {
+    :
+}
+run_layer Qz layer_qz_boot || overall=1
+run_layer Qzb layer_qzb_matrix || overall=1
+";
+/// CONTROL: the same helper, which the lane never calls.
+const FIX_RUN_CI_UNCALLED: &str = "_qz_boot_leg() {
+    qemu-system-arm -cpu cortex-m3 -machine mps2-an385 -nographic
+}
+layer_qz_boot() {
+    :
 }
 layer_qzb_matrix() {
     :
@@ -1565,6 +1619,24 @@ fn cases() -> Vec<Case> {
             good_with(|t| at(t, &["rows", "0", "witness"]).set("qemu_machine", J::s("virt"))),
             Some("never starts QEMU"),
         ),
+        case(
+            "a QEMU lane whose leg's helper boots the machine is clean",
+            good_table(),
+            None,
+        )
+        .tree(|files| set(files, RUN_CI, FIX_RUN_CI_HELPER)),
+        case(
+            "a QEMU lane whose leg's helper boots another machine",
+            good_with(|t| at(t, &["rows", "0", "witness"]).set("qemu_machine", J::s("virt"))),
+            Some("never starts QEMU"),
+        )
+        .tree(|files| set(files, RUN_CI, FIX_RUN_CI_HELPER)),
+        case(
+            "a helper that boots the machine and that the lane never calls",
+            good_table(),
+            Some("never starts QEMU"),
+        )
+        .tree(|files| set(files, RUN_CI, FIX_RUN_CI_UNCALLED)),
         case(
             "an unknown network",
             good_with(|t| at(t, &["rows", "1"]).set("network", J::s("carrier-pigeon"))),
@@ -2219,7 +2291,7 @@ mod tests {
             "zephyr-board-table: selftest ok (every refusal arm fires on its fixture)\n"
         );
         assert_eq!(report.code, 0);
-        assert_eq!(cases().len(), 83);
+        assert_eq!(cases().len(), 86);
     }
 
     #[test]

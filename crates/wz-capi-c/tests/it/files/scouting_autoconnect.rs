@@ -45,6 +45,7 @@ use wz_capi_c::zid::z_info_zid;
 use wz_host_test_support::free_port;
 
 use crate::scout_stand_in::Responder;
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 const KEYEXPR: &str = "wz/scouting-autoconnect/demo";
 
@@ -159,6 +160,14 @@ unsafe fn put_for(publisher: &z_owned_session_t, hits: &Arc<AtomicUsize>, span: 
 #[test]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 fn a_peer_dials_the_node_that_answers_unless_autoconnect_leaves_its_role_out() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_peer_dials_the_node_that_answers_unless_autoconnect_leaves_its_role_out),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let arms: [(u16, Option<&str>, bool); 4] = [
         (1, None, true),
         (2, Some("[]"), false),

@@ -608,7 +608,10 @@ fn dial_zenohd(arm: &Arm) -> ArmOutcome {
 fn settled_axes(wz: &Session) -> (ZenohId, NegotiatedAxes) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        if let [settled] = wz.negotiated_axes().as_slice() {
+        let listed = wz
+            .negotiated_axes()
+            .expect("the session runs the cooperative engine, whose axes it reads");
+        if let [settled] = listed.as_slice() {
             return *settled;
         }
         assert!(

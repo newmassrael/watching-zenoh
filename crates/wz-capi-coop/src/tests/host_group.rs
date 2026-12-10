@@ -37,6 +37,7 @@ use super::one_thread::OwnThread;
 use super::{client_config, config_zid};
 use crate::host_group::HostGroups;
 use crate::{CoopConfig, Session};
+use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 /// The host's links, joining groups on the host's sockets, counted as the engine counts the links
 /// it opens over and held as its form holds them (`host_links` hands them so), and waited for by
@@ -395,6 +396,16 @@ fn subscriber_filter(session: &Engine, keyexpr: &str) -> wz_capi_port::FilterId 
 #[test]
 #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
 fn two_members_on_the_hosts_sockets_learn_each_other_and_a_put_crosses_the_group() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(
+            two_members_on_the_hosts_sockets_learn_each_other_and_a_put_crosses_the_group
+        ),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     // A port no other group of this host is on: the members share it, the group's port.
     let port = UdpSocket::bind("0.0.0.0:0")
         .and_then(|probe| probe.local_addr())
@@ -541,6 +552,14 @@ fn holds(heard: &Heard, payload: &[u8]) -> bool {
 #[test]
 #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
 fn a_session_in_two_groups_on_one_port_reads_each_groups_datagrams_alone() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_session_in_two_groups_on_one_port_reads_each_groups_datagrams_alone),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (first, second) = groups_on_one_port();
     let mut policy = SessionPolicy::defaults();
     let _ = policy.select_multicast_loopback(MulticastLoopback::On);
@@ -605,6 +624,14 @@ fn a_session_in_two_groups_on_one_port_reads_each_groups_datagrams_alone() {
 #[test]
 #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
 fn control_a_session_in_one_group_on_the_shared_port_exchanges_with_its_member() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(control_a_session_in_one_group_on_the_shared_port_exchanges_with_its_member),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let (first, second) = groups_on_one_port();
     let mut policy = SessionPolicy::defaults();
     let _ = policy.select_multicast_loopback(MulticastLoopback::On);
@@ -639,6 +666,14 @@ fn control_a_session_in_one_group_on_the_shared_port_exchanges_with_its_member()
 #[test]
 #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
 fn two_members_of_one_thread_on_the_hosts_sockets_learn_each_other() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(two_members_of_one_thread_on_the_hosts_sockets_learn_each_other),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     let port = UdpSocket::bind("0.0.0.0:0")
         .and_then(|probe| probe.local_addr())
         .expect("a free port")
@@ -720,6 +755,14 @@ fn two_members_of_one_thread_on_the_hosts_sockets_learn_each_other() {
 #[test]
 #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
 fn a_quiet_read_reads_a_face_and_a_group_in_one_run() {
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_quiet_read_reads_a_face_and_a_group_in_one_run),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
     const PUTS: usize = 40;
     let port = UdpSocket::bind("0.0.0.0:0")
         .and_then(|probe| probe.local_addr())

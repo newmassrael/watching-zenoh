@@ -179,7 +179,7 @@ pub struct ReplyMeta<'a> {
     /// (zenoh-pico `_z_push_body_encode` reads `_encoding` only under
     /// `_is_put`, `vendor/zenoh-pico/src/protocol/codec/message.c:269-276`).
     /// Read where the replier keeps it, so a reply copies no encoding on its way.
-    pub encoding: Option<crate::sample::EncodingRef<'a>>,
+    pub encoding: Option<crate::reply_stage::ReplyEncoding<'a>>,
     /// The value timestamp — the inner T-flag. Carried on BOTH arms: the Put
     /// body sets `_Z_FLAG_Z_P_T` and the Del body `_Z_FLAG_Z_D_T`
     /// (`message.c:269-281`).
@@ -193,7 +193,7 @@ pub struct ReplyMeta<'a> {
     /// (`message.c:263`), so a Del reply never emits one even though
     /// `z_query_reply_del_options_t` accepts the field. The Del arm below
     /// therefore ignores it rather than pretending to carry it.
-    pub attachment: Option<&'a [u8]>,
+    pub attachment: Option<crate::byte_run::RunRef<'a>>,
     /// R2596 — a PER-REPLY QoS, which OVERRIDES the query's own
     /// ([`QueryRef::qos`], what R2594 made every reply inherit). `None` keeps
     /// the inheritance, so a caller that names nothing is byte-unchanged.
@@ -234,6 +234,14 @@ impl<'a> ReplyMeta<'a> {
     }
     /// Set the value encoding (the `MsgPut` E-flag).
     pub fn with_encoding(mut self, encoding: Option<crate::sample::EncodingRef<'a>>) -> Self {
+        self.encoding = crate::reply_stage::ReplyEncoding::of_some(encoding);
+        self
+    }
+    /// Set the value encoding whose schema may lie in several slices its holder walks.
+    pub fn with_encoding_run(
+        mut self,
+        encoding: Option<crate::reply_stage::ReplyEncoding<'a>>,
+    ) -> Self {
         self.encoding = encoding;
         self
     }
@@ -249,6 +257,11 @@ impl<'a> ReplyMeta<'a> {
     }
     /// Set the opaque attachment side-band (the body ext id 0x03, Put-only).
     pub fn with_attachment(mut self, attachment: Option<&'a [u8]>) -> Self {
+        self.attachment = attachment.map(crate::byte_run::RunRef::of);
+        self
+    }
+    /// Set the attachment as a run that may lie in several slices its holder walks.
+    pub fn with_attachment_run(mut self, attachment: Option<crate::byte_run::RunRef<'a>>) -> Self {
         self.attachment = attachment;
         self
     }
@@ -327,8 +340,9 @@ impl core::error::Error for ReplyError {}
 #[derive(Clone, Copy)]
 #[non_exhaustive]
 pub enum PartsBody<'a> {
-    /// A Put with these payload bytes.
-    Put(&'a [u8]),
+    /// A Put with this payload, in one slice or walked where its responder keeps it: a sample
+    /// kept as a chain of fixed chunks is answered out of its chunks.
+    Put(crate::byte_run::RunRef<'a>),
     /// A Del: no payload.
     Del,
     /// A Put whose payload is a buffer of shared memory, staged as the handle and
@@ -338,13 +352,19 @@ pub enum PartsBody<'a> {
 }
 
 impl<'a> PartsBody<'a> {
-    /// The payload's bytes: a Put's, or those of its buffer of shared memory; `None` for a Del.
+    /// The payload's bytes where they lie in one slice: a Put's, or those of its buffer of shared
+    /// memory; `None` for a Del and for a walked payload, which [`Self::payload`] reads.
     pub fn bytes(&self) -> Option<&'a [u8]> {
+        self.payload().and_then(|payload| payload.flat())
+    }
+
+    /// The payload of a Put in whichever form it lies; `None` for a Del.
+    pub fn payload(&self) -> Option<crate::byte_run::RunRef<'a>> {
         match *self {
             Self::Put(payload) => Some(payload),
             Self::Del => None,
             #[cfg(feature = "transport-shm")]
-            Self::Shared(shared) => Some(shared.bytes()),
+            Self::Shared(shared) => Some(crate::byte_run::RunRef::of(shared.bytes())),
         }
     }
 }
@@ -373,11 +393,11 @@ pub struct AnswerParts<'a> {
     /// metadata) is sent as named.
     pub auto_stamp: bool,
     /// An opaque side-band, the inner body's attachment ext.
-    pub attachment: Option<&'a [u8]>,
+    pub attachment: Option<crate::byte_run::RunRef<'a>>,
     /// The value's encoding, the inner `MsgPut` E-flag. Put-only on the wire: a Del body
     /// declares no encoding.
     #[cfg(feature = "storage-profile")]
-    pub encoding: Option<crate::reply_stage::EncodingParts<'a>>,
+    pub encoding: Option<crate::reply_stage::ReplyEncoding<'a>>,
     /// The value's timestamp, the inner T-flag, on either arm.
     #[cfg(feature = "storage-profile")]
     pub timestamp: Option<crate::reply_stage::TimestampParts<'a>>,
@@ -410,7 +430,11 @@ impl<'a> AnswerParts<'a> {
 
     /// A Put of `payload` under the query's own key.
     pub const fn put(payload: &'a [u8]) -> Self {
-        Self::bare(None, PartsBody::Put(payload), true)
+        Self::bare(
+            None,
+            PartsBody::Put(crate::byte_run::RunRef::of(payload)),
+            true,
+        )
     }
 
     /// A Del under the query's own key.
@@ -421,7 +445,11 @@ impl<'a> AnswerParts<'a> {
     /// A Put of `payload` under the concrete `key`: what a queryable answering a wildcard query
     /// gives for each key it holds, as zenoh's storage does per matching key.
     pub const fn keyed(key: &'a str, payload: &'a [u8]) -> Self {
-        Self::bare(Some(key), PartsBody::Put(payload), true)
+        Self::bare(
+            Some(key),
+            PartsBody::Put(crate::byte_run::RunRef::of(payload)),
+            true,
+        )
     }
 
     /// A Del under the concrete `key`: the retraction of one key in answer to a wildcard query.
@@ -452,7 +480,11 @@ impl<'a> AnswerParts<'a> {
         #[cfg(not(feature = "storage-profile"))]
         {
             let _ = (packed_id, schema);
-            Self::bare(Some(key), PartsBody::Put(payload), false)
+            Self::bare(
+                Some(key),
+                PartsBody::Put(crate::byte_run::RunRef::of(payload)),
+                false,
+            )
         }
     }
 
@@ -465,8 +497,12 @@ impl<'a> AnswerParts<'a> {
         encoding: Option<crate::reply_stage::EncodingParts<'a>>,
     ) -> Self {
         Self {
-            encoding,
-            ..Self::bare(Some(key), PartsBody::Put(payload), false)
+            encoding: crate::reply_stage::ReplyEncoding::of_some(encoding),
+            ..Self::bare(
+                Some(key),
+                PartsBody::Put(crate::byte_run::RunRef::of(payload)),
+                false,
+            )
         }
     }
 
@@ -481,9 +517,13 @@ impl<'a> AnswerParts<'a> {
         timestamp: crate::reply_stage::TimestampParts<'a>,
     ) -> Self {
         Self {
-            encoding,
+            encoding: crate::reply_stage::ReplyEncoding::of_some(encoding),
             timestamp: Some(timestamp),
-            ..Self::bare(Some(key), PartsBody::Put(payload), false)
+            ..Self::bare(
+                Some(key),
+                PartsBody::Put(crate::byte_run::RunRef::of(payload)),
+                false,
+            )
         }
     }
 
@@ -498,9 +538,13 @@ impl<'a> AnswerParts<'a> {
         attachment: &'a [u8],
     ) -> Self {
         Self {
-            encoding,
-            attachment: Some(attachment),
-            ..Self::bare(Some(key), PartsBody::Put(payload), false)
+            encoding: crate::reply_stage::ReplyEncoding::of_some(encoding),
+            attachment: Some(crate::byte_run::RunRef::of(attachment)),
+            ..Self::bare(
+                Some(key),
+                PartsBody::Put(crate::byte_run::RunRef::of(payload)),
+                false,
+            )
         }
     }
 
@@ -515,10 +559,14 @@ impl<'a> AnswerParts<'a> {
         source_info: Option<&'a crate::sample::SourceInfo>,
     ) -> Self {
         Self {
-            encoding,
+            encoding: crate::reply_stage::ReplyEncoding::of_some(encoding),
             timestamp: Some(timestamp),
             source_info,
-            ..Self::bare(Some(key), PartsBody::Put(payload), false)
+            ..Self::bare(
+                Some(key),
+                PartsBody::Put(crate::byte_run::RunRef::of(payload)),
+                false,
+            )
         }
     }
 
@@ -551,15 +599,27 @@ impl<'a> AnswerParts<'a> {
     /// names one.
     #[cfg(feature = "alloc")]
     pub fn keyed_meta(key: &'a str, payload: &'a [u8], meta: ReplyMeta<'a>) -> Self {
+        Self::keyed_meta_run(key, crate::byte_run::RunRef::of(payload), meta)
+    }
+
+    /// [`Self::keyed_meta`] of a payload in whichever form it lies: one slice, or a run its
+    /// holder walks, staged as it lies so nothing copies it together.
+    #[cfg(feature = "alloc")]
+    // Out of line: a cache's answer and a query's reply lay their parts through this one body.
+    #[inline(never)]
+    pub fn keyed_meta_run(
+        key: &'a str,
+        payload: crate::byte_run::RunRef<'a>,
+        meta: ReplyMeta<'a>,
+    ) -> Self {
+        let body = PartsBody::Put(payload);
         // A payload that is a buffer of shared memory is staged as the buffer: the copy of its
         // bytes is what the descriptor exists to avoid.
         #[cfg(feature = "transport-shm")]
         let body = match meta.shared {
             Some(shared) => PartsBody::Shared(shared),
-            None => PartsBody::Put(payload),
+            None => body,
         };
-        #[cfg(not(feature = "transport-shm"))]
-        let body = PartsBody::Put(payload);
         Self {
             encoding: meta.encoding,
             timestamp: meta.timestamp.map(crate::reply_stage::TimestampParts::of),
@@ -963,12 +1023,13 @@ mod tests {
     #[cfg(feature = "storage-profile")]
     #[test]
     fn an_answer_carries_the_metadata_its_constructor_names_and_no_other() {
-        use crate::reply_stage::{EncodingParts, TimestampParts};
+        use crate::byte_run::RunRef;
+        use crate::reply_stage::{EncodingParts, ReplyEncoding, TimestampParts};
         type Meta<'a> = (
-            Option<EncodingParts<'a>>,
+            Option<ReplyEncoding<'a>>,
             Option<TimestampParts<'a>>,
             Option<(u32, u32)>,
-            Option<&'a [u8]>,
+            Option<RunRef<'a>>,
         );
         fn meta<'a>(parts: &AnswerParts<'a>) -> Meta<'a> {
             assert!(
@@ -987,6 +1048,7 @@ mod tests {
             packed_id: 9,
             schema: Some(b"s"),
         };
+        let enc = ReplyEncoding::of(enc);
         let ts = TimestampParts {
             time: 5,
             zid: &[1, 2],
@@ -997,16 +1059,31 @@ mod tests {
             (Some(enc), None, None, None)
         );
         assert_eq!(
-            meta(&AnswerParts::keyed_encoded("k", b"v", Some(enc))),
+            meta(&AnswerParts::keyed_encoded(
+                "k",
+                b"v",
+                Some(EncodingParts {
+                    packed_id: 9,
+                    schema: Some(b"s"),
+                })
+            )),
             (Some(enc), None, None, None)
         );
         assert_eq!(
-            meta(&AnswerParts::keyed_stamped("k", b"v", Some(enc), ts)),
+            meta(&AnswerParts::keyed_stamped(
+                "k",
+                b"v",
+                Some(EncodingParts {
+                    packed_id: 9,
+                    schema: Some(b"s"),
+                }),
+                ts
+            )),
             (Some(enc), Some(ts), None, None)
         );
         assert_eq!(
             meta(&AnswerParts::keyed_attached("k", b"v", None, b"a")),
-            (None, None, None, Some(&b"a"[..]))
+            (None, None, None, Some(RunRef::from(&b"a"[..])))
         );
         assert_eq!(
             meta(&AnswerParts::keyed_sourced("k", b"v", None, ts, Some(&si))),
@@ -1048,7 +1125,11 @@ mod tests {
             zid: &[1, 2],
         };
         let put = AnswerParts::keyed_meta("k", b"v", meta);
-        assert!(matches!(put.body, PartsBody::Put(b"v")));
+        let (enc, attached) = (
+            crate::reply_stage::ReplyEncoding::of(enc),
+            crate::byte_run::RunRef::from(&b"a"[..]),
+        );
+        assert_eq!(put.body.bytes(), Some(&b"v"[..]));
         assert_eq!(
             (
                 put.key,
@@ -1057,13 +1138,7 @@ mod tests {
                 put.attachment,
                 put.qos
             ),
-            (
-                Some("k"),
-                Some(enc),
-                Some(stamp),
-                Some(&b"a"[..]),
-                Some(qos)
-            )
+            (Some("k"), Some(enc), Some(stamp), Some(attached), Some(qos))
         );
         let del = AnswerParts::keyed_del_meta("k", meta);
         assert!(matches!(del.body, PartsBody::Del));
@@ -1075,12 +1150,19 @@ mod tests {
                 del.attachment,
                 del.qos
             ),
-            (Some("k"), None, Some(stamp), Some(&b"a"[..]), Some(qos))
+            (Some("k"), None, Some(stamp), Some(attached), Some(qos))
         );
         assert!(!put.auto_stamp && !del.auto_stamp);
         // An owned hint reads as the same parts an answer carries.
-        let hint = enc.to_hint();
-        assert_eq!(crate::sample::EncodingRef::from(&hint), enc);
+        let hint = crate::sample::EncodingRef {
+            packed_id: 9,
+            schema: None,
+        }
+        .to_hint();
+        assert_eq!(
+            crate::reply_stage::ReplyEncoding::of(crate::sample::EncodingRef::from(&hint)),
+            enc
+        );
         assert_eq!(TimestampParts::from(&ts), stamp);
     }
 

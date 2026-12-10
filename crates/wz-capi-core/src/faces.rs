@@ -8209,7 +8209,7 @@ impl SharedSession {
     }
 
     /// What write filter `id` counts, the literal it is matched on and whose declarations count
-    /// ([`filter_counts`]), as it was declared; `None` when no filter is `id`.
+    /// (`filter_counts`), as it was declared; `None` when no filter is `id`.
     pub fn write_filter_facts(&self, id: FilterId) -> Option<(FilterPlane, String, Locality)> {
         let guard = self.lock();
         let entry = guard.filters.iter().find(|e| e.id == id)?;

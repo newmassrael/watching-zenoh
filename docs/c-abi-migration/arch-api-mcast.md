@@ -53,7 +53,7 @@ by their names; their lines are the read slot's and the face table's as much as 
   no step is written for it before a design of the walk's jobs against zenoh-pico's.
 - **Rows D's turn and E's send are the lanes that own them.** The look, the step and the row's
   places are the form a row of the face table replaces (`feat-mcast.md` 8.5, R5 of
-  `peer-rows.md`); the send is F7 and D2 (`mcast-tx1.md` section 9).
+  `docs/size/steps/peer-rows.md`); the send is F7 and D2 (`mcast-tx1.md` section 9).
 
 ## 3. Steps
 
@@ -62,7 +62,7 @@ by their names; their lines are the read slot's and the face table's as much as 
 | MC-1 | the group's halves built where the session keeps them: the joiner writes the transport into the row's link cell and the receive half into the read slot's place, so neither crosses `open_group`'s return, the join's frame or `GroupRow::place`'s by value (F5's rest) | D, A | -1,000 to -2,000 (est.: the 2,400 B of the moving lines, less what the writes in place keep) |
 | MC-2 | AD-3, the group's open (`arch-api-driver.md` 2) | A | none before its design |
 | MC-3 | the walk of a datagram against zenoh-pico's, job by job (a reading of `GroupStep::read_one` and `settle` by line first) | B | none before that reading |
-| (R5) | the look, the step and the row's places as a row of the face table | D | `peer-rows.md`'s |
+| (R5) | the look, the step and the row's places as a row of the face table | D | `docs/size/steps/peer-rows.md`'s |
 | (F7, D2) | the group's send through the links' writer | E | `mcast-tx1.md` 9's |
 
 MC-1 is first: it is the only part of the excess the lines name as a move rather than as work.

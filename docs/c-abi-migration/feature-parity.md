@@ -78,7 +78,7 @@ row and its steps F1 to F9 took out the form that had no ruling. The rows below 
 | **M16** | a link's peer's Interest answered, in a build that joins groups | none on unicast (`src/session/interest.c` @ `// Nothing to do on unicast`) | `settle_faces`' links 353 and M15's rows; it is the release behaviour `interest-answer` (`feat-peer.md` W4), which the twin's profile leaves off, turned on again in the twin by `wz-capi-coop`'s `group = ["interest-answer", ...]` and `wz-session-core`'s `session-multicast = [..., "interest-answer"]` | **no ruling, and against D-API-1: step FP-M1a** (section 8) |
 
 What is left of the feature's excess beside M15 and M16 is form, each with its lane:
-`Core::join_group` (F5's rest, then `peer-rows.md` R5), the second transmit pipeline
+`Core::join_group` (F5's rest, then `docs/size/steps/peer-rows.md` R5), the second transmit pipeline
 (`feat-mcast.md` F7, the group-link-writer lane), the stage's cells (F8b), and the group's rows in
 the face table (R5).
 

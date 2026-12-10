@@ -8,14 +8,23 @@
 # and judged by scripts/host-bench/mcu_speed.py's gate against deploy/pico_perf_ceiling_mcu.json.
 #
 #   scripts/mcu-speed.sh [--board mps2/an385] [--qemu-machine mps2-an385] [--reps 3] [--sizes 8,64,1024]
-#                        [--no-build] [-- <more options of mcu_speed.py run>]
-#   scripts/mcu-speed.sh --images-only [--arms P,W] [--board mps2/an385]
+#                        [--zephyr-queue none|apply] [--no-build] [-- <more options of mcu_speed.py run>]
+#   scripts/mcu-speed.sh --images-only [--arms P,W] [--board mps2/an385] [--zephyr-queue none|apply]
 #
 # It builds what it runs into target/mcu-speed under the artifact root: the four images (west), and the
 # host probe (scripts/host-bench/perf_probe.c against zenoh-pico from a copy of vendor/zenoh-pico, so the
 # submodule is only read). With --no-build it runs what is there. With --images-only it builds the images
 # of the arms --arms names (both by default), in both threading arms, and runs nothing: Layer Qzp of
 # scripts/run-ci.sh builds arm W this way, so the lane and the matrix build the image one way.
+#
+# THE ZEPHYR TREE. The images are built from one of two trees, which --zephyr-queue names: `none`
+# (the default), the workspace's tree as provisioned, the pin; or `apply`, the pin with the patch queue
+# of deploy/zephyr-patches, a tree of its own under WZ_ZEPHYR_QUEUE_HOME (default
+# ~/.cache/wz/zephyr-queue) named by the queue's digest and built from the workspace's tree, which it
+# only reads (scripts/lib/zephyr_patch_queue.py --materialize). Both build against the workspace's
+# modules, named to CMake (ZEPHYR_MODULES, WEST_TOPDIR) so the two differ in the tree alone; every
+# image is held to that module set, and the run records the tree (`zephyr` in mcu-speed.json, with the
+# queue's digest) and the set (`zephyr_modules`, with its digest).
 #
 # What it needs: the Zephyr workspace (WZ_ZEPHYR_VENV and WZ_ZEPHYR_BASE, by default under
 # ~/zephyrproject), qemu-system-arm, cmake and cc for the host probe, and a zenohd (WZ_ZENOHD_BIN, by
@@ -38,6 +47,7 @@ sizes="8,64,1024"
 build=1
 images_only=0
 arms="P,W"
+zephyr_queue=""
 extra=()
 while (($# > 0)); do
     case "$1" in
@@ -67,6 +77,10 @@ while (($# > 0)); do
             ;;
         --arms)
             arms="${2:?--arms is a comma list of P and W}"
+            shift 2
+            ;;
+        --zephyr-queue)
+            zephyr_queue="${2:?--zephyr-queue is none or apply}"
             shift 2
             ;;
         --)
@@ -101,6 +115,11 @@ if ((images_only)); then
 elif [[ "$arms" != "P,W" ]]; then
     refuse "--arms is for --images-only: a run compares both arms"
 fi
+case "$zephyr_queue" in
+    none | apply) ((build)) || refuse "--zephyr-queue chooses the tree images are built from; --no-build builds none" ;;
+    "") zephyr_queue=none ;;
+    *) refuse "--zephyr-queue is none or apply, not $zephyr_queue" ;;
+esac
 
 venv="${WZ_ZEPHYR_VENV:-$HOME/zephyrproject/.venv}"
 zephyr_base="${WZ_ZEPHYR_BASE:-$HOME/zephyrproject/zephyr}"
@@ -115,9 +134,40 @@ logs="$out/logs"
 command -v python3 >/dev/null 2>&1 || refuse "python3 is not on PATH"
 if ((!images_only)); then
     command -v qemu-system-arm >/dev/null 2>&1 || refuse "qemu-system-arm is not on PATH"
+    # The router at the pin is the zenohd test fixture (scripts/lib/fixtures.toml): taken from the
+    # machine's oracle store, which every worktree shares, or built into it once.
+    if [[ -z "${WZ_ZENOHD_BIN:-}" ]]; then
+        python3 "$ROOT/scripts/lib/fixtures.py" ensure zenohd >/dev/null \
+            || refuse "the zenohd fixture could not be made (its reason is above)"
+    fi
     [[ -x "$zenohd" ]] || refuse "no zenohd at $zenohd (WZ_ZENOHD_BIN names another)"
 fi
 mkdir -p "$images" "$out/bin" "$logs" || refuse "$out cannot be made"
+
+# check_modules <arm> <threads> <build dir>: the modules CMake resolved for the image are the shared
+# workspace's (each one of ZEPHYR_MODULES, none found through the tree under test) besides the
+# program's own (arm P's zenoh-pico, under this checkout), and the workspace's are the same for every
+# image of the build; they are kept as images/zephyr-modules, which the run records, so the two
+# trees' runs are read against one module set.
+check_modules() {
+    local arm="$1" threads="$2" resolved="$3/zephyr_modules.txt" set="$logs/modules-$1-$2.txt" path
+    [[ -f "$resolved" ]] || refuse "the image of arm $arm ($threads) left no module list ($resolved)"
+    : >"$set"
+    while read -r path; do
+        if [[ ";$zephyr_modules;" == *";$path;"* ]]; then
+            echo "$path" >>"$set"
+        elif [[ "$path" != "$ROOT"/* ]]; then
+            refuse "the image of arm $arm ($threads) was built with $path, a module the workspace does not list"
+        fi
+    done < <(sed -E 's/^"[^"]*":"([^"]*)":.*$/\1/' "$resolved" | LC_ALL=C sort)
+    [[ -s "$set" ]] || refuse "the image of arm $arm ($threads) was built with none of the workspace's modules"
+    if [[ -f "$images/zephyr-modules" ]]; then
+        cmp -s "$set" "$images/zephyr-modules" \
+            || refuse "the image of arm $arm ($threads) was built with other modules than the first image ($set)"
+    else
+        cp "$set" "$images/zephyr-modules" || refuse "$images/zephyr-modules cannot be written"
+    fi
+}
 
 # build_image <arm> <threads>: the image of one arm and threading arm, built from nothing, its ELF kept
 # under the name the run looks for.
@@ -128,12 +178,16 @@ build_image() {
         # shellcheck source=/dev/null  # the Zephyr workspace's own venv
         source "$venv/bin/activate"
         export ZEPHYR_BASE="$zephyr_base"
-        west build -p always -b "$board" -d "$dir" "$ROOT/deploy/zephyr-mcu-speed" -- \
+        # west runs in the workspace for its commands; the tree is named to it and to CMake.
+        cd "$west_topdir" || exit 1
+        west -z "$zephyr_base" build -p always -b "$board" -d "$dir" "$ROOT/deploy/zephyr-mcu-speed" -- \
+            -DWEST_TOPDIR="$west_topdir" -DZEPHYR_MODULES="$zephyr_modules" \
             -DWZ_MCU_SPEED_ARM="$arm" -DWZ_MCU_SPEED_THREADS="$threads"
     ) >"$log" 2>&1; then
         tail -n 60 "$log" >&2
         refuse "the image of arm $arm ($threads) did not build (see $log)"
     fi
+    check_modules "$arm" "$threads" "$dir"
     cp "$dir/zephyr/zephyr.elf" "$images/$arm-$threads.elf" || refuse "the image of arm $arm ($threads) has no ELF"
     # Arm W's frames and its chain under `z_open` are held to the main stack (row zephyr-mcu-speed-w of
     # scripts/lib/stack_frame_gate.py): an image that would overflow it at the open is refused here,
@@ -196,6 +250,26 @@ if ((build)); then
     # The physical path: Zephyr writes linker snippets relative to the tree, and a path through a link
     # resolves them wrong (the reason is written at _qz_toolchain in scripts/run-ci.sh).
     zephyr_base="$(cd "$zephyr_base" && pwd -P)"
+    # The workspace and its modules, read from the provisioned tree whichever tree builds.
+    west_topdir="$(cd "$zephyr_base" && "$venv/bin/west" topdir 2>/dev/null)" \
+        || refuse "the Zephyr tree at $zephyr_base is not in a west workspace"
+    west_topdir="$(cd "$west_topdir" && pwd -P)"
+    zephyr_modules=""
+    while read -r name path; do
+        [[ "$name" == manifest ]] || zephyr_modules+="${zephyr_modules:+;}$path"
+    done < <(cd "$west_topdir" && "$venv/bin/west" list -f '{name} {abspath}')
+    [[ -n "$zephyr_modules" ]] || refuse "the west workspace at $west_topdir lists no module"
+    if [[ "$zephyr_queue" == apply ]]; then
+        zephyr_base="$(python3 "$ROOT/scripts/lib/zephyr_patch_queue.py" --materialize "$zephyr_base" \
+            "${WZ_ZEPHYR_QUEUE_HOME:-$HOME/.cache/wz/zephyr-queue}")" \
+            || refuse "the pin with the patch queue could not be made (above)"
+    fi
+    # What the images are built from, against the pin and its patch queue: a run records it, so a cell
+    # lost to a defect the queue fixes is read as a tree without the fix.
+    python3 "$ROOT/scripts/lib/zephyr_patch_queue.py" --describe "$zephyr_base" >"$images/zephyr-tree" \
+        || refuse "the Zephyr tree at $zephyr_base cannot be described against the pin"
+    echo "mcu-speed: zephyr $(cat "$images/zephyr-tree")"
+    rm -f "$images/zephyr-modules"
     ((images_only)) || build_peer
     for arm in "${build_arms[@]}"; do
         for threads in st mt; do
@@ -210,7 +284,8 @@ fi
 
 run="$out/runs/$(date -u +%Y%m%dT%H%M%S)"
 args=(run --images "$images" --peer "$peer" --pacer "$pacer" --zenohd "$zenohd" --run "$run" --board "$board"
-    --reps "$reps" --sizes "$sizes")
+    --reps "$reps" --sizes "$sizes" --zephyr-tree "$(cat "$images/zephyr-tree" 2>/dev/null || echo "not recorded")"
+    --zephyr-modules "$images/zephyr-modules")
 [[ -n "$machine" ]] && args+=(--qemu-machine "$machine")
 if ! python3 "$ROOT/scripts/host-bench/mcu_speed.py" "${args[@]}" ${extra[@]+"${extra[@]}"}; then
     refuse "the run did not finish (above)"

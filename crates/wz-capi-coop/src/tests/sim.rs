@@ -141,11 +141,54 @@ pub(super) const SEEDS: [u64; 8] = [
     u64::MAX,
 ];
 
-/// Run `test` under each of [`SEEDS`] in order. The first seed it fails under fails the test,
-/// that seed named in the message: a run of one seed is a function of it, so the seed is all a
-/// failure needs to be had again.
+/// The variable that names seeds a run takes beside [`SEEDS`] (`docs/design/flake-zero.md`,
+/// 5.2): the nightly lane names seeds drawn from the tree, and the value a red prints replays it.
+pub(super) const SEEDS_VARIABLE: &str = "WZ_SIM_SEEDS";
+
+/// The seeds a test of the world runs under: [`SEEDS`], then each seed `named` lists (decimal,
+/// or hexadecimal after `0x`, separated by commas or white space) in its order. A list that does
+/// not read is refused, not run as [`SEEDS`] alone: a lane that named seeds would otherwise pass on
+/// the fixed ones and report seeds it never ran.
+fn seeds_of(named: Option<&str>) -> Result<Vec<u64>, String> {
+    let mut seeds = SEEDS.to_vec();
+    let words = named
+        .unwrap_or_default()
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|word| !word.is_empty());
+    for word in words {
+        let read = match word.strip_prefix("0x").or_else(|| word.strip_prefix("0X")) {
+            Some(hex) => u64::from_str_radix(hex, 16),
+            None => word.parse::<u64>(),
+        };
+        seeds.push(read.map_err(|why| format!("`{word}` is not a seed ({why})"))?);
+    }
+    Ok(seeds)
+}
+
+/// The seeds of this run: [`seeds_of`] what [`SEEDS_VARIABLE`] holds, read once for the process
+/// and handed to every world as a value, so no test reads the environment. A value that does not
+/// read fails each test that asks, naming the variable.
+fn run_seeds() -> &'static [u64] {
+    static RUN: std::sync::OnceLock<Result<Vec<u64>, String>> = std::sync::OnceLock::new();
+    let read = RUN.get_or_init(|| {
+        let named = std::env::var_os(SEEDS_VARIABLE);
+        match named.as_deref().map(std::ffi::OsStr::to_str) {
+            None => seeds_of(None),
+            Some(Some(text)) => seeds_of(Some(text)),
+            Some(None) => Err("the value is not UTF-8".to_string()),
+        }
+    });
+    match read {
+        Ok(seeds) => seeds,
+        Err(why) => panic!("{SEEDS_VARIABLE}: {why}"),
+    }
+}
+
+/// Run `test` under each seed of the run ([`run_seeds`]) in order. The first seed it fails under
+/// fails the test, that seed named in the message: a run of one seed is a function of it, so the
+/// seed is all a failure needs to be had again.
 pub(super) fn each_seed(test: impl Fn(u64)) {
-    for seed in SEEDS {
+    for &seed in run_seeds() {
         if let Err(failure) = std::panic::catch_unwind(AssertUnwindSafe(|| test(seed))) {
             let said = failure
                 .downcast_ref::<String>()
@@ -2297,14 +2340,26 @@ impl Sim {
     /// engine's own over the world's sockets, lending its session [`ROUTER_TX_SLOTS`] slots of its
     /// batch as the host's stand-in's links do (`router_links`).
     pub(super) fn tcp_stand_in(&self, at: SocketAddr, zid: u8, catch_all: CatchAll) -> StandIn {
-        let batch = usize::from(super::params(WhatAmI::Router, zid).batch_size);
+        self.tcp_stand_in_announcing(at, zid, WhatAmI::Router, catch_all)
+    }
+
+    /// [`Self::tcp_stand_in`], announcing itself as `whatami`: a peer listening where the session
+    /// dials it, as a router does not.
+    pub(super) fn tcp_stand_in_announcing(
+        &self,
+        at: SocketAddr,
+        zid: u8,
+        whatami: WhatAmI,
+        catch_all: CatchAll,
+    ) -> StandIn {
+        let batch = usize::from(super::params(whatami, zid).batch_size);
         let listener = IpLinks::<SimUdpSocket, SimTcpDial>::new(at.ip(), SimTcpDial::on(at.ip()))
             .with_tx_buffers(ROUTER_TX_SLOTS, batch)
             .open_listener(Locator::tcp(at))
             .expect("the stand-in's port is free");
         let listening = StandInListening {
             listener,
-            node: stand_in_node(zid, WhatAmI::Router, catch_all),
+            node: stand_in_node(zid, whatami, catch_all),
             entropy: SeededEntropy(self.seed ^ STAND_IN_STREAM),
             clock: self.clock(),
         };
@@ -4384,9 +4439,47 @@ fn schedule_of(seed: u64) -> (Vec<bool>, Vec<u8>) {
     (turns, arrived)
 }
 
+/// A run takes [`SEEDS`] and then the seeds its variable names, in their order, decimal or
+/// hexadecimal, between commas or white space; a value with no seed adds none. Turned red by a
+/// list that drops a named seed, reads one in another base or reorders them.
+#[test]
+fn a_run_takes_the_fixed_seeds_and_then_the_ones_it_names() {
+    assert_eq!(seeds_of(None), Ok(SEEDS.to_vec()), "CONTROL: none named");
+    assert_eq!(
+        seeds_of(Some("")),
+        Ok(SEEDS.to_vec()),
+        "CONTROL: an empty value"
+    );
+    let mut named = SEEDS.to_vec();
+    named.extend([0x10, 7, 0xff, u64::MAX]);
+    assert_eq!(
+        seeds_of(Some("0x10, 7\n0XfF 18446744073709551615")),
+        Ok(named)
+    );
+}
+
+/// A named seed that does not read refuses the whole list, naming the word: a lane that asked for
+/// seeds is not run on the fixed ones alone. Turned red by a word skipped, or a seed past 64 bits
+/// cut to fit.
+#[test]
+fn a_named_seed_that_does_not_read_refuses_the_list() {
+    for (value, word) in [
+        ("0x10,seven", "seven"),
+        ("18446744073709551616", "18446744073709551616"),
+        ("0x", "0x"),
+        ("-1", "-1"),
+    ] {
+        let refused = seeds_of(Some(value)).expect_err(value);
+        assert!(
+            refused.contains(&format!("`{word}`")),
+            "{value}: the refusal names the word: {refused}"
+        );
+    }
+}
+
 /// The seed decides the schedule, and the same seed the same schedule: which waits turn the world,
 /// and on a network that disorders the order of the datagrams queued at one end and the ones lost.
-/// Over the fixed seeds the schedule is no constant: some wait passes without a turn, some datagram
+/// Over the seeds of the run (the fixed ones, and those it names) the schedule is no constant: some wait passes without a turn, some datagram
 /// overtakes one sent before it, and some is lost, while no wait in more than
 /// [`MOST_DEFERRED_WAITS`] + 1 passes without one. Turned red by a schedule drawn from anything but
 /// the seed, and by a network that disorders nothing.
@@ -4395,7 +4488,7 @@ fn the_seed_decides_the_schedule_and_the_same_seed_the_same_one() {
     let mut deferred = false;
     let mut overtaken = false;
     let mut lost = false;
-    for seed in SEEDS {
+    for &seed in run_seeds() {
         let (turns, arrived) = schedule_of(seed);
         assert_eq!(
             (turns.clone(), arrived.clone()),

@@ -57,7 +57,7 @@
 //!
 //! `no_std` with `alloc` outside its tests, on a host (`os-host`) and on an MCU (`os-zephyr`), so
 //! that the pico C ABI is one crate on both (`docs/upstream-parity.md` section 5a): a C library has
-//! no `std` form (`docs/win-budget/std-heap.md`, S1). What the ABI layer asks of an operating
+//! no `std` form (`docs/size/win-budget/std-heap.md`, S1). What the ABI layer asks of an operating
 //! system beyond `alloc` (a mutex, a condition variable, the calling thread's identity) is the
 //! engine port's `os`, made of the host's own calls; what the platform exports hand to the system
 //! is the host layer of this build (`os`), which reads the PEM files of a `tls/` link too.
@@ -559,6 +559,10 @@ pub mod get;
 // plane.
 #[cfg(feature = "query")]
 pub mod get_end;
+// What became of each send of a get, link by link, in an array the program owns (the report of
+// `zext_get`'s options).
+#[cfg(feature = "query")]
+pub mod link_report;
 // The node a get is addressed to by its zenoh id (`zext_get`'s destination), refused while the
 // session's `targeted-query` policy is off.
 #[cfg(feature = "query")]

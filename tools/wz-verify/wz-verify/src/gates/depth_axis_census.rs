@@ -243,7 +243,7 @@ fn run(cx: &Context) -> Result<Report, String> {
     let corpus = cx.corpus().map_err(|e| e.to_string())?;
     let reasons = partial_atoms(corpus)?;
     let paths: Vec<String> = corpus.entries().keys().cloned().collect();
-    let graph = atom_test_graph::graph(cx, None)?;
+    let graph = atom_test_graph::graph(cx, &atom_test_graph::catalog(corpus)?)?;
     let reach = reach_partition(&reasons, &graph);
     let audit = citation_audit(&reasons, &paths, corpus);
     let mut findings = audit.findings.clone();

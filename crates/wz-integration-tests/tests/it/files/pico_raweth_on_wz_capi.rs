@@ -19,12 +19,12 @@
 //!
 //! ## The privilege
 //!
-//! Each program runs under `sudo -n`, as upstream's scenario runs it, and nothing else does:
-//! the harness itself stays unprivileged. A host without non-interactive sudo cannot run the
-//! legs, and each says so and returns; Layer M runs them only after probing for it, and fails
-//! instead under `WZ_M_REQUIRE`. Inside the namespace sandbox of `scripts/lib/netns-topology.sh`
-//! (`WZ_NETNS_SANDBOX=1`) the process holds `CAP_NET_RAW` itself, so the programs run as they
-//! are, and `lo` is the sandbox's own.
+//! Each leg enters the `multicast-loopback` network first (`enter_network`), so its frames are
+//! on a `lo` of its own stack and on no host's. The stack holds the privilege a raw socket
+//! needs: in the bwrap sandbox (`WZ_NETNS_SANDBOX=1`) the process holds `CAP_NET_RAW` itself and
+//! the programs run as they are; where the stack is a namespace made with `sudo -n`, each program
+//! runs under `sudo -n`, as upstream's scenario runs it, and the harness stays unprivileged. A
+//! host that can make neither fails the leg with the reason, never skips it.
 //!
 //! ## The reference, and its two patches
 //!
@@ -47,7 +47,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
     compile_pico_example_against_wz_capi_in, graceful_terminate, netns_sandboxed, read_captured,
     wait_for_substring, zenoh_pico_reth_cli_binary, ChildGuard, PicoHeaderArm,
@@ -70,36 +69,6 @@ const SCENARIO_BOUND: Duration = Duration::from_secs(40);
 /// `>> [Subscriber] Received ('demo/example/zenoh-pico-pub': '[   0] Pub from Pico!')`).
 fn received_line(i: usize) -> String {
     format!(">> [Subscriber] Received ('{PUT_KEY}': '[{i:>4}] Pub from Pico!')")
-}
-
-/// Whether this process may run a program as root without a password, which the scenario
-/// needs and a host need not grant. In the namespace sandbox it holds `CAP_NET_RAW` itself.
-fn may_sudo() -> bool {
-    if netns_sandboxed() {
-        return true;
-    }
-    Command::new("sudo")
-        .args(["-n", "true"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .output_bounded()
-        .map(|out| out.status.success())
-        .unwrap_or(false)
-}
-
-/// `true` when the legs can run; otherwise a loud note, and a panic when Layer M armed the
-/// requirement.
-fn privileged_or_note() -> bool {
-    if may_sudo() {
-        return true;
-    }
-    let note = "this host has no non-interactive sudo, and a raweth program needs CAP_NET_RAW";
-    if std::env::var_os("WZ_M_REQUIRE").is_some_and(|v| v == "1") {
-        panic!("{note}, but WZ_M_REQUIRE=1 says this job provisions it");
-    }
-    eprintln!("skip: {note}");
-    false
 }
 
 /// The longest a program of a leg may live, whatever the leg does: past it the program is
@@ -235,9 +204,16 @@ fn scenario(sub: (&str, &Path), publisher: (&str, &Path)) {
 /// Upstream's scenario on the real library alone, first.
 // wz-proves: api-compat-pico pico->wz partial
 #[test]
-#[ignore = "opens raw Ethernet sockets on lo under sudo; run by run-ci Layer M"]
+#[ignore = "opens raw Ethernet sockets on lo in a network stack of its own; Layer M runs via --ignored"]
 fn upstream_zsub_on_wz_hears_the_real_pico_zpub_on_a_raweth_multicast_group() {
-    if !privileged_or_note() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            upstream_zsub_on_wz_hears_the_real_pico_zpub_on_a_raweth_multicast_group
+        ),
+        &[wz_codegen_build::ZENOH_PICO_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
         return;
     }
     let dir = tempfile::tempdir().expect("tempdir for the compiled example");
@@ -262,9 +238,16 @@ fn upstream_zsub_on_wz_hears_the_real_pico_zpub_on_a_raweth_multicast_group() {
 /// Upstream's scenario on the real library alone, first.
 // wz-proves: api-compat-pico wz->pico partial
 #[test]
-#[ignore = "opens raw Ethernet sockets on lo under sudo; run by run-ci Layer M"]
+#[ignore = "opens raw Ethernet sockets on lo in a network stack of its own; Layer M runs via --ignored"]
 fn the_real_pico_zsub_hears_upstream_zpub_on_wz_on_a_raweth_multicast_group() {
-    if !privileged_or_note() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            the_real_pico_zsub_hears_upstream_zpub_on_wz_on_a_raweth_multicast_group
+        ),
+        &[wz_codegen_build::ZENOH_PICO_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
         return;
     }
     let dir = tempfile::tempdir().expect("tempdir for the compiled example");
@@ -326,9 +309,16 @@ fn zinfo_reports(label: &str, exe: &Path) -> std::collections::BTreeSet<String> 
 /// with the raweth link's MTU and flags.
 // wz-proves: api-compat-pico pico->wz partial
 #[test]
-#[ignore = "opens raw Ethernet sockets on lo under sudo; run by run-ci Layer M"]
+#[ignore = "opens raw Ethernet sockets on lo in a network stack of its own; Layer M runs via --ignored"]
 fn upstream_zinfo_on_wz_reports_a_raweth_multicast_member_as_the_real_library_does() {
-    if !privileged_or_note() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            upstream_zinfo_on_wz_reports_a_raweth_multicast_member_as_the_real_library_does
+        ),
+        &[wz_codegen_build::ZENOH_PICO_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
         return;
     }
     let dir = tempfile::tempdir().expect("tempdir for the compiled example");

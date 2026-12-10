@@ -93,7 +93,7 @@ pub const NOT_ITS_KEY: &str =
 /// The words a maker or a reader of an identity says of one file it could not make or read.
 ///
 /// One copy for both makers and for the node that reads its identity at start
-/// (`wz_runtime_posix::file`'s refusals answer with these), so a lab reads one sentence for one
+/// (`wz_host_file`'s refusals answer with these), so a lab reads one sentence for one
 /// fault on every kind of machine.
 pub mod file_words {
     /// A file (or anything else) is at the path already, and is left as it is.

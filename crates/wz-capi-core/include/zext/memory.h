@@ -4,8 +4,8 @@
  *
  * zext/memory.h -- where the library's memory lies: fixed pools for its
  * objects, channels in the program's memory, the TLS library's memory, the
- * most memory a session holds, an advanced publisher's history and a session's
- * region.
+ * most memory a session holds, an advanced publisher's history, a session's
+ * region and a scout's window.
  *
  * Part of zext.h, whose opening comment states the rules every declaration
  * here follows; a program includes zext.h after zenoh-pico.h.
@@ -614,11 +614,12 @@ zext_session_get_memory_row(const z_loaned_session_t *session, size_t index,
  * An advanced publisher's cache keeps whole samples (key, payload, encoding,
  * attachment, timestamp, source info, kind) and answers zenoh's cache
  * queries with them on the reply QoS of its cache options. By default it
- * keeps them in its session's ring of cached samples, which every cache of
- * the session shares and which lets the oldest sample of any of them go for
- * a new one. A program can lend a cache bytes of its own instead, sized for
- * that publisher's depth, and choose what a full cache does with a new
- * sample. It can also set the clock one session's history stamps are read
+ * keeps them in its session's cache memory (ADVANCED_CACHE_BYTES), fixed
+ * chunks every cache of the session takes from, each cache a queue of its
+ * own that lets go of its own oldest samples alone, never another cache's.
+ * A program can lend a cache bytes of its own instead, sized for that
+ * publisher's depth, and choose what a full cache does with a new sample.
+ * It can also set the clock one session's history stamps are read
  * from. An advanced subscriber holds the samples its recovery and its history
  * wait for in a span the library keeps for each subscriber
  * (ADVANCED_SUBSCRIBER_PENDING_BYTES); a program can lend one subscriber
@@ -629,19 +630,20 @@ zext_session_get_memory_row(const z_loaned_session_t *session, size_t index,
  * LENT BYTES. A program lends them in the storage member of the options it
  * hands zext_declare_advanced_publisher or zext_declare_advanced_subscriber.
  * storage.bytes NULL lends nothing: the publisher keeps its samples in its
- * session's ring and the subscriber in the library's span, as zenoh-pico's
- * functions do, and every other member of storage is then zero.
+ * session's cache memory and the subscriber in the library's span, as
+ * zenoh-pico's functions do, and every other member of storage is then zero.
  * Lent bytes are on ZEXT_HISTORY_STORAGE_ALIGN, and len is at least what
  * zext_history_storage_size answers for one sample of no bytes (a
- * subscriber's, zext_advanced_subscriber_storage_size); for n samples whose
- * key, payload, encoding schema and attachment take b bytes together, ask
- * the function for (n, b). The library zeroes them and owns them from the
- * function's call until it calls release(bytes, release_context), once, on
- * every path once the options were read: before the function returns when it
- * refuses, and during the publisher's or the subscriber's undeclare otherwise,
- * after any answer or hand-out still reading them finished. release may be
- * NULL. Options the library refuses for their struct_size are not read, and
- * their bytes not released.
+ * subscriber's, zext_advanced_subscriber_storage_size); for n samples of b
+ * bytes each, ask the function for (n, b): a publisher's sample counts its
+ * payload, encoding schema and attachment, a subscriber's its key too. The
+ * library zeroes them and owns them from the function's call until it calls
+ * release(bytes, release_context), once, on every path once the options
+ * were read: before the function returns when it refuses, and during the
+ * publisher's or the subscriber's undeclare otherwise, after any answer or
+ * hand-out still reading them finished. release may be NULL. Options the
+ * library refuses for their struct_size are not read, and their bytes not
+ * released.
  *
  * OVERFLOW. ZEXT_HISTORY_EVICT_OLDEST lets the oldest samples go for a new
  * one, past max_samples or the bytes. ZEXT_HISTORY_REFUSE_NEW keeps every
@@ -677,7 +679,7 @@ typedef struct zext_history_storage_t {
  * zext_advanced_publisher_options_default. */
 typedef struct zext_advanced_publisher_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
-  zext_history_storage_t storage; /* bytes NULL: the session's ring */
+  zext_history_storage_t storage; /* bytes NULL: the session's cache memory */
 } zext_advanced_publisher_options_t;
 
 /* What zext_declare_advanced_subscriber adds to
@@ -701,11 +703,11 @@ typedef struct zext_advanced_subscriber_losses_t {
 #if defined(Z_FEATURE_ADVANCED_PUBLICATION) && \
     Z_FEATURE_ADVANCED_PUBLICATION == 1
 /* The bytes a history of samples samples (one at least) takes when each
- * sample's key, payload, encoding schema and attachment take at most
- * sample_bytes together, in out; the return value is the status alone.
- * Z_OK; ZEXT_ERR_NULL for a NULL out; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a
- * size past the address space, out then 0. Requires:
- * Z_FEATURE_ADVANCED_PUBLICATION. */
+ * sample's payload, encoding schema and attachment take at most sample_bytes
+ * together (the key is not kept: every sample is on the publisher's key), in
+ * out; the return value is the status alone. Z_OK; ZEXT_ERR_NULL for a NULL
+ * out; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a size past the address space, out
+ * then 0. Requires: Z_FEATURE_ADVANCED_PUBLICATION. */
 ZEXT_API z_result_t ZEXT_CALL zext_history_storage_size(size_t samples,
                                                         size_t sample_bytes,
                                                         size_t *out);
@@ -869,6 +871,45 @@ ZEXT_API z_result_t ZEXT_CALL zext_session_region_get_state(
     const void *base, zext_session_region_state_t *out);
 #endif
 
+/* ================================================ a scout's window in the program's memory
+ *
+ * A scout's window, its table of the Hellos it is answered with and the
+ * buffer it reads each datagram into, lies in memory lent for the call alone:
+ * z_scout lays it in its own frame, and zext_scout_in in storage the program
+ * lends. The library keeps no window of its own, so no image carries a
+ * scout's memory past a scout, and two scouts, on two threads or one asked
+ * from inside another's callback, each over memory of its own, wait for
+ * nothing. Present only in a build with the scout-storage capability and
+ * Z_FEATURE_SCOUTING.
+ *
+ * zext_scout_storage_size answers, in out, the bytes a scout of config takes
+ * under the limits its policies resolve to, as z_open resolves them: Z_OK;
+ * ZEXT_ERR_NULL for a NULL config or out; the code z_open answers for a
+ * config whose policies or limits the build refuses. out is 0 on each error.
+ * The config is read, not consumed. Ask the size at run time: the window is
+ * the library's, and a later library may lay it out otherwise.
+ *
+ * zext_scout_in is z_scout with the window laid in the len bytes at storage,
+ * aligned to 16, that the program lends for the call: when it returns,
+ * nothing of the scout is held and the storage is the program's again. It
+ * answers as z_scout does, and ZEXT_ERR_NULL for a NULL storage, Z_EINVAL
+ * for storage not aligned to 16 and ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a len
+ * under what zext_scout_storage_size answers for config, each before
+ * anything is sent or written at storage; config and callback are consumed
+ * as z_scout consumes them.
+ *
+ * Requires: the scout-storage capability and Z_FEATURE_SCOUTING. Since
+ * revision @abi-revision(scout-storage). */
+#if defined(ZEXT_FEATURE_SCOUT_STORAGE) && ZEXT_FEATURE_SCOUT_STORAGE == 1 && \
+    defined(Z_FEATURE_SCOUTING) && Z_FEATURE_SCOUTING == 1
+ZEXT_API z_result_t ZEXT_CALL zext_scout_storage_size(
+    const z_loaned_config_t *config, size_t *out);
+ZEXT_API z_result_t ZEXT_CALL zext_scout_in(z_moved_config_t *config,
+                                            z_moved_closure_hello_t *callback,
+                                            const z_scout_options_t *options,
+                                            void *storage, size_t len);
+#endif /* ZEXT_FEATURE_SCOUT_STORAGE */
+
 /* ================================================ pointer types of the functions */
 
 typedef z_result_t (ZEXT_CALL *zext_pfn_object_pool_storage_size_t)(
@@ -980,6 +1021,16 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_session_region_t)(
     z_loaned_config_t *config, void *base, size_t len);
 typedef z_result_t (ZEXT_CALL *zext_pfn_session_region_get_state_t)(
     const void *base, zext_session_region_state_t *out);
+
+typedef z_result_t (ZEXT_CALL *zext_pfn_scout_storage_size_t)(
+    const z_loaned_config_t *config, size_t *out);
+
+/* The functions that name zenoh-pico's scouting types. */
+#if defined(Z_FEATURE_SCOUTING) && Z_FEATURE_SCOUTING == 1
+typedef z_result_t (ZEXT_CALL *zext_pfn_scout_in_t)(
+    z_moved_config_t *config, z_moved_closure_hello_t *callback,
+    const z_scout_options_t *options, void *storage, size_t len);
+#endif
 
 /* The functions that name zenoh-pico's advanced publication types. */
 #if defined(Z_FEATURE_ADVANCED_PUBLICATION) && \

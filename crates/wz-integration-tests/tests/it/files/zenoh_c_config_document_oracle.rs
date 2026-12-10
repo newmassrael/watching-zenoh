@@ -61,21 +61,6 @@ use wz_integration_tests::common::{
     compile_zenoh_c_example, wz_capi_c_cdylib, zenoh_c_oracle, zenoh_c_shared_library,
 };
 
-/// The oracle, or `None` with a LOUD note naming what to do about it.
-fn oracle_or_note() -> Option<PathBuf> {
-    match zenoh_c_oracle() {
-        Some((include, _libdir, _examples)) => Some(include),
-        None => {
-            eprintln!(
-                "skip: the zenoh-c ORACLE is absent. This leg needs zenoh-c's headers \
-                 and libzenohc.so (default prefix ~/.local, override WZ_ZENOH_C_PREFIX). \
-                 Layer C1cc with WZ_C1CC_REQUIRE=1 fails instead of skipping."
-            );
-            None
-        }
-    }
-}
-
 /// The probe source.
 ///
 /// C rather than a Rust `extern` block, on the sibling oracle's reasoning: the
@@ -742,8 +727,7 @@ fn build_arms(include: &Path, dir: &Path) -> [Arm; 2] {
         )
     });
 
-    let reference =
-        zenoh_c_shared_library().expect("the oracle resolved, so its libzenohc.so is present");
+    let reference = zenoh_c_shared_library();
     let ref_libdir = reference
         .parent()
         .expect("libzenohc.so has a parent")
@@ -789,9 +773,7 @@ fn build_arms(include: &Path, dir: &Path) -> [Arm; 2] {
 #[test]
 #[ignore = "reads the installed zenoh-c oracle; run by run-ci Layer C1cc"]
 fn a_config_document_written_by_either_implementation_is_read_by_the_other() {
-    let Some(include) = oracle_or_note() else {
-        return;
-    };
+    let (include, _, _) = zenoh_c_oracle();
 
     // THE DOOR POPULATION, derived from upstream's header. Done first because
     // everything below only exercises the doors it names, and a set this file
@@ -1108,9 +1090,7 @@ fn a_config_document_written_by_either_implementation_is_read_by_the_other() {
 #[test]
 #[ignore = "reads the installed zenoh-c oracle; run by run-ci Layer C1cc"]
 fn a_refused_config_document_names_the_member_that_was_refused() {
-    let Some(include) = oracle_or_note() else {
-        return;
-    };
+    let (include, _, _) = zenoh_c_oracle();
     let dir = tempfile::tempdir().expect("tempdir for the compiled probes");
     let [wz, reference] = build_arms(&include, dir.path());
 
