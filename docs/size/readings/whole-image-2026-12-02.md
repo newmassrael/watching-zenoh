@@ -209,8 +209,13 @@ took it.
 
 S12's plan (coordinator, 2026-12-10, option (a) then (b)): first a measurement with nothing shipped
 changed, both sides built at the size level, the twin and the client at `opt-level = "s"` and their
-zenoh-pico references at CMake's `MinSizeRel` (`-Os`), beside today's `capi-nostd` (`opt-level =
-3`, fat LTO, the cold crates at `"s"`) and `Release` (`-O3`). The ratio of each pair says what a
+zenoh-pico references at `-Os`, beside today's `capi-nostd` (`opt-level =
+3`, fat LTO, the cold crates at `"s"`) and `Release` (`-O3`). It is
+`capability_cost_gate.py --measure --opt-level s pico-api-coop-nostd pico-client-coop-nostd`. CMake's
+`MinSizeRel` is not the reference's `-Os`: zenoh-pico's CMake at the pin has no branch for it and
+compiles it at `-O0` after that type's flag (`vendor/zenoh-pico/CMakeLists.txt` @
+`if(CMAKE_BUILD_TYPE MATCHES "RELEASE" OR "Release")`), so the gate replaces the `-O3` of its
+Release branch. The ratio of each pair says what a
 build policy is worth on its own. Where the gain is measured, the structural step follows: the cold
 bodies split out of the crates that share them with hot ones, so a crate's level is the level of the
 work it holds. No step drops a cold crate's work.

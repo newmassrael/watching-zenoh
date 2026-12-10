@@ -198,6 +198,10 @@ Usage:
     capability_cost_gate.py --measure [--shards N --shard K | --part P] [ID...]
                                build the same and print what was measured, with each pico
                                case's ceiling row to commit
+    capability_cost_gate.py --measure --opt-level LEVEL ID...
+                               build the named pico cases and their references at another
+                               optimization level (`s`) and print each ratio: what a build
+                               policy is worth, never a row or a budget
     capability_cost_gate.py --one-body [ID...]
                                grade the libraries the size cases' builds left against the
                                one-body table (deploy/one_body.json): each helper's count of
@@ -232,7 +236,7 @@ import tempfile
 import time
 import types
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import wz_config  # noqa: E402  (the one declaration, and its resolver)
@@ -781,6 +785,9 @@ class Case:
     # own bundle like for like; a growth-only ratchet for a library that carries work zenoh-pico has
     # no switch of.
     ceiling_target: str = TARGET_WIN
+    # The optimization level both sides are built at in place of their own (`at_opt_level`), or
+    # None for the level that ships.
+    opt_level: str | None = None
     note: str = field(default="", compare=False)
 
 
@@ -2888,6 +2895,16 @@ def inherits_from(profile: str, base: str, profiles: Mapping[str, Mapping[str, s
     return False
 
 
+# The optimization levels `--opt-level` builds a case at, and the C compiler's like of each.
+OPT_LEVELS: Mapping[str, str] = types.MappingProxyType({"s": "-Os"})
+
+
+def at_opt_level(case: Case, level: str) -> Case:
+    """`case` with both sides built at `level`, under an id of its own, so its builds and its
+    library lie apart from the ones that ship."""
+    return replace(case, id=f"{case.id}-opt-{level}", opt_level=level)
+
+
 def case_target(case: Case) -> pathlib.Path:
     """The target directory a size case builds in, its own (`CASE_TARGETS`)."""
     return CASE_TARGETS / case.id
@@ -2940,6 +2957,9 @@ def case_build(case: Case, env: Mapping[str, str], triple: str | None = None,
         # encoded variable below, which replaces every configured `rustflags` table.
         for path in case.cargo_configs:
             cmd += ["--config", str(CRATES / path)]
+    if case.opt_level is not None:
+        # After the files, as a later `--config` outranks an earlier one's key.
+        cmd += ["--config", f'profile.{case.profile}.opt-level="{case.opt_level}"']
     cmd += capi_library_build.target_args(triple)
     features = feature_list(case)
     if features is not None:
@@ -3213,6 +3233,23 @@ def reference_args(asked: dict[str, int], link: tuple[str, ...] = ()) -> list[st
     return args
 
 
+# The line of zenoh-pico's CMake that sets its Release level on a host. It is a compile option,
+# which CMake writes after the flags of `CFLAGS` and of the build type, so neither moves the
+# level; and the pin's CMake has no branch for `MinSizeRel`, which it compiles at `-O0`
+# (`vendor/zenoh-pico/CMakeLists.txt` @ `if(CMAKE_BUILD_TYPE MATCHES "RELEASE" OR "Release")`).
+PICO_RELEASE_LEVEL = "add_compile_options(-pipe -O3)"
+
+
+def at_reference_level(cmake: str, level: str) -> str:
+    """The text `cmake` of zenoh-pico's CMakeLists.txt with its Release level replaced by the C
+    compiler's like of `level` (`OPT_LEVELS`); a RuntimeError when the text does not set that
+    level as `PICO_RELEASE_LEVEL` writes it, so a pin that moved is never read at its own."""
+    if PICO_RELEASE_LEVEL not in cmake:
+        raise RuntimeError(f"zenoh-pico's CMakeLists.txt holds no `{PICO_RELEASE_LEVEL}`, so its "
+                           f"reference cannot be built at opt-level {level}")
+    return cmake.replace(PICO_RELEASE_LEVEL, PICO_RELEASE_LEVEL.replace("-O3", OPT_LEVELS[level]))
+
+
 @contextlib.contextmanager
 def reference_held(work: pathlib.Path) -> Iterator[None]:
     """Hold the reference directory `work` while it is built or read: two cases of a run can ask
@@ -3278,7 +3315,8 @@ def mbedtls_env(env: Mapping[str, str],
 def pico_reference_tree(asked: dict[str, int], env: Mapping[str, str],
                         link: tuple[str, ...] = (),
                         cflags: tuple[str, ...] = (),
-                        jobs: int | None = None) -> tuple[pathlib.Path, str, str]:
+                        jobs: int | None = None,
+                        opt_level: str | None = None) -> tuple[pathlib.Path, str, str]:
     """Build zenoh-pico with `asked` set, from an export of the pinned submodule (pico's CMake
     writes a header into its source tree, which must not dirty the submodule), in `env` (the
     gate's, `build_env`), unless that build is there already. Returns its directory (`src` the
@@ -3289,7 +3327,7 @@ def pico_reference_tree(asked: dict[str, int], env: Mapping[str, str],
     CMake reads when it first configures the tree and the key holds. `jobs` is how many compilers
     its build runs at once, every core of the host when not given. A build with the TLS link
     finds the provisioned Mbed TLS (`mbedtls_env`), whose version joins its toolchain and so its
-    key."""
+    key. `opt_level` builds it at that level in place of Release's (`at_reference_level`)."""
     if cflags:
         env = {**env, "CFLAGS": " ".join(f for f in (env.get("CFLAGS", ""), *cflags) if f)}
     pin = subprocess.run(["git", "-C", str(PICO_SOURCE), "rev-parse", "HEAD"], capture_output=True,
@@ -3299,7 +3337,8 @@ def pico_reference_tree(asked: dict[str, int], env: Mapping[str, str],
         env, mbedtls = mbedtls_env(env)
         toolchain = f"{toolchain}; Mbed TLS {mbedtls}"
     flags = reference_args(asked, link)
-    work = PICO_BUILDS / reference_key(pin, toolchain, flags, env)
+    keyed = flags if opt_level is None else [*flags, f"opt-level={opt_level}"]
+    work = PICO_BUILDS / reference_key(pin, toolchain, keyed, env)
     lib = work / "build" / "lib" / "libzenohpico.so"
     with reference_held(work):
         if not lib.exists():
@@ -3307,6 +3346,10 @@ def pico_reference_tree(asked: dict[str, int], env: Mapping[str, str],
                                       "HEAD"], capture_output=True, check=True).stdout
             with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
                 tar.extractall(work / "src", filter="data")
+            if opt_level is not None:
+                cmake = work / "src" / "CMakeLists.txt"
+                cmake.write_text(at_reference_level(cmake.read_text(encoding="utf-8"), opt_level),
+                                 encoding="utf-8")
             run_quiet(["cmake", "-S", str(work / "src"), "-B", str(work / "build"),
                        "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=ON",
                        "-DBUILD_EXAMPLES=OFF", "-DBUILD_TESTING=OFF", *flags], env)
@@ -3319,13 +3362,14 @@ def pico_reference_build(asked: dict[str, int], env: Mapping[str, str],
                          prefixes: build_normalization.Prefixes,
                          link: tuple[str, ...] = (),
                          cflags: tuple[str, ...] = (),
-                         jobs: int | None = None) -> Reference:
+                         jobs: int | None = None,
+                         opt_level: str | None = None) -> Reference:
     """zenoh-pico built with `asked` set, compiled with `cflags` and linked with `link` under
-    `env` ([`pico_reference_tree`], `jobs` compilers at once), measured without its debug
-    information (`SHIPPED_PICO` in its directory, as a case is in `build`), and searched for the
+    `env` ([`pico_reference_tree`], `jobs` compilers at once, at `opt_level`), measured without its
+    debug information (`SHIPPED_PICO` in its directory, as a case is in `build`), and searched for the
     build path prefixes `env` maps. The file without debug information is written and read with
     the directory held (`reference_held`), since two cases can share the reference."""
-    work, pin, toolchain = pico_reference_tree(asked, env, link, cflags, jobs)
+    work, pin, toolchain = pico_reference_tree(asked, env, link, cflags, jobs, opt_level)
     lib = work / SHIPPED_PICO
     with reference_held(work):
         lib.parent.mkdir(exist_ok=True)
@@ -3358,7 +3402,7 @@ def case_reference(case: Case, got: Measured, env: Mapping[str, str],
         return None
     asked = wz_config.pico_reference(wz_config.load_decl(), case_features(case))
     link, cflags = reference_build(got.link_args)
-    return pico_reference_build(asked, env, prefixes, link, cflags, jobs)
+    return pico_reference_build(asked, env, prefixes, link, cflags, jobs, case.opt_level)
 
 
 def report_reference(case: Case, got: Measured, ref: Reference | None) -> list[str]:
@@ -3585,11 +3629,18 @@ class Builds:
         return run
 
 
-def cmd_check(measure_only: bool, only: list[str], shard: tuple[int, int] | None = None) -> int:
+def cmd_check(measure_only: bool, only: list[str], shard: tuple[int, int] | None = None,
+              opt_level: str | None = None) -> int:
     unknown = [i for i in only if i not in {c.id for c in CASES} | {c.id for c in STATEMENT_CASES}]
     if unknown:
         print(f"  capability-cost: no such case: {unknown}", file=sys.stderr)
         return 2
+    if opt_level is not None:
+        without = [i for i in only if i not in {c.id for c in CASES if c.package == "wz-capi-pico"}]
+        if without or not only or not measure_only or shard is not None:
+            print(f"  capability-cost: --opt-level measures the pico cases it is given by name, "
+                  f"unsharded (no such reading: {without or 'of none named'})", file=sys.stderr)
+            return 2
     try:
         weights = census_shard_plan.read_weights(CASE_WEIGHTS.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
@@ -3617,7 +3668,8 @@ def cmd_check(measure_only: bool, only: list[str], shard: tuple[int, int] | None
     except ValueError as e:
         print(f"  capability-cost: {e}", file=sys.stderr)
         return 2
-    sized = [case for case in CASES if chosen(case.id)]
+    sized = [case if opt_level is None else at_opt_level(case, opt_level)
+             for case in CASES if chosen(case.id)]
     stating = [case for case in STATEMENT_CASES if chosen(case.id)]
     try:
         limits_of = {case.id: case_limits(case) for case in sized}
@@ -3670,7 +3722,8 @@ def cmd_check(measure_only: bool, only: list[str], shard: tuple[int, int] | None
             door = digest_door(case, case_features(case))
             print(f"  capability-cost: {case.id}: built under {len(limits)} limit and policy "
                   f"value(s) of its ABI's own preset")
-            budget = (f"of no budget yet ({budget_for(got.text)} is the one it sets)"
+            budget = (f"at opt-level {case.opt_level} on both sides" if case.opt_level is not None
+                      else f"of no budget yet ({budget_for(got.text)} is the one it sets)"
                       if case.max_text is None
                       else f"of {case.max_text} ({100 * got.text // case.max_text}%)")
             print(f"  capability-cost: {case.id}: text {got.text} {budget}, {got.exports} "
@@ -3688,7 +3741,7 @@ def cmd_check(measure_only: bool, only: list[str], shard: tuple[int, int] | None
                 rc = 1
             reading = case_reading(got, ref, today)
             row = rows.get(case.id)
-            if reading is not None:
+            if reading is not None and case.opt_level is None:
                 debt = row.get("debt") if isinstance(row, dict) else None
                 measured_rows[case.id] = ceiling_row(reading, debt if isinstance(debt, str) else None,
                                                      case.ceiling_target)
@@ -4285,6 +4338,30 @@ def cmd_selftest() -> int:
            == f"{build_normalization.WORKSPACE_TO}/crates/wz-capi-pico-lib/src/lib.rs"
            and plain.names.source("_target/ship/build/x/out/g.rs")
            == f"{build_normalization.WORKSPACE_TO}/crates/target/ship/build/x/out/g.rs")
+    levelled_case = at_opt_level(by_case["pico-client-coop-nostd"], "s")
+    levelled = built(levelled_case, {}, "x86_64-unknown-linux-gnu", linux_gnu, limits={})
+    levelled_configs = [levelled.cmd[i + 1] for i, word in enumerate(levelled.cmd) if word == "--config"]
+    expect("a case at another level states it after its configuration files, in a directory of its own",
+           levelled_configs[-1] == 'profile.capi-nostd.opt-level="s"'
+           and levelled_configs[:-1] == [str(CRATES / p) for p in levelled_case.cargo_configs]
+           and case_target(levelled_case) != case_target(by_case["pico-client-coop-nostd"])
+           and not any("opt-level" in word for c in (by_case["pico-client-coop-nostd"],)
+                       for word in built(c, {}, "x86_64-unknown-linux-gnu", linux_gnu, limits={}).cmd))
+    try:
+        at_reference_level("add_compile_options(-O2)", "s")
+        moved_refused = False
+    except RuntimeError as e:
+        moved_refused = PICO_RELEASE_LEVEL in str(e)
+    expect("a reference at another level is the pin's CMake with its Release level replaced, and one "
+           "whose CMake does not set it so is refused",
+           at_reference_level(f"a\n  {PICO_RELEASE_LEVEL}\n  {PICO_RELEASE_LEVEL}\n", "s")
+           == "a\n  add_compile_options(-pipe -Os)\n  add_compile_options(-pipe -Os)\n"
+           and moved_refused)
+    expect("a level is measured of pico cases named, and graded or measured of no other",
+           [cmd_check(True, ["pico-client-coop-nostd"], (2, 0), "s"),
+            cmd_check(False, ["pico-client-coop-nostd"], None, "s"), cmd_check(True, [], None, "s"),
+            cmd_check(True, ["capic-client"], None, "s")] == [2, 2, 2, 2]
+           and main(["g", "--measure", "--opt-level", "9", "pico-client-coop-nostd"]) == 2)
     # A case that reads its features from a profile is planned only where the profile resolves
     # (the pinned Kconfig interpreter); its directory is its own all the same.
     planned_here = [c for c in CASES
@@ -5263,6 +5340,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--shards", type=int)
     parser.add_argument("--shard", type=int)
     parser.add_argument("--part")
+    parser.add_argument("--opt-level", choices=sorted(OPT_LEVELS))
     parser.add_argument("ids", nargs="*")
     try:
         args = parser.parse_intermixed_args(argv[2:])
@@ -5287,7 +5365,8 @@ def main(argv: list[str]) -> int:
         shard = (args.shards, args.shard)
     # A line at a time, so the hosted log stamps each case when it ends, not when a buffer fills.
     sys.stdout.reconfigure(line_buffering=True)
-    return cmd_check(measure_only=argv[1] == "--measure", only=args.ids, shard=shard)
+    return cmd_check(measure_only=argv[1] == "--measure", only=args.ids, shard=shard,
+                     opt_level=args.opt_level)
 
 
 if __name__ == "__main__":
