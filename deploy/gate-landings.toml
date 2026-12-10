@@ -1,0 +1,8 @@
+# The round each gate's landing filed, for the gates under scripts/lib whose header cites
+# `R<landing>` (scripts/lib/gate_provenance_lint.py, its last section): a row table
+# (scripts/lib/row_table.py), `"<gate file name>" = "<round>"`, sorted by name.
+#
+# Written whole by the landing's filing (`gate_provenance_lint.py --fill`, which
+# scripts/file-round.sh runs), never by hand: the round is a fact of the order in which
+# changes reach main, which only the landing knows (docs/design/derived-values-in-derived-files.md).
+
