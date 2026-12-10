@@ -97,7 +97,7 @@ fi
 # Change-Id, a Supersedes, a Repays or a size trailer (Size-Move, Size-Profile,
 # Size-Rebase; scripts/lib/size_ledger_gate.py reads them), after a blank line;
 # the body ends before it.
-trailer_re='^((Change-Id|Supersedes): I[0-9a-f]{40}|Repays: [A-Za-z0-9_.-]+(:[A-Za-z0-9_.-]+)?(/[^[:space:]]+)?|Size-Move: [a-z0-9-]+ [a-z0-9-]+(/[a-z0-9-]+)? -> [a-z0-9-]+(/[a-z0-9-]+)? [1-9][0-9]*|Size-(Profile|Rebase): [a-z0-9-]+)$'
+trailer_re='^((Change-Id|Supersedes): I[0-9a-f]{40}|Repays: [A-Za-z0-9_.-]+(:[A-Za-z0-9_.-]+)?( :: [^[:space:]](.*[^[:space:]])?)?|Size-Move: [a-z0-9-]+ [a-z0-9-]+(/[a-z0-9-]+)? -> [a-z0-9-]+(/[a-z0-9-]+)? [1-9][0-9]*|Size-(Profile|Rebase): [a-z0-9-]+)$'
 body_end=$last_nonempty
 t=$last_nonempty
 while (( t >= 2 )) && [[ "${lines[t]}" =~ $trailer_re ]]; do t=$((t-1)); done

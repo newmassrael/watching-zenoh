@@ -34,7 +34,7 @@ each closing and reopening.
           "lane":    "C1co",          the unit: a lane of scripts/lib/lanes.toml, a part of one
                                       ("C1cs:shard-0-of-2"), a hosted job that runs no lane step
                                       ("job:pico-dll-windows"), or a test case
-                                      ("<unit>/<package>/<target>/<test name>", `TEST_CASE`)
+                                      ("<unit> :: <package>|<target>|<test path>", `TEST_CASE`)
           "digest":  "<64 hex>",      D(L, tip), the digest it failed at
           "tip":     "<40 hex>",      the first tip of main it failed at: the landing the
                                       culprit search named, else the tip judged red
@@ -119,6 +119,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import lane_decl  # noqa: E402
+import test_legs  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 RED_LANES = "deploy/red-lanes.json"
@@ -133,13 +134,15 @@ SOURCES = ("hosted", "postsubmit")
 EVIDENCE = {"run": int, "job": str, "unit": str, "line": str}
 #: The prefix of a hosted job unit's id: a job that runs no lane step (lane_verdicts.py, "Units").
 JOB = "job"
-#: A test case: `<unit>/<package>/<target>/<test name>`, the unit that runs it (a lane, or a part of
-#: one), the cargo package, the target (`lib`, or `bin:`, `test:`, `example:`, `bench:` and its
-#: name) and the name libtest prints (docs/design/test-fixtures.md E, docs/design/red-lifecycle.md
-#: 10). A unit name has no `/`, so an id is a test case when it has one. Only its row closes the
-#: queue (MOVES).
-TEST_CASE = re.compile(r"^(?P<unit>[A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)?)/[A-Za-z0-9_.-]+/"
-                       r"(?:lib|(?:bin|test|example|bench):[A-Za-z0-9_.-]+)/\S+$")
+#: A test case: `<unit> :: <name>`, the unit that runs it (a lane, or a part of one) and the test's
+#: name as a test leg records it (test_legs.py: `<package>|<target>|<test path>`, the target as
+#: cargo prints it, `doc`, or `<stem>|bin` with the stem in the package's place), the separator
+#: deploy/test-sets puts between a leg and a name (`test_legs.SEP`; docs/design/test-fixtures.md E,
+#: docs/design/red-lifecycle.md 10). A unit name has no space (`runci_plan.UNIT_NAME`), so an id is
+#: a test case when it holds the separator. The name is taken as a leg wrote it, never built here.
+#: Only a test case's row closes the queue (MOVES).
+TEST_CASE = re.compile(r"^(?P<unit>[A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)?)" + re.escape(test_legs.SEP)
+                       + r"(?P<name>[^|\s]+\|[^|\s]+\|\S(?:.*\S)?)$")
 
 EXIT_OK, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
 
@@ -154,17 +157,18 @@ UNIT = re.compile(r"^[A-Za-z0-9_.-]+(:[A-Za-z0-9_.-]+)?$")
 WORKFLOWS = ".github/workflows/"
 #: The trailer by which a commit says it repays a red unit (COMMIT_FORMAT.md 3a): a unit, or a
 #: test case of one (`TEST_CASE`).
-REPAYS = re.compile(r"^Repays: ([A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)?(?:/\S+)?)$")
+REPAYS = re.compile(r"^Repays: ([A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)?(?:" + re.escape(test_legs.SEP)
+                    + r"\S(?:.*\S)?)?)$")
 
 
 def is_test_case(unit: str) -> bool:
-    """Whether a row's unit is a test case: a unit name has no `/` (`TEST_CASE`)."""
-    return "/" in unit
+    """Whether a row's unit is a test case: a unit name has no space (`TEST_CASE`)."""
+    return test_legs.SEP in unit
 
 
 def lane_of(unit: str) -> str:
     """The lane a unit belongs to: a part's, a test case's unit's; `JOB` for a hosted job."""
-    return unit.split("/", 1)[0].split(":", 1)[0]
+    return unit.split(test_legs.SEP, 1)[0].split(":", 1)[0]
 
 
 def check_row(i: int, row, lane_ids: set[str], job_ids: dict[str, list[str]] | None = None) -> list[str]:
@@ -179,7 +183,7 @@ def check_row(i: int, row, lane_ids: set[str], job_ids: dict[str, list[str]] | N
     lane = row.get("lane")
     if not isinstance(lane, str) or not (TEST_CASE.match(lane) if is_test_case(lane) else UNIT.match(lane)):
         out.append(f"FIELD {tag}: `lane` is a unit id: a lane, `lane:part`, `job:<job>` or a test case "
-                   f"`<unit>/<package>/<target>/<test name>`")
+                   f"`<unit> :: <package>|<target>|<test path>`")
     elif lane_of(lane) == JOB and not is_test_case(lane):
         job = lane.split(":", 1)[1] if ":" in lane else ""
         defined = (job_ids or {}).get(job, [])
@@ -563,15 +567,19 @@ def selftest() -> int:
     expect("a row of a job no workflow defines, or two do, is refused",
            job_kinds("job:gone") == ["JOB"] and job_kinds("job:twice") == ["JOB"],
            (job_kinds("job:gone"), job_kinds("job:twice")))
-    case = "Z8/wz-session-core/lib/retry::tests::backoff_doubles"
+    case = "Z8 :: wz-session-core|src/lib.rs|retry::tests::backoff_doubles"
+    doc_case = "C1cs:leaf-file :: leaf|doc|src/lib.rs - files::t (line 12)"
     # Red when a test case's row is not read as one, or one of an undeclared lane is let through.
-    expect("a row of a test case holds, and a test case is told by its '/'",
-           job_kinds(case) == [] and job_kinds("C1cs:leaf-file/leaf/test:it/files::t::t0") == []
-           and is_test_case(case) and not is_test_case("C1cs:shard-0-of-2") and not is_test_case("job:x"),
-           job_kinds(case))
-    expect("a test case of an undeclared lane, or of a malformed target, is refused",
-           job_kinds("Q9/p/lib/t") == ["LANE"] and job_kinds("Z8/p/lob/t") == ["FIELD"],
-           (job_kinds("Q9/p/lib/t"), job_kinds("Z8/p/lob/t")))
+    expect("a row of a test case holds, a doc test's and a direct binary's too, told by the separator",
+           job_kinds(case) == [] and job_kinds(doc_case) == [] and job_kinds("Z8 :: wz_tap|bin|live::a") == []
+           and job_kinds("C1cs:leaf-file :: leaf|tests/it/main.rs|files::t::t0") == []
+           and is_test_case(case) and not is_test_case("C1cs:shard-0-of-2") and not is_test_case("job:x")
+           and lane_of(doc_case) == "C1cs", (job_kinds(case), job_kinds(doc_case)))
+    expect("a test case of an undeclared lane, a name of fewer than three parts, or a target path with "
+           "a '/' but no separator, is refused",
+           job_kinds("Q9 :: p|src/lib.rs|t") == ["LANE"] and job_kinds("Z8 :: p|t") == ["FIELD"]
+           and job_kinds("Z8/p/lib/t") == ["FIELD"],
+           (job_kinds("Q9 :: p|src/lib.rs|t"), job_kinds("Z8 :: p|t"), job_kinds("Z8/p/lib/t")))
     # Red when the sheriff's note is lost by a write, or a malformed one is let through.
     noted = with_sheriff(closed(None, good), "gh: HTTP 401", "2026-12-10")
     expect("the sheriff's note is kept by every write and removed by a reading",
@@ -648,6 +656,7 @@ def selftest() -> int:
                + "c" * 40 + "\n")
     expect("a repay is read from the trailer paragraph alone, a test case's too",
            repays_of(trailer) == ["C1cs:shard-0-of-2", case]
+           and repays_of("x\n\nRepays: " + doc_case + "\n") == [doc_case]
            and repays_of("fix: x\n\n- Repays: Z8\n") == [] and repays_of("Repays: Z8\n") == [],
            repays_of(trailer))
     red = [dict(good, lane=case)]
@@ -672,7 +681,7 @@ def selftest() -> int:
     expect("a landing that moves a red test case and does not repay it is refused",
            kinds_of(red, ["a.rs"], item, {case}) == ["MOVES"])
     expect("a landing whose move of a red test case cannot be told is refused",
-           kinds_of([dict(good, lane="C1cs:p/x/lib/t")], ["a.rs"], item, set()) == ["MOVES"])
+           kinds_of([dict(good, lane="C1cs:p :: x|src/lib.rs|t")], ["a.rs"], item, set()) == ["MOVES"])
     # Red when a lane's, a part's or a job's row holds a landing that moves it (red-lifecycle.md 5).
     expect("a row of a lane, a part or a job holds no landing that moves it",
            kinds_of(lane_red, ["a.rs"], item, {"Z8"}) == [] and kinds_of([good], ["a.rs"], item, set()) == []

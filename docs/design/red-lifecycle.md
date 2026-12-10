@@ -230,8 +230,13 @@ A repaired red must be judged by the next run that can judge it, and that run mu
 A lane step's verdict folds the verdicts of the test cases it runs. A red step with one failing
 test out of three hundred is one red, and the run that confirms its repair runs all three hundred.
 The finer unit is the test case, T(u, t) of docs/design/test-fixtures.md section E: a crate, a test
-target, a test name and the form it is built in. Its id extends a leg part (`<lane>:<leg>`,
-`runci_plan.LEG_PARTED`) with the test target and the test name. The key, the id and the filter
+target, a test name and the form it is built in. Its id is `<unit> :: <package>|<target>|<test path>`:
+the bx unit that ran it (a lane or a part, `runci_plan.UNIT_NAME`, which has no space), the
+separator deploy/test-sets already puts between a leg and a name (`test_legs.SEP`), and the name a
+test leg records, byte for byte (test_legs.py: the target as cargo prints it, `doc`, or
+`<stem>|bin`; the test path as libtest lists it). An id is a test case iff it holds the
+separator, and the name is taken from a leg's listing or run, never built again. The form is not in
+the id. The key and the filter
 that runs one test file (`scripts/lib/test_target.sh`, `wz_test_args`) are the testenv lane's
 (`lane_digest`, `lane_graph`, `runci_plan`, `wz-plan`). This lane reads them and owns nothing of
 them. On that key:
@@ -242,11 +247,11 @@ them. On that key:
   observation is read beside that record, not kept in a second store of names;
 - a red per test case, whose row unit is the test case's id: the row closes the queue to the changes
   that move that test's key (section 5), and its claim is `Repays: <test case id>` (the trailer's
-  grammar in the commit-msg hook and in `red_lanes.REPAYS` grows to that id then);
+  grammar in the commit-msg hook and in `red_lanes.REPAYS` already takes that id);
 - a confirmation that runs the failing tests by name first (the leg's test filter), then the leg.
 
-This step waits for the testenv lane's test key and id to land (test-fixtures.md E2 (3); it names
-the exact id before it commits it). Until then a red is a lane step's, a leg part's or a hosted
+The rows, the trailer and gate 0t take that id now. Reading a test's observations waits for the
+testenv lane's test key to land (test-fixtures.md E2 (3)). Until then a red is a lane step's, a leg part's or a hosted
 job's (section 11, step 9).
 
 ## 11. Steps (each a commit; each selftest case written red first)

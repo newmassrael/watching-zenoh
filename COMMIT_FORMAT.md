@@ -69,7 +69,7 @@ Change-Id: I<40 hex digits>
 - A commit that repays a unit red on main (a row of `deploy/red-lanes.json`)
   says so with `Repays: <unit>` in the same paragraph, one line per unit
   (`C1co`, a part `C1cs:shard-0-of-2`, a hosted job `job:pico-dll-windows`,
-  or a test case `<unit>/<package>/<target>/<test name>`). Main takes no
+  or a test case `<unit> :: <package>|<target>|<test path>`). Main takes no
   landing that names a unit that is not red, or one it does not move, and
   none that moves a red test case without naming it (pre-push gate 0t,
   `scripts/lib/red_lanes.py --judge`, docs/design/red-lifecycle.md 5-6).
