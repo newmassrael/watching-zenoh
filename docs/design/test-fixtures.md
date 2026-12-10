@@ -421,8 +421,18 @@ variable that may expand to any target), and a target named by a pattern leave e
 
 In C1ay the session core's legs run `--lib`, so a change to that crate's integration tests no
 longer reruns them, and the demo's build legs no longer read the demo's tests. A leg whose test
-arguments come through `WZ_TEST_ARGS` still reads every target, until the reader resolves
-those words.
+arguments come through `WZ_TEST_ARGS` (`scripts/lib/test_target.sh`) reads the test target of
+the file the `wz_test_args` before it names: the target `tests/<name>.rs` is, or the merged
+target whose `files/` holds `<name>.rs`. A conditional `wz_test_args`, one of another crate or
+one with a computed word leaves every target in.
+
+A call that compiles no target that links the package's dev-dependencies (`Ask.dev`) builds
+neither them nor the package's test-only code: `cargo build`, `check`, `clippy`, `doc` or `run`
+of the library and binaries, with no test, example or bench target and no test or bench profile.
+Its key leaves out the root's dev-dependencies (`feature_closure`) and reads the root as a
+dependency is read (`test_free`: no `tests`, `examples` or `benches`, no test-only module,
+each source without its test-only items). `cargo test` and `cargo bench` of any target, a
+profile the reader cannot read and every target leave both in.
 
 ### How it fits the current pieces
 
