@@ -382,3 +382,69 @@ document stays `u32`. No `get_unchecked` in the generated code.
   Rust" (Yanovski, Dang, Jung, Dreyer, ICFP 2021), whose tokens carry a generative brand.
 - The branded index: A. Beingessner, "You can't spell trust without Rust" (2015), section 6.3,
   and the `indexing` crate (bluss), which `bounded::slot` follows.
+
+## 7. What is left, read on main `66025eb6bf` (lane sz-dleft-1210, 2026-12-10)
+
+Read by the source at that commit, not by a build.
+
+| step | on main | evidence |
+|---|---|---|
+| D8.0 | in | `443772d4e4` |
+| D8.1 | removed with lane D9 (section 4) | section 4 |
+| D8.6 | in: the entropy holds its own lock where reads lead, no `RefCell<PosixEntropy>` is left | `832dc66aba` |
+| D8.5, `KeptHello` | in: plain data, held by a `needs_drop` assertion | `crates/wz-capi-pico/src/scout.rs` |
+| D8.2 | not in: `ExtListenerRows::retract`, `retract_owner` and `row_at` still find then look up | `crates/wz-session-core/src/ext_listeners.rs` |
+| D8.3 | not in | section 2.1, 3 |
+| D8.4 | not in: `PlainCallback` lets itself go in a `Drop`, so every row that holds it carries glue | `crates/wz-capi-port/src/lib.rs` @ `impl<M> Drop for PlainCallback<M>` |
+| D8.5, the rest | not in: `PicoSessionExt` keeps its `Drop`; `QueryMarshal`, `KeyText`, `EntityOrder` to read | `crates/wz-capi-pico/src/session_ext.rs` |
+| D8.7 | not in: the `str` slicing sites stand | `crates/wz-session-core/src/keyexpr_canon.rs`, `transport_refusal.rs` |
+
+**Why the cells stand.** The residue cells (sessions 1,807 B, driver 1,396 B, against zenoh-pico's 0)
+are drop glue (`drop_in_place`, `::drop`) and iterator adapters inlined under wz's owners, and
+the rest cells (sessions 3,612 against 1,080; transport 755 against 400) what no family names.
+Since D3-3 the pico library holds its callbacks in its own set (`PicoCallbacks`, `CClosure`), so
+which of 2.3's types are still in the pico images is read on the lane's explain reports before each
+step: a type the image no longer holds is not a step of this row.
+
+| step | change | test, red when | estimate (api / client) |
+|---|---|---|---|
+| D8-L1 | D8.7: a text that enters as ASCII is sliced as bytes | `a_text_is_ascii_or_refused_where_it_enters` (red when a non-ASCII text is let in and sliced off a boundary) | 0 to 283 / 0 |
+| D8-L2 | D8.4 for the types the images still hold: the callback a `Copy` record released once at retraction or refusal, each row with the `needs_drop` assertion | 4's two tests (red when a callback is released twice or not at all; red at build when a row regains glue) | 0 to 2,700 / 0 to 300 |
+| D8-L3 | D8.5's rest: `PicoSessionExt` and what else the images hold as plain data with one release at its door | each door's suite; the `needs_drop` assertions | 0 to 1,600 / 0 to 50 |
+| D8-L4 | D8.2: a scan hands back its row | `a_retracted_row_is_not_found` per table | 0 to 800 / 0 to 150 |
+
+Order: D8-L1, then D8-L2 to D8-L4 as the explain reports name their types; D8.3 (the face
+columns as one table) waits on the face row the sessions lane's steps rewrite (rem-P8, cfg-L1).
+
+### 7.1 The residue the images hold, read on the explain reports (lane sized-1210, 2026-12-10)
+
+Read on the explain reports of the register's reading (`f4a5cf0e13`, both cells), by the bodies the
+register's family `residue` takes, not by the source alone. Section 7's table named types by the
+source; these are what the images carry.
+
+| body (api) | sessions | driver | client | the step that takes it |
+|---|---:|---:|---:|---|
+| `core::str::slice_error_fail_rt` | 0 | 0 | 0 | none: D8-L1 closes with no code. The `str` sites of section 7 slice by `get` and fall back, so no panic body is linked; A2's row "absent" holds |
+| `ext_listeners::Block` and its boxes' drop glue (`Block`, `Box<Block>`, `Option<Box<Block>>`) | 331 | 140 | 0 | D8-L4a below |
+| the session's own drop glue (`Session`, `DirectFace`, `OpenHold`, `Seated`, `RowSession`, `Arrival`) | 1,293 | 524 | 422 + 80 | D8-L2, read again on the close rem-P5 leaves |
+| `PicoSessionExt`, `AbiValue` `Drop` bodies, inlined at more than one owner | 112 | 82 | 40 + 26 | D8-L3 |
+| the scout's address walk (`Filter<FilterMap<Map<BytePieces, ..>>>::next`, `Inspect::next`) | 139 | 180 | 0 | none of D8's: the scouting work's own walk of its interface names, named `residue` by its adapter type; the scouting family's steps read it |
+
+No type of 2.3's list (`LatchedRow`, `Listener`, `SubscriberRow`, `TakenRow`, `PendingGetRow`,
+`PlainCallback`) is in either image: since D3-3 the pico library's callbacks are its own set. D8.4
+is reached in these images only by the rows that still hold a callback with a drop of its own, the
+extension listener rows, which D8-L4a makes plain data.
+
+D8.2 for the extension listener rows is in: `retract` finds a row by its name's index and its
+`taken` count, with no scan, and `retract_owner`'s scan hands back the row it stops at; the test
+`a_retracted_row_is_not_found` holds it. What the images still carry of that table is its chain of
+blocks' drop glue, inlined into each owner whose end drops the table.
+
+| step | change | deletes | test, red when | estimate (api / client) |
+|---|---|---|---|---|
+| D8-L4a | a listener row keeps its callback as plain parts (`HeldListener`, `Copy`), released once at its retraction or, still held, by the table's end in one out-of-line body (`Drop for ExtListenerRows`, `Drop for Blocks`); `Row` holds no drop (`needs_drop` assertion) | the drop glue of `Block`, `Box<Block>`, `Option<Box<Block>>` and `ExtListener` under each owner | `a_retracted_rows_callback_is_let_go_of_once_and_not_again_at_the_tables_end` (red when a retraction leaves the callback in its row: a second drop at the table's end); the module's suite in both forms; the build when a row regains glue | 200 to 470 / 0 |
+| D8-L3 | `PicoSessionExt`'s and `AbiValue`'s release one body each, out of line, called by the session's end | their copies inlined at each owner | each door's suite unchanged | 50 to 120 / 0 to 40 |
+| D8-L2 | the session's fields that need a drop, read by field on the report, each made plain data the region's release lets go of or released by the close that holds it | the session's drop glue | the close's suites; a `needs_drop` assertion per field made plain | 300 to 1,500 / 100 to 400, read again on rem-P5's tree |
+
+Order: D8-L4a, D8-L3, then D8-L2 on the close rem-P5 leaves (`docs/design/sessions-remainder.md`
+4e), which writes the session's end this step reads.
