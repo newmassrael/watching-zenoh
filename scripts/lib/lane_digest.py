@@ -239,7 +239,11 @@ string (`PACKAGE = "wz-a"`) is that string. A cargo call that reads the package 
 builds nothing (`cargo metadata`, `cargo tree`, `cargo vendor`, from the shell or from a
 script's argv list) is not opaque: it
 reads what `lane_graph.manifest_inputs` lists, the manifests and locks of the tree and what
-decides the targets cargo discovers. An opaque lane's inputs are the WHOLE tree, so its digest is still
+decides the targets cargo discovers. Nor is a `cargo fmt` in a workspace the reader cannot
+tell (`cd "$dir" && cargo fmt`): it formats and builds nothing, so it reads the Rust sources, the
+manifests, rustfmt's configurations and the toolchain pins of the tree and its submodules
+(`lane_graph.format_inputs`), and a document or a script moves none of it. A `cargo` among the
+words a `for` lists is no call. An opaque lane's inputs are the WHOLE tree, so its digest is still
 sound (an equal digest is an equal tree) and moves on every change: it is always selected. The record
 names why (`"opaque": [reasons]`); RFC 0001 counts each as a debt of its entry.
 
@@ -947,6 +951,9 @@ CARGO_READS = frozenset({"metadata", "tree", "locate-project", "pkgid", "verify-
                          "vendor"})
 #: Cargo words that ask cargo about itself and read nothing of the tree (env holds `cargo -V`).
 CARGO_ASKS = frozenset({"-V", "--version", "version", "-vV", "--list"})
+#: The cargo subcommands that format and build nothing: what they read is the sources and their
+#: configuration (`lane_graph.format_inputs`), whichever workspace they run in.
+CARGO_FORMATS = frozenset({"fmt"})
 
 
 def _word(e: ast.expr, consts: dict[str, str]) -> str | None:
@@ -3059,6 +3066,9 @@ def _cargo_calls(text: str) -> tuple[Call, ...]:
         if bare:
             last_cd = _expand(bare.group(1), assigned)
         for m in _CARGO.finditer(line):
+            # `for tool in git cargo rustfmt` lists words; a `cargo` among them runs nothing.
+            if loop and loop.start(2) <= m.start() < loop.end(2):
+                continue
             quoted = line[: m.start()].count('"') % 2 == 1
             toks = [t.strip("\"'") for t in m.group(2).split()]
             packages: list[str] = []
@@ -3973,6 +3983,10 @@ class _Reach:
         #: whether a text names the dispatch script as a script it runs, not only one it reads
         self.runs_runci = False
         self.reads_graph = False
+        #: whether a text runs `cargo fmt` in a workspace this reader cannot tell
+        #: (`lane_graph.format_inputs`), and the readings that do, as `named_by` holds them
+        self.formats = False
+        self.format_by: set[tuple[str, str]] = set()
         #: what made each file and directory an input, by the path: each reading that names it, as
         #: (the text, the text whose reading queued that one or ""); a gate's port for what the port
         #: declares. `explain` says it of a path that moved
@@ -4223,6 +4237,11 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                     r.graph_by.add(reading)
                     continue
                 got, call_links, why = _resolve_call(ctx, call)
+                if why and call.sub in CARGO_FORMATS:
+                    # A formatter in a workspace not seen reads the sources of whichever it is.
+                    r.formats = True
+                    r.format_by.add(reading)
+                    continue
                 for root, key in got:
                     r.build(root, key, call.ask())
                 for link in call_links:
@@ -4383,6 +4402,10 @@ def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
         present = {p for p in graph_paths - files if not lane_graph.graph_file(p)}
         files |= graph_paths - present
         links.update(graph_links)
+    if r.formats:
+        format_paths, format_links = lane_graph.format_inputs(tree)
+        files |= format_paths
+        links.update(format_links)
     # A declaration of what the lane builds stands for the calls this reader cannot read.
     if unresolved and not (entry.packages or entry.legs):
         opaque.extend(unresolved)
@@ -4414,6 +4437,8 @@ def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     why.update({f"glob:{pattern}": [] for pattern in entry.decl})
     if reads_graph:
         why["graph"] = sorted([w, q] for w, q in r.graph_by)
+    if r.formats:
+        why["format"] = sorted([w, q] for w, q in r.format_by)
     why.update({f"build:{root}": sorted(keys) for root, keys in builds.items()})
     return Analysis(runci, scripts, files, links, sorted(lock), sorted(set(opaque)), views,
                     frozenset(scripts) | frozenset(built), why, dict(r.via))
@@ -5084,6 +5109,10 @@ def program_record(root: Path, rev: str, path: str, argv: list[str], *, cwd: str
         present = {p for p in graph_paths - files if not lane_graph.graph_file(p)}
         files |= graph_paths - present
         links.update(graph_links)
+    if r.formats:
+        format_paths, format_links = lane_graph.format_inputs(tree)
+        files |= format_paths
+        links.update(format_links)
     channel, _ = _tree_env(tree)
     return {
         "schema": SCHEMA,
@@ -5321,6 +5350,8 @@ def _origin(a: Analysis, path: str, graph: Callable[[], set[str]]) -> str:
     if "graph" in a.why and path in graph():
         how = "there or not" if a.views.get(path) == PRESENT else "read"
         return f"{how} for the cargo graph, which {texts(a.why['graph'])} asks about"
+    if "format" in a.why and (lane_graph.format_file(path) or path in a.links):
+        return f"read by cargo fmt, which {texts(a.why['format'])} runs in a workspace this reader cannot tell"
     built = sorted(k[len("build:"):] for k in a.why if k.startswith("build:"))
     # A path under no workspace it builds is a path dependency or a submodule one of them reaches.
     roots = [r for r in built if r == "" or path.startswith(r + "/")] or built
@@ -7378,6 +7409,48 @@ def selftest() -> int:
         # Red if a build this reader cannot resolve is keyed by less than the whole tree.
         expect("a build no package of the tree answers is keyed by the whole tree",
                urec["opaque"] and bmoved({"README.md": "moved\n"}, unknown), urec["opaque"])
+    # A formatter in a workspace the reader cannot tell (`cd "$dir" && cargo fmt`) reads the Rust
+    # sources and their configuration, not the whole tree; a `cargo` a `for` lists runs nothing.
+    fmt_runci = _RUNCI_FIXTURE.replace("run_layer C layer_c_app", (
+        'layer_f_format() {\n'
+        '    local dir tool\n'
+        '    for tool in git cargo rustfmt; do\n'
+        '        command -v "$tool" >/dev/null || return 1\n'
+        '    done\n'
+        '    for dir in $(git ls-files "*Cargo.toml"); do\n'
+        '        (cd "$(dirname "$dir")" && cargo fmt -- --check) || return 1\n'
+        '    done\n'
+        '}\n'
+        'run_layer F layer_f_format || overall=1\n'
+        'run_layer C layer_c_app'))
+    fmt_decl = _DECL_FIXTURE + '\n[[lane]]\nid = "F"\nfn = "layer_f_format"\nclass = "D"\n'
+    fmt_ci = _CI_FIXTURE + "      - run: bash scripts/run-ci.sh --layer F\n"
+    with Fixture() as fxf:
+        frevs = [fxf.commit({**FIXTURE, RUNCI: fmt_runci, lane_decl.DECL_PATH: fmt_decl, WORKFLOWS[0]: fmt_ci,
+                             "rustfmt.toml": "max_width = 100\n"}, lane_graph.FIXTURE_LINKS)]
+
+        def fmoved(change: dict[str, str]) -> bool:
+            frevs.append(fxf.commit(change))
+            return (digest(fxf.root, frevs[-2], "F", env_reader=reader)
+                    != digest(fxf.root, frevs[-1], "F", env_reader=reader))
+
+        frec = record(fxf.root, frevs[0], "F", env_reader=reader)
+        # Red if the formatter's call is read as one this reader cannot resolve (the lane would be
+        # keyed by the whole tree), or the `cargo` of the `for` list is read as a call.
+        expect("a formatter in a directory not seen leaves its lane readable", frec["opaque"] == [], frec["opaque"])
+        fmt_files = {row[0] for row in frec["inputs"]["files"]}
+        # Red if `format_inputs` leaves out a source, a manifest or rustfmt's configuration.
+        expect("a formatter's lane reads the sources, manifests and rustfmt's configuration",
+               {"crates/core/src/inner.rs", "crates/core/Cargo.toml", "rustfmt.toml"} <= fmt_files, sorted(fmt_files))
+        # Red if a document, a script or a data file moves the formatter's lane.
+        expect("a document, a script or a data file moves no formatter's lane",
+               not fmoved({"README.md": "moved\n", "docs/other.md": "moved\n", "deploy/table.json": "[]\n"}))
+        expect("a Rust source moves the formatter's lane", fmoved({"crates/core/src/inner.rs": "pub fn j() {}\n"}))
+        expect("rustfmt's configuration moves the formatter's lane", fmoved({"rustfmt.toml": "max_width = 99\n"}))
+        fctx = context(fxf.root, frevs[-1])
+        text = _origin(analyse(fctx, "F"), "rustfmt.toml", lambda: set())
+        # Red if explain cannot say why a formatter's lane reads a file.
+        expect("explain says a formatter reads the file", text.startswith("read by cargo fmt"), text)
     print(f"lane_digest selftest: {cases} cases pass")
     return 0
 

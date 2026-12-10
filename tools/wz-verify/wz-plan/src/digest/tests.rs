@@ -2676,3 +2676,105 @@ fn digest_a_file_the_closure_names_outside_its_packages_moves_the_lane_that_buil
     // Red if a file no source names is read: the key would be wider than the build.
     assert_eq!(at_named, at_unnamed, "a file nothing names does not");
 }
+
+#[test]
+fn digest_a_formatter_in_a_workspace_not_seen_reads_the_sources_and_no_document() {
+    let reading = |_: Option<&str>| {
+        [
+            ("rustc", "rustc 1.0.0 (fixture)"),
+            ("cargo", "cargo 1.0.0"),
+            ("cc", "cc"),
+            ("python", "Python 3"),
+            ("machine", "m1"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect::<Machine>()
+    };
+    let reader: EnvReader = &reading;
+    let runci = RUNCI_FIXTURE.replace(
+        "run_layer C layer_c_app",
+        "layer_f_format() {\n    local dir tool\n    for tool in git cargo rustfmt; do\n        command -v \"$tool\" >/dev/null || return 1\n    done\n    for dir in $(git ls-files \"*Cargo.toml\"); do\n        (cd \"$(dirname \"$dir\")\" && cargo fmt -- --check) || return 1\n    done\n}\nrun_layer F layer_f_format || overall=1\nrun_layer C layer_c_app",
+    );
+    let decl = DECL_FIXTURE.to_string()
+        + "\n[[lane]]\nid = \"F\"\nfn = \"layer_f_format\"\nclass = \"D\"\n";
+    let ci = CI_FIXTURE.to_string() + "      - run: bash scripts/run-ci.sh --layer F\n";
+    let mut files = fixture();
+    for (path, text) in [
+        (RUNCI, runci.as_str()),
+        (lane_decl::DECL_PATH, decl.as_str()),
+        (WORKFLOW, ci.as_str()),
+    ] {
+        files
+            .iter_mut()
+            .find(|(p, _)| p == path)
+            .expect("a fixture file")
+            .1 = text.to_string();
+    }
+    files.push(("rustfmt.toml".into(), "max_width = 100\n".into()));
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let fx = Fixture::new();
+    let first = fx.commit(&first_files, &links);
+    let mut dg = Digester::new(fx.root());
+    let mut h = History {
+        fx,
+        revs: vec![first.clone()],
+    };
+    let rec = dg
+        .record(&first, "F", Some(reader), None)
+        .expect("a record");
+    // Red if the formatter's call is read as one this reader cannot resolve, or the `cargo` of the
+    // `for` list is read as a call: the lane would be keyed by the whole tree.
+    assert!(
+        matches!(rec.get("opaque"), Some(J::List(v)) if v.is_empty()),
+        "a formatter in a directory not seen leaves its lane readable: {:?}",
+        rec.get("opaque")
+    );
+    let listed = files_of(&rec);
+    // Red if `format_inputs` leaves out a source, a manifest or rustfmt's configuration.
+    assert!(
+        [
+            "crates/core/src/inner.rs",
+            "crates/core/Cargo.toml",
+            "rustfmt.toml"
+        ]
+        .iter()
+        .all(|p| listed.iter().any(|l| l == p)),
+        "a formatter's lane reads the sources, manifests and rustfmt's configuration: {listed:?}"
+    );
+    let mut moved = |dg: &mut Digester, change: &[(&str, Option<&str>)]| {
+        let pair = h.step(change, &[]);
+        dg.digest(&pair.0, "F", Some(reader), None)
+            .expect("a digest")
+            != dg
+                .digest(&pair.1, "F", Some(reader), None)
+                .expect("a digest")
+    };
+    // Red if a document, a script or a data file moves the formatter's lane.
+    assert!(
+        !moved(
+            &mut dg,
+            &[
+                ("README.md", Some("moved\n")),
+                ("docs/other.md", Some("moved\n")),
+                ("deploy/table.json", Some("[]\n")),
+            ]
+        ),
+        "a document, a script or a data file moves no formatter's lane"
+    );
+    assert!(
+        moved(
+            &mut dg,
+            &[("crates/core/src/inner.rs", Some("pub fn j() {}\n"))]
+        ),
+        "a Rust source moves the formatter's lane"
+    );
+    assert!(
+        moved(&mut dg, &[("rustfmt.toml", Some("max_width = 99\n"))]),
+        "rustfmt's configuration moves the formatter's lane"
+    );
+}

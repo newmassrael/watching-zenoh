@@ -318,7 +318,12 @@ pub fn cargo_calls(text: &str) -> Vec<Call> {
         if let Some(bare) = bare_cd_re().match_(line) {
             last_cd = Some(expand(bare.g(1), &assigned));
         }
+        // `for tool in git cargo rustfmt` lists words; a `cargo` among them runs nothing.
+        let listed = for_re().match_(line).and_then(|lp| lp.span(2));
         for m in cargo_re().finditer(line) {
+            if listed.is_some_and(|(a, b)| a <= m.start() && m.start() < b) {
+                continue;
+            }
             let quoted = line[..m.start()].matches('"').count() % 2 == 1;
             let toks: Vec<&str> = py::split_ws(m.g(2))
                 .into_iter()
@@ -473,6 +478,20 @@ mod tests {
                 ("test", strs(&["a"]), None, Some("crates")),
                 ("build", vec![], Some("$ROOT/deploy/x/Cargo.toml"), None)
             ]
+        );
+    }
+
+    #[test]
+    fn a_cargo_a_for_lists_is_no_call() {
+        // Red if the word list of a `for` is read as a command: `cargo rustfmt` would be a call.
+        assert!(
+            cargo_calls("for tool in git cargo rustfmt; do\n    command -v \"$tool\"\ndone\n")
+                .is_empty()
+        );
+        // Red if the body after `; do` on the same line is left out with the list.
+        assert_eq!(
+            cargo_calls("for m in a; do cargo test -p \"$m\"; done\n").len(),
+            1
         );
     }
 

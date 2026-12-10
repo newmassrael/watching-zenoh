@@ -34,6 +34,9 @@ use wz_corpus::yaml::{self, Y};
 use wz_corpus::{Corpus, Entry};
 
 pub const SCHEMA: &str = "wz-lane-digest/3";
+/// `CARGO_FORMATS`: the cargo subcommands that format and build nothing: what they read is the
+/// sources and their configuration ([`lane_graph::format_inputs`]), whichever workspace they run in.
+const CARGO_FORMATS: [&str; 1] = ["fmt"];
 pub const RUNCI: &str = "scripts/run-ci.sh";
 pub const PLANNER: &str = "scripts/lib/runci_plan.py";
 /// The one way a lane, a hook or a script runs a gate of tools/wz-verify, and the directory of the
@@ -260,6 +263,8 @@ pub struct Origins {
     pub globs: Vec<String>,
     /// the readings that ask cargo about the package graph, where one does
     pub graph: Option<Vec<Reading>>,
+    /// the readings that run `cargo fmt` in a workspace this reader cannot tell, where one does
+    pub format: Option<Vec<Reading>>,
     /// the packages the lane builds, by the root of their workspace
     pub builds: BTreeMap<String, Vec<String>>,
 }
@@ -929,6 +934,8 @@ type Queued = (Rc<str>, String, &'static str, String, Runs, Names, String);
 enum Step {
     /// it asks cargo about the graph
     Graph,
+    /// it runs `cargo fmt` in a workspace this reader cannot tell
+    Formats,
     /// it builds these (workspace, package key) pairs, in these gitlinks, asking this of each
     Builds(Vec<(String, String)>, Vec<String>, lane_graph::Ask),
     Unresolved(String),
@@ -997,6 +1004,9 @@ struct Reach {
     /// whether a text names the dispatch script as a script it runs, not only one it reads
     runs_runci: bool,
     reads_graph: bool,
+    /// Whether a text runs `cargo fmt` in a workspace this reader cannot tell
+    /// ([`lane_graph::format_inputs`]).
+    formats: bool,
     /// What a python text reads of the environment that a program's key does not hold: a lane
     /// does not read it (its env is its unit's), a program's run is keyed by none of it.
     environ: Vec<String>,
@@ -1015,6 +1025,8 @@ struct Reach {
     named_by: BTreeMap<String, BTreeSet<Reading>>,
     /// The readings that ask cargo about the graph.
     graph_by: BTreeSet<Reading>,
+    /// The readings that run `cargo fmt` in a workspace this reader cannot tell.
+    format_by: BTreeSet<Reading>,
     /// The text that first ran, imported or declared each text the walk read for what it names
     /// (not as the planner's code, which names nothing).
     via: IndexMap<String, String>,
@@ -1622,8 +1634,10 @@ impl Digester {
             unresolved,
             mut whole,
             reads_graph,
+            formats,
             named_by,
             graph_by,
+            format_by,
             via,
             ..
         } = r;
@@ -1683,6 +1697,11 @@ impl Digester {
             present = only_there;
             files.extend(read);
             links.extend(graph_links);
+        }
+        if formats {
+            let (format_paths, format_links) = lane_graph::format_inputs(tree);
+            files.extend(format_paths);
+            links.extend(format_links);
         }
         // A declaration of what the lane builds stands for the calls this reader cannot read.
         if !unresolved.is_empty() && entry.packages.is_empty() && entry.legs.is_empty() {
@@ -1746,6 +1765,7 @@ impl Digester {
                 .collect(),
             globs: entry.decl.clone(),
             graph: reads_graph.then(|| graph_by.into_iter().collect()),
+            format: formats.then(|| format_by.into_iter().collect()),
             builds: builds
                 .into_iter()
                 .map(|(root, keys)| (root, keys.into_iter().collect()))
@@ -1780,6 +1800,10 @@ impl Digester {
                     Step::Graph => {
                         r.reads_graph = true;
                         r.graph_by.insert(reading.clone());
+                    }
+                    Step::Formats => {
+                        r.formats = true;
+                        r.format_by.insert(reading.clone());
                     }
                     Step::Builds(pairs, links, ask) => {
                         record_builds(pairs.clone(), ask, &mut r.builds, &mut r.asks);
@@ -2017,6 +2041,11 @@ impl Digester {
                     continue;
                 }
                 let (got, call_links, why) = resolve_call(b, &call)?;
+                if !why.is_empty() && CARGO_FORMATS.contains(&call.sub.as_str()) {
+                    // A formatter in a workspace not seen reads the sources of whichever it is.
+                    steps.push(Step::Formats);
+                    continue;
+                }
                 steps.push(Step::Builds(got, call_links, call.ask()));
                 if !why.is_empty() {
                     steps.push(Step::Unresolved(why));
@@ -2242,6 +2271,11 @@ impl Digester {
                 .collect();
             files.extend(graph_paths.into_iter().filter(|p| !present.contains(p)));
             links.extend(graph_links);
+        }
+        if r.formats {
+            let (format_paths, format_links) = lane_graph::format_inputs(tree);
+            files.extend(format_paths);
+            links.extend(format_links);
         }
         let toolchain = tree.text(TOOLCHAIN)?.unwrap_or_default();
         let channel = channel_re().search(toolchain).map(|m| m.g(1).to_string());
@@ -3197,6 +3231,16 @@ pub fn origin(a: &Analysis, path: &str, in_graph: &dyn Fn(&str) -> bool) -> Stri
         return format!(
             "{how} for the cargo graph, which {} asks about",
             said_readings(a, graph)
+        );
+    }
+    if let Some(format) = why
+        .format
+        .as_ref()
+        .filter(|_| lane_graph::format_file(path) || a.links.contains_key(path))
+    {
+        return format!(
+            "read by cargo fmt, which {} runs in a workspace this reader cannot tell",
+            said_readings(a, format)
         );
     }
     // A path under no workspace it builds is a path dependency or a submodule one of them reaches.
