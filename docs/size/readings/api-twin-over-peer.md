@@ -338,18 +338,20 @@ at C6a's measured tip; AX-2b starts after C6a and after C8's record walk, whose 
   in each of its two callers (`send_answers_owed` +632, `send_owed_before` +351), where
   `Held::release` had been one body of 338 B.
 - *The bound of the Finals* (the coordinator, 2026-12-11). A Final its link had no room for keeps
-  its query's place in `MAX_PENDING_FINALS` today because its row stays (`FinalHolds`, stage
-  `Unsent`), and that is what bounds the Finals owed. AX-2a'-2 moves the Final into the log and
-  lets the row go, so the place moves with it: `FinalHolds` counts the Finals the log owes, and
-  the rows and those Finals together take at most `MAX_PENDING_FINALS`, one static bound. The
-  log's Finals take `MAX_PENDING_FINALS` heads and one for each link's place (the Final of the
-  one Request a link refuses before its read stops). Without the count a link that stops would
-  hand its rows on: a second link's queries would take them, then stop in turn, and the Finals
-  owed would grow by the rows with each link that stops. The `Unsent` and `Again` stages, their
-  walks (`take_unsent`, `unsent_left`, `unsent_walked`) and `RowSend::refused` for links go.
-  Pinned before any code by
-  `a_link_takes_no_row_that_another_links_unsent_finals_hold` (`tests/queryable.rs`), which
-  holds on the rows as they are and is red under a step that lets the row's place go.
+  its query's place in `MAX_PENDING_FINALS`: rows and Finals owed together take at most that many,
+  one static bound. Without it a link that stops would hand its rows on: a second link's queries
+  would take them, then stop in turn, and the Finals owed would grow by the rows with each link
+  that stops. Pinned by `a_link_takes_no_row_that_another_links_unsent_finals_hold`
+  (`tests/queryable.rs`).
+- *AX-2a'-2 and -3* (one change): with the log gone, the row itself is the Final's place and its
+  16 bytes of reservation, so the Final stays there and no store counts it a second time. A row
+  past its holds has one stage, `Owed` (`Leaving`, `Unsent` and `Again` go, with the walks
+  `take_unsent`, `unsent_left`, `unsent_walked` and `QueryPlane::send_unsent`), and it goes as its
+  Final leaves. One out-of-line writer, `Session::write_owed`, sends a place's replies and Finals
+  under its send place; the walk, a query's end and a reply behind what is held call it, and
+  `send_unsent_final`, `final_behind_owed` and `send_owed_before` go. The sends of the two callers
+  that each held the byte-read walk of `send_first_at` are one. A refused Request's Final stays in
+  `RowSend::refused`, one a link's place. Not measured yet against `0b871d5867`.
 - *A group's refused Finals* stay in its send place, four a place, as now. One past the four is
   dropped today, which leaves its asker's query without an end: a defect of its own, registered
   as `group-final-drop`: a group's Request takes a place for its Final as it enters, and one that
