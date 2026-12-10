@@ -293,7 +293,9 @@ path            = "~/.local/mn/{version}/bin/mnemosyne-cli"
 check           = "{version:8}"
 install         = "CARGO_HOME={scratch}/cargo cargo install --git https://github.com/newmassrael/mnemosyne --rev {version} --bin mnemosyne-cli --locked --root {prefix} mnemosyne-cli"
 prefix_file     = "bin/mnemosyne-cli"
-needed_by       = ["file-round", ".githooks/pre-commit", ".githooks/pre-push"]
+# Layers A4 and A5 read the store with it, and a run is given only the tools its command is
+# named in here (docs/rfc/0102, 5.3): without them a build machine runs A4 with no CLI on PATH.
+needed_by       = ["file-round", ".githooks/pre-commit", ".githooks/pre-push", "--layer A4", "--layer A5"]
 
 # THE PINNED ZIG the `abi-file` action writes the pico C ABI's baselines with
 # (scripts/lib/capi_abi_baseline_gate.py, docs/design/abi-revision-at-landing.md). A baseline is the
