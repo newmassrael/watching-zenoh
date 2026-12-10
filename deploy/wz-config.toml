@@ -5403,7 +5403,7 @@ operating system defaults to 64.
 
 [limit.upstream]
 zenoh = "none"
-reason = "No key of upstream's configuration bounds the length of a locator, and upstream takes a locator of any length; wz bounds it to size the locator rows of a node and the ends a snapshot of a link holds in place: a locator past the bound (270 bytes by default) that upstream takes, wz refuses where a program states it, with a refusal that says to raise CONFIG_WZ_LIMIT_MAX_LOCATOR_LEN, so a deployment that needs a longer one raises the limit."
+reason = "No key of upstream's configuration bounds the length of a locator, and upstream takes a locator of any length; wz bounds it to size the locator rows of a node and the ends a snapshot of a link holds in place: a locator past the bound (270 bytes by default) that upstream takes, wz refuses where a program states it, with a refusal that names the MAX_LOCATOR_LEN limit to raise, so a deployment that needs a longer one raises the limit."
 
 [limit.no_os]
 value = 64
