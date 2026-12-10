@@ -238,6 +238,10 @@ a set's own body codec for an identity, read in place of the identity's `body` u
 Until then the consumer keeps those three rules in its hook's `entry`, behind its
 `ext-body-rules` build feature, which the zenoh-pico preset leaves off.
 
+SR11 and SR12 are built in SCE (ADR 0199, amendment of 2026-12-10), in the form
+`<sce:body chain="C" id="V" codec="A"/>`: the set names the chain, since a set is handed to every
+chain of a frame. The documents are written against it (section 11.4, C9a).
+
 ## 7. Tests that keep the wire bytes identical
 
 Every step keeps the bytes; these hold them, and the main session runs them on the step's merge:
@@ -481,7 +485,7 @@ reverted. No byte on the wire changes in any of them: section 7's tests hold tha
 | step | change | deletes (B, 2026-12-09) | api est. | after |
 |---|---|---|---:|---|
 | **C9a** | (on SR11) every chain's document states its admission: three sets (`pico`: zenoh-pico's reading; `strict`: the reserved encoding and a body's unread bytes refused; `scouting-read-past`: an unknown mandatory entry read past), each identity its reader declares as `<sce:known>` with its repeat, its keep and its body codec, the shared-memory marker under its feature; regenerated. `ext_admit` unchanged | none (adds the scan's judgement and the body reads) | +1,000 / +2,000 | - |
-| **C9b** | `ChainAdmission` answers `admission(site)` with the set its rules and its scouting rule choose and turns `refused` into `ExtAdmission`; `judge_entry`, the rule in `show`, `show_query` and `note`, `may_refuse` and the carrier spaces go. C33's rules a document cannot state per set (a zid held to its id, a suffix to UTF-8, a schema to 255 bytes) stay in the hook's `entry`, behind `ext-body-rules` | `ext_admit` 4,304 less the hook's mapping | -2,500 / -4,000 | C9a |
+| **C9b** | `ChainAdmission` answers `admission(site)` with the set its rules and its scouting rule choose and turns `refused` into `ExtAdmission`; `judge_entry`, the rule in `show`, `show_query` and `note`, `may_refuse` and the carrier spaces go. C33's body rules are the `strict` set's own bodies (SR12): no rule stays in the hook's `entry`, and `ext_body_rules` goes with `body_rule` | `ext_admit` 4,304 less the hook's mapping | -2,500 / -4,000 | C9a |
 | **C6** | the readers and the consumers read the entries the view keeps (`keep`); `take_*_exts`, `keep_in`, `read_folded`'s second walk go (D7-R2 folded here) | `QueryExtEntryView::keep_in` 529, `read_folded` 643, the moves in `read_request`, `read_response`, `read_push` | -1,000 / -2,500 | C9b |
 | **C8** | the network message's record walk a generated variant read (ADR 0100), its arms the kinds' reads, once C9b and C6 leave each `read_*` with no glue of its own | `lend_next` 851, `lend_slot` 277, the `read_*` heads | 0 / -700 | C6 |
 | **C11** | the cold codecs in the smaller of their two forms (`xtask`: `ColdCodecs::Smaller`, ADR 0203): a table of the one interpreter where SCE's size model reads it smaller, printed otherwise; a codec whose move raises the received put's or the declare's Ir row is then named hot | the printed cold bodies and their `cold` calls that become tables, less the interpreter | 0 / -5,000 | - |
@@ -541,8 +545,17 @@ What C9a must carry besides the documents, read from the runtime at the pin:
 - **The red test** is `ext_admit::tests::documented_admission`, a final's and an oam's chains read
   under the `pico` set and compared with `judge_entries` under `ChainRules::Pico`; it runs in
   `--features codec-frame,codec-response-final,rx-response,rx-control` and fails today on the
-  first unknown mandatory entry. The strict set's comparison and the C33 rules a body codec
-  cannot state are C9b's (SR12).
+  first unknown mandatory entry. The strict set's comparison is C9b's.
+- **Every known identity carries the mark its upstream declaration states**, whole (SR11 as built:
+  an entry that bears the other mark is of no known identity). Each chain cites its
+  declarations, `zextunit!`, `zextz64!` and `zextzbuf!` of `commons/zenoh-protocol`; the
+  sixty-five identities were checked against them and none differed.
+- **The strict set reads C33's bodies by codecs of its own** (SR12 as built): a timestamp and an
+  entity's id whose zid is an id (`sce:nonzero`, one to sixteen bytes), a source info and a
+  responder read through it, an undeclaration's suffix as a text, and the timestamp stack
+  (`ts_stack`: flags not zero, at most 255 interceptions), which the `pico` set reads past as
+  zenoh-pico does. A Query's schema is already bounded to 255 bytes by the entry codec under every
+  set (`encoding.scxml`), so the set names no body for it.
 
 Tests written first, red before each step:
 
