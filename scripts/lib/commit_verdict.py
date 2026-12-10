@@ -27,14 +27,17 @@ latest attempt's jobs and its `lane-plan` artifact. A run's jobs are read agains
 it ran (the file at its head), so a candidate's run, dispatched on `main` at a later head, is read
 by the file that named its jobs.
 
-A commit whose own push run did not run (a newer landing replaced it while it waited, so it ended
-cancelled with no job) or that had none is judged by the push run that ran next with the commit in
-its history, as `hosted_ranges.py` judges a range (`range_run`). That run's verdict of a unit is
-this commit's only where the unit's fingerprint (`Prints`: its lane digest, a job unit's tree, with
-its job's definition, env, runner label, actions and matrix value, read from the clone as the plan
-keys it) is the same at both commits; it is then `inherited` with `by: range`, `range_run` and
-`range_head`, and otherwise `moved`, no verdict. An opaque or class S lane has no fingerprint and
-is never inherited this way.
+A kind of run (a push run, or a title of `nights.json`) no run of which ran at `SHA` (a newer
+landing replaced its push run while it waited, or a night ran at another commit) is read from the
+runs of that kind nearest it (`neighbour_runs`): first the one that judged its range, the oldest
+after it was committed whose judged commit holds it, as `hosted_ranges.py` reads a push run's
+range (`by: range`), then the newest before it (`by: earlier`). Such a run's verdict of a unit,
+its own or one its plan reused, is this commit's only where the unit's fingerprint (`Prints`: its
+lane digest, a job unit's tree, with its job's definition, env, runner label, actions and matrix
+value, read from the clone as the plan keys it, each tree planned with its own parting) is the same
+at both commits; it is then `inherited` with `by`, `range_run` and `range_head`, and otherwise
+`moved`, no verdict. A unit the nearer run gave its verdict is not read from the farther one. An
+opaque or class S lane has no fingerprint and is never inherited this way.
 
 ## The verdict of a unit
 
@@ -46,7 +49,9 @@ named as `inherited` ({run, commit, job}). The newest observation that judged (`
 judged disagree the unit is `flaky` there, and its verdict is still the newest. A unit with none is
 `unjudged` with why: `in progress`, the newest instance's `cancelled`, `skipped` or `not run`,
 `no job` (a run that owes it has no job of it), `moved` (a range's run judged it at a commit where
-its inputs differ), or `no run` (no run that owes it judged the commit).
+its inputs differ), `fingerprint unreadable: <why>` (whether they differ could not be read: one
+unit's reading failing leaves every other unit as it is), or `no run` (no run that owes it judged
+the commit).
 
 ## The answer
 
@@ -159,6 +164,9 @@ class RunRead(NamedTuple):
     #: replaced while it waited, or it had none), the run's head: its verdicts are this commit's
     #: only for a unit whose inputs are the same here as there (`in_range`).
     head: str | None = None
+    #: How it was found (`neighbour_runs`): `RANGE`, the run whose judged commit holds this one,
+    #: or `EARLIER`, the newest before it.
+    role: str = ""
 
 
 #: A unit's fingerprint at a commit: its lane digest (a job unit's tree) with what its key holds of
@@ -295,11 +303,11 @@ def _job_outcome(job: dict) -> str:
 Row = tuple[str, str, str]
 
 
-def observe(read: RunRead, same: Callable[[str], bool] | None = None
+def observe(read: RunRead, differs: Callable[[str], str] | None = None
             ) -> tuple[dict[Row, list[Seen]], dict[Row, tuple[str, str]]]:
     """What one run says of each unit instance: its observations by (workflow, job name, step
     name), and each instance's (job id, lane). A run read for its range (`read.head`) says it
-    only of the units `same` holds unmoved between this commit and its head (`in_range`)."""
+    only of the units `differs` finds unmoved between this commit and its head (`in_range`)."""
     run = read.run
     run_id = int(run["id"])
     attempt = int(run.get("run_attempt") or 1)
@@ -350,38 +358,50 @@ def observe(read: RunRead, same: Callable[[str], bool] | None = None
         add(job_name, str(u.get("job") or ""), step, str(u.get("lane") or ""),
             Seen(str(run.get("created_at") or ""), run_id, attempt, REUSED, _inherited(u, job_name), u.get("digest")))
     if read.head is not None:
-        unit_ids = {(str(u.get("job_name")), str(u.get("name") or "")): str(u.get("id")) for u in plan_units
-                    if u.get("id")}
-        obs = in_range(obs, ids, unit_ids, read.head, run_id, same or (lambda _uid: False))
+        # A unit's id is the plan's; a run with no plan kept is read by the units its file defines,
+        # each instance by the name the run gives it (a matrix shard's id holds its value).
+        unit_ids = {(u.job_name, u.name): u.id for u in lane_verdicts.units(read.workflow, read.doc)}
+        unit_ids.update({(str(u.get("job_name")), str(u.get("name") or "")): str(u.get("id")) for u in plan_units
+                         if u.get("id")})
+        obs = in_range(obs, ids, unit_ids, read.head, run_id, differs or (lambda _uid: UNREAD), read.role or RANGE)
     return obs, ids
 
 
+#: How a run judging another commit was found (`neighbour_runs`).
+RANGE, EARLIER = "range", "earlier"
 #: Why a unit a range's run judged is not this commit's: its inputs moved between here and there.
 MOVED = "moved"
+#: Why a run read later for its neighbourhood says nothing of a unit an earlier one gave it.
+NEARER = "judged by a nearer run"
+#: Why it is not either: its fingerprint could not be read at one of the two commits, so whether
+#: its inputs moved is not known (followed by what refused it).
+UNREAD = "fingerprint unreadable"
 
 
 def in_range(obs: dict[Row, list[Seen]], ids: dict[Row, tuple[str, str]], unit_ids: dict[tuple[str, str], str],
-             head: str, run_id: int, same: Callable[[str], bool]) -> dict[Row, list[Seen]]:
+             head: str, run_id: int, differs: Callable[[str], str], by: str = RANGE) -> dict[Row, list[Seen]]:
     """The observations of a run that judged this commit inside its range, at `head`: a unit's
     verdict there is its verdict here when its fingerprint is the same at both commits (its lane
-    digest and its job's definition: the key it would have here), named as inherited from that run
-    and head (`by: range`); otherwise it is `MOVED`, no verdict. The unit's id is the plan's, or,
+    digest and its job's definition: the key it would have here; `differs` says "" then), named as
+    inherited from that run and head (`by: range`); otherwise no verdict, with why `differs`
+    gives: `MOVED`, or `UNREAD` and what refused the reading of one unit, which leaves every other
+    unit as it is. The unit's id is the plan's, or,
     for a run with no plan, `<job>/<lane>` (`<job>` for a job unit), which a matrix instance never
     matches, so it is not inherited."""
     out: dict[Row, list[Seen]] = {}
     for row, seen in obs.items():
         job_id, lane = ids[row]
         uid = unit_ids.get((row[1], row[2])) or (f"{job_id}/{lane}" if lane else job_id)
-        kept = same(uid)
+        why = differs(uid)
         moved = []
         for s in seen:
             if s.outcome not in JUDGED + (REUSED,):
                 moved.append(s)
-            elif kept:
+            elif not why:
                 held = dict(s.inherited or {"run": run_id, "commit": head, "job": row[1]})
-                moved.append(s._replace(inherited={**held, "by": "range", "range_run": run_id, "range_head": head}))
+                moved.append(s._replace(inherited={**held, "by": by, "range_run": run_id, "range_head": head}))
             else:
-                moved.append(s._replace(outcome=MOVED))
+                moved.append(s._replace(outcome=why))
         out[row] = moved
     return out
 
@@ -413,13 +433,26 @@ def table(sha: str, at: str, expected: list[Owed], runs: list[RunRead], prints: 
     `prints` reads a unit's fingerprint at a commit for a run read for its range."""
     obs: dict[Row, list[Seen]] = {}
     ids: dict[Row, tuple[str, str]] = {}
+    given: set[tuple[str, str]] = set()
     for read in runs:
-        same = None
+        differs = None
         if read.head is not None and prints is not None:
-            def same(uid: str, wf: str = read.workflow, head: str = read.head) -> bool:
-                here = prints(sha, wf, uid)
-                return here is not None and here == prints(head, wf, uid)
-        o, i = observe(read, same)
+            def differs(uid: str, wf: str = read.workflow, head: str = read.head) -> str:
+                # A unit a nearer run gave its verdict asks no farther one, whose reading costs.
+                if (wf, uid) in given:
+                    return NEARER
+                # One unit's reading failing leaves it unjudged and every other unit as it is: an
+                # old tree is read by this code, which it may refuse.
+                try:
+                    here = prints(sha, wf, uid)
+                    there = prints(head, wf, uid) if here is not None else None
+                except Exception as err:  # noqa: BLE001 -- named in the unit's why
+                    return f"{UNREAD}: {type(err).__name__}: {err}"
+                if here is not None and here == there:
+                    given.add((wf, uid))
+                    return ""
+                return MOVED
+        o, i = observe(read, differs)
         for row, seen in o.items():
             obs.setdefault(row, []).extend(seen)
         ids.update(i)
@@ -554,45 +587,75 @@ def _contains(fetch: Fetch, repo: str, head: str, sha: str) -> bool:
         return False
 
 
-def range_run(fetch: Fetch, repo: str, sha: str, workflow: str, own: list[dict]) -> dict | None:
-    """The push run of `workflow` that judged `sha` inside its range (hosted_ranges.py, `ranges`):
-    the first push run, oldest first after `sha` was committed, that ran and whose head holds `sha`.
-    A push run whose head holds `sha` holds it in every later one, so the first that holds it is
-    found by halving, and the first that ran is the next from there. None when `sha`'s own push run
-    ran (it is its own verdict) or none is read."""
-    if any(r.get("event") == "push" and _ran(fetch, repo, r) for r in own):
-        return None
-    try:
-        since = str(_json(fetch, f"repos/{repo}/commits/{sha}")["commit"]["committer"]["date"])
-    except (Unreadable, KeyError, TypeError):
-        since = min((str(r.get("created_at") or "") for r in own if r.get("event") == "push"), default="")
-    base = f"repos/{repo}/actions/workflows/{workflow}/runs?branch=main&event=push&per_page=100"
-    later: list[dict] = []
+def judged_commit(run: dict) -> str:
+    """The commit a run judged: the one its name gives (`<title> @ <sha>`), else its head."""
+    named = NAMED_SHA.search(str(run.get("display_title") or ""))
+    return named.group(1) if named else str(run.get("head_sha") or "")
+
+
+def _runs_of_kind(fetch: Fetch, repo: str, workflow: str, kind: str, kinds: list[tuple[str, dict]],
+                  since: str) -> list[dict]:
+    """The runs of `workflow` of `kind`, newest first, read back to the first one that ran
+    before `since` (or `DISPATCH_PAGES` pages): push runs of main, or the dispatches whose name's
+    title is `kind`."""
+    if kind == PUSH:
+        base = f"repos/{repo}/actions/workflows/{workflow}/runs?branch=main&event=push&per_page=100"
+    else:
+        base = f"repos/{repo}/actions/workflows/{workflow}/runs?event=workflow_dispatch&per_page=100"
+    out: list[dict] = []
     try:
         for page in range(1, DISPATCH_PAGES + 1):
             runs = _json(fetch, f"{base}&page={page}")["workflow_runs"]
-            later += [r for r in runs if str(r.get("created_at") or "") >= since and str(r.get("head_sha")) != sha]
-            if len(runs) < 100 or (runs and str(runs[-1].get("created_at") or "") < since):
+            out += [r for r in runs if kind_of_run(r, kinds) == kind]
+            if len(runs) < 100 or any(str(r.get("created_at") or "") < since and r.get("conclusion") != "cancelled"
+                                      for r in out):
                 break
     except (KeyError, TypeError) as err:
-        raise Unreadable(f"the push runs of {workflow}: {err}") from err
-    ordered = sorted(later, key=lambda r: (str(r.get("created_at") or ""), int(r["id"])))
-    lo, hi = 0, len(ordered)
+        raise Unreadable(f"the {kind} runs of {workflow}: {err}") from err
+    return out
+
+
+def neighbour_runs(fetch: Fetch, repo: str, sha: str, workflow: str, kind: str, kinds: list[tuple[str, dict]],
+                   own: list[dict]) -> list[tuple[str, dict]]:
+    """The runs of `kind` that judged a commit near `sha`, read when no run of that kind at `sha`
+    ran: first the run that judged `sha`'s range (the oldest, after `sha` was committed, that ran
+    and whose judged commit holds `sha`, as hosted_ranges.py reads a push run's range; one that holds
+    it is followed only by ones that do, so it is found by halving), then the newest that ran before.
+    Their verdicts are `sha`'s only by fingerprint (`in_range`): the order is which run is asked
+    first, not what makes a verdict this commit's."""
+    if any(kind_of_run(r, kinds) == kind and _ran(fetch, repo, r) for r in own):
+        return []
+    try:
+        since = str(_json(fetch, f"repos/{repo}/commits/{sha}")["commit"]["committer"]["date"])
+    except (Unreadable, KeyError, TypeError):
+        since = min((str(r.get("created_at") or "") for r in own), default="")
+    runs = [r for r in _runs_of_kind(fetch, repo, workflow, kind, kinds, since)
+            if judged_commit(r) != sha and r.get("status") == "completed"]
+    ordered = sorted(runs, key=lambda r: (str(r.get("created_at") or ""), int(r["id"])))
+    later = [r for r in ordered if str(r.get("created_at") or "") >= since]
+    earlier = [r for r in ordered if str(r.get("created_at") or "") < since]
+    lo, hi = 0, len(later)
     while lo < hi:
         mid = (lo + hi) // 2
-        if _contains(fetch, repo, str(ordered[mid].get("head_sha")), sha):
+        if _contains(fetch, repo, judged_commit(later[mid]), sha):
             hi = mid
         else:
             lo = mid + 1
-    return next((r for r in ordered[lo:] if _ran(fetch, repo, r)), None)
+    after = next((r for r in later[lo:] if _ran(fetch, repo, r)), None)
+    before = next((r for r in reversed(earlier) if _ran(fetch, repo, r)), None)
+    return [(role, r) for role, r in ((RANGE, after), (EARLIER, before)) if r is not None]
 
 
 def local_prints(root: Path, show: Show) -> Prints:
     """`Prints` read from the clone at `root`, as the plan keys a unit (`lane_verdicts.keyer`):
     the lane digest of the units its step runs, or the tree's for a job unit, with the unit's job
-    definition, env, runner label, actions and matrix value."""
+    definition, env, runner label, actions and matrix value. Both commits are trees compared, not
+    judged (`lane_digest.lanes`, `judged=False`): each is planned with its own script's parting,
+    so a tree whose parting this code would refuse is still read, and a lane parted at one commit
+    and whole at the other has other units there, so another fingerprint."""
     import hashlib
 
+    import lane_digest
     import runci_plan
 
     # A commit's checkout and units are read once; its lanes only as a unit asks for one, since a
@@ -606,7 +669,8 @@ def local_prints(root: Path, show: Show) -> Prints:
             if text is None:
                 memo[(commit, workflow)] = None
             else:
-                co = lane_verdicts.checkout_at(root, commit)
+                co = lane_verdicts.checkout_at(root, commit)._replace(
+                    lanes=lambda only, rev=commit: lane_digest.lanes(root, rev, only=only, judged=False))
                 found = lane_verdicts.units(workflow, workflow_doc(text), lane_verdicts.parts_reader(co))
                 memo[(commit, workflow)] = (co, {u.id: u for u in found})
         return memo[(commit, workflow)]
@@ -721,8 +785,12 @@ def read_commit(fetch: Fetch, repo: str, sha: str, at: str | None = None, workfl
         kinds = contexts_of(wf, doc, dispatched)
         expected += owed(wf, doc, kinds)
         own = read_runs(fetch, repo, sha, wf)
-        judged = range_run(fetch, repo, sha, wf, own) if PUSH in [k for k, _ in kinds] else None
-        for run in own + ([judged] if judged else []):
+        # The kinds no run of which ran at `sha` are read from the runs of that kind nearest it.
+        near: dict[int, tuple[str, dict]] = {}
+        for kind, _ in kinds:
+            for role, got in neighbour_runs(fetch, repo, sha, wf, kind, kinds, own):
+                near.setdefault(int(got["id"]), (role, got))
+        for run in own + [r for _, r in near.values()]:
             kind = kind_of_run(run, kinds)
             if kind is None:
                 continue
@@ -734,7 +802,8 @@ def read_commit(fetch: Fetch, repo: str, sha: str, at: str | None = None, workfl
                 docs[(head, wf)] = workflow_doc(ran) if ran is not None else doc
             run_id = int(run["id"])
             runs.append(RunRead(run, wf, kind, read_jobs(fetch, repo, run_id), read_plan(fetch, repo, run_id),
-                                docs[(head, wf)], head if run is judged else None))
+                                docs[(head, wf)], judged_commit(run) if run_id in near else None,
+                                near[run_id][0] if run_id in near else ""))
     if not defined:
         raise Refusal(f"{at} defines none of the workflows {', '.join(names)}")
     return {**table(sha, at, expected, runs, prints), "culprit_of": culprits_of(read_statuses(fetch, repo, sha))}
@@ -940,7 +1009,8 @@ def selftest() -> int:
     def fetch(path: str) -> bytes:
         if path not in pages:
             raise Unreadable(f"no page {path}")
-        return json.dumps(pages[path]).encode()
+        got = pages[path]
+        return got if isinstance(got, bytes) else json.dumps(got).encode()
 
     files = {(sha, ".github/workflows/ci.yml"): json.dumps(doc), (other, ".github/workflows/ci.yml"): json.dumps(doc),
              (sha, "scripts/lib/nights.json"): nights}
@@ -980,6 +1050,9 @@ def selftest() -> int:
         "repos/o/r/actions/runs/302/jobs?per_page=100&page=1": {"total_count": 1, "jobs": [
             job("test", "failure", [("Layer C1", "success"), ("Layer L", "failure")])]},
         "repos/o/r/actions/runs/302/artifacts?name=lane-plan": {"artifacts": []},
+        "repos/o/r/actions/runs/299/jobs?per_page=100&page=1": {"total_count": 1, "jobs": [
+            job("test", "success", [("Layer C1", "success"), ("Layer L", "success")])]},
+        "repos/o/r/actions/runs/299/artifacts?name=lane-plan": {"artifacts": []},
         f"repos/o/r/commits/{replaced}/statuses?per_page=100": [],
     })
     files.update({(replaced, ".github/workflows/ci.yml"): json.dumps(doc), (head, ".github/workflows/ci.yml"): json.dumps(doc),
@@ -1000,8 +1073,79 @@ def selftest() -> int:
     expect("a unit whose inputs moved since is not inherited: moved",
            by_r[("test", "Layer L")]["verdict"] == "unjudged" and by_r[("test", "Layer L")]["why"] == MOVED,
            by_r.get(("test", "Layer L")))
+    def refusing(commit: str, workflow: str, uid: str) -> str | None:
+        if uid == "test/L":
+            raise ValueError("the planner refuses the tree")
+        return prints(commit, workflow, uid)
+
+    isolated = read_commit(fetch, "o/r", replaced, workflows=["ci.yml"], show=lambda rev, p: files.get((rev, p)),
+                           prints=refusing)
+    by_i = {(u["job"], u["step"]): u for u in isolated["units"]}
+    # Red if a fingerprint that cannot be read is let through (raised out of read_commit, or read as
+    # moved or the same), or takes another unit's inherited verdict with it.
+    expect("a fingerprint that cannot be read leaves that unit unjudged, and says why",
+           by_i[("test", "Layer L")]["verdict"] == "unjudged"
+           and by_i[("test", "Layer L")]["why"] == f"{UNREAD}: ValueError: the planner refuses the tree",
+           by_i.get(("test", "Layer L")))
+    expect("and every other unit keeps its inheritance",
+           by_i[("test", "Layer C1")]["verdict"] == "pass"
+           and (by_i[("test", "Layer C1")]["inherited"] or {}).get("range_run") == 302, by_i.get(("test", "Layer C1")))
     expect("the range run is read as one, after the first run that holds the commit and ran",
-           [(r["id"], r["range"]) for r in ranged["runs"]] == [(300, False), (302, True)], ranged["runs"])
+           [(r["id"], r["range"]) for r in ranged["runs"]] == [(300, False), (302, True), (299, True)], ranged["runs"])
+    expect("a unit the range run gave its verdict asks no earlier run; a moved one asks it, and is moved there too",
+           by_r[("test", "Layer C1")]["run"] == 302 and by_r[("test", "Layer L")]["why"] == MOVED, by_r)
+
+    # A unit a night owes alone (a formal-model shard) at a commit no night judged: the nearest night's
+    # verdict of each shard by the shard's fingerprint, and of a shard that night's plan reused, the pass
+    # it reused, named with both runs.
+    fm_doc = {"on": {"workflow_dispatch": {"inputs": {"sha": {"type": "string"}}}},
+              "jobs": {"plan": {"name": "plan"},
+                       "formal-models": {"name": "formal (Layer FM, shard " + EXPRESSION + " matrix.shard }})",
+                                         "strategy": {"matrix": {"shard": ["0", "1", "2"]}},
+                                         "steps": [{"name": "Layer FM", "run": "bash scripts/run-ci.sh --layer FM"}]}}}
+    early, held = "f" * 40, "9" * 40
+    night_plan = {"schema": lane_verdicts.SCHEMA, "failed": "", "units": [
+        {"id": "formal-models/FM/2", "job": "formal-models", "job_name": "formal (Layer FM, shard 2)",
+         "name": "Layer FM", "lane": "FM", "digest": "d-FM2", "reused": {"run": "390", "commit": held}}]}
+    kept = io.BytesIO()
+    with zipfile.ZipFile(kept, "w") as zf:
+        zf.writestr(PLAN_FILE, json.dumps(night_plan))
+    pages.update({
+        f"repos/o/r/actions/workflows/nightly.yml/runs?head_sha={replaced}&per_page=100": {"workflow_runs": []},
+        "repos/o/r/actions/workflows/nightly.yml/runs?event=workflow_dispatch&per_page=100&page=1": {"workflow_runs": [
+            {**run(400, "workflow_dispatch", f"Nightly @ {early}", created="2026-12-09T20:00:00Z", head=early)}]},
+        "repos/o/r/actions/runs/400/jobs?per_page=100&page=1": {"total_count": 2, "jobs": [
+            job("formal (Layer FM, shard 0)", "success", [("Layer FM", "success")]),
+            job("formal (Layer FM, shard 1)", "failure", [("Layer FM", "failure")])]},
+        "repos/o/r/actions/runs/400/artifacts?name=lane-plan": {"artifacts": [
+            {"id": 9, "name": PLAN_ARTIFACT, "expired": False}]},
+        "repos/o/r/actions/artifacts/9/zip": kept.getvalue(),
+    })
+    files.update({(replaced, ".github/workflows/nightly.yml"): json.dumps(fm_doc),
+                  (early, ".github/workflows/nightly.yml"): json.dumps(fm_doc),
+                  (replaced, "scripts/lib/nights.json"): json.dumps(
+                      {"nights": [{"workflow": "nightly.yml", "inputs": {}, "title": "Nightly", "event": None}]})})
+
+    def fm_prints(commit: str, workflow: str, uid: str) -> str | None:
+        return {"formal-models/FM/0": "s0", "formal-models/FM/2": "s2",
+                "formal-models/FM/1": f"s1-{commit}"}.get(uid)
+
+    fm = read_commit(fetch, "o/r", replaced, workflows=["nightly.yml"], show=lambda rev, p: files.get((rev, p)),
+                     prints=fm_prints)
+    by_f = {u["job"]: u for u in fm["units"]}
+    # Red if a commit no night ran reads a night-only shard as no run though a night judged the same
+    # inputs, takes a shard whose inputs moved, or loses the pass a night's plan reused.
+    expect("a shard a night judged with the same fingerprint is the commit's verdict, by an earlier run",
+           by_f["formal (Layer FM, shard 0)"]["verdict"] == "pass"
+           and (by_f["formal (Layer FM, shard 0)"]["inherited"] or {}).get("by") == EARLIER
+           and (by_f["formal (Layer FM, shard 0)"]["inherited"] or {}).get("range_head") == early, by_f)
+    expect("a shard whose fingerprint moved since that night is moved",
+           by_f["formal (Layer FM, shard 1)"]["why"] == MOVED, by_f.get("formal (Layer FM, shard 1)"))
+    expect("a shard that night's plan reused is the pass it reused, read over the night",
+           by_f["formal (Layer FM, shard 2)"]["verdict"] == "pass"
+           and by_f["formal (Layer FM, shard 2)"]["inherited"]["run"] == "390"
+           and by_f["formal (Layer FM, shard 2)"]["inherited"]["commit"] == held
+           and by_f["formal (Layer FM, shard 2)"]["inherited"]["range_run"] == 400, by_f.get("formal (Layer FM, shard 2)"))
     pages.pop("repos/o/r/actions/runs/100/jobs?per_page=100&page=1")
     try:
         read_commit(fetch, "o/r", sha, workflows=["ci.yml"], show=lambda rev, p: files.get((rev, p)))
