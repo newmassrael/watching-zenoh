@@ -587,6 +587,11 @@ fn the_retractions_owed_are_read_off_the_gone_places_in_the_order_made() {
     tables.end_debts();
     assert_gone_index(&tables, "the close");
     assert_eq!(
+        tables.slots_of(DeclaredTable::Subscribers).len(),
+        0,
+        "the close lets go of the slot its debt kept"
+    );
+    assert_eq!(
         tables.next_owed(0, LINK),
         None,
         "nothing is owed past the close"

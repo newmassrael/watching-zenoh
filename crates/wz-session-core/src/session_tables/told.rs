@@ -213,9 +213,6 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
     /// whose slot this can let go of.
     fn forget(&mut self, at: usize) -> Emptied;
 
-    /// How many rows of `table` a told set is kept for.
-    fn places(&self, table: ToldTable) -> usize;
-
     /// The generation of the row the told set at `place` of `table` was last written for.
     fn generation(&self, table: ToldTable, place: usize) -> u16;
 
@@ -259,6 +256,9 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
 
     /// The row is told to the faces of `faces`, and to no other.
     fn tell_faces(&mut self, table: ToldTable, place: usize, generation: u16, faces: Self::Faces);
+
+    /// The places of the rows whose retraction is owed, a bit a place of each table.
+    fn debts(&self) -> Emptied;
 }
 
 /// The state of a build that keeps no told sets and owes no retraction: no bytes.
@@ -309,10 +309,6 @@ unsafe impl<K> ToldState<K> for Untold<K> {
         Emptied::default()
     }
 
-    fn places(&self, _: ToldTable) -> usize {
-        0
-    }
-
     fn generation(&self, _: ToldTable, _: usize) -> u16 {
         0
     }
@@ -347,6 +343,10 @@ unsafe impl<K> ToldState<K> for Untold<K> {
     }
 
     fn tell_faces(&mut self, _: ToldTable, _: usize, _: u16, _: FaceBits<0>) {}
+
+    fn debts(&self) -> Emptied {
+        Emptied::default()
+    }
 }
 
 /// The bound a row of the tables counts under beside its table's own rows, kept in the told set of
@@ -531,7 +531,8 @@ unsafe impl<K, const WORDS: usize> ZeroEmpty for ToldRows<K, WORDS> {}
 
 impl<K, const WORDS: usize> Drop for ToldRows<K, WORDS> {
     fn drop(&mut self) {
-        for place in 0..SUBSCRIBER_ROWS {
+        let gone = self.gone;
+        for place in gone.places_of(ToldTable::Entities) {
             self.drop_entity_gone(place);
         }
     }
@@ -698,10 +699,6 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
         emptied
     }
 
-    fn places(&self, table: ToldTable) -> usize {
-        self.column(table).len()
-    }
-
     fn generation(&self, table: ToldTable, place: usize) -> u16 {
         self.column(table)
             .get(place)
@@ -852,6 +849,10 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
             *told = faces;
         }
         self.mark_named(table, place);
+    }
+
+    fn debts(&self) -> Emptied {
+        self.gone
     }
 }
 
@@ -1144,17 +1145,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if !Self::TOLD_KEPT {
             return;
         }
-        for table in [ToldTable::Keyexprs, ToldTable::Entities, ToldTable::Filters] {
-            for place in 0..self.told.places(table) {
-                let generation = self.told.generation(table, place);
-                let Some(debt) = self.told.take_gone(table, place, generation) else {
-                    continue;
-                };
-                if let Some(handle) = RawHandle::at(place, generation) {
-                    self.with_slots(table, |slots| slots.let_go_kept(handle));
-                }
-                drop(debt);
+        for (table, place) in self.told.debts().places() {
+            let generation = self.told.generation(table, place);
+            let Some(debt) = self.told.take_gone(table, place, generation) else {
+                continue;
+            };
+            if let Some(handle) = RawHandle::at(place, generation) {
+                self.with_slots(table, |slots| slots.let_go_kept(handle));
             }
+            drop(debt);
         }
     }
 }
