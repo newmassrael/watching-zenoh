@@ -8,6 +8,8 @@
 use core::fmt::Write;
 use wz_session_core::text_out::{write_parts, LogPart, TextOut};
 
+use crate::console::{self, Stream};
+
 /// The bytes of one console line. A longer line is cut, never allocated for.
 const LINE: usize = 256;
 
@@ -51,12 +53,12 @@ pub fn out_whole(args: core::fmt::Arguments<'_>) {
     struct Direct;
     impl Write for Direct {
         fn write_str(&mut self, s: &str) -> core::fmt::Result {
-            write_all_to(1, s.as_bytes());
+            console::write(Stream::Out, s.as_bytes());
             Ok(())
         }
     }
     let _ = Direct.write_fmt(args);
-    write_all_to(1, b"\n");
+    console::write(Stream::Out, b"\n");
 }
 
 /// [`log`](fn@log) of a line made of [`LogPart`]s: the bytes [`log_args`] writes for the same line, cut at
@@ -89,18 +91,7 @@ impl Write for LineBuf {
 }
 
 fn write_all(bytes: &[u8]) {
-    write_all_to(2, bytes);
-}
-
-fn write_all_to(fd: i32, mut bytes: &[u8]) {
-    while !bytes.is_empty() {
-        // SAFETY: `bytes` is live for its length; `fd` is one of the process's standard streams.
-        let n = unsafe { libc::write(fd, bytes.as_ptr().cast(), bytes.len()) };
-        if n <= 0 {
-            return;
-        }
-        bytes = &bytes[n as usize..];
-    }
+    console::write(Stream::Err, bytes);
 }
 
 /// Sleep `us` microseconds. The cooperative loop's idle: a node that holds no socket sleeps its
