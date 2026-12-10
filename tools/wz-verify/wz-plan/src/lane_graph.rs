@@ -4,6 +4,7 @@
 //! (`scripts/lib/lane_graph.py`): RFC 0001 4.3's closure, 5.3's reverse closure, and what a call
 //! that builds a closure or reads the graph reads.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -1294,6 +1295,37 @@ impl Asked {
     }
 }
 
+/// Manifests' models, by each one's blob and the workspace manifest's.
+type Models = HashMap<(String, String), Option<Rc<FeatureModel>>>;
+
+thread_local! {
+    /// What [`feature_model`] reads of a manifest: each leg of Layer C1bnl asks the manifests of
+    /// its package's closure.
+    static MODELS: RefCell<Models> = RefCell::new(HashMap::new());
+}
+
+/// `feature_model` of the manifest `path` of a tree, read once a blob ([`MODELS`]).
+fn model_of(
+    tree: &Corpus,
+    path: &str,
+    root_manifest: &str,
+    workspace_text: &str,
+) -> Result<Option<Rc<FeatureModel>>, Error> {
+    let Some(text) = tree.text(path)? else {
+        return Ok(None);
+    };
+    let key = (
+        tree.oid(path)?.unwrap_or_default(),
+        tree.oid(root_manifest)?.unwrap_or_default(),
+    );
+    if let Some(found) = MODELS.with(|m| m.borrow().get(&key).cloned()) {
+        return Ok(found);
+    }
+    let model = feature_model(text, workspace_text).map(Rc::new);
+    MODELS.with(|m| m.borrow_mut().insert(key, model.clone()));
+    Ok(model)
+}
+
 /// `feature_closure`: the packages a build of `asks` (key -> what is asked of it) compiles,
 /// never more than [`closure`] of its keys. A key's dev-dependencies are built only when its ask
 /// compiles a target that links them ([`Ask::dev`]).
@@ -1337,9 +1369,7 @@ pub fn feature_closure(
                 } else {
                     format!("{}/Cargo.toml", p.dirs[0])
                 };
-                tree.text(&path)?
-                    .and_then(|text| feature_model(text, workspace_text))
-                    .map(Rc::new)
+                model_of(tree, &path, &root_manifest, workspace_text)?
             } else {
                 None
             };

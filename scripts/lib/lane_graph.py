@@ -786,9 +786,11 @@ def _flag(value, default: bool) -> bool:
     return value
 
 
+@functools.lru_cache(maxsize=None)
 def feature_model(text: str, workspace_text: str) -> FeatureModel | None:
     """The features and dependencies of a package's manifest, the workspace's `[workspace.
-    dependencies]` filled in; None for a manifest this reader does not read."""
+    dependencies]` filled in; None for a manifest this reader does not read. A text is read once:
+    each leg of Layer C1bnl asks the manifests of its package's closure (`feature_closure`)."""
     try:
         doc = read_toml(text)
         inherited = (read_toml(workspace_text).get("workspace") or {}).get("dependencies") or {}

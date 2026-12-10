@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Build the example plug-ins and the release C library as test fixtures, and key each C1bnl leg by what its own form builds.
+'''
+changes = '''
+- refactor(test-fixtures): Make the example cdylibs test fixtures.
+- refactor(test-fixtures): Make the release capi-c library a fixture.
+- feat(verify): Key a leg of C1bnl by the build its form makes.
+- docs(test-fixtures): State what a leg of C1bnl is keyed by.
+'''
+verification = '''
+- 31 plugin, 11 volume and 24 plan tests pass; 14 static gates and lane_graph selftest rc 0. lane_digest selftest and lanes_gate were not run.
+'''
+carry = '''
+- Narrow a leg's key to the sources its form's cfg reaches.
+'''

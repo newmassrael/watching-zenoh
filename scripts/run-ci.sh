@@ -19036,26 +19036,16 @@ layer_d_validate_deploy() {
 # round's own words: "if this is ever built they return with it". This lane is
 # the condition being met, gated.
 #
-# BUILD THE `.so` FIRST, and it is not optional. `wz-plugin-example` is a
-# `cdylib` that nothing depends on — no `cargo test` anywhere pulls it — so
-# without this step the host unit tests SKIP (loudly, but green) and the e2e
-# fails on a missing file. A lane whose subject is dynamic loading must provide
-# the thing to load.
+# The `.so` it loads is `wz-plugin-example`, a `cdylib` that nothing depends on —
+# no `cargo test` anywhere pulls it — so it is a test fixture: each test that loads
+# it asks for it, and the lane asks first, so a test's own time holds no build.
 layer_c1bp_plugin_dynamic_loading() {
     _runci_fixture zenoh-pico || return 1
-    # Open-debt item 776 — this lane OWNS the example cdylib it builds on the next
-    # line, so for the length of this lane its absence is a failure, not a skip.
-    # `plugin.rs` and `plugin_plane.rs` tests step over their subject when the
-    # library is missing, and a skip there reads as a pass (`finished in 0.00s`);
-    # `silent_skip_gate` requires the door and that some lane arms it. `local -x`
-    # scopes the variable to this function and its children, so no later layer
-    # inherits a requirement it did not build for.
-    local -x WZ_EXAMPLE_CDYLIB_REQUIRE=1
     _c1bp_cargo() {
         (cd crates && cargo "$@")
     }
     _runci_legs_open C1bp || return 1
-    _runci_leg build-plugin-example -- _c1bp_cargo build -p wz-plugin-example --quiet
+    _runci_leg build-plugin-example -- _runci_fixture wz-plugin-example
     # The ABI contract's own gate: the compatibility check is a pure function, so
     # it is unit-testable exhaustively in a way the e2e cannot be — a mismatched
     # ABI needs a second plugin built against a different contract.
@@ -19070,11 +19060,9 @@ layer_c1bp_plugin_dynamic_loading() {
         --all-targets -- -D warnings
     # R2820 — the plane's own witnesses. `plugin_plane` compiles only beside
     # the `plugins` section (`adminspace-config-hotreload`), which the leg
-    # above does not turn on, and three of the four load the example library
-    # built at the top of this lane (they return early, loudly, without it —
-    # plugin.rs's convention — so it is that build, not this pin, that makes
-    # them mean something). Pinned so a filter that selects a different set,
-    # or none, reds rather than exits 0.
+    # above does not turn on, and three of the four load the example library.
+    # Pinned so a filter that selects a different set, or none, reds rather than
+    # exits 0.
     _runci_leg plugin-plane --after build-plugin-example -- _runci_guarded_test "C1bp plugin_plane" \
         cargo test -p wz-runtime-tokio \
         --features plugin-dynamic-loading,adminspace-config-hotreload \
@@ -21746,12 +21734,9 @@ layer_p_throughput_differential() {
         _runci_skip not-asked "Layer P SKIP (opt-in measurement lane; --layer P or WZ_RUN_LAYER_P=1)"
         return 0
     fi
-    # The test refuses a stale release cdylib, so it is built first.
-    _p_cargo() {
-        (cd crates && cargo "$@")
-    }
     _runci_legs_open P || return 1
-    _runci_leg capi-c-release -- _p_cargo build --release -p wz-capi-c --quiet
+    # The test asks for the library itself; asked for first, so no build runs inside its own time.
+    _runci_leg capi-c-release -- _runci_fixture wz-capi-c-release
     wz_test_args wz-integration-tests zenoh_c_throughput_diff
     _runci_leg throughput-diff --after capi-c-release -- _runci_guarded_test P cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" --quiet -- --ignored --nocapture --test-threads=1
     _runci_legs_close
@@ -28302,10 +28287,6 @@ layer_c1cd_api_compat_c_attachment() {
 }
 
 layer_c1bv_dynamic_volume_loading() {
-    # Open-debt item 776 — this lane builds both cdylibs below and then runs the
-    # `dynamic_volume::` tests against them, so their absence is its failure and
-    # not a skip. Same door, same scoping, as Layer C1bp's; see the note there.
-    local -x WZ_EXAMPLE_CDYLIB_REQUIRE=1
     _c1bv_cargo() {
         (cd crates && cargo "$@")
     }
@@ -28314,7 +28295,8 @@ layer_c1bv_dynamic_volume_loading() {
     # is the honest NEGATIVE — a real loadable shared object that exports
     # `wz_plugin_entry` and no `wz_volume_entry`, which is the leg that justifies
     # the two ABIs having distinct entry symbols.
-    _runci_leg example-cdylibs -- _c1bv_cargo build -p wz-volume-example -p wz-plugin-example --quiet
+    _runci_leg example-volume -- _runci_fixture wz-volume-example
+    _runci_leg example-plugin -- _runci_fixture wz-plugin-example
     # The ABI contract's own gate: the compatibility check is a pure function, so
     # it is unit-testable exhaustively in a way the e2e cannot be — a mismatched
     # ABI needs a volume built against a different contract. It checks TWO layout
@@ -28324,7 +28306,7 @@ layer_c1bv_dynamic_volume_loading() {
     # The host: dlopen, the gate, the mirror rebuild, put/delete/entries across the
     # boundary, and the out-of-band counters that establish the host really called
     # THROUGH the vtable. Drives the REAL `.so` built above.
-    _runci_leg host --after example-cdylibs -- _runci_guarded_test "C1bv host" \
+    _runci_leg host --after example-volume,example-plugin -- _runci_guarded_test "C1bv host" \
         cargo test -p wz-storage-volumes \
         --features storage-mgr-dynamic-volume-loading --lib --quiet dynamic_volume::
     # The WIRE half: the storage-add payload's volume selection, which is what
@@ -28355,7 +28337,8 @@ layer_e14_apfull_dynamic_volume_pico() {
         (cd crates && cargo "$@")
     }
     _runci_legs_open E14 || return 1
-    _runci_leg examples -- _e14_cargo build -p wz-volume-example -p wz-plugin-example --quiet
+    _runci_leg example-volume -- _runci_fixture wz-volume-example
+    _runci_leg example-plugin -- _runci_fixture wz-plugin-example
     _runci_leg demo -- _e14_cargo build -p wz-ap-demo --no-default-features \
         --features preset-ap-full --quiet
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put ]]; then
@@ -28369,7 +28352,7 @@ layer_e14_apfull_dynamic_volume_pico() {
             apfull_without_the_loaded_volume_the_same_payload_mounts_nothing \
             apfull_a_non_volume_shared_object_is_refused_and_the_node_survives; do
             wz_test_args wz-integration-tests apfull_dynamic_volume_pico_interop
-            _runci_leg "dynamic-volume.${leg//_/-}" --after examples,demo -- _runci_guarded_test "E14 dynamic volume $leg" \
+            _runci_leg "dynamic-volume.${leg//_/-}" --after example-volume,example-plugin,demo -- _runci_guarded_test "E14 dynamic volume $leg" \
                 cargo test -p wz-integration-tests \
                 "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
                 --exact "${WZ_TEST_PREFIX}$leg"
