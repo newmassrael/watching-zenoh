@@ -560,7 +560,9 @@ pub fn compose_open(spec: &OpenSpec<'_>) -> Result<Vec<u8>, ComposeError> {
     let (in_seconds, wire_lease) = match spec.lease_unit {
         None => lease_to_wire(spec.lease_ms),
         Some(LeaseUnit::Milliseconds) => (false, spec.lease_ms),
-        Some(LeaseUnit::Seconds) if spec.lease_ms % 1000 == 0 => (true, spec.lease_ms / 1000),
+        Some(LeaseUnit::Seconds) if spec.lease_ms.is_multiple_of(1000) => {
+            (true, spec.lease_ms / 1000)
+        }
         Some(LeaseUnit::Seconds) => {
             return Err(ComposeError::LeaseNotWholeSeconds {
                 lease_ms: spec.lease_ms,

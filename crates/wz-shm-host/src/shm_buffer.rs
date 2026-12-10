@@ -596,7 +596,7 @@ impl IssuedBuffer {
         self.is_planned()
             && self
                 .references
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |held| {
                     held.checked_sub(1)
                 })
                 .is_ok()

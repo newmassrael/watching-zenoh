@@ -54,7 +54,7 @@ impl WireNoise {
     /// A byte that is SMALL most of the time and any byte the rest of it.
     pub fn byte(&mut self) -> u8 {
         let r = self.next_word();
-        if r % 3 == 0 {
+        if r.is_multiple_of(3) {
             (r >> 8) as u8
         } else {
             ((r >> 8) % 6) as u8

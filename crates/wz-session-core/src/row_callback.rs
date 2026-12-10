@@ -87,8 +87,7 @@ impl Word for AtomicWord {
 
     fn update(&self, next: impl FnMut(u32) -> Option<u32>) -> Result<u32, u32> {
         use core::sync::atomic::Ordering;
-        self.0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, next)
+        self.0.try_update(Ordering::AcqRel, Ordering::Acquire, next)
     }
 }
 

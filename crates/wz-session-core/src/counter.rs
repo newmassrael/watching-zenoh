@@ -23,6 +23,8 @@ use core::sync::atomic::Ordering;
 // portable-atomic's where it cannot (`thumbv6m` loads and stores only), each of whose accesses is
 // one critical section, as `runtime_cell::AtomicWord` is such a core's 64-bit word. Every count
 // here is an add, a maximum or an update, none of which that core has as one instruction.
+#[cfg(not(target_has_atomic = "ptr"))]
+use crate::atomic_update::TryUpdate;
 #[cfg(target_has_atomic = "ptr")]
 use core::sync::atomic::AtomicUsize;
 #[cfg(not(target_has_atomic = "ptr"))]
@@ -92,7 +94,7 @@ impl Gauge {
     pub fn sub(&self, n: usize) -> usize {
         let (Ok(was) | Err(was)) =
             self.0
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
                     debug_assert!(value >= n, "a gauge went below what was put in");
                     Some(value.saturating_sub(n))
                 });

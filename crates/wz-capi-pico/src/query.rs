@@ -307,7 +307,7 @@ impl Deferred {
     /// most it holds, which it never passes.
     fn hold_once_more(&self) -> Result<(), ZResult> {
         self.copies
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |copies| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |copies| {
                 copies.checked_add(1)
             })
             .map(|_| ())

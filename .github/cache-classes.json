@@ -26,7 +26,8 @@
         "nightly.yml:capi-c-arms",
         "nightly.yml:e2e-demo",
         "nightly.yml:e2e-demo-pico",
-        "nightly.yml:e2e-router-scale"
+        "nightly.yml:e2e-router-scale",
+        "nightly.yml:each-feature"
       ],
       "budget_mb": 20,
       "measured_mb": 5.4,
@@ -123,7 +124,7 @@
       "id": "wz-verify",
       "kind": "actions-cache",
       "prefixes": ["wz-verify-"],
-      "owners": ["ci.yml:ci", "ci.yml:gate-provenance", "ci.yml:feature-gates-peel-2"],
+      "owners": ["ci.yml:ci", "ci.yml:gate-provenance", "ci.yml:feature-gates-peel-2", "ci.yml:defaults-off"],
       "budget_mb": 15,
       "measured_mb": 9.3,
       "measured_on": "2026-12-09",
@@ -178,7 +179,8 @@
         "nightly.yml:e2e-demo-pico",
         "nightly.yml:e2e-router-scale",
         "ci.yml:pico-i686",
-        "release.yml:release"
+        "release.yml:release",
+        "nightly.yml:each-feature"
       ],
       "budget_mb": 950,
       "measured_mb": 883,
@@ -226,7 +228,8 @@
         "ci.yml:analyzer-docs",
         "nightly.yml:reduced-docs",
         "nightly.yml:z8-upstream",
-        "nightly.yml:z8-examples"
+        "nightly.yml:z8-examples",
+        "nightly.yml:each-feature"
       ],
       "budget_mb": 700,
       "measured_mb": 659,

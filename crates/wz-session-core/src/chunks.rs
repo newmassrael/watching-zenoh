@@ -137,7 +137,9 @@ impl ChunkPool {
     /// As [`ChunkTable::lay`].
     pub unsafe fn over(base: NonNull<u8>, plan: &ChunkPlan<1>) -> Option<Self> {
         let [class] = &plan.classes;
-        ((base.as_ptr() as usize) % LINK_BYTES == 0).then(|| Self::laid(base, class))
+        (base.as_ptr() as usize)
+            .is_multiple_of(LINK_BYTES)
+            .then(|| Self::laid(base, class))
     }
 
     /// The bytes of each chunk.
@@ -427,7 +429,7 @@ impl<const N: usize> ChunkTable<N> {
     /// used by nothing but the table and the chunks it hands out, and stay so while the table or a
     /// chunk it handed out lives. The table holds no chunk handed out.
     pub unsafe fn lay(&mut self, base: NonNull<u8>, plan: &ChunkPlan<N>) -> bool {
-        if (base.as_ptr() as usize) % LINK_BYTES != 0 {
+        if !(base.as_ptr() as usize).is_multiple_of(LINK_BYTES) {
             *self = Self::none();
             return false;
         }
@@ -760,7 +762,7 @@ impl<const N: usize> ChunkPlan<N> {
 const fn add_class(class: &ChunkClass, total: usize, chunks: usize) -> Option<(usize, usize)> {
     if class.count != 0
         && (class.size < LINK_BYTES
-            || class.size % LINK_BYTES != 0
+            || !class.size.is_multiple_of(LINK_BYTES)
             || class.size > u32::MAX as usize)
     {
         return None;

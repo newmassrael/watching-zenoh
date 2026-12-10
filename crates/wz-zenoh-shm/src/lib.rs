@@ -247,7 +247,7 @@ impl ShmBufInner {
         new_layout: MemoryLayout,
     ) -> Result<(), BufferRelayoutError> {
         let address = self.as_ref().as_ptr() as usize;
-        if address % new_layout.alignment().get_alignment_value().get() != 0 {
+        if !address.is_multiple_of(new_layout.alignment().get_alignment_value().get()) {
             return Err(BufferRelayoutError::IncompatibleAlignment);
         }
 
@@ -408,7 +408,7 @@ impl ShmBufInner {
 /// four billion, a chunk its provider never takes back; stopping at zero costs nothing a correct
 /// holder can see.
 pub(crate) fn release_one_reference(refcount: &AtomicU32) {
-    let _ = refcount.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+    let _ = refcount.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
 }
 
 impl Drop for ShmBufInner {

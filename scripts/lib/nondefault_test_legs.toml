@@ -1412,6 +1412,17 @@
 "wz-capi-coop:tests::driven_host:::969ec4c0 listen" = ""
 "wz-capi-coop:tests::driven_host:::969ec4c0 read-team" = ""
 
+# The session's tables in a build that takes faces beside the dial role's (`listen`, `group`) and
+# writes plans, gets and queryables built, with an application's own link: a client's declaration
+# a link refuses failing whole and each face's replay counting what the session holds. No other
+# row runs the entity tables where faces are taken, so a form-only defect there stayed unseen.
+"wz-capi-coop:tests::entity_tables:::7ccedec6" = "wz-capi-coop|hook|tests::entity_tables::|"
+"wz-capi-coop:tests::entity_tables:::7ccedec6 app-transport" = ""
+"wz-capi-coop:tests::entity_tables:::7ccedec6 group" = ""
+"wz-capi-coop:tests::entity_tables:::7ccedec6 listen" = ""
+"wz-capi-coop:tests::entity_tables:::7ccedec6 query" = ""
+"wz-capi-coop:tests::entity_tables:::7ccedec6 queryable" = ""
+
 # The default build less `key-matching-listener`, as the pico C ABI builds the engine: a matching
 # listener declared on a key is refused as not built, its sink let go of, while one on an
 # entity's filter is taken. No other row builds without it, so this one runs the refusal.
@@ -3770,6 +3781,11 @@
 "wz-capi-pico:publisher_settings:::3d7ebc6a" = "wz-capi-pico|hook|publisher_settings::|"
 "wz-capi-pico:publisher_settings:::3d7ebc6a publisher-settings" = ""
 
+# Two threads asking one sample marshal for a view at once (`pubsub::tests::`), under the model
+# checker's every schedule and its memory-order model (`wz-host-sync`'s `model`).
+"wz-capi-pico:pubsub::tests::two_threads_asking_one_marshal:e3927ecf" = "wz-capi-pico|hook|pubsub::tests::two_threads_asking_one_marshal|"
+"wz-capi-pico:pubsub::tests::two_threads_asking_one_marshal:e3927ecf model" = ""
+
 # The id of the REQUEST a query came in (`query-request-id`): the door's answers and its refusal of
 # a null query, in the module only that feature compiles.
 "wz-capi-pico:request_id:::c981a47e" = "wz-capi-pico|hook|request_id::|"
@@ -4045,8 +4061,9 @@
 # checker's bound, the refusals of a deadlock, a lost increment, a lost wake and a spin that never
 # gives way among them
 # (`tests/model_locks.rs`, with a thread of `std`'s a run starts, which `model` carries through
-# `std-thread`), and its guard that fails a run whose thread waits outside the model
-# (`tests/model_outside.rs`), both of whose `required-features` is this feature.
+# `std-thread`), its guard that fails a run whose thread waits outside the model
+# (`tests/model_outside.rs`), and its memory-order model of the crate's atomics, held by the litmus
+# tests (`tests/model_atomics.rs`), each of whose `required-features` is this feature.
 "wz-host-sync:models:::e3927ecf" = "wz-host-sync|hook|models::|"
 "wz-host-sync:models:::e3927ecf model" = ""
 

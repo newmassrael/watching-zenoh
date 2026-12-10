@@ -643,8 +643,13 @@ impl<const B: usize> Snapshot<B> {
         put(out, 48, &self.messages.to_le_bytes());
         put(out, 56, &self.interval_sum_us.to_le_bytes());
         if let Some(cells) = out.get_mut(HEADER_SIZE..) {
-            for (cell, count) in cells.chunks_exact_mut(8).zip(self.histogram()) {
-                cell.copy_from_slice(&count.to_le_bytes());
+            for (cell, count) in cells
+                .as_chunks_mut::<8>()
+                .0
+                .iter_mut()
+                .zip(self.histogram())
+            {
+                *cell = count.to_le_bytes();
             }
         }
         Some(size)
@@ -669,9 +674,12 @@ impl<const B: usize> Snapshot<B> {
             return Err(Refused::TooShort);
         }
         let mut intervals = [0u64; B];
-        let cells = bytes.get(HEADER_SIZE..).unwrap_or_default().chunks_exact(8);
+        let (cells, _) = bytes
+            .get(HEADER_SIZE..)
+            .unwrap_or_default()
+            .as_chunks::<8>();
         for (count, cell) in intervals.iter_mut().take(buckets).zip(cells) {
-            *count = u64_at(cell, 0);
+            *count = u64::from_le_bytes(*cell);
         }
         Ok(Self {
             sequence: u32_at(bytes, 12),
