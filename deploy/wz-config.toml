@@ -5995,7 +5995,9 @@ link stays up either way. Without it, as zenoh-pico, which ends the link
 whose buffer it cannot allocate, a first fragment of either reliability
 that finds none free closes the session. The default holds a chain of each
 reliability and the message the last of them rejoined; 0 rejoins no
-fragmented message.
+fragmented message. The engine lends no more than its links and groups can
+hold at once: a link that rejoins in its own buffers holds one for each
+reliability, so a session of one such link is lent two.
 '''
 
 [limit.upstream]

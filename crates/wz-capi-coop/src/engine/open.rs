@@ -15,6 +15,8 @@ use crate::arena::RegionPlan;
 #[cfg(not(wz_on_use))]
 mod region;
 #[cfg(not(wz_on_use))]
+pub(in crate::engine) use region::image_block_layout;
+#[cfg(not(wz_on_use))]
 pub(in crate::engine) use region::lend_session;
 #[cfg(not(wz_on_use))]
 use region::FormBeside;
@@ -23,6 +25,8 @@ use region::LookupPlace;
 
 #[cfg(wz_on_use)]
 mod on_use;
+#[cfg(wz_on_use)]
+pub(in crate::engine) use on_use::image_block_layout;
 #[cfg(wz_on_use)]
 pub(in crate::engine) use on_use::lend_session;
 #[cfg(wz_on_use)]

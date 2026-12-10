@@ -10517,7 +10517,7 @@ mod fixed_backing_interest_tests {
         let mut reg = SubscriberRegistry::with_sink_backing();
         for id in 0..subscriptions {
             let mut pattern: crate::bounded::BoundedString<16> =
-                crate::bounded::BoundedString::new();
+                crate::bounded::BoundedString::default();
             core::fmt::Write::write_fmt(&mut pattern, format_args!("t/{id}")).unwrap();
             reg.register_sink(pattern.as_str(), crate::locality::Locality::Any, Noop)
                 .expect("below MAX_SUBSCRIPTIONS");

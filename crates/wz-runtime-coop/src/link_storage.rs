@@ -313,9 +313,9 @@ impl<F: CellFlag> BufferSource<F> for LentBuffers<F> {
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 #[derive(Debug)]
 pub struct HeapBuffers<F: CellFlag = Cell<bool>> {
-    /// The bytes of a link's receive buffer and of each of its frames, and how many frames its
-    /// ring holds.
-    sized: Option<(usize, usize)>,
+    /// The bytes of a link's receive buffer, how many frames its ring holds, and the bytes of
+    /// each frame.
+    sized: Option<(usize, usize, usize)>,
     /// The form of the links' flags, of which the source holds nothing.
     flag: core::marker::PhantomData<fn() -> F>,
 }
@@ -351,7 +351,7 @@ impl<F: CellFlag> Eq for HeapBuffers<F> {}
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 impl<F: CellFlag> HeapBuffers<F> {
     /// Buffers of the shape `sized` states, or of the stack's own shape.
-    const fn of(sized: Option<(usize, usize)>) -> Self {
+    const fn of(sized: Option<(usize, usize, usize)>) -> Self {
         Self {
             sized,
             flag: core::marker::PhantomData,
@@ -361,14 +361,20 @@ impl<F: CellFlag> HeapBuffers<F> {
     /// Every link a receive buffer of `bytes` and a ring of `slots` frames of `bytes` to encode
     /// its frames into, as a session's tables lend each link buffers of their length.
     pub const fn sized(bytes: usize, slots: usize) -> Self {
-        Self::of(Some((bytes, slots)))
+        Self::slotted(bytes, slots, bytes)
+    }
+
+    /// Every link a receive buffer of `rx` bytes and a ring of `slots` frames of `slot_len`
+    /// bytes, as a session's tables lend them where its links frame less than they read.
+    pub const fn slotted(rx: usize, slots: usize, slot_len: usize) -> Self {
+        Self::of(Some((rx, slots, slot_len)))
     }
 
     /// The receive buffer's length, and the frames and their length, of a link that opens now:
     /// the session's shape where it states one, the stack's ask otherwise.
     fn shape(&self, rx: usize, tx: TxAsk) -> (usize, usize, usize) {
         match self.sized {
-            Some((bytes, slots)) => (bytes, slots, bytes),
+            Some(sized) => sized,
             None => {
                 let (slots, slot_len) = tx.shape(rx);
                 (rx, slots, slot_len)
@@ -928,6 +934,13 @@ pub(crate) mod tests {
             }),
             Err(wz_session_core::transport_refusal::LinkOpenError::Exhausted)
         ));
+
+        // Slotted apart from its buffer, a link frames into slots of their own length.
+        let slotted = HeapBuffers::slotted(32, 1, 24);
+        let (mut rx, tx) = <HeapBuffers as BufferSource<Cell<bool>>>::buffers(&slotted, 48, 4, 64)
+            .expect("the link's own, of the session's sizes");
+        assert_eq!(rx.capacity(), 32);
+        assert_eq!((tx.slots(), tx.slot_len()), (1, 24));
     }
 
     /// The source of the lent tables alone opens a link of the tables a session lent and of

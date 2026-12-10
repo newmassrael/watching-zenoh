@@ -1503,13 +1503,61 @@ fn arena_memory(memory: &'static dyn ArenaMemory, bytes: usize) -> Option<(NonNu
     Some((base, Origin::Memory(memory, layout)))
 }
 
-/// The memory the library reserves the build's region from itself ([`Reserved::region`]): on the
-/// cooperative engine the memory its sessions' arenas are reserved from, which on a host is the
-/// system's fresh pages, never the program's `malloc`, so a program that let go of everything it
-/// made has nothing left on its heap.
+/// The memory the library reserves the build's region from itself ([`Reserved::region`]): on a
+/// host the memory its sessions' arenas are reserved from, the system's fresh pages, never the
+/// program's `malloc`, so a program that let go of everything it made has nothing left on its
+/// heap; in an image the one block of static storage laid out for the build's region
+/// ([`REGION_BLOCK`]), so the image reserves nothing at run time and its pools are its own RAM.
 fn build_memory(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
-    arena_memory(crate::session::PRESET_MEMORY, bytes)
+    arena_memory(REGION_MEMORY, bytes)
 }
+
+/// The memory of the build's region on a host: its sessions'.
+#[cfg(all(feature = "os-host", any(unix, windows)))]
+const REGION_MEMORY: &dyn ArenaMemory = crate::session::PRESET_MEMORY;
+
+/// The memory of an image's region: one block of static storage of the region's bytes.
+#[cfg(not(any(
+    all(feature = "os-host", any(unix, windows)),
+    feature = "event-ring",
+    feature = "clock-source"
+)))]
+const REGION_MEMORY: &dyn ArenaMemory = &REGION_BLOCK;
+
+/// The memory of an image's region whose tail opens the process's instruments (`event-ring`,
+/// `clock-source`): their slots are counted when the region is reserved, so its bytes are not
+/// known when the image is compiled and it is taken from the heap.
+#[cfg(all(
+    not(all(feature = "os-host", any(unix, windows))),
+    any(feature = "event-ring", feature = "clock-source")
+))]
+const REGION_MEMORY: &dyn ArenaMemory = &wz_capi_coop::arena::AllocatorMemory;
+
+/// The block of static storage an image's region lies in ([`REGION_MEMORY`]).
+#[cfg(not(any(
+    all(feature = "os-host", any(unix, windows)),
+    feature = "event-ring",
+    feature = "clock-source"
+)))]
+static REGION_BLOCK: wz_capi_coop::arena::StaticBlocks<1, BUILT_REGION_BYTES> =
+    wz_capi_coop::arena::StaticBlocks::new();
+
+/// The bytes of the build's region where nothing follows its pools ([`BUILT_PLAN`]'s), worked out
+/// when the library is compiled; a build whose counts make no pools is refused there.
+#[cfg(all(
+    not(any(feature = "event-ring", feature = "clock-source")),
+    any(test, not(all(feature = "os-host", any(unix, windows))))
+))]
+const BUILT_REGION_BYTES: usize = match &BUILT_PLAN {
+    Ok(plan) => match plan.bytes() {
+        Ok(bytes) => bytes,
+        Err(_) => panic!("the build's pools lie past the address space"),
+    },
+    Err(_) => panic!("the build's counts make no pools"),
+};
+
+// The block lies on the alignment its slots ask.
+const _: () = assert!(SLOT_ALIGN <= wz_capi_coop::arena::STATIC_BLOCK_ALIGN);
 
 /// The pools of `plan` from the heap in one allocation, or `None` when the heap has not the
 /// memory.
@@ -3364,6 +3412,37 @@ mod tests {
             bytes,
             "given back whole"
         );
+    }
+
+    /// The build's region lies in one block of static storage of the bytes worked out when the
+    /// library is compiled (`BUILT_REGION_BYTES`): its pools are laid over the block as given,
+    /// zero, a second region is refused while it is held, and the region given up gives the block
+    /// back zero for the next. Turned red by a block smaller than the region, a release that keeps
+    /// the block, or a block not said zero, so the pools would be laid over it slot by slot.
+    #[cfg(not(any(feature = "event-ring", feature = "clock-source")))]
+    #[test]
+    fn the_builds_region_lies_in_one_static_block_of_its_bytes() {
+        static BLOCK: wz_capi_coop::arena::StaticBlocks<1, BUILT_REGION_BYTES> =
+            wz_capi_coop::arena::StaticBlocks::new();
+        let plan = BUILT_PLAN.expect("the build's counts make pools");
+        let tail = Tail::taken();
+        let bytes = region_bytes(&plan, tail).expect("a region");
+        assert_eq!(bytes, BUILT_REGION_BYTES);
+        for _ in 0..2 {
+            let (base, origin) =
+                arena_memory(&BLOCK, bytes).expect("the block holds the build's region");
+            assert!(origin.zeroed(), "laid over as given, zero");
+            let mut reserved = Reserved::apart();
+            // SAFETY: `base` and `origin` are the block of the region's bytes `arena_memory`
+            // gave, aligned to a slot, and no region is held.
+            unsafe { reserved.lay(base, &plan, tail, origin) };
+            assert!(reserved.pools.is_some(), "laid");
+            assert!(
+                arena_memory(&BLOCK, bytes).is_none(),
+                "one region at a time"
+            );
+            drop(reserved);
+        }
     }
 
     /// Laying a region over one held keeps the held one and lets nothing go: the slot is filled

@@ -3885,10 +3885,13 @@ class Call(NamedTuple):
     #: whether it builds in a place outside the repository (`outside_names`): its manifest is
     #: under a declared name, or its directory is and no manifest takes it elsewhere
     outside: bool = False
+    #: whether it compiles a target that links its packages' dev-dependencies
+    #: (`lane_graph.Ask.dev`, `_compiles_dev`)
+    dev: bool = True
 
     def ask(self) -> lane_graph.Ask:
         return lane_graph.Ask(None if self.features is None else frozenset(self.features), self.default,
-                              self.targets)
+                              self.targets, self.dev)
 
 
 _ASSIGN = re.compile(r"^\s*(?:local\s+|export\s+|readonly\s+)?([A-Za-z_]\w*)=([\"']?)([^\"'\s;()`]*)\2\s*$")
@@ -4103,6 +4106,38 @@ def _targets_of(sub: str, args: str, held: tuple[str, ...] | None = None) -> fro
     if named:
         return frozenset(named)
     return _DEFAULT_TARGETS.get(sub)
+
+
+#: The subcommands that compile every target they build as a test, with the dev-dependencies.
+_TEST_SUBCOMMANDS = frozenset({"test", "bench"})
+#: The target kinds and tables that link a package's dev-dependencies.
+_DEV_TARGETS = frozenset({"tests", "examples", "benches", "test", "example", "bench", "testfile"})
+#: The profiles that build no target as a test: `--profile test` (or `bench`) checks the library
+#: with `cfg(test)`, and a profile this reader cannot read may be one of those.
+_PLAIN_PROFILES = frozenset({"dev", "release"})
+
+
+def _compiles_dev(sub: str, args: str, targets: frozenset[str] | None) -> bool:
+    """Whether a cargo call compiles a target that links its packages' dev-dependencies: a test or
+    bench build (`cargo test`, `cargo bench`, a test or bench profile), or a test, example or
+    bench target; True when this reader cannot tell (every target, a subcommand without a default
+    set in `_DEFAULT_TARGETS`, a profile it cannot read). Words after `--` are the program's."""
+    if targets is None or sub in _TEST_SUBCOMMANDS or sub not in _DEFAULT_TARGETS:
+        return True
+    if any(t.partition(":")[0] in _DEV_TARGETS for t in targets):
+        return True
+    words = _shell_words(args)
+    if words is None:
+        return True
+    for i, w in enumerate(words):
+        if w == "--":
+            break
+        flag, eq, value = w.partition("=")
+        if flag == "--profile":
+            value = value if eq else (words[i + 1] if i + 1 < len(words) else "")
+            if value not in _PLAIN_PROFILES:
+                return True
+    return False
 
 
 #: An array bound to a list (`local subsets=(`), its elements on the line or on those that follow.
@@ -4585,13 +4620,14 @@ def _cargo_calls(text: str) -> tuple[Call, ...]:
             held = (tuple(sorted({h[1] for h in holds if h is not None}))
                     if all(h is not None and [h[0]] == packages for h in holds) else None)
             targets = _targets_of(m.group(1), m.group(2), held)
+            dev = _compiles_dev(m.group(1), m.group(2), targets)
             cwd_raw = cds[-1] if cds else last_cd_raw
             outside = bool(declared) and (
                 (manifest_raw is not None and _outside_word(manifest_raw, declared.__contains__, empty=False))
                 or (cwd_raw is not None and _outside_word(cwd_raw, declared.__contains__, empty=False)
                     and (manifest_raw is None or not manifest_raw.startswith(("/", "$")))))
             out.extend(Call(m.group(1), tuple(packages), manifest, whole, cwd, bad, features, default, targets,
-                            outside)
+                            outside, dev)
                        for manifest in manifests)
     return tuple(out)
 
@@ -8590,6 +8626,8 @@ def selftest() -> int:
         '    _runci_leg support -- \\\n        cargo test -p support --lib h\n'
         '    wz_test_args leaf t\n'
         '    _runci_leg leaf-file -- cargo test -p leaf "${WZ_TEST_ARGS[@]}" --quiet\n'
+        '    _runci_leg app-build -- cargo build -p app\n'
+        '    _runci_leg app-test -- cargo test -p app --lib\n'
         '    _runci_legs_close\n').replace("run_layer C layer_c_app", "run_layer C1ay layer_c_app")
     test_files = {**FIXTURE, RUNCI: test_runci,
                   "crates/leaf/tests/t.rs": "#[test]\nfn t0() {}\n", "crates/leaf/tests/u.rs": "#[test]\nfn u() {}\n",
@@ -8621,6 +8659,11 @@ def selftest() -> int:
         got = [dt(support, "C1ay:leaf-file") != dt(tests_only, "C1ay:leaf-file"),
                dt(tests_only, "C1ay:leaf-file") == dt(other_test, "C1ay:leaf-file")]
         expect("a leg of one test file keys that file and no other test of its package", all(got), got)
+        # Red if a build that links no dev-dependency is keyed by its package's dev-dependencies, or
+        # a test build of the same package is not (`_compiles_dev`, `lane_graph.Ask.dev`).
+        got = [dt(leaf, "C1ay:app-build") == dt(support, "C1ay:app-build"),
+               dt(leaf, "C1ay:app-test") != dt(support, "C1ay:app-test")]
+        expect("a plain build is not moved by a dev-dependency, a test build is", all(got), got)
     # Red if a call's targets are read as fewer than it compiles: a word that may expand to any
     # (`--all-targets`) must leave them unread, a value of a flag that names none must not.
     for sub, words, want in [
@@ -8661,6 +8704,20 @@ def selftest() -> int:
         got_targets = _targets_of("test", '-p x "${WZ_TEST_ARGS[@]}"', held)
         expect(f"the arrays holding {held} compile {want}",
                got_targets == (None if want is None else frozenset(want)), got_targets)
+    # Red if a call that may link its packages' dev-dependencies is read as one that does not: a
+    # test or bench build, a test, example or bench target, a test profile or one not read, every
+    # target, a subcommand without a default set.
+    for sub, words, want in [("build", "-p x", False), ("check", "-p x --lib --release", False),
+                             ("clippy", "-p x --profile=dev -- --profile test", False), ("doc", "-p x", False),
+                             ("run", "-p x --bin b", False), ("test", "-p x --lib", True), ("bench", "-p x", True),
+                             ("check", "-p x --tests", True), ("build", "-p x --example e", True),
+                             ("check", "-p x --profile test", True), ("check", '-p x --profile "$P"', True),
+                             ("clippy", "-p x --all-targets", True), ("rustc", "-p x --lib", True),
+                             ("test", '-p x "${WZ_TEST_ARGS[@]}"', True)]:
+        got_dev = _compiles_dev(sub, words, _targets_of(sub, words))
+        expect(f"cargo {sub} {words} links dev-dependencies: {want}", got_dev == want, got_dev)
+    expect("a call carries what it links into its ask",
+           [c.ask().dev for c in cargo_calls("cargo build -p x\ncargo test -p x --lib\n")] == [False, True])
     # Red if a part of a lane parted by what it reads (`runci_plan.INPUT_PARTED`) reads a source of
     # its crate that no link the feature can break is in (every part would rerun on any change of
     # the crate), or stops reading one that is: a source that takes a link to an item the feature

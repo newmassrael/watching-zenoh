@@ -108,3 +108,46 @@ fn rust_items_read_literals_as_rustc_does() {
         vec!["x\"#y".to_string(), "q\\\"r".to_string()]
     );
 }
+
+/// Red if a module whose items may reach past it is read as private (a change of it would move
+/// only its own tests), or one whose items cannot is not.
+#[test]
+fn rust_items_read_a_module_as_private_only_where_nothing_reaches_past_it() {
+    let cases: [(&str, bool); 17] = [
+        (
+            "#[test]\nfn t() { assert_eq!(f(), vec![1]); }\nfn f() -> Vec<u8> { vec![1] }\n",
+            true,
+        ),
+        (
+            "#![allow(dead_code)]\nuse super::*;\nmod inner { #[test]\n#[should_panic(expected = \"x\")]\nfn t() {} }\n",
+            true,
+        ),
+        (
+            "macro_rules! m { () => {} }\n#[derive(Debug, Clone)]\nstruct S;\nconst P: &str = \"pub impl\";\n",
+            true,
+        ),
+        (
+            "// pub fn hidden() {}\n#[cfg(test)]\n#[path = \"x.rs\"]\nmod x;\n",
+            true,
+        ),
+        ("pub fn helper() {}\n", false),
+        ("pub(crate) fn helper() {}\n", false),
+        ("struct S;\nimpl S { fn f(&self) {} }\n", false),
+        (
+            "struct S;\nimpl Clone for S { fn clone(&self) -> S { S } }\n",
+            false,
+        ),
+        ("#[macro_export]\nmacro_rules! m { () => {} }\n", false),
+        ("#[macro_use]\nmod m;\n", false),
+        ("define_items!{ a }\nfn f() {}\n", false),
+        ("mod inner { define_items!{ a } }\n", false),
+        ("#[tokio::test]\nasync fn t() {}\n", false),
+        ("#[no_mangle]\nfn f() {}\n", false),
+        ("#[cfg_attr(test, derive(Debug))]\nstruct S;\n", false),
+        ("#[derive(serde::Serialize)]\nstruct S;\n", false),
+        ("extern crate alloc;\n", false),
+    ];
+    for (text, want) in cases {
+        assert_eq!(rust_scan(text).private, want, "{text:?}");
+    }
+}
