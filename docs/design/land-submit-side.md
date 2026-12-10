@@ -92,13 +92,55 @@ selftest. This design adds no row before the table exists.
 
 `land.sh` records each submit-side step it runs, its seconds and its exit status, as one JSON line
 to `<git common dir>/wz-land-steps.jsonl` (every worktree of a clone writes the one file):
-`preflight`, `descriptor`, `descriptor-check` (step 4, while it exists), `descriptor-commit`
-(its hooks), `submit` (the queue's wait) and `settle`. `land_flow_stats.py submit` prints each
-step's count, p50, p90 and max per window (`--split`), and the submit side's own time without the
-queue's wait. The recording lands before the change of step 4, so the windows on either side of
-that landing are the comparison.
+`preflight`, `descriptor`, `descriptor-commit` (its hooks), `submit` (the handover), `wait` (the
+queue's time, section 7) and `settle`. `land_flow_stats.py submit` prints each step's count, p50,
+p90 and max per window (`--split`), and the submit side's own time without the queue's wait. The
+recording lands before the change of step 4, so the windows on either side of that landing are
+the comparison.
 
-## 7. Relation to other designs
+## 7. Submitting and waiting are two requests
+
+Until this section `land.sh` submitted an item and then waited for its end, about six to seven
+minutes an item measured on 2026-12-10. A session that lands several lanes therefore held one
+item in the queue at a time: the queue's depth was one, and the integrator's ability to judge
+independent items side by side (bx RFC 0083) and to stack conflicting ones in order (RFC 0024)
+was never used. Waiting is an observation of the item's end, not part of handing it over, and the
+integrator judges the item the same whether anyone waits. So the two are separate requests, as
+`bx --land --submit` and `bx --land-wait` already are:
+
+- `bash scripts/land.sh [--land-after <item>]... [-- <append-round arguments>]` runs the steps of
+  section 3, hands the item over (`bx --land <commit> --submit`), prints `LAND_ITEM=<id>` on
+  its own line and ends. It is the default because the default has to leave the queue deep: a
+  session that submits and returns at once is the only way more than one of its items is open.
+- `bash scripts/land.sh --wait <item>` waits for the item's end (`bx --land-wait`) and, once it
+  landed, moves this worktree's branch onto `origin/main` as step 5 did. Who waits and who
+  submits may differ, and a branch may carry an item that has not ended yet: the branch is moved
+  only when this worktree submitted the item (kept in `<git dir>/wz-land-submitted`, one line
+  per item: id, number, commit), the branch still carries its commit, and it carries no other
+  item this worktree submitted that has not reached `origin/main`. Otherwise it says why it did
+  not move the branch, and `git rebase origin/main` by hand takes up from there.
+
+Exit codes are split the same way. Submitting: 0 submitted (or nothing to land), 1 a step
+refused before anything was submitted (the preflight, the descriptor), 2 usage, a dirty tree or
+no bx, 3 the queue did not take the item. Waiting: 0 landed, 1 returned, 3 cancelled, not in the
+queue or its end not known, 4 landed and the branch was not moved because that conflicted or the
+tree had uncommitted changes, 2 usage.
+
+A branch whose item is still open may be submitted again with more commits. The second item
+carries the first one's commits, so their reach overlaps and the queue lands them in its order;
+the first one's round descriptor is carried by both, and git keeps its deletion when the first
+lands before the second. A new round on such a branch is therefore allowed when every descriptor
+already in its tree is carried, the same blob at the same path, by an item the queue holds open.
+A descriptor no open item carries is the round of an item that was returned or never submitted,
+and arguments after `--` would file a second round for the same work: the preflight refuses
+that (`land_preflight.py --check --new-round`), and `bash scripts/land.sh` alone lands it
+again, as before. The preflight already reads the open items for step 2, so this costs no second
+read of the queue.
+
+The steps' records (section 6) keep `submit` as the handover alone and `wait` as the queue's
+time, so the time on this machine is every step but `wait`.
+
+## 8. Relation to other designs
 
 - docs/design/ledger-entry-at-author-time.md (2026-12-04, no code) moves the append, with its gates,
   into the author's commit. That runs on the session machine exactly what section 2 gives the
