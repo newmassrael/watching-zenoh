@@ -91,8 +91,8 @@ typedef uint8_t zext_transfer_end_t;
  * revision @abi-revision(transfer-endpoint-stall) */
 #define ZEXT_TRANSFER_END_STALLED ((zext_transfer_end_t)8)
 
-/* What a receiver answered an offer, by the protocol's word for it
- * (zext_transfer_endpoint_event_t's answer). Since revision
+/* What a receiver answered an offer, or the end of a transfer, by the
+ * protocol's word for it (zext_transfer_endpoint_event_t's answer). Since revision
  * @abi-revision(transfer-endpoint-answers). */
 typedef uint8_t zext_transfer_answer_t;
 /* it answered none, or none the protocol names */
@@ -109,6 +109,10 @@ typedef uint8_t zext_transfer_answer_t;
 #define ZEXT_TRANSFER_ANSWER_INVALID_SIZE ((zext_transfer_answer_t)5)
 /* "invalid_parameter": the offer broke the protocol */
 #define ZEXT_TRANSFER_ANSWER_INVALID_PARAMETER ((zext_transfer_answer_t)6)
+/* "not_held": asked the end of a transfer, it does not hold the message
+ * whole; an answer to an end, never to an offer. Since revision
+ * @abi-revision(transfer-endpoint-not-held) */
+#define ZEXT_TRANSFER_ANSWER_NOT_HELD ((zext_transfer_answer_t)7)
 
 /* What ended a message being received before it was whole. */
 typedef uint8_t zext_transfer_failure_t;
@@ -523,7 +527,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_next_event(
  * ZEXT_TRANSFER_ANSWER_NO_ROOM and unread otherwise, and the place is free
  * again. An endpoint bound to a session acts at its binding's time, now_ms
  * unread. Z_OK; ZEXT_ERR_NULL for a NULL or dropped endpoint; Z_EINVAL for
- * ZEXT_TRANSFER_ANSWER_NONE or a value no ZEXT_TRANSFER_ANSWER_* is;
+ * ZEXT_TRANSFER_ANSWER_NONE, ZEXT_TRANSFER_ANSWER_NOT_HELD (an answer to an
+ * end) or a value no ZEXT_TRANSFER_ANSWER_* is;
  * ZEXT_ERR_NOT_FOUND for a place no transfer awaits the program's word in
  * (none is offered there, the program has said, or its time is over). Since
  * revision @abi-revision(transfer-endpoint-decides). */

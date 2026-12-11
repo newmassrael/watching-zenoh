@@ -109,7 +109,7 @@ pub const ZEXT_TRANSFER_END_CANCELLED: zext_transfer_end_t = 7;
 /// Nothing it was owed could be put for as long as the endpoint allows.
 pub const ZEXT_TRANSFER_END_STALLED: zext_transfer_end_t = 8;
 
-/// What a receiver answered an offer, by the protocol's word for it.
+/// What a receiver answered an offer, or the end of a transfer, by the protocol's word for it.
 pub type zext_transfer_answer_t = u8;
 /// It answered none, or none the protocol names.
 pub const ZEXT_TRANSFER_ANSWER_NONE: zext_transfer_answer_t = 0;
@@ -119,6 +119,9 @@ pub const ZEXT_TRANSFER_ANSWER_BUSY: zext_transfer_answer_t = 3;
 pub const ZEXT_TRANSFER_ANSWER_UNSUPPORTED: zext_transfer_answer_t = 4;
 pub const ZEXT_TRANSFER_ANSWER_INVALID_SIZE: zext_transfer_answer_t = 5;
 pub const ZEXT_TRANSFER_ANSWER_INVALID_PARAMETER: zext_transfer_answer_t = 6;
+/// `not_held`: asked the end of a transfer, it does not hold the message whole. An answer to an
+/// end, never to an offer.
+pub const ZEXT_TRANSFER_ANSWER_NOT_HELD: zext_transfer_answer_t = 7;
 
 /// What ended a message being received before it was whole.
 pub type zext_transfer_failure_t = u8;
@@ -584,6 +587,7 @@ fn answer_of(result: OfferResult) -> zext_transfer_answer_t {
         OfferResult::Unsupported => ZEXT_TRANSFER_ANSWER_UNSUPPORTED,
         OfferResult::InvalidSize => ZEXT_TRANSFER_ANSWER_INVALID_SIZE,
         OfferResult::InvalidParameter => ZEXT_TRANSFER_ANSWER_INVALID_PARAMETER,
+        OfferResult::NotHeld => ZEXT_TRANSFER_ANSWER_NOT_HELD,
     }
 }
 
@@ -1560,7 +1564,8 @@ pub unsafe extern "C" fn zext_transfer_endpoint_next_event(
 /// bound to a session acts at its binding's time, `now_ms` unread.
 ///
 /// Returns `Z_ERR_NULL` for a null endpoint or the gravestone; `Z_EINVAL` for
-/// `ZEXT_TRANSFER_ANSWER_NONE` or a value no `ZEXT_TRANSFER_ANSWER_*` is; `ZEXT_ERR_NOT_FOUND` for
+/// `ZEXT_TRANSFER_ANSWER_NONE`, `ZEXT_TRANSFER_ANSWER_NOT_HELD` (an answer to an end) or a value no
+/// `ZEXT_TRANSFER_ANSWER_*` is; `ZEXT_ERR_NOT_FOUND` for
 /// a place no transfer awaits the program's word in (none is offered there, the program has said,
 /// or its time is over); `Z_OK` otherwise.
 ///
@@ -1603,6 +1608,8 @@ fn admission_of(answer: zext_transfer_answer_t, room: u64) -> Option<Admission> 
         ZEXT_TRANSFER_ANSWER_UNSUPPORTED => Refusal::Unsupported,
         ZEXT_TRANSFER_ANSWER_INVALID_SIZE => Refusal::InvalidSize,
         ZEXT_TRANSFER_ANSWER_INVALID_PARAMETER => Refusal::InvalidParameter,
+        // An answer to an end, which no offer is answered with.
+        ZEXT_TRANSFER_ANSWER_NOT_HELD => return None,
         _ => return None,
     };
     Some(Admission::Refuse(refusal))
@@ -2825,6 +2832,8 @@ mod tests {
         assert!(offer.has & ZEXT_TRANSFER_HAS_TOTAL != 0);
         assert!(link.peers[1].received.is_empty(), "nothing before it says");
         assert_eq!(link.admit(0, ZEXT_TRANSFER_ANSWER_NONE, 0), Z_EINVAL);
+        let end_answer = link.admit(0, ZEXT_TRANSFER_ANSWER_NOT_HELD, 0);
+        assert_eq!(end_answer, Z_EINVAL, "an answer to an end, not to an offer");
         assert_eq!(link.admit(0, 7, 0), Z_EINVAL);
         assert_eq!(
             link.admit(1, ZEXT_TRANSFER_ANSWER_NO_ROOM, 0),
