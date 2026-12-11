@@ -568,11 +568,22 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// caller having found it standing: how many links took it.
     fn tell_faces_again(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> usize;
 
-    /// Tell the declaration `declared` names again, as the program declared what it declares once
-    /// more: to each face [`Self::tell_faces_again`] tells, and to each group its links reach, in the
-    /// group's own words, as [`Self::announce`] tells a new one. A refusal is that link's: the
-    /// declaration stands where it was told before.
-    fn announce_again(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>);
+    /// The faces' half of [`Self::announce_whole`]: whether a client's one link failed the
+    /// declaration `declared` names whole, which no group is told of then.
+    fn tell_faces_whole(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> bool;
+
+    /// Tell a key expression declaration a key step answered, the row `declared` names: once more
+    /// (`again`), as the program declared what it declares again, to each face
+    /// [`Self::tell_faces_again`] tells, a refusal that link's and the declaration standing where
+    /// it was told before; else as [`Self::announce_whole`] tells a new one. Each group its links
+    /// reach is told either way, in the group's own words. Whether a client's one link failed it
+    /// whole, no group told then.
+    fn announce_key(
+        &mut self,
+        declared: DeclaredRow,
+        again: bool,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) -> bool;
 
     /// A write filter went, with `interest`, the Interest it held last, and `asked_groups`, the id
     /// it asked the groups by, told through the faces `links` (its set, read while it stood)
@@ -762,6 +773,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ask: GroupAsk<'_>,
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> bool {
+        if self.tell_faces_whole(declared, legs) {
+            return true;
+        }
+        self.tell_groups_declared(declared, ask, legs);
+        false
+    }
+
+    fn tell_faces_whole(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> bool {
         #[cfg(wz_told_at_once)]
         if at_once::declared(self, declared, legs.tx)
             && fails_whole(true, self.engine.config.whatami)
@@ -781,7 +800,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return true;
             }
         }
-        self.tell_groups_declared(declared, ask, legs);
+        false
+    }
+
+    // Out of line: a key step's rows and the one it tells again are told by this one body, the
+    // groups' telling laid out once.
+    #[inline(never)]
+    fn announce_key(
+        &mut self,
+        declared: DeclaredRow,
+        again: bool,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) -> bool {
+        if again {
+            self.tell_faces_again(declared, legs);
+        } else if self.tell_faces_whole(declared, legs) {
+            return true;
+        }
+        self.tell_groups_declared(declared, None, legs);
         false
     }
 
@@ -859,17 +895,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     && links.admits(link_sets::face_link(place.row))
             })
             .count()
-    }
-
-    fn announce_again(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) {
-        self.tell_faces_again(declared, legs);
-        #[cfg(feature = "group")]
-        {
-            let tables = super::tables(&self.app);
-            if let Some(value) = declared_value(tables, declared, None) {
-                self.tell_groups(&value, tables.links_of(declared), legs);
-            }
-        }
     }
 
     // Out of line: the filter's and the listener's undeclarations end their Interest alike.

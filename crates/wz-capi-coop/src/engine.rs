@@ -12240,7 +12240,7 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     /// Tell the peers the key expression declarations a key step answered (`told`), in order:
     /// the retraction of the one a full table evicted for room, the one held once more that the
     /// session tells again, then each of its rows as every declaration is told
-    /// (`Replays::announce_whole`). How many of the rows were told: all of them, or the place of
+    /// (`Replays::announce_key`). How many of the rows were told: all of them, or the place of
     /// the first a client's one link refused, the rest untold.
     fn tell_keys(&mut self, told: &KeyTold, legs: &mut Legs<'_, C, L, Abi>) -> usize
     where
@@ -12646,12 +12646,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
     {
         self.retract_keyexpr(told.evicted, legs);
         if let Some(row) = told.again {
-            self.announce_again(DeclaredRow::of(row), legs);
+            self.announce_key(DeclaredRow::of(row), true, legs);
         }
         told.rows
             .iter()
             .position(|row| {
-                row.is_some_and(|row| self.announce_whole(DeclaredRow::of(row), None, legs))
+                row.is_some_and(|row| self.announce_key(DeclaredRow::of(row), false, legs))
             })
             .unwrap_or(told.rows.len())
     }
