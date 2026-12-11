@@ -1233,14 +1233,13 @@ id = "D1-left"
 title = "the receive: one reader a session, one dispatch: the steps its design's state still leaves"
 design = "docs/design/receive-one-reader.md"
 section = "8.9"
-status = "branch"
-branch = "sized-d1-1210"
+status = "not-started"
 families = ["read-turn", "inbound", "transport"]
 cases = ["*"]
 owner = "sized-1210"
-estimate = [2300, 6500]
+estimate = [2000, 5000]
 measured = ["pico-api-coop-nostd=-255", "pico-client-coop-nostd=+0"]
-after = ["S1-4"]
+after = ["rem-P7"]
 
 [[step]]
 id = "D2-left"
@@ -1283,12 +1282,12 @@ title = "the open a layout the build writes: the steps its design's state still 
 design = "docs/design/d5-build-time-open.md"
 section = "9"
 status = "branch"
-branch = "sized-d5-1210"
+branch = "sized-d5l2-1210"
 families = ["open-close", "heap"]
 cases = ["*"]
 owner = "sized-1210"
-estimate = [300, 3000]
-after = ["rem-P5"]
+estimate = [0, 2500]
+measured = ["pico-api-coop-nostd=-4311", "pico-client-coop-nostd=-1466"]
 
 [[step]]
 id = "D6-left"
