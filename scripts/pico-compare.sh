@@ -185,9 +185,10 @@
 # `parity` builds each original's preset and `nodrop-c` the zenoh-c family, which have one engine each.
 # PICO_CMP_STDLIB (`std` or `nostd`, `perf` and `run-text` only): the standard library the wz library is built
 # with, to compare the two; unset, the one form the release ships (perf_matrix.py bench-stdlib).
-# PICO_CMP_PACKAGE_PROFILE (`perf` only, perf_package_arm below): arm X is the pico library of a package of wz's built
+# PICO_CMP_PACKAGE_PROFILE (`perf`, perf_package_arm below): arm X is the pico library of a package of wz's built
 # by that registered profile (configs/profiles/<id>.conf) and laid out by a trace of its own run, in place of an
-# external library (WZ_PERF_EXTERNAL_LIB, which is then refused); PICO_CMP_PACKAGE_PLATFORM its platform.
+# external library (WZ_PERF_EXTERNAL_LIB, which is then refused); PICO_CMP_PACKAGE_PLATFORM its platform. In
+# `subprofile`, `opprofile` and `opcount` the same package is their wz arm (THE PACKAGE ARM, below).
 # PICO_CMP_RUN_TEXT (`perf` only, perf_layout below): `own` (unset) links each wz arm by the run-text list of a
 # trace of its own build, `committed` by crates/wz-capi-pico/link/run-text.ld, a baseline of the layout a build of
 # an earlier tree measured; PICO_CMP_RUN_TEXT_STORE the directory the own lists are kept in by their key.
@@ -326,6 +327,7 @@ bench_tree_stamp() {
     {
         bench_tree_digest
         echo "engine=${PICO_CMP_ENGINE:-} stdlib=${PICO_CMP_STDLIB:-} external=${WZ_PERF_EXTERNAL_LIB:-}"
+        echo "package=${PICO_CMP_PACKAGE_PROFILE:-} platform=${PICO_CMP_PACKAGE_PLATFORM:-}"
     } | sha256sum | cut -d' ' -f1
 }
 
@@ -483,7 +485,8 @@ case "${1:-}" in
         ;;
 esac
 
-# THE WZ ARM OF THE INSTRUCTION COUNTS (subprofile, opprofile) is the library a release ships: wz-capi-pico-lib for
+# THE WZ ARM OF THE INSTRUCTION COUNTS (subprofile, opprofile), unless THE PACKAGE ARM below names another, is the
+# library a release ships: wz-capi-pico-lib for
 # configs/zenoh-pico_defconfig under the limits and policies it sets, in the release's form (no_std, no heap after
 # the open) unless PICO_CMP_STDLIB names the other, built as the size gate builds that case: the same build as arm
 # W of `parity pico` (perf_matrix.py preset-arm). A count read off another form says nothing of what ships.
@@ -509,17 +512,78 @@ build_shipped() {
              echo "pico-compare: NOT-MEASURED, the shipped wz arm did not build (see $shipped_dir/build-wz.log)"; exit 2; }
     stamp_tree "$shipped_dir/tree-digest"
 }
+
+# THE PACKAGE ARM. With PICO_CMP_PACKAGE_PROFILE, the wz arm of subprofile and opprofile is instead the pico library
+# of a package of wz's (scripts/lib/wz_package.py) built by that registered profile for PICO_CMP_PACKAGE_PLATFORM
+# (linux-x86_64-glibc when unset): the library `perf` measures as arm X, so a cost that arm's cells show is read
+# down to the functions it is spent in. Its programs are built over the config.h of that profile's build
+# (perf_matrix.py package-include), as arm X's probe is: they allocate the structs the package's library writes.
+# The package is laid out as its entry lays it out, with no trace of its own run: an instruction count does not read
+# the layout. PICO_CMP_STDLIB and PICO_CMP_LEVEL, which name a form of the shipped arm, are refused beside it; the
+# profile states its own. The shipped arm is read by a run without the variable.
+package_profile="${PICO_CMP_PACKAGE_PROFILE:-}"
+package_dir=""
+# package_arm_refusal <profile>: why <profile> cannot name the package arm, or nothing.
+package_arm_refusal() {
+    if ! [[ "$1" =~ ^[a-z0-9]+([-_][a-z0-9]+)*$ ]] || [ ! -f "$root/configs/profiles/$1.conf" ]; then
+        echo "PICO_CMP_PACKAGE_PROFILE=$1 names no registered profile (configs/profiles/<id>.conf)"
+    elif [ -n "${PICO_CMP_STDLIB:-}" ] || [ -n "${PICO_CMP_LEVEL:-}" ]; then
+        echo "PICO_CMP_STDLIB and PICO_CMP_LEVEL name a form of the shipped arm, and the profile $1 states its own"
+    fi
+}
+# build_package_arm: the pico library and the package arm in $package_dir: the package in package/, the headers its
+# programs are built over in include-X, what it is in build.txt.
+build_package_arm() {
+    local platform="${PICO_CMP_PACKAGE_PLATFORM:-linux-x86_64-glibc}"
+    bash scripts/provision-kconfiglib.sh >"$out/build-kconfiglib.log" 2>&1 \
+        || { echo "pico-compare: NOT-MEASURED, kconfiglib did not install (see $out/build-kconfiglib.log)"; exit 2; }
+    bash scripts/build-zenoh-pico-cli.sh >"$out/build-pico.log" 2>&1 \
+        || { echo "pico-compare: NOT-MEASURED, the pico library did not build (see $out/build-pico.log)"; exit 2; }
+    rm -rf "$package_dir"
+    mkdir -p "$package_dir"
+    # pico's headers as perf_matrix.py's reference lays them out, which package-include reads: the source tree's,
+    # with the config.h its build generated on top.
+    cp -R "$root/vendor/zenoh-pico/include" "$package_dir/include-P" \
+        && cp -R "$WZ_ARTIFACTS/target/zenoh-pico-build/zenohpico/include/." "$package_dir/include-P/" \
+        || { echo "pico-compare: NOT-MEASURED, pico's headers did not copy to $package_dir/include-P"; exit 2; }
+    python3 -I "$root/scripts/host-bench/perf_matrix.py" package-include --out "$package_dir" \
+        --profile "$package_profile" >"$package_dir/package-include.log" 2>&1 \
+        || { cat "$package_dir/package-include.log"
+             echo "pico-compare: NOT-MEASURED, the headers of the profile $package_profile were not had"; exit 2; }
+    python3 "$root/scripts/lib/wz_package.py" --platform "$platform" --artifact capi-pico --profile "$package_profile" \
+        --out "$package_dir/package" >"$package_dir/build-package.log" 2>&1 \
+        || { echo "pico-compare: NOT-MEASURED, the profile $package_profile's package did not build (see $package_dir/build-package.log)"; exit 2; }
+    echo "package of the profile $package_profile for $platform (scripts/lib/wz_package.py)" >"$package_dir/build.txt"
+    stamp_tree "$package_dir/tree-digest"
+}
 case "${1:-}" in
     subprofile | opprofile)
-        if [ "${PICO_CMP_NO_BUILD:-0}" = 1 ]; then
-            stamped_tree "$shipped_dir/tree-digest" "the shipped wz arm under $shipped_dir"
+        if [ -n "$package_profile" ]; then
+            package_why="$(package_arm_refusal "$package_profile")"
+            [ -z "$package_why" ] || { echo "pico-compare: NOT-MEASURED, $package_why"; exit 2; }
+            package_dir="$out/package-$package_profile"
+            if [ "${PICO_CMP_NO_BUILD:-0}" = 1 ]; then
+                stamped_tree "$package_dir/tree-digest" "the package arm under $package_dir"
+            else
+                bench_build "package-$package_profile" build_package_arm
+            fi
+            [ -f "$package_dir/package/lib/libwz_capi_pico.so" ] && [ -f "$package_dir/build.txt" ] \
+                && [ -f "$package_dir/include-X/zenoh-pico/config.h" ] \
+                || { echo "pico-compare: NOT-MEASURED, no package arm under $package_dir (PICO_CMP_NO_BUILD=1 reads an earlier build)"; exit 2; }
+            wz_bench_lib="$package_dir/package/lib"
+            wz_include=(-I"$package_dir/include-X")
+            wz_engine="$(tr '\n' ' ' <"$package_dir/build.txt")"
         else
-            bench_build shipped build_shipped
+            if [ "${PICO_CMP_NO_BUILD:-0}" = 1 ]; then
+                stamped_tree "$shipped_dir/tree-digest" "the shipped wz arm under $shipped_dir"
+            else
+                bench_build shipped build_shipped
+            fi
+            [ -f "$shipped_dir/lib-W/libwz_capi_pico.so" ] && [ -f "$shipped_dir/build.txt" ] \
+                || { echo "pico-compare: NOT-MEASURED, no shipped wz arm under $shipped_dir (PICO_CMP_NO_BUILD=1 reads an earlier build)"; exit 2; }
+            wz_bench_lib="$shipped_dir/lib-W"
+            wz_engine="$(tr '\n' ' ' <"$shipped_dir/build.txt")"
         fi
-        [ -f "$shipped_dir/lib-W/libwz_capi_pico.so" ] && [ -f "$shipped_dir/build.txt" ] \
-            || { echo "pico-compare: NOT-MEASURED, no shipped wz arm under $shipped_dir (PICO_CMP_NO_BUILD=1 reads an earlier build)"; exit 2; }
-        wz_bench_lib="$shipped_dir/lib-W"
-        wz_engine="$(tr '\n' ' ' <"$shipped_dir/build.txt")"
         ;;
 esac
 
@@ -1362,7 +1426,11 @@ SUBPROF_WAITS='(__libc_|__)?(poll|ppoll|epoll_wait|epoll_pwait|select|pselect6?)
 # The benches subprofile runs and the family they are of: the pico family's built for subprofile above, the
 # zenoh-c family's by subprofile-c's build.
 subprofile_bin="$out/bin"
-subprofile_family="pico: P zenoh-pico, W the wz library a release ships"
+if [ -n "$package_profile" ]; then
+    subprofile_family="pico: P zenoh-pico, W the package of the profile $package_profile (PICO_CMP_PACKAGE_PROFILE)"
+else
+    subprofile_family="pico: P zenoh-pico, W the wz library a release ships"
+fi
 
 # subprofile_pace <count> <seconds>: the rate paced_pub is given to put <count> messages over <seconds>.
 subprofile_pace() {
@@ -4198,6 +4266,17 @@ time.sleep(30)' "$port" &
     selftest_check "opprofile_cpuid: sse4.2 with cx16 and no avx" "$(opprofile_cpuid "$dir/cpuinfo")" sse42
     printf 'flags\t\t: fpu sse2 pni\n' >"$dir/cpuinfo"
     selftest_check "opprofile_cpuid: sse3 without cx16 is the baseline" "$(opprofile_cpuid "$dir/cpuinfo")" baseline
+    selftest_check "package_arm_refusal: a registered profile names the package arm" \
+        "$(unset PICO_CMP_STDLIB PICO_CMP_LEVEL; package_arm_refusal host-peer-ext-admin)" ""
+    selftest_check "package_arm_refusal: a profile with no file is refused" \
+        "$(package_arm_refusal no-such-profile)" \
+        "PICO_CMP_PACKAGE_PROFILE=no-such-profile names no registered profile (configs/profiles/<id>.conf)"
+    selftest_check "package_arm_refusal: a name that leaves the profiles' directory is refused" \
+        "$(package_arm_refusal ../host-peer-ext-admin)" \
+        "PICO_CMP_PACKAGE_PROFILE=../host-peer-ext-admin names no registered profile (configs/profiles/<id>.conf)"
+    selftest_check "package_arm_refusal: a level of the shipped arm beside it is refused" \
+        "$(unset PICO_CMP_STDLIB; PICO_CMP_LEVEL=size package_arm_refusal host-peer-ext-admin)" \
+        "PICO_CMP_STDLIB and PICO_CMP_LEVEL name a form of the shipped arm, and the profile host-peer-ext-admin states its own"
     rm -rf "$dir"
     if [ "$selftest_failed" = 0 ]; then
         echo "pico-compare: selftest passed"
