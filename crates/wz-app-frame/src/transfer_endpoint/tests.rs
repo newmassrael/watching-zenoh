@@ -1067,6 +1067,68 @@ fn an_end_after_an_offer_again_of_a_message_held_waits_for_a_piece() {
     );
 }
 
+/// A place that remembers a message there, given to another transfer, still knows an offer of
+/// that message for a lease after its last word heard: one sent before its first piece and late
+/// is passed over, rather than open the message again at another place and have its end answered
+/// not there. Turned red by `offered` opening a place for such an offer.
+#[test]
+fn an_offer_of_a_message_whose_place_was_given_away_is_late_for_a_lease() {
+    let plan = plan(ASKED);
+    let mut receiver = endpoint(plan, options(2), 0, (2, 200));
+    let from = Some(node(1));
+    let piece = |id: u64, index: u64| {
+        let given = [
+            (Role::Id, id),
+            (Role::Index, index),
+            (Role::Last, u64::from(index == 2)),
+        ];
+        let at = usize::try_from(index * 10).expect("an offset");
+        said(&plan, Class::Piece, &given, &whole(30)[at..at + 10])
+    };
+    let result = |receiver: &mut Endpoint<'static, 'static>| {
+        let answered = answers(&plan, receiver);
+        answered
+            .iter()
+            .map(|put| (put.0, put.1))
+            .collect::<Vec<_>>()
+    };
+    for (at, id) in [(0, 2), (1, 3)] {
+        assert_eq!(receiver.receive(0, &offered(&plan, id), from, 0), Ok(()));
+        for index in 0..3 {
+            assert_eq!(receiver.receive(1, &piece(id, index), from, 0), Ok(()));
+        }
+        assert!(receiver.give_back(at, 0));
+    }
+    assert_eq!(result(&mut receiver).len(), 2);
+    // Another transfer takes the first place that remembers a message there.
+    assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 10), Ok(()));
+    assert_eq!(result(&mut receiver), [(Class::Answer, Some(1))]);
+    // An offer of the first message, sent before its first piece, comes now.
+    assert_eq!(receiver.receive(0, &offered(&plan, 2), from, 20), Ok(()));
+    assert_eq!(result(&mut receiver), [], "late: passed over");
+    let end = said(
+        &plan,
+        Class::End,
+        &[
+            (Role::Id, 2),
+            (Role::Sender, 1),
+            (Role::Receiver, 2),
+            (Role::Moved, 30),
+        ],
+        &[],
+    );
+    assert_eq!(receiver.receive(0, &end, from, 30), Ok(()));
+    assert_eq!(
+        result(&mut receiver),
+        [(Class::EndAnswer, Some(1))],
+        "done, as it was"
+    );
+
+    // CONTROL: a lease after its last word heard, an offer under the id is another message's.
+    assert_eq!(receiver.receive(0, &offered(&plan, 2), from, 5_000), Ok(()));
+    assert_eq!(result(&mut receiver), [(Class::Answer, Some(1))]);
+}
+
 /// A question of a transfer a node holds no place for, or sends no more, is answered as done: the
 /// end a receiver is asked, and an abort of either side; one for another node is answered by none.
 /// An end under the name of a message a place holds, whose pieces it did not keep, is not done
