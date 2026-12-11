@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The zenoh-c ABI runs on the cooperative engine alone.
+'''
+changes = '''
+- feat(capi-c): Run the C ABI on the cooperative engine alone.
+- build: State each ABI library's one engine in the configurator.
+- build: Hold the zenoh-c size and speed tables to its one engine.
+- refactor(capi-c): Drop the second engine's gates from the C ABI.
+- build: Run the C ABI's lanes on its one engine.
+- test(capi-c): Expect a closing peer's link told before its transport.
+- docs: State the zenoh-c ABI's one engine and the reading it moved on.
+- test(conformance-build): Read an original's own policy as a default.
+- fix(capi-c): Read a layout's alignment power off its non-zero value.
+- docs(tests): Drop the rows of two test modules the swap removed.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
