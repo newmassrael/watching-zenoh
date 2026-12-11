@@ -12,7 +12,7 @@ Read at `f4a5cf0e13` on 2026-12-10, zenoh-pico `6a881c21dad1`.
 
 The image: wz 579,008 B against zenoh-pico 302,040 B (1.92); at 1.0 wz is 302,040 B, 276,968 B less.
 
-Over zenoh-pico in its losing cells: 335,743 B. The steps still to land that name this case estimate 28,920 to 70,750 B.
+Over zenoh-pico in its losing cells: 335,743 B. The steps still to land that name this case estimate 27,720 to 68,750 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -22,7 +22,7 @@ Over zenoh-pico in its losing cells: 335,743 B. The steps still to land that nam
 | sessions | publish-tx | P | 29,307 | 534 | 54.88 | 28,773 | rem-P3 (not-started), S3-1 (folded), S3-2 (branch), S3-1a (not-started), S3-1b (not-started), S3-1c (branch), edge-LK2 (folded), ltx-S5 (not-started), e2d-T2-5 (not-started), pp-F2 (landed), AX-4 (folded) |
 | codec | codec | P | 58,762 | 36,707 | 1.60 | 22,055 | D7-G1a (landed), D7-G1c (landed), D7-G1b (landed), D7-R1 (landed), codec-C5 (folded), codec-C6 (branch), codec-C8 (not-started), codec-C9 (branch), codec-C10 (landed), codec-C11 (landed), codec-C12 (not-started), D7-G2 (withdrawn), D7-G3 (landed), D7-R2 (folded), img-S8 (folded), AX-2b (not-started) |
 | sessions | read-turn | P | 21,038 | 3 | 7012.67 | 21,035 | D1.5c (landed), rem-P7 (not-started), B1a (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), edge-LK3 (branch), edge-LK3a (withdrawn), irb-R1 (branch), D1-left (branch), img-S1 (folded), AX-1 (folded) |
-| sessions | open-close | PM | 21,312 | 3,266 | 6.53 | 18,046 | rem-P5 (branch), abi-6a-1 (branch), abi-6a-1d (not-started), abi-6a-2 (not-started), rem-P5b (not-started), cfg-L1 (not-started), B1a (branch), edge-LK1 (not-started), irb-R2 (not-started), D5-left (branch), img-S5 (folded) |
+| sessions | open-close | PM | 21,312 | 3,266 | 6.53 | 18,046 | rem-P5 (branch), abi-6a-1 (branch), abi-6a-1d (not-started), abi-6a-2 (not-started), rem-P5b (not-started), cfg-L1 (not-started), B1a (branch), edge-LK1 (withdrawn), irb-R2 (not-started), D5-left (branch), img-S5 (folded) |
 | sessions | query | P | 30,933 | 15,871 | 1.95 | 15,062 | get-G1 (landed), get-G1b (withdrawn), get-G2 (landed), get-G3 (landed), irb-R1 (branch), D3-left (folded), D9-left (withdrawn), AX-2a (branch), group-final-drop (withdrawn), AX-2b (not-started), AX-4g (branch) |
 | sessions | inbound | P | 15,739 | 3,143 | 5.01 | 12,596 | D1.5c (landed), rem-U2 (branch), codec-C6 (branch), D1-left (branch), D7-R2 (folded), img-S1 (folded), AX-2a (branch) |
 | driver | read-turn | P | 11,794 | 953 | 12.38 | 10,841 | D1.5c (landed), rem-P7 (not-started), B1a (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), edge-LK3 (branch), edge-LK3a (withdrawn), irb-R1 (branch), D1-left (branch), img-S1 (folded), AX-1 (folded) |
@@ -31,7 +31,7 @@ Over zenoh-pico in its losing cells: 335,743 B. The steps still to land that nam
 | driver | peers | P | 9,325 | 605 | 15.41 | 8,720 | cfg-L1 (not-started), rem-P8 (not-started), B1a (branch), census-A1p (branch), e2d-T2-3 (not-started), e2d-T2-4 (not-started), e2d-T2-5 (not-started), pp-F2 (landed) |
 | sessions | advanced | W | 7,417 | 942 | 7.87 | 6,475 | abi-6a-1d (not-started), edge-AV2 (branch), edge-AV3 (branch), img-S9 (folded) |
 | sessions | text | P | 6,317 | 0 | - | 6,317 | rem-P5 (branch), img-S10 (folded) |
-| driver | links | PM | 10,311 | 6,409 | 1.61 | 3,902 | rem-P3 (not-started), abi-6a-2 (not-started), site-W1 (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (branch), edge-LK1 (not-started), edge-LK3 (branch), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), img-S10 (folded) |
+| driver | links | PM | 10,311 | 6,409 | 1.61 | 3,902 | rem-P3 (not-started), abi-6a-2 (not-started), site-W1 (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (branch), edge-LK1 (withdrawn), edge-LK3 (branch), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), img-S10 (folded) |
 | transport | inbound | P | 3,720 | 0 | - | 3,720 | D1.5c (landed), rem-U2 (branch), codec-C6 (branch), D1-left (branch), D7-R2 (folded), img-S1 (folded), AX-2a (branch) |
 | driver | publish-tx | P | 3,583 | 254 | 14.11 | 3,329 | rem-P3 (not-started), S3-1 (folded), S3-2 (branch), S3-1a (not-started), S3-1b (not-started), S3-1c (branch), edge-LK2 (folded), ltx-S5 (not-started), e2d-T2-5 (not-started), pp-F2 (landed), AX-4 (folded) |
 | sessions | interest-replay | P | 11,319 | 8,092 | 1.40 | 3,227 | rem-P6 (not-started), S2-0 (branch), S2-2 (not-started), D4-left (not-started), img-S4 (folded) |
@@ -41,7 +41,7 @@ Over zenoh-pico in its losing cells: 335,743 B. The steps still to land that nam
 | driver | scouting | P | 2,393 | 4 | 598.25 | 2,389 | B1b (withdrawn), B1b2 (branch), edge-SW1 (branch), edge-SW2 (not-started), img-S10 (folded) |
 | sessions | lease | P | 2,338 | 79 | 29.59 | 2,259 | S1-4 (branch) |
 | sessions | matching | P | 5,366 | 3,227 | 1.66 | 2,139 | D4-left (not-started), D9-left (withdrawn) |
-| driver | open-close | PM | 2,304 | 233 | 9.89 | 2,071 | rem-P5 (branch), abi-6a-1 (branch), abi-6a-1d (not-started), abi-6a-2 (not-started), rem-P5b (not-started), cfg-L1 (not-started), B1a (branch), edge-LK1 (not-started), irb-R2 (not-started), D5-left (branch), img-S5 (folded) |
+| driver | open-close | PM | 2,304 | 233 | 9.89 | 2,071 | rem-P5 (branch), abi-6a-1 (branch), abi-6a-1d (not-started), abi-6a-2 (not-started), rem-P5b (not-started), cfg-L1 (not-started), B1a (branch), edge-LK1 (withdrawn), irb-R2 (not-started), D5-left (branch), img-S5 (folded) |
 | sessions | scouting | P | 4,607 | 2,597 | 1.77 | 2,010 | B1b (withdrawn), B1b2 (branch), edge-SW1 (branch), edge-SW2 (not-started), img-S10 (folded) |
 | sessions | transport | P | 2,106 | 157 | 13.41 | 1,949 | S3-1c (branch), D1-left (branch) |
 | sessions | residue | P | 1,807 | 0 | - | 1,807 | rem-P8 (not-started), irb-R2 (not-started), D8-left (branch), img-S7 (folded), img-S11 (folded) |
@@ -50,7 +50,7 @@ Over zenoh-pico in its losing cells: 335,743 B. The steps still to land that nam
 | driver | interfaces | P | 2,084 | 388 | 5.37 | 1,696 | B1b2 (branch), edge-SW2 (not-started) |
 | driver | residue | P | 1,396 | 0 | - | 1,396 | rem-P8 (not-started), irb-R2 (not-started), D8-left (branch), img-S7 (folded), img-S11 (folded) |
 | driver | inbound | P | 1,236 | 0 | - | 1,236 | D1.5c (landed), rem-U2 (branch), codec-C6 (branch), D1-left (branch), D7-R2 (folded), img-S1 (folded), AX-2a (branch) |
-| sessions | links | PM | 1,352 | 129 | 10.48 | 1,223 | rem-P3 (not-started), abi-6a-2 (not-started), site-W1 (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (branch), edge-LK1 (not-started), edge-LK3 (branch), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), img-S10 (folded) |
+| sessions | links | PM | 1,352 | 129 | 10.48 | 1,223 | rem-P3 (not-started), abi-6a-2 (not-started), site-W1 (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (branch), edge-LK1 (withdrawn), edge-LK3 (branch), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), img-S10 (folded) |
 | sessions | sieve | W | 1,127 | 0 | - | 1,127 | sieve-W (not-started) |
 | driver | transport | P | 1,121 | 27 | 41.52 | 1,094 | S3-1c (branch), D1-left (branch) |
 | driver | tasks | P | 1,058 | 5 | 211.60 | 1,053 | rem-P7 (not-started), irb-R1 (branch), D6-left (not-started) |
@@ -63,7 +63,7 @@ Over zenoh-pico in its losing cells: 335,743 B. The steps still to land that nam
 | transport | advanced | W | 373 | 0 | - | 373 | abi-6a-1d (not-started), edge-AV2 (branch), edge-AV3 (branch), img-S9 (folded) |
 | transport | query | P | 487 | 124 | 3.93 | 363 | get-G1 (landed), get-G1b (withdrawn), get-G2 (landed), get-G3 (landed), irb-R1 (branch), D3-left (folded), D9-left (withdrawn), AX-2a (branch), group-final-drop (withdrawn), AX-2b (not-started), AX-4g (branch) |
 | transport | rest | unread | 755 | 400 | 1.89 | 355 | rem-P8 (not-started), D8-left (branch), img-S7 (folded) |
-| transport | links | PM | 323 | 10 | 32.30 | 313 | rem-P3 (not-started), abi-6a-2 (not-started), site-W1 (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (branch), edge-LK1 (not-started), edge-LK3 (branch), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), img-S10 (folded) |
+| transport | links | PM | 323 | 10 | 32.30 | 313 | rem-P3 (not-started), abi-6a-2 (not-started), site-W1 (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (branch), edge-LK1 (withdrawn), edge-LK3 (branch), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), img-S10 (folded) |
 | driver | lease | P | 556 | 358 | 1.55 | 198 | S1-4 (branch) |
 | transport | scouting | P | 147 | 0 | - | 147 | B1b (withdrawn), B1b2 (branch), edge-SW1 (branch), edge-SW2 (not-started), img-S10 (folded) |
 | driver | admin | W | 134 | 0 | - | 134 | irb-R2 (not-started), D3-left (folded), D6-left (not-started) |
@@ -72,7 +72,7 @@ Over zenoh-pico in its losing cells: 335,743 B. The steps still to land that nam
 | driver | payload | P | 21 | 0 | - | 21 | irb-R2 (not-started), D3-left (folded) |
 | transport | residue | P | 18 | 0 | - | 18 | rem-P8 (not-started), irb-R2 (not-started), D8-left (branch), img-S7 (folded), img-S11 (folded) |
 | transport | text | P | 18 | 37 | 0.49 | -19 | rem-P5 (branch), img-S10 (folded) |
-| transport | open-close | PM | 246 | 274 | 0.90 | -28 | rem-P5 (branch), abi-6a-1 (branch), abi-6a-1d (not-started), abi-6a-2 (not-started), rem-P5b (not-started), cfg-L1 (not-started), B1a (branch), edge-LK1 (not-started), irb-R2 (not-started), D5-left (branch), img-S5 (folded) |
+| transport | open-close | PM | 246 | 274 | 0.90 | -28 | rem-P5 (branch), abi-6a-1 (branch), abi-6a-1d (not-started), abi-6a-2 (not-started), rem-P5b (not-started), cfg-L1 (not-started), B1a (branch), edge-LK1 (withdrawn), irb-R2 (not-started), D5-left (branch), img-S5 (folded) |
 | sessions | tasks | P | 1,288 | 1,327 | 0.97 | -39 | rem-P7 (not-started), irb-R1 (branch), D6-left (not-started) |
 | sessions | admin | W | 850 | 988 | 0.86 | -138 | irb-R2 (not-started), D3-left (folded), D6-left (not-started) |
 | transport | admin | W | 0 | 162 | 0.00 | -162 | irb-R2 (not-started), D3-left (folded), D6-left (not-started) |
@@ -95,19 +95,19 @@ Read at `f4a5cf0e13` on 2026-12-10, zenoh-pico `6a881c21dad1`.
 
 The image: wz 206,611 B against zenoh-pico 172,021 B (1.20); at 1.0 wz is 172,021 B, 34,590 B less.
 
-Over zenoh-pico in its losing cells: 91,698 B. The steps still to land that name this case estimate 19,740 to 52,390 B.
+Over zenoh-pico in its losing cells: 91,698 B. The steps still to land that name this case estimate 18,540 to 50,390 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
 | sessions | declare | PM | 22,166 | 4,763 | 4.65 | 17,403 | rem-P1 (landed), rem-P4 (not-started), rem-P1b (withdrawn), rem-P1r (branch), rem-fold (branch), abi-6a-1 (branch), rem-U1 (branch), rem-U2 (branch), rem-P6 (not-started), S2-0 (branch), S2-1 (not-started), S2-3 (not-started), irb-R2 (not-started), D3-left (folded), D4-left (not-started), D9-left (withdrawn), img-S4 (folded) |
 | sessions | publish-tx | P | 16,331 | 518 | 31.53 | 15,813 | rem-P2 (landed), rem-P3 (not-started), S3-1 (folded), S3-2 (branch), S3-1a (not-started), S3-1b (not-started), S3-1c (branch), edge-LK2 (folded), ltx-S5 (not-started), e2d-T2-5 (not-started), pp-F2 (landed) |
 | doors | doors | PM | 32,831 | 19,034 | 1.72 | 13,797 | edge-DR3 (branch), edge-DR4 (branch), edge-DK1 (withdrawn), edge-DS1 (branch), D3-left (folded), img-S3 (folded) |
-| sessions | open-close | PM | 8,704 | 2,374 | 3.67 | 6,330 | rem-P5 (branch), abi-6a-1 (branch), abi-6a-1d (not-started), abi-6a-2 (not-started), rem-P5b (not-started), cfg-L1 (not-started), close-D1 (branch), B1a (branch), edge-LK1 (not-started), irb-R2 (not-started), D5-left (branch), img-S5 (folded) |
+| sessions | open-close | PM | 8,704 | 2,374 | 3.67 | 6,330 | rem-P5 (branch), abi-6a-1 (branch), abi-6a-1d (not-started), abi-6a-2 (not-started), rem-P5b (not-started), cfg-L1 (not-started), close-D1 (branch), B1a (branch), edge-LK1 (withdrawn), irb-R2 (not-started), D5-left (branch), img-S5 (folded) |
 | driver | peers | P | 4,605 | 257 | 17.92 | 4,348 | cfg-L1 (not-started), close-D1 (branch), rem-P8 (not-started), B1a (branch), e2d-T2-3 (not-started), e2d-T2-4 (not-started), e2d-T2-5 (not-started), pp-F2 (landed) |
 | driver | read-turn | P | 5,214 | 887 | 5.88 | 4,327 | D1.5c (landed), rem-P7 (not-started), B1a (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), edge-LK3 (branch), edge-LK3a (withdrawn), irb-R1 (branch), D1-left (branch), img-S1 (folded) |
 | sessions | read-turn | P | 3,551 | 0 | - | 3,551 | D1.5c (landed), rem-P7 (not-started), B1a (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), edge-LK3 (branch), edge-LK3a (withdrawn), irb-R1 (branch), D1-left (branch), img-S1 (folded) |
 | transport | inbound | P | 3,220 | 0 | - | 3,220 | D1.5c (landed), rem-U2 (branch), codec-C6 (branch), D1-left (branch), D7-R2 (folded), img-S1 (folded) |
-| driver | links | PM | 8,980 | 6,263 | 1.43 | 2,717 | rem-P3 (not-started), abi-6a-2 (not-started), site-W1 (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (branch), edge-LK1 (not-started), edge-LK3 (branch), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), drv-F1 (branch), img-S10 (folded) |
+| driver | links | PM | 8,980 | 6,263 | 1.43 | 2,717 | rem-P3 (not-started), abi-6a-2 (not-started), site-W1 (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (branch), edge-LK1 (withdrawn), edge-LK3 (branch), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), drv-F1 (branch), img-S10 (folded) |
 | sessions | text | P | 2,628 | 0 | - | 2,628 | rem-P5 (branch), img-S10 (folded) |
 | driver | publish-tx | P | 1,901 | 254 | 7.48 | 1,647 | rem-P2 (landed), rem-P3 (not-started), S3-1 (folded), S3-2 (branch), S3-1a (not-started), S3-1b (not-started), S3-1c (branch), edge-LK2 (folded), ltx-S5 (not-started), e2d-T2-5 (not-started), pp-F2 (landed) |
 | driver | rest | unread | 1,627 | 48 | 33.90 | 1,579 | rem-P8 (not-started), D8-left (branch), img-S7 (folded) |
@@ -119,17 +119,17 @@ Over zenoh-pico in its losing cells: 91,698 B. The steps still to land that name
 | sessions | inbound | P | 3,670 | 2,903 | 1.26 | 767 | D1.5c (landed), rem-U2 (branch), codec-C6 (branch), D1-left (branch), D7-R2 (folded), img-S1 (folded) |
 | sessions | rest | unread | 1,464 | 716 | 2.04 | 748 | rem-P8 (not-started), D8-left (branch), img-S7 (folded) |
 | transport | platform | P | 641 | 0 | - | 641 | drv-F2 (withdrawn), irb-R1 (branch), D6-left (not-started), img-S6 (folded) |
-| driver | open-close | PM | 940 | 312 | 3.01 | 628 | rem-P5 (branch), abi-6a-1 (branch), abi-6a-1d (not-started), abi-6a-2 (not-started), rem-P5b (not-started), cfg-L1 (not-started), close-D1 (branch), B1a (branch), edge-LK1 (not-started), irb-R2 (not-started), D5-left (branch), img-S5 (folded) |
+| driver | open-close | PM | 940 | 312 | 3.01 | 628 | rem-P5 (branch), abi-6a-1 (branch), abi-6a-1d (not-started), abi-6a-2 (not-started), rem-P5b (not-started), cfg-L1 (not-started), close-D1 (branch), B1a (branch), edge-LK1 (withdrawn), irb-R2 (not-started), D5-left (branch), img-S5 (folded) |
 | transport | transport | P | 6,753 | 6,176 | 1.09 | 577 | S3-1c (branch), D1-left (branch) |
 | transport | peers | P | 2,258 | 1,708 | 1.32 | 550 | cfg-L1 (not-started), close-D1 (branch), rem-P8 (not-started), B1a (branch), e2d-T2-3 (not-started), e2d-T2-4 (not-started), e2d-T2-5 (not-started), pp-F2 (landed) |
 | transport | rest | unread | 542 | 8 | 67.75 | 534 | rem-P8 (not-started), D8-left (branch), img-S7 (folded) |
 | sessions | residue | P | 532 | 0 | - | 532 | rem-P8 (not-started), irb-R2 (not-started), D8-left (branch), img-S7 (folded), img-S11 (folded) |
 | transport | interest-replay | P | 528 | 0 | - | 528 | rem-P6 (not-started), S2-0 (branch), S2-2 (not-started), D4-left (not-started), img-S4 (folded) |
 | driver | inbound | P | 479 | 0 | - | 479 | D1.5c (landed), rem-U2 (branch), codec-C6 (branch), D1-left (branch), D7-R2 (folded), img-S1 (folded) |
-| sessions | links | PM | 461 | 0 | - | 461 | rem-P3 (not-started), abi-6a-2 (not-started), site-W1 (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (branch), edge-LK1 (not-started), edge-LK3 (branch), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), drv-F1 (branch), img-S10 (folded) |
+| sessions | links | PM | 461 | 0 | - | 461 | rem-P3 (not-started), abi-6a-2 (not-started), site-W1 (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (branch), edge-LK1 (withdrawn), edge-LK3 (branch), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), drv-F1 (branch), img-S10 (folded) |
 | driver | residue | P | 423 | 0 | - | 423 | rem-P8 (not-started), irb-R2 (not-started), D8-left (branch), img-S7 (folded), img-S11 (folded) |
 | sessions | lease | P | 452 | 47 | 9.62 | 405 | S1-4 (branch) |
-| transport | links | PM | 313 | 10 | 31.30 | 303 | rem-P3 (not-started), abi-6a-2 (not-started), site-W1 (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (branch), edge-LK1 (not-started), edge-LK3 (branch), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), drv-F1 (branch), img-S10 (folded) |
+| transport | links | PM | 313 | 10 | 31.30 | 303 | rem-P3 (not-started), abi-6a-2 (not-started), site-W1 (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (branch), edge-LK1 (withdrawn), edge-LK3 (branch), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), drv-F1 (branch), img-S10 (folded) |
 | sessions | peers | P | 2,910 | 2,633 | 1.11 | 277 | cfg-L1 (not-started), close-D1 (branch), rem-P8 (not-started), B1a (branch), e2d-T2-3 (not-started), e2d-T2-4 (not-started), e2d-T2-5 (not-started), pp-F2 (landed) |
 | transport | lease | P | 916 | 647 | 1.42 | 269 | S1-4 (branch) |
 | driver | transport | P | 256 | 0 | - | 256 | S3-1c (branch), D1-left (branch) |
@@ -148,7 +148,7 @@ Over zenoh-pico in its losing cells: 91,698 B. The steps still to land that name
 | sessions | scouting | P | 0 | 104 | 0.00 | -104 | B1b2 (branch), img-S10 (folded) |
 | transport | multicast | W | 0 | 220 | 0.00 | -220 | D2-left (branch), img-S2 (folded) |
 | sessions | advanced | W | 0 | 224 | 0.00 | -224 | abi-6a-1d (not-started), img-S9 (folded) |
-| transport | open-close | PM | 12 | 274 | 0.04 | -262 | rem-P5 (branch), abi-6a-1 (branch), abi-6a-1d (not-started), abi-6a-2 (not-started), rem-P5b (not-started), cfg-L1 (not-started), close-D1 (branch), B1a (branch), edge-LK1 (not-started), irb-R2 (not-started), D5-left (branch), img-S5 (folded) |
+| transport | open-close | PM | 12 | 274 | 0.04 | -262 | rem-P5 (branch), abi-6a-1 (branch), abi-6a-1d (not-started), abi-6a-2 (not-started), rem-P5b (not-started), cfg-L1 (not-started), close-D1 (branch), B1a (branch), edge-LK1 (withdrawn), irb-R2 (not-started), D5-left (branch), img-S5 (folded) |
 | sessions | liveliness | P | 0 | 382 | 0.00 | -382 | irb-R1 (branch), D3-left (folded) |
 | driver | interfaces | P | 0 | 388 | 0.00 | -388 | B1b2 (branch) |
 | transport | read-turn | P | 859 | 1,347 | 0.64 | -488 | D1.5c (landed), rem-P7 (not-started), B1a (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), edge-LK3 (branch), edge-LK3a (withdrawn), irb-R1 (branch), D1-left (branch), img-S1 (folded) |
@@ -168,21 +168,21 @@ Read at `f4a5cf0e13` on 2026-12-10, zenoh-pico `6a881c21dad1`.
 
 The image: wz 211,323 B against zenoh-pico 172,021 B (1.23); at 1.0 wz is 172,021 B, 39,302 B less.
 
-Over zenoh-pico in its losing cells: 98,226 B. The steps still to land that name this case estimate 18,150 to 48,760 B.
+Over zenoh-pico in its losing cells: 98,226 B. The steps still to land that name this case estimate 16,950 to 46,760 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
 | sessions | declare | PM | 23,068 | 4,763 | 4.84 | 18,305 | rem-P4 (not-started), abi-6a-1 (branch), rem-U2 (branch), rem-P6 (not-started), S2-0 (branch), S2-1 (not-started), S2-3 (not-started), irb-R2 (not-started), D3-left (folded), D4-left (not-started), D9-left (withdrawn), img-S4 (folded) |
 | sessions | publish-tx | P | 15,839 | 518 | 30.58 | 15,321 | rem-P3 (not-started), S3-1 (folded), S3-2 (branch), S3-1a (not-started), S3-1b (not-started), S3-1c (branch), edge-LK2 (folded), ltx-S5 (not-started), e2d-T2-5 (not-started) |
 | doors | doors | PM | 32,857 | 19,034 | 1.73 | 13,823 | edge-DR3 (branch), edge-DR4 (branch), edge-DK1 (withdrawn), edge-DS1 (branch), D3-left (folded), img-S3 (folded) |
-| sessions | open-close | PM | 8,800 | 2,374 | 3.71 | 6,426 | rem-P5 (branch), abi-6a-1 (branch), abi-6a-1d (not-started), abi-6a-2 (not-started), rem-P5b (not-started), cfg-L1 (not-started), B1a (branch), edge-LK1 (not-started), irb-R2 (not-started), D5-left (branch), img-S5 (folded) |
+| sessions | open-close | PM | 8,800 | 2,374 | 3.71 | 6,426 | rem-P5 (branch), abi-6a-1 (branch), abi-6a-1d (not-started), abi-6a-2 (not-started), rem-P5b (not-started), cfg-L1 (not-started), B1a (branch), edge-LK1 (withdrawn), irb-R2 (not-started), D5-left (branch), img-S5 (folded) |
 | driver | read-turn | P | 5,302 | 887 | 5.98 | 4,415 | rem-P7 (not-started), B1a (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), edge-LK3 (branch), edge-LK3a (withdrawn), irb-R1 (branch), D1-left (branch), img-S1 (folded) |
 | driver | peers | P | 4,587 | 257 | 17.85 | 4,330 | cfg-L1 (not-started), rem-P8 (not-started), B1a (branch), e2d-T2-3 (not-started), e2d-T2-4 (not-started), e2d-T2-5 (not-started) |
 | sessions | read-turn | P | 3,576 | 0 | - | 3,576 | rem-P7 (not-started), B1a (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), edge-LK3 (branch), edge-LK3a (withdrawn), irb-R1 (branch), D1-left (branch), img-S1 (folded) |
 | transport | inbound | P | 3,154 | 0 | - | 3,154 | rem-U2 (branch), D1-left (branch), img-S1 (folded) |
 | sessions | rest | unread | 3,566 | 716 | 4.98 | 2,850 | rem-P8 (not-started), D8-left (branch), img-S7 (folded) |
 | sessions | text | P | 2,761 | 0 | - | 2,761 | rem-P5 (branch), img-S10 (folded) |
-| driver | links | PM | 8,945 | 6,263 | 1.43 | 2,682 | rem-P3 (not-started), abi-6a-2 (not-started), site-W1 (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (branch), edge-LK1 (not-started), edge-LK3 (branch), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), drv-F1 (branch), img-S10 (folded) |
+| driver | links | PM | 8,945 | 6,263 | 1.43 | 2,682 | rem-P3 (not-started), abi-6a-2 (not-started), site-W1 (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (branch), edge-LK1 (withdrawn), edge-LK3 (branch), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), drv-F1 (branch), img-S10 (folded) |
 | sessions | inbound | P | 5,296 | 2,903 | 1.82 | 2,393 | rem-U2 (branch), D1-left (branch), img-S1 (folded) |
 | heap | heap | M | 3,635 | 1,521 | 2.39 | 2,114 | D5-left (branch), img-S5 (folded) |
 | sessions | peers | P | 4,463 | 2,633 | 1.70 | 1,830 | cfg-L1 (not-started), rem-P8 (not-started), B1a (branch), e2d-T2-3 (not-started), e2d-T2-4 (not-started), e2d-T2-5 (not-started) |
@@ -193,7 +193,7 @@ Over zenoh-pico in its losing cells: 98,226 B. The steps still to land that name
 | sessions | transport | P | 1,152 | 28 | 41.14 | 1,124 | S3-1c (branch), D1-left (branch) |
 | transport | publish-tx | P | 4,410 | 3,524 | 1.25 | 886 | rem-P3 (not-started), S3-1 (folded), S3-2 (branch), S3-1a (not-started), S3-1b (not-started), S3-1c (branch), edge-LK2 (folded), ltx-S5 (not-started), e2d-T2-5 (not-started) |
 | transport | platform | P | 641 | 0 | - | 641 | drv-F2 (withdrawn), irb-R1 (branch), D6-left (not-started), img-S6 (folded) |
-| driver | open-close | PM | 887 | 312 | 2.84 | 575 | rem-P5 (branch), abi-6a-1 (branch), abi-6a-1d (not-started), abi-6a-2 (not-started), rem-P5b (not-started), cfg-L1 (not-started), B1a (branch), edge-LK1 (not-started), irb-R2 (not-started), D5-left (branch), img-S5 (folded) |
+| driver | open-close | PM | 887 | 312 | 2.84 | 575 | rem-P5 (branch), abi-6a-1 (branch), abi-6a-1d (not-started), abi-6a-2 (not-started), rem-P5b (not-started), cfg-L1 (not-started), B1a (branch), edge-LK1 (withdrawn), irb-R2 (not-started), D5-left (branch), img-S5 (folded) |
 | transport | peers | P | 2,249 | 1,708 | 1.32 | 541 | cfg-L1 (not-started), rem-P8 (not-started), B1a (branch), e2d-T2-3 (not-started), e2d-T2-4 (not-started), e2d-T2-5 (not-started) |
 | transport | interest-replay | P | 528 | 0 | - | 528 | rem-P6 (not-started), S2-0 (branch), S2-2 (not-started), D4-left (not-started), img-S4 (folded) |
 | transport | rest | unread | 536 | 8 | 67.00 | 528 | rem-P8 (not-started), D8-left (branch), img-S7 (folded) |
@@ -202,8 +202,8 @@ Over zenoh-pico in its losing cells: 98,226 B. The steps still to land that name
 | sessions | residue | P | 374 | 0 | - | 374 | rem-P8 (not-started), irb-R2 (not-started), D8-left (branch), img-S7 (folded), img-S11 (folded) |
 | driver | residue | P | 371 | 0 | - | 371 | rem-P8 (not-started), irb-R2 (not-started), D8-left (branch), img-S7 (folded), img-S11 (folded) |
 | driver | transport | P | 370 | 0 | - | 370 | S3-1c (branch), D1-left (branch) |
-| sessions | links | PM | 309 | 0 | - | 309 | rem-P3 (not-started), abi-6a-2 (not-started), site-W1 (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (branch), edge-LK1 (not-started), edge-LK3 (branch), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), drv-F1 (branch), img-S10 (folded) |
-| transport | links | PM | 315 | 10 | 31.50 | 305 | rem-P3 (not-started), abi-6a-2 (not-started), site-W1 (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (branch), edge-LK1 (not-started), edge-LK3 (branch), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), drv-F1 (branch), img-S10 (folded) |
+| sessions | links | PM | 309 | 0 | - | 309 | rem-P3 (not-started), abi-6a-2 (not-started), site-W1 (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (branch), edge-LK1 (withdrawn), edge-LK3 (branch), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), drv-F1 (branch), img-S10 (folded) |
+| transport | links | PM | 315 | 10 | 31.50 | 305 | rem-P3 (not-started), abi-6a-2 (not-started), site-W1 (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (branch), edge-LK1 (withdrawn), edge-LK3 (branch), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), drv-F1 (branch), img-S10 (folded) |
 | transport | transport | P | 6,475 | 6,176 | 1.05 | 299 | S3-1c (branch), D1-left (branch) |
 | transport | lease | P | 916 | 647 | 1.42 | 269 | S1-4 (branch) |
 | sessions | multicast | W | 164 | 0 | - | 164 | D2-left (branch), img-S2 (folded) |
@@ -221,7 +221,7 @@ Over zenoh-pico in its losing cells: 98,226 B. The steps still to land that name
 | sessions | scouting | P | 0 | 104 | 0.00 | -104 | img-S10 (folded) |
 | transport | multicast | W | 0 | 220 | 0.00 | -220 | D2-left (branch), img-S2 (folded) |
 | sessions | advanced | W | 0 | 224 | 0.00 | -224 | abi-6a-1d (not-started), img-S9 (folded) |
-| transport | open-close | PM | 12 | 274 | 0.04 | -262 | rem-P5 (branch), abi-6a-1 (branch), abi-6a-1d (not-started), abi-6a-2 (not-started), rem-P5b (not-started), cfg-L1 (not-started), B1a (branch), edge-LK1 (not-started), irb-R2 (not-started), D5-left (branch), img-S5 (folded) |
+| transport | open-close | PM | 12 | 274 | 0.04 | -262 | rem-P5 (branch), abi-6a-1 (branch), abi-6a-1d (not-started), abi-6a-2 (not-started), rem-P5b (not-started), cfg-L1 (not-started), B1a (branch), edge-LK1 (withdrawn), irb-R2 (not-started), D5-left (branch), img-S5 (folded) |
 | sessions | liveliness | P | 0 | 382 | 0.00 | -382 | irb-R1 (branch), D3-left (folded) |
 | driver | interfaces | P | 0 | 388 | 0.00 | -388 | - |
 | transport | read-turn | P | 862 | 1,347 | 0.64 | -485 | rem-P7 (not-started), B1a (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), edge-LK3 (branch), edge-LK3a (withdrawn), irb-R1 (branch), D1-left (branch), img-S1 (folded) |
@@ -241,21 +241,21 @@ Read at `f4a5cf0e13` on 2026-12-10, zenoh-pico `6a881c21dad1`.
 
 The image: wz 260,364 B against zenoh-pico 180,663 B (1.44); at 1.0 wz is 180,663 B, 79,701 B less.
 
-Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that name this case estimate 18,450 to 52,510 B.
+Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that name this case estimate 17,250 to 50,510 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
 | sessions | declare | PM | 24,737 | 4,763 | 5.19 | 19,974 | rem-P4 (not-started), abi-6a-1 (branch), rem-U2 (branch), rem-P6 (not-started), S2-0 (branch), S2-1 (not-started), S2-3 (not-started), irb-R2 (not-started), D3-left (folded), D4-left (not-started), D9-left (withdrawn), img-S4 (folded) |
 | doors | doors | PM | 36,684 | 19,616 | 1.87 | 17,068 | edge-DR3 (branch), edge-DR4 (branch), edge-DK1 (withdrawn), D3-left (folded), img-S3 (folded) |
 | sessions | publish-tx | P | 16,656 | 518 | 32.15 | 16,138 | rem-P3 (not-started), S3-1 (folded), S3-2 (branch), S3-1a (not-started), S3-1b (not-started), S3-1c (branch), edge-LK2 (folded), ltx-S5 (not-started), e2d-T2-5 (not-started), pp-F2 (landed) |
-| sessions | open-close | PM | 14,027 | 2,688 | 5.22 | 11,339 | rem-P5 (branch), abi-6a-1 (branch), abi-6a-1d (not-started), abi-6a-2 (not-started), rem-P5b (not-started), cfg-L1 (not-started), B1a (branch), edge-LK1 (not-started), irb-R2 (not-started), D5-left (branch), img-S5 (folded) |
+| sessions | open-close | PM | 14,027 | 2,688 | 5.22 | 11,339 | rem-P5 (branch), abi-6a-1 (branch), abi-6a-1d (not-started), abi-6a-2 (not-started), rem-P5b (not-started), cfg-L1 (not-started), B1a (branch), edge-LK1 (withdrawn), irb-R2 (not-started), D5-left (branch), img-S5 (folded) |
 | sessions | read-turn | P | 10,021 | 0 | - | 10,021 | rem-P7 (not-started), B1a (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), edge-LK3 (branch), edge-LK3a (withdrawn), pp-F5 (not-started), irb-R1 (branch), D1-left (branch), img-S1 (folded) |
 | driver | read-turn | P | 10,066 | 953 | 10.56 | 9,113 | rem-P7 (not-started), B1a (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), edge-LK3 (branch), edge-LK3a (withdrawn), pp-F5 (not-started), irb-R1 (branch), D1-left (branch), img-S1 (folded) |
 | driver | peers | P | 8,610 | 561 | 15.35 | 8,049 | cfg-L1 (not-started), rem-P8 (not-started), B1a (branch), B1c (withdrawn), census-A1p (branch), e2d-T2-3 (not-started), e2d-T2-4 (not-started), e2d-T2-5 (not-started), pp-F2 (landed) |
 | sessions | peers | P | 6,572 | 2,700 | 2.43 | 3,872 | cfg-L1 (not-started), rem-P8 (not-started), B1a (branch), B1c (withdrawn), census-A1p (branch), e2d-T2-3 (not-started), e2d-T2-4 (not-started), e2d-T2-5 (not-started), pp-F2 (landed) |
 | sessions | text | P | 3,839 | 0 | - | 3,839 | rem-P5 (branch), img-S10 (folded) |
 | transport | inbound | P | 3,752 | 0 | - | 3,752 | rem-U2 (branch), D1-left (branch), img-S1 (folded) |
-| driver | links | PM | 9,481 | 6,263 | 1.51 | 3,218 | rem-P3 (not-started), abi-6a-2 (not-started), site-W1 (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (branch), edge-LK1 (not-started), edge-LK3 (branch), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), drv-F1 (branch), img-S10 (folded) |
+| driver | links | PM | 9,481 | 6,263 | 1.51 | 3,218 | rem-P3 (not-started), abi-6a-2 (not-started), site-W1 (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (branch), edge-LK1 (withdrawn), edge-LK3 (branch), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), drv-F1 (branch), img-S10 (folded) |
 | driver | scouting | P | 2,783 | 4 | 695.75 | 2,779 | B1b (withdrawn), B1b2 (branch), edge-SW1 (branch), edge-SW2 (not-started), img-S10 (folded) |
 | sessions | scouting | P | 4,613 | 2,597 | 1.78 | 2,016 | B1b (withdrawn), B1b2 (branch), edge-SW1 (branch), edge-SW2 (not-started), img-S10 (folded) |
 | sessions | inbound | P | 4,764 | 2,903 | 1.64 | 1,861 | rem-U2 (branch), D1-left (branch), img-S1 (folded) |
@@ -266,7 +266,7 @@ Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that nam
 | sessions | transport | P | 1,356 | 28 | 48.43 | 1,328 | S3-1c (branch), D1-left (branch) |
 | sessions | matching | P | 3,999 | 2,848 | 1.40 | 1,151 | D4-left (not-started), D9-left (withdrawn) |
 | sessions | sieve | W | 1,127 | 0 | - | 1,127 | sieve-W (not-started) |
-| driver | open-close | PM | 1,345 | 312 | 4.31 | 1,033 | rem-P5 (branch), abi-6a-1 (branch), abi-6a-1d (not-started), abi-6a-2 (not-started), rem-P5b (not-started), cfg-L1 (not-started), B1a (branch), edge-LK1 (not-started), irb-R2 (not-started), D5-left (branch), img-S5 (folded) |
+| driver | open-close | PM | 1,345 | 312 | 4.31 | 1,033 | rem-P5 (branch), abi-6a-1 (branch), abi-6a-1d (not-started), abi-6a-2 (not-started), rem-P5b (not-started), cfg-L1 (not-started), B1a (branch), edge-LK1 (withdrawn), irb-R2 (not-started), D5-left (branch), img-S5 (folded) |
 | transport | transport | P | 7,568 | 6,548 | 1.16 | 1,020 | S3-1c (branch), D1-left (branch) |
 | transport | publish-tx | P | 4,403 | 3,524 | 1.25 | 879 | rem-P3 (not-started), S3-1 (folded), S3-2 (branch), S3-1a (not-started), S3-1b (not-started), S3-1c (branch), edge-LK2 (folded), ltx-S5 (not-started), e2d-T2-5 (not-started), pp-F2 (landed) |
 | sessions | lease | P | 852 | 57 | 14.95 | 795 | B1d (withdrawn), S1-4 (branch) |
@@ -277,10 +277,10 @@ Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that nam
 | transport | rest | unread | 568 | 20 | 28.40 | 548 | rem-P8 (not-started), D8-left (branch), img-S7 (folded) |
 | transport | interest-replay | P | 531 | 0 | - | 531 | rem-P6 (not-started), S2-0 (branch), S2-2 (not-started), D4-left (not-started), img-S4 (folded) |
 | driver | inbound | P | 470 | 0 | - | 470 | rem-U2 (branch), D1-left (branch), img-S1 (folded) |
-| sessions | links | PM | 468 | 0 | - | 468 | rem-P3 (not-started), abi-6a-2 (not-started), site-W1 (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (branch), edge-LK1 (not-started), edge-LK3 (branch), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), drv-F1 (branch), img-S10 (folded) |
+| sessions | links | PM | 468 | 0 | - | 468 | rem-P3 (not-started), abi-6a-2 (not-started), site-W1 (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (branch), edge-LK1 (withdrawn), edge-LK3 (branch), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), drv-F1 (branch), img-S10 (folded) |
 | driver | query | P | 543 | 112 | 4.85 | 431 | irb-R1 (branch), D3-left (folded), D9-left (withdrawn) |
 | driver | transport | P | 414 | 22 | 18.82 | 392 | S3-1c (branch), D1-left (branch) |
-| transport | links | PM | 316 | 10 | 31.60 | 306 | rem-P3 (not-started), abi-6a-2 (not-started), site-W1 (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (branch), edge-LK1 (not-started), edge-LK3 (branch), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), drv-F1 (branch), img-S10 (folded) |
+| transport | links | PM | 316 | 10 | 31.60 | 306 | rem-P3 (not-started), abi-6a-2 (not-started), site-W1 (branch), S1-1 (withdrawn), S1-2 (withdrawn), S1-3 (withdrawn), S3-2 (branch), edge-LK1 (withdrawn), edge-LK3 (branch), edge-LK3a (withdrawn), edge-LK2 (folded), ltx-S5 (not-started), drv-F1 (branch), img-S10 (folded) |
 | driver | interest-replay | P | 174 | 0 | - | 174 | rem-P6 (not-started), S2-0 (branch), S2-2 (not-started), D4-left (not-started), img-S4 (folded) |
 | sessions | multicast | W | 164 | 0 | - | 164 | D2-left (branch), img-S2 (folded) |
 | transport | scouting | P | 147 | 0 | - | 147 | B1b (withdrawn), B1b2 (branch), edge-SW1 (branch), edge-SW2 (not-started), img-S10 (folded) |
@@ -295,7 +295,7 @@ Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that nam
 | transport | text | P | 0 | 37 | 0.00 | -37 | rem-P5 (branch), img-S10 (folded) |
 | transport | peers | P | 2,845 | 2,892 | 0.98 | -47 | cfg-L1 (not-started), rem-P8 (not-started), B1a (branch), B1c (withdrawn), census-A1p (branch), e2d-T2-3 (not-started), e2d-T2-4 (not-started), e2d-T2-5 (not-started), pp-F2 (landed) |
 | transport | lease | P | 856 | 948 | 0.90 | -92 | B1d (withdrawn), S1-4 (branch) |
-| transport | open-close | PM | 139 | 274 | 0.51 | -135 | rem-P5 (branch), abi-6a-1 (branch), abi-6a-1d (not-started), abi-6a-2 (not-started), rem-P5b (not-started), cfg-L1 (not-started), B1a (branch), edge-LK1 (not-started), irb-R2 (not-started), D5-left (branch), img-S5 (folded) |
+| transport | open-close | PM | 139 | 274 | 0.51 | -135 | rem-P5 (branch), abi-6a-1 (branch), abi-6a-1d (not-started), abi-6a-2 (not-started), rem-P5b (not-started), cfg-L1 (not-started), B1a (branch), edge-LK1 (withdrawn), irb-R2 (not-started), D5-left (branch), img-S5 (folded) |
 | transport | multicast | W | 0 | 220 | 0.00 | -220 | D2-left (branch), img-S2 (folded) |
 | sessions | advanced | W | 0 | 224 | 0.00 | -224 | abi-6a-1d (not-started), img-S9 (folded) |
 | sessions | liveliness | P | 0 | 382 | 0.00 | -382 | irb-R1 (branch), D3-left (folded) |
@@ -387,7 +387,6 @@ Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that nam
 | e2d-T2-3: a placed link's parts hold its session half, end and handle as fields | not-started | peers | * | 50 to 200 | - | [docs/design/e2d-face-site-steps.md 3](../design/e2d-face-site-steps.md) | e2 |
 | e2d-T2-4: what the supervisor keeps the transport state's | not-started | peers | * | 0 to 300 | - | [docs/design/e2d-face-site-steps.md 3](../design/e2d-face-site-steps.md) | e2 |
 | e2d-T2-5: a face's send place a column of the row where it is no lock of its own | not-started | peers, publish-tx | * | - | - | [docs/design/e2d-face-site-steps.md 3](../design/e2d-face-site-steps.md) | e2 |
-| edge-LK1: the open from its plan | not-started | links, open-close | * | 1,200 to 2,000 | - | [docs/design/edge-parity-2.md 8.13](../design/edge-parity-2.md) | sz-edge |
 | edge-SW2: the scout door and the lookup over one delivery | not-started | scouting, interfaces | pico-api-coop-nostd, pico-peer-coop | 600 to 1,200 | - | [docs/design/edge-parity-2.md 8.12](../design/edge-parity-2.md) | sz-edge |
 | img-S12: build policy: opt-level "s" on cold crates, both sides measured at it | not-started |  | * | - | - | [readings/whole-image-2026-12-02.md 6](readings/whole-image-2026-12-02.md) | mcuram |
 | irb-R2: a refusal crosses a layer as the code the door answers | not-started | open-close, declare, residue, payload, admin | * | 0 to 3,815 | - | [readings/inlined-runtime-bytes.md 6](readings/inlined-runtime-bytes.md) | sz-dleft-1210 |
@@ -432,6 +431,7 @@ Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that nam
 | S1-3: a link's end in one body | withdrawn | read-turn, links | * | - | - | [steps/s1-link-life-owner.md 3](steps/s1-link-life-owner.md) | size |
 | drv-F2: a panic's report written as its parts, with no buffer | withdrawn | platform | pico-client-coop-nostd, pico-client-coop-nostd-on-use, pico-peer-coop | - | pico-client-coop-nostd=+184, pico-client-coop-nostd-on-use=+184, pico-peer-coop=+184 | [steps/panic-report-parts.md 6](steps/panic-report-parts.md) | sessionsback |
 | edge-DK1: the key expressions | withdrawn | doors | * | 1,300 to 1,800 | - | [docs/design/edge-parity-2.md 8.7](../design/edge-parity-2.md) | sz-edge |
+| edge-LK1: the open from its plan | withdrawn | links, open-close | * | - | pico-client-coop-nostd=+240, pico-api-coop-nostd=+273 | [docs/design/edge-parity-2.md 8.13](../design/edge-parity-2.md) | sz-edge |
 | edge-LK3a: the handshake read through as one cold body out of the receive | withdrawn | links, read-turn | * | - | pico-client-coop-nostd=+175, pico-client-coop-nostd-on-use=+178, pico-peer-coop=+365 | [steps/stream-read.md 3](steps/stream-read.md) | sessionsback |
 | get-G1b: a get's seven columns one record of each leg's outcome | withdrawn | query | pico-api-coop-nostd | 400 to 900 | pico-api-coop-nostd=+295 | [steps/get-one-life.md 8](steps/get-one-life.md) | sz-get |
 | group-final-drop: a group's Request takes a place for its Final as it enters, or is refused there | withdrawn: it already works this way. A Request of a group that finds no row is refused before any callback, and a group's read never stops for room: a Final past its four places is lost to congestion and counted, as upstream's multicast drops on congestion | query, multicast | pico-api-coop-nostd | - | - | [docs/design/reader-stops-for-room.md A group's read is not stopped](../design/reader-stops-for-room.md) | sizeget2-1210 |

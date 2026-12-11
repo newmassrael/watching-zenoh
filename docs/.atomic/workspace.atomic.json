@@ -9365,6 +9365,22 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5253": {
+      "decision_summary": "A look-up on one link carries one leg: 108 and 75 fewer bytes against its own base in the two coop rows.",
+      "changes_bullets": [
+        "refactor(runtime-posix): Match a bind's refusal, compare no made one.",
+        "docs(size): Withdraw the open from its plan, read as growing."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
