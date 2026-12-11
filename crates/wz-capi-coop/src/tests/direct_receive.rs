@@ -2130,7 +2130,7 @@ fn kept_turns(takes: &crate::engine::Takes) -> usize {
 /// found the face ready: none here, where nothing arrives. Turned red by a read that takes the
 /// slot before its wait and again for its turn (two takes a read), as a read did while another
 /// could read beside it, or by a read on the kept set that reaches a face nothing made ready
-/// (`Session::kept_turn`).
+/// (`Session::turn_rows`).
 #[test]
 fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
     each_seed(|seed| {
