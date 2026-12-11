@@ -110,6 +110,8 @@ states the lane's dependence on it.
     `scripts/provision-kconfiglib.sh` (`KCONFIG_PROVISIONER`), or that runs it
     by another way (`LANE_TOOLS`). The tool's entry in bx.toml carries the
     system package making its venv takes, so the lane asks no package itself.
+  * `modules` from `LANE_MODULES`: a kernel module a lane fails without that
+    the tree cannot load, which bx reads as loaded or not (`/sys/module`).
 
 The packages a job's apt steps install are NOT read as requirements. Measured
 2026-11-07: read that way, 177 of 180 units asked for packages, and every
@@ -452,6 +454,15 @@ LANE_TOOLS: dict[str, list[str]] = {
     "Vasan": [KCONFIG_TOOL],
 }
 
+# Kernel modules a lane fails without, which no file of the tree can load and a run cannot load
+# without the privilege a build machine does not give it.
+LANE_MODULES: dict[str, list[str]] = {
+    # Z: its vsock legs dial a zenohd over the AF_VSOCK loopback transport, and under WZ_Z_REQUIRE
+    # a host without the module fails "this host has no vsock_loopback module" (the hosted job
+    # loads it as a hard step before the lane).
+    "Z": ["vsock_loopback"],
+}
+
 
 # Lanes cut into parts (see the docstring): the env key the lane's function reads its part from, and
 # the command, run from the repository root, that prints the parts one per line, the name first.
@@ -583,6 +594,7 @@ class Asks:
     packages: list[str] = field(default_factory=list)
     capabilities: list[str] = field(default_factory=list)
     tools: list[str] = field(default_factory=list)
+    modules: list[str] = field(default_factory=list)
 
 
 def network_lane(body: str, doors) -> bool:
@@ -639,7 +651,7 @@ def checkout_doors() -> list:
 def lane_asks(text: str, commands: dict[str, list[str]],
               packages_by_lane: dict[str, list[str]] | None = None,
               tools_by_lane: dict[str, list[str]] | None = None,
-              *, doors) -> dict[str, Asks]:
+              *, doors, modules_by_lane: dict[str, list[str]] | None = None) -> dict[str, Asks]:
     """What each lane asks of a machine, read from its function, the census, the tables and the
     network doors of the tests it runs."""
     out: dict[str, Asks] = {}
@@ -660,7 +672,8 @@ def lane_asks(text: str, commands: dict[str, list[str]],
                      or network_lane(body, doors) or GUARDED_TEST.search(body) is not None
                      or any(script in body for script in GUARDED_SCRIPTS))
         caps = [SANDBOX_CAPABILITY] if sandboxed else []
-        out[lane] = Asks(sorted(needs), sorted(packages), caps, sorted(tools))
+        modules = sorted((modules_by_lane or {}).get(lane, []))
+        out[lane] = Asks(sorted(needs), sorted(packages), caps, sorted(tools), modules)
     return out
 
 
@@ -951,7 +964,7 @@ def unit(lane: str, asks: Asks, part: str | None = None) -> dict:
         "argv": argv,
         "exclusive": [EXCLUSIVE],
     }
-    for key in ("needs", "packages", "capabilities", "tools"):
+    for key in ("needs", "packages", "capabilities", "tools", "modules"):
         if getattr(asks, key):
             u[key] = list(getattr(asks, key))
     return u
@@ -968,11 +981,12 @@ def plan(
     tools_by_lane: dict[str, list[str]] | None = None,
     *,
     doors: list,
+    modules_by_lane: dict[str, list[str]] | None = None,
 ) -> list[dict]:
     """The units. Raises on a lane the workflow does not run: its unit would have nothing to
     say how the hosted job runs it (`unwired_lane_lint.py` holds the same set). Raises too on
-    a `commands`, `packages_by_lane`, `tools_by_lane` or `parted` entry for a lane the table no
-    longer has, which would ask nothing of anyone, and on a parted lane whose parts cannot be
+    a `commands`, `packages_by_lane`, `tools_by_lane`, `modules_by_lane` or `parted` entry for a
+    lane the table no longer has, which would ask nothing of anyone, and on a parted lane whose parts cannot be
     planned (`read_parts`) or whose function never reads its key. Their defaults are the tables
     above. `parts` holds
     the parts a caller already read (`read_parts`) for a lane of `parted`, which its lister then
@@ -981,6 +995,7 @@ def plan(
     commands = lane_commands() if commands is None else commands
     packages_by_lane = LANE_PACKAGES if packages_by_lane is None else packages_by_lane
     tools_by_lane = LANE_TOOLS if tools_by_lane is None else tools_by_lane
+    modules_by_lane = LANE_MODULES if modules_by_lane is None else modules_by_lane
     parted = PARTED_LANES if parted is None else parted
     ids = lanes(text)
     if only is not None:
@@ -992,8 +1007,8 @@ def plan(
     if unwired:
         raise ValueError(f"lane(s) no step of {' or '.join(map(str, HOSTED_WORKFLOWS))} runs: "
                          f"{', '.join(unwired)}")
-    stale = sorted((set(commands) | set(packages_by_lane) | set(tools_by_lane) | set(parted))
-                   - set(lanes(text)))
+    tables = set(commands) | set(packages_by_lane) | set(tools_by_lane) | set(modules_by_lane) | set(parted)
+    stale = sorted(tables - set(lanes(text)))
     if stale:
         raise ValueError(f"a lane table of this planner names lane(s) the dispatch table no longer "
                          f"has: {', '.join(stale)}")
@@ -1002,7 +1017,8 @@ def plan(
     if deaf:
         raise ValueError(f"lane(s) whose function never reads its part key, so that every part's unit "
                          f"would run the whole lane: {', '.join(deaf)}")
-    asks = lane_asks(text, commands, packages_by_lane, tools_by_lane, doors=doors)
+    asks = lane_asks(text, commands, packages_by_lane, tools_by_lane, doors=doors,
+                     modules_by_lane=modules_by_lane)
     units: list[dict] = []
     for i in ids:
         if i in parted:
@@ -1120,15 +1136,16 @@ def selftest() -> int:
     commands = {"A": ["gh"]}
     packages = {"A": ["python3-venv"]}
     cases = 0
-    got = [u["name"] for u in plan(table, None, hosted, commands, {}, {}, tools_by_lane={}, doors=())]
+    got = [u["name"] for u in plan(table, None, hosted, commands, {}, {}, tools_by_lane={}, modules_by_lane={},
+                                   doors=())]
     assert got == ["A", "C1"], f"the table reads {got}, want ['A', 'C1'] (comment and indented lines are not lanes)"
     cases += 1
-    u = plan(table, ["C1"], hosted, commands, {}, {}, tools_by_lane={}, doors=())[0]
+    u = plan(table, ["C1"], hosted, commands, {}, {}, tools_by_lane={}, modules_by_lane={}, doors=())[0]
     assert u["argv"] == ["python3", "scripts/lib/runci_plan.py", "--layer", "C1"], u
     assert u["exclusive"] == [EXCLUSIVE], u
     cases += 1
     a_unit, c1_unit = plan(table, None, hosted, commands, packages, {}, tools_by_lane={"A": [KCONFIG_TOOL]},
-                           doors=())
+                           modules_by_lane={}, doors=())
     assert a_unit == {"name": "A", "argv": ["python3", "scripts/lib/runci_plan.py", "--layer", "A"],
                       "exclusive": [EXCLUSIVE], "needs": ["gh", "protoc"],
                       "packages": ["libprotobuf-dev", "python3-venv"], "tools": [KCONFIG_TOOL]}, (
@@ -1147,11 +1164,25 @@ def selftest() -> int:
         ({}, {}, {"Gone": [KCONFIG_TOOL]}, "a tool"),
     ):
         try:
-            plan(table, None, hosted, stale_commands, stale_packages, {}, tools_by_lane=stale_tools, doors=())
+            plan(table, None, hosted, stale_commands, stale_packages, {}, tools_by_lane=stale_tools,
+                 modules_by_lane={}, doors=())
         except ValueError:
             cases += 1
         else:
             raise AssertionError(f"{what} for a lane the table lacks was planned instead of refused")
+    # Red if a kernel module a lane's table row names is not asked of the machine its unit goes to,
+    # or is asked of another lane's; or if a row for a lane the table lacks is planned.
+    by_module = plan(table, None, hosted, {}, {}, {}, tools_by_lane={},
+                     modules_by_lane={"C1": ["vsock_loopback"]}, doors=())
+    assert [u.get("modules") for u in by_module] == [None, ["vsock_loopback"]], by_module
+    cases += 1
+    try:
+        plan(table, None, hosted, {}, {}, {}, tools_by_lane={},
+             modules_by_lane={"Gone": ["vsock_loopback"]}, doors=())
+    except ValueError:
+        cases += 1
+    else:
+        raise AssertionError("a module for a lane the table lacks was planned instead of refused")
     # A lane whose job takes another job's run artifact is provisioned as the producer was before
     # it published the artifact; a job that publishes nothing is not followed.
     carried = hosted_runs({
@@ -1298,7 +1329,8 @@ def selftest() -> int:
         return {"C1": ("WZ_C1_PART", [sys.executable, "-c", source])}
 
     a_unit, *c1_units = plan(table, None, hosted, commands, {},
-                             lister("print('p1 x y'); print(); print('p.2 z')"), tools_by_lane={}, doors=())
+                             lister("print('p1 x y'); print(); print('p.2 z')"), tools_by_lane={},
+                             modules_by_lane={}, doors=())
     assert [u["name"] for u in c1_units] == ["C1:p1", "C1:p.2"], (
         f"lane C1 in parts plans {c1_units}: one unit a part, in the listing's order, a blank line none"
     )
@@ -1311,7 +1343,7 @@ def selftest() -> int:
     cases += 1
     # Red if parts a caller already read are listed again (this lister fails), or not used.
     _, *given = plan(table, None, hosted, commands, {}, lister("import sys; sys.exit(3)"), {"C1": ["q1", "q2"]},
-                     tools_by_lane={}, doors=())
+                     tools_by_lane={}, modules_by_lane={}, doors=())
     assert [u["name"] for u in given] == ["C1:q1", "C1:q2"], given
     cases += 1
     # Red if a body is not cut at the first column-0 brace after its own head, or a lane whose
@@ -1331,7 +1363,8 @@ def selftest() -> int:
         (f"print('p' * {UNIT_NAME_MAX - 2})", "a unit name longer than bx carries"),
     ):
         try:
-            plan(table, None, hosted, commands, {}, lister(source), tools_by_lane={}, doors=())
+            plan(table, None, hosted, commands, {}, lister(source), tools_by_lane={}, modules_by_lane={},
+                 doors=())
         except ValueError:
             cases += 1
         else:
@@ -1341,7 +1374,7 @@ def selftest() -> int:
         ({"A": ("WZ_A_PART", [sys.executable, "-c", "print('p1 x')"])}, "a lane that never reads its key"),
     ):
         try:
-            plan(table, None, hosted, commands, {}, parted, tools_by_lane={}, doors=())
+            plan(table, None, hosted, commands, {}, parted, tools_by_lane={}, modules_by_lane={}, doors=())
         except ValueError:
             cases += 1
         else:
@@ -1411,9 +1444,10 @@ def selftest() -> int:
     )
     assert both["A"] == hosted["A"] and both["C1"] == hosted["C1"], "a second workflow changed the first one's lanes"
     with_n = table + "layer_n_x() {\n    :\n}\nrun_layer N layer_n_x || overall=1\n"
-    assert [u["name"] for u in plan(with_n, None, both, {}, {}, {}, tools_by_lane={}, doors=())] == ["A", "C1", "N"]
+    assert [u["name"] for u in plan(with_n, None, both, {}, {}, {}, tools_by_lane={}, modules_by_lane={},
+                                    doors=())] == ["A", "C1", "N"]
     try:
-        plan(with_n, None, hosted, {}, {}, {}, tools_by_lane={}, doors=())
+        plan(with_n, None, hosted, {}, {}, {}, tools_by_lane={}, modules_by_lane={}, doors=())
     except ValueError:
         pass
     else:
@@ -1535,13 +1569,13 @@ def selftest() -> int:
     bx_none = f"[tools.{UPSTREAM_RUST_TOOL}]\nneeded_by = []\n"
     push_job = {"steps": [{"run": "bash scripts/run-ci.sh --layer A"}]}
     rc, lines, _ = check_texts(runci_fx, [{"jobs": {"push": push_job}}], bx_none, decl_fx,
-                               tables=({}, {}, {}, {}), doors=())
+                               tables=({}, {}, {}, {}, {}), doors=())
     # Red if the plan of a lane no workflow runs is passed, or refused without naming the lane.
     assert rc == 1 and len(lines) == 1 and "runs: C1pw" in lines[0], (rc, lines)
     cases += 1
     nightly = {"steps": [{"run": "bash scripts/run-ci.sh --layer C1pw"}]}
     rc, lines, passed = check_texts(runci_fx, [{"jobs": {"push": push_job}}, {"jobs": {"n": nightly}}],
-                                    bx_none, decl_fx, tables=({}, {}, {}, {}), doors=())
+                                    bx_none, decl_fx, tables=({}, {}, {}, {}, {}), doors=())
     # Red if the same plan with the lane's step in a workflow is refused.
     assert rc == 0 and not lines and passed.startswith("OK -- 2 unit(s)"), (rc, lines, passed)
     cases += 1
@@ -1588,16 +1622,18 @@ def check_texts(
     decl: str,
     only: list[str] | None = None,
     parts: dict[str, list[str]] | None = None,
-    tables: tuple[dict, dict, dict, dict] | None = None,
+    tables: tuple[dict, dict, dict, dict, dict] | None = None,
     *,
     doors: list,
 ) -> tuple[int, list[str], str]:
     """`--check`'s verdict on the plan's texts: its status, each line it refuses with, and the line
-    it passes with. `parts` and `tables` (commands, packages, parted lanes, tools) are `plan`'s."""
+    it passes with. `parts` and `tables` (commands, packages, parted lanes, tools, modules) are
+    `plan`'s."""
     hosted = hosted_runs(workflows)
-    commands, packages, parted, tools = tables if tables is not None else (None, None, None, None)
+    commands, packages, parted, tools, modules = tables if tables is not None else (None,) * 5
     try:
-        units = plan(runci, only, hosted, commands, packages, parted, parts, tools, doors=doors)
+        units = plan(runci, only, hosted, commands, packages, parted, parts, tools, doors=doors,
+                     modules_by_lane=modules)
     except ValueError as e:
         return 1, [str(e)], ""
     findings = upstream_rust_findings(hosted, tool_needed_by(bx, UPSTREAM_RUST_TOOL))
