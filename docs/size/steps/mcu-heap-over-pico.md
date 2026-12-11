@@ -351,6 +351,30 @@ answers (`parked::KeptRequests`), 6,312 B. The rows of T2, each a commit of its 
   datagram while it owes (`docs/design/reader-stops-for-room.md`, section 5). Arm W's block after
   it: 24,000 B, -6,288.
 
+### 4.3 T5: the static block of the sessions the program opens
+
+Cause. A build lays out one region for each shape of session it can open and makes each static
+block as large as the largest (`SESSION_IMAGE`, `largest_image`). A client that looks its node
+up is one of them where the build scouts, and its region alone holds the lookup's place
+(`HeldPlaces::lookup_of`): the program that states the endpoint it dials carries it all the same,
+though it never looks. It was 1,216 B in arm W's block before T2a; what T2a left is 688 B (est.).
+
+Steps, in this order:
+
+- **T5a** the lookup's place lies over bytes of the dial role that hold nothing while it looks. A
+  look is that role's dial: it begins with no link held (`begin_look`) and ends, its sockets let
+  go of, before the link is dialled (`step_look`), so the receive buffer of that link, 2,048 B,
+  has no reader meanwhile. The plan states the place as lying over that row in a build that only
+  dials, whose one link has a buffer of its own, and holds it apart where links share a pool. The
+  two shapes then take one block, with no key and nothing a program loses. Read before the code:
+  who holds that buffer between two links, and what a step of the read writes into it.
+- **T5b** a key that names the shapes of session a program opens, all by default, from which the
+  regions and so the block are laid out; an open of a shape left out is refused by name
+  (`ShapeDiffersFromBuild`). Worth its key only where shapes differ after T5a: a peer's, whose
+  listening region holds every face it admits.
+
+Figure: arm W `ram_bytes` -688 (est.) by T5a, 0 by T5b.
+
 ## 5. What the owner decides
 
 1. **The figure** (J1 to J3): the RAM sum, an image row of the worst cell, and a cell of the same
