@@ -912,42 +912,47 @@ deletes = ["LinkIo", "StateLook", "link_life::look", "link_life::carry", "Sessio
 
 [[step]]
 id = "S1R-4"
-title = "one walk of the faces per turn, each place reached once"
+title = "one look at a face's life, its place reached once after it"
 design = "docs/size/steps/s1-link-life-owner.md"
 section = "8.9"
-status = "not-started"
+status = "branch"
+branch = "s1turn-1212"
 families = ["read-turn", "peers"]
 cases = ["*"]
 owner = "s1life-1212"
-estimate = [1500, 3000]
+estimate = [300, 800]
+measured = ["pico-client-coop-nostd=-48", "pico-default=-340", "pico-api-coop-nostd=-235"]
 after = ["S1R-3"]
-deletes = ["open_links", "turn_rows", "session_turn", "end_pass", "face_pass"]
+deletes = ["LinkSupervisor::dial_answered_between_steps", "Session::face_pass", "FacePass"]
 
 [[step]]
 id = "S1R-5"
-title = "one wait read off the one due word and the faces' sockets"
+title = "one wait, a face's next look read once as its row's due"
 design = "docs/size/steps/s1-link-life-owner.md"
 section = "8.9"
-status = "not-started"
+status = "branch"
+branch = "s1kept-1212"
 families = ["read-turn"]
 cases = ["*"]
 owner = "s1life-1212"
-estimate = [800, 1500]
+estimate = [300, 900]
+measured = ["pico-client-coop-nostd=-399", "pico-default=-722", "pico-api-coop-nostd=-961"]
 after = ["S1R-4"]
-deletes = ["idle_wait", "put_back", "put_wait", "link_wait", "pump_wait", "end_wait"]
+deletes = ["Timing::idle_wait_after", "Session::kept_turn"]
 
 [[step]]
 id = "S1R-6"
-title = "a port is a place of the face table whose life listens"
+title = "one owner of a port's life, the supervisor"
 design = "docs/size/steps/s1-link-life-owner.md"
-section = "8.9"
-status = "not-started"
+section = "8.12"
+status = "branch"
+branch = "s1port-1212"
 families = ["peers"]
 cases = ["*"]
 owner = "s1life-1212"
-estimate = [1000, 2000]
+estimate = [300, 700]
 after = ["S1R-3"]
-deletes = ["PortRow", "keep_listener", "accept_at", "ports_again_us", "port_due_again", "port_pace", "listen_again_at", "open_ports", "listen_retrying", "listen_again", "listen_again_pace", "port_refused_at", "listen_row"]
+deletes = ["SessionState::port_refused_at", "LinkSupervisor::port_pace", "LinkSupervisor::listen_again_at", "LinkSupervisor::ports_again_us", "LinkSupervisor::again_us"]
 
 [[step]]
 id = "S1R-7"
@@ -1074,8 +1079,8 @@ id = "S3-2"
 title = "one keeper of a frame's room per link"
 design = "docs/size/steps/s2-s3-declare-and-put.md"
 section = "4.2"
-status = "branch"
-branch = "sizes-1211"
+status = "folded"
+into = ["S3-5"]
 families = ["publish-tx", "links"]
 cases = ["*"]
 owner = "sizes"
@@ -1122,13 +1127,27 @@ id = "S3-1c"
 title = "the core's entry for a put read the same way"
 design = "docs/size/steps/s3-1-one-put-record.md"
 section = "3"
-status = "branch"
-branch = "sizes-1211"
+status = "folded"
+into = ["S3-5"]
 families = ["publish-tx", "transport"]
 cases = ["*"]
 owner = "sizes"
 measured = ["pico-api-coop-nostd=-842", "pico-client-coop-nostd=-380"]
 after = ["S3-1b"]
+
+[[step]]
+id = "S3-5"
+title = "a put is one walk of its links: decided once, each face sent by one body"
+design = "docs/size/steps/s3-5-one-walk-of-a-put.md"
+section = "3"
+status = "branch"
+branch = "put-walk-l3"
+families = ["publish-tx", "transport", "links"]
+cases = ["*"]
+owner = "put-walk"
+# The bytes section 2.2 of the design names over its targets, read at d18e3baac2: nostd 11,498
+# to 4,100, peer 16,697 and api 25,830 to 7,000.
+estimate = [7398, 18830]
 
 [[step]]
 id = "S3-1d"
@@ -1556,21 +1575,21 @@ estimate = [1100, 2500]
 
 [[step]]
 id = "GK4"
-title = "a member's owed answer the face records' owed answer, after S1R-4"
+title = "a member's owed answer an OwedAnswer as a link's, in the row's cells"
 design = "docs/size/steps/group-face-kind.md"
 section = "7"
 status = "branch"
-branch = "group1-1212"
+branch = "gk4-1212"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "group1-1212"
-estimate = [500, 1200]
+estimate = [400, 800]
 after = ["GKN-1"]
-deletes = ["RowReplies", "StageReplies"]
+deletes = ["OwedAsk", "MemberAsk::owed", "RowCells::owe_answer", "RowCells::take_owed"]
 
 [[step]]
 id = "GK2"
-title = "a group's look, step and telling the Group arm of S1R-4's row turn"
+title = "a group's look, step, telling and replies the Group arm of S1R-4's row turn"
 design = "docs/size/steps/group-face-kind.md"
 section = "7"
 status = "branch"
@@ -1578,9 +1597,9 @@ branch = "group1-1212"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "group1-1212"
-estimate = [2000, 3000]
+estimate = [2300, 3600]
 after = ["GK3"]
-deletes = ["Session::group_row_turn", "lead_group_row", "Session::group_look", "Session::step_group", "Session::group_step", "LinkRx::leave_group", "lend_group", "GroupPlaces"]
+deletes = ["Session::group_row_turn", "lead_group_row", "Session::group_look", "Session::step_group", "Session::group_step", "LinkRx::leave_group", "lend_group", "GroupPlaces", "RowReplies", "StageReplies"]
 
 [[step]]
 id = "GK3"
@@ -1594,7 +1613,7 @@ cases = ["pico-api-coop-nostd"]
 owner = "group1-1212"
 estimate = [800, 1500]
 after = ["GK4"]
-deletes = ["build_answered_join", "first_group_steps"]
+deletes = ["hold_group_room", "GroupFace::carry_opening", "GroupFace::owe_liveliness_ask", "GroupFace::room"]
 
 [[step]]
 id = "GKN-1"
@@ -2320,6 +2339,10 @@ about = "S2 at the level of code: one writer of the declarations"
 [[document]]
 path = "docs/size/steps/s3-1-one-put-record.md"
 about = "S3-1 at the level of code: one record of a put"
+
+[[document]]
+path = "docs/size/steps/s3-5-one-walk-of-a-put.md"
+about = "S3-5: a put as one walk of its links, against zenoh-pico's line by line"
 
 [[document]]
 path = "docs/size/steps/session-row.md"

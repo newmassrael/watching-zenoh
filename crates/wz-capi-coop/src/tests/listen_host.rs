@@ -324,7 +324,7 @@ fn client(endpoint: &str, id: u8) -> Stepped {
 /// from each client in turn, each its own batch, are each read by a step of its own face in that
 /// run, and cost the faces a few turns between them, not one a batch. The CONTROL is the takes,
 /// one a put at least. Turned red by a pass that steps no face with no look where a second face
-/// does not rest (`Session::face_pass`), or a wait that leaves a face's link out
+/// does not rest (`Session::turn_rows`), or a wait that leaves a face's link out
 /// (`LinkSupervisor::idle_wait`), whose puts would then wait for the deadline.
 #[test]
 fn a_quiet_read_of_two_faces_turns_them_once_a_deadline_not_once_a_batch() {
@@ -678,7 +678,7 @@ fn kept_waits_over_puts(listen: &str) -> (usize, usize) {
 
 /// A pass of the read task that its kept set serves steps the face it owns by that face's row,
 /// with no walk of the rows to turn it: a run of puts to a quiet face is read by passes that
-/// reach no row through `face_pass`. CONTROL: the run went on the kept set, one kept pass for
+/// reach no row through `turn_rows`. CONTROL: the run went on the kept set, one kept pass for
 /// every two puts at least, and each put was taken. Turned red by a kept pass that turns the rows
 /// as a gathered pass does (`Session::turn_rows` reached with a kept pass), one row walked a
 /// put.
