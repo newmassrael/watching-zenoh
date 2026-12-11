@@ -202,6 +202,25 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
         want != 0 && self.with_book(|book| book.place(len, want).is_some())
     }
 
+    /// Whether `records` reservations of up to `each` bytes would be granted now, one after
+    /// another: a free place of the book for each, and their bytes together where one record of
+    /// them would start, so each lies behind the one before it. Changes nothing. What a link asks
+    /// before it promises room for frames it has not reserved yet, and every other reservation
+    /// asks past them, so the room promised stays theirs.
+    #[cfg_attr(not(wz_one_record), inline(never))]
+    pub fn has_room_for_records(&self, records: usize, each: usize) -> bool {
+        let len = self.len;
+        let need = records.saturating_mul(each);
+        need != 0
+            && self.with_book(|book| {
+                #[cfg(not(wz_one_record))]
+                let places = book.has_places(records);
+                #[cfg(wz_one_record)]
+                let places = records == 1;
+                places && book.place(len, need).is_some()
+            })
+    }
+
     fn address(&self) -> usize {
         self.base.as_ptr() as usize
     }
@@ -652,6 +671,38 @@ mod tests {
             true
         });
         seen
+    }
+
+    /// Records asked for together would be granted where each has a free place of the book and
+    /// their bytes lie in one run, behind the newest record or at the front, so each lies behind
+    /// the one before it; none are asked for by a question of no record. Turned red by a question
+    /// that counts the bytes alone and not the book's places, or that asks for one record's bytes.
+    #[test]
+    fn records_asked_for_together_fit_where_their_places_and_bytes_are_free() {
+        let mut bytes = [0u8; 16];
+        let ring = Ring::over(&mut bytes);
+        assert!(ring.has_room_for_records(2, 8), "an empty ring holds both");
+        assert!(!ring.has_room_for_records(3, 8), "three run past its bytes");
+        assert!(!ring.has_room_for_records(0, 8), "no record is asked for");
+        put(&ring, b"0123");
+        assert!(ring.has_room_for_records(1, 8), "CONTROL: 12 bytes behind");
+        assert!(
+            !ring.has_room_for_records(2, 8),
+            "16 bytes past the 12 behind"
+        );
+        assert_eq!(next_record(&ring).as_deref(), Some(&b"0123"[..]));
+        let mut held = Vec::new();
+        for _ in 1..RING_RECORDS {
+            held.push(ring.reserve(1).expect("a place in the book"));
+        }
+        assert!(ring.has_room_for_records(1, 1), "CONTROL: one place left");
+        assert!(
+            !ring.has_room_for_records(2, 1),
+            "the bytes hold two, the book one more"
+        );
+        for reserved in held {
+            ring.abort(reserved);
+        }
     }
 
     /// A commit publishes the bytes written and no more than the reservation held, and the reader

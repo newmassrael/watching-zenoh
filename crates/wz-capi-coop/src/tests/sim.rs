@@ -3658,8 +3658,9 @@ fn a_datagram_end_names_no_wait_for_room_and_has_room_whatever_is_withheld() {
         RoomAnswer::at_once(LinkRoom::Free)
     );
     assert!(
-        end.try_reserve_room(Priority::DEFAULT).is_some(),
-        "room is promised"
+        end.try_reserve_room(Priority::DEFAULT)
+            .is_some_and(|room| !room.is_held()),
+        "the trivial room of a link with no queue is promised"
     );
     assert_eq!(sim.clock.now_us(), still, "and found at once");
 }

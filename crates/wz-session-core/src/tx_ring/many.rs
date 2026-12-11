@@ -127,6 +127,11 @@ impl Book {
         }
     }
 
+    /// Whether the book has a free place for each of `records` more records.
+    pub(super) fn has_places(&self, records: usize) -> bool {
+        self.count.saturating_add(records) <= RING_RECORDS
+    }
+
     /// Whether a record in `state` is in the book.
     fn any(&self, state: impl Fn(&State) -> bool) -> bool {
         (0..self.count).any(|nth| self.nth(nth).is_some_and(|record| state(&record.state)))

@@ -70,10 +70,17 @@
 
 // Nothing is shared by reference count under `session-slot` (the runtime's state
 // is a `static` cell and its handles are references), so there is no `Arc` to
-// alias there.
-#[cfg(all(target_has_atomic = "ptr", not(feature = "session-slot")))]
+// alias there, but for the count of room a stream link promised, which the promise's
+// permit holds (`room-promises`).
+#[cfg(all(
+    target_has_atomic = "ptr",
+    any(not(feature = "session-slot"), feature = "room-promises")
+))]
 pub(crate) use alloc::sync::Arc;
-#[cfg(all(not(target_has_atomic = "ptr"), not(feature = "session-slot")))]
+#[cfg(all(
+    not(target_has_atomic = "ptr"),
+    any(not(feature = "session-slot"), feature = "room-promises")
+))]
 pub(crate) use portable_atomic_util::Arc;
 
 #[cfg(target_has_atomic = "8")]
@@ -87,17 +94,22 @@ pub(crate) use core::sync::atomic::AtomicU8;
 #[cfg(all(not(target_has_atomic = "8"), feature = "session-unicast"))]
 pub(crate) use portable_atomic::AtomicU8;
 
-// The count of a value's holders (`crate::kept`), which only the heap forms share by count.
+// The count of a value's holders (`crate::kept`), which only the heap forms share by count, and
+// of the frames a stream link promised room for (`room-promises`).
 #[cfg(all(
     target_has_atomic = "ptr",
-    feature = "alloc",
-    not(feature = "session-slot")
+    any(
+        all(feature = "alloc", not(feature = "session-slot")),
+        feature = "room-promises"
+    )
 ))]
 pub(crate) use core::sync::atomic::AtomicUsize;
 #[cfg(all(
     not(target_has_atomic = "ptr"),
-    feature = "alloc",
-    not(feature = "session-slot")
+    any(
+        all(feature = "alloc", not(feature = "session-slot")),
+        feature = "room-promises"
+    )
 ))]
 pub(crate) use portable_atomic::AtomicUsize;
 // The core's `try_update` (rust 1.95; `fetch_update`, its older name, is deprecated from 1.100)
