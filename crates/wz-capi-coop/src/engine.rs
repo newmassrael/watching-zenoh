@@ -19481,18 +19481,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let pass = self.on_face_legs(first_droppable, reached, None, &mut reserve);
                 let ended = match (refused, atomic::nodes_decide(&asked.rooms, expected)) {
                     (Some(error), _) => NodesPass::Ended(Err(error)),
-                    // Every promise is given back as `asked` drops, before the wait.
-                    (None, NodesVerdict::Short) => return NodesPass::Short,
                     (None, NodesVerdict::Commit) => {
                         NodesPass::Ended(self.send_under_promises(reached, asked.held, reliable))
                     }
-                    // A face passed over at a place another sender held holds the link the take
-                    // found still; one that holds another link now, or none, was lost.
-                    (None, NodesVerdict::Missing) => {
-                        if first_droppable && self.faces_still_reached(reached) == expected {
-                            NodesPass::Held(pass == Err(FanoutError::HeldConduit))
-                        } else {
-                            NodesPass::Lost
+                    (None, verdict) => {
+                        // Every promise is given back before the session is taken to read the
+                        // set's faces again, and before the wait.
+                        drop(asked);
+                        // A face whose link went down since the take may still hold its parts,
+                        // and be asked for room it will never have: the set is lost whatever the
+                        // other faces had. A face passed over at a place another sender held
+                        // holds the link the take found still.
+                        let still = self.faces_still_reached(reached) == expected;
+                        match verdict {
+                            NodesVerdict::Short if still => return NodesPass::Short,
+                            NodesVerdict::Missing if still && first_droppable => {
+                                NodesPass::Held(pass == Err(FanoutError::HeldConduit))
+                            }
+                            _ => NodesPass::Lost,
                         }
                     }
                 };

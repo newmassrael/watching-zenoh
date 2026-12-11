@@ -13252,14 +13252,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         outcome
     }
 
-    /// How many of the faces the take that read `reached` found up hold the link it found still:
-    /// what tells a face a publish's pass passed over at a place another sender held from one
-    /// lost since (`Session::nodes_on_faces`).
+    /// How many of the faces the take that read `reached` found up hold the link it found still,
+    /// and up still under the session's record of it, read under a take of the session: what tells
+    /// a face a publish's pass passed over at a place another sender held, or found no room on,
+    /// from one lost since (`Session::nodes_on_faces`). Taken with nothing of the session held.
     #[cfg(all(feature = "publish-targets", wz_promises, wz_face_places))]
     pub(super) fn faces_still_reached(&self, reached: &DroppedOn) -> usize {
+        let Some(core) = self.live() else {
+            return 0;
+        };
         self.direct
             .walked_at()
-            .filter(|(at, face)| face.reached_by(reached, *at))
+            .filter(|(at, face)| {
+                face.reached_by(reached, *at)
+                    && core
+                        .0
+                        .faces
+                        .place(*at)
+                        .is_some_and(|place| place.face.facts(place.row).is_some())
+            })
             .count()
     }
 
