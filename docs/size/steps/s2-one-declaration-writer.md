@@ -90,115 +90,142 @@ the declaration.
 
 ## 3. The target
 
-### 3.1 Owners (`docs/c-abi-architecture.md` 5.6)
+### 3.1 Target bytes
+
+The coordinator's rule: a structural replacement ends at what zenoh-pico spends on the same job
+plus what only wz does, and what it leaves above that is named by body.
+
+| reading | wz now | zenoh-pico | wz-only features | target |
+|---|---:|---:|---:|---:|
+| the declare unit of `docs/size/readings/session-job-closure.md` (peer, `b8e1c846cb`) | 20,411 | 8,036 | about 2,100 | at most 10,100 |
+| the own-declarations unit of `docs/size/steps/s2-s3-declare-and-put.md` (e/c/port 7,294/14,028/1,043) | 22,365 | 10,290 | about 2,100 | at most 12,400 |
+
+The wz-only features are the two the readings name: write-filter plans and verdicts (about 900)
+and the key announce and retire policies with their ledger (about 1,200). By layer, in the first
+reading: the engine at most 1,200 B (the door and the telling, section 3.3), the port at most
+200 B, the core the rest, at most 8,700 B.
+
+Every image the size verdict reads (nostd, api, pdef) at or below its base; `engine.rs` and
+`engine/direct.rs` fewer lines than their 28,203 and 15,167 at the base. Each figure is read
+again at the tip from `size_ledger_gate.py --explain pico-peer-coop --lines .` (and the client's),
+the base reading the coordinator runs on `d18e3baac2` replacing the 2026-12-09 figures above
+where they differ.
+
+### 3.2 Owners (`docs/c-abi-architecture.md` 5.6)
+
+Every fact of a declaration is L3's; the engine is the C ABI's view (its door: the program's
+request in, the answer out) and the driver of the sends the core asks for.
 
 | fact | owner today | owner after |
 |---|---|---|
-| a declaration's key step: the session's own declaration of the key's prefix made, or the one made already held once more, a retired one evicted for room, judged by the outbound gate, moved to the wire with its first entity | L4 engine (`declare_own_key`, `declare_key_row`, `tell_named_key`) over L3 rows | L3, `SessionState::declare_own` and `SessionState::name_entity` |
-| the shared key ids a declaration's id must not take | engine state's part (`SessionState::key_ids`), read by the engine's closure | L3, read by the state's own key step (`KeyIdsHeld`) |
-| the closed key gate's admission of a local declaration | L3 (`SessionTables::admit_declared`), called by the engine | L3, inside `name_entity` |
-| whether the session honours a link set | the engine's policy, read by `name_key` | the engine's policy, handed to `name_entity` as one flag (the session's policy is the engine's config) |
-| a write filter's entity id between its key and its Interest | L3 ids, taken by the engine | L3, inside `name_entity` |
-| the holds a refused declaration gives back | engine loops over L3 (`let_go_of_keyexpr` once per hold) | L3, one give-back (`SessionTables::give_back`) answering what went |
-| the told set of a retracted row | L3 rows, named by the engine after the core's undeclaration | L3, named by `undeclare_entity` itself |
-| telling the faces and the groups, a client's one link failing a declaration whole, aggregation, router hosting, matching listeners told, liveliness history | L4 engine | L4 engine, unchanged (the driver of the telling, `Replays`) |
+| the key step: the own declaration of the key's prefix made or held once more, a retired one evicted for room, the outbound gate's judgement, the shared key ids an id must not take | L4 (`declare_own_key`, `declare_key_row`, `OwnKeyStep::resolve` in the port) over L3 rows | L3, inside `SessionTables::declare` |
+| the closed gate's admission, whether a link set is honoured, a write filter's id between its key and its Interest | L4 (`name_key`, `filter_interest`, `take_entity_id`) over L3 | L3, inside `declare`; the link-set rule set in the tables at the open as `rule_keyexprs` sets the key rules |
+| the moving of a key to the wire with its first entity, and its taking back | L4 (`tell_named_key`, `give_back_own`) over L3 `tell_keyexpr`, `untell_keyexpr` | L3, inside `declare` |
+| the holds a refused or failed declaration gives back | L4, three loops over L3 `let_go_of_keyexpr` | L3, one give-back inside `declare` and `undeclare` |
+| which aggregate stands on which rows (`open-plan`) | L4 (`engine/aggregation.rs`, `stand_on_aggregate`, `take_back_row`) | L3: the aggregate's row and its holders in the tables (`declaration-aggregation` is the core's feature already) |
+| what a face is owed of a declaration and a retraction | L3 told sets, owed by L4 (`owe_every_face`, `name_retraction` after the core's undeclaration) | L3, marked by `declare` and `undeclare` themselves |
+| a write filter's verdict (holds back, shut own, shut peers, wanted here) | L4 (`publish_verdicts_at` reading L3 rows, `write_filter_row_answer`) | L3, `SessionTables::judge_filters`; the engine keeps the list a put reads without the lock (`engine/published.rs`), the view |
+| sending a declaration where a build tells at once, telling the groups, a client's one link failing it whole, router hosting, matching listeners and the own token told after the lock | L4 | L4, unchanged: the driver of what the core answers |
 
-Nothing is copied above its owner: the engine keeps no value of what the step did beyond the
-handles the core answers.
+### 3.3 The one writer
 
-### 3.2 The core's bodies
+- `SessionTables::declare<X>(&mut self, order: Order<'_, X>, make: impl FnOnce(X) -> Callback)
+  -> Result<Made, Refused<X>>`: every kind (an entity of the one table, a write filter, a key
+  expression alone, an aggregate's row) in zenoh-pico's order: the admission (closed gate, link
+  set, room), the key step (find or make the own declaration, evict a retired one for room, judge
+  it by the outbound gate, take no id the shared key ids hold), the id, the row written with the
+  callback `make` builds, the faces owed it. Refused, everything taken is given back here and
+  the order's callback comes back whole. `Made` is the row, its id, its key as the row keeps it,
+  and the rows a build that tells at once sends now (at most the own declaration and the row).
+- `SessionTables::undeclare(&mut self, row) -> Option<Undeclared>`: the row out, its retraction
+  owed to the faces told it, its holds given back, an aggregate's last holder taking the
+  aggregate's row with it; answers what a build that tells at once sends and what the program's
+  callback is dropped with.
+- `SessionTables::judge_filters(&self, inputs, peers) -> impl Iterator<(row, RowVerdict)>`.
 
-- `SessionState::<P>::declare_own(&mut self, prefix: &str, set: RowLinks, judge: impl Fn(&str) -> bool)
-  -> Result<OwnMade, RegisterError>`: the one key step. Finds or makes the row
-  (`declare_keyexpr_on`) under an id `P::KeyIds` leaves usable; on a full table evicts one
-  retired row and tries once more; refuses (row taken back, nothing told) a new key `judge`
-  refuses; answers the row, whether it is new, whether the peers are told it now (`Told::New`, or
-  `Told::Again` for one held again that the session tells again), and the retired row evicted
-  (`KeyexprGone`) for the engine to tell the groups.
-- `SessionState::<P>::name_entity(&mut self, step: KeyStep<'k>, kind: Option<EntityKind>,
-  restricted: bool, numbered: bool) -> Result<Named<'k>, NameRefused>`: the one naming of an
-  entity's key, in zenoh-pico's order: the link set honoured or refused by name, the gate's
-  admission, the own declaration made or found (`declare_own`), the entity's id where it is
-  numbered apart (a write filter), the order's key and the own declaration moved to the wire.
-  Answers the own declaration, the rows the engine tells now (at most two, in the replay's order),
-  the evicted row, and the id; refused, it has given back every hold it took and answers what went.
-- `SessionTables::give_back(&mut self, holds: [Option<KeyexprHandle>; 3]) -> [Option<KeyexprGone>; 3]`:
-  the holds of a refused declaration given back in one walk, the retraction of each one that went
-  owed to the faces told it.
-- `SessionTables::undeclare_entity` names the retraction it hands out in the told set itself
-  (`name_retraction`), where the told sets are kept.
+The engine after: one door, `Session::declare(request)` (the closing check, the take, the order
+handed over whole, the answer told: `at_once` or the groups, a client's failure undeclared in the
+core under the same take, then the router, matching and own-token calls after the lock) and one
+`Session::undeclare(row)` over `SessionTables::undeclare`.
 
-### 3.3 The engine after
+### 3.4 What may stay above the target, named
 
-`Session::declare_row` keeps the take, the order's callback made into its row, the telling of what
-the core answers, the take-back of a declaration a client's one link fails whole (one call of the
-core), and the work after the lock. `trait Declarations` goes: what it kept that is not the
-declaration's step (the write filters' verdicts, `publish_verdicts`, `verdict_inputs`,
-`publish_verdicts_at`, `wanted_here`, `peers`; the gates' installation; `hand`) becomes inherent
-methods of `EngineState`, in the modules of the facts they publish (`engine/published.rs` for the
-verdicts), with no copy.
+If the tip's reading is above the target, the excess is read against these bodies before the lane
+reports, and each is either removed or named in the report with its bytes:
 
-### 3.4 Target bytes
-
-- The declare unit of the peer image: 20,411 B to at most 18,400 B (S2-3's -1,500 to -3,000 of
-  `docs/size/steps/s2-s3-declare-and-put.md`, read at its middle).
-- The client's `declare_row` closure (4,827 B with `declare_entity` 1,013 and `undeclare_row`
-  1,879): down by at least the two copies of the key's telling and the three give-back loops it
-  inlines (an estimate of 600 to 1,200 B).
-- Every image the size verdict reads (nostd, api, pdef) at or below its base; `engine.rs` and
-  `engine/direct.rs` fewer lines than their 28,203 and 15,167 at the base.
+- an entity's two holds (`EntityKey::prefix` and `named`, `take_holds`, `HeldKeyexprs`):
+  zenoh-pico's entity holds one declared key (`_z_declared_keyexpr_declare_non_wild_prefix`);
+  wz holds the program's declaration and its own. One hold, the own declaration holding its
+  prefix, is the structural step left if this is where the bytes are;
+- the link sets (`RowLinks` in each row and in the key step): wz-only, not counted in the 2,100;
+- the told sets' marking (`owe_every`, `name_retraction`): S2-4's writer, counted where the
+  reading puts it.
 
 ## 4. Bodies the replacement deletes
 
 In `crates/wz-capi-coop/src/engine.rs`:
 
-- `trait Declarations` and its implementation as a trait;
-- `Declarations::name_key`, `declare_own_key`, `declare_key_row`, `tell_named_key`,
-  `give_back_own`, `take_back_keyexpr`, `filter_interest` (its rule read where the order is made);
-- the three loops that give back a refused declaration's holds one at a time (`declare_row`'s
-  refusal, `stand_on_aggregate`'s refusal, `give_back_own`), and `remove_row`'s call of
-  `name_retraction`;
-- `struct Stepped`, `struct KeyNaming`, `impl Naming::refused` (the core answers which step refused).
+- `trait Declarations` and its implementation, every method: `name_key`, `declare_own_key`,
+  `declare_key_row`, `tell_named_key`, `give_back_own`, `take_back_keyexpr`, `filter_interest`,
+  `let_go_of_keyexpr`, `retract_keyexpr`, `remove_row`, `take_back_row`, `take_entity`,
+  `unwatch_filter`, `stand_on_aggregate`, `ask_liveliness_subscriber`, `hold_unasked` (into
+  `declare`), `publish_verdicts`, `publish_verdicts_at`, `verdict_inputs`, `wanted_here` (into
+  `judge_filters` and the view's one publish), `install_key_gates`, `keep_peer_interests` (the
+  open's rule setting), `peers`, `hand` (where they are the faces' and the deliveries', their
+  own modules);
+- `RowOrder`, `FilterAsk`, `Naming`, `KeyNaming`, `RetractAs`, `RowMade`, `Stepped`,
+  `built_ask`, `counts_own`, `owned_filter`;
+- the doors that each build an order: `declare_row`, `declare_on`, `declare_filter_on`,
+  `declare_entity`, `declare_filtered`, `declare_entity_on_wire`, `declare_entity_on_link_set`,
+  `declare_write_filter`, `declare_write_filter_on_link_set`, `acquire_keyexpr_on` become one
+  `declare`; `undeclare_row_as`'s body over `take_entity` becomes `undeclare`.
 
-In `crates/wz-session-core/src/session_tables.rs`: `tell_keyexpr`, `untell_keyexpr`,
-`evict_retired_keyexpr` and `admit_declared` stop being separate public steps (their one caller is
-the core's key step; their tests move to it).
+`crates/wz-capi-coop/src/engine/aggregation.rs` goes (its facts into the core's tables).
+
+In `crates/wz-capi-port/src/declare_request.rs`: `OwnKeyStep` and `OwnDeclaration::own_in`,
+`naming`, `retraction` (the key step is the core's); `DeclareRequest` stays, the ABI's request.
+
+In `crates/wz-session-core/src/session_tables.rs`, as steps of their own: `tell_keyexpr`,
+`untell_keyexpr`, `evict_retired_keyexpr`, `declare_entity_on`, `declare_listener_on`,
+`declare_aggregate_filter`, `declare_write_filter_as`, `take_entity_id`, `key_form` (their
+callers outside the C ABI engine, `wz-capi-core` and the core's own planes, keep the ones they
+call, then over `declare`).
 
 ## 5. The other lanes
 
-- **perfdecl** (`perfdecl-bitmap-1211`, at `3115d5abc0`): the owed walk of the told sets steps to the
-  rows marked owed (`session_tables/told.rs`: `next_owed`, the marks; `engine/replay.rs`:
-  `tell_owed`). It is S2-4's walk, the writer of what a face is owed. This lane does not touch
-  `told.rs`'s walk, `write_owed`, `next_owed` or `Replays::tell_owed`: it calls only
-  `owe_every`, `tell_again` and `name_retraction`, whose signatures perfdecl keeps. Whichever
-  lands second merges the other's `engine.rs` lines (six there, three in `direct.rs`).
-- **S3** (the put) meets this lane only in `publish_verdicts`, which moves unchanged.
+- **perfdecl** (`perfdecl-bitmap-1211`, at `3115d5abc0`): the owed walk of the told sets steps to
+  the rows marked owed (`session_tables/told.rs`: `next_owed`, the marks; `engine/replay.rs`:
+  `tell_owed`). It is S2-4's walk, the writer of what a face is owed; it stays a lane of its own.
+  This lane marks rows owed through `owe_every`, `tell_again` and `name_retraction`, whose
+  signatures perfdecl keeps, and does not touch the walk. Whichever lands second merges the
+  other's `engine.rs` lines (six there, three in `direct.rs`).
+- **S3** (the put) reads the verdicts through the view; `judge_filters` is the one judgement it
+  meets.
 
 ## 6. Steps on the branch
 
 | step | change |
 |---|---|
-| S2-3a | `declare_own` in the core with `KeyIdsHeld`; the engine's `declare_own_key` and `acquire_keyexpr_on` call it; `declare_key_row` goes |
-| S2-3b | `name_entity` in the core; `name_key`, `tell_named_key`, `give_back_own`, `Stepped`, `KeyNaming` go |
-| S2-3c | `give_back` in the core; the engine's give-back loops go |
-| S2-3d | `undeclare_entity` names its retraction; `remove_row` shrinks |
-| S2-3e | `trait Declarations` goes; its other methods become inherent methods where their facts are |
+| S2-3a | `SessionTables::declare` and `undeclare` with the key step, the give-back and the owed marks; the engine's one door over them; the key-step methods of `Declarations`, the order types and `OwnKeyStep` go |
+| S2-3b | the aggregates in the core; `engine/aggregation.rs`, `stand_on_aggregate`, `take_back_row` go |
+| S2-3c | `judge_filters` in the core; `trait Declarations` goes whole |
+| S2-3d | the doors become one `declare` and one `undeclare` |
+| S2-3e | read the tip; where section 3.4's bodies hold the excess, one hold per entity |
 
 ## 7. Tests and measures
 
 - Kept and run by name on the tip: wz-session-core `session_tables` (the key step's tests:
   `tell_keyexpr`, `evict_retired_keyexpr`, `declare_keyexpr_on` on a set, `admit_declared`,
-  moved onto `declare_own` and `name_entity`), `told`; wz-capi-coop `held_keys`, `link_sets`,
-  `entity_tables`, `declared_put`, `shared_key_ids`, `liveliness`, `told_at_once`, `replay`,
-  `aggregation` (`open-plan`), `decl_watch`, `link_interest`, `closure_drops`.
-- Added: in the core, `declare_own` evicts a retired row only on a full table and answers it;
-  refuses a key the judge refuses with its row taken back; takes no id the held key ids name;
-  `name_entity` refuses a restricted set where none is honoured with nothing declared, refuses a
-  gated key with nothing declared, gives back every hold it took when the filter's id is
-  exhausted; `give_back` answers each declaration whose last hold went and nothing for one held
-  still; `undeclare_entity` owes its retraction to exactly the faces told the row.
-- Measures, at the tip: `size-verdict.sh nostd api pdef` from this lane's own base tree; the
+  moved onto `declare`), `told`; wz-capi-coop `held_keys`, `link_sets`, `entity_tables`,
+  `declared_put`, `shared_key_ids`, `liveliness`, `told_at_once`, `replay`, `aggregation`
+  (`open-plan`), `decl_watch`, `link_interest`, `closure_drops`, `filter_verdicts`.
+- Added in the core: `declare` evicts a retired declaration only on a full table and owes its
+  retraction; refuses a key the outbound gate refuses with nothing left; takes no id the shared
+  key ids hold; refuses a set where none is honoured and a gated key with nothing declared; gives
+  back every hold when the filter's id is exhausted; `undeclare` owes the retraction to exactly
+  the faces told the row and takes an aggregate's row with its last holder; `judge_filters`
+  answers each filter's verdict as the engine's did (the engine's test cases moved).
+- Measures at the tip: `size-verdict.sh nostd api pdef` from this lane's own base tree; the
   declare unit of the peer and client images by `size_ledger_gate.py --explain ... --lines .`
-  (asked of the coordinator); no rise in the receive's and the put's instructions
-  (`opprofile` of the receive and the put, asked of the coordinator on pc5): the put reads
-  nothing this lane changes but `publish_verdicts`, which moves unchanged.
+  (the coordinator's); no rise in the receive's and the put's instructions (`opprofile` of the
+  receive and the put on pc5, the coordinator's): the put meets this lane at the verdicts alone.
