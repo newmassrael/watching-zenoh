@@ -2302,7 +2302,7 @@ pub struct Session<
     timers: direct::RowsTimers,
     /// The number of the last take of a publish that read which faces are up (`direct`'s
     /// `next_put`).
-    #[cfg(wz_face_places)]
+    #[cfg(any(wz_face_places, wz_send_lock))]
     put_takes: AtomicU64,
     /// The session's one wake (`EngineHalf::wake`), the one its reader's seat waits on, held here
     /// off the session's lock: a thread that causes the session work off that lock (a group's send
@@ -15634,7 +15634,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).epoch_us).write(due_epoch_us);
             #[cfg(any(feature = "listen", feature = "group"))]
             addr_of_mut!((*at).timers).write(direct::RowsTimers::new());
-            #[cfg(wz_face_places)]
+            #[cfg(any(wz_face_places, wz_send_lock))]
             addr_of_mut!((*at).put_takes).write(AtomicU64::new(0));
             #[cfg(wz_transmit_hold)]
             addr_of_mut!((*at).transmit_holder).write(crate::atomic::AtomicUsize::new(0));
@@ -15770,7 +15770,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     epoch_us: _,
                 #[cfg(any(feature = "listen", feature = "group"))]
                     timers: _,
-                #[cfg(wz_face_places)]
+                #[cfg(any(wz_face_places, wz_send_lock))]
                     put_takes: _,
                 #[cfg(wz_transmit_hold)]
                     transmit_holder: _,
@@ -19036,10 +19036,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The faces the put reaches that are up, read under the take: the set every pass of its
         // legs walks, and the one a planned put's plan is prepared for.
         let reach = publication.body.reach;
-        let mut reached = DroppedOn::none(0);
-        for (at, _) in core.0.up_wires_on(reach) {
-            reached.insert(at);
-        }
+        let reached = self.faces_reached(&core.0, reach);
         // A put its plan wrote is prepared for the puts after it, which read it under the send lock
         // alone and go to the faces this take reached (`Self::put_prepared`).
         if let (Some(planned), Some(filter)) = (planned, put.filter().and_then(row_of)) {

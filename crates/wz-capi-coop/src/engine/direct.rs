@@ -6547,7 +6547,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// order they hold it and against the links placed under it, from one. A word of 64 bits is not
     /// spent by any count of puts; were it, the number would stay at its last rather than wrap
     /// below the links placed before it.
-    #[cfg(wz_face_places)]
+    #[cfg(any(wz_face_places, wz_send_lock))]
     fn next_put(&self) -> u64 {
         self.put_takes
             .fetch_add(1, Ordering::Relaxed)
@@ -13174,7 +13174,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// link is up and that `reach` takes the publish to: the faces the publish's legs go to, read
     /// once under the take that decides it (`Self::put_on_faces`), a set the publish keeps on its
     /// own stack and its number the set's mark, so no take reads another's.
-    #[cfg(wz_face_places)]
+    #[cfg(any(wz_face_places, wz_send_lock))]
     pub(super) fn faces_reached(
         &self,
         core: &EngineState<L, C, Abi>,
@@ -14494,7 +14494,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The faces a take of a publish limited to `links` reaches now (`Self::faces_reached`):
     /// what a test hands [`Self::legs_of_take`], none where the session is closed.
-    #[cfg(all(test, feature = "std", wz_face_places))]
+    #[cfg(all(test, feature = "std", any(wz_face_places, wz_send_lock)))]
     pub(crate) fn faces_reached_on(
         &self,
         links: wz_session_core::link_restriction::LinkRestriction,
@@ -14514,6 +14514,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             legs.set(legs.get() + 1);
             Ok(0)
         });
+        legs.get()
+    }
+
+    /// How many legs the walk of the faces a take read as `reached` hands out now where every
+    /// face shares the session's send lock: one pass of [`Self::legs_after_take`] under that lock,
+    /// as a put's first pass after its take makes it.
+    #[cfg(all(test, feature = "std", wz_send_lock))]
+    pub(crate) fn legs_of_take(&self, reached: &DroppedOn) -> usize {
+        /// A leg that counts the faces it is sent to and sends nothing.
+        struct Counted<'c>(&'c core::cell::Cell<usize>);
+        impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for Counted<'_> {
+            fn send_on(
+                &self,
+                _at: usize,
+                _actions: &LinkActions<C, D>,
+                _how: FaceSend,
+                _sender: u64,
+            ) -> LegSent {
+                self.0.set(self.0.get() + 1);
+                LegSent::of(Ok(0), LegFate::Took)
+            }
+        }
+        let legs = core::cell::Cell::new(0);
+        let _send = self.send_held();
+        let fan = Fan {
+            how: FaceSend::Probe,
+            droppable: false,
+            again: None,
+            no_room: None,
+            sender: self.chain_sender(),
+            wait: None,
+        };
+        let _ = self.legs_after_take(&Counted(&legs), fan, reached, reached.last());
         legs.get()
     }
 
