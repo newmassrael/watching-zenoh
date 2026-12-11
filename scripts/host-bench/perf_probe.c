@@ -151,6 +151,18 @@
 // Every line comes before the last one. Unset, it costs one look at the environment; on Windows it prints
 // nothing.
 //
+// Under the heap shim (scripts/host-bench/heap_peak.c, preloaded by perf_matrix.py --heap-shim, Linux), which
+// counts the heap blocks the process obtained in the file HEAP_PEAK_FILE names, each role prints after its
+// line the blocks obtained in the window its CPU was read over and the messages it counted there:
+//
+//   perf_probe heap blocks=<blocks obtained in the window> messages=<n>
+//
+// ping's messages are its round trips warm-up included (all_round_trips), pong's the pings it answered (and
+// only when the stop ended it), pub's its puts and sub's the samples of its window. Without the shim it prints
+// nothing. Where the shim writes the blocks' sites too (HEAP_SITES_FILE, perf_matrix.py run --heap-sites), a
+// role that ran writes the line `m` to that file before the smaps lines are read and the session is closed,
+// so the blocks obtained and not given back before it are what the session held as the role ended.
+//
 // Exit status: 0 when the role ran, 1 when the session or an entity could not be made, 2 for a usage error or
 // an option the build does not have.
 
@@ -166,6 +178,7 @@
 #include <time.h>
 #ifndef _WIN32
 #include <fcntl.h>
+#include <sys/mman.h>
 #include <unistd.h>
 #endif
 
@@ -352,6 +365,19 @@ static void print_usage(void) {
     fflush(stdout);
 }
 
+// No heap shim is preloaded on Windows: no role counts its blocks.
+static void heap_watch(void) {}
+
+static void heap_mark(void) {}
+
+static uint64_t heap_blocks(void) { return 0; }
+
+static void print_heap(uint64_t blocks0, uint64_t blocks1, uint64_t messages) {
+    (void)blocks0;
+    (void)blocks1;
+    (void)messages;
+}
+
 #else
 
 static void on_terminate(int signo) {
@@ -402,6 +428,44 @@ static void print_usage(void) {
     fclose(status);
     if (!found) return;
     printf("perf_probe usage peak_rss_kib=%llu\n", kib);
+    fflush(stdout);
+}
+
+// The heap shim's figures (heap_peak.c), mapped shared from the file HEAP_PEAK_FILE names: the peak, then the
+// blocks the program obtained since it started. NULL where no shim counts.
+static const _Atomic int64_t *heap_figures = NULL;
+// The shim's record of the blocks' sites, opened to append the mark; -1 where none is written.
+static int heap_sites = -1;
+
+// Map the shim's figures once, before a role's window, so the role reads its blocks at each end of it. The
+// shim made the file before main ran, as the program started.
+static void heap_watch(void) {
+    const char *sites = getenv("HEAP_SITES_FILE");
+    if (sites != NULL && *sites != '\0') heap_sites = open(sites, O_WRONLY | O_APPEND | O_CLOEXEC);
+    const char *path = getenv("HEAP_PEAK_FILE");
+    if (path == NULL || *path == '\0') return;
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    void *page = mmap(NULL, 2 * sizeof(int64_t), PROT_READ, MAP_SHARED, fd, 0);
+    close(fd);
+    if (page != MAP_FAILED) heap_figures = page;
+}
+
+// Where the role ended, among the sites of the blocks (`heap_watch`).
+static void heap_mark(void) {
+    if (heap_sites >= 0) (void)!write(heap_sites, "m\n", 2);
+}
+
+// The blocks the program obtained so far, 0 where no shim counts.
+static uint64_t heap_blocks(void) {
+    return heap_figures == NULL ? 0 : (uint64_t)atomic_load_explicit(&heap_figures[1], memory_order_relaxed);
+}
+
+// The blocks a role's window obtained beside the messages it counted there, where a shim counts them.
+static void print_heap(uint64_t blocks0, uint64_t blocks1, uint64_t messages) {
+    if (heap_figures == NULL) return;
+    printf("perf_probe heap blocks=%llu messages=%llu\n", (unsigned long long)(blocks1 - blocks0),
+           (unsigned long long)messages);
     fflush(stdout);
 }
 
@@ -1114,6 +1178,9 @@ static struct {
     _Atomic int first_taken;
     _Atomic uint64_t first_cpu_ns;
     _Atomic uint64_t stop_cpu_ns;
+    // The heap blocks obtained at the first ping and at the stop, read beside the CPU (`heap_blocks`).
+    _Atomic uint64_t first_blocks;
+    _Atomic uint64_t stop_blocks;
     _Atomic int stopped;
 } pong_state;
 
@@ -1122,6 +1189,7 @@ static void on_ping(z_loaned_sample_t *sample, void *context) {
     // One callback claims the reading; the flag the main thread reads is set after the value it guards.
     if (!atomic_exchange(&pong_state.first_claimed, 1)) {
         atomic_store(&pong_state.first_cpu_ns, cpu_ns());
+        atomic_store(&pong_state.first_blocks, heap_blocks());
         atomic_store(&pong_state.first_taken, 1);
     }
     z_owned_bytes_t payload;
@@ -1138,6 +1206,7 @@ static void on_stop(z_loaned_sample_t *sample, void *context) {
     // The time first and the flag after it: the main thread reads the time once it sees the flag.
     uint64_t expected = 0;
     if (atomic_compare_exchange_strong(&pong_state.stop_cpu_ns, &expected, cpu_ns())) {
+        atomic_store(&pong_state.stop_blocks, heap_blocks());
         atomic_store(&pong_state.stopped, 1);
     }
 }
@@ -1164,6 +1233,10 @@ static int run_pong(const z_loaned_session_t *session, const struct options *o) 
            (unsigned long long)atomic_load(&pong_state.answered),
            (unsigned long long)(taken && end > start ? end - start : 0), by_stop ? "stop" : "signal");
     fflush(stdout);
+    if (by_stop && taken) {
+        print_heap(atomic_load(&pong_state.first_blocks), atomic_load(&pong_state.stop_blocks),
+                   atomic_load(&pong_state.answered));
+    }
     return 0;
 }
 
@@ -1248,7 +1321,7 @@ static int run_ping(const z_loaned_session_t *session, const struct options *o) 
     memset(buf, 1, o->size);
     const uint64_t timeout_ns = (uint64_t)o->timeout_ms * 1000000ULL;
     uint64_t seq = 0, all = 0;
-    const uint64_t cpu0 = cpu_ns();
+    const uint64_t cpu0 = cpu_ns(), blocks0 = heap_blocks();
     const uint64_t warm_end = now_ns() + (uint64_t)o->warmup_ms * 1000000ULL;
     while (now_ns() < warm_end && !terminated) {
         if (round_trip(session, pub, buf, o, ++seq, timeout_ns) > 0) all++;
@@ -1269,7 +1342,7 @@ static int run_ping(const z_loaned_session_t *session, const struct options *o) 
             break;
         }
     }
-    const uint64_t cpu1 = cpu_ns();
+    const uint64_t cpu1 = cpu_ns(), blocks1 = heap_blocks();
     if (at != NULL) write_samples(o->samples, at, rtt, counted);
     uint64_t p50 = 0, p90 = 0, p99 = 0, lo = 0, hi = 0, mean = 0;
     if (counted > 0) {
@@ -1289,6 +1362,7 @@ static int run_ping(const z_loaned_session_t *session, const struct options *o) 
            (unsigned long long)lo, (unsigned long long)hi, (unsigned long long)mean, (unsigned long long)all,
            (unsigned long long)(cpu1 - cpu0));
     fflush(stdout);
+    print_heap(blocks0, blocks1, all);
     // Three stops, apart: a datagram transport may lose one.
     for (int i = 0; i < 3; i++) {
         z_owned_bytes_t payload;
@@ -1379,10 +1453,10 @@ static int run_sub(const z_loaned_session_t *session, const struct options *o) {
     if (!terminated) watch_for(o->warmup_ms);
     if (!terminated) {
         const uint64_t n0 = atomic_load(&received_count), b0 = atomic_load(&received_bytes);
-        const uint64_t t0 = now_ns(), c0 = cpu_ns();
+        const uint64_t t0 = now_ns(), c0 = cpu_ns(), blocks0 = heap_blocks();
         watch_for(o->seconds * 1000U);
         const uint64_t n1 = atomic_load(&received_count), b1 = atomic_load(&received_bytes);
-        const uint64_t t1 = now_ns(), c1 = cpu_ns();
+        const uint64_t t1 = now_ns(), c1 = cpu_ns(), blocks1 = heap_blocks();
         if (!terminated) {
             printf("perf_probe sub received=%llu bytes=%llu window_ns=%llu cpu_ns=%llu start_ns=%llu end_ns=%llu "
                    "first_ns=%llu\n",
@@ -1390,6 +1464,7 @@ static int run_sub(const z_loaned_session_t *session, const struct options *o) {
                    (unsigned long long)(c1 - c0), (unsigned long long)t0, (unsigned long long)t1,
                    (unsigned long long)first_ns);
             fflush(stdout);
+            print_heap(blocks0, blocks1, n1 - n0);
         }
     }
     while (!terminated) watch_for(10);
@@ -1449,6 +1524,7 @@ static int run_pub(const z_loaned_session_t *session, const struct options *o) {
     }
     unsigned long long sent = 0, failed = 0, late = 0;
     const uint64_t t0 = now_ns(), c0 = cpu_ns(), end = t0 + (uint64_t)o->seconds * 1000000000ULL;
+    const uint64_t blocks0 = heap_blocks();
     uint64_t t1 = t0;
     // With batching, one window per cycle of BATCH_CYCLE_NS, closed (and so flushed) at the cycle's end
     // and opened again: the puts of a cycle are one batch, and a full batch leaves inside it.
@@ -1521,7 +1597,7 @@ static int run_pub(const z_loaned_session_t *session, const struct options *o) {
         }
     }
     if (o->batching && !paced) batch_stop(session);
-    const uint64_t c1 = cpu_ns();
+    const uint64_t c1 = cpu_ns(), blocks1 = heap_blocks();
     t1 = now_ns();
     // The windows opened: a paced slot opens one when it puts, the unpaced loop one at its start and one a cycle.
     const unsigned long long windows = !o->batching ? 0ULL : paced ? cycles : cycles + 1;
@@ -1533,6 +1609,7 @@ static int run_pub(const z_loaned_session_t *session, const struct options *o) {
            (unsigned long long)t1, windows, (unsigned long long)lost_match_ns,
            o->match ? matched_now(loaned) : -1, peer_count(session), marks, o->rate, late);
     fflush(stdout);
+    print_heap(blocks0, blocks1, sent);
     z_bytes_drop(z_bytes_move(&payload));
     free(buf);
     // The session is kept until the runner stops it, once the subscriber said what reached it: a close now
@@ -1673,8 +1750,10 @@ int main(int argc, char **argv) {
 #if PROGRAM_STEPS
     stepped_session = loaned;
 #endif
+    heap_watch();
     int rc = ping ? run_ping(loaned, &o) : pong ? run_pong(loaned, &o) : pub ? run_pub(loaned, &o) : run_sub(loaned, &o);
     trace("role done");
+    heap_mark();
 #ifndef _WIN32
     print_smaps();
 #endif

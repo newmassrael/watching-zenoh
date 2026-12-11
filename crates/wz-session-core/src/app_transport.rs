@@ -437,6 +437,12 @@ impl SessionTransport {
         }
     }
 
+    /// Take now, in the transport's table, the room for the rows of the session's `links` links
+    /// and `ports` ports ([`AppLinkTable::count_rows`]): no link or port it opens later grows it.
+    pub fn count_rows(&self, links: usize, ports: usize) {
+        self.transport.with(|table| table.count_rows(links, ports));
+    }
+
     /// Take now, in the transport's table, the rows of the session's `links` links, each with the
     /// storage of the session's bound ([`AppLinkTable::provision`]): a link the session opens or
     /// the program accepts later then allocates nothing.
