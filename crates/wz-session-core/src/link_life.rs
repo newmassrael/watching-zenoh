@@ -39,11 +39,11 @@
 //! again from the first endpoint once the face's departure is told to the session's watchers of
 //! its faces (`Departing`): the face keeps its one place across its links, which holds one
 //! departure untold at most, so the arrival of the next link is never held beside the departure
-//! of the last (`LinkIo::departure`). An owner that holds no departure answers at once, and a
+//! of the last ([`FaceIo::departure`]). An owner that holds no departure answers at once, and a
 //! build without `face-departures` holds none: its lost link is dialled again at once, and the
 //! machine, the phase and the input have no departure in it. The cooperative engine keeps one
 //! such link for each face it holds, and carries out its effects with the face's I/O through the
-//! one carrier [`carry`], over what the owner holds of the link ([`LinkIo`]).
+//! one look of its session's state ([`SessionState::look`], [`FaceIo`]).
 //!
 //! A face taken beside the dial role's ([`LinkRole::Taken`]) is dialled once at most and goes
 //! with its link: where the dial role's face would dial on, back off, stand by or end the
@@ -566,7 +566,7 @@ impl Effects {
     }
 
     /// The dial role's link was lost and is dialled again once its departure is told: ask the
-    /// owner whether it is ([`LinkIo::departure`]), and report what it answers.
+    /// owner whether it is ([`FaceIo::departure`]), and report what it answers.
     #[cfg(feature = "face-departures")]
     pub fn departs(self) -> bool {
         self.departs
@@ -1238,148 +1238,6 @@ pub struct SessionEnded;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionEndedBy(pub Option<TransportRefusal>);
 
-/// What the owner of a face's link holds of it: the I/O each of [`Effects`] is carried out
-/// with by [`carry`]. The owner implements it over its own rows (the face's record, its dial,
-/// its pump and its refusal); the order the effects are carried out in and the input each I/O
-/// comes to are [`carry`]'s, so an owner keeps no copy of either.
-pub trait LinkIo {
-    /// Whether the owner holds faces taken beside the dial role's, which go with their link
-    /// ([`Effects::removes`]): a constant, so an owner that holds none compiles no removal.
-    const TAKES_FACES: bool;
-
-    /// The life the effects are of, read again before each input as the owner's row of the face
-    /// is: `None` once the face is gone, which ends the carrying.
-    fn life(&mut self) -> Option<&mut UnicastLink>;
-
-    /// The time now, in microseconds: read after the I/O of each effect.
-    fn now_us(&mut self) -> u64;
-
-    /// Let go of the dial under way to endpoint `row` the life gave up at its deadline
-    /// ([`Effects::gives_up_dial`]).
-    fn give_up_dial(&mut self, row: usize);
-
-    /// End the handshake of the link dialled to endpoint `row` ([`Effects::end_handshake`]).
-    fn end_handshake(&mut self, row: usize);
-
-    /// Lose the established link ([`Effects::lose`]); `ends_session` when no link follows it.
-    fn lose(&mut self, ends_session: bool);
-
-    /// Bring the link up, its handshake told completed at `now_us` ([`Effects::bring_up`]).
-    fn bring_up(&mut self, now_us: u64);
-
-    /// Take the face out, its link gone ([`Effects::removes`]). Asked only where
-    /// [`Self::TAKES_FACES`] holds.
-    fn take_out(&mut self);
-
-    /// Begin the handshake of the link the last dial made ([`Effects::begin_handshake`]):
-    /// [`LinkInput::HandshakeBegun`] or [`LinkInput::HandshakeRefused`].
-    fn begin_handshake(&mut self) -> LinkInput;
-
-    /// Dial the endpoint of `row` ([`Effects::dial`]): what the dial came to at once.
-    fn dial(&mut self, row: usize) -> LinkInput;
-
-    /// Whether the departure of the dial role's lost link is told ([`Effects::departs`]):
-    /// [`LinkInput::DepartureTold`] once the face's place holds it untold no more, or when it was
-    /// held for no watcher, and [`LinkInput::Tick`] while it is held, after which a look at the
-    /// face reads it ([`UnicastLink::read_departure`]). An owner that tells no watcher of its
-    /// faces holds no departure: told at once, the provided answer.
-    #[cfg(feature = "face-departures")]
-    fn departure(&mut self) -> LinkInput {
-        LinkInput::DepartureTold
-    }
-}
-
-/// Carry out `effects`, what the life answered an input reported at `now_us`, with the owner's
-/// I/O, in the order [`Effects`] names, and tell the life what the dial or the handshake it asked
-/// for came to as its next input, at the time read after that I/O, until it asks for no more:
-/// then when the life is next to be looked at, as its last answer names it
-/// ([`Effects::wake_at`]), `None` where a taken face went or the face is gone.
-/// [`SessionEnded`] once the life ends the session.
-///
-/// A close is not carried: whoever tells the life it closes lets go of what it holds itself.
-// Always inlined: each owner has one carrier of its own, out of line, which this is the body of.
-#[inline(always)]
-pub fn carry<I: LinkIo>(
-    io: &mut I,
-    effects: Effects,
-    now_us: u64,
-) -> Result<Option<u64>, SessionEnded> {
-    let (mut effects, mut now_us) = (effects, now_us);
-    loop {
-        debug_assert!(!effects.let_go(), "a close told to the life is not carried");
-        if let Some(row) = effects.gives_up_dial() {
-            io.give_up_dial(row);
-        }
-        // Why the handshake ended is read off its link before the link goes, and names the
-        // endpoint the life names with the end.
-        if let Some(row) = effects.end_handshake() {
-            io.end_handshake(row);
-        }
-        if effects.lose() {
-            io.lose(effects.ends_session());
-        }
-        if effects.bring_up() {
-            io.bring_up(now_us);
-        }
-        if effects.ends_session() {
-            return Err(SessionEnded);
-        }
-        // A life at rest asks for nothing more, and its face stays where it is.
-        if effects.rests() {
-            return Ok(None);
-        }
-        if I::TAKES_FACES && effects.removes() {
-            io.take_out();
-            return Ok(None);
-        }
-        // A loss asks neither a dial nor a handshake: what the owner holds is looked at, no I/O,
-        // told at the time of the loss.
-        #[cfg(feature = "face-departures")]
-        if effects.departs() {
-            let told = io.departure();
-            let Some(life) = io.life() else {
-                return Ok(None);
-            };
-            effects = life.input(told, now_us);
-            continue;
-        }
-        let input = if effects.begin_handshake() {
-            io.begin_handshake()
-        } else if let Some(row) = effects.dial() {
-            io.dial(row)
-        } else {
-            // A wait to dial again is the life's: its wake brings the owner's next look.
-            return Ok(effects.wake_at());
-        };
-        // A host may take a while to refuse a dial, and a wait to dial again counted from before
-        // the dial would be over by then, so that each look would dial again at once.
-        now_us = io.now_us();
-        let Some(life) = io.life() else {
-            return Ok(None);
-        };
-        effects = life.input(input, now_us);
-    }
-}
-
-/// A look at a face's life: `input`, what the face brings at `now_us`, told to the life `io` holds,
-/// and its effects carried out with `io` ([`carry`]): when the life is next to be looked at,
-/// `None` for no time of its own or a face that holds no life (gone, or taken out by the look).
-/// [`SessionEnded`] once the life ends the session. The one body every owner's look at a life
-/// runs, under whatever lock the owner keeps the life under.
-// Always inlined, as `carry` is: each owner has one look of its own, out of line.
-#[inline(always)]
-pub fn look<I: LinkIo>(
-    io: &mut I,
-    input: LinkInput,
-    now_us: u64,
-) -> Result<Option<u64>, SessionEnded> {
-    let Some(life) = io.life() else {
-        return Ok(None);
-    };
-    let effects = life.input(input, now_us);
-    carry(io, effects, now_us)
-}
-
 /// Where the lives of a session's faces lie: each in the place of the session's table of faces
 /// its face holds ([`SessionParts::Faces`]), what [`SessionState::look`] reads and tells. Named
 /// by the engine's parts, as the table is the engine's own type.
@@ -1398,14 +1256,15 @@ pub trait FaceLives: SessionParts {
 /// lent to each call whole, the face's life and the engine's part ([`SessionParts::Engine`], its
 /// links and its clock) among it, so an engine reaches the face's row as the look does.
 pub trait FaceIo<P: SessionParts> {
-    /// Whether the session holds faces taken beside the dial role's ([`LinkIo::TAKES_FACES`]).
+    /// Whether the session holds faces taken beside the dial role's, which go with their link
+    /// ([`Effects::removes`]): a constant, so an engine that holds none compiles no removal.
     const TAKES_FACES: bool;
 
     /// The time now, in microseconds, by the clock of `state`'s engine.
     fn now_us(&mut self, state: &SessionState<P>) -> u64;
 
     /// Let go of the dial under way of the face at `at` to endpoint `row`, given up at its
-    /// deadline ([`LinkIo::give_up_dial`]): the endpoint the dial under way named, which the look
+    /// deadline ([`Effects::gives_up_dial`]): the endpoint the dial under way named, which the look
     /// keeps refused for want of an answer in time; `None` where no dial was under way.
     fn give_up_dial(
         &mut self,
@@ -1415,30 +1274,36 @@ pub trait FaceIo<P: SessionParts> {
     ) -> Option<EndpointAt>;
 
     /// End the handshake of the link of the face at `at` dialled to endpoint `row`
-    /// ([`LinkIo::end_handshake`]): why it ended, read off the link before the link goes, which
+    /// ([`Effects::end_handshake`]): why it ended, read off the link before the link goes, which
     /// the look keeps as the endpoint's refusal.
     fn end_handshake(&mut self, state: &mut SessionState<P>, at: usize, row: usize) -> Refusal;
 
     /// Lose the established link of the face at `at`; `ends_session` when no link follows it
-    /// ([`LinkIo::lose`]), which the look keeps as the session's refusal.
+    /// ([`Effects::lose`]), which the look keeps as the session's refusal.
     fn lose(&mut self, state: &mut SessionState<P>, at: usize, ends_session: bool);
 
     /// Bring the link of the face at `at` up, its handshake told completed at `now_us`
-    /// ([`LinkIo::bring_up`]); the look notes it in the face's place ([`FaceUp::brought_up`]).
+    /// ([`Effects::bring_up`]); the look notes it in the face's place ([`FaceUp::brought_up`]).
     fn bring_up(&mut self, state: &mut SessionState<P>, at: usize, now_us: u64);
 
-    /// Take the face at `at` out, its link gone ([`LinkIo::take_out`]).
+    /// Take the face at `at` out, its link gone ([`Effects::removes`]). Asked only where
+    /// [`Self::TAKES_FACES`] holds.
     fn take_out(&mut self, state: &mut SessionState<P>, at: usize);
 
     /// Begin the handshake of the link the last dial of the face at `at` made
-    /// ([`LinkIo::begin_handshake`]).
+    /// ([`Effects::begin_handshake`]): [`LinkInput::HandshakeBegun`] or
+    /// [`LinkInput::HandshakeRefused`].
     fn begin_handshake(&mut self, state: &mut SessionState<P>, at: usize) -> LinkInput;
 
-    /// Dial the endpoint of `row` for the face at `at` ([`LinkIo::dial`]).
+    /// Dial the endpoint of `row` for the face at `at` ([`Effects::dial`]): what the dial came to
+    /// at once.
     fn dial(&mut self, state: &mut SessionState<P>, at: usize, row: usize) -> LinkInput;
 
     /// Whether the departure of the lost link of the face at `at` is told
-    /// ([`LinkIo::departure`]): told at once by an engine that holds no departure.
+    /// ([`Effects::departs`]): [`LinkInput::DepartureTold`] once the face's place holds it untold
+    /// no more, or when it was held for no watcher, and [`LinkInput::Tick`] while it is held,
+    /// after which a look at the face reads it ([`UnicastLink::read_departure`]). Told at once by an
+    /// engine that holds no departure.
     #[cfg(feature = "face-departures")]
     fn departure(&mut self, state: &mut SessionState<P>, at: usize) -> LinkInput {
         let _ = (state, at);
@@ -1446,85 +1311,13 @@ pub trait FaceIo<P: SessionParts> {
     }
 }
 
-/// What a look at the face at `at` of `state` holds while it carries out the life's effects
-/// ([`look`], [`carry`]): the life and what it left of its link read off the state's faces,
-/// each I/O the engine's `io`.
-struct StateLook<'l, P: SessionParts, I> {
-    state: &'l mut SessionState<P>,
-    at: usize,
-    io: &'l mut I,
-}
-
-impl<P: FaceLives, I> StateLook<'_, P, I> {
-    /// Keep why `endpoint` came to no link, `why`, in the face's place.
-    fn keep(&mut self, endpoint: EndpointAt, why: Refusal) {
-        if let Some(up) = P::up_mut(&mut self.state.faces, self.at) {
-            up.keep(endpoint, why);
-        }
-    }
-}
-
-impl<P: FaceLives, I: FaceIo<P>> LinkIo for StateLook<'_, P, I> {
-    const TAKES_FACES: bool = I::TAKES_FACES;
-
-    fn life(&mut self) -> Option<&mut UnicastLink> {
-        P::life_mut(&mut self.state.faces, self.at)
-    }
-
-    fn now_us(&mut self) -> u64 {
-        self.io.now_us(self.state)
-    }
-
-    fn give_up_dial(&mut self, row: usize) {
-        if let Some(endpoint) = self.io.give_up_dial(self.state, self.at, row) {
-            self.keep(endpoint, Refusal::NoAnswerInTime);
-        }
-    }
-
-    fn end_handshake(&mut self, row: usize) {
-        let why = self.io.end_handshake(self.state, self.at, row);
-        self.keep(EndpointAt::Dial(row), why);
-    }
-
-    fn lose(&mut self, ends_session: bool) {
-        self.io.lose(self.state, self.at, ends_session);
-        if ends_session {
-            self.keep(EndpointAt::Unnamed, Refusal::LinkLost);
-        }
-    }
-
-    fn bring_up(&mut self, now_us: u64) {
-        self.io.bring_up(self.state, self.at, now_us);
-        if let Some(up) = P::up_mut(&mut self.state.faces, self.at) {
-            up.brought_up = true;
-        }
-    }
-
-    fn take_out(&mut self) {
-        self.io.take_out(self.state, self.at);
-    }
-
-    fn begin_handshake(&mut self) -> LinkInput {
-        self.io.begin_handshake(self.state, self.at)
-    }
-
-    fn dial(&mut self, row: usize) -> LinkInput {
-        self.io.dial(self.state, self.at, row)
-    }
-
-    #[cfg(feature = "face-departures")]
-    fn departure(&mut self) -> LinkInput {
-        self.io.departure(self.state, self.at)
-    }
-}
-
 impl<P: FaceLives> SessionState<P> {
     /// A look at the life of the face at `at`: `input`, what the face brings at `now_us`, told
-    /// to its life, and the effects carried out with the engine's I/O `io` ([`look`]): when the
-    /// life is next to be looked at, `None` for no time of its own or a place no face holds.
-    /// [`SessionEndedBy`] the refusal the face's place kept once the life ends the session. Under
-    /// the session's lock, which the state is held under, the engine's part among it, which `io`
-    /// reaches through the state each of its calls is lent.
+    /// to its life, and the effects carried out with the engine's I/O `io` ([`Self::carry`]):
+    /// when the life is next to be looked at, `None` for no time of its own or a place no face
+    /// holds. [`SessionEndedBy`] the refusal the face's place kept once the life ends the session.
+    /// Under the session's lock, which the state is held under, the engine's part among it, which
+    /// `io` reaches through the state each of its calls is lent.
     // Never inlined: each of an engine's looks (its open's first, its read's) runs this one body,
     // which carries every effect.
     #[inline(never)]
@@ -1535,47 +1328,110 @@ impl<P: FaceLives> SessionState<P> {
         now_us: u64,
         io: &mut I,
     ) -> Result<Option<u64>, SessionEndedBy> {
-        let looked = look(
-            &mut StateLook {
-                state: self,
-                at,
-                io,
-            },
-            input,
-            now_us,
-        );
-        looked.map_err(|SessionEnded| self.ended_by(at))
+        let Some(life) = P::life_mut(&mut self.faces, at) else {
+            return Ok(None);
+        };
+        let effects = life.input(input, now_us);
+        let carried = self.carry(at, effects, now_us, io);
+        carried.map_err(|SessionEnded| self.ended_by(at))
+    }
+
+    /// Carry out `effects`, what the life of the face at `at` answered an input reported at
+    /// `now_us`, with the engine's I/O `io`, in the order [`Effects`] names, and tell the life
+    /// what the dial or the handshake it asked for came to as its next input, at the time read
+    /// after that I/O, until it asks for no more: then when the life is next to be looked at, as
+    /// its last answer names it ([`Effects::wake_at`]), `None` where a taken face went or the
+    /// face is gone. [`SessionEnded`] once the life ends the session. The life is read again off
+    /// the state before each input, as the I/O may take its face out; what an endpoint came to
+    /// is kept in the face's place.
+    ///
+    /// A close is not carried: whoever tells the life it closes lets go of what it holds itself.
+    // Always inlined: the look is its one caller.
+    #[inline(always)]
+    fn carry<I: FaceIo<P>>(
+        &mut self,
+        at: usize,
+        effects: Effects,
+        now_us: u64,
+        io: &mut I,
+    ) -> Result<Option<u64>, SessionEnded> {
+        let (mut effects, mut now_us) = (effects, now_us);
+        loop {
+            debug_assert!(!effects.let_go(), "a close told to the life is not carried");
+            if let Some(row) = effects.gives_up_dial() {
+                if let Some(endpoint) = io.give_up_dial(self, at, row) {
+                    self.keep(at, endpoint, Refusal::NoAnswerInTime);
+                }
+            }
+            // Why the handshake ended is read off its link before the link goes, and names the
+            // endpoint the life names with the end.
+            if let Some(row) = effects.end_handshake() {
+                let why = io.end_handshake(self, at, row);
+                self.keep(at, EndpointAt::Dial(row), why);
+            }
+            if effects.lose() {
+                io.lose(self, at, effects.ends_session());
+                if effects.ends_session() {
+                    self.keep(at, EndpointAt::Unnamed, Refusal::LinkLost);
+                }
+            }
+            if effects.bring_up() {
+                io.bring_up(self, at, now_us);
+                if let Some(up) = P::up_mut(&mut self.faces, at) {
+                    up.brought_up = true;
+                }
+            }
+            if effects.ends_session() {
+                return Err(SessionEnded);
+            }
+            // A life at rest asks for nothing more, and its face stays where it is.
+            if effects.rests() {
+                return Ok(None);
+            }
+            if I::TAKES_FACES && effects.removes() {
+                io.take_out(self, at);
+                return Ok(None);
+            }
+            // A loss asks neither a dial nor a handshake: what the engine holds is looked at, no
+            // I/O, told at the time of the loss.
+            #[cfg(feature = "face-departures")]
+            if effects.departs() {
+                let told = io.departure(self, at);
+                let Some(life) = P::life_mut(&mut self.faces, at) else {
+                    return Ok(None);
+                };
+                effects = life.input(told, now_us);
+                continue;
+            }
+            let input = if effects.begin_handshake() {
+                io.begin_handshake(self, at)
+            } else if let Some(row) = effects.dial() {
+                io.dial(self, at, row)
+            } else {
+                // A wait to dial again is the life's: its wake brings the engine's next look.
+                return Ok(effects.wake_at());
+            };
+            // A host may take a while to refuse a dial, and a wait to dial again counted from
+            // before the dial would be over by then, so that each look would dial again at once.
+            now_us = io.now_us(self);
+            let Some(life) = P::life_mut(&mut self.faces, at) else {
+                return Ok(None);
+            };
+            effects = life.input(input, now_us);
+        }
+    }
+
+    /// Keep why `endpoint` came to no link, `why`, in the place of the face at `at`.
+    fn keep(&mut self, at: usize, endpoint: EndpointAt, why: Refusal) {
+        if let Some(up) = P::up_mut(&mut self.faces, at) {
+            up.keep(endpoint, why);
+        }
     }
 
     /// The end of the session the life of the face at `at` asked for, with the refusal the face's
     /// place kept, handed out once.
     fn ended_by(&mut self, at: usize) -> SessionEndedBy {
         SessionEndedBy(P::up_mut(&mut self.faces, at).and_then(|up| up.refusal.take()))
-    }
-}
-
-impl<P: FaceLives> SessionState<P> {
-    /// Carry out `effects`, what the life of the face at `at` answered an input reported at
-    /// `now_us`, with the engine's I/O `io` ([`carry`]): for an engine that told the life its
-    /// input itself and holds its answer. As [`Self::look`] answers.
-    #[inline(never)]
-    pub fn carry<I: FaceIo<P>>(
-        &mut self,
-        at: usize,
-        effects: Effects,
-        now_us: u64,
-        io: &mut I,
-    ) -> Result<Option<u64>, SessionEndedBy> {
-        let carried = carry(
-            &mut StateLook {
-                state: self,
-                at,
-                io,
-            },
-            effects,
-            now_us,
-        );
-        carried.map_err(|SessionEnded| self.ended_by(at))
     }
 }
 
@@ -1618,17 +1474,23 @@ mod state_look_tests {
 
     type Tables = SessionTables<NoCallbacks, Built>;
 
-    /// The faces of a test's session: one dial role's life a place, each where the test leaks it,
-    /// with what the life left of its link.
-    struct Lives(Vec<(&'static mut UnicastLink, FaceUp)>);
+    /// The faces of a test's session: one life a place, each where the test leaks it, with what
+    /// the life left of its link; none of them reached once the test marks the faces gone.
+    struct Lives(Vec<(&'static mut UnicastLink, FaceUp)>, bool);
 
     impl FaceLives for Parts {
         fn life_mut(faces: &mut Lives, at: usize) -> Option<&mut UnicastLink> {
-            faces.0.get_mut(at).map(|(life, _)| &mut **life)
+            let gone = faces.1;
+            faces
+                .0
+                .get_mut(at)
+                .filter(|_| !gone)
+                .map(|(life, _)| &mut **life)
         }
 
         fn up_mut(faces: &mut Lives, at: usize) -> Option<&mut FaceUp> {
-            faces.0.get_mut(at).map(|(_, up)| up)
+            let gone = faces.1;
+            faces.0.get_mut(at).filter(|_| !gone).map(|(_, up)| up)
         }
     }
 
@@ -1664,12 +1526,23 @@ mod state_look_tests {
 
     /// A state whose table of faces holds `faces` dial roles' lives, each of `endpoints`.
     fn state(faces: usize, endpoints: usize) -> SessionState<Parts> {
+        state_of(faces, TIMES, LinkRole::Dial, endpoints)
+    }
+
+    /// A state whose table of faces holds `faces` lives in `role`, each of `endpoints` and
+    /// timed by `times`.
+    fn state_of(
+        faces: usize,
+        times: LinkTimes,
+        role: LinkRole,
+        endpoints: usize,
+    ) -> SessionState<Parts> {
         let lives = (0..faces)
             .map(|_| {
                 let life = UnicastLink::init_in(
                     Box::leak(Box::new(MaybeUninit::uninit())),
-                    TIMES,
-                    LinkRole::Dial,
+                    times,
+                    role,
                     endpoints,
                 );
                 (life, FaceUp::default())
@@ -1677,7 +1550,7 @@ mod state_look_tests {
             .collect();
         SessionState {
             engine: (),
-            faces: Lives(lives),
+            faces: Lives(lives, false),
             app: crate::built_tables::of_build::<NoCallbacks>(),
             departed: (),
             watchers: (),
@@ -1793,7 +1666,7 @@ mod state_look_tests {
 
     /// A look whose life brings its link up notes it in the face's own place, and in no other.
     /// CONTROL: the place noted nothing before the handshake completed. Turned red by a look that
-    /// leaves the note to the engine's I/O (`StateLook::bring_up` writing nothing) or writes it at
+    /// leaves the note to the engine's I/O (the look's bring-up writing nothing) or writes it at
     /// another place.
     #[test]
     fn a_look_that_brings_the_link_up_notes_it_in_the_faces_place() {
@@ -1933,6 +1806,345 @@ mod state_look_tests {
         let mut io = Io::default();
         assert_eq!(state.look(3, LinkInput::Open, 0, &mut io), Ok(None));
         assert!(io.calls.is_empty());
+    }
+
+    /// The clock is the test's: every input carries the time it is reported at, in microseconds.
+    const MS: u64 = 1000;
+
+    /// What a recording engine was asked, in the order it was asked.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Asked {
+        GiveUpDial(usize),
+        EndHandshake(usize),
+        Lose(bool),
+        BringUp(u64),
+        TakeOut,
+        Begin,
+        Dial(usize),
+        #[cfg(feature = "face-departures")]
+        Departure,
+        Now(u64),
+    }
+
+    /// How far the recording engine's clock moves at each read, in microseconds.
+    const STEP_US: u64 = 10;
+
+    /// An engine whose I/O answers as the test says and records each ask: a dial of a row in
+    /// `refuses` is refused, of a row in `pends` under way, of any other made, and the session's
+    /// faces are gone after a dial where `goes_at_dial`; a handshake begins; the clock moves on
+    /// `STEP_US` at each read; a lost link's departure is held untold while `held`. `TAKES` is
+    /// whether the engine holds taken faces.
+    #[derive(Default)]
+    struct Recording<const TAKES: bool> {
+        asked: Vec<Asked>,
+        refuses: &'static [usize],
+        pends: &'static [usize],
+        clock_us: u64,
+        goes_at_dial: bool,
+        #[cfg(feature = "face-departures")]
+        held: bool,
+    }
+
+    impl<const TAKES: bool> Recording<TAKES> {
+        /// Tell the life of the face at the first place of `state` `input` at the engine's clock,
+        /// and carry out what it answers.
+        fn give(
+            &mut self,
+            state: &mut SessionState<Parts>,
+            input: LinkInput,
+        ) -> Result<Option<u64>, SessionEndedBy> {
+            let now_us = self.clock_us;
+            state.look(0, input, now_us, self)
+        }
+    }
+
+    impl<const TAKES: bool> FaceIo<Parts> for Recording<TAKES> {
+        const TAKES_FACES: bool = TAKES;
+
+        fn now_us(&mut self, _state: &SessionState<Parts>) -> u64 {
+            self.clock_us += STEP_US;
+            self.asked.push(Asked::Now(self.clock_us));
+            self.clock_us
+        }
+
+        fn give_up_dial(
+            &mut self,
+            _state: &mut SessionState<Parts>,
+            _at: usize,
+            row: usize,
+        ) -> Option<EndpointAt> {
+            self.asked.push(Asked::GiveUpDial(row));
+            None
+        }
+
+        fn end_handshake(
+            &mut self,
+            _state: &mut SessionState<Parts>,
+            _at: usize,
+            row: usize,
+        ) -> Refusal {
+            self.asked.push(Asked::EndHandshake(row));
+            Refusal::HandshakeEnded
+        }
+
+        fn lose(&mut self, _state: &mut SessionState<Parts>, _at: usize, ends_session: bool) {
+            self.asked.push(Asked::Lose(ends_session));
+        }
+
+        fn bring_up(&mut self, _state: &mut SessionState<Parts>, _at: usize, now_us: u64) {
+            self.asked.push(Asked::BringUp(now_us));
+        }
+
+        fn take_out(&mut self, _state: &mut SessionState<Parts>, _at: usize) {
+            self.asked.push(Asked::TakeOut);
+        }
+
+        fn begin_handshake(&mut self, _state: &mut SessionState<Parts>, _at: usize) -> LinkInput {
+            self.asked.push(Asked::Begin);
+            LinkInput::HandshakeBegun
+        }
+
+        fn dial(&mut self, state: &mut SessionState<Parts>, _at: usize, row: usize) -> LinkInput {
+            self.asked.push(Asked::Dial(row));
+            if self.goes_at_dial {
+                state.faces.1 = true;
+            }
+            if self.refuses.contains(&row) {
+                LinkInput::DialRefused
+            } else if self.pends.contains(&row) {
+                LinkInput::DialPending
+            } else {
+                LinkInput::DialMade
+            }
+        }
+
+        #[cfg(feature = "face-departures")]
+        fn departure(&mut self, state: &mut SessionState<Parts>, at: usize) -> LinkInput {
+            self.asked.push(Asked::Departure);
+            let held = self.held;
+            Parts::life_mut(&mut state.faces, at).map_or(LinkInput::DepartureTold, |life| {
+                life.read_departure(|| held)
+            })
+        }
+    }
+
+    /// The phase of the life of the face at the first place of `state`.
+    fn phase(state: &mut SessionState<Parts>) -> Option<LinkPhase> {
+        Parts::life_mut(&mut state.faces, 0).map(|life| life.phase())
+    }
+
+    /// A look at a face whose engine holds no life tells nothing and asks no I/O: the face has no
+    /// time of its own. Turned red by a look that carries effects of a life it could not reach.
+    #[test]
+    fn a_look_at_a_face_with_no_life_asks_nothing() {
+        let mut state = state(1, 1);
+        state.faces.1 = true;
+        let mut io = Recording::<false>::default();
+        assert_eq!(io.give(&mut state, LinkInput::Open), Ok(None));
+        assert!(io.asked.is_empty(), "no I/O: {:?}", io.asked);
+        state.faces.1 = false;
+        assert_eq!(
+            phase(&mut state),
+            Some(LinkPhase::Idle),
+            "the life was told nothing"
+        );
+    }
+
+    /// The look feeds what each I/O came to back to the life as its next input, at the time
+    /// read after that I/O: a refused dial walks on to the next endpoint, a made one begins its
+    /// handshake, and the handshake's deadline is counted from the clock read after the dial
+    /// that made its link. Turned red by an input told at the time of the first input (the
+    /// carrying's `now_us` not read again), or an answer not fed back.
+    #[test]
+    fn the_carrier_feeds_each_answer_back_at_the_time_read_after_its_io() {
+        let mut state = state(1, 2);
+        let mut io = Recording::<false> {
+            refuses: &[0],
+            ..Recording::default()
+        };
+        assert_eq!(
+            io.give(&mut state, LinkInput::Open),
+            Ok(Some(20 + 1000 * MS)),
+            "the handshake's deadline, the life's next look"
+        );
+        assert_eq!(
+            io.asked,
+            [
+                Asked::Dial(0),
+                Asked::Now(10),
+                Asked::Dial(1),
+                Asked::Now(20),
+                Asked::Begin,
+                Asked::Now(30),
+            ]
+        );
+        assert_eq!(
+            phase(&mut state),
+            Some(LinkPhase::Handshaking {
+                row: 1,
+                deadline_us: 20 + 1000 * MS,
+            })
+        );
+    }
+
+    /// A handshake over ends its task, named by the endpoint it ran over, before the next
+    /// endpoint is dialled; a dial under way is given up at its deadline before the next one;
+    /// the session's end stops the carrying with `SessionEndedBy`. Turned red by an end carried
+    /// after the dial, or an `Err` lost.
+    #[test]
+    fn the_carrier_ends_what_is_over_before_it_dials_and_stops_at_the_sessions_end() {
+        let mut state = state(1, 3);
+        let mut io = Recording::<false> {
+            pends: &[1],
+            refuses: &[2],
+            ..Recording::default()
+        };
+        assert_eq!(
+            io.give(&mut state, LinkInput::Open),
+            Ok(Some(10 + 1000 * MS))
+        );
+        io.asked.clear();
+        io.clock_us = 40;
+        assert_eq!(
+            io.give(&mut state, LinkInput::Ended),
+            Ok(Some(50 + MS)),
+            "the next look of the dial under way, from the time read after it"
+        );
+        assert_eq!(
+            io.asked,
+            [Asked::EndHandshake(0), Asked::Dial(1), Asked::Now(50)]
+        );
+        io.asked.clear();
+        let deadline = 50 + 1000 * MS;
+        io.clock_us = deadline;
+        assert!(matches!(
+            io.give(&mut state, LinkInput::Tick),
+            Err(SessionEndedBy(_))
+        ));
+        assert_eq!(
+            io.asked,
+            [
+                Asked::GiveUpDial(1),
+                Asked::Dial(2),
+                Asked::Now(deadline + 10)
+            ]
+        );
+        assert_eq!(phase(&mut state), Some(LinkPhase::Closed));
+    }
+
+    /// A completed handshake brings the link up at the time its input was told, and an
+    /// established link lost is lost before the first endpoint is dialled again, or is lost as
+    /// the session's end where the session dials none again. Turned red by a loss that does not
+    /// say whether the session ends, or a bring-up told the clock read after an I/O.
+    #[test]
+    fn the_carrier_brings_up_at_the_inputs_time_and_loses_before_it_dials_again() {
+        for redial_ms in [Some(5000), None] {
+            let mut state = state_of(1, LinkTimes { redial_ms, ..TIMES }, LinkRole::Dial, 1);
+            let mut io = Recording::<false>::default();
+            assert_eq!(
+                io.give(&mut state, LinkInput::Open),
+                Ok(Some(10 + 1000 * MS))
+            );
+            io.asked.clear();
+            io.clock_us = 77;
+            assert_eq!(
+                io.give(&mut state, LinkInput::Established),
+                Ok(None),
+                "a link that is up moves on input alone"
+            );
+            assert_eq!(io.asked, [Asked::BringUp(77)]);
+            io.asked.clear();
+            let lost = io.give(&mut state, LinkInput::Ended);
+            if redial_ms.is_some() {
+                assert_eq!(lost, Ok(Some(87 + 1000 * MS)));
+                assert_eq!(io.asked[0], Asked::Lose(false));
+                #[cfg(feature = "face-departures")]
+                assert_eq!(io.asked[1..3], [Asked::Departure, Asked::Dial(0)]);
+                #[cfg(not(feature = "face-departures"))]
+                assert_eq!(io.asked[1], Asked::Dial(0));
+            } else {
+                assert_eq!(
+                    lost,
+                    Err(SessionEndedBy(Some(TransportRefusal::unreachable(
+                        EndpointAt::Unnamed,
+                        Refusal::LinkLost
+                    ))))
+                );
+                assert_eq!(io.asked, [Asked::Lose(true)]);
+            }
+        }
+    }
+
+    /// The look asks after a lost link's departure once the link is lost, and goes on to the
+    /// dial at once when the departure is told; while it is held the carrying stops with the
+    /// life's next look, and a look that reads it told dials. Turned red by a departure asked
+    /// before the loss, or a carrier that dials while the departure is held.
+    #[cfg(feature = "face-departures")]
+    #[test]
+    fn the_carrier_asks_after_a_lost_links_departure_and_waits_while_it_is_held() {
+        let mut state = state(1, 1);
+        let mut io = Recording::<false>::default();
+        assert_eq!(
+            io.give(&mut state, LinkInput::Open),
+            Ok(Some(10 + 1000 * MS))
+        );
+        io.clock_us = 20;
+        assert_eq!(io.give(&mut state, LinkInput::Established), Ok(None));
+        io.asked.clear();
+        io.held = true;
+        assert_eq!(
+            io.give(&mut state, LinkInput::Ended),
+            Ok(Some(20 + MS)),
+            "the next look of the departure"
+        );
+        assert_eq!(io.asked, [Asked::Lose(false), Asked::Departure]);
+        assert_eq!(phase(&mut state), Some(LinkPhase::Departing));
+        io.asked.clear();
+        io.held = false;
+        let told = Parts::life_mut(&mut state.faces, 0)
+            .map(|life| life.read_departure(|| false))
+            .expect("the face holds a life");
+        assert_eq!(told, LinkInput::DepartureTold);
+        assert_eq!(io.give(&mut state, told), Ok(Some(30 + 1000 * MS)));
+        assert_eq!(
+            io.asked,
+            [Asked::Dial(0), Asked::Now(30), Asked::Begin, Asked::Now(40)]
+        );
+    }
+
+    /// A taken face whose link goes is taken out by an engine that holds taken faces, and nothing
+    /// is dialled for it; the carrying stops once the face is gone from the state. Turned red by
+    /// a removal asked of an engine whose `TAKES_FACES` is false, or an input told to a life the
+    /// state no longer holds.
+    #[test]
+    fn the_carrier_takes_a_gone_face_out_only_where_faces_are_taken_and_stops_at_a_gone_face() {
+        let mut state = state_of(1, TIMES, LinkRole::Taken, 1);
+        let mut io = Recording::<true>::default();
+        assert_eq!(io.give(&mut state, LinkInput::Taken), Ok(Some(2000 * MS)));
+        assert_eq!(io.give(&mut state, LinkInput::Ended), Ok(None));
+        assert_eq!(io.asked, [Asked::EndHandshake(0), Asked::TakeOut]);
+
+        let mut state = state_of(1, TIMES, LinkRole::Taken, 1);
+        let mut io = Recording::<false>::default();
+        assert_eq!(io.give(&mut state, LinkInput::Taken), Ok(Some(2000 * MS)));
+        assert_eq!(io.give(&mut state, LinkInput::Ended), Ok(None));
+        assert_eq!(io.asked, [Asked::EndHandshake(0)]);
+
+        // The face goes while its dial is made, after the look told the life the open: a face
+        // gone before the look is told nothing (`a_look_at_a_face_with_no_life_asks_nothing`).
+        let mut state = state(1, 1);
+        let mut io = Recording::<false> {
+            goes_at_dial: true,
+            ..Recording::default()
+        };
+        assert_eq!(io.give(&mut state, LinkInput::Open), Ok(None));
+        assert_eq!(io.asked, [Asked::Dial(0), Asked::Now(10)]);
+        state.faces.1 = false;
+        assert_eq!(
+            phase(&mut state),
+            Some(LinkPhase::Dialing { row: 0 }),
+            "the made dial was told to no life"
+        );
     }
 }
 
@@ -3251,244 +3463,6 @@ mod tests {
         assert_eq!(told(link, LinkInput::Close, 50), None, "closed");
     }
 
-    /// What a recording owner was asked, in the order it was asked.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum Asked {
-        GiveUpDial(usize),
-        EndHandshake(usize),
-        Lose(bool),
-        BringUp(u64),
-        TakeOut,
-        Begin,
-        Dial(usize),
-        #[cfg(feature = "face-departures")]
-        Departure,
-        Now(u64),
-    }
-
-    /// How far the recording owner's clock moves at each read, in microseconds.
-    const STEP_US: u64 = 10;
-
-    /// An owner whose I/O answers as the test says and records each ask: a dial of a row in
-    /// `refuses` is refused, of a row in `pends` under way, of any other made; a handshake
-    /// begins; the clock moves on `STEP_US` at each read; once `gone`, the face is gone; a lost
-    /// link's departure is held untold while `held`. `TAKES` is whether the owner holds taken
-    /// faces.
-    struct Recording<'a, const TAKES: bool> {
-        life: &'a mut UnicastLink,
-        asked: Vec<Asked>,
-        refuses: &'a [usize],
-        pends: &'a [usize],
-        clock_us: u64,
-        gone: bool,
-        #[cfg(feature = "face-departures")]
-        held: bool,
-    }
-
-    impl<'a, const TAKES: bool> Recording<'a, TAKES> {
-        fn over(life: &'a mut UnicastLink, clock_us: u64) -> Self {
-            Self {
-                life,
-                asked: Vec::new(),
-                refuses: &[],
-                pends: &[],
-                clock_us,
-                gone: false,
-                #[cfg(feature = "face-departures")]
-                held: false,
-            }
-        }
-
-        /// Tell the life `input` at the owner's clock and carry out what it answers.
-        fn give(&mut self, input: LinkInput) -> Result<Option<u64>, SessionEnded> {
-            let now_us = self.clock_us;
-            look(self, input, now_us)
-        }
-    }
-
-    impl<const TAKES: bool> LinkIo for Recording<'_, TAKES> {
-        const TAKES_FACES: bool = TAKES;
-
-        fn life(&mut self) -> Option<&mut UnicastLink> {
-            (!self.gone).then_some(&mut *self.life)
-        }
-
-        fn now_us(&mut self) -> u64 {
-            self.clock_us += STEP_US;
-            self.asked.push(Asked::Now(self.clock_us));
-            self.clock_us
-        }
-
-        fn give_up_dial(&mut self, row: usize) {
-            self.asked.push(Asked::GiveUpDial(row));
-        }
-
-        fn end_handshake(&mut self, row: usize) {
-            self.asked.push(Asked::EndHandshake(row));
-        }
-
-        fn lose(&mut self, ends_session: bool) {
-            self.asked.push(Asked::Lose(ends_session));
-        }
-
-        fn bring_up(&mut self, now_us: u64) {
-            self.asked.push(Asked::BringUp(now_us));
-        }
-
-        fn take_out(&mut self) {
-            self.asked.push(Asked::TakeOut);
-        }
-
-        fn begin_handshake(&mut self) -> LinkInput {
-            self.asked.push(Asked::Begin);
-            LinkInput::HandshakeBegun
-        }
-
-        fn dial(&mut self, row: usize) -> LinkInput {
-            self.asked.push(Asked::Dial(row));
-            if self.refuses.contains(&row) {
-                LinkInput::DialRefused
-            } else if self.pends.contains(&row) {
-                LinkInput::DialPending
-            } else {
-                LinkInput::DialMade
-            }
-        }
-
-        #[cfg(feature = "face-departures")]
-        fn departure(&mut self) -> LinkInput {
-            self.asked.push(Asked::Departure);
-            let held = self.held;
-            self.life.read_departure(|| held)
-        }
-    }
-
-    /// A look at a face whose owner holds no life tells nothing and asks no I/O: the face has no
-    /// time of its own. Turned red by a look that carries effects of a life it could not reach.
-    #[test]
-    fn a_look_at_a_face_with_no_life_asks_nothing() {
-        let mut slot = MaybeUninit::uninit();
-        let link = made(&mut slot, TIMES, 1);
-        let mut io = Recording::<false>::over(link, 0);
-        io.gone = true;
-        assert_eq!(look(&mut io, LinkInput::Open, 0), Ok(None));
-        assert!(io.asked.is_empty(), "no I/O: {:?}", io.asked);
-        assert_eq!(
-            io.life.phase(),
-            LinkPhase::Idle,
-            "the life was told nothing"
-        );
-    }
-
-    /// The carrier feeds what each I/O came to back to the life as its next input, at the time
-    /// read after that I/O: a refused dial walks on to the next endpoint, a made one begins its
-    /// handshake, and the handshake's deadline is counted from the clock read after the dial
-    /// that made its link. Turned red by an input told at the time of the first input (`carry`'s
-    /// `now_us` not read again), or an answer not fed back.
-    #[test]
-    fn the_carrier_feeds_each_answer_back_at_the_time_read_after_its_io() {
-        let mut slot = MaybeUninit::uninit();
-        let link = made(&mut slot, TIMES, 2);
-        let mut io = Recording::<false>::over(link, 0);
-        io.refuses = &[0];
-        assert_eq!(
-            io.give(LinkInput::Open),
-            Ok(Some(20 + 1000 * MS)),
-            "the handshake's deadline, the life's next look"
-        );
-        assert_eq!(
-            io.asked,
-            [
-                Asked::Dial(0),
-                Asked::Now(10),
-                Asked::Dial(1),
-                Asked::Now(20),
-                Asked::Begin,
-                Asked::Now(30),
-            ]
-        );
-        assert_eq!(
-            io.life.phase(),
-            LinkPhase::Handshaking {
-                row: 1,
-                deadline_us: 20 + 1000 * MS,
-            }
-        );
-    }
-
-    /// A handshake over ends its task, named by the endpoint it ran over, before the next
-    /// endpoint is dialled; a dial under way is given up at its deadline before the next one;
-    /// the session's end stops the carrying with `SessionEnded`. Turned red by an end carried
-    /// after the dial, or an `Err` lost.
-    #[test]
-    fn the_carrier_ends_what_is_over_before_it_dials_and_stops_at_the_sessions_end() {
-        let mut slot = MaybeUninit::uninit();
-        let link = made(&mut slot, TIMES, 3);
-        let mut io = Recording::<false>::over(link, 0);
-        io.pends = &[1];
-        io.refuses = &[2];
-        assert_eq!(io.give(LinkInput::Open), Ok(Some(10 + 1000 * MS)));
-        io.asked.clear();
-        io.clock_us = 40;
-        assert_eq!(
-            io.give(LinkInput::Ended),
-            Ok(Some(50 + MS)),
-            "the next look of the dial under way, from the time read after it"
-        );
-        assert_eq!(
-            io.asked,
-            [Asked::EndHandshake(0), Asked::Dial(1), Asked::Now(50)]
-        );
-        io.asked.clear();
-        let deadline = 50 + 1000 * MS;
-        io.clock_us = deadline;
-        assert_eq!(io.give(LinkInput::Tick), Err(SessionEnded));
-        assert_eq!(
-            io.asked,
-            [
-                Asked::GiveUpDial(1),
-                Asked::Dial(2),
-                Asked::Now(deadline + 10)
-            ]
-        );
-        assert_eq!(io.life.phase(), LinkPhase::Closed);
-    }
-
-    /// A completed handshake brings the link up at the time its input was told, and an
-    /// established link lost is lost before the first endpoint is dialled again, or is lost as
-    /// the session's end where the session dials none again. Turned red by a loss that does not
-    /// say whether the session ends, or a bring-up told the clock read after an I/O.
-    #[test]
-    fn the_carrier_brings_up_at_the_inputs_time_and_loses_before_it_dials_again() {
-        for redial_ms in [Some(5000), None] {
-            let mut slot = MaybeUninit::uninit();
-            let link = made(&mut slot, LinkTimes { redial_ms, ..TIMES }, 1);
-            let mut io = Recording::<false>::over(link, 0);
-            assert_eq!(io.give(LinkInput::Open), Ok(Some(10 + 1000 * MS)));
-            io.asked.clear();
-            io.clock_us = 77;
-            assert_eq!(
-                io.give(LinkInput::Established),
-                Ok(None),
-                "a link that is up moves on input alone"
-            );
-            assert_eq!(io.asked, [Asked::BringUp(77)]);
-            io.asked.clear();
-            let lost = io.give(LinkInput::Ended);
-            if redial_ms.is_some() {
-                assert_eq!(lost, Ok(Some(87 + 1000 * MS)));
-                assert_eq!(io.asked[0], Asked::Lose(false));
-                #[cfg(feature = "face-departures")]
-                assert_eq!(io.asked[1..3], [Asked::Departure, Asked::Dial(0)]);
-                #[cfg(not(feature = "face-departures"))]
-                assert_eq!(io.asked[1], Asked::Dial(0));
-            } else {
-                assert_eq!(lost, Err(SessionEnded));
-                assert_eq!(io.asked, [Asked::Lose(true)]);
-            }
-        }
-    }
-
     /// The dial role's lost link is not dialled again until its departure is told: the loss
     /// leaves the life departing, which reads no other input, is looked at as often as a dial
     /// under way, and dials the first endpoint at `DepartureTold`; a close there lets go of
@@ -3534,74 +3508,5 @@ mod tests {
         let close = link.input(LinkInput::Close, 2);
         assert!(!close.let_go(), "the lost link was let go of on the way in");
         assert_eq!(link.phase(), LinkPhase::Closed);
-    }
-
-    /// The carrier asks after a lost link's departure once the link is lost, and goes on to the
-    /// dial at once when the departure is told; while it is held the carrying stops with the
-    /// life's next look, and a look that reads it told dials. Turned red by a departure asked
-    /// before the loss, or a carrier that dials while the departure is held.
-    #[cfg(feature = "face-departures")]
-    #[test]
-    fn the_carrier_asks_after_a_lost_links_departure_and_waits_while_it_is_held() {
-        let mut slot = MaybeUninit::uninit();
-        let link = made(&mut slot, TIMES, 1);
-        let mut io = Recording::<false>::over(link, 0);
-        assert_eq!(io.give(LinkInput::Open), Ok(Some(10 + 1000 * MS)));
-        io.clock_us = 20;
-        assert_eq!(io.give(LinkInput::Established), Ok(None));
-        io.asked.clear();
-        io.held = true;
-        assert_eq!(
-            io.give(LinkInput::Ended),
-            Ok(Some(20 + MS)),
-            "the next look of the departure"
-        );
-        assert_eq!(io.asked, [Asked::Lose(false), Asked::Departure]);
-        assert_eq!(io.life.phase(), LinkPhase::Departing);
-        io.asked.clear();
-        io.held = false;
-        let told = io.life.read_departure(|| false);
-        assert_eq!(told, LinkInput::DepartureTold);
-        assert_eq!(io.give(told), Ok(Some(30 + 1000 * MS)));
-        assert_eq!(
-            io.asked,
-            [Asked::Dial(0), Asked::Now(30), Asked::Begin, Asked::Now(40)]
-        );
-    }
-
-    /// A taken face whose link goes is taken out by an owner that holds taken faces, and nothing
-    /// is dialled for it; the carrying stops once the face is gone from the owner's rows. Turned
-    /// red by a removal asked of an owner whose `TAKES_FACES` is false, or an input told to a
-    /// life the owner no longer holds.
-    #[test]
-    fn the_carrier_takes_a_gone_face_out_only_where_faces_are_taken_and_stops_at_a_gone_face() {
-        let mut slot = MaybeUninit::uninit();
-        let link = UnicastLink::init_in(&mut slot, TIMES, LinkRole::Taken, 1);
-        let mut io = Recording::<true>::over(link, 0);
-        assert_eq!(io.give(LinkInput::Taken), Ok(Some(2000 * MS)));
-        assert_eq!(io.give(LinkInput::Ended), Ok(None));
-        assert_eq!(io.asked, [Asked::EndHandshake(0), Asked::TakeOut]);
-
-        let mut slot = MaybeUninit::uninit();
-        let link = UnicastLink::init_in(&mut slot, TIMES, LinkRole::Taken, 1);
-        let mut io = Recording::<false>::over(link, 0);
-        assert_eq!(io.give(LinkInput::Taken), Ok(Some(2000 * MS)));
-        assert_eq!(io.give(LinkInput::Ended), Ok(None));
-        assert_eq!(io.asked, [Asked::EndHandshake(0)]);
-
-        let mut slot = MaybeUninit::uninit();
-        let link = made(&mut slot, TIMES, 1);
-        let mut io = Recording::<false>::over(link, 0);
-        // The face goes while its dial is made, after the look told the life the open: a face
-        // gone before the look is told nothing (`a_look_at_a_face_with_no_life_asks_nothing`).
-        let effects = io.life.input(LinkInput::Open, 0);
-        io.gone = true;
-        assert_eq!(carry(&mut io, effects, 0), Ok(None));
-        assert_eq!(io.asked, [Asked::Dial(0), Asked::Now(10)]);
-        assert_eq!(
-            io.life.phase(),
-            LinkPhase::Dialing { row: 0 },
-            "the made dial was told to no life"
-        );
     }
 }
