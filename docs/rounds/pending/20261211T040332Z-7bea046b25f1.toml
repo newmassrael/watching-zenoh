@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The diagnostic table decides session-core's model feature, and the installed memory header says function.
+'''
+changes = '''
+- fix(ci): Decide a feature's row and say function in a shipped header.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
