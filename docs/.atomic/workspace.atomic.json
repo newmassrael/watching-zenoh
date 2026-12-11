@@ -9396,6 +9396,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5255": {
+      "decision_summary": "The diagnostic table decides session-core's model feature, and the installed memory header says function.",
+      "changes_bullets": [
+        "fix(ci): Decide a feature's row and say function in a shipped header."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
