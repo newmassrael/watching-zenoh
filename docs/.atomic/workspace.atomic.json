@@ -10666,6 +10666,53 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5326": {
+      "decision_summary": "Two test forms of the session core build again.",
+      "changes_bullets": [
+        "fix(session-core): Build the fixed-buffer frame writer for its tests.",
+        "fix(session-core): Let a test form leave the walk-ending results unmade."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5327": {
+      "decision_summary": "The release builds of one face and one thread compile again.",
+      "changes_bullets": [
+        "fix(capi-coop): Owe the one face nothing where each change is told."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5328": {
+      "decision_summary": "The release builds of one face and one thread compile again, and their tests build.",
+      "changes_bullets": [
+        "fix(capi-coop): Owe the one face nothing where each change is told.",
+        "fix(capi-coop): Write no owed declarations where none are kept."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
