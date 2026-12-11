@@ -21,7 +21,11 @@ fn lend_links(links: &mut impl CoopLinks, records: crate::arena::LinkSource) {
     #[cfg(wz_link_pipeline)]
     let buffers = records.buffers;
     links.lend_buffers(buffers);
-    links.lend_cells(records.cells.into());
+    #[cfg(wz_links_lent)]
+    let cells = records.cells.into();
+    #[cfg(wz_link_pipeline)]
+    let cells = records.cells;
+    links.lend_cells(cells);
 }
 
 /// The layout of the block an open takes for its session's image with an arena of `reserved` bytes

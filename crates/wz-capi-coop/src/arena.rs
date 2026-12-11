@@ -143,7 +143,7 @@ use core::ptr::NonNull;
 use wz_runtime_coop::faces::EndpointTexts;
 #[cfg(all(feature = "group", wz_on_use))]
 use wz_runtime_coop::group_transport::HeapGroups;
-#[cfg(any(feature = "group", wz_on_use))]
+#[cfg(any(feature = "group", wz_on_use, wz_link_pipeline))]
 use wz_runtime_coop::link_cells::CountKind;
 #[cfg(all(wz_on_use, not(wz_link_pipeline)))]
 use wz_runtime_coop::link_storage::HeapBuffers;
@@ -1501,8 +1501,9 @@ pub(crate) type LinkSource = LinkRecords<LinkCellFlag>;
 pub(crate) struct LinkSource {
     /// Where each link's buffers come from, the heap in its pipeline's shape.
     pub(crate) buffers: PipelineBuffers<LinkCellFlag>,
-    /// The cells of the links' drivers, `None` for a plan with no such table.
-    pub(crate) cells: Option<LentByteCells<LinkCellFlag>>,
+    /// Where the links' drivers are placed, as the links' kind names it: the cells the plan laid
+    /// out, none for a plan with no such table.
+    pub(crate) cells: <crate::LinkCount as CountKind>::Cells,
 }
 #[cfg(wz_on_use)]
 pub(crate) type LinkSource = <crate::LinkCount as CountKind>::Buffers;
@@ -1686,7 +1687,8 @@ impl TransportRows {
         LinkSource {
             buffers: PipelineBuffers::sized(self.link_bytes),
             cells: (self.cell_bytes != 0)
-                .then(|| lend.byte_cells_of(self.cell_bytes, self.cell_count())),
+                .then(|| lend.byte_cells_of::<LinkCellFlag>(self.cell_bytes, self.cell_count()))
+                .into(),
         }
     }
 
