@@ -35,6 +35,10 @@
 #                                             0 when every leg of both arms was measured, 2 when one was not. The wz
 #                                             arm is the library a release ships (see THE WZ ARM OF THE INSTRUCTION
 #                                             COUNTS below), PICO_CMP_STDLIB=std naming the other form
+#   scripts/pico-compare.sh subprofile-calls <run> [top]
+#                                             the calls a received message and a read of the link cost, by function,
+#                                             read off the callgrind files an earlier subprofile run left in <run>;
+#                                             runs nothing (subprofile_calls below)
 #   scripts/pico-compare.sh subprofile-c [size] [count] [rate]
 #                                             subprofile's legs for the zenoh-c family: count_sub and paced_pub built
 #                                             against zenoh-c's default build and against wz-capi-c for its preset,
@@ -1477,6 +1481,47 @@ print(total)
 PY
 }
 
+# callgrind_call_table <idle file> <hi file> <messages> <reads> <top>: the functions called most often a received
+# message, each function's calls from every caller in the larger run's window past the idle run's, over the
+# <messages> the larger run received past it, and over the <reads> of its link it made past it (callgrind_entries
+# of SUBPROF_READS): how many turns, looks, locks and hands one message and one read cost. Calls are exact where a
+# function has a body of its own; one the compiler inlined has none and is not listed.
+callgrind_call_table() {
+    python3 -I - "$@" <<'PY'
+import re
+import sys
+
+line_of_fn = re.compile(r"^(c?fn)=(?:\((\d+)\)(?: (.*))?|(.*))$")
+
+
+def calls(path):
+    names, into, totals = {}, None, {}
+    with open(path, encoding="utf-8", errors="replace") as lines:
+        for line in lines:
+            line = line.rstrip("\n")
+            found = line_of_fn.match(line)
+            if found:
+                kind, number, given, plain = found.groups()
+                if number is not None and given is not None:
+                    names[number] = given
+                name = names.get(number) if number is not None else plain
+                into = name if kind == "cfn" else None
+            elif into and line.startswith("calls="):
+                totals[into] = totals.get(into, 0) + int(line[len("calls="):].split()[0])
+    return totals
+
+
+idle, hi = calls(sys.argv[1]), calls(sys.argv[2])
+messages, reads, top = int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
+rows = [((hi.get(name, 0) - idle.get(name, 0)), name) for name in set(hi) | set(idle)]
+rows = sorted((row for row in rows if row[0] > 0), key=lambda row: (-row[0], row[1]))
+print(f"    {'a message':>12} {'a read':>12}  function")
+for made, name in rows[:top]:
+    a_read = f"{made / reads:>12.2f}" if reads > 0 else f"{'-':>12}"
+    print(f"    {made / messages:>12.3f} {a_read}  {name}")
+PY
+}
+
 # What a turn of a receive loop is made of, the same on both arms: the reads it makes of its link and the waits it
 # makes for one. Ir per received message is a figure of the code only while these per message agree between the
 # two runs read against each other: a run whose messages arrived more of them a read spends fewer turns a message,
@@ -1892,6 +1937,8 @@ subprofile_arm() {
     waits="$(awk -v a="$waits_0" -v b="$waits_hi" -v m="$((recv_hi - recv_0))" 'BEGIN { printf "%.3f", (b - a) / m }')"
     echo "  callgrind sub=$variant: reads $reads and waits $waits a received message (n=$count past the idle run)"
     printf '%s\t%s\t%s\n' "$variant" "$reads" "$waits" >>"$run/per-message-io.tsv"
+    echo "  callgrind sub=$variant: top ${PICO_CMP_SUBPROF_CALLS:-40} functions by calls a received message and a read (n=$count past the idle run):"
+    callgrind_call_table "$cg_0" "$cg_hi" $((recv_hi - recv_0)) $((reads_hi - reads_0)) "${PICO_CMP_SUBPROF_CALLS:-40}"
     for listing in no yes; do
         callgrind_annotate --threshold=100 --inclusive="$listing" "$cg_0" >"$idle.inclusive-$listing.txt" 2>&1
         callgrind_annotate --threshold=100 --inclusive="$listing" "$cg_lo" >"$lo.inclusive-$listing.txt" 2>&1
@@ -1960,7 +2007,7 @@ subprofile() {
     local slack="${PICO_CMP_SUBPROF_SLACK_S:-10}" guard="${PICO_CMP_SUBPROF_GUARD_MS:-1000}"
     local run tool variant n trial_rate seconds why status=0 counts=()
     for n in "$size" "$count" "$rate" "$base" "$cg_rate" "$slack" "$guard" "${PICO_CMP_SUBPROF_READY_S:-60}" \
-        "${PICO_CMP_SUBPROF_START_MS:-2000}" "${PICO_CMP_SUBPROF_TRIES:-3}"; do
+        "${PICO_CMP_SUBPROF_START_MS:-2000}" "${PICO_CMP_SUBPROF_TRIES:-3}" "${PICO_CMP_SUBPROF_CALLS:-40}"; do
         [[ "$n" =~ ^[0-9]+$ ]] || { echo "pico-compare: NOT-MEASURED, $n is not a whole number"; exit 2; }
     done
     [ "$rate" -gt 0 ] && [ "$cg_rate" -gt 0 ] && [ "$count" -gt "$base" ] \
@@ -2035,6 +2082,50 @@ subprofile() {
         fi
     fi
     echo "pico-compare: subprofile run $run (report.txt, record.txt, per-message.tsv, the tables and tool files of each run)"
+    return "$status"
+}
+
+# ── subprofile-calls: the calls a received message costs, read off an earlier subprofile run ─────────────────
+#
+# subprofile-calls <run> [top]: callgrind_call_table of each arm of an earlier run of subprofile, <run> its directory
+# (the one subprofile printed, or target/pico-compare/last/subprofile/<host>), [top] the functions listed (40): from
+# the window dumps its callgrind leg left of its larger count and of its idle run, the messages its subscriber
+# received in each window and the reads it made. So a run already made is read by call counts without running
+# callgrind again. A run whose callgrind leg kept the threads apart (record.txt separate_threads=1) is refused.
+subprofile_calls() {
+    local run="${1:-}" top="${2:-40}" count variant idle hi cg_0 cg_hi recv_0 recv_hi reads_0 reads_hi status=0
+    if [ -z "$run" ] || [ ! -f "$run/record.txt" ]; then
+        echo "pico-compare: NOT-MEASURED, '$run' holds no subprofile run (no record.txt)"
+        exit 2
+    fi
+    [[ "$top" =~ ^[0-9]+$ ]] || { echo "pico-compare: NOT-MEASURED, $top is not a whole number"; exit 2; }
+    count="$(sed -n 's/^size=.* count=\([0-9][0-9]*\) .*/\1/p' "$run/record.txt" | head -n 1)"
+    [ -n "$count" ] || { echo "pico-compare: NOT-MEASURED, $run/record.txt names no count"; exit 2; }
+    if grep -q '^separate_threads=1' "$run/record.txt"; then
+        echo "pico-compare: NOT-MEASURED, $run kept the threads apart; its calls are read by thread (op_stages.py received)"
+        exit 2
+    fi
+    echo "calls a received message and a read of the link, of the run $run (n=$count past the idle run):"
+    for variant in P W; do
+        idle="$run/callgrind-$variant-0"
+        hi="$run/callgrind-$variant-$count"
+        if ! cg_0="$(callgrind_window "$idle")" || ! cg_hi="$(callgrind_window "$hi")"; then
+            echo "  callgrind sub=$variant: NOT-MEASURED, no window dump of n=0 and n=$count (see $idle.sub and $hi.sub)"
+            status=2
+            continue
+        fi
+        recv_0="$(subprofile_number "$idle.sub" in_window)"
+        recv_hi="$(subprofile_number "$hi.sub" in_window)"
+        if [ -z "$recv_0" ] || [ -z "$recv_hi" ] || [ "$recv_hi" -le "$recv_0" ]; then
+            echo "  callgrind sub=$variant: NOT-MEASURED, the larger run received no more in its window than the idle run"
+            status=2
+            continue
+        fi
+        reads_0="$(callgrind_entries "$cg_0" "$SUBPROF_READS")"
+        reads_hi="$(callgrind_entries "$cg_hi" "$SUBPROF_READS")"
+        echo "  callgrind sub=$variant: received $((recv_hi - recv_0)) and read $((reads_hi - reads_0)) times past the idle run"
+        callgrind_call_table "$cg_0" "$cg_hi" $((recv_hi - recv_0)) $((reads_hi - reads_0)) "$top"
+    done
     return "$status"
 }
 
@@ -4416,6 +4507,16 @@ time.sleep(30)' "$port" &
     selftest_check "opprofile_cpuid: sse4.2 with cx16 and no avx" "$(opprofile_cpuid "$dir/cpuinfo")" sse42
     printf 'flags\t\t: fpu sse2 pni\n' >"$dir/cpuinfo"
     selftest_check "opprofile_cpuid: sse3 without cx16 is the baseline" "$(opprofile_cpuid "$dir/cpuinfo")" baseline
+    printf '%s\n' 'fn=(1) loop' 'cfn=(2) turn' 'calls=2 0' '0 5' 'cfn=(4) gone' 'calls=3 0' '0 3' >"$dir/idle.callgrind"
+    printf '%s\n' 'fn=(1) loop' 'cfn=(2) turn' 'calls=12 0' '0 50' 'cfn=(3) look' 'calls=20 0' '0 9' 'fn=(2)' \
+        'cfn=(3)' 'calls=10 0' '0 1' >"$dir/hi.callgrind"
+    selftest_check "callgrind_call_table: each function's calls past the idle run, a message and a read, the most first" \
+        "$(callgrind_call_table "$dir/idle.callgrind" "$dir/hi.callgrind" 10 5 5 \
+            | awk 'NR > 1 { printf "%s%s %s %s", (NR > 2 ? "/" : ""), $3, $1, $2 }')" \
+        "look 3.000 6.00/turn 1.000 2.00"
+    selftest_check "callgrind_call_table: a run that made no read of its link has no figure a read" \
+        "$(callgrind_call_table "$dir/idle.callgrind" "$dir/hi.callgrind" 10 0 1 | awk 'NR == 2 { print $1, $2, $3 }')" \
+        "3.000 - look"
     selftest_check "package_arm_refusal: a registered profile names the package arm" \
         "$(unset PICO_CMP_STDLIB PICO_CMP_LEVEL PICO_CMP_WZ_TURN_ON; shipped_first=0; package_arm_refusal host-peer-ext-admin)" ""
     selftest_check "package_arm_refusal: a profile with no file is refused" \
@@ -4456,6 +4557,7 @@ case "$mode" in
     nodrop-c) nodrop_c "$@" ;;
     profile) profile "$@" ;;
     subprofile) subprofile "$@" ;;
+    subprofile-calls) subprofile_calls "$@" ;;
     subprofile-c) subprofile_c "$@" ;;
     opprofile) opprofile "$@" ;;
     parity) parity "$@" ;;
@@ -4470,7 +4572,7 @@ case "$mode" in
     fanin) fanin "$@" ;;
     selftest) selftest ;;
     *)
-        echo "usage: $0 rtt [reps] | thr [reps] [sizes...] | nodrop [reps] [sizes,comma,separated] | nodrop-c [reps] [sizes] | profile [size] [rate] | subprofile [size] [count] [rate] | subprofile-c [size] [count] [rate] | opprofile [ops,comma,separated] [size] | opcount [ops,comma,separated] [size] | parity <pico|c|rust> [boots] [sizes] | perf [reps] [sizes,comma,separated] | perf-arms SRC DIR | perf-base-arms SRC DIR | perf-pair BASE HEAD [reps] [sizes] | run-text | text-faults | heap-count [sizes,comma,separated] | batch [sizes,comma,separated] [count] | fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs] | selftest" >&2
+        echo "usage: $0 rtt [reps] | thr [reps] [sizes...] | nodrop [reps] [sizes,comma,separated] | nodrop-c [reps] [sizes] | profile [size] [rate] | subprofile [size] [count] [rate] | subprofile-calls <run> [top] | subprofile-c [size] [count] [rate] | opprofile [ops,comma,separated] [size] | opcount [ops,comma,separated] [size] | parity <pico|c|rust> [boots] [sizes] | perf [reps] [sizes,comma,separated] | perf-arms SRC DIR | perf-base-arms SRC DIR | perf-pair BASE HEAD [reps] [sizes] | run-text | text-faults | heap-count [sizes,comma,separated] | batch [sizes,comma,separated] [count] | fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs] | selftest" >&2
         exit 2
         ;;
 esac
