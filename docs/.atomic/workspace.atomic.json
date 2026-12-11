@@ -11575,6 +11575,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5379": {
+      "decision_summary": "The feature gate diagnostic names the transfer-endpoint and link-pipeline features as having no public path, so its selftest passes on main again.",
+      "changes_bullets": [
+        "fix(gates): Decide two features the diagnostic left undecided."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --selftest 0 and --check 0, feature_public_surface_census --check 0. Script only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
