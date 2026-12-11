@@ -25,6 +25,8 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, SetClock, Sim, SimEngine, StandIn, STAND_IN_AT};
+#[cfg(feature = "declaration-refusal-excludes")]
+use super::ROUTER_ZID;
 use super::{CatchAll, Command};
 use crate::{CloseUnsettled, CoopConfig, CoopLinks, EngineHold, Session};
 
@@ -1958,7 +1960,8 @@ fn a_peer_passes_over_a_face_whose_link_ended_and_a_client_is_refused() {
 /// A get's leg whose send a link refuses takes that link's face out of the view at the refusal,
 /// before the get returns, in every form of the session: sent under the session's lock
 /// (`Replays::exclude_refused_now`) as written from a plan after it (`Session::leg_refused`),
-/// so how the session takes its locks does not decide what a later operation finds. The link's
+/// so how the session takes its locks does not decide what a later operation finds. The link is a
+/// datagram's, whose receive reads no end. Its
 /// writer is lost (`Sim::lose_writes_to`): the first get's write is dropped, which closes the
 /// face's gate, and the second get's leg is refused at it, a client's as the link's refusal and
 /// a peer's as a link that ended. The CONTROL is the first get, issued with no face out of the
@@ -1995,6 +1998,69 @@ fn a_get_leg_a_link_refuses_takes_its_face_out_of_the_view_in_every_form() {
                 1,
                 "{whatami:?}: the refusing link's face left the view at the refusal"
             );
+        });
+    }
+}
+
+/// A get's leg on a stream that ended ends alone, in every form of the session: the get is over
+/// before it returns, a client's refused and a peer's asking nobody, and the link is left to its
+/// receive, which hands the subscriber the put the peer sent before the end. The CONTROL is that
+/// put, not read before the gets. Turned red by a form whose refused leg takes its face out of
+/// the view (`GetSend::excludes`), which ends the link with the put unread, and by a leg that
+/// waits on the ended link.
+#[cfg(feature = "declaration-refusal-excludes")]
+#[test]
+fn a_get_leg_on_an_ended_stream_ends_alone_in_every_form() {
+    for whatami in [WhatAmI::Client, WhatAmI::Peer] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+            let engine = sim.open_ip(CoopConfig {
+                whatami,
+                endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+                ..sim.config()
+            });
+            let samples = Arc::new(AtomicUsize::new(0));
+            let count = samples.clone();
+            engine
+                .declare_entity_on_wire(
+                    "demo/x/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                            count.fetch_add(1, Ordering::SeqCst);
+                        }),
+                    ),
+                )
+                .expect("the session declares the subscriber");
+            sim.rest(&engine);
+            router.push("demo/x/put", b"before the end");
+            sim.turn();
+            sim.end_stream_at(STAND_IN_AT);
+            // The write that finds the stream ended.
+            let _ = ask(&engine, "demo/x/a", &remote_get(), None);
+            let (second, leg) = ask(&engine, "demo/x/b", &remote_get(), None);
+            if whatami == WhatAmI::Client {
+                assert_eq!(second, Err(Refusal::Unavailable), "the client's get");
+            } else {
+                assert_eq!(second, Ok(0), "the peer's get asks nobody");
+            }
+            assert!(ended(&leg), "{whatami:?}: the leg ended at once");
+            assert_eq!(
+                engine.excluded_faces(),
+                0,
+                "{whatami:?}: the ended stream's face is left to its receive"
+            );
+            assert_eq!(
+                samples.load(Ordering::SeqCst),
+                0,
+                "CONTROL: {whatami:?}: the put is not read yet"
+            );
+            sim.reads_until(&engine, "the put sent before the end", || {
+                samples.load(Ordering::SeqCst) == 1
+            });
         });
     }
 }

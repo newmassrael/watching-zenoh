@@ -9257,6 +9257,14 @@ struct GetSend<'a> {
     /// The places of the faces whose link ended under the send and which the session passes over:
     /// no refusal of theirs is the get's.
     ended: core::cell::Cell<registry::GetColumn>,
+    /// Whether the link of the face sent to last refused the request as a stream whose end its
+    /// write found (`replay::ended_stream`): what that face's `Self::told` notes.
+    #[cfg(feature = "declaration-refusal-excludes")]
+    left_now: core::cell::Cell<bool>,
+    /// The places of the faces whose stream ended under the send, in every session: the leg alone
+    /// ends, and the link is left to its receive, which reads what the peer sent before its end.
+    #[cfg(feature = "declaration-refusal-excludes")]
+    left: core::cell::Cell<registry::GetColumn>,
     /// Whether the egress gate of the link sent to last refused the request
     /// (`SendWireError::EgressRefused`): what that face's `Self::told` notes.
     #[cfg(feature = "interceptors")]
@@ -9283,11 +9291,18 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
             || self.send_now(actions),
         );
         self.ended_now.set(took == FaceTook::Ended);
+        #[cfg(feature = "declaration-refusal-excludes")]
+        self.left_now
+            .set(took != FaceTook::Sent && replay::ended_stream(actions));
         took == FaceTook::Sent
     }
 
     fn told(&self, at: usize, took: bool) {
         let ended = self.ended_now.replace(false);
+        #[cfg(feature = "declaration-refusal-excludes")]
+        if self.left_now.replace(false) && !took {
+            note_owed(&self.left, at);
+        }
         #[cfg(feature = "interceptors")]
         if self.answered_now.replace(false) && took {
             note_owed(&self.answered, at);
@@ -9439,6 +9454,22 @@ fn shm_request(
 
 #[cfg(feature = "query")]
 impl GetSend<'_> {
+    /// Whether the link of the face at `at`, which refused the request, leaves the view for it
+    /// (`Replays::exclude_refused_now`): any but a stream whose end its write found, which a
+    /// plan's write leaves to its receive as well (`replay::ended_stream`).
+    fn excludes(&self, at: usize) -> bool {
+        #[cfg(feature = "declaration-refusal-excludes")]
+        {
+            use wz_session_core::get_legs::LegColumn;
+            !self.left.get().owes(at)
+        }
+        #[cfg(not(feature = "declaration-refusal-excludes"))]
+        {
+            let _ = at;
+            false
+        }
+    }
+
     /// The request of `parts` sent to the link of `actions` with its value the descriptor of
     /// `buffer`, the buffer the value lies in: `None` for a link whose peer does not read the
     /// buffer's protocol, which is sent the bytes. Upstream maps the value of every Query its
@@ -9562,6 +9593,10 @@ fn a_gets_message_notes_only_the_faces_whose_link_took_it() {
         passes_ended: core::cell::Cell::new(false),
         ended_now: core::cell::Cell::new(false),
         ended: core::cell::Cell::new(registry::GetColumn::NONE),
+        #[cfg(feature = "declaration-refusal-excludes")]
+        left_now: core::cell::Cell::new(false),
+        #[cfg(feature = "declaration-refusal-excludes")]
+        left: core::cell::Cell::new(registry::GetColumn::NONE),
         #[cfg(feature = "interceptors")]
         answered_now: core::cell::Cell::new(false),
         #[cfg(feature = "interceptors")]
@@ -9609,6 +9644,10 @@ fn a_gets_leg_written_on_no_link_is_passed_over_by_a_peer_alone() {
             passes_ended: core::cell::Cell::new(passes_ended),
             ended_now: core::cell::Cell::new(false),
             ended: core::cell::Cell::new(registry::GetColumn::NONE),
+            #[cfg(feature = "declaration-refusal-excludes")]
+            left_now: core::cell::Cell::new(false),
+            #[cfg(feature = "declaration-refusal-excludes")]
+            left: core::cell::Cell::new(registry::GetColumn::NONE),
             #[cfg(feature = "interceptors")]
             answered_now: core::cell::Cell::new(false),
             #[cfg(feature = "interceptors")]
@@ -9647,6 +9686,10 @@ fn a_gets_answered_column_keeps_each_note_until_it_is_taken() {
         passes_ended: core::cell::Cell::new(false),
         ended_now: core::cell::Cell::new(false),
         ended: core::cell::Cell::new(registry::GetColumn::NONE),
+        #[cfg(feature = "declaration-refusal-excludes")]
+        left_now: core::cell::Cell::new(false),
+        #[cfg(feature = "declaration-refusal-excludes")]
+        left: core::cell::Cell::new(registry::GetColumn::NONE),
         answered_now: core::cell::Cell::new(false),
         answered: core::cell::Cell::new(registry::GetColumn::NONE),
         #[cfg(feature = "transport-shm")]
@@ -21400,6 +21443,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             passes_ended: core::cell::Cell::new(false),
             ended_now: core::cell::Cell::new(false),
             ended: core::cell::Cell::new(registry::GetColumn::NONE),
+            #[cfg(feature = "declaration-refusal-excludes")]
+            left_now: core::cell::Cell::new(false),
+            #[cfg(feature = "declaration-refusal-excludes")]
+            left: core::cell::Cell::new(registry::GetColumn::NONE),
             #[cfg(feature = "interceptors")]
             answered_now: core::cell::Cell::new(false),
             #[cfg(feature = "interceptors")]
@@ -21705,8 +21752,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             reported.note_face(at, link, node.as_ref(), outcome);
                         }
                         // A link that refused the leg as it was sent leaves the view, as one that
-                        // refused it at a plan's write does.
-                        if took == Some(false) {
+                        // refused it at a plan's write does; a stream that ended is left to its
+                        // receive, the leg alone taken back.
+                        if took == Some(false) && send.excludes(at) {
                             core.exclude_refused_now(at);
                         }
                         let _ = tables_mut(&mut core.app).unsent_leg(get, at);
@@ -21913,11 +21961,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 from = at.saturating_add(1);
                 let _ = tables_mut(&mut core.app).unsent_leg(get, at);
                 refused_by_a_link |= planned.owes(at) && !link_ended.owes(at);
-                // A link that refused the request written after the take, or ended under it, leaves
-                // the view at the refusal, as one that refused it under the take would
-                // (`Replays::exclude_refused_now`); a group's leg is no link's.
+                // A link that refused the request written after the take leaves the view at the
+                // refusal, as one that refused it under the take would
+                // (`Replays::exclude_refused_now`); a stream that ended under it is left to its
+                // receive, and a group's leg is no link's.
                 #[cfg(wz_send_lock)]
-                if planned.owes(at) {
+                if planned.owes(at) && send.excludes(at) {
                     core.exclude_refused_now(at);
                 }
             }
