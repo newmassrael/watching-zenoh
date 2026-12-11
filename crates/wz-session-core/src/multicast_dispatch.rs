@@ -337,6 +337,9 @@ pub enum JoinRefuse {
     /// ([`MulticastDispatcher::member_cap`]): every row of a table that does not grow is live, or
     /// a stated `transport/multicast/max_sessions` is reached.
     PeerTableFull,
+    /// A member's JOIN states another term than the one it was admitted by
+    /// ([`MulticastDispatcher::judge_rejoin`]): the member stands as it was admitted.
+    TermsChanged,
 }
 
 /// The per-peer baselines a validated JOIN advertises and the Router
@@ -456,7 +459,7 @@ pub enum JoinOutcome {
     /// re-stored from the fresh announcement (the peer stays Active;
     /// zenoh-pico re-copies both on every JOIN, multicast/rx.c:453-456).
     Refreshed,
-    /// The Join was refused before slot allocation.
+    /// The Join was refused: no row was taken for it, and a member it is of stands as it was.
     Refused(JoinRefuse),
     /// The session FSM is not in `Running`, so no peer may be admitted (the
     /// host must `create` + `notify_link_ready` first).
@@ -588,6 +591,9 @@ struct PeerSlot<W: WordCell> {
     /// lease its JOIN advertised (zenoh-pico `entry->_lease = msg->_lease`,
     /// multicast/rx.c:393/456). Holds a peer iff `src.is_some()`.
     rx: crate::peer_rx::PeerRx<W>,
+    /// Whether the JOIN that admitted the member offered next numbers per priority.
+    #[cfg(feature = "transport-qos")]
+    offered_qos: bool,
     /// §5.21 routing-namespace — this peer's stateful ingress decorator (the
     /// `ENamespace` mirror): strips the namespace from inbound keyexprs and
     /// correlates id-only undeclares against the declares it dropped. PER-PEER
@@ -673,6 +679,8 @@ impl<W: WordCell> PeerSlot<W> {
                     member: _,
                 src: _,
                 rx: _,
+                #[cfg(feature = "transport-qos")]
+                    offered_qos: _,
                 #[cfg(feature = "routing-namespace")]
                     namespace_ingress: _,
                 #[cfg(feature = "multicast-declarations")]
@@ -706,6 +714,8 @@ impl<W: WordCell> PeerSlot<W> {
             addr_of_mut!((*at).member).write(core::cell::RefCell::new(None));
             addr_of_mut!((*at).src).write(None);
             addr_of_mut!((*at).rx).write(crate::peer_rx::PeerRx::new(0));
+            #[cfg(feature = "transport-qos")]
+            addr_of_mut!((*at).offered_qos).write(false);
             #[cfg(feature = "routing-namespace")]
             addr_of_mut!((*at).namespace_ingress).write(core::cell::RefCell::new(None));
             #[cfg(feature = "multicast-declarations")]
@@ -807,6 +817,10 @@ impl<W: WordCell> PeerSlot<W> {
         now_ms: u64,
     ) {
         self.src = Some(src);
+        #[cfg(feature = "transport-qos")]
+        {
+            self.offered_qos = qos_next_sns.is_some();
+        }
         // The zid, and the node role the member view reports and the Designated-Router
         // election (§5.21 I3b) filters on, heard now and held to the JOIN's lease.
         self.rx
@@ -2220,6 +2234,47 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         JoinOutcome::Admitted
     }
 
+    /// Judge a JOIN of the member at source address `src` by zenoh's rule
+    /// (`GroupJoinRule::Zenoh`), which reads a member's later JOINs against the one that admitted
+    /// it and takes nothing from them (`io/zenoh-transport/src/multicast/rx.rs` @
+    /// `|| join.ext_qos.is_some() != peer.is_qos()`). One that states the member's id, role and
+    /// lease and offers conduits per priority as it did is a message heard from the member; any
+    /// other is refused and counted ([`Self::incompatible_joins`]), the member standing as it
+    /// was. `None` when no member stands at `src`, whose JOIN is then an admission's
+    /// ([`Self::ingest_join_qos`]).
+    ///
+    /// The sequence numbers are left where the member's frames moved them. A JOIN is sent apart
+    /// from the frames, so one that arrives late states numbers behind them, and a gate seeded
+    /// from it would admit a second time what it has admitted.
+    pub fn judge_rejoin(
+        &mut self,
+        zid: &SessionZid,
+        src: SocketAddr,
+        baseline: &JoinBaseline,
+        offers_qos: bool,
+        now_ms: u64,
+    ) -> Option<JoinOutcome> {
+        if !self.running {
+            return None;
+        }
+        let peer = self.peers.get(self.find_by_src(src)?)?;
+        #[cfg(feature = "transport-qos")]
+        let same_offer = peer.offered_qos == offers_qos;
+        // A build of one conduit reads no offer, at the admission or here.
+        #[cfg(not(feature = "transport-qos"))]
+        let same_offer = !offers_qos;
+        let same_terms = same_offer
+            && peer.matches_zid(zid)
+            && peer.rx.whatami() == Some(baseline.whatami)
+            && peer.rx.lease_ms() == Some(baseline.lease_ms);
+        if !same_terms {
+            self.note_incompatible_join();
+            return Some(JoinOutcome::Refused(JoinRefuse::TermsChanged));
+        }
+        peer.rx.heard(now_ms);
+        Some(JoinOutcome::Refreshed)
+    }
+
     /// Whether the lapse due a host holds may have come earlier since it last asked: a member was
     /// admitted or restated its lease. Asking clears it. The due itself is read by the walk that
     /// judges the leases at it ([`LapseWalk::next_due_ms`]).
@@ -2384,7 +2439,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
 
     /// How many JOINs the node's rule refused for what they advertise: another protocol version,
     /// resolution or batch size, or a QoS offer the rule refuses
-    /// (`crate::multicast_join::judge_join`; that module needs `storage-profile`).
+    /// (`crate::multicast_join::judge_join`; that module needs `storage-profile`), or a member's
+    /// that changes its terms under zenoh's rule ([`Self::judge_rejoin`]).
     pub const fn incompatible_joins(&self) -> u32 {
         self.incompatible_joins
     }
@@ -4755,27 +4811,83 @@ mod tests {
                 .verdict(),
             Some(RxAdmit::Gap { missing: 62 })
         );
-        // Wrap across the ring seam: 63 -> 1 is distance 66 (stale), but a
-        // re-JOIN re-seeds the baseline and recovers the stream.
+        // Wrap across the ring seam: 63 -> 1 is distance 66.
         assert_eq!(
             d.admit_member_head(SRC_A, frame_head(true, 1), 4).verdict(),
             Some(RxAdmit::Stale)
         );
-        let rejoin = JoinBaseline {
-            sn_res: 0x00,
+    }
+
+    /// A member at number 5, and its JOIN that states 1 next: what a JOIN that came late does.
+    fn member_past_its_join() -> (MulticastDispatcher<4>, JoinBaseline) {
+        let mut d = running_dispatcher::<4>(5_000);
+        d.ingest_join(ZID_A, SRC_A, sn0(), 0);
+        assert!(d
+            .admit_member_head(SRC_A, frame_head(true, 5), 1)
+            .verdict()
+            .is_some_and(|verdict| verdict != RxAdmit::Stale));
+        let late = JoinBaseline {
             next_sn_reliable: 1,
-            next_sn_best_effort: 0,
-            lease_ms: 5_000,
-            whatami: WhatAmI::Peer,
+            ..sn0()
         };
+        (d, late)
+    }
+
+    /// Under zenoh-pico's rule a known member's JOIN re-seeds its numbers, so a frame they precede
+    /// is admitted whatever was admitted before it. Turned red by a refresh that leaves the
+    /// baseline, under which a pico member that restarted its numbers stays unread for a lease.
+    #[test]
+    fn a_members_join_reseeds_its_numbers_under_picos_rule() {
+        let (mut d, late) = member_past_its_join();
+        assert_eq!(d.ingest_join(ZID_A, SRC_A, late, 2), JoinOutcome::Refreshed);
         assert_eq!(
-            d.ingest_join(ZID_A, SRC_A, rejoin, 5),
-            JoinOutcome::Refreshed
+            d.admit_member_head(SRC_A, frame_head(true, 1), 3).verdict(),
+            Some(RxAdmit::Accept)
+        );
+    }
+
+    /// Under zenoh's rule a known member's JOIN is a message heard from it and moves no number:
+    /// what it has admitted stays stale, and the JOIN alone keeps the member past a lease. Turned
+    /// red by a JOIN that seeds the gate, or by one that is not heard.
+    #[test]
+    fn a_members_join_is_heard_and_moves_no_number_under_zenohs_rule() {
+        let (mut d, late) = member_past_its_join();
+        assert_eq!(
+            d.judge_rejoin(&ZID_A, SRC_A, &late, false, 4_000),
+            Some(JoinOutcome::Refreshed)
         );
         assert_eq!(
-            d.admit_member_head(SRC_A, frame_head(true, 1), 6).verdict(),
-            Some(RxAdmit::Accept),
-            "a refresh JOIN re-seeds the SN baseline (pico re-copies _sn_rx_sns)"
+            d.admit_member_head(SRC_A, frame_head(true, 1), 4_001)
+                .verdict(),
+            Some(RxAdmit::Stale)
+        );
+        let (mut d, late) = member_past_its_join();
+        d.judge_rejoin(&ZID_A, SRC_A, &late, false, 4_000);
+        assert_eq!(d.sweep(8_000), 0, "heard at 4,000");
+        assert_eq!(d.sweep(9_500), 1, "CONTROL: the lease still runs");
+    }
+
+    /// A member's JOIN of another lease is refused and counted under zenoh's rule, not heard, and
+    /// a JOIN from an address no member stands at is not this rule's to judge. Turned red by a
+    /// refused JOIN that keeps the member alive, or by one counted at an unknown address.
+    #[test]
+    fn a_members_changed_join_is_refused_and_unheard_under_zenohs_rule() {
+        let (mut d, late) = member_past_its_join();
+        let changed = JoinBaseline {
+            lease_ms: 4_999,
+            ..late
+        };
+        assert_eq!(d.judge_rejoin(&ZID_B, SRC_B, &changed, false, 2), None);
+        assert_eq!(d.incompatible_joins(), 0);
+        assert_eq!(
+            d.judge_rejoin(&ZID_A, SRC_A, &changed, false, 4_000),
+            Some(JoinOutcome::Refused(JoinRefuse::TermsChanged))
+        );
+        assert_eq!(d.incompatible_joins(), 1);
+        assert_eq!(
+            d.sweep(5_500),
+            1,
+            "last heard at 1, under the lease of 5,000"
         );
     }
 
