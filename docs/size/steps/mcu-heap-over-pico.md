@@ -76,11 +76,12 @@ Arm W's 3,368 bytes more (st) are, by symbol: `portable_atomic::imp::fallback::l
 
 Run `20261211T103038` on `84881c8b6b` (H4, H5, T1, T2a, T2b, T5a and P1 landed, the 64-bit
 atomics' lock table gone, and `deploy/zephyr-mcu-speed/arm_w.conf` holding the program's own values),
-three repetitions, QEMU `mps2-an385`, on the Zephyr pin without the patch queue. Every put, sub and
-rtt cell was measured three times in both arms. Every fragmenting cell and every hold cell was lost in
-both arms: on the pin without the queue the guest's driver drops the first IPv4 fragment of every
-datagram past the MTU (`docs/mcu-speed-matrix.md` section 8), so those rows and the image rows wait
-for a run on the pin with the queue.
+three repetitions, QEMU `mps2-an385`, on the Zephyr pin without the patch queue: every put, sub and
+rtt cell was measured three times in both arms, and every fragmenting and hold cell was lost in both,
+the guest's driver dropping the first IPv4 fragment of every datagram past the MTU
+(`docs/mcu-speed-matrix.md` section 8). Run `20261211T110507`, the same commit on the pin with the
+queue, measured all 144 cells; its put, sub and rtt rows are the first run's to the byte, and the
+fragmenting and hold rows below are its.
 
 | threads | workload | size | P heap | W heap | P ram | W ram | W/P ram |
 |---|---|---:|---:|---:|---:|---:|---:|
@@ -102,6 +103,15 @@ for a run on the pin with the queue.
 | mt | rtt | 8 | 10072 | 144 | 30164 | 38388 | 1.273 |
 | mt | rtt | 64 | 10088 | 144 | 30180 | 38388 | 1.272 |
 | mt | rtt | 1024 | 11048 | 144 | 31140 | 38388 | 1.233 |
+| st | frag-rel, frag-be | 3072 | 12344 | 112 | 32196 | 37348 | 1.160 |
+| mt | frag-rel, frag-be | 3072 | 12440 | 144 | 32532 | 38388 | 1.180 |
+| st | hold | 3072 | 50096 | 112 | 69948 | 72692 | 1.039 |
+| mt | hold | 3072 | 50192 | 144 | 70284 | 73732 | 1.049 |
+
+The hold cells run arm W's image of the preset's held values; every other cell its image of the
+program's. The image rows the gate holds (`<threads>/image/worst/ram_bytes`) are each threading arm's
+worst cell but the hold, the fragmenting cell: st 37,348 against 32,196 (1.160), mt 38,388 against
+32,532 (1.180).
 
 Static RAM of the images, the same rule as section 1.2: P st 19,852, W st 37,236, P mt 20,092, W mt
 38,244; arm W's images of the preset's held values (`arm_w_preset.conf`, which only the hold cells
@@ -130,7 +140,30 @@ not read from the image, and its rest is the difference.
 The image block (`SESSION_IMAGES`) is 14,992 B in st and 15,776 B in mt. Of the 9,136 bytes, 4,096 are
 the reassembly buffer reserved at the open, the price of a contract section 3.1 names; 1,600 are the held
 values the program states (one config and one payload of at most 1,024 bytes); the session and its key
-arena are 2,784 more than zenoh-pico's session, transport and declarations.
+arena are 2,784 more than zenoh-pico's session, transport and declarations. In the fragmenting cells
+arm P takes its reassembly buffer too (4,128), and the gap is 5,152.
+
+The places of the st hold cell, where both programs hold the preset's held values at once over a
+frag-rel window. Arm P's heap is its frag-rel cell's (12,344) and what the values take of it (37,752,
+the difference); arm W's static RAM is its preset image's, whose only symbol that differs from the
+program's image is the pools' region (`REGION_BLOCK` 36,512 against 1,168).
+
+| place | P | W | W - P |
+|---|---:|---:|---:|
+| the kernel, the network stack, the program (static, both images) | 19,852 | 19,855 | +3 |
+| receive buffer, the batch | 2,048 | 2,048 | 0 |
+| transmit buffer, the UDP link's MTU | 1,450 | 1,450 | 0 |
+| reassembly: one reliability's buffer, P at its first fragment, W at its open | 4,128 | 4,096 | -32 |
+| key arena | 0 | 592 | +592 |
+| the session: P's session, transport, declarations and the rest; W's block's rest | 4,470 | 6,806 | +2,336 |
+| config and held values: P on its heap (248 and 37,752); W's process pools (36,512 and 680) | 38,000 | 37,192 | -808 |
+| arm W's other statics | 0 | 541 | +541 |
+| arm W's heap after its open | 0 | 112 | +112 |
+| **ram** | **69,948** | **72,692** | **+2,744** |
+
+Under the same promise the held values and the reassembly buffer cost arm W 840 bytes less than arm P,
+which takes a block's head with each value; what loses the hold cell is the session and its key arena
+(2,928 more) and arm W's other statics and heap (653).
 
 ## 2. What holds each arm's heap
 
