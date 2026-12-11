@@ -809,16 +809,13 @@ mod tests {
             .as_ptr();
 
         let mut read = None;
-        let mut transport = LwipGroupTransport::new(&link, &mut driver);
-        std::assert!(
-            transport.recv_with(&mut |bytes, _| read = Some((bytes.as_ptr(), bytes.to_vec())))
-        );
+        std::assert!(LwipGroupTransport::new(&link, &mut driver)
+            .recv_with(&mut |bytes, _| read = Some((bytes.as_ptr(), bytes.to_vec()))));
         std::assert_eq!(
             read,
             Some((queued, b"member".to_vec())),
             "the queued bytes themselves"
         );
-        drop(transport);
         std::assert!(
             driver.socket.peek_recv().is_none(),
             "taken off the queue once read"
