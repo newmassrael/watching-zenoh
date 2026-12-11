@@ -881,7 +881,13 @@ impl RoomWait {
     /// (`links_wait`, [`SessionRuntime::LINKS_WAIT_FOR_ROOM`]), and none where they answer at
     /// once, the message's kind kept. A link that can wait is then never made to under the holds a
     /// send of such a runtime is made under, whose owner waits for the room with them let go of.
-    #[cfg(wz_data_send)]
+    // Its callers are the session's send paths (`transport_tx`, `session_actions`), which a build
+    // that only encodes data (a capture's) does not compile.
+    #[cfg(all(
+        wz_data_send,
+        feature = "storage-profile",
+        any(feature = "session-unicast", feature = "session-multicast")
+    ))]
     #[inline(always)]
     pub(crate) const fn for_links(self, links_wait: bool) -> Self {
         if links_wait {
@@ -3601,7 +3607,11 @@ mod tests {
     /// once, the message's kind kept either way: a droppable message is still asked as one.
     /// Turned red by links that answer at once asked to wait, by links that wait asked for less
     /// than the wait, or by a wait whose kind is lost.
-    #[cfg(wz_data_send)]
+    #[cfg(all(
+        wz_data_send,
+        feature = "storage-profile",
+        any(feature = "session-unicast", feature = "session-multicast")
+    ))]
     #[test]
     fn a_wait_is_asked_whole_of_links_that_wait_and_as_none_of_the_others() {
         let drop = RoomWait::Drop { wait_us: 7 };
