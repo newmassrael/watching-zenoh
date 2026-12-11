@@ -11017,6 +11017,37 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5346": {
+      "decision_summary": "A transfer is keyed and versioned, and ends when its peer's link goes.",
+      "changes_bullets": [
+        "feat(app-frame): Key and version a transfer, end it when a link goes.",
+        "test(capture): Move the revision table and a link test to what is said."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5347": {
+      "decision_summary": "The coop arm of the fan-in builds with the environment of its own build.",
+      "changes_bullets": [
+        "fix(pico-compare): Give the coop arm the environment of its own build."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

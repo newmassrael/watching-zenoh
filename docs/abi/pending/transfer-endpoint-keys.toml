@@ -1,9 +1,0 @@
-summary = '''
-The transfer endpoint tells transfers apart by the key of their message and drops them at once
-when a link goes: zext_transfer_endpoint_send_keyed sends the instance of a message a key names,
-zext_transfer_endpoint_node_gone ends every transfer with a node no link reaches
-(ZEXT_TRANSFER_FAILURE_GONE), a piece of another version of the protocol fails its transfer
-(ZEXT_TRANSFER_FAILURE_VERSION), and zext_transfer_endpoint_event_t gains key past its base
-(ZEXT_TRANSFER_HAS_KEY). A program built before it hands a shorter struct, and key is not written.
-'''
-change = "addition"
