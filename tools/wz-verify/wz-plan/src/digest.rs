@@ -517,7 +517,10 @@ fn channel_re() -> &'static Re {
 
 fn tools_re() -> &'static Re {
     static RE: OnceLock<Re> = OnceLock::new();
-    re(&RE, r"(?ms)^\[tools\.[^\]]+\]\n.*?(?=^\[|\Z)")
+    re(
+        &RE,
+        r"(?ms)^\[(?:platform\.linux\.)?tools\.[^\]]+\]\n.*?(?=^\[|\Z)",
+    )
 }
 
 /// `_asks_tool`: whether a tool's `needed_by` names the lane: its id, `--layer <id>`, or a
@@ -555,7 +558,7 @@ fn lane_tools<'s>(
     };
     let scripts: Vec<&String> = scripts.collect();
     let mut out = Vec::new();
-    if let Some(J::Dict(tables)) = doc.get("tools") {
+    if let Some(J::Dict(tables)) = lane_decl::bx_tools(&doc) {
         for (name, table) in tables {
             if !matches!(table, J::Dict(_))
                 || !(asked.contains(name.as_str())

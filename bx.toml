@@ -29,8 +29,6 @@ send = "tracked+submodules"
 # a future switch to `send = "all"`": bx never read it, and bx.toml has no
 # `all` to switch to and refuses a key bx does not define.
 
-needs = ["cargo", "python3", "git"]
-
 # WHERE THIS TREE'S CARGO WORKSPACE IS, because it is not the repository root and
 # cannot be derived. Read by bx when a cargo command is issued from a directory
 # with no `Cargo.toml` at or above it: without this the command reaches cargo,
@@ -44,6 +42,15 @@ needs = ["cargo", "python3", "git"]
 # both sit one level down. Which one a bare `cargo test` meant is this tree's
 # knowledge, not a build wrapper's.
 workspace_dir = "crates"
+
+# THE LINUX PLATFORM (bx RFC 0002, section 7). What a machine must have is said per platform, so that a
+# command can ask for another one (the Windows measurements) and be placed only where that holds. Everything
+# above this table is the repository's whatever machine runs it; this table and its tools are what a Linux
+# machine must have, which is what the same keys said at the top of this file before. A command, an action and
+# a set of checks that names no platform runs here.
+[platform.linux]
+os = "linux"
+needs = ["cargo", "python3", "git"]
 
 # MEASURED by RUNNING the full sweep there once (R311y752/y753, sentinel
 # `REMOTE_BUILD_EXIT=1`), which corrected two guesses this file made before the
@@ -153,7 +160,7 @@ min_free_gb = 170
 # A full `bash scripts/run-ci.sh` with no `--layer` runs Qz too and its command line names no lane,
 # so bx cannot tell it from a run of another layer: place such a run with `--host` on a machine
 # that has the toolchain.
-[tools.zephyr-sdk]
+[platform.linux.tools.zephyr-sdk]
 version_file = ".github/workflows/ci.yml"
 version_pattern = 'ZEPHYR_SDK_VERSION: *"?([0-9.]+)"?'
 path = "~/zephyr-sdk-{version}/gnu/arm-zephyr-eabi/bin/arm-zephyr-eabi-gcc"
@@ -164,7 +171,7 @@ prefix_link = "~/zephyr-sdk-{version}"
 packages = ["cmake", "git", "python3-venv", "wget"]
 needed_by = ["Qz", "kit-size-delta"]
 
-[tools.zephyr-venv]
+[platform.linux.tools.zephyr-venv]
 version_file = ".github/workflows/ci.yml"
 version_pattern = 'ZEPHYR_REF: *"?([0-9a-f]+)"?'
 path = "~/zephyrproject/.venv/bin/west"
@@ -193,7 +200,7 @@ needed_by = ["Qz", "kit-size-delta"]
 # machine whose store lacks the tool does not receive the unit (`bx --explain-candidates -- true`
 # prints each machine's `lacks_tools=`). `needed_by` is a substring: a lane id that begins another
 # (`E` of `E6i`) asks the same tool of both.
-[tools.shellcheck]
+[platform.linux.tools.shellcheck]
 version_file = ".github/workflows/nightly.yml"
 version_pattern = 'SHELLCHECK_VERSION: *"?([0-9.]+)"?'
 path = "~/.local/bin/shellcheck"
@@ -227,7 +234,7 @@ needed_by = ["--layer 0"]
 # from the table and checks the version of what it built. The tool store copies only the
 # `install_inputs` to the machine that builds it, so they are the installer and the table it reads
 # the pin from; the version is in the entry already.
-[tools.cargo-mutants]
+[platform.linux.tools.cargo-mutants]
 version_file = "deploy/mutation_ratchet.json"
 version_pattern = '"cargo_mutants_version": *"([0-9.]+)"'
 path = "~/.local/bin/cargo-mutants"
@@ -251,7 +258,7 @@ needed_by = ["--layer Cmut"]
 # builds a tool from a copy holding its install_inputs alone, and no submodule is in it (a
 # provisioning run failed on the script that ran SCE's installer, 2026-12-10).
 # `sce_pin_copies.py --check` (Layer C0) holds the copy to SCE's pins.
-[tools.arm-gnu-toolchain]
+[platform.linux.tools.arm-gnu-toolchain]
 version_file = "scripts/arm-gnu-toolchain.pins"
 version_pattern = '^ARM_GNU_TOOLCHAIN_REV="([0-9]+\.[0-9]+\.rel[0-9]+)"'
 path = "~/.local/share/arm-gnu-toolchain/{version}/bin/arm-none-eabi-gcc"
@@ -283,7 +290,7 @@ needed_by = ["--layer Bc"]
 # two scripts before it (`runci_plan.py --layer` runs those lines first); `runci_plan.py --check`
 # (Layer 0) holds the list to the workflow. A lane id that begins another (`E6` of `E6u`) asks it of
 # both.
-[tools.rust-upstream-zenoh]
+[platform.linux.tools.rust-upstream-zenoh]
 version_file = "scripts/lib/upstream_releases.json"
 version_pattern = '"eclipse-zenoh/zenoh[-c]*@[^"]+": "([0-9]+\.[0-9]+\.[0-9]+)"'
 path = "~/.rustup/toolchains/{version}-x86_64-unknown-linux-gnu/bin/rustc"
@@ -293,7 +300,7 @@ install = "RUSTUP_HOME={scratch}/rh CARGO_HOME={scratch}/ch bash scripts/install
 install_inputs = ["scripts/install-rust-toolchain.sh"]
 needed_by = ["--layer C1bp", "--layer C1cc", "--layer C1cd", "--layer C1ce", "--layer C1cq", "--layer C1sp", "--layer C1st", "--layer E10", "--layer E11", "--layer E12", "--layer E13", "--layer E13c", "--layer E14", "--layer E15", "--layer E16", "--layer E17", "--layer E18", "--layer E2", "--layer E5z", "--layer E6", "--layer E6b", "--layer E6e", "--layer E6f", "--layer E6g", "--layer E6h", "--layer E6i", "--layer E6j", "--layer E7", "--layer E7b", "--layer E7b2", "--layer E7c", "--layer E7g", "--layer E8", "--layer E8t", "--layer E9", "--layer Epico", "--layer Ero", "--layer Ewire", "--layer Ewirez", "--layer M", "--layer P", "--layer Qa", "--layer Qza", "--layer Qzp", "--layer Z"]
 
-[tools.mnemosyne-cli]
+[platform.linux.tools.mnemosyne-cli]
 version_file    = "mnemosyne.toml"
 version_pattern = 'pin = "([0-9a-f]{40})"'
 path            = "~/.local/mn/{version}/bin/mnemosyne-cli"
@@ -312,7 +319,7 @@ needed_by       = ["file-round", ".githooks/pre-commit", ".githooks/pre-push", "
 # prefix, linked where scripts/abi-file.sh puts it first on PATH. `needed_by` is the action's
 # name, so bx places the action only on a machine that holds the pin, and a machine without it does
 # not file (fails closed); `bx-provision <alias> --apply` installs it.
-[tools.zig]
+[platform.linux.tools.zig]
 version_file    = "scripts/lib/capi_abi_baseline_gate.py"
 version_pattern = '^ZIG_VERSION = "([0-9.]+)"'
 path            = "~/.local/share/zig/{version}/zig"
@@ -347,7 +354,7 @@ needed_by       = ["abi-file"]
 # machine without it cannot install this entry, and one that holds the entry can make the lane's
 # venv too; `runci_plan.py --check` refuses this table without it. bx reads `needed_by` and
 # `packages` as one line of strings each, as it reads `install_inputs`.
-[tools.kconfiglib]
+[platform.linux.tools.kconfiglib]
 version_file    = "scripts/requirements-kconfig.txt"
 version_pattern = '^kconfiglib==([0-9.]+)'
 path            = "~/.local/share/kconfiglib/{version}/bin/python"
@@ -373,7 +380,7 @@ needed_by       = ["abi-file", "batch_control.py", "capability_cost_gate.py", "c
 # `--store`, which fetches the release the pin names and admits it by its digest.
 # `needed_by` names the runs that judge the traces: the checker, the lane, and the hold of the
 # lane's gate by its test name, never the gate's name alone, which its unit tests carry too.
-[tools.jre]
+[platform.linux.tools.jre]
 version_file    = "scripts/formal-tools.json"
 version_pattern = '^  "java": \{"version": "([0-9.+]+)"'
 path            = "~/.local/jre/{version}/bin/java"
@@ -382,7 +389,7 @@ install         = "python3 scripts/lib/formal_tools.py --store java --prefix {pr
 install_inputs  = ["scripts/lib/formal_tools.py", "scripts/lib/tool_memory.py", "scripts/formal-tools.json"]
 needed_by       = ["api_trace_check.py", "--layer C0det", "over_this_repository::python_selftest_determinism"]
 
-[tools.tlc]
+[platform.linux.tools.tlc]
 version_file    = "scripts/formal-tools.json"
 version_pattern = '^  "tlc": \{"version": "([0-9.]+)"'
 path            = "~/.local/tlc/{version}/bin/tlc"
@@ -392,13 +399,13 @@ install         = "python3 scripts/lib/formal_tools.py --store tlc --prefix {pre
 install_inputs  = ["scripts/lib/formal_tools.py", "scripts/lib/tool_memory.py", "scripts/formal-tools.json"]
 needed_by       = ["api_trace_check.py", "--layer C0det", "over_this_repository::python_selftest_determinism"]
 
-[commands]
+[commands.verify]
 # NOT `cargo test --workspace`: this tree refuses a whole-workspace build on
 # purpose (`sce-rust-runtime` raises a `compile_error!`), so the workspace form
 # fails for a reason that has nothing to do with the change under test.
 # `run-ci.sh` is the repo's own full gate and the thing local pushes deliberately
 # do not run.
-verify = "bash scripts/run-ci.sh"
+run = "bash scripts/run-ci.sh"
 
 # THE PERFORMANCE MEASUREMENTS, each a run that holds its machine alone (bx RFC 0072): `bx --command pico-perf`,
 # `bx --command pico-perf-tcp`, `bx --command pico-subprofile` (with `--host <alias>` to choose the machine). A

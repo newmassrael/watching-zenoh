@@ -270,6 +270,7 @@ import armed_oracle_census as census  # noqa: E402
 import fixtures  # noqa: E402
 import git_tree  # noqa: E402
 import lane_decl  # noqa: E402
+import wz_config  # noqa: E402
 
 RUNCI = Path("scripts/run-ci.sh")
 CI_YML = Path(".github/workflows/ci.yml")
@@ -760,13 +761,13 @@ def hosted_runs(workflows: dict | list[dict]) -> dict[str, Hosted]:
 
 
 def tool_list(bx: str, tool: str, key: str) -> list[str] | None:
-    """The strings of the list `key` of `[tools.<tool>]` in the text of bx.toml, `None` when it
-    has no such table. bx's own reader takes every value on one line, so the one line is read here
+    """The strings of the list `key` of the tool's table in the text of bx.toml (`[tools.<tool>]`, or the Linux
+    platform's in the form of platform tables: `wz_config.tool_table_text`), `None` when it has no such table. bx's own reader takes every value on one line, so the one line is read here
     too."""
-    table = re.search(rf"(?ms)^\[tools\.{re.escape(tool)}\]\n(.*?)(?=^\[|\Z)", bx)
+    table = wz_config.tool_table_text(bx, tool)
     if table is None:
         return None
-    line = re.search(rf"(?m)^{re.escape(key)}\s*=\s*\[(.*)\]\s*$", table.group(1))
+    line = re.search(rf"(?m)^{re.escape(key)}\s*=\s*\[(.*)\]\s*$", table)
     return re.findall(r'"([^"]*)"', line.group(1)) if line else []
 
 
@@ -1518,6 +1519,10 @@ def selftest() -> int:
     assert tool_needed_by(bx_fx, UPSTREAM_RUST_TOOL) == ["--layer A", "--layer Gone"], bx_fx
     assert tool_needed_by(bx_fx, "other") == ["--layer Other"], bx_fx
     assert tool_needed_by(bx_fx, "absent") is None, bx_fx
+    cases += 1
+    tabled_fx = '[platform.linux]\nos = "linux"\n\n' + bx_fx.replace("[tools.", "[platform.linux.tools.")
+    assert tool_needed_by(tabled_fx, UPSTREAM_RUST_TOOL) == ["--layer A", "--layer Gone"], tabled_fx
+    assert tool_needed_by(tabled_fx, "absent") is None, tabled_fx
     cases += 1
     assert upstream_rust_findings(hosted, ["--layer A", "--layer C1"]) == [], (
         "a needed_by that names every lane building an upstream oracle, and nothing else, was refused"

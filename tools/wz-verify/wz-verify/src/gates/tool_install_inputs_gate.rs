@@ -325,7 +325,12 @@ fn string_seed(install: &str) -> BTreeSet<String> {
 pub fn installed_tools(text: &str) -> Result<Vec<(String, String, Vec<String>)>, String> {
     let table: toml::Table = text.parse().map_err(|e| format!("{e}"))?;
     let mut out = BTreeMap::new();
-    let Some(tools) = table.get("tools").and_then(toml::Value::as_table) else {
+    // The form of platform tables holds them in the Linux platform's table (bx RFC 0002, section 7).
+    let declared = match table.get("platform") {
+        Some(platforms) => platforms.get("linux").and_then(|p| p.get("tools")),
+        None => table.get("tools"),
+    };
+    let Some(tools) = declared.and_then(toml::Value::as_table) else {
         return Ok(Vec::new());
     };
     for (name, entry) in tools {
@@ -652,5 +657,22 @@ mod tests {
             .to_string();
         let report = run(&only, &tree);
         assert_eq!(report.code, 0, "{}", report.stderr);
+    }
+
+    #[test]
+    fn tool_install_inputs_gate_reads_the_linux_platforms_tools_in_the_form_of_platform_tables() {
+        let (decl, tree) = fixture();
+        let tabled = format!(
+            "[platform.linux]\nos = \"linux\"\n{}[platform.windows.tools.other]\ninstall = \"bash scripts/gone.sh\"\n",
+            decl.replace("[tools.", "[platform.linux.tools.")
+        );
+        let report = run(&tabled, &tree);
+        assert_eq!(report.code, 1);
+        let got: Vec<&str> = report.stderr.lines().map(str::trim_start).collect();
+        assert_eq!(got, FIXTURE_FINDINGS);
+        assert_eq!(
+            report.stdout,
+            "tool-install-inputs-gate: 6 tool(s) installed by a command, 5 finding(s)\n"
+        );
     }
 }

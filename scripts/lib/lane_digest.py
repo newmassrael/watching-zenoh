@@ -334,7 +334,7 @@ import doc_part_sources  # noqa: E402
 import row_table  # noqa: E402
 import jobs as wz_jobs  # noqa: E402  (the one count of every pool's workers)
 import tool_memory  # noqa: E402
-from wz_config import read_decl_toml  # noqa: E402
+from wz_config import bx_tools, read_decl_toml  # noqa: E402
 import git_tree  # noqa: E402
 from git_tree import Fixture, GitError, GitTree, git, glob_regex, in_scratch, repo_env, scratch_objects  # noqa: E402
 
@@ -6990,7 +6990,7 @@ _TOOL_TABLES: dict[str, dict[str, ToolTable] | None] = {}
 
 
 def _tool_tables(tree: GitTree) -> dict[str, ToolTable] | None:
-    """Each `[tools.<name>]` table of the tree's bx.toml, by name; None when bx.toml is a TOML the
+    """Each tool table of the tree's bx.toml (`wz_config.bx_tools`), by name; None when bx.toml is a TOML the
     floor's reader refuses, and every lane is then keyed by every table's text (`_lane_tools`)."""
     if tree.commit not in _TOOL_TABLES:
         try:
@@ -6999,7 +6999,7 @@ def _tool_tables(tree: GitTree) -> dict[str, ToolTable] | None:
             _TOOL_TABLES[tree.commit] = None
             return None
         out: dict[str, ToolTable] = {}
-        for name, table in sorted((doc.get("tools") or {}).items()):
+        for name, table in sorted(bx_tools(doc).items()):
             if not isinstance(table, dict):
                 continue
             path, pattern = table.get("version_file"), table.get("version_pattern")
@@ -7037,7 +7037,7 @@ def _lane_tools(tree: GitTree, lane: str, unit: dict, scripts: Iterable[str]) ->
     tables = _tool_tables(tree)
     if tables is None:
         bx = tree.text(BX_TOML) or ""
-        return {"*": _sha("\n".join(re.findall(r"(?ms)^\[tools\.[^\]]+\]\n.*?(?=^\[|\Z)", bx)))}
+        return {"*": _sha("\n".join(re.findall(r"(?ms)^\[(?:platform\.linux\.)?tools\.[^\]]+\]\n.*?(?=^\[|\Z)", bx)))}
     asked = set(unit.get("tools") or [])
     paths = list(scripts)
     return {name: {"table": t.table, "version": t.version} for name, t in tables.items()
@@ -8807,11 +8807,18 @@ def selftest() -> int:
         retold = step({BX_TOML: bx_text.replace('needed_by = ["gate.py"]', 'needed_by = ["gate.py"]\ncheck = "b"')})
         expect("another tool's table moves only the lanes that ask it",
                moved(retold, "G") and not moved(retold, "C") and not moved(retold, "W"))
-        noted_bx = step({BX_TOML: "# what the tools are\n" + bx_text.replace("[tools.beta]", "# beta\n[tools.beta]")
-                         .replace('needed_by = ["gate.py"]', 'needed_by = ["gate.py"]\ncheck = "b"')})
+        noted_bx_text = ("# what the tools are\n" + bx_text.replace("[tools.beta]", "# beta\n[tools.beta]")
+                         .replace('needed_by = ["gate.py"]', 'needed_by = ["gate.py"]\ncheck = "b"'))
+        noted_bx = step({BX_TOML: noted_bx_text})
         # Red if a comment in bx.toml is read as part of the table above it.
         expect("a comment in bx.toml moves no lane",
                not any(moved(noted_bx, lane) for lane in ("C", "G", "W")))
+        tabled_bx = step({BX_TOML: '[platform.linux]\nos = "linux"\n\n' + noted_bx_text.replace(
+            "[tools.", "[platform.linux.tools.")})
+        # Red if the tools are read only at the shorthand's top level: the form of platform tables would key no tool.
+        expect("the same tools written as the Linux platform's move no lane",
+               not any(moved(tabled_bx, lane) for lane in ("C", "G", "W")),
+               record(root, tabled_bx[1], "C", env_reader=reader)["env"]["tools"])
         refused_bx = step({BX_TOML: bx_text + "\nodd = 1.5\n"})
         # Red if a bx.toml the reader refuses keys a lane by no tool: a tool change would then move none.
         expect("a bx.toml the reader refuses keys every lane by all its tables",
