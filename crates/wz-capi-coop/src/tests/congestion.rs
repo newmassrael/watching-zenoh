@@ -15,22 +15,38 @@
 //! inside the other's wait, on the test's own thread, so the time each took is the session's
 //! clock and the interleaving is the script's.
 
+// The stack whose rooms the tests of a held session ask serves no test of a build that asks none.
+#[cfg(any(feature = "group", feature = "listen", feature = "tx-held-wait"))]
 use core::ptr::NonNull;
+#[cfg(any(feature = "group", feature = "listen", feature = "tx-held-wait"))]
 use std::sync::{Arc, Mutex};
 
+#[cfg(any(feature = "group", feature = "listen", feature = "tx-held-wait"))]
 use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
 
-#[cfg(not(wz_on_use))]
+#[cfg(all(
+    not(wz_on_use),
+    any(feature = "group", feature = "listen", feature = "tx-held-wait")
+))]
 use crate::arena::{AllocatorMemory, SessionArena};
-#[cfg(not(wz_on_use))]
+#[cfg(all(
+    not(wz_on_use),
+    any(feature = "group", feature = "listen", feature = "tx-held-wait")
+))]
 use crate::engine::RoomPlace;
+#[cfg(any(feature = "group", feature = "listen", feature = "tx-held-wait"))]
 use crate::engine::{LinkRooms, Room, RoomPlaces};
-#[cfg(not(wz_on_use))]
+#[cfg(all(
+    not(wz_on_use),
+    any(feature = "group", feature = "listen", feature = "tx-held-wait")
+))]
 use wz_session_core::bounded::Arena;
+#[cfg(any(feature = "group", feature = "listen", feature = "tx-held-wait"))]
 use wz_session_core::face_send::Holder;
 
 /// One face's handle in a test stack: the room it answers, as the test set it, and how long each
 /// ask of it was for.
+#[cfg(any(feature = "group", feature = "listen", feature = "tx-held-wait"))]
 struct Face {
     handle: usize,
     room: bool,
@@ -38,9 +54,11 @@ struct Face {
 }
 
 /// The waits of a test stack: its faces' handles.
+#[cfg(any(feature = "group", feature = "listen", feature = "tx-held-wait"))]
 #[derive(Clone, Default)]
 struct Answers(Arc<Mutex<Vec<Face>>>);
 
+#[cfg(any(feature = "group", feature = "listen", feature = "tx-held-wait"))]
 impl Answers {
     /// A face's handle, `handle`, whose room answers `room`.
     fn face(&self, handle: usize, room: bool) -> WaitOn {
@@ -64,6 +82,7 @@ impl Answers {
     }
 }
 
+#[cfg(any(feature = "group", feature = "listen", feature = "tx-held-wait"))]
 impl LinkWaits for Answers {
     type Wake = wz_runtime_coop::session_drive::StackWake;
 
@@ -86,7 +105,10 @@ impl LinkWaits for Answers {
 
 /// `count` places of the table of rooms lent from an arena the test leaks, as the open lends them
 /// where it lays them out.
-#[cfg(not(wz_on_use))]
+#[cfg(all(
+    not(wz_on_use),
+    any(feature = "group", feature = "listen", feature = "tx-held-wait")
+))]
 fn places(count: usize) -> RoomPlaces {
     let bytes =
         Arena::table_bytes::<Option<RoomPlace>>(count).expect("places the address space holds");
@@ -101,13 +123,17 @@ fn places(count: usize) -> RoomPlaces {
 
 /// `count` rows of the table of rooms, each place made at its face's first hold, as the open
 /// counts them where the tables take their memory on use.
-#[cfg(wz_on_use)]
+#[cfg(all(
+    wz_on_use,
+    any(feature = "group", feature = "listen", feature = "tx-held-wait")
+))]
 fn places(count: usize) -> RoomPlaces {
     RoomPlaces::counted(count).expect("the test allocator answers")
 }
 
 /// The rooms of a session over a stack whose waits are `answers`: four places, or the one of a
 /// build that takes no face beside its dial role's, which holds no more.
+#[cfg(any(feature = "group", feature = "listen", feature = "tx-held-wait"))]
 fn rooms(answers: &Answers) -> Box<LinkRooms<Answers>> {
     let places = places(crate::arena::MAX_FACE_SETS.min(4));
     let mut place = Box::<LinkRooms<Answers>>::new_uninit();
