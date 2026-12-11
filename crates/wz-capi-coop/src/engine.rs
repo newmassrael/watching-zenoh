@@ -6618,16 +6618,6 @@ fn refused_at(naming: &KeyNaming<'_>, why: Declined) -> DeclareRefusal {
     }
 }
 
-/// A declaration made ([`Session::declare_row`]): the entity, and what of its key step a write
-/// filter's caller reads: the declaration of its own key (the default for a key the caller
-/// named), whether the step took a hold of it, and the id the filter's entity took after it.
-struct RowMade {
-    declared: Declared<EntityRow>,
-    own: KeyexprRef,
-    handed: bool,
-    entity: EntityId,
-}
-
 /// Run `step` on the session's tables with what a key step of the session's own reads beside them:
 /// the ids a declaration may take, none a dictionary of shared key ids names, handed as one type,
 /// so the tables' key step is one body whichever caller asks it.
@@ -21112,7 +21102,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // write filter's order does not take into its row is let go of after the lock, as is a
         // token's key, which its row does not keep.
         mut unmade: Option<RowOrder<'_, Abi>>,
-    ) -> Result<RowMade, DeclareRefusal> {
+        // What the key step took, written where the caller keeps it, which hands it as a step
+        // that took nothing: whether it declared the key, which a refusal at a plan's write met
+        // first, and the declaration of its own key and the id a write filter's entity took after
+        // it, the caller's to read once the entity stands.
+        stepped: &mut KeyNamed,
+    ) -> Result<Declared<EntityRow>, DeclareRefusal> {
         // A close that has begun takes no new row, though the session is not marked closed until
         // the read task has stopped: the order goes back with the refusal, before anything of the
         // session is taken.
@@ -21136,10 +21131,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut matched = false;
         // The row the declaration was made in, which a refusal at a plan's write takes back.
         let mut made = None;
-        // What the key step took: whether it declared the key, which a refusal at a plan's write
-        // met first, and the declaration of its own key and the id a write filter's entity took
-        // after it, the caller's to read once the entity stands.
-        let mut stepped = KeyNamed::default();
         // The id of the session's own token this declares, told to its own liveliness subscribers
         // once the declaration stands, where the ABI tells them (`Self::hand_own_token`).
         #[cfg(feature = "liveliness-to-self")]
@@ -21342,7 +21333,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // tables' one declaration. Refused at either, what the step took is given back
                 // there and what the order handed is let go of after the lock.
                 let declared = match key_step(core, |tables, usable| {
-                    tables.declare(&ask, entity, make, &mut stepped, usable)
+                    tables.declare(&ask, entity, make, stepped, usable)
                 }) {
                     Ok(declared) => declared,
                     // A retired declaration a full table evicted on the way is retracted, and
@@ -21404,7 +21395,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // takes them with nothing to retract; the row goes as an undeclaration's does,
                     // nothing of the entity told, and the program's callback is let go of after
                     // the lock. Refused at the key where the declaration it refused was made now.
-                    tables_mut(&mut core.app).untell_named(&stepped, told);
+                    tables_mut(&mut core.app).untell_named(stepped, told);
                     if let Some(taken) = core.take_back_row(row, legs) {
                         refused = taken;
                     }
@@ -21509,12 +21500,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if counted {
             self.tell_matching(matched);
         }
-        Ok(RowMade {
-            declared,
-            own: stepped.own.unwrap_or_default(),
-            handed: stepped.handed,
-            entity: stepped.entity,
-        })
+        Ok(declared)
     }
 
     /// Declare a write filter on `filter`'s key, its entity limited to `links`: one row of the
@@ -21535,7 +21521,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             schema,
         } = filter;
         filter_built(plane, destination)?;
-        let made = self
+        let declared = self
             .declare_row(
                 keyexpr,
                 KeyNaming::given(None),
@@ -21548,12 +21534,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     destination,
                     schema,
                 }),
+                &mut KeyNamed::default(),
             )
             .map_err(declined)?;
         // The row is the filter's: its id is the handle's bits, as `Handle::to_word` makes it.
         Ok(Declared {
-            id: row_id_of(made.declared.id),
-            key: made.declared.key,
+            id: row_id_of(declared.id),
+            key: declared.key,
         })
     }
 
@@ -24144,15 +24131,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "liveliness")]
         let subscribed =
             (kind == ListenerKind::Tokens).then(|| ask.as_ref().is_some_and(|ask| ask.history()));
-        let declared = self
-            .declare_row(
-                keyexpr,
-                naming,
-                retract,
-                links,
-                Some(RowOrder::Entity { ask: &mut ask }),
-            )?
-            .declared;
+        let declared = self.declare_row(
+            keyexpr,
+            naming,
+            retract,
+            links,
+            Some(RowOrder::Entity { ask: &mut ask }),
+            &mut KeyNamed::default(),
+        )?;
         #[cfg(feature = "liveliness")]
         match (retract, subscribed) {
             (RetractAs::AsAnnounced, _) => {
@@ -24362,7 +24348,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )?;
         // A filter this build cannot keep is refused before its key is declared.
         filter_built(plane, destination).map_err(DeclareRefusal::Entity)?;
-        let made = self.declare_row(
+        let mut stepped = KeyNamed::default();
+        let declared = self.declare_row(
             keyexpr,
             naming,
             RetractAs::ById,
@@ -24374,9 +24361,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 destination,
                 schema,
             }),
+            &mut stepped,
         )?;
         // The row is the filter's: its id is the handle's bits, as `Handle::to_word` makes it.
-        let filter = row_id_of(made.declared.id);
+        let filter = row_id_of(declared.id);
         // A node the session cannot address refuses the entity, its filter, which took over the
         // key's hold, undeclared: nothing is left declared.
         if let Some(node) = node {
@@ -24387,11 +24375,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         Ok(wz_capi_port::DeclaredFiltered {
             filter,
-            entity: made.entity,
-            key: made.declared.key,
+            entity: stepped.entity,
+            key: declared.key,
             // Every write names the key as the filter's own declaration does, holding nothing:
             // the filter's row holds the declaration, which covers the whole key.
-            wire: wz_capi_port::OwnDeclaration::named(made.own, "", made.handed).wire(),
+            wire: wz_capi_port::OwnDeclaration::named(
+                stepped.own.unwrap_or_default(),
+                "",
+                stepped.handed,
+            )
+            .wire(),
         })
     }
 
