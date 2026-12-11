@@ -4967,12 +4967,13 @@
 "wz-runtime-coop:stream_link::tests::paced_window:::193715cc switchboard" = ""
 
 # A session over a stream link whose KeepAlive is lent none of the room a promise holds
-# (`room-promises`, with the session's KeepAlive, `transport-keepalive`).
-"wz-runtime-coop:stream_link::tests::session_room:::f2ee2476" = "wz-runtime-coop|hook|stream_link::tests::session_room::|"
-"wz-runtime-coop:stream_link::tests::session_room:::f2ee2476 held-sessions" = ""
-"wz-runtime-coop:stream_link::tests::session_room:::f2ee2476 room-promises" = ""
-"wz-runtime-coop:stream_link::tests::session_room:::f2ee2476 switchboard" = ""
-"wz-runtime-coop:stream_link::tests::session_room:::f2ee2476 transport-keepalive" = ""
+# (`room-promises`, with the session's KeepAlive, `transport-keepalive`). The one test by name:
+# the module's others read a session that builds its frames apart, which a promise's lend is not.
+"wz-runtime-coop:stream_link::tests::session_room::a_keep_alive_takes_none_of_the_room_a_promise_holds:f2ee2476" = "wz-runtime-coop|hook|stream_link::tests::session_room::a_keep_alive_takes_none_of_the_room_a_promise_holds|"
+"wz-runtime-coop:stream_link::tests::session_room::a_keep_alive_takes_none_of_the_room_a_promise_holds:f2ee2476 held-sessions" = ""
+"wz-runtime-coop:stream_link::tests::session_room::a_keep_alive_takes_none_of_the_room_a_promise_holds:f2ee2476 room-promises" = ""
+"wz-runtime-coop:stream_link::tests::session_room::a_keep_alive_takes_none_of_the_room_a_promise_holds:f2ee2476 switchboard" = ""
+"wz-runtime-coop:stream_link::tests::session_room::a_keep_alive_takes_none_of_the_room_a_promise_holds:f2ee2476 transport-keepalive" = ""
 "wz-runtime-coop:sync::face_place_tests:::8dc40fdd" = "wz-runtime-coop|hook|sync::face_place_tests::|"
 "wz-runtime-coop:sync::face_place_tests:::8dc40fdd alloc" = ""
 "wz-runtime-coop:sync::face_place_tests:::8dc40fdd session-unicast" = ""
