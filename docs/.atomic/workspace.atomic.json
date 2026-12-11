@@ -12456,6 +12456,32 @@
       "carry_forward_bullets": [
         "The package moves core-fm from the nightly result to unit runs and retires core-apalache."
       ]
+    },
+    "Round 5424": {
+      "decision_summary": "A link due is read from the word its step held, and each face dialled beside is dialled by one body the look starts.",
+      "changes_bullets": [
+        "fix(capi-coop): Keep a read pass's end out of the pass.",
+        "fix(runtime-coop): Keep a port's pacing out of the session's turn.",
+        "test(session-core): Pin who reads a link's due and when.",
+        "refactor(session-core): Read a link's due from the word its step held.",
+        "docs(size): Say how S1R-9 reads a link's due and register S1R-7.",
+        "test(capi-coop): Read the rows' dues once each face's step read its own.",
+        "fix(capi-coop): Inline a read pass's end into its one pass again.",
+        "refactor(capi-coop): Dial each face beside by one body the look starts.",
+        "docs(size): Say how S1R-7 dials each face beside by one body.",
+        "test(capi-coop): Hold an attach refused at its dial to its place.",
+        "test(capi-coop): Count a quiet poll bounded at nothing as no deadline.",
+        "test(capi-coop): Hold each quiet poll to a due word read after it."
+      ],
+      "verification_bullets": [
+        "listen_host 34 and 36 passed with the zero-bound poll held to the re-arms read; all 124 test modules by name 585 passed; clippy four forms; size vs 59befd912a nostd -460, pdef -947, api -1,173; MCU text and frt2 chain 6,080 equal; pc5 receive 4,034.5 to 3,962.1 Ir against zenoh-pico 4,042.6, put equal"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "S1R-8 (the session end through each face life) and the kept pass of pump follow."
+      ]
     }
   },
   "inventory_entries": {
