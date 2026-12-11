@@ -976,7 +976,16 @@ impl ByteBuf {
         if bytes.is_empty() {
             return Ok(());
         }
-        let brought = segments.map_or(0, ByteBuf::segments);
+        // The other's table of ends is read once, for its count here and its ends below: it lies in
+        // a block the other holds, apart from the one `reserve` leaves this payload.
+        let theirs = segments.and_then(ByteBuf::end_table);
+        let brought = match (theirs, segments) {
+            // SAFETY: the table's top word is the count of the ends it holds.
+            (Some(their_top), _) => unsafe { their_top.read() },
+            // A payload that keeps no end is one segment of all its bytes, or none of none.
+            (None, Some(other)) => usize::from(other.size() != 0),
+            (None, None) => 0,
+        };
         let had = self.ends();
         let close = segments.is_some() && !self.is_segmented() && self.size() != 0;
         self.reserve(bytes.len(), brought.saturating_add(usize::from(close)))?;
@@ -996,7 +1005,6 @@ impl ByteBuf {
         // The other's segments follow one another and its last ends at its last byte (a write
         // grows the last), so its bytes were written in one copy and each of its ends is moved up
         // by the bytes before them.
-        let theirs = other.end_table();
         // SAFETY: `reserve` left a block of the payload's own, of one holder, with the words of
         // `had` ends, of their count and of every end written here free at its top, above the
         // payload's bytes. The other's table, when it keeps one, holds `brought` ends in the
@@ -2833,7 +2841,7 @@ mod block_tests {
     /// they lie, and a writer it is appended to copies them as one segment of its own, after the
     /// writer's bytes or alone. CONTROL: the same bytes with a deleter are a block's. Turned red
     /// by `store_aliased_payload` taking a block for them, by a clone that copies them, or by
-    /// `ByteBuf::segments` reading the bit they stand by as segment ends.
+    /// `ByteBuf::segments` or a writer's append reading the bit they stand by as segment ends.
     #[test]
     fn a_payload_no_deleter_releases_holds_no_block_of_a_pool() {
         let text = c"standing";
