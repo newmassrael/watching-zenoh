@@ -60,10 +60,12 @@ times the lower end of the step's interval.
 
 Every figure a measurement read is on a board, with its baseline, its target and, while it falls short, its
 owner (GOALS, deploy/perf_goals.json): wz's figure and the reference's of one run, where and when it was read,
-a bound `at_most` of the board's figure, and the id of the recorded item that pays the gap, a step of the size
-register or an item of the goals file itself. A board whose gate judges by a table of its own names that table
-instead (`Board.goals`). `--check` refuses a goal that falls short and names no owner, or names one neither
-register has.
+a bound `at_most` of the board's figure, and the id of the recorded item that pays the gap: an open debt of
+the store's inventory (an entry of the open-debt register that is active) or a step of the size register that
+is not withdrawn (`owners_of`). A board whose gate judges by a table of its own names that table instead
+(`Board.goals`); its rows carry their owners there: a held row its debt, an engine swap's cell the debt its
+`loses` mark is filed under. `--check` refuses a goal or a row that falls short of its target (for a table,
+of a WIN: a tie is none) and names no owner, or names one neither register has.
 
 ## What is owed
 
@@ -123,8 +125,16 @@ REGISTER = "deploy/perf_landings.json"
 #: Each figure's baseline, target and the recorded item that pays its gap (module doc, Goals).
 GOALS = "deploy/perf_goals.json"
 GOALS_SCHEMA = "wz-perf-goals/1"
-#: The register whose steps an owner may name besides the goals' own items.
+#: The two registers an owner is named from: the size register's steps (one not withdrawn), and the open debts of
+#: the store's inventory (an entry of the open-debt register that is active).
 SIZE_REGISTER = "deploy/size_register.toml"
+STORE = "docs/.atomic/workspace.atomic.json"
+OPEN_DEBT_SOURCE = "open-debt register"
+#: The tables of held rows a board's own gate judges, each row `{"held": ..., "debt": ...}` (perf_matrix.py,
+#: mcu_speed.py, ap_matrix.py), the engine swaps' table, and the debt a row names before it is filed.
+HELD_TABLES = ("wz-pico-perf-ceiling/2", "wz-pico-perf-ceiling-mcu/1", "wz-ap-superiority/1")
+SWAP_TABLE = "wz-engine-swap-perf/2"
+UNFILED_DEBT = "debt-TBD"
 SCHEMA = "wz-perf-landings/1"
 RECEIPT_SCHEMA = "wz-perf-landing-reading/1"
 PAIR_SCHEMA = "wz-perf-landing-pair/1"
@@ -802,17 +812,15 @@ GOALS_ABOUT = ("Each figure a measurement read, on the board that reads it (scri
                "its baseline (wz's figure and the reference's of the same run, where and when it was read), its target "
                "(`at_most`, of the board's figure: a count for a count, the cost ratio wz over the reference for a "
                "ratio) and, while the baseline falls short of the target, the owner: the id of the recorded item that "
-               "pays the gap, a step of deploy/size_register.toml or an item of this file. docs/pico-perf-matrix.md "
-               "section 7.")
+               "pays the gap, an open debt of the store's inventory or a step of deploy/size_register.toml. "
+               "docs/pico-perf-matrix.md section 7.")
 GOAL_FIELDS = {"board": str, "row": str, "unit": str, "baseline": dict, "target": dict}
 BASELINE_NUMBERS = ("wz", "reference")
 BASELINE_TEXT = {"commit": str, "host": str, "date": str, "run": str}
-ITEM_STATUSES = ("not-started", "branch", "landed", "withdrawn")
 
 
-def render_goals(items: list[dict], goals: list[dict]) -> str:
+def render_goals(goals: list[dict]) -> str:
     return json.dumps({"about": GOALS_ABOUT, "schema": GOALS_SCHEMA,
-                       "items": sorted(items, key=lambda item: item["id"]),
                        "goals": sorted(goals, key=lambda goal: (goal["board"], goal["row"]))},
                       indent=2, ensure_ascii=False) + "\n"
 
@@ -827,45 +835,104 @@ def goal_figure(board: Board, goal: dict) -> float:
 
 
 def step_ids(text: str) -> set[str]:
-    """The ids of the [[step]] tables of the size register."""
-    out, table = set(), ""
+    """The ids of the [[step]] tables of the size register that are not withdrawn: a step given up pays nothing."""
+    steps: list[dict[str, str]] = []
+    table = ""
     for line in text.splitlines():
         if line.startswith("["):
             table = line.strip()
+            if table == "[[step]]":
+                steps.append({})
         elif table == "[[step]]":
-            got = re.match(r'^id = "([^"]+)"', line)
+            got = re.match(r'^(id|status) = "([^"]+)"', line)
             if got:
-                out.add(got.group(1))
+                steps[-1].setdefault(got.group(1), got.group(2))
+    return {step["id"] for step in steps if "id" in step and step.get("status") != "withdrawn"}
+
+
+def open_debts(text: str) -> set[str]:
+    """The ids of the store's open debts: each entry of its inventory the open-debt register filed that is active."""
+    doc = json.loads(text)
+    entries = doc.get("inventory_entries") if isinstance(doc, dict) else None
+    if not isinstance(entries, dict):
+        raise ValueError("the store has no inventory")
+    return {key for key, entry in entries.items()
+            if isinstance(entry, dict) and entry.get("status") == "active"
+            and str(entry.get("source", "")).startswith(OPEN_DEBT_SOURCE)}
+
+
+def owners_of(root: Path) -> set[str]:
+    """Every id an owner may name: the size register's steps and the store's open debts."""
+    return (step_ids((root / SIZE_REGISTER).read_text(encoding="utf-8"))
+            | open_debts((root / STORE).read_text(encoding="utf-8")))
+
+
+def short_rows(text: str) -> list[tuple[str, str | None]]:
+    """The rows of a board's own table that fall short of a WIN, each with the owner it names (None for none). A
+    held row (`HELD_TABLES`) is short when a run filled it and it is no lock, a cell the reference lost every
+    repetition of and a shortfall of 0 aside, and is owned by its debt (`debt-TBD` is none yet). A measured cell
+    of an engine swap is short when the whole interval of the cooperative engine's cost is not below 1 (a tie is
+    no win), and is owned by the debt its `loses` mark is filed under. A table of another schema is refused."""
+    doc = json.loads(text)
+    schema = doc.get("schema") if isinstance(doc, dict) else None
+    out: list[tuple[str, str | None]] = []
+    if schema in HELD_TABLES:
+        for key, row in doc["rows"].items():
+            held = row.get("held") if isinstance(row, dict) else None
+            if (not isinstance(held, dict) or held.get("locked") is True or "reference_lost" in held
+                    or held.get("shortfall_at_most") == 0):
+                continue
+            debt = row.get("debt")
+            out.append((key, debt if isinstance(debt, str) and debt != UNFILED_DEBT else None))
+    elif schema == SWAP_TABLE:
+        for swap, spec in doc["swaps"].items():
+            for cell, row in spec["cells"].items():
+                interval = row.get("interval")
+                if not interval:
+                    continue
+                lo, hi = float(interval[0]), float(interval[1])
+                if row.get("better") == "higher":
+                    lo, hi = 1 / hi, 1 / lo
+                if hi < 1:
+                    continue
+                mark = row.get("loses")
+                out.append((f"{swap}/{cell}", mark.get("paid_by") if isinstance(mark, dict) else None))
+    else:
+        raise ValueError(f"schema {schema} is no table of held rows and no engine swaps' table")
     return out
 
 
-def parse_goals(text: str, steps: set[str], table: dict[str, Board] | None = None) -> tuple[list[dict] | None,
-                                                                                                list[str]]:
+def owner_findings(name: str, text: str, owners: set[str]) -> list[str]:
+    """What is wrong with the owners of the short rows of the table `name`: a row that names none, and an owner
+    that is no open debt of the store and no step of the size register, one line an owner with its rows counted."""
+    try:
+        short = short_rows(text)
+    except (ValueError, KeyError, TypeError, AttributeError) as why:
+        return [f"{name}: its short rows cannot be read: {why}"]
+    found = [f"{name}: {key} falls short of a WIN and names no owner" for key, owner in short if owner is None]
+    stray: dict[str, list[str]] = {}
+    for key, owner in short:
+        if owner is not None and owner not in owners:
+            stray.setdefault(owner, []).append(key)
+    found += [f"{name}: {len(keys)} short row(s) ({keys[0]}{', ...' if len(keys) > 1 else ''}) name {owner}, which "
+              f"is no open debt of {STORE} and no step of {SIZE_REGISTER}" for owner, keys in sorted(stray.items())]
+    return found
+
+
+def parse_goals(text: str, owners: set[str], table: dict[str, Board] | None = None) -> tuple[list[dict] | None,
+                                                                                                 list[str]]:
     """The goals of the goals file, and what is wrong with it: a goal of a board whose goals are elsewhere, a
     baseline without its two figures or a target without its bound, one figure twice, and a goal whose baseline
-    falls short of its target that names no owner, or one no step of the size register (`steps`) and no item of
-    the file has."""
+    falls short of its target that names no owner, or one that is no id of `owners` (`owners_of`)."""
     boards = BOARDS if table is None else table
     try:
         doc = json.loads(text)
     except ValueError as why:
         return None, [f"not JSON: {why}"]
-    if not isinstance(doc, dict) or doc.get("schema") != GOALS_SCHEMA or not isinstance(doc.get("items"), list) \
-            or not isinstance(doc.get("goals"), list):
-        return None, [f"not goals of schema {GOALS_SCHEMA} with a list of items and of goals"]
+    if not isinstance(doc, dict) or doc.get("schema") != GOALS_SCHEMA or not isinstance(doc.get("goals"), list) \
+            or set(doc) != {"about", "schema", "goals"}:
+        return None, [f"not goals of schema {GOALS_SCHEMA}: an about, the schema and a list of goals"]
     found: list[str] = []
-    items: set[str] = set()
-    for at, item in enumerate(doc["items"]):
-        where = f"items[{at}]"
-        if not isinstance(item, dict) or set(item) - {"id", "title", "design", "status"} \
-                or not all(isinstance(item.get(k), str) and item[k].strip() for k in ("id", "title", "status")):
-            found.append(f"{where}: an item has an id, a title and a status, and a design at most besides")
-            continue
-        if item["status"] not in ITEM_STATUSES:
-            found.append(f"{where}: status {item['status']} is none of {', '.join(ITEM_STATUSES)}")
-        if item["id"] in items or item["id"] in steps:
-            found.append(f"{where}: the id {item['id']} is named twice (here, or as a step of {SIZE_REGISTER})")
-        items.add(item["id"])
     seen: set[tuple[str, str]] = set()
     for at, goal in enumerate(doc["goals"]):
         where = f"goals[{at}]"
@@ -900,8 +967,8 @@ def parse_goals(text: str, steps: set[str], table: dict[str, Board] | None = Non
             found.append(f"{where}: better is lower or higher, and a count is better lower")
         owner = goal.get("owner")
         short = goal_figure(board, goal) > bound
-        if owner is not None and (not isinstance(owner, str) or owner not in items | steps):
-            found.append(f"{where}: its owner {owner} is no step of {SIZE_REGISTER} and no item of {GOALS}")
+        if owner is not None and (not isinstance(owner, str) or owner not in owners):
+            found.append(f"{where}: its owner {owner} is no open debt of {STORE} and no step of {SIZE_REGISTER}")
         elif short and owner is None:
             found.append(f"{where}: {goal['board']} {goal['row']} is {goal_figure(board, goal):g} against a target "
                          f"of {bound:g} and names no owner")
@@ -909,8 +976,8 @@ def parse_goals(text: str, steps: set[str], table: dict[str, Board] | None = Non
         if mark in seen:
             found.append(f"{where}: {'/'.join(mark)} twice")
         seen.add(mark)
-    if not found and render_goals(doc["items"], doc["goals"]) != text:
-        found.append("not written as perf_landings.py writes it (sorted items and goals, the about, indent 2)")
+    if not found and render_goals(doc["goals"]) != text:
+        found.append("not written as perf_landings.py writes it (sorted goals, the about, indent 2)")
     return (doc["goals"] if not found else None), found
 
 
@@ -1339,14 +1406,21 @@ def bx_checks(text: str) -> set[str]:
 def check(root: Path) -> list[str]:
     """The committed register reads, every board's command is declared in bx.toml unless the board names its
     gap (a paired board's check set, with the units `--pair-units` prints), each board reads one commit's run or
-    a pair's, every instrument file of a board is in the tree, every board's goals are, and the goals file reads
-    (`parse_goals`)."""
+    a pair's, every instrument file of a board is in the tree, every board's goals are, the goals file reads
+    (`parse_goals`), and every row of a board's own table that falls short of a WIN names an owner of
+    `owners_of` (`owner_findings`)."""
     _, found = parse_register((root / REGISTER).read_text(encoding="utf-8"))
     text = (root / "bx.toml").read_text(encoding="utf-8")
     declared, sets = bx_commands(text), bx_checks(text)
-    _, said = parse_goals((root / GOALS).read_text(encoding="utf-8"),
-                          step_ids((root / SIZE_REGISTER).read_text(encoding="utf-8")))
+    try:
+        owners = owners_of(root)
+    except (OSError, ValueError) as why:
+        return [*found, f"the owners cannot be read ({SIZE_REGISTER}, {STORE}): {why}"]
+    _, said = parse_goals((root / GOALS).read_text(encoding="utf-8"), owners)
     found += [f"{GOALS}: {line}" for line in said]
+    for name in sorted({board.goals for board in BOARDS.values()} - {GOALS}):
+        if (root / name).is_file():
+            found += owner_findings(name, (root / name).read_text(encoding="utf-8"), owners)
     for board in BOARDS.values():
         if not (root / board.goals).is_file():
             found.append(f"{board.name}: its goals {board.goals} are not in the tree")
@@ -1621,46 +1695,95 @@ def selftest() -> int:
         gboards = {"r": Board("r", RATIO, "c", read_swap, (), sampled=True),
                    "n": Board("n", COUNT, "c", read_swap, (), sampled=False),
                    "t": Board("t", RATIO, "c", read_swap, (), sampled=True, goals="deploy/table.json")}
-        gitem = {"id": "it-1", "title": "a gap paid", "status": "not-started"}
-        short = {"board": "r", "row": "lat", "unit": "us", "owner": "it-1",
+        short = {"board": "r", "row": "lat", "unit": "us", "owner": "debt-gap",
                  "baseline": {"wz": 200, "reference": 100, "host": "h", "date": "2026-12-11"},
                  "target": {"at_most": 1.0}}
         met = {"board": "n", "row": "put/op", "unit": "Ir",
                "baseline": {"wz": 90, "reference": 100, "commit": "c" * 10, "date": "2026-12-11"},
                "target": {"at_most": 100}}
 
-        def goals_said(items: list[dict], goals: list[dict], text: str | None = None) -> list[str]:
-            return parse_goals(text if text is not None else render_goals(items, goals), {"S3-1c"}, gboards)[1]
+        def goals_said(goals: list[dict], text: str | None = None) -> list[str]:
+            return parse_goals(text if text is not None else render_goals(goals), {"S3-1c", "debt-gap"}, gboards)[1]
 
         expect("goals as written read, a gap with its owner and a figure that meets its target with none",
-               goals_said([gitem], [short, met]) == [] and goals_said([], [{**short, "owner": "S3-1c"}]) == [],
-               goals_said([gitem], [short, met]))
+               goals_said([short, met]) == [] and goals_said([{**short, "owner": "S3-1c"}]) == [],
+               goals_said([short, met]))
         expect("a goal short of its target with no owner, or an owner no register has, is refused",
-               any("names no owner" in f for f in goals_said([gitem], [{k: v for k, v in short.items()
-                                                                        if k != "owner"}]))
-               and any("no step" in f for f in goals_said([gitem], [{**short, "owner": "gone"}])))
+               any("names no owner" in f for f in goals_said([{k: v for k, v in short.items() if k != "owner"}]))
+               and any("no open debt" in f for f in goals_said([{**short, "owner": "gone"}])))
         expect("a count is held to its own figure, a ratio to wz's cost over the reference, turned over when "
                "better higher",
                goal_figure(gboards["n"], met) == 90.0 and goal_figure(gboards["r"], short) == 2.0
                and goal_figure(gboards["r"], {**short, "better": "higher"}) == 0.5
-               and any("names no owner" in f for f in goals_said([], [{**met, "target": {"at_most": 80}}])))
+               and any("names no owner" in f for f in goals_said([{**met, "target": {"at_most": 80}}])))
         expect("a goal of a board whose goals are another table's, of no board, or twice is refused",
-               any("deploy/table.json" in f for f in goals_said([gitem], [{**short, "board": "t"}]))
-               and any("no board" in f for f in goals_said([gitem], [{**short, "board": "z"}]))
-               and any("twice" in f for f in goals_said([gitem], [short, dict(short)])))
+               any("deploy/table.json" in f for f in goals_said([{**short, "board": "t"}]))
+               and any("no board" in f for f in goals_said([{**short, "board": "z"}]))
+               and any("twice" in f for f in goals_said([short, dict(short)])))
         expect("a baseline without its date or its two figures, a target of another bound, a field no goal has, "
-               "and an item named as a step are refused",
-               goals_said([gitem], [{**short, "baseline": {"wz": 2, "reference": 1}}]) != []
-               and goals_said([gitem], [{**short, "baseline": {**short["baseline"], "reference": 0}}]) != []
-               and goals_said([gitem], [{**short, "target": {"ratio": 1.0}}]) != []
-               and goals_said([gitem], [{**short, "note": "x"}]) != []
-               and goals_said([{**gitem, "id": "S3-1c"}], [{**short, "owner": "S3-1c"}]) != []
-               and goals_said([{**gitem, "status": "done"}], [short]) != [])
+               "and a file with more than its goals are refused",
+               goals_said([{**short, "baseline": {"wz": 2, "reference": 1}}]) != []
+               and goals_said([{**short, "baseline": {**short["baseline"], "reference": 0}}]) != []
+               and goals_said([{**short, "target": {"ratio": 1.0}}]) != []
+               and goals_said([{**short, "note": "x"}]) != []
+               and goals_said([], json.dumps({**json.loads(render_goals([])), "items": []})) != [])
         expect("goals not as written are refused",
-               goals_said([], [], render_goals([], []).replace("\n  ", "\n ")) != [])
-        expect("the steps of the size register are its [[step]] tables' ids",
-               step_ids('[[family]]\nid = "f"\n\n[[step]]\nid = "S1"\ntitle = "x"\n\n[[row]]\nid = "r"\n')
-               == {"S1"})
+               goals_said([], render_goals([]).replace("\n  ", "\n ")) != [])
+        expect("the steps of the size register are its [[step]] tables' ids, a withdrawn step aside",
+               step_ids('[[family]]\nid = "f"\n\n[[step]]\nid = "S1"\ntitle = "x"\n\n[[row]]\nid = "r"\n'
+                        '\n[[step]]\nid = "S2"\nstatus = "withdrawn"\n\n[[step]]\nid = "S3"\nstatus = "branch"\n')
+               == {"S1", "S3"})
+        def refuses(call: Callable[[], object]) -> bool:
+            try:
+                call()
+            except ValueError:
+                return True
+            return False
+
+        expect("the open debts are the store's inventory entries of the open-debt register that are active",
+               open_debts(json.dumps({"inventory_entries": {
+                   "debt-a": {"status": "active", "source": OPEN_DEBT_SOURCE},
+                   "debt-b": {"status": "deprecated", "source": OPEN_DEBT_SOURCE},
+                   "debt-c": {"status": "active", "source": f"{OPEN_DEBT_SOURCE}, carry axis"},
+                   "access-acl": {"status": "active", "source": "zenoh-acl plugin"}}})) == {"debt-a", "debt-c"}
+               and refuses(lambda: open_debts("{}")))
+
+        # The owners of a board's own table: every row short of a WIN names one an owner register has.
+        def held_table(rows: dict, schema: str = HELD_TABLES[0]) -> str:
+            return json.dumps({"schema": schema, "rows": rows})
+
+        held = held_table({"a": {"held": {"ratio_at_most": 1.2}, "debt": "debt-gap"},
+                           "b": {"held": {"locked": True}, "debt": None},
+                           "c": {"held": None, "debt": None},
+                           "d": {"held": {"reference_lost": "why"}, "debt": "debt-gap"},
+                           "e": {"held": {"shortfall_at_most": 0}, "debt": None},
+                           "f": {"held": {"shortfall_at_most": 2}, "debt": UNFILED_DEBT},
+                           "g": {"held": {"ratio_at_most": 1.1}, "debt": "debt-gone"}})
+        expect("a held row a run filled that is no lock is short, owned by its debt; a lock, a row not filled, a cell "
+               "the reference lost and a shortfall of 0 are not; debt-TBD names no owner",
+               short_rows(held) == [("a", "debt-gap"), ("f", None), ("g", "debt-gone")], short_rows(held))
+        expect("a short row with no owner, and an owner no register has, are found, one line an owner",
+               owner_findings("t.json", held, {"debt-gap"})
+               == ["t.json: f falls short of a WIN and names no owner",
+                   "t.json: 1 short row(s) (g) name debt-gone, which is no open debt of "
+                   f"{STORE} and no step of {SIZE_REGISTER}"]
+               and owner_findings("t.json", held_table({"a": {"held": {"ratio_at_most": 1.2}, "debt": "S2-4"}},
+                                                       HELD_TABLES[2]), {"S2-4"}) == [],
+               owner_findings("t.json", held, {"debt-gap"}))
+
+        def swap_cell(interval: list | None, better: str = "lower", **mark: str) -> dict:
+            return {"better": better, "interval": interval, **({"loses": mark} if mark else {})}
+
+        swaps = json.dumps({"schema": SWAP_TABLE, "swaps": {"s": {"cells": {
+            "won": swap_cell([0.8, 0.9]), "won-higher": swap_cell([1.1, 1.2], "higher"),
+            "tie": swap_cell([0.963, 1.0]), "lost-higher": swap_cell([0.8, 0.9], "higher", why="w", paid_by="debt-gap"),
+            "unread": swap_cell(None)}}}})
+        expect("an engine swap's measured cell not won (a tie included) is short, owned by its mark's debt; a cell won, "
+               "either way better, or not measured is not",
+               short_rows(swaps) == [("s/tie", None), ("s/lost-higher", "debt-gap")], short_rows(swaps))
+        expect("a table of another schema is found, not read as having no short row",
+               refuses(lambda: short_rows(json.dumps({"schema": "x", "rows": {}})))
+               and owner_findings("x.json", json.dumps({"schema": "x"}), set()) != [])
 
         # A run kept: its log and the files bx brought back, read on this machine.
         log = base / "logs/run.log"

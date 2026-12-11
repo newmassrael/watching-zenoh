@@ -232,9 +232,13 @@ the reference's for a figure better when lower, the reference's over wz's for on
 below 1 is wz ahead in every row. The ratio of the medians of the measured repetitions, with its bootstrap
 95% interval (kit_compare.bootstrap_ratio), and the verdict of decision D1 of docs/upstream-parity.md:
 WIN when the whole interval is below 1, LOSS when above, TIE otherwise. A row of the pair's table is
-`{"locked": true}` (WIN only), `{"ratio_at_most": R}` (the upper end of the interval at most R, times
-one plus the table's tolerance), `{"reference_lost": WHY}` (the reference lost every repetition, so the
-cell has no ratio), or null (not filled: a failure that prints the row the run sets). A cell with no row
+`{"held": H, "debt": D}`. H is `{"locked": true}` (WIN only), `{"ratio_at_most": R}` (the upper end of
+the interval at most R, times one plus the table's tolerance), `{"reference_lost": WHY}` (the reference
+lost every repetition, so the cell has no ratio), or null (not filled: a failure that prints the row the
+run sets). D is the debt a filled row that is no lock is filed under (decision D5), debt-<id> of the
+store's inventory, which scripts/lib/perf_landings.py --check holds to be an open one; a lock and a row not
+filled name none. A table of W over P names the debt the rows `record` writes are filed under (`debt`);
+one of W over X lives outside the repository and may leave every debt null. A cell with no row
 fails: the population cannot grow without one. A WIN on a ratcheted row prints the edit that locks it, a
 reading under the ratchet the tighter value, and the cells that are not WIN print as the debts, largest
 ratio first (decision D10).
@@ -2037,7 +2041,10 @@ DEFAULT_PLATFORM = "linux"
 #: 0.48 and 0.55% (docs/c-abi-migration/win-p99.md section 2).
 WINDOWS_FOREIGN_LIMIT = 0.002
 FOREIGN_LIMITS = {"linux": FOREIGN_LIMIT, "windows-x64": WINDOWS_FOREIGN_LIMIT, "windows-x86": WINDOWS_FOREIGN_LIMIT}
-TABLE_SCHEMA = "wz-pico-perf-ceiling/1"
+TABLE_SCHEMA = "wz-pico-perf-ceiling/2"
+#: An open debt of the store's inventory, by its id: what a filled row of a table that is no lock is filed under
+#: (decision D5), and a table's own `debt`, the one `record` files the rows it writes under.
+DEBT_ID = re.compile(r"debt-[a-z0-9][a-z0-9-]*")
 #: The engines arm W is built on, as `wz_config.PICO_ENGINES` names them: a run records the one it measured
 #: and a table the one its rows were filled from, and the gate refuses a run against another engine's rows.
 ENGINES = ("coop",)
@@ -2273,8 +2280,27 @@ def row_error(value: object) -> str | None:
     return None
 
 
+def entry_error(value: object, owed: bool) -> str | None:
+    """Why one row of a table is malformed, or None: `{"held": <a row of the four shapes>, "debt": <a debt id or
+    null>}`, a lock or a row not filled with no debt. A filled row that is no lock of a table of W over P
+    (`owed`) names its debt."""
+    if not isinstance(value, dict) or set(value) != {"held", "debt"}:
+        return f'a row is {{"held": ..., "debt": ...}} and nothing else, not {json.dumps(value)}'
+    held, debt = value["held"], value["debt"]
+    error = row_error(held)
+    if error:
+        return error
+    if debt is not None and not (isinstance(debt, str) and DEBT_ID.fullmatch(debt)):
+        return "a row's debt is debt-<id> of the store's inventory, or null"
+    if debt is not None and (held is None or held.get("locked") is True):
+        return "a lock, or a row not filled, is filed under no debt"
+    if owed and held is not None and held.get("locked") is not True and debt is None:
+        return "a filled row that is no lock names the debt it is filed under (decision D5)"
+    return None
+
+
 def parse_table(text: str, pair: str) -> tuple[dict, float]:
-    """The rows and the tolerance of a table of `pair` (W/P or W/X)."""
+    """The held rows (each key's `held`) and the tolerance of a table of `pair` (W/P or W/X)."""
     try:
         doc = json.loads(text, object_pairs_hook=refuse_duplicates)
     except ValueError as error:
@@ -2286,6 +2312,11 @@ def parse_table(text: str, pair: str) -> tuple[dict, float]:
     tolerance = doc.get("tolerance")
     if isinstance(tolerance, bool) or not isinstance(tolerance, (int, float)) or not 0 <= tolerance < 1:
         raise Refused("`tolerance` is a number from 0 up to, not including, 1")
+    owed = pair == PAIR_NAMES["P"]
+    debt = doc.get("debt")
+    if (owed or debt is not None) and not (isinstance(debt, str) and DEBT_ID.fullmatch(debt)):
+        raise Refused("`debt` is debt-<id> of the store's inventory, the debt the rows `record` writes are filed "
+                      "under when they are no lock; a table of W over P names one")
     rows = doc.get("rows")
     if not isinstance(rows, dict):
         raise Refused("`rows` is an object of row keys")
@@ -2293,10 +2324,10 @@ def parse_table(text: str, pair: str) -> tuple[dict, float]:
         parts = key.split("/")
         if len(parts) != 5 or parts[1] not in ("off", "on") or not parts[3].isdigit():
             raise Refused(f"{key} is not <transport>/<off|on>/<workload>/<size>/<figure>")
-        error = row_error(value)
+        error = entry_error(value, owed)
         if error:
             raise Refused(f"{key}: {error}")
-    return rows, float(tolerance)
+    return {key: value["held"] for key, value in rows.items()}, float(tolerance)
 
 
 def table_engine(text: str) -> str | None:
@@ -2548,8 +2579,10 @@ def repository_roots() -> list[pathlib.Path]:
 
 def table_document(pair: str, rows: dict, tolerance: float, engine: str, platform: str, stdlib: str,
                    preset: str | None) -> str:
+    """A whole table of W over X from its held rows: it lives outside the repository, so no row names a debt."""
     return json.dumps({"schema": TABLE_SCHEMA, "pair": pair, "engine": engine, "platform": platform,
-                       "stdlib": stdlib, "preset": preset, "tolerance": tolerance, "rows": rows}, indent=1)
+                       "stdlib": stdlib, "preset": preset, "tolerance": tolerance,
+                       "rows": {key: {"held": held, "debt": None} for key, held in rows.items()}}, indent=1)
 
 
 def print_pair(pair: str, table: str, tolerance: float | None, judged: list[Judged],
@@ -2668,7 +2701,8 @@ def tightens(old: dict | None, new: dict) -> bool:
 def recorded_table(text: str, doc: dict) -> tuple[str, list[str], int]:
     """The table `text` with the rows the reading `doc` sets written (`judge`'s edits: a row not filled filled,
     a WIN locked, a ratchet read under tightened, a cell the reference lost and now measures given its ratio),
-    the keys written, and how many of the table's rows the run failed, which are left as they were. A reading of
+    the keys written, and how many of the table's rows the run failed, which are left as they were. A row written
+    that is no lock keeps the debt it was filed under, or is filed under the table's `debt`. A reading of
     another platform, engine, standard library or build than the table's, of a tree with changes or one that names
     no commit, or one that would loosen a row, is refused; a cell the table has no row for is not written, since
     the rows are the default matrix's. The table says which run wrote how many rows (`filled`)."""
@@ -2694,7 +2728,9 @@ def recorded_table(text: str, doc: dict) -> tuple[str, list[str], int]:
     if not edits:
         return text, [], failed
     table = json.loads(text)
-    table["rows"].update(edits)
+    for key, held in edits.items():
+        filed = table["rows"][key]["debt"] or table.get("debt")
+        table["rows"][key] = {"held": held, "debt": None if held.get("locked") is True else filed}
     table.setdefault("filled", []).append({"tree": tree, "started": run.get("started"), "host": run.get("host"),
                                            "rows": len(edits)})
     return json.dumps(table, indent=2, ensure_ascii=False) + "\n", sorted(edits, key=key_order), failed
@@ -4138,8 +4174,13 @@ def cmd_selftest() -> int:
     expect("a value rounds up to three decimals for its ratchet", ceil3(0.9301) == 0.931 and ceil3(0.93) == 0.93)
 
     def table(rows, pair="W/P", tolerance=0.05, schema=TABLE_SCHEMA, engine="coop", platform=None, stdlib="std",
-              preset=PRESETS[0]):
-        doc = {"schema": schema, "pair": pair, "tolerance": tolerance, "rows": rows}
+              preset=PRESETS[0], debt="debt-x"):
+        # Each held row in the table's shape: a filled row that is no lock filed under `debt`, the rest under none.
+        doc = {"schema": schema, "pair": pair, "tolerance": tolerance,
+               "rows": {key: {"held": held, "debt": None if not isinstance(held, dict) or held.get("locked") is True
+                              else debt} for key, held in rows.items()}}
+        if debt is not None:
+            doc["debt"] = debt
         if preset is not None:
             doc["preset"] = preset
         if engine is not None:
@@ -4173,6 +4214,26 @@ def cmd_selftest() -> int:
                                                       {"ratio_at_most": True}, {"reference_lost": " "},
                                                       {"locked": True, "ratio_at_most": 1.0}, {"ceiling": 1.0}, 1.0)))
     expect("a key that is not a cell's is refused", refused(table({"tcp/rtt/8/rtt_p50_us": None})))
+
+    def owed(rows: dict, debt: str | None = "debt-x", pair: str = "W/P") -> bool:
+        return refused(json.dumps({"schema": TABLE_SCHEMA, "pair": pair, "tolerance": 0.05, "rows": rows,
+                                   **({} if debt is None else {"debt": debt})}), pair)
+
+    expect("a row is a held row with its debt: a filled row that is no lock of W over P names one, a lock and a "
+           "row not filled none, and a debt is debt-<id>",
+           not owed({rate: {"held": {"ratio_at_most": 1.25}, "debt": "debt-x"}, p50: {"held": None, "debt": None}})
+           and owed({rate: {"ratio_at_most": 1.25}})
+           and owed({rate: {"held": {"ratio_at_most": 1.25}, "debt": None}})
+           and owed({rate: {"held": {"reference_lost": "why"}, "debt": None}})
+           and owed({rate: {"held": {"ratio_at_most": 1.25}, "debt": "later"}})
+           and owed({p50: {"held": {"locked": True}, "debt": "debt-x"}})
+           and owed({p50: {"held": None, "debt": "debt-x"}})
+           and owed({rate: {"held": {"ratio_at_most": 1.25}, "debt": "debt-x", "note": "x"}}))
+    expect("a table of W over P names the debt its written rows are filed under; one of W over X may name none and "
+           "leave a ratchet's debt null",
+           owed({}, debt=None) and owed({}, debt="later")
+           and not owed({rate: {"held": {"ratio_at_most": 1.25}, "debt": None}}, debt=None, pair="W/X")
+           and parse_table(table(good), "W/P")[0] == good)
     expect("the default population of W over P holds tcp and multicast whatever arm W's build, of W over X udp "
            "too when arm W listens on udp/",
            len(population("P", preset_absent)) == 2 * 2 * 3 * 7
@@ -4853,10 +4914,19 @@ def cmd_selftest() -> int:
     written_text, written, failed = recorded_table(table_text, reading_doc())
     after = json.loads(written_text)
     expect("a reading fills a null row, locks a WIN, tightens a ratchet it reads under, and leaves a row it failed, a "
-           "lock and a row it could not read as they were",
-           after["rows"] == {wk[0]: {"locked": True}, wk[1]: {"ratio_at_most": 1.4}, wk[2]: {"ratio_at_most": 1.4},
-                             wk[3]: {"ratio_at_most": 1.2}, wk[4]: {"locked": True}, wk[5]: {"ratio_at_most": 1.5}}
+           "lock and a row it could not read as they were; a written row that is no lock is filed under a debt",
+           after["rows"] == json.loads(table(
+               {wk[0]: {"locked": True}, wk[1]: {"ratio_at_most": 1.4}, wk[2]: {"ratio_at_most": 1.4},
+                wk[3]: {"ratio_at_most": 1.2}, wk[4]: {"locked": True}, wk[5]: {"ratio_at_most": 1.5}},
+               stdlib="nostd"))["rows"]
            and written == [wk[0], wk[1], wk[2]] and failed == 1, (after["rows"], written, failed))
+    kept_text, _, _ = recorded_table(json.dumps(dict(json.loads(table_text), rows=dict(
+        json.loads(table_text)["rows"], **{wk[2]: {"held": {"ratio_at_most": 1.6}, "debt": "debt-kept"}}))),
+        reading_doc())
+    expect("a ratchet tightened keeps the debt it was filed under; a null row filled takes the table's",
+           json.loads(kept_text)["rows"][wk[2]] == {"held": {"ratio_at_most": 1.4}, "debt": "debt-kept"}
+           and json.loads(kept_text)["rows"][wk[1]] == {"held": {"ratio_at_most": 1.4}, "debt": "debt-x"},
+           json.loads(kept_text)["rows"])
     expect("a written table says which run wrote how many rows, and keeps the rest of the table",
            after.get("filled") == [{"tree": "a" * 40, "started": "2026-12-09T00:00:00Z", "host": "h", "rows": 3}]
            and {k: v for k, v in after.items() if k not in ("rows", "filled")}

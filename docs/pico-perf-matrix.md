@@ -550,12 +550,16 @@ repetition of wz fails the cell's rows: what wz could not do once is a defect, n
 measured repetitions of either arm give no interval, and the row is not measured. A reference that lost
 every repetition leaves the cell without a ratio.
 
-**The table.** A JSON object: `schema` `wz-pico-perf-ceiling/1`, `pair` (`W/P` or `W/X`), `engine` (the
+**The table.** A JSON object: `schema` `wz-pico-perf-ceiling/2`, `pair` (`W/P` or `W/X`), `engine` (the
 engine arm W was built on when the rows were filled; required of the W over P table, and a run of
 another engine is refused against it), `stdlib` (the standard library arm W was built with, `std` or
 `nostd`; required of the W over P table alike, and a run of the other form is refused against it), `preset`
 (the build arm W was compared as, `zenoh-pico`; required of the W over P table alike, and a run of another
-build is refused against it), `tolerance`, and `rows`, one per row key, each of four shapes:
+build is refused against it), `debt` (the debt the rows `record` writes are filed under when they are no lock;
+required of the W over P table), `tolerance`, and `rows`, one per row key, each `{"held": H, "debt": D}`. D is
+the open debt of the store's inventory a filled row that is no lock is filed under (decision D5;
+`scripts/lib/perf_landings.py --check` holds the id to an open debt), null for a lock and a row not filled; a
+table of W over X lives outside the repository and may leave it null. H is of four shapes:
 
 | row | holds |
 |---|---|
@@ -565,7 +569,9 @@ build is refused against it), `tolerance`, and `rows`, one per row key, each of 
 | `null` | not filled: a failure, whose sentence prints the row this run sets |
 
 A cell the run has and the table has no row for fails: the population cannot grow without a row. A key
-written twice, a row of another shape or a tolerance outside `[0, 1)` is refused.
+written twice, a row of another shape, a filled row of W over P that is no lock and names no debt, or a
+tolerance outside `[0, 1)` is refused. A row `record` writes keeps the debt it was filed under, or is filed
+under the table's `debt`, and a lock is filed under none.
 
 **What the gate prints.** Every row that did not simply pass, with its sentence; the rows to write, each
 replacing the row of its key: a null or missing row filled from the reading (a WIN locked at once, any
@@ -836,10 +842,12 @@ landings between are halved until each worsening is one landing's; one that no h
 with `since`, unnamed. A landing that changes a board's instrument begins it anew.
 
 **Goals.** Every figure a measurement read is a row of a board with its baseline, its target and, while it
-falls short, the id of the recorded item that pays the gap (`deploy/perf_goals.json`, a step of
-`deploy/size_register.toml` or an item of the file); a board judged by a table of its own (the ceilings of
-section 5, the AP and engine swap tables) names that table. `perf_landings.py --check` refuses a goal short of
-its target with no owner.
+falls short, the id of the recorded item that pays the gap (`deploy/perf_goals.json`): an open debt of the
+store's inventory or a step of `deploy/size_register.toml`. A board judged by a table of its own (the
+ceilings of section 5, the MCU, AP and engine swap tables) names that table, whose rows carry their owners: a
+held row its `debt`, an engine swap's cell the debt its `loses` mark is filed under. `perf_landings.py
+--check` refuses a goal or a row short of its target (a table's: of a WIN; a tie is none) with no owner, or
+with one neither register has.
 
 **What is owed** is a stack over the best a figure was read at: a worse landing puts the part both readings prove
 on it, a reading proven better takes off the top, whichever landing it is, and a row a person accepted keeps its

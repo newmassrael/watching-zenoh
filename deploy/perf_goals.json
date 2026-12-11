@@ -1,13 +1,6 @@
 {
-  "about": "Each figure a measurement read, on the board that reads it (scripts/lib/perf_landings.py, BOARDS), with its baseline (wz's figure and the reference's of the same run, where and when it was read), its target (`at_most`, of the board's figure: a count for a count, the cost ratio wz over the reference for a ratio) and, while the baseline falls short of the target, the owner: the id of the recorded item that pays the gap, a step of deploy/size_register.toml or an item of this file. docs/pico-perf-matrix.md section 7.",
+  "about": "Each figure a measurement read, on the board that reads it (scripts/lib/perf_landings.py, BOARDS), with its baseline (wz's figure and the reference's of the same run, where and when it was read), its target (`at_most`, of the board's figure: a count for a count, the cost ratio wz over the reference for a ratio) and, while the baseline falls short of the target, the owner: the id of the recorded item that pays the gap, an open debt of the store's inventory or a step of deploy/size_register.toml. docs/pico-perf-matrix.md section 7.",
   "schema": "wz-perf-goals/1",
-  "items": [
-    {
-      "id": "fanin-L1",
-      "title": "large samples fanned in at upstream zenoh's latency and memory",
-      "status": "not-started"
-    }
-  ],
   "goals": [
     {
       "board": "pico-ir",
@@ -107,7 +100,7 @@
       "target": {
         "at_most": 1
       },
-      "owner": "fanin-L1"
+      "owner": "debt-ap-large-sample-latency-behind-upstream"
     },
     {
       "board": "rust-stock",
@@ -123,7 +116,7 @@
       "target": {
         "at_most": 1
       },
-      "owner": "fanin-L1"
+      "owner": "debt-ap-large-sample-latency-behind-upstream"
     },
     {
       "board": "rust-stock",
@@ -139,7 +132,7 @@
       "target": {
         "at_most": 1
       },
-      "owner": "fanin-L1"
+      "owner": "debt-ap-large-sample-latency-behind-upstream"
     },
     {
       "board": "rust-stock",
@@ -155,7 +148,7 @@
       "target": {
         "at_most": 1
       },
-      "owner": "fanin-L1"
+      "owner": "debt-ap-large-sample-latency-behind-upstream"
     },
     {
       "board": "rust-stock",
@@ -171,7 +164,7 @@
       "target": {
         "at_most": 1
       },
-      "owner": "fanin-L1"
+      "owner": "debt-ap-large-sample-latency-behind-upstream"
     }
   ]
 }

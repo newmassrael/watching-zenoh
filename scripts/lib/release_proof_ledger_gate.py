@@ -344,8 +344,8 @@ def ceiling_reading(cell: str, root: pathlib.Path, where: str, findings: list[st
     """The rows a parity row's ceiling cell names that are no WIN: the cell is a ceiling file in
     backticks followed by the `fnmatch` patterns of its rows, as many files as it reads. A host
     ceiling's case is a WIN locked at `{"verdict": "win"}` (pico_host_ceiling.py), a performance
-    table's row at `{"locked": true}` (perf_matrix.py); a ratchet, a budget and a row not filled are
-    none."""
+    table's row holds `{"locked": true}` (`{"held": ..., "debt": ...}`, perf_matrix.py); a ratchet, a
+    budget and a row not filled are none."""
     groups: list[tuple[str, list[str]]] = []
     for token in ticks(cell):
         if token.endswith(".json"):
@@ -369,7 +369,7 @@ def ceiling_reading(cell: str, root: pathlib.Path, where: str, findings: list[st
         if isinstance(data.get("cases"), dict):
             rows, won = data["cases"], (lambda r: isinstance(r, dict) and r.get("verdict") == "win")
         elif isinstance(data.get("rows"), dict):
-            rows, won = data["rows"], (lambda r: isinstance(r, dict) and r.get("locked") is True)
+            rows, won = data["rows"], (lambda r: isinstance(r, dict) and r.get("held") == {"locked": True})
         else:
             findings.append(f"{where}: ceiling {rel} is no host ceiling (cases) and no performance table (rows)")
             continue
@@ -818,7 +818,8 @@ def cmd_selftest() -> int:
             "wf.yml": "jobs:\n  job1:\n    runs-on: x\n",
             "c/host.json": json.dumps({"cases": {"a-x64": {"verdict": "win"}, "a-x86": {"verdict": "win"},
                                                  "b-x64": {"ratio_at_most": 1.5}}}),
-            "c/perf.json": json.dumps({"rows": {"t/1": {"locked": True}, "u/1": {"ratio_at_most": 1.1}}}),
+            "c/perf.json": json.dumps({"rows": {"t/1": {"held": {"locked": True}, "debt": None},
+                                                "u/1": {"held": {"ratio_at_most": 1.1}, "debt": "debt-x"}}}),
             str(BUILD_RECORDS): json.dumps({"schema": BUILD_RECORDS_SCHEMA, "lanes": {
                 "L07": {"profile": "host-peer-ext-admin", "digest": "digest-of-host-peer-ext-admin"}}}),
         }

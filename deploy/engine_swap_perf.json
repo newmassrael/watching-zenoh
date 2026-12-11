@@ -125,7 +125,11 @@
             "tokio": 24,
             "coop": 24
           },
-          "run": "host-c-engines-20261211T004714-25 (pc5, tree 0f6cbe02a4, alternating boots)"
+          "run": "host-c-engines-20261211T004714-25 (pc5, tree 0f6cbe02a4, alternating boots)",
+          "loses": {
+            "why": "a tie: 26 us against 27, whose interval reaches 1, so the boots tell no lead from noise",
+            "paid_by": "debt-engine-swap-cells-not-won"
+          }
         }
       }
     },
