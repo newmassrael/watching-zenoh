@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Hold a liveliness history's answers in the region's own places.
+'''
+changes = '''
+- docs(size): Put D1-left on its branch.
+- refactor(capi-coop): Hand a history by one walk of the one hand-out.
+- docs(size): Record D1-L1's reading, api down 255 bytes.
+'''
+verification = '''
+- 3 liveliness tests and clippy pass; 15 static gates rc 0; the C API image is 255 bytes smaller.
+'''
+carry = '''
+- D8-L3 is the lane's next row.
+'''
