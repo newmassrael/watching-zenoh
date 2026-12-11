@@ -5284,13 +5284,12 @@ def _made(commit: str, lane: str, canon: bytes, part: str | None, a: Analysis) -
 #: Fewer analyses to make than this are made in this process: starting workers costs more.
 _POOL_FLOOR = 8
 #: What a worker of `_forked` comes to hold of its own, in MB: the pages of this process it
-#: touches, copied, and what it makes. The census of 2026-12-10 measured 29 workers of one check
-#: at 7.4 GB beyond their parent, 260 MB each; twice that.
-_WORKER_MB = 512
+#: touches, copied, and what it makes.
+_WORKER_MB = wz_jobs.WORKER_MB
 #: Past this many MB of its own after an analysis, a worker of `_forked` ends and a fresh one is
 #: forked in its place: what analyses leave in a process's caches grows with the analyses it made
 #: (one process making every analysis of a tree came to 7 GB), and a fresh fork holds none of it.
-_RETIRE_MB = 2 * _WORKER_MB
+_RETIRE_MB = _WORKER_MB
 
 
 def _make_all(ctx: Ctx, wanted: list[tuple[str, str | None]], jobs: int | None = None) -> list[Analysis | None]:
@@ -5369,10 +5368,13 @@ def _forked(work: Callable[[int], object], start: int, stop: int, jobs: int,
             take: Callable[[Any], object] = lambda value: value) -> dict[int, wz_jobs.Made]:
     """`wz_jobs.forked` of `work` in `jobs` workers, what is kept of each value `take` of it. One
     worker starts first: what it holds once it has made an analysis is what one analysis costs. A
-    worker holds at most `_RETIRE_MB` and one analysis more before it ends and a fresh fork takes
-    its place, so the rest start as many as the tool's room holds of that (`tool_memory.room_for`)."""
+    worker ends past `_RETIRE_MB` and a fresh fork takes its place, so as many run as the tool's room
+    holds of that (`tool_memory.room_for`), beside one analysis by which one of them passes it."""
     def room(more: int, pids: list[int]) -> int:
-        return tool_memory.room_for(more, _RETIRE_MB + max([tool_memory.pss_mb(p) for p in pids] + [1]))
+        # The room is read with what the first holds taken: its place among the workers is counted
+        # whole, and what it holds now stands for the analysis past the limit.
+        per = max([_RETIRE_MB] + [tool_memory.pss_mb(p) for p in pids])
+        return tool_memory.room_for(more + len(pids), per) - len(pids)
 
     out, started = wz_jobs.forked(work, start, stop, jobs, room=room,
                                   full=lambda: tool_memory.pss_mb(os.getpid()) > _RETIRE_MB, take=take)
@@ -9541,10 +9543,10 @@ def selftest() -> int:
                pooled == pooled3 == alone and pooled[-1] is None and any(a is not None for a in pooled)
                and started[-2:] == [2, 3], (pooled, pooled3, alone, started))
         # Red if the workers after the first started without asking the room for what each comes to
-        # hold before it retires (what the first measured past `_RETIRE_MB`), or more than it holds.
-        expect("the workers after the first fit the room by what the first holds",
-               lone == alone and lone_pools == [1] and len(measured) == 1 and measured[0][0] == 2
-               and measured[0][1] > _RETIRE_MB, (lone_pools, measured))
+        # hold before it retires, the first's place counted (3 of 3), or more than it holds.
+        expect("the workers after the first fit the room beside it",
+               lone == alone and lone_pools == [1] and len(measured) == 1 and measured[0][0] == 3
+               and measured[0][1] == _RETIRE_MB, (lone_pools, measured))
         # Red if a worker did not ask to end with this process: killed, it would leave them running.
         expect("each worker ends with the process that forked it",
                tool_memory.death_signal() is None or {v for v, _, _ in dying.values()} == {signal.SIGKILL},

@@ -452,14 +452,15 @@ where = "local"
 mem_mb = 128
 where = "local"
 
-# Digests trees through lane_digest, which holds what an analysis of a tree holds.
+# Measured 2026-12-11 through bx, an empty plan store: a derivation at 198 MB with 3 workers of at
+# most 352 MB, 1387 MB in all. Room for it and five workers (lane_digest._forked).
 [tool."dll_lanes.py"]
-mem_mb = 12288
+mem_mb = 3072
 where = "local"
 
-# Census 2026-12-10 (bx): 26 MB its own, 2071 MB with what it runs.
+# Two such derivations, one after the other.
 [tool."dll_lanes.py --check"]
-mem_mb = 4096
+mem_mb = 3072
 where = "bx"
 
 # 26 MB its own (the census above): what reads a commit's lanes is a process of its own, the tool's
@@ -791,16 +792,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
-# Analyses whole trees. Measured 12-10 through bx: --check at 2642 MB of its own with a worker
-# per core; with one worker it makes every analysis itself and held 7122 MB when a 7168 MB cap
-# stopped it. Its caches of a made analysis stay in the process; until they go with the analysis
-# the budget is what it holds, and its workers fit the room beside it (tool_memory.room_for).
+# Analyses whole trees, in the workers a derivation starts (dll_lanes.py), as many as fit the room
+# beside it (_forked).
 [tool."lane_digest.py"]
-mem_mb = 12288
+mem_mb = 3072
 where = "local"
 
 [tool."lane_digest.py --check"]
-mem_mb = 12288
+mem_mb = 3072
 where = "bx"
 
 [tool."lane_digest.py --selftest"]

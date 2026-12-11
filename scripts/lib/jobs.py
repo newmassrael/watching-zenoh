@@ -61,12 +61,11 @@ GRANT_ENV = "BX_GRANT_CORES"
 #: The memory in MB bx granted the run, one limit of the memory the workers fit in.
 MEM_GRANT_ENV = "BX_GRANT_MEM_MB"
 #: The memory one worker may take at its peak, in MB. Measured on the widest pool of the tools,
-#: `lane_digest`'s fork workers making every analysis of a tree (`dll_lanes.py --check` at
-#: 6d4b339318, 16 workers, an empty plan store, sampled each second, 2026-12-10): the most a worker
-#: held of its own (private pages of `smaps_rollup`) was 738 MB, the next 683 MB; the pages it
-#: shares with the process it forked from are counted once, in that process. Rounded up to a
-#: multiple of 256 MB. A pool whose workers hold less is bound by it all the same: one rule.
-WORKER_MB = 768
+#: `lane_digest`'s fork workers making every analysis of a tree (`dll_lanes.py --lanes`, 3 workers,
+#: an empty plan store, sampled each 50 ms, 2026-12-11): the most a worker held was 352 MB. Rounded
+#: up to a multiple of 256 MB; a worker of that pool past it ends (`lane_digest._RETIRE_MB`). A
+#: pool whose workers hold less is bound by it all the same: one rule.
+WORKER_MB = 512
 #: Where nothing reserves the run's memory (no bx grant, no cgroup limit, no budget of a held
 #: tool), `MemAvailable` is every process's on the machine to count: two runs side by side would
 #: each count all of it. The run takes at most this much of it, and says so.
