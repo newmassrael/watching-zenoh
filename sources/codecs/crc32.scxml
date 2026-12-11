@@ -79,11 +79,12 @@
     ASCII "123456789"). Coexists with the wz-codecs byte-parity test
     (crates/wz-codecs/tests) which exercises the empty / ABCDEF /
     257-byte vectors against the same generated function body.
-
+  -->
+  <sce:test-vector hex="313233343536373839" value="0xFC4F2BE9"/>
+  <!--
     `serial_frame` bounds `data`: the longest thing a serial link handles
     whole is a stuffed frame, _Z_SERIAL_MAX_COBS_BUF_SIZE (1516,
     serial_protocol.h). cobs_encode and cobs_decode state the same bound, a
     frame's payload and an unstuffed frame being shorter.
   -->
-  <sce:test-vector hex="313233343536373839" value="0xFC4F2BE9"/>
 </scxml>
