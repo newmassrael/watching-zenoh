@@ -9,8 +9,8 @@ override), else what the run was given, read from the run's resources: the fewes
 this process may run on (its affinity mask), the cgroup's CPU quota (the tightest `cpu.max` of
 the process's cgroup and those above it, rounded up), the cores bx granted the run
 (`BX_GRANT_CORES`), and the workers of WORKER_MB that fit the memory the run may still take beside
-the process that starts them (the least of what reserves it: each cgroup's `memory.max` less its
-`memory.current`, `GRANT_SHARE` of the memory bx granted, `BX_GRANT_MEM_MB`, less what the process
+the process that starts them (the least of what reserves it: each cgroup's `memory.max` less what
+its processes hold, its `memory.current` without the file cache, `GRANT_SHARE` of the memory bx granted, `BX_GRANT_MEM_MB`, less what the process
 holds, and a held tool's room, `tool_memory.room_mb`; where nothing reserves it, `MemAvailable` up
 to `UNRESERVED_MB` less what it holds, said so); at least one, and never more than the CPU mask. A fixed
 default of one left a run without `WZ_JOBS` on one core whatever it held, and a fixed wider one
@@ -146,12 +146,14 @@ def cpu_quota(root: Path, cgroup: str | None) -> int | None:
 
 def cgroup_memory_mb(root: Path, cgroup: str | None) -> int | None:
     """The least memory in MB the cgroups of `cgroup` and above it leave (each one's
-    `memory.max` less its `memory.current`), or None where none sets a limit."""
+    `memory.max` less what its processes hold, `tool_memory.held_bytes`), or None where none sets a
+    limit."""
     left = []
     for level in _levels(root, cgroup):
         limit, used = _text(level / "memory.max") or "", _text(level / "memory.current") or ""
         if limit.isdigit() and used.isdigit():
-            left.append(max(0, int(limit) - int(used)) // (1 << 20))
+            stat = (_text(level / "memory.stat") or "").encode()
+            left.append(max(0, int(limit) - tool_memory.held_bytes(used, stat)) // (1 << 20))
     return min(left) if left else None
 
 
@@ -463,15 +465,16 @@ def selftest() -> int:
                      "wz-jobs: 2 worker(s), by WZ_JOBS; derived 3, bound by cgroup cpu.max; cpus 16, cpu.max 3, "
                      "BX_GRANT_CORES 6, memory unknown"], lines)
     # The limits as the kernel writes them. Red if a quota is not the tightest of the cgroup and
-    # those above it rounded up, a cgroup's memory is not its limit less its use, `max` is read
-    # as a limit, or the least memory of the three is not the one read.
+    # those above it rounded up, a cgroup's memory is not its limit less what it holds (its file
+    # cache is not held), `max` is read as a limit, or the least memory of the three is not the one read.
     import tempfile
     with tempfile.TemporaryDirectory(prefix="wz-jobs-selftest-") as tmp:
         root = Path(tmp) / "cg"
         (root / "a" / "b").mkdir(parents=True)
         files = {"cpu.max": "max 100000\n", "a/cpu.max": "max 100000\n", "a/b/cpu.max": "250000 100000\n",
                  "memory.max": "max\n", "memory.current": "1\n", "a/memory.max": str(4 << 30) + "\n",
-                 "a/memory.current": str(1 << 30) + "\n", "a/b/memory.max": "max\n", "a/b/memory.current": "5\n"}
+                 "a/memory.current": str(2 << 30) + "\n", "a/memory.stat": f"anon 5\ninactive_file {1 << 30}\n",
+                 "a/b/memory.max": "max\n", "a/b/memory.current": "5\n"}
         for name, text in files.items():
             (root / name).write_text(text, encoding="ascii")
         proc = Path(tmp) / "cgroup"

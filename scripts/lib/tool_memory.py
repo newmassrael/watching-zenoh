@@ -294,10 +294,26 @@ def _named(parts: list[tuple[int, int, bytes]], root_line: bytes, most: int = 6)
 _HELD: dict[str, object] = {}
 
 
+#: What of a cgroup's `memory.current` (the fields of its `memory.stat`) the kernel takes back before it
+#: ends anything there: the files its processes have read and written, and the slab that indexes them.
+CACHED = (b"active_file", b"inactive_file", b"slab_reclaimable")
+
+
+def held_bytes(current: str, stat: bytes) -> int:
+    """What a cgroup's processes hold, of its `memory.current` and `memory.stat`: the rest is cache
+    (`CACHED`), which a build's outputs fill to the cgroup's limit without holding a byte of it."""
+    cached = 0
+    for line in stat.split(b"\n"):
+        name, _, value = line.partition(b" ")
+        if name in CACHED and value.strip().isdigit():
+            cached += int(value)
+    return max(0, int(current) - cached)
+
+
 def ceiling_mb(proc_cgroup: str, root: pathlib.Path, own_kb: int) -> int | None:
     """The line the cgroups of this process end it at, in MB: of each level from its own up that sets a
-    `memory.max`, that max less what the rest of the level holds (its `memory.current` less `own_kb`,
-    this process's); the tightest. None where no level sets one (or no cgroup v2 is named)."""
+    `memory.max`, that max less what the rest of the level holds (`held_bytes`, less `own_kb`, this
+    process's); the tightest. None where no level sets one (or no cgroup v2 is named)."""
     found = re.search(r"^0::(/\S*)$", proc_cgroup, re.MULTILINE)
     if found is None:
         return None
@@ -308,7 +324,8 @@ def ceiling_mb(proc_cgroup: str, root: pathlib.Path, own_kb: int) -> int | None:
         most = _read(str(level / "memory.max")).strip()
         used = _read(str(level / "memory.current")).strip()
         if most.isdigit() and used.isdigit():
-            lines.append(int(most) - max(0, int(used) - own_kb * 1024))
+            held = held_bytes(used.decode(), _read(str(level / "memory.stat")))
+            lines.append(int(most) - max(0, held - own_kb * 1024))
     return max(0, min(lines)) >> 20 if lines else None
 
 

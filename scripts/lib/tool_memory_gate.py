@@ -607,6 +607,12 @@ def selftest() -> int:
                ceiling_mb("0::/run/unit\n", levels, 512 << 10) == 4096 - (1024 - 512)
                and ceiling_mb("0::/\n", levels, 0) is None and ceiling_mb("", levels, 0) is None,
                ceiling_mb("0::/run/unit\n", levels, 512 << 10))
+        # Red if the files a build wrote were read as held: a cgroup full of them left a tool 1 MB.
+        (levels / "run" / "memory.current").write_text(f"{4096 << 20}\n")
+        (levels / "run" / "memory.stat").write_text(f"anon {1024 << 20}\nfile {3072 << 20}\nactive_file {1024 << 20}\n"
+                                                    f"inactive_file {1984 << 20}\nslab_reclaimable {64 << 20}\n")
+        expect("a cgroup's file cache is not held", ceiling_mb("0::/run/unit\n", levels, 512 << 10) == 4096 - (1024 - 512),
+               ceiling_mb("0::/run/unit\n", levels, 512 << 10))
         expect("a tool holds itself to its table under a cgroup line above it, to its share below",
                limit_mb(Budget("x.py", 100, "local"), 4096) == 100 and limit_mb(Budget("x.py", 100, "local"), 64) == 60
                and limit_mb(Budget("x.py", 100, "local"), None) == 100)
