@@ -3682,7 +3682,9 @@ impl<
     /// change that can start or end a port's wait to be listened on again (a refusal kept, a port
     /// listened on or let go of, the rows cleared). A connection taken or refused on a port that
     /// listens or is under way changes no such wait (`Self::accept_at`).
+    // Out of line: one walk of the rows for its six callers, each of which would repeat it inlined.
     #[cfg(feature = "listen")]
+    #[inline(never)]
     fn again_moved(&mut self) {
         let mut next = (u64::MAX, 0);
         for (row, port) in self.ports.iter().enumerate() {

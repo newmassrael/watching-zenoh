@@ -38,10 +38,10 @@
 #
 # resources: what one unit of the lane asks of the machine bx places it on, the processes it runs at
 # once and the GiB it holds, written into its plan line (runci_plan.py, `unit`); for a lane that sizes
-# itself to what it is granted. shards: the lane is planned as that many units, `shard-K-of-N`, each
-# run with its part key set (`runci_plan.py --shard-parts`, the lane's lister in PARTED_LANES).
+# itself to what it is granted. A lane's parts are what its lister prints (runci_plan.py,
+# PARTED_LANES), never a count written here.
 
-schema = "wz-lanes/6"
+schema = "wz-lanes/7"
 
 [[lane]]
 id = "0"
@@ -127,9 +127,9 @@ decl = ["docs/formal/**", "scripts/lib/api_trace_check.py", "scripts/lib/formal_
 # TLC searches with as many workers as the unit is granted cores, and the judge sizes its heap to
 # the unit's memory (`formal models --memory auto`); the memory is the floor of
 # `[commands.formal-models]` in bx.toml. Given one core, the shard holding docs/formal/conn-events
-# searched its 3.3 and 5.2 million states for 71 minutes. The shards are the hosted job's three.
+# searched its 3.3 and 5.2 million states for 71 minutes. Its parts are the units the pinned judge
+# plans, one run each (formal_units.py).
 resources = { parallelism = 8, mem_gb = 8 }
-shards = 3
 
 [[lane]]
 id = "C0"

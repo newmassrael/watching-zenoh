@@ -379,7 +379,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let node = wz_session_core::credential_identity::zid_from_wire(zid);
         let begun = locators.into_iter().find_map(|locator| {
             let named = LocatorText::try_from(locator).ok()?;
-            self.dial_named(core, named, node).ok()
+            self.dial_face(
+                core,
+                super::faces_added::Beside::Named {
+                    named: &named,
+                    node,
+                },
+            )
+            .ok()
         });
         if let (Some(face), Some(gossip)) = (begun, core.engine.gossip.as_mut()) {
             gossip.dialled(zid, face);
