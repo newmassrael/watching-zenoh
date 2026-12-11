@@ -95,14 +95,7 @@ impl<S: MulticastSocket + 'static> GroupJoiner for HostGroups<S> {
         let rx = GroupRx::of_heap(rx, UDP_RX_CAPACITY).ok_or(LinkOpenError::Exhausted)?;
         let port = given.unwrap_or(group.group().port());
         let loopback = self.loopback_for(options);
-        let halves = join::<S>(group, port, self, loopback, rx).map_err(|e| {
-            wz_session_core::diag_warn!("group {}: the host did not join it: {e}", group.group());
-            LinkOpenError::Refused
-        })?;
-        if given.is_none() {
-            self.ports.keep(group, halves.transport.group().port());
-        }
-        Ok(halves)
+        join::<S>(group, port, self, loopback, rx, given.is_none())
     }
 
     // Each group's reader keeps the datagrams sent to its group, where the host's sockets tell
@@ -115,7 +108,10 @@ impl<S: MulticastSocket + 'static> GroupJoiner for HostGroups<S> {
 
 /// Join the group `group` names on `port` (its own port, or the one a first join of a port 0 was
 /// given), as `groups` joins one with its sockets' loopback `loopback`, receiving into `rx`, the
-/// session's or its own, the transport's two halves made apart. Port 0 is
+/// session's or its own, the transport's two halves made apart; `first`, the port the group was
+/// given is kept for its joins again. What the host refuses is told and answered as refused, each
+/// refusal where it is met, so the halves are made in the result the joiner answers and not moved
+/// from another. Port 0 is
 /// given its port by the bind of the joined socket, which the send socket addresses the group by,
 /// as upstream's multicast link reads the port of its bound socket
 /// (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @
@@ -126,7 +122,12 @@ fn join<S: MulticastSocket + 'static>(
     groups: &HostGroups<S>,
     loopback: Loopback,
     rx: GroupRx<Vec<u8>>,
-) -> Result<GroupHalves<HostGroupTransport<S>>, MulticastError<S::Error>> {
+    first: bool,
+) -> Result<GroupHalves<HostGroupTransport<S>>, LinkOpenError> {
+    let refused = |e: MulticastError<S::Error>| {
+        wz_session_core::diag_warn!("group {}: the host did not join it: {e}", group.group());
+        LinkOpenError::Refused
+    };
     let config = SocketConfig {
         iface: group.iface(),
         ttl: group.ttl(),
@@ -135,12 +136,15 @@ fn join<S: MulticastSocket + 'static>(
         loopback,
         link_requires_iface: groups.link_requires_iface,
     };
-    let link = bind_link::<S>(group.group().ip(), port, &config)?;
+    let link = bind_link::<S>(group.group().ip(), port, &config).map_err(refused)?;
     // `#dscp=` marks what this member sends, on the send half, which is the half upstream marks.
     // A build without the key refuses it when the locator is read, so it has none to mark.
     #[cfg(feature = "multicast-locator-keys")]
     if let Some(dscp) = group.dscp() {
-        mark_traffic_class(&link.write, dscp).map_err(MulticastError::Socket)?;
+        mark_traffic_class(&link.write, dscp).map_err(|e| refused(MulticastError::Socket(e)))?;
+    }
+    if first {
+        groups.ports.keep(group, link.group.port());
     }
     Ok(HostGroupTransport::halves(
         link.read,
