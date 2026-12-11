@@ -2462,7 +2462,7 @@ mod tests {
     /// policy is off, or on a publisher whose writes go to one node alone.
     #[cfg(feature = "publication-targets")]
     #[test]
-    fn a_set_is_admitted_by_the_policy_and_refused_on_an_addressed_publisher() {
+    fn a_set_of_nodes_is_admitted_by_the_policy_and_refused_on_an_addressed_publisher() {
         let set = [z_id_t {
             id: [0xa1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         }];
@@ -2491,7 +2491,7 @@ mod tests {
     /// struct ending where they begin, is read whole. Turned red by a base that holds the set.
     #[cfg(feature = "publication-targets")]
     #[test]
-    fn a_struct_built_before_the_set_is_read_whole() {
+    fn a_struct_built_before_a_set_of_nodes_is_read_whole() {
         use core::mem::offset_of;
         assert_eq!(
             <zext_put_options_t as SizedIn>::BASE,

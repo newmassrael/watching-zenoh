@@ -6511,7 +6511,7 @@ mod tests {
     /// or an encoding read with the bit in it.
     #[cfg(feature = "publication-targets")]
     #[test]
-    fn a_publishers_targets_bit_lies_apart_from_its_other_settings() {
+    fn a_publishers_set_of_nodes_bit_lies_apart_from_its_other_settings() {
         let levels = QosLevels::stated(
             crate::qos::Z_PRIORITY_DEFAULT,
             crate::qos::Z_CONGESTION_CONTROL_BLOCK,

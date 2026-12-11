@@ -457,7 +457,7 @@ mod tests {
     /// and tells the nodes other than the session's own apart from it. Turned red by a comparison
     /// of the bytes as given, or by a walk of the others that asks the session's own node.
     #[test]
-    fn a_set_tells_the_sessions_own_node_from_the_others() {
+    fn a_set_of_nodes_tells_the_sessions_own_node_from_the_others() {
         let own = [0xa1, 0x02];
         let set = [padded(&own), padded(&[0xc1]), padded(&[0xc2])];
         let nodes = TargetNodes::new(&set).expect("three nodes");

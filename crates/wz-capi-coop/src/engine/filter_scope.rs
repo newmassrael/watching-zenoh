@@ -384,7 +384,7 @@ mod nodes_tests {
     /// drops the set (`of_publish`), one that reads the row's node first, or one that sends the
     /// write to the groups.
     #[test]
-    fn a_reach_addressed_to_a_set_takes_the_face_of_each_node() {
+    fn a_reach_addressed_to_a_set_of_nodes_takes_the_face_of_each() {
         let first = SessionZid::new(&[0xc1]).expect("a zid");
         let second = SessionZid::new(&[0xc2, 0x07]).expect("a zid");
         let other = SessionZid::new(&[0xc3]).expect("a zid");
