@@ -6,7 +6,8 @@
 //! config sends its keep-alives there starts with the session's read task. The same thread writes
 //! what the session's senders leave in the windows they pace ([`Session::pace_batches`]).
 //!
-//! What the thread does next is decided by [`Turns`], which reads only the instant it is given,
+//! What the thread does next is decided by [`BesideTurns`], the one decision a driver's task
+//! makes too (`wz_driver_tokio::lease_turns`), which reads only the instant it is given,
 //! whether a batch is owed and whether the task was stopped, and is driven by [`run_turns`]
 //! through a [`TurnsHost`]: the thread's host waits on a condition variable on the host's monotonic clock, a
 //! test's on the simulated world's. The race between a sender's wake and the thread's wait on the
@@ -24,7 +25,7 @@ use std::sync::Arc;
 use std::task::{Wake, Waker};
 use std::time::Duration;
 
-use wz_capi_port::EngineCallbacks;
+use wz_capi_port::{BesideNext, BesideTurns, EngineCallbacks};
 use wz_host_sync::std_thread::{self, StdThread};
 use wz_host_sync::{Condvar, Mutex};
 use wz_platform::caller_span::CallerSpan;
@@ -113,89 +114,6 @@ pub(crate) trait TurnsHost {
     /// Lower the flag [`Self::lease_waker`] raises, before the turn it owes: whether it was
     /// raised. A get asked after rings again.
     fn lower_lease(&self) -> bool;
-}
-
-/// What the task does next ([`Turns::next`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Next {
-    /// A turn of the keep-alives ([`Session::lease_turn`]), its answer told back by
-    /// [`Turns::leased`].
-    LeaseTurn,
-    /// Lower the batch owed and write the paced windows ([`Session::batch_turn`]).
-    BatchTurn,
-    /// Wait until `at_us`, or the stop, or, where `wakes`, a batch owed.
-    Wait {
-        /// The instant the wait ends at, on the host's epoch.
-        at_us: u64,
-        /// Whether a batch owed ends it.
-        wakes: bool,
-    },
-    /// The task was stopped: the windows are closed and the thread ends.
-    End,
-}
-
-/// When the task's next turns are owed: the keep-alives' at the instant the last turn said, the
-/// windows' the batching time limit after a batch was first owed. Reads no clock of its own.
-#[derive(Debug)]
-pub(crate) struct Turns {
-    lease_at_us: u64,
-    /// The batching time limit where the windows are paced.
-    limit_us: Option<u64>,
-    /// When the owed batch is written, once one is owed.
-    batch_at_us: Option<u64>,
-}
-
-impl Turns {
-    /// Turns started at `now_us`, the first of the keep-alives owed at once; `limit_us` the
-    /// batching time limit of windows the senders pace, `None` where none is.
-    pub(crate) fn new(now_us: u64, limit_us: Option<u64>) -> Self {
-        Self {
-            lease_at_us: now_us,
-            limit_us,
-            batch_at_us: None,
-        }
-    }
-
-    /// What is owed at `now_us`, with whether a batch is owed and whether the task was stopped.
-    /// A batch first owed is written the time limit after it was first seen, whatever is owed
-    /// meanwhile, as upstream's writer holds a batch for its producers to add to; the wait in
-    /// between ends at the earlier of that and the next keep-alive turn.
-    pub(crate) fn next(&mut self, now_us: u64, owed: bool, stopped: bool) -> Next {
-        if stopped {
-            return Next::End;
-        }
-        if now_us >= self.lease_at_us {
-            return Next::LeaseTurn;
-        }
-        if let Some(limit_us) = self.limit_us {
-            match self.batch_at_us {
-                None if owed => self.batch_at_us = Some(now_us.saturating_add(limit_us)),
-                Some(at_us) if now_us >= at_us => {
-                    self.batch_at_us = None;
-                    return Next::BatchTurn;
-                }
-                _ => {}
-            }
-        }
-        Next::Wait {
-            at_us: self
-                .batch_at_us
-                .map_or(self.lease_at_us, |at_us| at_us.min(self.lease_at_us)),
-            wakes: self.limit_us.is_some() && self.batch_at_us.is_none(),
-        }
-    }
-
-    /// A turn of the keep-alives is owed at `now_us`, earlier than the last turn said: a get
-    /// asked since falls due before it.
-    pub(crate) fn owe_lease(&mut self, now_us: u64) {
-        self.lease_at_us = self.lease_at_us.min(now_us);
-    }
-
-    /// The keep-alives' turn made at `now_us` said the next is owed `next_in_ms` on, at least a
-    /// millisecond.
-    pub(crate) fn leased(&mut self, now_us: u64, next_in_ms: u64) {
-        self.lease_at_us = now_us.saturating_add(next_in_ms.max(1).saturating_mul(1000));
-    }
 }
 
 /// The task's thread's host: the host's monotonic clock (`wz_host_sync::monotonic_ns`, which a
@@ -292,7 +210,7 @@ impl LeaseTask {
     }
 }
 
-/// The task's turns until it is stopped or the session closed, each what [`Turns`] says is owed
+/// The task's turns until it is stopped or the session closed, each what [`BesideTurns`] says is owed
 /// at the host's instant: a keep-alive turn, a write of what the senders left in the windows they
 /// pace, or a wait on `host`. The windows are closed, what they hold written, as it ends.
 pub(crate) fn run_turns<L, C, Abi, H>(engine: &Session<L, C, Abi>, host: &H)
@@ -305,7 +223,7 @@ where
     // A session whose queue does not batch, or whose read sends its keep-alives, paces nothing.
     let limit_us = engine.pace_batches(host.wake()).ok().flatten();
     engine.watch_lease(host.lease_waker());
-    let mut turns = Turns::new(host.now_us(), limit_us);
+    let mut turns = BesideTurns::new(host.now_us(), limit_us);
     let mut stopped = false;
     loop {
         let now_us = host.now_us();
@@ -313,21 +231,21 @@ where
             turns.owe_lease(now_us);
         }
         match turns.next(now_us, host.batch_owed(), stopped) {
-            Next::End => break,
-            Next::LeaseTurn => {
+            BesideNext::End => break,
+            BesideNext::LeaseTurn => {
                 // A refused turn is a closed session, which owes no keep-alive any more.
                 let Ok(turn) = engine.lease_turn() else {
                     break;
                 };
                 turns.leased(host.now_us(), turn.next_in_ms);
             }
-            Next::BatchTurn => {
+            BesideNext::BatchTurn => {
                 host.lower_batch();
                 if engine.batch_turn().is_err() {
                     break;
                 }
             }
-            Next::Wait { at_us, wakes } => stopped = host.wait(at_us, wakes),
+            BesideNext::Wait { at_us, wakes } => stopped = host.wait(at_us, wakes),
         }
     }
     let _ = engine.end_paced_batches();

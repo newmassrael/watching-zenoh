@@ -205,8 +205,9 @@ fn team_on_the_receive_runtime() {
     });
 }
 
-/// Read the session `drive` holds by a task of the receive runtime and send its keep-alives by a
-/// task of the transmit runtime, as upstream's receive and transmit tasks run on those runtimes:
+/// Read the session `drive` holds by a task of the receive runtime and send its keep-alives, write
+/// what its senders leave in their links' windows and end its gets at their deadlines by a task of
+/// the transmit runtime (`wz_driver_tokio::lease_turns`), as upstream's receive and transmit tasks run on those runtimes:
 /// the engine arms its read for the driver, which turns it on the reactor's readiness of the
 /// handles each turn names. The tasks run in the span of the caller, as upstream's spawns do,
 /// where `tracing-instrument` is on (`ZRuntime::spawn`).
@@ -300,6 +301,22 @@ impl Driver {
 
     pub(super) fn lease_turn(&self) -> Option<u64> {
         wz_capi_port::DrivenSession::lease_turn(&self.engine)
+    }
+
+    pub(super) fn pace_batches(&self, wake: std::sync::Arc<dyn Fn() + Send + Sync>) -> Option<u64> {
+        wz_capi_port::DrivenSession::pace_batches(&self.engine, wake)
+    }
+
+    pub(super) fn batch_turn(&self) -> bool {
+        wz_capi_port::DrivenSession::batch_turn(&self.engine)
+    }
+
+    pub(super) fn end_paced_batches(&self) {
+        wz_capi_port::DrivenSession::end_paced_batches(&self.engine);
+    }
+
+    pub(super) fn watch_lease(&self, lease: std::task::Waker) {
+        wz_capi_port::DrivenSession::watch_lease(&self.engine, lease);
     }
 
     pub(super) fn end(&self, run: wz_capi_port::DrivenRun) {

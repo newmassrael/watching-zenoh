@@ -15,8 +15,10 @@
 //! to end the run, as it joins the library's thread. A stop or a close made from a callback of a
 //! turn, on the turn's thread, waits for nothing, as one from the read task's own thread does.
 
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
+use core::task::Waker;
 
 use wz_capi_port::{
     DriveHandle, DrivenRun, DrivenSession, DrivenTurn, EngineCallbacks, SessionClosed,
@@ -208,6 +210,51 @@ where
         {
             None
         }
+    }
+
+    // A build whose keep-alives are the read's has no window a driver writes: each message leaves
+    // as it is sent, and the gets end in the read's turns.
+    fn pace_batches(&self, wake: Arc<dyn Fn() + Send + Sync>) -> Option<u64> {
+        #[cfg(feature = "lease-beside-read")]
+        {
+            let engine: &Session<L, C, Abi> = self;
+            engine.pace_batches(wake).ok().flatten()
+        }
+        #[cfg(not(feature = "lease-beside-read"))]
+        {
+            let _ = wake;
+            None
+        }
+    }
+
+    fn batch_turn(&self) -> bool {
+        #[cfg(feature = "lease-beside-read")]
+        {
+            let engine: &Session<L, C, Abi> = self;
+            engine.batch_turn().is_ok()
+        }
+        #[cfg(not(feature = "lease-beside-read"))]
+        {
+            false
+        }
+    }
+
+    fn end_paced_batches(&self) {
+        #[cfg(feature = "lease-beside-read")]
+        {
+            let engine: &Session<L, C, Abi> = self;
+            let _ = engine.end_paced_batches();
+        }
+    }
+
+    fn watch_lease(&self, lease: Waker) {
+        #[cfg(feature = "lease-beside-read")]
+        {
+            let engine: &Session<L, C, Abi> = self;
+            engine.watch_lease(lease);
+        }
+        #[cfg(not(feature = "lease-beside-read"))]
+        let _ = lease;
     }
 
     fn end(&self, run: DrivenRun) {

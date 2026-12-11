@@ -478,6 +478,52 @@ impl wz_capi_port::DrivenSession for SessionDriver {
         }
     }
 
+    fn pace_batches(&self, wake: Arc<dyn Fn() + Send + Sync>) -> Option<u64> {
+        #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+        {
+            self.0.pace_batches(wake)
+        }
+        #[cfg(not(all(feature = "engine-coop", not(feature = "engine-tokio"))))]
+        {
+            let _ = wake;
+            match self.0 {}
+        }
+    }
+
+    fn batch_turn(&self) -> bool {
+        #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+        {
+            self.0.batch_turn()
+        }
+        #[cfg(not(all(feature = "engine-coop", not(feature = "engine-tokio"))))]
+        {
+            match self.0 {}
+        }
+    }
+
+    fn end_paced_batches(&self) {
+        #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+        {
+            self.0.end_paced_batches();
+        }
+        #[cfg(not(all(feature = "engine-coop", not(feature = "engine-tokio"))))]
+        {
+            match self.0 {}
+        }
+    }
+
+    fn watch_lease(&self, lease: std::task::Waker) {
+        #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+        {
+            self.0.watch_lease(lease);
+        }
+        #[cfg(not(all(feature = "engine-coop", not(feature = "engine-tokio"))))]
+        {
+            let _ = lease;
+            match self.0 {}
+        }
+    }
+
     fn end(&self, run: wz_capi_port::DrivenRun) {
         #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
         {
