@@ -10799,6 +10799,71 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5334": {
+      "decision_summary": "Which level, size or speed, each library image is built at reads from one table.",
+      "changes_bullets": [
+        "build(capi): Define the C library's size level as a profile.",
+        "feat(size): Choose each image's level in one table.",
+        "refactor(size): Build each case and reference at its image's level.",
+        "docs(size): Record img-S12's reading and the table of levels.",
+        "feat(perf): Build arm W at a level a run names."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5335": {
+      "decision_summary": "A socket's failure is read into its fault by one body per socket type.",
+      "changes_bullets": [
+        "docs(size): Read a socket's failure into its fault by one body.",
+        "refactor(runtime-coop): Read a socket's failure into its fault once."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5336": {
+      "decision_summary": "A generated package starts from upstream's lock overlaid with the repository's, so its tokio resolves.",
+      "changes_bullets": [
+        "fix(z8): Start the examples' lock from the repository's own."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5337": {
+      "decision_summary": "The transfer endpoint form also builds the refusal slot module it now uses.",
+      "changes_bullets": [
+        "fix(capi-pico): Build the refusal slot for the transfer endpoint."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
