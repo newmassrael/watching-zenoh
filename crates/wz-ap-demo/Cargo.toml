@@ -237,7 +237,8 @@ preset-ap-client = ["wz/preset-ap-client", "switchboard", "query-consolidation"]
 #
 # A key the preset's binary could not reach from argv with it compiled in is held
 # back, and the gate's `DEMO_HELD_BACK` table is where it says so, by a category the
-# gate reads back from the manifests on every run. `engine-coop` is the one such key.
+# gate reads back from the manifests on every run: `engine-coop`, and `plugin-dynamic-loading`,
+# whose loader runs in the cooperative run alone.
 preset-ap-full = [
     "wz/preset-ap-full",
     "switchboard",
@@ -881,9 +882,9 @@ storage-backend = ["wz/storage-backend"]
 # its `--plugins` section names, as upstream's runtime does, and reports it through the admin
 # `plugins/**` legs beside the storage manager (`wz/plugin-dynamic-loading`, the zenoh crate's
 # plugins manager); `--cfg` writes the `plugins_loading` keys that say how one named without a
-# path is looked up. That run is `engine-coop`'s, so a build without it drops those keys. NOT in
-# `default`; the footprint baseline is unchanged.
-plugin-dynamic-loading = ["wz/plugin-dynamic-loading"]
+# path is looked up. That run is `engine-coop`'s, so the key turns it on: without it no argv
+# reaches the loader. NOT in `default`; the footprint baseline is unchanged.
+plugin-dynamic-loading = ["engine-coop", "wz/plugin-dynamic-loading"]
 # R311y497 (§5.24 storage-mgr-dynamic-volume-loading) — opt-in DYNAMIC storage
 # VOLUME host on the `--storage-host` run-mode: `--storage-volume <path.so>`
 # (+ `--storage-volume-config <text>`) dlopens a real volume, runs the ABI gate,
