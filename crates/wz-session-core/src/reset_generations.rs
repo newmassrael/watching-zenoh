@@ -171,20 +171,20 @@ impl HeapResetGenerations {
 
     /// Take `generation` as the latest of the peer `zid`, unless one as late was taken.
     pub fn take(&mut self, zid: &Zid, generation: u64) -> Generation {
-        let at = match self.tables.iter().position(|table| table.holds(zid)) {
-            Some(at) => at,
-            None => {
-                if self
-                    .tables
-                    .last()
-                    .is_none_or(|last| last.len() == HEAP_TABLE_PEERS)
-                {
-                    self.tables.push(ResetGenerations::with_seed(self.seed));
-                }
-                self.tables.len() - 1
-            }
-        };
-        self.tables[at].take(zid, generation)
+        if let Some(table) = self.tables.iter_mut().find(|table| table.holds(zid)) {
+            return table.take(zid, generation);
+        }
+        if let Some(last) = self
+            .tables
+            .last_mut()
+            .filter(|last| last.len() < HEAP_TABLE_PEERS)
+        {
+            return last.take(zid, generation);
+        }
+        let mut table = ResetGenerations::with_seed(self.seed);
+        let taken = table.take(zid, generation);
+        self.tables.push(table);
+        taken
     }
 
     /// How many peers the table holds a generation for.
