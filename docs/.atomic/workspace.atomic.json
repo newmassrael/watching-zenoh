@@ -11872,6 +11872,74 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5394": {
+      "decision_summary": "A closing link writes what reliable data it still holds and reads its peer to the end before it is told closed, under one due judged once a turn, so data handed before close is not lost.",
+      "changes_bullets": [
+        "test(capi-coop): Close writes the puts it accepted in either dialect.",
+        "fix(runtime-coop): A close drains each link whatever its dialect says.",
+        "test(runtime-coop): A close reads its peer to the peer's end.",
+        "fix(runtime-coop): A close reads its peer to the peer's end.",
+        "refactor(runtime-coop): Read a closing link's peer into a scratch.",
+        "refactor(session-core): Flush once ahead of a link's end.",
+        "refactor(session-core): Read a link's end tell from its session queue.",
+        "refactor(runtime-coop): Read a peer at close where its close resets.",
+        "refactor(capi-coop): Build a session's queue in its wire dialect.",
+        "refactor(runtime-coop): Wait for a closing peer inside its read.",
+        "refactor(capi-pico): Build the pico queue in its dialect where made.",
+        "refactor(runtime-coop): Wait for a closing peer in the close loop."
+      ],
+      "verification_bullets": [
+        "size vs 5736f479e1 (agent run, own base tree): nostd -42, pdef -71, api -100; runtime-coop named tests 7 (switchboard,held-sessions,codec-close) and 17 (session-unicast,accept,posted-reads) passed; clippy -D runtime-coop three forms; capi_abi_baseline, prose_feature, facade_forward PASS"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5395": {
+      "decision_summary": "A control frame lent without asking, a keep-alive among them, may no longer take the room a promise holds: a stream link lends past its promises, and a promised chain is sent through its own lend.",
+      "changes_bullets": [
+        "test(capi-coop): Hold an all-or-none put to a full link's face.",
+        "fix(runtime-coop): Hold the room a stream link promises.",
+        "test(runtime-coop): Give the room promise of a stream link its legs.",
+        "fix(runtime-coop): Keep a stream link's room promise to the heap form.",
+        "test(runtime-coop): Hold the room a promise holds from a KeepAlive.",
+        "fix(session-core): Lend a promised frame the room its promise holds.",
+        "test(session-core): Give the lend of promised room its legs.",
+        "fix(session-core): Keep a claim's room ask to builds that send data.",
+        "test(runtime-coop): Run the KeepAlive past a promise by its name."
+      ],
+      "verification_bullets": [
+        "size vs 171b9e96bb (agent run): nostd -44, api -58, pdef -58; red first (keep-alive took a promised record, sn 2 lost); send_place 16, link_place 9, stream_link 63, link_body 9, session_room 1, capi-coop all-or-none atomic 11 (both value-lock forms) passed; clippy -D session-core, runtime-coop, capi-coop in the promise forms; capi_abi_baseline, prose_feature, facade_forward PASS"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Debt: in the slot form a link promise is trivial (wz_room_promises needs alloc and not session-slot); pay it with a heap-free promise count when atomic-tx comes to the MCU. Red: droppable_messages_on_a_full_stream_fill_the_ring_and_the_rest_drop_at_once fails with NoRoom in the runtime-coop tx-lend session form."
+      ]
+    },
+    "Round 5396": {
+      "decision_summary": "Tests that record the arena rows an open and a listener make resident, open the record peer at the build limits, and size a first-use fragmented put under reassembly; the arena test module declares the clock and threads it reaches.",
+      "changes_bullets": [
+        "test(wz-capi-coop): Record the arena rows an open makes resident.",
+        "test(wz-capi-coop): Record the arena rows a listener writes in use.",
+        "test(wz-capi-coop): Open the arena record's peer at the build's limits.",
+        "test(wz-capi-coop): Size the first-use fragmented put under reassembly.",
+        "test(wz-capi-coop): Declare the clock and threads arena_host reaches."
+      ],
+      "verification_bullets": [
+        "size vs 171b9e96bb (agent run): nostd -44, api -58, pdef -58; red first (keep-alive took a promised record, sn 2 lost); send_place 16, link_place 9, stream_link 63, link_body 9, session_room 1, capi-coop all-or-none atomic 11 (both value-lock forms) passed; clippy -D session-core, runtime-coop, capi-coop in the promise forms; capi_abi_baseline, prose_feature, facade_forward PASS"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
