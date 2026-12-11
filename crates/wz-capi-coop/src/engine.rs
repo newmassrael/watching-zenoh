@@ -10569,7 +10569,7 @@ impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
             #[cfg(wz_push_runs)]
             repeats: repeats::PushRepeats::new(),
             // Nor of any answer owed it.
-            #[cfg(feature = "interest-answer")]
+            #[cfg(any(feature = "interest-answer", feature = "group"))]
             owed_answer: None,
         };
         (dispatch, LinkSession { actions })

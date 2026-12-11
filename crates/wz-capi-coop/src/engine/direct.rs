@@ -433,10 +433,10 @@ pub(crate) struct FaceRecords<A, Abi: EngineCallbacks> {
     /// The Pushes the read keeps, known again by their bytes and handed as a run (`repeats`).
     #[cfg(wz_push_runs)]
     pub(super) repeats: super::repeats::PushRepeats<Abi>,
-    /// What is left of the answer to a peer's Interest the link had no room for, which the read
-    /// goes on with before it reads another record (`DirectSink::resume_answer`): its link's own,
-    /// made anew with it.
-    #[cfg(feature = "interest-answer")]
+    /// What is left of the answer to a peer's Interest the face had no room for: a link's read goes
+    /// on with it before it reads another record (`DirectSink::resume_answer`), a group's row's
+    /// walk after its step (`Session::answer_owed`). The face's own, made anew with it.
+    #[cfg(any(feature = "interest-answer", feature = "group"))]
     pub(super) owed_answer: Option<super::replay::OwedAnswer>,
 }
 
@@ -482,7 +482,7 @@ impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
             apart,
             #[cfg(wz_push_runs)]
             repeats,
-            #[cfg(feature = "interest-answer")]
+            #[cfg(any(feature = "interest-answer", feature = "group"))]
             owed_answer,
         } = self;
         // A build that answers no record lends no answer, and reads the face's actions for none.
@@ -504,7 +504,7 @@ impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
             repeats,
             #[cfg(feature = "queryable")]
             refused: core::cell::Cell::new(None),
-            #[cfg(feature = "interest-answer")]
+            #[cfg(any(feature = "interest-answer", feature = "group"))]
             owed_answer,
             lent: core::marker::PhantomData,
         }
@@ -539,9 +539,9 @@ pub(super) struct RecordsLent<'a, X, Abi: EngineCallbacks> {
     /// (`Session::keep_refused_final`): the send place comes before the session's lock.
     #[cfg(feature = "queryable")]
     pub(super) refused: core::cell::Cell<Option<wz_session_core::query_plane::UnsentFinal>>,
-    /// What is left of the answer to a peer's Interest its link had no room for
+    /// What is left of the answer to a peer's Interest its face had no room for
     /// (`FaceRecords::owed_answer`).
-    #[cfg(feature = "interest-answer")]
+    #[cfg(any(feature = "interest-answer", feature = "group"))]
     owed_answer: &'a mut Option<super::replay::OwedAnswer>,
     /// The step's lend of the face's records and the read's answer type, which a build that
     /// answers no record and lends no query plane holds nothing else of.
@@ -1333,12 +1333,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             return AfterRecord::NOTHING;
         }
         let face = self.records.face;
+        let owed = &mut *self.records.owed_answer;
         let mut turn = self.engine.place_turn();
         let (key, mut session) = turn.split();
         notes.hold_row(key, &mut |tx| {
             if let Some(mut held) = session.live() {
                 held.0.hand().member_ask(face, record, |tables, ask| {
-                    notes.answer_member(tx, tables, ask);
+                    notes.answer_member(tx, tables, ask, owed);
                 });
             }
         });
@@ -1721,18 +1722,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         }
         // The rest of an Interest's answer its link had no room for goes before the next record,
-        // so a face owes one answer at most and nothing it reads after overtakes the answer.
-        #[cfg(feature = "interest-answer")]
-        if self.records.owed_answer.is_some() {
-            return false;
-        }
+        // so a face owes one answer at most and nothing it reads after overtakes the answer. A
+        // group's read, which serves every member, reads on: another member's ask is answered with
+        // nothing while one is owed (`group::GroupNotes::answer_member`).
+        #[cfg(all(feature = "interest-answer", feature = "group"))]
+        let owes = self.group.is_none() && self.records.owed_answer.is_some();
+        #[cfg(all(feature = "interest-answer", not(feature = "group")))]
+        let owes = self.records.owed_answer.is_some();
+        #[cfg(not(feature = "interest-answer"))]
+        let owes = false;
         #[cfg(feature = "queryable")]
         {
-            !self.stops_for_room()
+            !owes && !self.stops_for_room()
         }
         #[cfg(not(feature = "queryable"))]
         {
-            true
+            !owes
         }
     }
 
@@ -9464,7 +9469,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .group()
                 .is_some_and(|pump| pump.holds_session());
         if !steps {
-            self.arm_pump(face, group.and_then(GroupFace::due_us).unwrap_or(u64::MAX));
+            let owes_answer = slot
+                .rx()
+                .column
+                .group()
+                .is_some_and(super::group::GroupPump::owes_answer);
+            let due_us = group.and_then(|group| group.due_us(owes_answer));
+            self.arm_pump(face, due_us.unwrap_or(u64::MAX));
         }
         let asks = after.is_some() && group.is_some_and(|group| group.owes_asks());
         #[cfg(wz_one_lock)]
@@ -9578,29 +9589,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 )
             }
         };
-        // An answer a member is owed is written again before the slot is let go of, after the
-        // step, which sent any JOIN its refusal asked for; then each Final left in its query's
-        // row, the group's among them.
-        self.answer_owed(&pump.notes());
+        // The rest of an answer a member is owed is gone on with before the slot is let go of,
+        // after the step, which sent any JOIN its refusal asked for; then each Final left in its
+        // query's row, the group's among them.
+        let (notes, owed) = pump.owed_answer();
+        self.answer_owed(&notes, owed);
         #[cfg(feature = "queryable")]
         self.send_answers_owed();
         Some(ended)
     }
 
-    /// Write again the answer a member of the group is owed, once `notes` say one is
-    /// (`group::GroupNotes::answer_owed`): under the row's place, waited for, and the session's
-    /// lock, as a send on the row takes them (`PlaceTurn`), with the read's slot held and nothing else. An
-    /// answer refused while another thread held the place is written once that thread lets go.
+    /// Go on with the rest of the answer a member of the group is owed, `owed`, the group's face's
+    /// records' (`group::GroupNotes::answer_owed`): under the row's place, waited for, and the
+    /// session's lock, as a send on the row takes them (`PlaceTurn`), with the read's slot held
+    /// and nothing else. An answer refused while another thread held the place goes on once that
+    /// thread lets go.
     #[cfg(feature = "group")]
-    fn answer_owed(&self, notes: &super::group::GroupNotes<'_, SinkOf<L>, C, GroupOf<L>, Abi>) {
-        if !notes.owes_answer() {
+    fn answer_owed(
+        &self,
+        notes: &super::group::GroupNotes<'_, SinkOf<L>, C, GroupOf<L>, Abi>,
+        owed: &mut Option<super::replay::OwedAnswer>,
+    ) {
+        if owed.is_none() {
             return;
         }
         let mut turn = self.place_turn();
         let (key, mut session) = turn.split();
         notes.hold_row(key, &mut |tx| {
             if let Some(held) = session.live() {
-                let _ = notes.answer_owed(tx, super::tables(&held.0.app));
+                let _ = notes.answer_owed(tx, super::tables(&held.0.app), owed);
             }
         });
     }
