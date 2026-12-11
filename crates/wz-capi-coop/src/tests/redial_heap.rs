@@ -15,6 +15,8 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+#[cfg(wz_link_pipeline)]
+use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -48,6 +50,33 @@ thread_local! {
     static REFUSED: Cell<Option<(Layout, usize)>> = const { Cell::new(None) };
 }
 
+#[cfg(wz_link_pipeline)]
+thread_local! {
+    /// The shortest and the longest block of the heap [`watching`] counts on the thread.
+    static WATCHED_LENS: Cell<(usize, usize)> = const { Cell::new(NO_LENS) };
+    /// The thread's blocks of those lengths.
+    static WATCHED: Cell<Blocks> = const { Cell::new(Blocks::NONE) };
+}
+
+/// Lengths no block has.
+#[cfg(wz_link_pipeline)]
+const NO_LENS: (usize, usize) = (1, 0);
+
+/// The blocks of the heap of the lengths [`watching`] counts.
+#[cfg(wz_link_pipeline)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Blocks {
+    /// The blocks made.
+    pub(crate) made: i64,
+    /// The blocks made and not given back.
+    pub(crate) held: i64,
+}
+
+#[cfg(wz_link_pipeline)]
+impl Blocks {
+    const NONE: Self = Self { made: 0, held: 0 };
+}
+
 /// The system's allocator, which counts the allocations of a thread that asks it to
 /// ([`counted`]).
 struct Counting;
@@ -71,6 +100,34 @@ impl Counting {
             }
         });
     }
+
+    /// Count a block of `len` bytes made, or given back, on a thread that counts and watches
+    /// blocks of that length.
+    #[cfg(wz_link_pipeline)]
+    fn watch(len: usize, made: bool) {
+        let counting = COUNTING.try_with(Cell::get).unwrap_or(false);
+        let (least, most) = WATCHED_LENS.try_with(Cell::get).unwrap_or(NO_LENS);
+        if !counting || len < least || len > most {
+            return;
+        }
+        let _ = WATCHED.try_with(|watched| {
+            let blocks = watched.get();
+            watched.set(if made {
+                Blocks {
+                    made: blocks.made.saturating_add(1),
+                    held: blocks.held.saturating_add(1),
+                }
+            } else {
+                Blocks {
+                    held: blocks.held.saturating_sub(1),
+                    ..blocks
+                }
+            });
+        });
+    }
+
+    #[cfg(not(wz_link_pipeline))]
+    fn watch(_len: usize, _made: bool) {}
 
     /// The bytes of a layout, as a count of the bytes held.
     fn bytes(size: usize) -> i64 {
@@ -108,6 +165,7 @@ unsafe impl GlobalAlloc for Counting {
         let place = unsafe { System.alloc(layout) };
         if !place.is_null() {
             Self::hold(Self::bytes(layout.size()));
+            Self::watch(layout.size(), true);
         }
         place
     }
@@ -121,6 +179,7 @@ unsafe impl GlobalAlloc for Counting {
         let place = unsafe { System.alloc_zeroed(layout) };
         if !place.is_null() {
             Self::hold(Self::bytes(layout.size()));
+            Self::watch(layout.size(), true);
         }
         place
     }
@@ -131,12 +190,15 @@ unsafe impl GlobalAlloc for Counting {
         let place = unsafe { System.realloc(ptr, layout, new_size) };
         if !place.is_null() {
             Self::hold(Self::bytes(new_size).saturating_sub(Self::bytes(layout.size())));
+            Self::watch(layout.size(), false);
+            Self::watch(new_size, true);
         }
         place
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         Self::hold(Self::bytes(layout.size()).saturating_neg());
+        Self::watch(layout.size(), false);
         // SAFETY: the caller's contract of `GlobalAlloc::dealloc`, handed on.
         unsafe { System.dealloc(ptr, layout) }
     }
@@ -165,6 +227,25 @@ pub(crate) fn held_after(f: impl FnOnce()) -> i64 {
     f();
     COUNTING.with(|on| on.set(false));
     HELD_BYTES.with(Cell::get)
+}
+
+/// What `f` returns, the blocks of `lens` bytes this thread makes and gives back while it runs
+/// counted as it goes ([`watched`]).
+#[cfg(wz_link_pipeline)]
+pub(crate) fn watching<T>(lens: RangeInclusive<usize>, f: impl FnOnce() -> T) -> T {
+    WATCHED_LENS.with(|watched| watched.set((*lens.start(), *lens.end())));
+    WATCHED.with(|watched| watched.set(Blocks::NONE));
+    COUNTING.with(|on| on.set(true));
+    let out = f();
+    COUNTING.with(|on| on.set(false));
+    WATCHED_LENS.with(|watched| watched.set(NO_LENS));
+    out
+}
+
+/// The blocks a [`watching`] around the caller counted so far.
+#[cfg(wz_link_pipeline)]
+pub(crate) fn watched() -> Blocks {
+    WATCHED.with(Cell::get)
 }
 
 /// Have the heap refuse an allocation of `layout` this thread makes, once, as a heap with no room

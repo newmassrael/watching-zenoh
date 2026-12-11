@@ -920,12 +920,6 @@ fn a_listening_session_lays_out_its_link_admission_only_where_the_build_has_one(
     );
 }
 
-/// The buffers of a session's links a report of its memory reads (`link_buffers`) are the plan's
-/// rows, count and bytes, for a client and, in a build that listens, a listener: one reckoning
-/// for both. In a build whose links share pools the receive buffers are the pool's, under
-/// `RX_POOL_BUFFERS`; otherwise one for each link. Turned red by a plan that lays its link rows
-/// out by another reckoning than the one a report reads, or a report that counts a buffer for
-/// each link of a pooled build.
 /// A build whose links take their buffers of their pipeline lays out no row of the links'
 /// buffers: each link takes its own of the heap as it opens, shaped as its session's config states
 /// once the session is established, and the plan still sizes them by the batch. Turned red by a
@@ -951,6 +945,12 @@ fn a_pipelined_build_lays_out_no_row_of_its_links_buffers() {
     );
 }
 
+/// The buffers of a session's links a report of its memory reads (`link_buffers`) are the plan's
+/// rows, count and bytes, for a client and, in a build that listens, a listener: one reckoning
+/// for both. In a build whose links share pools the receive buffers are the pool's, under
+/// `RX_POOL_BUFFERS`; otherwise one for each link. Turned red by a plan that lays its link rows
+/// out by another reckoning than the one a report reads, or a report that counts a buffer for
+/// each link of a pooled build.
 #[cfg(wz_links_lent)]
 #[test]
 fn the_link_buffers_a_report_reads_are_the_plans_rows() {

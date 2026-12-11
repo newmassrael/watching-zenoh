@@ -6570,6 +6570,10 @@ mod arena_host;
 mod peer_open_memory;
 // What the links the engine opens on a host do with the buffers their session's arena lends them.
 mod arena_links;
+// What the batches of a link's queue and its receive pool take of the heap where they are its
+// pipeline's.
+#[cfg(wz_link_pipeline)]
+mod arena_supply;
 // The CPU an open's walk of its config takes, on the host's clock.
 mod closure_drops;
 mod congestion;

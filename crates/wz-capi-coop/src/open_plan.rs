@@ -1312,6 +1312,42 @@ mod tests {
         );
     }
 
+    /// What a document states of its links' buffers is the session's: when its queue makes the
+    /// batches, how many each priority's queue holds, and the bytes a link's receive buffers take,
+    /// where the build's links read into buffers of their own. A document that states none has
+    /// upstream's lazy queue (the CONTROL). Turned red by a factory that leaves the queue the
+    /// ABI's, or the receive size the default.
+    #[test]
+    fn the_documents_link_buffers_are_the_sessions() {
+        use wz_session_core::link::QueueAllocation;
+        use wz_session_core::qos::Priority;
+
+        const BUFFER_SIZE: usize = 8_000;
+        let data = usize::from(Priority::Data.wire_byte());
+        let open = |link: &str| {
+            let document = format!(r#"{{ mode: "client", transport: {{ link: {{ {link} }} }} }}"#);
+            opened(&document, Some("client"), ROUTER).config
+        };
+        let none = open("");
+        assert_eq!(
+            none.tx_queue.allocation,
+            QueueAllocation::Lazy,
+            "CONTROL: a document that states none"
+        );
+        let tx = r#"tx: { queue: { size: { data: 6 }, allocation: { mode: "init" } } }"#;
+        let stated = open(tx);
+        assert_eq!(stated.tx_queue.allocation, QueueAllocation::Init);
+        assert_eq!(stated.tx_queue.sizes.get(data), Some(&6));
+        if !crate::arena::LINKS_SHARE_POOLS {
+            assert_ne!(
+                none.link_rx.buffer_size, BUFFER_SIZE,
+                "CONTROL: a document that states none"
+            );
+            let stated = open(&format!("rx: {{ buffer_size: {BUFFER_SIZE} }}"));
+            assert_eq!(stated.link_rx.buffer_size, BUFFER_SIZE);
+        }
+    }
+
     /// A document's links offer the QoS transport unless it turns it off, and the lean one when it
     /// asks for that instead; the factory carries each to the config, whose open refuses what the
     /// engine does not run. Turned red by a factory that leaves the mode out.
