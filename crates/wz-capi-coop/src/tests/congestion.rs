@@ -379,6 +379,7 @@ fn a_held_face_place_answers_as_a_send_on_that_face() {
 /// face, and no link is asked for room. Turned red by `for_held` asking a face's room in this
 /// build, or answering zenoh's profile otherwise than pico's.
 #[cfg(not(feature = "tx-held-wait"))]
+#[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn without_the_held_wait_every_profile_answers_as_pico() {
     use wz_session_core::session_init_params::HeldDrop;
