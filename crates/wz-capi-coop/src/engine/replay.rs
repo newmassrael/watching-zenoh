@@ -803,9 +803,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         false
     }
 
-    // Out of line: a key step's rows and the one it tells again are told by this one body, the
-    // groups' telling laid out once.
-    #[inline(never)]
+    // Out of line where groups are told: a key step's rows and the one it tells again are told by
+    // this one body, the groups' telling laid out once. Without groups the call costs more than
+    // the faces' half it shares.
+    #[cfg_attr(feature = "group", inline(never))]
     fn announce_key(
         &mut self,
         declared: DeclaredRow,
