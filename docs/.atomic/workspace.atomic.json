@@ -11973,6 +11973,28 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5399": {
+      "decision_summary": "Declare tables walk owed declarations by bitmap spans; pc5 Ir -299/-754/-754 per declare (pub/sub/qbl), images 0/-1502/-105.",
+      "changes_bullets": [
+        "refactor(session-core): Walk the rows marked owed, not every slot.",
+        "refactor(session-core): Step the slot walk to the places marked owed.",
+        "refactor(session-core): Start each owed step at the next marked place.",
+        "refactor(session-core): Keep the owed walk and its marks small.",
+        "refactor(session-core): Leave the owed walk inlined in its write.",
+        "refactor(session-core): Let go of the owed marks as a row is marked.",
+        "refactor(session-core): Hold the owed rows as a span of places.",
+        "refactor(session-core): Let go of a forgotten face's slots in one walk."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
