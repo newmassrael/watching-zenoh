@@ -129,8 +129,11 @@ fn in_a_netns_the_fan_out_reaches_an_interface_the_default_route_does_not() {
     );
 
     // POSITIVE: the production enumeration, which now includes the veth.
-    let locals: Vec<Ipv4Addr> = walk_multicast_interface_addresses(|walked| walked.collect())
-        .expect("this host lists its interfaces");
+    let mut locals: Vec<Ipv4Addr> = Vec::new();
+    assert!(
+        walk_multicast_interface_addresses(&mut |local| locals.push(local)),
+        "this host lists its interfaces"
+    );
     assert!(
         locals.contains(&HOST_ADDR),
         "the veth must be IN the enumeration or this leg is not testing the \

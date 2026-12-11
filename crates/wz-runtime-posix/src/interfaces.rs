@@ -769,19 +769,21 @@ pub fn multicast_interface_addresses(out: &mut [MulticastInterface]) -> Option<K
 #[cfg(unix)]
 const WALKED: usize = wz_session_core::caps::MAX_SCOUT_INTERFACES + 1;
 
-/// Hand `ask` the first IPv4 address of every interface that can carry multicast, read from the
+/// Hand `each` the first IPv4 address of every interface that can carry multicast, read from the
 /// host's list now where the system holds it ([`multicast_interface_addresses`], into a buffer of
-/// the stack), and answer what `ask` answers; `None`, `ask` not called, when the list could not be
-/// read. Nothing of the list is copied and no list of addresses made: a scouting window asks its
-/// interfaces with no allocation of its own.
+/// the stack): whether the list could be read, `each` not called where it could not. Nothing of the
+/// list is copied and no list of addresses made: a scouting window asks its interfaces with no
+/// allocation of its own.
 #[cfg(unix)]
-pub fn walk_multicast_interface_addresses<T>(
-    ask: impl FnOnce(&mut dyn Iterator<Item = Ipv4Addr>) -> T,
-) -> Option<T> {
+pub fn walk_multicast_interface_addresses(each: &mut dyn FnMut(Ipv4Addr)) -> bool {
     let mut held = [MulticastInterface::EMPTY; WALKED];
-    let kept = multicast_interface_addresses(&mut held)?;
-    let mut addresses = held.iter().take(kept.len).map(|interface| interface.ipv4);
-    Some(ask(&mut addresses))
+    let Some(kept) = multicast_interface_addresses(&mut held) else {
+        return false;
+    };
+    for interface in held.iter().take(kept.len) {
+        each(interface.ipv4);
+    }
+    true
 }
 
 /// The system's index of the interface whose name is `name`, 0 for none: a name with a NUL in
@@ -879,13 +881,11 @@ pub fn multicast_interface_addresses(out: &mut [MulticastInterface]) -> Option<K
 }
 
 /// See the Windows form of [`multicast_interface_addresses`]: there is no list to walk, and
-/// `ask` is not called.
+/// `each` is not called.
 #[cfg(windows)]
-pub fn walk_multicast_interface_addresses<T>(
-    ask: impl FnOnce(&mut dyn Iterator<Item = Ipv4Addr>) -> T,
-) -> Option<T> {
-    let _ = ask;
-    None
+pub fn walk_multicast_interface_addresses(each: &mut dyn FnMut(Ipv4Addr)) -> bool {
+    let _ = each;
+    false
 }
 
 /// See the Windows form of [`multicast_interface_addresses`]: an unpinned link stays on the
@@ -1692,9 +1692,13 @@ mod tests {
                 .take(WALKED)
                 .map(|interface| interface.ipv4)
                 .collect();
+            let mut handed = Vec::new();
+            assert!(
+                walk_multicast_interface_addresses(&mut |address| handed.push(address)),
+                "the host's list is read"
+            );
             assert_eq!(
-                walk_multicast_interface_addresses(|addresses| addresses.collect::<Vec<_>>()),
-                Some(first),
+                handed, first,
                 "the walk of the host's list answers what the table does"
             );
         }
