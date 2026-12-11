@@ -69,24 +69,20 @@ const _: () = {
 // The C runtime's heap, imported from the system's C runtime (the Universal CRT, through the API
 // set it exports its heap by) by DLL name, so the link needs neither an import library nor the C
 // runtime of Visual Studio: the heap a `/MD` program's `malloc` takes from, which a `/MT` one's
-// takes from too, the process heap. x86 decorates a C name with an underscore that the DLL's
-// export has not, so the loader is told the bare name there.
-#[cfg_attr(
-    target_arch = "x86",
-    link(
-        name = "api-ms-win-crt-heap-l1-1-0.dll",
-        kind = "raw-dylib",
-        modifiers = "+verbatim",
-        import_name_type = "undecorated"
-    )
-)]
-#[cfg_attr(
-    not(target_arch = "x86"),
-    link(
-        name = "api-ms-win-crt-heap-l1-1-0.dll",
-        kind = "raw-dylib",
-        modifiers = "+verbatim"
-    )
+// takes from too, the process heap.
+//
+// Every import of the C runtime in this file names a C function's export as the DLL spells it. On
+// x86 the import entry the compiler writes holds the `link_name` as given, and the loader is told
+// that name less one leading underscore, the one C's decoration puts before every name there (the
+// entry's name type is "no prefix"). So a function the DLL exports by its bare name (`malloc`) is
+// named as it is, and one whose exported name begins with an underscore of its own (`_strtod_l`) is
+// named on x86 with the decoration's underscore before it (`__strtod_l`), or the loader looks for
+// `strtod_l` and refuses the DLL. `import_name_type` changes only a `stdcall` or `fastcall`
+// name's decoration, so these imports give none.
+#[link(
+    name = "api-ms-win-crt-heap-l1-1-0.dll",
+    kind = "raw-dylib",
+    modifiers = "+verbatim"
 )]
 extern "C" {
     #[link_name = "malloc"]
@@ -718,50 +714,30 @@ mod c_number {
     /// The C runtime's `LC_NUMERIC`.
     const LC_NUMERIC: core::ffi::c_int = 4;
 
-    // The C runtime's locale and number reader, imported by DLL name as its heap is.
-    #[cfg_attr(
-        target_arch = "x86",
-        link(
-            name = "api-ms-win-crt-locale-l1-1-0.dll",
-            kind = "raw-dylib",
-            modifiers = "+verbatim",
-            import_name_type = "undecorated"
-        )
-    )]
-    #[cfg_attr(
-        not(target_arch = "x86"),
-        link(
-            name = "api-ms-win-crt-locale-l1-1-0.dll",
-            kind = "raw-dylib",
-            modifiers = "+verbatim"
-        )
+    // The C runtime's locale and number reader, imported by DLL name as its heap is, the names
+    // with an underscore of their own given on x86 as the heap's import says.
+    #[link(
+        name = "api-ms-win-crt-locale-l1-1-0.dll",
+        kind = "raw-dylib",
+        modifiers = "+verbatim"
     )]
     extern "C" {
-        #[link_name = "_create_locale"]
+        #[cfg_attr(target_arch = "x86", link_name = "__create_locale")]
+        #[cfg_attr(not(target_arch = "x86"), link_name = "_create_locale")]
         fn crt_create_locale(category: core::ffi::c_int, locale: *const c_char) -> *mut c_void;
-        #[link_name = "_free_locale"]
+        #[cfg_attr(target_arch = "x86", link_name = "__free_locale")]
+        #[cfg_attr(not(target_arch = "x86"), link_name = "_free_locale")]
         fn crt_free_locale(locale: *mut c_void);
     }
 
-    #[cfg_attr(
-        target_arch = "x86",
-        link(
-            name = "api-ms-win-crt-convert-l1-1-0.dll",
-            kind = "raw-dylib",
-            modifiers = "+verbatim",
-            import_name_type = "undecorated"
-        )
-    )]
-    #[cfg_attr(
-        not(target_arch = "x86"),
-        link(
-            name = "api-ms-win-crt-convert-l1-1-0.dll",
-            kind = "raw-dylib",
-            modifiers = "+verbatim"
-        )
+    #[link(
+        name = "api-ms-win-crt-convert-l1-1-0.dll",
+        kind = "raw-dylib",
+        modifiers = "+verbatim"
     )]
     extern "C" {
-        #[link_name = "_strtod_l"]
+        #[cfg_attr(target_arch = "x86", link_name = "__strtod_l")]
+        #[cfg_attr(not(target_arch = "x86"), link_name = "_strtod_l")]
         fn crt_strtod_l(text: *const c_char, end: *mut *mut c_char, locale: *mut c_void) -> f64;
     }
 
@@ -809,47 +785,24 @@ mod c_number {
     }
 
     #[cfg(test)]
-    #[cfg_attr(
-        target_arch = "x86",
-        link(
-            name = "api-ms-win-crt-locale-l1-1-0.dll",
-            kind = "raw-dylib",
-            modifiers = "+verbatim",
-            import_name_type = "undecorated"
-        )
-    )]
-    #[cfg_attr(
-        not(target_arch = "x86"),
-        link(
-            name = "api-ms-win-crt-locale-l1-1-0.dll",
-            kind = "raw-dylib",
-            modifiers = "+verbatim"
-        )
+    #[link(
+        name = "api-ms-win-crt-locale-l1-1-0.dll",
+        kind = "raw-dylib",
+        modifiers = "+verbatim"
     )]
     extern "C" {
-        #[link_name = "_configthreadlocale"]
+        #[cfg_attr(target_arch = "x86", link_name = "__configthreadlocale")]
+        #[cfg_attr(not(target_arch = "x86"), link_name = "_configthreadlocale")]
         fn crt_configthreadlocale(kind: core::ffi::c_int) -> core::ffi::c_int;
         #[link_name = "setlocale"]
         fn crt_setlocale(category: core::ffi::c_int, locale: *const c_char) -> *mut c_char;
     }
 
     #[cfg(test)]
-    #[cfg_attr(
-        target_arch = "x86",
-        link(
-            name = "api-ms-win-crt-convert-l1-1-0.dll",
-            kind = "raw-dylib",
-            modifiers = "+verbatim",
-            import_name_type = "undecorated"
-        )
-    )]
-    #[cfg_attr(
-        not(target_arch = "x86"),
-        link(
-            name = "api-ms-win-crt-convert-l1-1-0.dll",
-            kind = "raw-dylib",
-            modifiers = "+verbatim"
-        )
+    #[link(
+        name = "api-ms-win-crt-convert-l1-1-0.dll",
+        kind = "raw-dylib",
+        modifiers = "+verbatim"
     )]
     extern "C" {
         #[link_name = "strtod"]
