@@ -10,6 +10,8 @@ files (`docs/target-build-contract.md` step 7). Read `index.json` first.
   from synthetic files whose contents are known, so every defect has a file that carries exactly that
   defect. The valid cases are a host package of a library and an executable, an Android package that
   bundles the C++ runtime from its SDK, and a host package of a declared node with its declaration.
+  A package of the pico library carries its headers: synthetic `zenoh-pico.h` and `zext.h`, and the
+  `config.h` this entry renders for the library's build, which `--verify` renders again.
   Each invalid case is one of them with one defect.
 - `measured/<platform>[-<node>].json`: manifests of real builds, recorded from a committed tree. Only
   the manifest is kept (the artifacts are megabytes and change with every commit), so they are read for

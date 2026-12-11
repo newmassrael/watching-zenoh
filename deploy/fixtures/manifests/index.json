@@ -190,6 +190,46 @@
       }
     },
     {
+      "path": "synthetic/files-config-h-not-the-build",
+      "origin": "synthetic",
+      "platform": "linux-x86_64-glibc",
+      "expect": {
+        "verdict": "invalid",
+        "level": "files",
+        "finding": "is not the config.h of the build"
+      }
+    },
+    {
+      "path": "synthetic/manifest-pico-without-headers",
+      "origin": "synthetic",
+      "platform": "linux-x86_64-glibc",
+      "expect": {
+        "verdict": "invalid",
+        "level": "manifest",
+        "finding": "carries no headers"
+      }
+    },
+    {
+      "path": "synthetic/manifest-header-required-missing",
+      "origin": "synthetic",
+      "platform": "android-arm64",
+      "expect": {
+        "verdict": "invalid",
+        "level": "manifest",
+        "finding": "carries no include/zext.h"
+      }
+    },
+    {
+      "path": "synthetic/files-header-missing",
+      "origin": "synthetic",
+      "platform": "android-arm64",
+      "expect": {
+        "verdict": "invalid",
+        "level": "files",
+        "finding": "is missing"
+      }
+    },
+    {
       "path": "measured/android-arm64.json",
       "origin": "measured",
       "platform": "android-arm64",
