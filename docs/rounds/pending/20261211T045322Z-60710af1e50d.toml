@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Fourteen test modules of the coop engine run in the simulated world, so no clock or socket of a host decides them.
+'''
+changes = '''
+- test(capi-coop): Run eight modules' sessions in the simulated world.
+- refactor(capi-coop): Give the engine's atomics to the model checker.
+- test(capi-coop): Run five more modules in the simulated world.
+- test(capi-coop): Run the closure drops in the simulated world.
+- test(capi-coop): Bound what a search of a session looks through.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
