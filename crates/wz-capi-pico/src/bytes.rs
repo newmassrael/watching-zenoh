@@ -50,6 +50,11 @@ pub(crate) struct Release {
 }
 
 impl Release {
+    /// Whether nothing is owed: the buffer has no deleter, so it is pico's "static".
+    fn owes_nothing(&self) -> bool {
+        self.deleter.is_none()
+    }
+
     /// Release `value` through `deleter` when this drops.
     pub(crate) fn new(
         deleter: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
@@ -178,6 +183,15 @@ const _: () = assert!(
         && core::mem::align_of::<BlockHead>() == wz_session_core::byte_cells::CELL_HEAD
         && ALIAS != RECEIVE
 );
+
+/// The head every payload over bytes that no deleter releases holds ([`ByteBuf::standing`]): it
+/// heads no memory of a pool, and none of its holders counts itself in it, since nothing is owed
+/// when the last of them goes. A program's threads put such payloads side by side, and a count
+/// would be the one word they all write.
+static STANDING: BlockHead = BlockHead {
+    refs: AtomicUsize::new(0),
+    room: 0,
+};
 
 /// The CALLER'S bytes, described and not copied, with the caller's promise to
 /// release them (or not to, for a static buffer) through `_release`.
@@ -331,6 +345,18 @@ impl Block {
         Ok(block)
     }
 
+    /// A holder of [`STANDING`].
+    fn standing() -> Self {
+        Self {
+            head: NonNull::from(&STANDING),
+        }
+    }
+
+    /// Whether the block is [`STANDING`], which counts no holder.
+    fn is_standing(&self) -> bool {
+        self.head == NonNull::from(&STANDING)
+    }
+
     fn head(&self) -> &BlockHead {
         // SAFETY: the head lives as long as a holder does.
         unsafe { self.head.as_ref() }
@@ -416,6 +442,9 @@ impl Block {
     /// Another holder of the block; `None` when its holders are past half the address space, a
     /// share leaked in a loop, which `Arc` aborts the process for and a payload is refused for.
     pub(crate) fn share(&self) -> Option<Self> {
+        if self.is_standing() {
+            return Some(Self::standing());
+        }
         let before = self.head().refs.fetch_add(1, Ordering::Relaxed);
         if before > isize::MAX as usize {
             self.head().refs.fetch_sub(1, Ordering::Relaxed);
@@ -438,7 +467,7 @@ impl Drop for Block {
         // Read while this holder stands: a receive buffer is its pool's again once its count is 0,
         // and the claim that takes it there writes its head.
         let receive = self.is_receive();
-        if self.head().refs.fetch_sub(1, Ordering::Release) != 1 || receive {
+        if self.is_standing() || self.head().refs.fetch_sub(1, Ordering::Release) != 1 || receive {
             return;
         }
         fence(Ordering::Acquire);
@@ -495,20 +524,21 @@ unsafe fn lent_bytes<'a>(start: *const u8, len: usize) -> &'a [u8] {
 /// A clone SHARES the block ([`ByteBuf::try_clone`]), as pico's `z_bytes_clone`
 /// does, and with it the ends; a copy is asked for by name ([`ByteBuf::copied`]), and a
 /// writer that needs to change shared or aliased bytes copies them first. A LENT payload
-/// ([`ByteBuf::lent`]) has no block to share, so its clone is a copy. Every
-/// one that takes a block can be refused one ([`NoRoom`]).
+/// ([`ByteBuf::lent`]) has no block to share, so its clone is a copy; one over bytes that no
+/// deleter releases ([`ByteBuf::standing`]) shares the block that is no pool's. Every one that
+/// takes a block can be refused one ([`NoRoom`]).
 #[repr(C)]
 pub(crate) struct ByteBuf {
     /// Where the payload's bytes start: in the block it holds a share of, in its lender's bytes
-    /// ([`ByteBuf::lent`]), or dangling for none. Read with the size and nothing else, so reading
-    /// a payload has no branch on where it is held.
+    /// ([`ByteBuf::lent`], [`ByteBuf::standing`]), or dangling for none. Read with the size and
+    /// nothing else, so reading a payload has no branch on where it is held.
     start: NonNull<u8>,
     /// How many bytes of the block this payload is, with [`SEGMENTED`] set when it keeps segment
     /// ends: shorter than the block's room for a payload made over a string, whose terminator it
     /// does not carry, and for a writer's, which grows into it.
     extent: usize,
     /// The block the payload holds a share of, let go with it; none for an empty payload and for
-    /// a lent one, whose bytes are its lender's.
+    /// one whose bytes are its lender's.
     block: Option<Block>,
 }
 
@@ -650,6 +680,20 @@ impl ByteBuf {
             NoRoom
         })?;
         Ok(Self::over(block, len))
+    }
+
+    /// A payload that describes the caller's `len` bytes at `start`, which no deleter releases
+    /// (pico's "static"): it takes no block of a pool, so making it cannot be refused, and neither
+    /// can its clone.
+    ///
+    /// # Safety
+    /// As [`Self::aliased`], the bytes valid and unchanged for as long as any holder reads them.
+    unsafe fn standing(start: NonNull<u8>, len: usize) -> Self {
+        Self {
+            start,
+            extent: len,
+            block: Some(Block::standing()),
+        }
     }
 
     /// A payload that READS `bytes` where they lie and allocates nothing: a sample's payload
@@ -1647,7 +1691,7 @@ unsafe fn slice_from(
         };
         match (mode.makes, mode.copies) {
             (Makes::Bytes, true) => store_bytes(out.cast(), ByteBuf::copy_of(bytes)),
-            (Makes::Bytes, false) => store_bytes(out.cast(), ByteBuf::aliased(data, len, release)),
+            (Makes::Bytes, false) => store_aliased_payload(out.cast(), data, len, release),
             (Makes::Slice, true) => store_slice(out.cast(), ByteBuf::copy_of(bytes)),
             (Makes::Slice, false) => store_slice(out.cast(), ByteBuf::aliased(data, len, release)),
             (Makes::String, true) => store_string(out.cast(), StringState::boxed(bytes)),
@@ -1721,12 +1765,16 @@ pub unsafe extern "C" fn z_bytes_copy_from_str(
 /// `_z_slice_from_buf_custom_deleter` behind every `z_bytes_from_*` that takes a
 /// buffer).
 ///
-/// A null `data` is an empty payload, as the copying constructors treat it. With no room for the
-/// payload, `release` runs at once and `bytes` is left null.
+/// A null `data` is an empty payload, as the copying constructors treat it. Bytes that no deleter
+/// releases take no block ([`ByteBuf::standing`]). With no room for the record of any other,
+/// `release` runs at once and `bytes` is left null.
 ///
 /// # Safety
 /// `bytes` must be null or valid and writable; `data` must be null or point at
 /// `len` readable bytes that stay valid and unchanged until `release` has run.
+// Out of line: every door that describes the caller's bytes makes its payload through this one
+// body.
+#[inline(never)]
 pub(crate) unsafe fn store_aliased_payload(
     bytes: *mut z_owned_bytes_t,
     data: *const u8,
@@ -1741,14 +1789,18 @@ pub(crate) unsafe fn store_aliased_payload(
     } else {
         (data, len)
     };
-    store_bytes(bytes, ByteBuf::aliased(data, len, release))
+    let made = match NonNull::new(data.cast_mut()) {
+        Some(start) if release.owes_nothing() => Ok(ByteBuf::standing(start, len)),
+        _ => ByteBuf::aliased(data, len, release),
+    };
+    store_bytes(bytes, made)
 }
 
 /// Build a payload from a statically allocated C string (pico
 /// `z_bytes_from_static_str`).
 ///
 /// The payload DESCRIBES the caller's storage and never frees it, which is why
-/// the name says `static` and why there is no failure mode for allocation:
+/// the name says `static`, and it takes no block, so there is no failure mode for allocation:
 /// `z_bytes_get_contiguous_view` answers `value` itself, and a change made
 /// through the caller's own pointer shows in the payload. wz copied here until
 /// R2964, recording that as "confined to cost, not to observable behaviour" —
@@ -2772,6 +2824,89 @@ mod block_tests {
             1,
             "released once, by the last"
         );
+    }
+
+    /// A payload over bytes no deleter releases holds no block of a pool, whichever door made it,
+    /// and neither does its clone, and neither counts itself: both read the caller's bytes where
+    /// they lie, and a write copies them first, the clone reading on where it did. CONTROL: the
+    /// same bytes with a deleter are a block's. Turned red by `store_aliased_payload` taking a
+    /// block for them, by a clone that copies them, or by a holder that counts itself in
+    /// `STANDING` or lets it go.
+    #[test]
+    fn a_payload_no_deleter_releases_holds_no_block_of_a_pool() {
+        let text = c"standing";
+        let (at, len) = (text.as_ptr().cast::<u8>(), text.count_bytes());
+        // SAFETY: each pointer handed over points at a live value of its type or at `text`, which
+        // outlives every payload made over it, and each owned value is dropped once.
+        unsafe {
+            let mut buf = z_owned_bytes_t::null_value();
+            let mut of_text = z_owned_bytes_t::null_value();
+            let mut given = z_owned_bytes_t::null_value();
+            assert_eq!(
+                crate::platform::z_bytes_from_static_buf(&mut buf, at, len),
+                Z_OK
+            );
+            assert_eq!(z_bytes_from_static_str(&mut of_text, text.as_ptr()), Z_OK);
+            let null = core::ptr::null_mut();
+            assert_eq!(
+                crate::platform::z_bytes_from_buf(&mut given, at.cast_mut(), len, None, null),
+                Z_OK
+            );
+            for owned in [&mut buf, &mut of_text, &mut given] {
+                let payload = bytes_ref(z_bytes_loan(owned)).expect("a payload");
+                let stands = |held: &ByteBuf| held.block.as_ref().is_some_and(Block::is_standing);
+                assert!(stands(payload), "no block is taken");
+                assert_eq!(
+                    (start_of(payload), payload.as_slice()),
+                    (at, &b"standing"[..])
+                );
+                assert_eq!(payload.segments(), 1);
+
+                let mut clone = z_owned_bytes_t::null_value();
+                assert_eq!(z_bytes_clone(&mut clone, z_bytes_loan(owned)), Z_OK);
+                let shared = bytes_ref(z_bytes_loan(&clone)).expect("a clone");
+                assert!(stands(shared), "and none by its clone");
+                assert_eq!(shared.holders(), 0, "which counts no holder");
+                assert_eq!((start_of(shared), shared.size()), (at, len));
+                z_bytes_drop(z_bytes_move(owned));
+                assert_eq!(shared.as_slice(), b"standing");
+
+                let mut written = shared.try_clone().expect("no room is asked for");
+                written.write_all(b" on").expect("room to copy it");
+                assert_eq!(written.as_slice(), b"standing on");
+                assert_eq!(written.holders(), 1, "a block of its own");
+                let again = written.try_clone().expect("a share takes no room");
+                assert_eq!(start_of(&again), start_of(&written));
+                assert_eq!(again.holders(), 2);
+                assert_eq!(shared.as_slice(), b"standing");
+                z_bytes_drop(z_bytes_move(&mut clone));
+            }
+
+            let released = AtomicUsize::new(0);
+            let counter = core::ptr::from_ref(&released).cast_mut().cast::<c_void>();
+            assert_eq!(
+                crate::platform::z_bytes_from_buf(
+                    &mut given,
+                    at.cast_mut(),
+                    len,
+                    Some(count_release),
+                    counter,
+                ),
+                Z_OK
+            );
+            let payload = bytes_ref(z_bytes_loan(&given)).expect("a payload");
+            assert_eq!(payload.holders(), 1, "CONTROL: a deleter's is a block's");
+            z_bytes_drop(z_bytes_move(&mut given));
+            assert_eq!(released.load(Ordering::SeqCst), 1);
+
+            assert_eq!(
+                crate::platform::z_bytes_from_static_buf(&mut buf, core::ptr::null(), 3),
+                Z_OK
+            );
+            let empty = bytes_ref(z_bytes_loan(&buf)).expect("a payload");
+            assert!(empty.as_slice().is_empty(), "a null source is empty");
+            z_bytes_drop(z_bytes_move(&mut buf));
+        }
     }
 
     /// A write to a payload whose block is shared copies it first, so the other holder reads what
