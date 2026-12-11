@@ -770,6 +770,11 @@ impl Endpoint<'_, '_> {
             Joined::Nothing => {}
             Joined::Part => self.drive_place(at, ReceivingEvent::PieceTaken, now_ms),
             Joined::Whole => {
+                // An offer heard before the message was whole was of it; one heard after is
+                // another's under the id (`offered_since_whole`).
+                if let Some(place) = &mut self.places[at] {
+                    place.again = false;
+                }
                 let event = match self.options.judges {
                     true => ReceivingEvent::MessageAsked,
                     false => ReceivingEvent::MessageWhole,
@@ -860,6 +865,10 @@ impl Endpoint<'_, '_> {
     ) {
         let renamed = self.renamed_place_of(message);
         match self.place_of(message) {
+            // The end may be another message's under the id, overtaking its first piece: the
+            // sender asks again, and by then a piece has said which. An offer of the message held
+            // that is late past all its pieces costs its sender the word on it.
+            Some(at) if self.offered_since_whole(at) => self.heard(at, now_ms),
             Some(at) => {
                 self.heard(at, now_ms);
                 self.fail(at, ReceivingEvent::EndAsked, Failure::Incomplete, 0, now_ms);
@@ -889,6 +898,16 @@ impl Endpoint<'_, '_> {
                 });
             }
         }
+    }
+
+    /// Whether the place at `at` holds or remembers a message whole and its id was offered again
+    /// since, by a sender made again whose quiet time ended while the program held the message.
+    fn offered_since_whole(&self, at: usize) -> bool {
+        self.places[at].as_ref().is_some_and(|place| {
+            let state = place.state();
+            let whole = holding_of(state).is_some() || end_word_of(state) == Some(EndWord::There);
+            place.again && whole
+        })
     }
 
     /// A sender gives a transfer up.
