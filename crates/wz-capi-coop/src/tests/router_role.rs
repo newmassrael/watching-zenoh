@@ -2054,7 +2054,9 @@ mod routed_tokens {
     /// asked for history. Turned red by a liveliness subscriber the router is not asked for
     /// (`HostAs::Liveliness` in `Session::host_in_router`: the hub hears nothing), a token the
     /// router does not hold (`HostAs::Token`: C hears nothing), or the tokens the router told not
-    /// counted per subscriber (`RoutedTokens::up`: the subscriber with no history is told B's).
+    /// counted per subscriber (`RoutedTokens::up`: the subscriber with no history is told B's), or
+    /// a face left owed the subscriber's ask, which the session never writes there
+    /// (`Replays::owes_changes`): its read waits for room for good, and the world never rests.
     #[test]
     fn the_routing_sessions_liveliness_is_the_routers() {
         each_seed(|seed| {
