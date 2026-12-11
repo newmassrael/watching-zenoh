@@ -260,11 +260,19 @@ fn pico_lease_ms(limits: &SessionLimits) -> u64 {
 /// (`vendor/zenoh-pico/src/net/session.c` @ `return _z_fut_fn_result_wake_up_after(1000);`), and
 /// a peer or a router dials a lost node no more, as pico's lease task only drops an expired peer
 /// and its reopen task is the client's alone (`build_numbers` names each).
+#[cfg(feature = "peer")]
 fn pico_redial_ms(mode: WhatAmI) -> Option<u64> {
     match mode {
         WhatAmI::Client => Some(1000),
         WhatAmI::Peer | WhatAmI::Router => None,
     }
+}
+
+/// [`pico_redial_ms`] of a build without `peer`, which opens clients alone (`OpenRefused::Role`
+/// refuses every other mode): the client's, a constant the open reads no mode for.
+#[cfg(not(feature = "peer"))]
+fn pico_redial_ms(_: WhatAmI) -> Option<u64> {
+    Some(1000)
 }
 
 /// How often a session of this ABI sends a keepalive on an idle link, on either engine: pico's
@@ -7005,7 +7013,9 @@ mod build_numbers {
     /// task only takes an expired peer out of its list and reports it
     /// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
     /// `_zp_unicast_report_disconnected_peers(ztu, &dropped_peers);`) and its reopen task is the
-    /// client's alone. Turned red by `pico_redial_ms` giving a peer the client's redial.
+    /// client's alone. Turned red by `pico_redial_ms` giving a peer the client's redial. A build
+    /// without `peer` opens no peer.
+    #[cfg(feature = "peer")]
     #[test]
     fn a_peer_dials_a_lost_node_no_more_as_picos_lease_task_drops_it() {
         assert_eq!(pico_redial_ms(WhatAmI::Peer), None);
