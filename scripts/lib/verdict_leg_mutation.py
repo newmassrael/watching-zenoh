@@ -158,6 +158,10 @@ def interrupt_probe(path: Path, signame: str, guarded: bool) -> int:
     guard = InterruptGuard()
     if guarded:
         guard.install()
+    else:
+        # As a process that handles no signal ends: the entry's handler (`tool_memory.hold`)
+        # would turn the signal into an exit.
+        signal.signal(signum, signal.SIG_DFL)
     # `raise_signal` runs the Python handler before it returns, so the probe
     # does not depend on where the interpreter next checks for signals.
     try:
