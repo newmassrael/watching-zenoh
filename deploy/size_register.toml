@@ -1035,6 +1035,17 @@ owner = "perfdecl"
 after = ["S2-1"]
 
 [[step]]
+id = "S2-3a2"
+title = "a declaration's take-back in the core with the undeclaration, one body"
+design = "docs/size/steps/s2-one-declaration-writer.md"
+section = "6"
+status = "not-started"
+families = ["declare"]
+cases = ["*"]
+owner = "s2decl"
+after = ["S2-3"]
+
+[[step]]
 id = "S2-4"
 title = "the told writer in one step: one body of what a face is owed"
 design = "docs/size/steps/s2-s3-declare-and-put.md"
@@ -2190,6 +2201,10 @@ about = "S11: a value handed to a callback is one record (lane S11)"
 [[document]]
 path = "docs/size/steps/s2-s3-declare-and-put.md"
 about = "S2 and S3: one writer of the declarations, one walk of a put"
+
+[[document]]
+path = "docs/size/steps/s2-one-declaration-writer.md"
+about = "S2 at the level of code: one writer of the declarations"
 
 [[document]]
 path = "docs/size/steps/s3-1-one-put-record.md"
