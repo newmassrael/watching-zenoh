@@ -5482,9 +5482,9 @@ mod record_walk_tests {
             // A KeepAlive behind the records: a transport message, the batch's to read.
             let payload = [records.clone(), alloc::vec![wire_const::T_MID_KEEP_ALIVE]].concat();
             let mut seen = Vec::new();
-            let mut each = |walked: WalkedRecord<'_, '_>| -> Result<bool, InboundParseError> {
+            let mut each = |walked: WalkedRecord<'_, '_>| -> Result<Handed, InboundParseError> {
                 seen.push(tag(walked));
-                Ok(true)
+                Ok(Handed::Next)
             };
             let read = pull::hand_records(crate::ext_admit::ChainRules::BUILD, &payload, &mut each);
             assert_eq!(
@@ -5505,9 +5505,9 @@ mod record_walk_tests {
         fn a_consumer_that_takes_no_more_ends_the_pull_after_its_record() {
             let first = subscriber(7);
             let mut taken = Vec::new();
-            let mut once = |walked: WalkedRecord<'_, '_>| -> Result<bool, InboundParseError> {
+            let mut once = |walked: WalkedRecord<'_, '_>| -> Result<Handed, InboundParseError> {
                 taken.push(tag(walked));
-                Ok(false)
+                Ok(Handed::Last)
             };
             let two = [first.clone(), subscriber(8)].concat();
             assert_eq!(
@@ -5531,9 +5531,9 @@ mod record_walk_tests {
             let mut broken = subscriber(7);
             broken.push(wire_const::N_MID_DECLARE);
             let mut seen = Vec::new();
-            let mut each = |walked: WalkedRecord<'_, '_>| -> Result<bool, InboundParseError> {
+            let mut each = |walked: WalkedRecord<'_, '_>| -> Result<Handed, InboundParseError> {
                 seen.push(tag(walked));
-                Ok(true)
+                Ok(Handed::Next)
             };
             let read = pull::hand_records(crate::ext_admit::ChainRules::BUILD, &broken, &mut each);
             assert!(
