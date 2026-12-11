@@ -7,8 +7,9 @@
 //! in process, so its legs need the pico CLI and no demo build.
 //!
 //! pico's `z_put` declares its key, puts on it, retracts it and drops its session at once
-//! (`vendor/zenoh-pico/examples/unix/c11/z_put.c:57-72`), so its put, the retraction and the close
-//! reach the peer back to back with the end of the stream. A declaration or a replay the peer
+//! (`vendor/zenoh-pico/examples/unix/c11/z_put.c` @
+//! `if (z_put(z_loan(s), z_loan(ke), z_move(payload), NULL) < 0) {`), so its put, the
+//! retraction and the close reach the peer back to back with the end of the stream. A declaration or a replay the peer
 //! writes the client in between finds the stream ended; the link must be left to its receive,
 //! which reads the put before it ends the link, and not ended at that write.
 
