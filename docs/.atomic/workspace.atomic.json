@@ -11135,6 +11135,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5353": {
+      "decision_summary": "The open-debt register gains the zenoh preset default gap found when the capability model moved onto the coop engine.",
+      "changes_bullets": [
+        "docs(store): Register the zenoh preset's default gap."
+      ],
+      "verification_bullets": [
+        "validate-workspace: inventory 438 -> 439, entries, sections and orphans unchanged."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
