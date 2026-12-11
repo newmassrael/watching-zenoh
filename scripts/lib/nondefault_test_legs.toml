@@ -2075,6 +2075,16 @@
 "wz-capi-coop:tests::queryable:::e71b3f34 queryable" = ""
 "wz-capi-coop:tests::queryable:::e71b3f34 std" = ""
 "wz-capi-coop:tests::queryable:::e71b3f34 threads" = ""
+
+# What a callback's change of the declarations comes to on a link with no room, in the form of one
+# face and one thread that keeps nothing of what its peer was told (`wz_told_at_once`: neither
+# `threads` nor `listen`), which no other leg builds: the link is ended and told over the next,
+# its departure's cause read by a watcher of the faces (`connectivity`).
+"wz-capi-coop:tests::reader_room:::00c7a85d" = "wz-capi-coop|hook|tests::reader_room::|"
+"wz-capi-coop:tests::reader_room:::00c7a85d -default" = ""
+"wz-capi-coop:tests::reader_room:::00c7a85d c-library-form" = ""
+"wz-capi-coop:tests::reader_room:::00c7a85d connectivity" = ""
+"wz-capi-coop:tests::reader_room:::00c7a85d std" = ""
 "wz-capi-coop:tests::redial_heap:::277e4e1f" = "wz-capi-coop|hook|tests::redial_heap::|"
 "wz-capi-coop:tests::redial_heap:::277e4e1f host-pages" = ""
 

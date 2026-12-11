@@ -853,7 +853,6 @@ mod sized;
     feature = "publication-options",
     feature = "publisher-settings",
     feature = "key-set-closed",
-    feature = "link-event-cause",
     feature = "log-sink",
     feature = "placed-channels",
     feature = "link-settings",

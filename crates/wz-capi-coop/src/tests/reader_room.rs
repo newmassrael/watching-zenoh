@@ -439,6 +439,7 @@ fn a_callbacks_blocking_put_is_not_held_back_by_a_faces_line() {
 }
 
 /// A subscriber on `key` declared on the wire whose callback hears nothing the test reads.
+#[cfg(not(wz_told_at_once))]
 fn silent_subscriber(engine: &EngineHold<IpEngine>, key: &str) -> wz_capi_port::EntityRow {
     engine
         .declare_entity_on_wire(
@@ -459,7 +460,9 @@ fn silent_subscriber(engine: &EngineHold<IpEngine>, key: &str) -> wz_capi_port::
 /// owed to it, never counted as told when its send found no room. CONTROL: a put of the callback
 /// was refused for room before the retraction was made, and the retraction is answered as made.
 /// Turned red by a retraction whose send found no room and was taken as sent
-/// (`ControlMsg::send_to`), which the peer never hears.
+/// (`ControlMsg::send_to`), which the peer never hears. A session that keeps nothing of what its
+/// link was told ends the link instead (the tests of `wz_told_at_once` below).
+#[cfg(not(wz_told_at_once))]
 #[test]
 fn a_callbacks_retraction_on_a_full_link_reaches_the_peer_once_it_has_room() {
     each_seed(|seed| {
@@ -547,12 +550,13 @@ fn a_callbacks_retraction_on_a_full_link_reaches_the_peer_once_it_has_room() {
 }
 
 /// A callback that declares a subscriber once its own blocking put found no room has the
-/// declaration reach the peer once the link has room again, in every form: a declaration whose
-/// send found no room stays owed to the face and is written by the face's read, never taken as
-/// told. CONTROL: a put of the callback was refused for room before the declaration was made, and
+/// declaration reach the peer once the link has room again, in every form that keeps what its
+/// link was told: a declaration whose send found no room stays owed to the face and is written by
+/// the face's read, never taken as told. CONTROL: a put of the callback was refused for room before the declaration was made, and
 /// the declaration is answered as made. Turned red by a declaration taken as told when its send
 /// found no room (`TriedSend::answer`), or by a face left owing that no read writes
 /// (`DirectFace::told_owed`).
+#[cfg(not(wz_told_at_once))]
 #[test]
 fn a_callbacks_declaration_on_a_full_link_reaches_the_peer_once_it_has_room() {
     each_seed(|seed| {
@@ -636,6 +640,227 @@ fn a_callbacks_declaration_on_a_full_link_reaches_the_peer_once_it_has_room() {
             "the declaration reaches the peer once the link has room (seed {seed:#x})"
         );
         assert!(!SessionDrive::is_closed(&*session), "the session is kept");
+    });
+}
+
+/// A subscriber on `key` declared on the wire whose callback, handed each sample, makes a blocking
+/// put on `demo/answer` and notes whether it was refused for room, then, on the first refusal,
+/// runs `on_refused` once with the session.
+#[cfg(wz_told_at_once)]
+fn refusing_subscriber(
+    engine: &EngineHold<IpEngine>,
+    key: &str,
+    refusals: Arc<Mutex<Vec<bool>>>,
+    on_refused: impl Fn(&EngineHold<IpEngine>) + Send + Sync + 'static,
+) {
+    let weak = EngineHold::downgrade(engine);
+    let once = Mutex::new(false);
+    engine
+        .declare_entity_on_wire(
+            key,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    let Some(engine) = weak.upgrade() else {
+                        return;
+                    };
+                    let put = engine.publish_on_wire_all(
+                        "demo/answer",
+                        &WireKey::literal(),
+                        sample.payload,
+                        &blocking(),
+                    );
+                    let refused = matches!(put, Err(FanoutError::NoRoom));
+                    refusals.lock().unwrap().push(refused);
+                    let mut ran = once.lock().unwrap();
+                    if refused && !*ran {
+                        *ran = true;
+                        on_refused(&engine);
+                    }
+                }),
+            ),
+        )
+        .expect("the session declares the subscriber");
+}
+
+/// A declaration of a silent subscriber on `key` made on `engine`: what the session answered.
+#[cfg(wz_told_at_once)]
+fn declare_silent(
+    engine: &EngineHold<IpEngine>,
+    key: &str,
+) -> Result<wz_capi_port::EntityRow, wz_capi_port::Refusal> {
+    engine
+        .declare_entity_on_wire(
+            key,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
+        )
+        .map(|declared| declared.id)
+}
+
+/// The causes the session tells of the departures of its faces, as a watcher of its rows reads
+/// them.
+#[cfg(all(wz_told_at_once, feature = "connectivity"))]
+fn departure_causes(
+    engine: &EngineHold<IpEngine>,
+) -> Arc<Mutex<Vec<wz_session_core::link::LinkCause>>> {
+    use wz_session_core::face::{FaceEventKind, FaceRowSink, NumberedRow};
+    let causes: Arc<Mutex<Vec<wz_session_core::link::LinkCause>>> = Arc::default();
+    let into = causes.clone();
+    let sink = FaceRowSink::of_arc(Arc::new(move |kind: FaceEventKind, row: &NumberedRow| {
+        if kind == FaceEventKind::Down {
+            into.lock().unwrap().push(row.row.cause);
+        }
+    }));
+    assert!(
+        wz_capi_port::SessionApi::watch_face_rows(&**engine, sink).is_ok(),
+        "an open session watches its faces' rows"
+    );
+    causes
+}
+
+/// What a callback's change of the declarations comes to where nothing is kept of what the one
+/// link was told: the session, dialling the stand-in at `STAND_IN_AT` as `zid`, has `change`
+/// made by a callback on the first sample whose put found no room, and the link is lost for it at
+/// once, the reader having waited for no room; then a new stand-in takes the link the session
+/// dials again. What it returns: the subscribers the first stand-in was told, those the session
+/// told before the test's, the subscribers the second was told, and what `change` answered.
+#[cfg(wz_told_at_once)]
+fn resynced<T: Send + 'static>(
+    seed: u64,
+    zid: u8,
+    change: impl Fn(&EngineHold<IpEngine>) -> T + Send + Sync + 'static,
+) -> (usize, usize, usize, Option<T>) {
+    let sim = Sim::new(seed);
+    let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+    let session = sim.open_ip(CoopConfig {
+        zid: config_zid(zid),
+        tx_queue: queue(true),
+        endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+        redial_ms: Some(50),
+        open_timeout_ms: 300,
+        ..sim.config()
+    });
+    #[cfg(feature = "connectivity")]
+    let causes = departure_causes(&session);
+    let told_before = peer.seen(|seen| seen.subscribers.len());
+    let refusals: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let made: Arc<Mutex<Option<T>>> = Arc::default();
+    let into_made = made.clone();
+    refusing_subscriber(&session, "demo/ask", refusals.clone(), move |engine| {
+        *into_made.lock().unwrap() = Some(change(engine));
+    });
+    sim.reads_until(&session, "the peer to see the asking subscriber", || {
+        peer.seen(|seen| seen.subscribers.len()) > told_before
+    });
+    sim.rest(&session);
+    sim.withhold_room(STAND_IN_AT);
+    let before_us = sim.clock().now_us();
+    peer.send(Command::PushBatch("demo/ask", COUNT));
+    sim.reads_until(&session, "the link to be lost for the change", || {
+        session.faces_up() == 0
+    });
+    assert!(
+        refusals.lock().unwrap().contains(&true),
+        "CONTROL: a put of the callback found no room (seed {seed:#x})"
+    );
+    assert!(
+        sim.clock().now_us().saturating_sub(before_us) < CLOSE_WAIT_US,
+        "the reader waited for no room (seed {seed:#x})"
+    );
+    #[cfg(feature = "connectivity")]
+    assert_eq!(
+        *causes.lock().unwrap(),
+        vec![wz_session_core::link::LinkCause::new(
+            wz_session_core::link::LinkCauseKind::Resync,
+            0
+        )],
+        "the link's departure tells why it was ended (seed {seed:#x})"
+    );
+    let first = peer.seen(|seen| seen.subscribers.len());
+    drop(peer);
+    sim.give_room(STAND_IN_AT);
+    let next = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+    sim.steps_with_time(&session, 10, "the link to be dialled again", || {
+        session.faces_up() == 1
+    });
+    sim.rest(&session);
+    assert!(
+        next.seen(|seen| seen.undeclared_subscribers.is_empty()),
+        "the next link's peer is told no retraction (seed {seed:#x})"
+    );
+    assert!(!SessionDrive::is_closed(&*session), "the session is kept");
+    let second = next.seen(|seen| seen.subscribers.len());
+    let made = made.lock().unwrap().take();
+    (first, told_before, second, made)
+}
+
+/// Where nothing is kept of what the one link was told, a callback's declaration the link has no
+/// room for ends the link at once, the reader waiting for no room, and the link dialled next is
+/// told it with every row that stands. CONTROL: the declaration is made, and the callback's put
+/// found no room first. Turned red by a declaration that waits for the link's room on the reader
+/// (`at_once::send` reading no reader in the seat), which spends the clock, by one that ends the
+/// link with no cause or another, or by one refused to the program (`at_once::send` answering the
+/// end as a refusal), which the next link is never told.
+#[cfg(wz_told_at_once)]
+#[test]
+fn a_callbacks_declaration_with_no_room_is_told_over_the_next_link() {
+    each_seed(|seed| {
+        let (first, told_before, second, made) = resynced(seed, 0xc3, |engine| {
+            declare_silent(engine, "demo/late").is_ok()
+        });
+        assert_eq!(
+            made,
+            Some(true),
+            "CONTROL: the declaration is made (seed {seed:#x})"
+        );
+        assert_eq!(
+            first,
+            told_before + 1,
+            "the link that had no room is told nothing of it (seed {seed:#x})"
+        );
+        assert_eq!(
+            second,
+            told_before + 2,
+            "the next link is told it with the row that stood (seed {seed:#x})"
+        );
+    });
+}
+
+/// Where nothing is kept of what the one link was told, a callback that declares a subscriber its
+/// link has no room for and retracts it has the link ended for the declaration, and the next link
+/// is told neither. CONTROL: both are answered as made. Turned red by a retraction that tells the
+/// next link's peer of a row it never held, or a declaration still told once retracted.
+#[cfg(wz_told_at_once)]
+#[test]
+fn a_callbacks_declaration_retracted_after_its_link_ended_reaches_no_peer() {
+    each_seed(|seed| {
+        let (first, told_before, second, made) = resynced(seed, 0xc4, |engine| {
+            let declared = declare_silent(engine, "demo/late");
+            let made = declared.is_ok();
+            (made, declared.ok().map(|row| engine.undeclare_entity(row)))
+        });
+        assert_eq!(
+            made,
+            Some((true, Some(wz_capi_port::Retraction::Retracted))),
+            "CONTROL: the declaration and its retraction are made (seed {seed:#x})"
+        );
+        assert_eq!(
+            first,
+            told_before + 1,
+            "the first link is told neither (seed {seed:#x})"
+        );
+        assert_eq!(
+            second,
+            told_before + 1,
+            "the next link is told the row that stood alone (seed {seed:#x})"
+        );
     });
 }
 
