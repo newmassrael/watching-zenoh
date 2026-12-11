@@ -220,16 +220,16 @@ mod tests {
     use core::sync::atomic::{AtomicUsize, Ordering};
 
     /// The locator the program's open reads is the locator's bytes and a NUL, held in place: one
-    /// of the longest kind's bound, a group's endpoint of `MAX_GROUP_ENDPOINT_LEN` bytes, is read
-    /// back whole (the CONTROL), and one a byte longer and one with a NUL of its own are refused.
-    /// Turned red by a row a byte short or sized by a locator's bound alone (the control refused),
+    /// of the longest bound of any kind (`AppLinkKind::LONGEST_LOCATOR`) is read back whole (the
+    /// CONTROL), and one a byte longer and one with a NUL of its own are refused.
+    /// Turned red by a row a byte short or sized by one kind's bound alone (the control refused),
     /// a NUL left out (the read-back runs on) or the length check left out.
     #[test]
     fn the_locator_the_program_reads_is_held_in_place_to_the_bound() {
-        use wz_session_core::caps::MAX_GROUP_ENDPOINT_LEN;
         let head = "udp/239.7.7.7:7447#iface=lo;pad=";
-        let at_bound = alloc::format!("{head}{}", "1".repeat(MAX_GROUP_ENDPOINT_LEN - head.len()));
-        assert_eq!(at_bound.len(), MAX_GROUP_ENDPOINT_LEN);
+        let longest = AppLinkKind::LONGEST_LOCATOR;
+        let at_bound = alloc::format!("{head}{}", "1".repeat(longest - head.len()));
+        assert_eq!(at_bound.len(), longest);
         for locator in ["tcp/127.0.0.1:7447", at_bound.as_str()] {
             let held = CLocator::new(locator).expect("CONTROL: a locator within the bound is held");
             // SAFETY: the row holds a NUL within it, and lives past the read.
