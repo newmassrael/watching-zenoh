@@ -71,7 +71,7 @@ use wz_session_core::session_actions::RoomAsk;
 #[cfg(wz_plans)]
 use wz_session_core::session_tables::DeclaredRow;
 
-#[cfg(any(feature = "resource-snapshot", feature = "link-facts"))]
+#[cfg(any(wz_runtime_resource_snapshot, feature = "link-facts"))]
 use wz_runtime_coop::faces::MessageCount;
 #[cfg(feature = "threads")]
 use wz_runtime_coop::faces::SitePlacing;
@@ -4052,7 +4052,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Wir
 {
     type Wire = WireOf<C, L>;
 
-    #[cfg(any(feature = "resource-snapshot", feature = "link-facts"))]
+    #[cfg(any(wz_runtime_resource_snapshot, feature = "link-facts"))]
     type Count = KernelCount<C, SinkOf<L>>;
 
     fn wire(&self) -> Option<&WireOf<C, L>> {
@@ -4062,19 +4062,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Wir
 
 /// What the session's record of the one link keeps of what the link's session counts: a handle on
 /// the link's actions, whose kernel, beside them in their cell, holds the meter its receive path
-/// counts into (`resource-snapshot`), and whose link's transmit half counts the frames it did not
+/// counts into (`resource-snapshot`, where the runtime asks it, whichever crate of the graph turned
+/// it on), and whose link's transmit half counts the frames it did not
 /// write (`link-facts`), apart from the place of the link's parts, so the record reads and retires
 /// the link, and a program asks what it lost, with no lend of that place.
 /// Made with the link's wire, before the wire goes into its place, and dropped with the record's
 /// handle on the place, both under the session's lock; the record's life follows no rule of the
 /// read's slot, so the handle counts, and the actions' cell is given back once the parts' handles
 /// go too.
-#[cfg(any(feature = "resource-snapshot", feature = "link-facts"))]
+#[cfg(any(wz_runtime_resource_snapshot, feature = "link-facts"))]
 pub(super) struct KernelCount<C: ClockSource + 'static, D: ?Sized + DynSink>(LinkHandle<C, D>);
 
-#[cfg(any(feature = "resource-snapshot", feature = "link-facts"))]
+#[cfg(any(wz_runtime_resource_snapshot, feature = "link-facts"))]
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> MessageCount for KernelCount<C, D> {
-    #[cfg(feature = "resource-snapshot")]
+    #[cfg(wz_runtime_resource_snapshot)]
     fn reading(&self) -> wz_session_core::resource_snapshot::BuildMessageReading {
         self.0.core.rx_intervals.reading()
     }
@@ -12105,7 +12106,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             slot.rx_mut().input_on = input;
         }
-        #[cfg(any(feature = "resource-snapshot", feature = "link-facts"))]
+        #[cfg(any(wz_runtime_resource_snapshot, feature = "link-facts"))]
         let count = KernelCount(wire.actions.clone());
         // The place held no parts from the drop of the last link; the wire goes in whole, as the
         // parts' making takes it, the parts made where the place keeps them, and what was left to
@@ -12137,7 +12138,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // before its fields go, the table of rows among them; the session's state goes with
         // them, holding no placed link.
         let placed = unsafe { DirectPlaced::new(face, input, room) };
-        #[cfg(any(feature = "resource-snapshot", feature = "link-facts"))]
+        #[cfg(any(wz_runtime_resource_snapshot, feature = "link-facts"))]
         let placed = placed.counted_by(count);
         state
             .engine

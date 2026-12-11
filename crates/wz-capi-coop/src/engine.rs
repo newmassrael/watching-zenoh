@@ -7933,7 +7933,8 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
         self.actions.closed_whole()
     }
 
-    #[cfg(feature = "resource-snapshot")]
+    // Asked where the runtime asks it, whichever crate of the graph turned the runtime's on.
+    #[cfg(wz_runtime_resource_snapshot)]
     fn message_reading(&self) -> wz_session_core::resource_snapshot::BuildMessageReading {
         self.actions.message_reading()
     }
@@ -14072,6 +14073,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             })
             .transpose()
             .map_err(|_| OpenError::ShmSegment)?;
+        // A runtime that another crate of the graph built for a multilink key or a shared-memory
+        // segment holds the field in this session's state too, and a session of an engine built
+        // for neither has none.
+        #[cfg(all(wz_runtime_transport_multilink, not(feature = "transport-multilink")))]
+        let peer_links = None;
+        #[cfg(all(wz_runtime_transport_shm, not(feature = "transport-shm")))]
+        let shm = None;
         // The socket of the group the session answers Scouts on, bound and joined after every
         // refusal that costs nothing, as it costs the host's sockets.
         #[cfg(feature = "scout-answer")]
@@ -14479,9 +14487,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*transport).handshake_offer).write(handshake_offer);
             #[cfg(feature = "south-bound")]
             addr_of_mut!((*transport).south).write(south);
-            #[cfg(feature = "transport-multilink")]
+            #[cfg(wz_runtime_transport_multilink)]
             addr_of_mut!((*transport).peer_links).write(peer_links);
-            #[cfg(feature = "transport-shm")]
+            #[cfg(wz_runtime_transport_shm)]
             addr_of_mut!((*transport).shm).write(shm);
             // The Router lies beside the one link the read steps itself, apart from the session's
             // state (`direct`).
@@ -14637,9 +14645,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                     handshake_offer: _,
                                 #[cfg(feature = "south-bound")]
                                     south: _,
-                                #[cfg(feature = "transport-multilink")]
+                                #[cfg(wz_runtime_transport_multilink)]
                                     peer_links: _,
-                                #[cfg(feature = "transport-shm")]
+                                #[cfg(wz_runtime_transport_shm)]
                                     shm: _,
                                 router: _,
                             },
