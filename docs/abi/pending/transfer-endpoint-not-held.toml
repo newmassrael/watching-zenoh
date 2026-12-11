@@ -1,8 +1,0 @@
-summary = '''
-The table of a transfer protocol's results gains not_held, the result a receiver answers the end of
-a transfer whose message it does not hold whole: ZEXT_TRANSFER_ANSWER_NOT_HELD (7). It replaces the
-first refusing result the description happened to list, so the answer no longer depends on the
-order of the words. A protocol that names no not_held says nothing of such an end. It is an answer
-to an end, never to an offer: zext_transfer_endpoint_admit refuses it with Z_EINVAL.
-'''
-change = "addition"

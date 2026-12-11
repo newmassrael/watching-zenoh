@@ -1096,6 +1096,29 @@ ZEXT_TRANSFER_FAILURE_LEASE and its sender is told the reason lease. zext.h gain
 of zext_transfer_endpoint_admit and zext_transfer_endpoint_judge.
 '''
 
+[[revision]]
+revision = 67
+major = 1
+records = ["transfer-endpoint-continues", "transfer-endpoint-not-held"]
+summary = '''
+An endpoint keeps a quiet time unless its ids go on from a former one's:
+zext_transfer_endpoint_options_t grows to 104 bytes with continues and a reserved word (zero).
+With continues 0, the default, an endpoint puts nothing of the messages it sends, and takes
+nothing it hears for an answer to them, for three times lease_ms since it is first told the
+time; a message
+sent meanwhile waits, and zext_transfer_endpoint_get_next_due says to poll at once and then when the
+quiet time is over. With continues nonzero, first goes on from the ids a former endpoint of the
+node sent under and it sends at once. zext_transfer_endpoint_new_in also refuses with
+ZEXT_ERR_CONFIG_INVALID_VALUE an end_ms times ends past a lease_ms not 0, and a decide_ms or
+judge_ms the program judges by past it.
+
+The table of a transfer protocol's results gains not_held, the result a receiver answers the end of
+a transfer whose message it does not hold whole: ZEXT_TRANSFER_ANSWER_NOT_HELD (7). It replaces the
+first refusing result the description happened to list, so the answer no longer depends on the
+order of the words. A protocol that names no not_held says nothing of such an end. It is an answer
+to an end, never to an offer: zext_transfer_endpoint_admit refuses it with Z_EINVAL.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
