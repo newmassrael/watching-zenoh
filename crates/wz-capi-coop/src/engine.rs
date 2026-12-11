@@ -2390,8 +2390,8 @@ pub struct Session<
     put_takes: AtomicU64,
     /// The session's one wake (`EngineHalf::wake`), the one its reader's seat waits on, held here
     /// off the session's lock: a thread that causes the session work off that lock rings it once
-    /// it wrote the due, and so does the stop of the read task; a group's send part holds a clone
-    /// to ring as its send leaves the group work (`direct::RowWake`). Let go of by the session's drop before `state`, which owns
+    /// it wrote the due, and so does the stop of the read task; a group's send part borrows it
+    /// where it lies to ring as its send leaves the group work (`direct::RowWake`). Let go of by the session's drop before `state`, which owns
     /// the wake's handles (`SessionWake::waker`).
     #[cfg(feature = "threads")]
     reader_wake: Option<core::task::Waker>,

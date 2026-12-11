@@ -5033,14 +5033,16 @@ type ReadWord = core::cell::Cell<u64>;
 #[cfg(feature = "group")]
 pub(super) struct RowWake {
     /// The row's pump entry and the rows' bound, each valid where it lies for as long as the wake
-    /// lives: made only by `Session::row_wake`, of a row and a session that outlive the row's send
-    /// place, and so the send part it holds.
+    /// lives, as the reader's wake is: made only by `Session::row_wake`, of a row and a session
+    /// that outlive the row's send place, and so the send part it holds.
     entry: NonNull<TimerEntry<ReadWord>>,
     bound: NonNull<SessionTimers<ReadWord>>,
-    /// The session's one wake, the one its reader's seat waits on; none where one thread makes
-    /// every read, as the read that follows a send finds the row due.
+    /// The session's one wake, the one its reader's seat waits on (`Session::reader_wake`),
+    /// borrowed where it lies as the entry and the bound are: no clone of it is kept, so a send
+    /// part holds nothing to let go of. None where one thread makes every read, as the read that
+    /// follows a send finds the row due.
     #[cfg(feature = "threads")]
-    reader: Option<core::task::Waker>,
+    reader: NonNull<Option<core::task::Waker>>,
 }
 
 #[cfg(feature = "group")]
@@ -5055,11 +5057,13 @@ impl RowWake {
     #[cold]
     #[inline(never)]
     pub(super) fn arm(&self) {
-        // SAFETY: both stay valid while the wake lives (`Self::entry`).
+        // SAFETY: each stays valid while the wake lives (`Self::entry`).
         let (entry, bound) = unsafe { (self.entry.as_ref(), self.bound.as_ref()) };
         bound.arm_earlier(entry, 0);
+        // SAFETY: as the entry's; the session lets its wake go only in its drop, which no send
+        // runs beside.
         #[cfg(feature = "threads")]
-        if let Some(reader) = &self.reader {
+        if let Some(reader) = unsafe { self.reader.as_ref() } {
             reader.wake_by_ref();
         }
     }
@@ -9346,10 +9350,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // A group keeps its place across its joins. The join's send part holds what it leaves
         // its row due by, as a link's parts are lent their row's due word as they are placed.
-        let joined = build_answered_join(state, face, slot).map(|mut tx| {
+        let mut joined = build_answered_join(state, face, slot);
+        if let Some(tx) = joined.as_mut() {
             tx.wake_row(self.row_wake(face));
-            tx
-        });
+        }
         // A join is joined once its session went past its first step, which a look after a step
         // that did not end it reads.
         let went_on = after == Some(false)
@@ -9566,7 +9570,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             entry: NonNull::from(&row.read.due.pump),
             bound: NonNull::from(&self.timers.0),
             #[cfg(feature = "threads")]
-            reader: self.reader_wake.clone(),
+            reader: NonNull::from(&self.reader_wake),
         }
     }
 
@@ -15189,11 +15193,13 @@ mod row_wake_tests {
         let entry = TimerEntry::<ReadWord>::never();
         #[cfg(feature = "threads")]
         let rung = std::sync::Arc::new(Rung(std::sync::atomic::AtomicUsize::new(0)));
+        #[cfg(feature = "threads")]
+        let reader = Some(core::task::Waker::from(std::sync::Arc::clone(&rung)));
         let wake = RowWake {
             entry: NonNull::from(&entry),
             bound: NonNull::from(&bound),
             #[cfg(feature = "threads")]
-            reader: Some(core::task::Waker::from(std::sync::Arc::clone(&rung))),
+            reader: NonNull::from(&reader),
         };
         assert_eq!(
             (entry.at_us(), bound.next_us()),
