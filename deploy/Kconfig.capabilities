@@ -777,7 +777,7 @@ config WZ_CAP_MEMORY_PROVIDER
 	default n
 	select WZ_CAP_UNSTABLE_API
 	help
-	  A program's own memory, a region or a pair of functions, for an area of the library: the process pools, or the TLS library's arena (zext_memory_provide, a wz-own door).
+	  A program's own memory, a region or a pair of functions, for an area of the library: the process pools, the TLS library's arena, or its sessions (zext_memory_provide, a wz-own door).
 	  Exported by: pico.
 
 config WZ_CAP_PLACED_CHANNELS

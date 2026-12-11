@@ -550,6 +550,11 @@ ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_release(void);
  * tls-mbedtls capability: a region whole, as zext_tls_memory_place hands it,
  * or 4 MiB of a reserve, asked when the library starts, which the first tls/
  * link makes it do. The library keeps it for the process.
+ * ZEXT_MEMORY_SESSION: the block z_open takes for its session, one for each
+ * open session, given back when the session is dropped, asked for anew by the
+ * next open; a session whose config names a region of its own
+ * (zext_config_set_session_region) asks for none. zext_config_get_plan, in a
+ * build with that capability, answers the block's bytes and alignment.
  *
  * THE MEMORY is one of two. A region, the len bytes at base, on
  * ZEXT_MEMORY_ALIGN: one block lies in it at a time, and a block it has no
@@ -572,6 +577,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_release(void);
 typedef uint8_t zext_memory_area_t;
 #define ZEXT_MEMORY_OBJECT_POOLS ((zext_memory_area_t)0)
 #define ZEXT_MEMORY_TLS ((zext_memory_area_t)1)
+#define ZEXT_MEMORY_SESSION ((zext_memory_area_t)2)
 #define ZEXT_MEMORY_ALIGN ((size_t)16)
 
 /* Gives bytes bytes aligned to align, a power of two, or NULL. */

@@ -32,6 +32,8 @@ pub type zext_memory_area_t = u8;
 pub const ZEXT_MEMORY_OBJECT_POOLS: zext_memory_area_t = 0;
 /// The TLS library's arena (`tls-mbedtls`).
 pub const ZEXT_MEMORY_TLS: zext_memory_area_t = 1;
+/// The sessions, each in one block.
+pub const ZEXT_MEMORY_SESSION: zext_memory_area_t = 2;
 
 /// The alignment of a region a program provides.
 pub const ZEXT_MEMORY_ALIGN: usize = 16;
@@ -271,6 +273,10 @@ impl ArenaMemory for Area {
 /// The process pools' memory.
 pub(crate) static OBJECT_POOLS: Area = Area::over(crate::process_pool::REGION_MEMORY);
 
+/// The memory of every session whose config names no region of its own
+/// (`zext_config_set_session_region`).
+pub(crate) static SESSION: Area = Area::over(crate::session::PRESET_MEMORY);
+
 /// The memory the TLS library's arena is asked of, where a program provides functions for it.
 #[cfg(feature = "tls-mbedtls")]
 static TLS: Area = Area::over(&wz_capi_coop::arena::AllocatorMemory);
@@ -328,6 +334,7 @@ pub unsafe extern "C" fn zext_memory_provide(
         }
         let provide: fn(Option<Provided>) -> bool = match area {
             ZEXT_MEMORY_OBJECT_POOLS => |provided| OBJECT_POOLS.provide(provided),
+            ZEXT_MEMORY_SESSION => |provided| SESSION.provide(provided),
             #[cfg(feature = "tls-mbedtls")]
             ZEXT_MEMORY_TLS => provide_tls,
             _ => return Z_EINVAL,

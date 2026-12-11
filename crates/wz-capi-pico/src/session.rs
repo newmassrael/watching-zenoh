@@ -3899,7 +3899,7 @@ impl PresetOpen {
 
 /// The build's open, read by every session's (`open_on_coop`).
 static PRESET_OPEN: PresetOpen = PresetOpen {
-    memory: PRESET_MEMORY,
+    memory: SESSION_MEMORY,
     #[cfg(wz_preset_regions)]
     host: preset_plan(&PRESET_REGIONS),
     #[cfg(not(wz_preset_regions))]
@@ -3921,6 +3921,15 @@ static PRESET_OPEN: PresetOpen = PresetOpen {
     ))]
     both: preset_plan(),
 };
+
+/// The memory of a session's arena: the build's, unless a program provides another
+/// (`zext_memory_provide`).
+#[cfg(feature = "memory-provider")]
+const SESSION_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory = &crate::memory_provider::SESSION;
+
+/// The memory of a session's arena: the build's.
+#[cfg(not(feature = "memory-provider"))]
+const SESSION_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory = PRESET_MEMORY;
 
 /// A host's session arena is the system's fresh pages, zero as handed, so the open writes no row
 /// it does not use and a page no row uses is never resident; the process pools' region is
