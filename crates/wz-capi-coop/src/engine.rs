@@ -18855,7 +18855,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// transport under its transmit lock alone. `None`, with nothing sent, where the take answers
     /// the put: a lock another send holds (a held lock's drop is the take's to decide), a closed
     /// session, a set that names no place or every face.
+    // In line: its one caller is the door's, so a prepared put goes from the door to its legs.
     #[cfg(wz_send_lock)]
+    #[inline(always)]
     fn send_prepared(
         &self,
         leg: &LinkLeg<'_>,
