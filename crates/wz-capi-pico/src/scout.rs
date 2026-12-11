@@ -925,7 +925,7 @@ pub(crate) static LOOKUP: wz_capi_coop::look_up::LookupPort =
 /// lays out (`crate::session_places::engine_places`).
 #[cfg(any(wz_preset_regions, test))]
 pub(crate) const LOOKUP_PLACE: core::alloc::Layout =
-    wz_capi_coop::look_up::LookupPort::of::<LookupSockets>().layout();
+    wz_capi_coop::look_up::lookup_place(&wz_capi_coop::look_up::LookupPort::of::<LookupSockets>());
 
 /// The group and the interface a scout's `locator` names, or `Z_EINVAL` for one the scout refuses,
 /// the refusal named in the log (`wz_session_core::scouting_host::parse_multicast_locator`).

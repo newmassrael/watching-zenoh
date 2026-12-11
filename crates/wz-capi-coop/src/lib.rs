@@ -371,6 +371,10 @@ pub mod secure_material;
 pub mod scout_answer;
 #[cfg(feature = "scout-datagram")]
 pub mod scout_datagram;
+// The one stepped scout: the sockets a scout asks by and the windows it runs over them, which a
+// dial walk's lookup steps at each turn and `z_scout` runs to the end of its budget.
+#[cfg(any(feature = "scout-datagram", feature = "lookup-walk"))]
+pub mod scout_port;
 // A client's lookup of its node in its dial walk, beside the engine's dials.
 #[cfg(feature = "lookup-walk")]
 pub mod look_up;

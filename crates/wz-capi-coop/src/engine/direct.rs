@@ -4599,9 +4599,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if at != 0 {
             return None;
         }
-        let ask = state.engine.config.look_ask()?;
         let lookup = state.engine.lookup.as_mut()?;
-        match lookup.step(ask, now_us) {
+        match lookup.step(now_us) {
             LookStep::Idle => None,
             LookStep::Waiting => {
                 if let (Some(place), Some(until_us)) = (state.faces.get_mut(at), lookup.until_us())
@@ -5254,6 +5253,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
     /// without being dropped. The face is not moved from `at` until it is dropped there.
+    // Out of line where the rows are made by two callers, the open's and a row made again later
+    // (`make_face_row`): one body rather than a copy of the row's fields in each, measured 532 B
+    // less in the peer image. A build with neither listen nor group makes the dial role's row
+    // alone (`init_face_rows`), where the call alone was measured 137 B more in the client image.
+    #[cfg_attr(any(feature = "listen", feature = "group"), inline(never))]
     unsafe fn init_at(
         at: NonNull<Self>,
         row: usize,

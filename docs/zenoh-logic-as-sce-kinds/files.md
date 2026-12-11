@@ -287,6 +287,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/scout/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/scout_answer.rs` | S7 | |
 | `crates/wz-capi-coop/src/scout_datagram.rs` | S7 | |
+| `crates/wz-capi-coop/src/scout_port.rs` | S7 | |
+| `crates/wz-capi-coop/src/scout_port/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/secure_material.rs` | S7 | |
 | `crates/wz-capi-coop/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/access_rules.rs` | excluded: test | Test-only file by its name. |
@@ -863,6 +865,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/erased_socket/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-coop/src/executor.rs` | S5 | |
 | `crates/wz-runtime-coop/src/faces.rs` | S5 | |
+| `crates/wz-runtime-coop/src/faces/wait.rs` | S5 | |
 | `crates/wz-runtime-coop/src/gates.rs` | S5 | |
 | `crates/wz-runtime-coop/src/held_gates.rs` | S5 | |
 | `crates/wz-runtime-coop/src/group_transport.rs` | S5 | |

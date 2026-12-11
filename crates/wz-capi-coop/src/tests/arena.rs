@@ -1083,6 +1083,37 @@ fn an_open_lays_out_a_row_for_each_group_its_config_joins() {
     );
 }
 
+/// The rows of the ports a session listens on lie in its arena, laid out with the open's holds
+/// after the rows its limits size: a row of the stack's port for each port its config lists, of
+/// the bytes the open's lend takes (`ListenRows::lent_bytes`), and none for a config
+/// that lists no port. Turned red by a plan that lays no table of ports out (`lay_out_open`),
+/// counts other than the config's ports (`ArenaPlan::lay_port_rows`), or sizes a row other than
+/// the stack's.
+#[cfg(all(feature = "listen", not(wz_on_use)))]
+#[test]
+fn an_open_lays_out_the_rows_of_each_port_its_config_lists() {
+    use wz_runtime_coop::faces::ListenRows;
+    use wz_runtime_coop::session_drive::SessionLinks;
+    type Listener = <SimLinks as SessionLinks<crate::LinkCount>>::Listener;
+    let plan = sim_plan(&CoopConfig {
+        listen: vec!["tcp/127.0.0.1:0".to_owned(), "tcp/127.0.0.1:1".to_owned()],
+        ..client_config()
+    })
+    .expect("lays an arena out");
+    let rows = row(&plan, "port rows");
+    assert_eq!(rows.count, 1, "one span of the ports' rows");
+    assert_eq!(
+        Some(rows.entry_bytes),
+        ListenRows::<Listener, Lent>::lent_bytes(2),
+        "the bytes the lend of the two ports' rows takes"
+    );
+    let none = sim_plan(&client_config()).expect("a plan");
+    assert!(
+        none.rows().all(|row| row.part() != "port rows"),
+        "a config that lists no port lays none out: {none:?}"
+    );
+}
+
 /// Where a session's transport is one group, as zenoh-pico's is, its plan lays out the group's one
 /// row and receive buffer and no link: no face beside the group's, whatever `max_faces` the config
 /// states, since the open refuses a link beside the group. Turned red by a plan that counts the

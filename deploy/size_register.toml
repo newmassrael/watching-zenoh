@@ -715,8 +715,9 @@ section = "8"
 status = "branch"
 branch = "sizestruct-b1b2-code"
 families = ["scouting", "interfaces"]
-cases = ["pico-peer-coop", "pico-api-coop-nostd"]
+cases = ["pico-peer-coop", "pico-api-coop-nostd", "pico-client-coop-nostd"]
 owner = "size"
+measured = ["pico-api-coop-nostd=-815", "pico-client-coop-nostd=+0"]
 
 [[step]]
 id = "B1c"
