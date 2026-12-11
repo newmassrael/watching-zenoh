@@ -10747,6 +10747,23 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5331": {
+      "decision_summary": "Two bodies both looks and both reads inlined are made once, and an address is written over a zeroed room.",
+      "changes_bullets": [
+        "docs(size): Name the branch and family E3 and E4 land from.",
+        "docs(size): Make once the bodies both looks and both reads inline.",
+        "refactor(engine): Make once the bodies both looks and both reads inline."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
