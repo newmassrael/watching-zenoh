@@ -9598,6 +9598,22 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5266": {
+      "decision_summary": "The analyzer reads each transfer as one row: what its messages said, and what wz judges of them.",
+      "changes_bullets": [
+        "feat(capture): Say what became of each described transfer.",
+        "feat(wz-capi-dissect): List the transfers of a capture or a handle."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
