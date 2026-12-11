@@ -1,19 +1,18 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What the transport reads of a link's session and of a group beside its faces
-//! ([`TransportSession`], [`GroupRecord`]), and the runtime's facts read as a session's
-//! refusals (`wz_session_core::transport_refusal`): the endpoint a dial reached, a handshake's
-//! end. An engine over the faces of [`crate::faces`] answers its program with those refusals,
-//! inside its own refusal of an open where the open has reasons of its own (an identity, an
-//! arena).
+//! What the transport reads of a group beside its faces ([`GroupRecord`]), the session's part in the
+//! making of its links ([`LinkCalls`]), and the runtime's facts read as a session's refusals
+//! (`wz_session_core::transport_refusal`): the endpoint a dial reached, a handshake's end. An
+//! engine over the faces of [`crate::faces`] answers its program with those refusals, inside its
+//! own refusal of an open where the open has reasons of its own (an identity, an arena).
 
 use wz_session_core::link::BoxedLinkDriver;
 use wz_session_core::policy::KeyWireForm;
 use wz_session_core::response_sink::ResponseSink;
 use wz_session_core::transport_refusal::{EndpointAt, Refusal};
 
-use crate::faces::{DialEndpoint, FaceId, FaceSession, HandshakeEnd};
+use crate::faces::{DialEndpoint, FaceId, HandshakeEnd};
 #[cfg(feature = "group")]
 use crate::group_transport::SplitGroup;
 use crate::link_cells::CellRef;
@@ -76,20 +75,6 @@ impl From<HandshakeEnd> for Refusal {
             HandshakeEnd::NoAnswerInTime => Refusal::NoAnswerInTime,
         }
     }
-}
-
-/// What the transport reads of the session's half of a link beyond what its supervisor asks
-/// ([`FaceSession`]): the actions the session sends over the link through. `K` is how the
-/// session's runtime locks what it lends; `D` is the type the actions send through the link as
-/// (`crate::session_drive::SharedPump::Sink`).
-pub trait TransportSession<
-    C: ClockSource + 'static,
-    K: LockKind = crate::sync::Shared,
-    D: ?Sized + BoxedLinkDriver + 'static = dyn BoxedLinkDriver,
->: FaceSession
-{
-    /// The actions of the link's session.
-    fn actions(&self) -> &SessionHandle<C, D, K>;
 }
 
 /// What the session does in the making of each of its links' sessions, in the engine's own types

@@ -155,7 +155,7 @@ use wz_runtime_coop::session_drive::{LinkWaits, WaitOn};
 use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
 use wz_runtime_coop::sync::Lend;
 use wz_runtime_coop::sync::{HoldRank, RankHeld};
-use wz_runtime_coop::transport::{LinkCalls, TransportFaces, TransportSession, WireMaking};
+use wz_runtime_coop::transport::{LinkCalls, TransportFaces, WireMaking};
 #[cfg(not(wz_on_use))]
 use wz_runtime_coop::RuntimePlace;
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeRows};
@@ -8288,14 +8288,6 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
     }
 }
 
-impl<C: ClockSource + 'static, D: ?Sized + DynSink> TransportSession<C, SessionLock, D>
-    for LinkSession<C, D>
-{
-    fn actions(&self) -> &LinkHandle<C, D> {
-        &self.actions
-    }
-}
-
 /// The session's half of a link of the stack `L` ([`LinkSession`]).
 type LinkSessionOf<C, L> = LinkSession<C, SinkOf<L>>;
 
@@ -10853,7 +10845,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // closure of its own build, so the function has one shape in every feature combination
         // and a later holding is read only when the earlier ones hold nothing.
         #[cfg(feature = "listen")]
-        let listens = self.engine.transport.listens();
+        let listens = self.engine.transport.links.listens();
         #[cfg(not(feature = "listen"))]
         let listens = false;
         #[cfg(feature = "group")]
@@ -13186,12 +13178,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             (groups.chain(beside), None)
         };
-        self.engine.transport.idle_wait(
+        self.engine.transport.links.idle_wait(
             room,
             WaitedFaces::beside(&self.faces, lent),
-            groups,
             most_us,
             &mut now_us,
+            groups,
             beside,
         )
     }

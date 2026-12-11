@@ -1169,8 +1169,8 @@ id = "e2d-T2-3"
 title = "a placed link's parts hold its session half, end and handle as fields"
 design = "docs/design/e2d-face-site-steps.md"
 section = "3"
-status = "branch"
-branch = "sizemisc-1210"
+status = "landed"
+commit = "07002efb90"
 families = ["peers"]
 cases = ["*"]
 owner = "sizemisc"
@@ -1181,8 +1181,9 @@ estimate = [50, 200]
 id = "e2d-T2-4"
 title = "what the supervisor keeps the transport state's"
 design = "docs/design/e2d-face-site-steps.md"
-section = "3"
-status = "not-started"
+section = "9"
+status = "withdrawn"
+reason = "the supervisor is one instance in an image and its traits one production impl each, so moving its state into the transport's frees about 0 B (e2-one-read-turn.md 2.2) and takes the layer its tests stand on without the engine; the two calls the transport only passed on to it are gone"
 families = ["peers"]
 cases = ["*"]
 owner = "sizemisc"
@@ -1190,14 +1191,15 @@ estimate = [0, 300]
 
 [[step]]
 id = "e2d-T2-5"
-title = "a face's send place a column of the row where it is no lock of its own"
+title = "a face's send place keeps no change where none is asked inside a hold of it"
 design = "docs/design/e2d-face-site-steps.md"
 section = "3"
-status = "branch"
-branch = "t25-1211"
+status = "landed"
+commit = "6da36ff621"
 families = ["peers", "publish-tx"]
 cases = ["*"]
 owner = "sizemisc"
+measured = ["pico-api-coop-nostd=+0", "pico-client-coop-nostd=-227"]
 
 [[step]]
 id = "pp-F2"

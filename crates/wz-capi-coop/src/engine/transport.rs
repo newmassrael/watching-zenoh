@@ -14,15 +14,14 @@ use wz_capi_port::EngineCallbacks;
 pub(super) type TransportState<L, C, Abi> =
     wz_runtime_coop::transport::TransportState<Face<C, L, Abi>>;
 
-/// A face of this engine names the transport's types: its clock, its network, its link's session
-/// and the group a session joins (`group`).
+/// A face of this engine names the transport's types: its clock, its network and the group a
+/// session joins (`group`).
 impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> TransportFaces
     for Face<C, L, Abi>
 {
     type Clock = C;
     type Lock = SessionLock;
     type Links = L;
-    type Session = LinkSession<C, SinkOf<L>>;
     type Face = Self;
     // The session's one table of its faces, each place holding the face's record beside its
     // row: the table the session's state owns (`SessionParts::Faces`).
