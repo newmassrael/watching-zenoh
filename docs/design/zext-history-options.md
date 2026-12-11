@@ -114,7 +114,7 @@ other member of the bundle must then be zero.
   and two chunks, one for the cache's queue and one for a sample of no bytes.
   `zext_history_storage_size(n, b)` is the table's head plus one chunk for the queue and `n` chains
   of the chunks a sample's header and `b` bytes of payload, encoding schema and attachment take
-  (`lent_span_bytes` in `advanced_cache/lent.rs`). The key is not kept: every sample of a cache is
+  (`lent_span_bytes` in `advanced_cache/memory.rs`). The key is not kept: every sample of a cache is
   on its publisher's key, which the answer is handed.
 - The library zeroes the bytes and owns them from the call until it calls `release(bytes,
   release_context)`, once, on every path once the options were read: before the door returns when it
@@ -220,8 +220,8 @@ gone. One difference remains: how many sources one subscriber orders is the buil
 
 | part | cooperative engine | tokio engine |
 |---|---|---|
-| lent cache | `LentCache` in the publisher place's kept part, read by the cache queryable's answer; ended by the place's `END` | `CacheStore::lent`, shared with the queryable's handler; `let_go` at the undeclare whatever clone the handler holds |
-| overflow | `LentCache::check_room` / `keep` / `withdraw` | the same, through `CacheStore` |
+| lent cache | `CacheMemory` in the publisher place's kept part, read by the cache queryable's answer; ended by the place's `END` | `CacheStore::lent`, shared with the queryable's handler; `let_go` at the undeclare whatever clone the handler holds |
+| overflow | `CacheIn::check_room` / `keep` / `withdraw` | the same, through `CacheStore` |
 | history clock | `SessionTime::history_stamp` | the same |
 
 ## 6. Not in this change

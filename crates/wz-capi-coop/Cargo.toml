@@ -307,20 +307,14 @@ host-pages = []
 # starts none leaves it out, so the job table, the cut to a read's wait and the run after a step
 # are not in its text (the capability-cost gate measures it).
 ticker = []
-# The memory the advanced publishers' caches keep their samples in (`ADVANCED_CACHE_BYTES`): one
-# span of the session's arena, reserved and zeroed at its open, which the open lays a table of fixed
-# chunks over, lent under a lock of its own (`wz_capi_port::CacheChunks`), in which each cache keeps
-# a queue of its own, so a cache's put copies its sample into the session's memory. A
-# build with no advanced publisher leaves it out, and its plan has no row for it.
-advanced-cache = []
 # The advanced publishers and subscribers an ABI holds (`MAX_ADVANCED_PUBLISHERS`,
-# `MAX_ADVANCED_SUBSCRIBERS`): a place of the session's arena for each, laid out at its open, and
-# the memory their caches keep their samples in; and an advanced subscriber's machine, which holds
-# its sample-miss listeners, held as a column of its row
+# `MAX_ADVANCED_SUBSCRIBERS`): the rows of their kinds and the bytes their caches' memory takes
+# (`ADVANCED_CACHE_BYTES`), which count the places the ABI keeps for them; and an advanced
+# subscriber's machine, which holds its sample-miss listeners, held as a column of its row
 # (`wz_capi_port::SessionApi::attach_column`), walked under the session's lock, what it hands on
 # handed as the lock is let go of, in the order of its walks. A build with no advanced plane has no
 # row for them.
-advanced = ["advanced-cache", "wz-capi-port/column-sides"]
+advanced = ["wz-capi-port/column-sides"]
 # Active multicast scouting (`Z_FEATURE_SCOUTING`): one Scout asked of the group, the Hellos that
 # answer collected for a budget, on the host's sockets and the session's own window rules
 # (`wz_session_core::scouting_host`). A window needs no session, so this is a plane beside the

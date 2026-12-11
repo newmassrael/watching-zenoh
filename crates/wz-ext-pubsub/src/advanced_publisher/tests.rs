@@ -462,6 +462,19 @@ fn a_sample_the_host_could_not_send_is_not_kept() {
     assert_eq!(block.cache().map(CacheStore::len), Some(0));
 }
 
+/// A cache of `config` in `memory`, which its caller keeps where it is past the cache's use.
+#[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
+fn cache_in(
+    memory: &crate::advanced_cache::CacheMemory,
+    config: CacheConfig,
+    overflow: crate::advanced_cache::Overflow,
+) -> CacheIn {
+    let rows = memory.declare(config, overflow).expect("a chunk free");
+    // SAFETY: the caller's.
+    let at = unsafe { crate::advanced_cache::CacheMemoryAt::new(core::ptr::NonNull::from(memory)) };
+    CacheIn::new(rows, at)
+}
+
 /// A cache in lent bytes that refuses a new sample refuses the put past its depth before it is
 /// sent or numbered, and a put admitted and then refused by the send or the clock gives its room
 /// back, so the next put is admitted. Turned red by a put body that does not withdraw an admitted
@@ -472,18 +485,16 @@ fn a_lent_cache_that_refuses_new_refuses_past_its_depth_and_a_failed_put_gives_i
     let mut words = vec![0u64; 1024 / 8];
     let span = core::ptr::NonNull::from(&mut words[..]).cast::<u8>();
     let span = core::ptr::NonNull::slice_from_raw_parts(span, 1024);
-    // SAFETY: `words` outlives the store, which is let go of below, and nothing else touches it.
-    let lent = unsafe {
-        crate::advanced_cache::LentCache::over(
-            CacheConfig {
-                max_samples: 2,
-                ..CacheConfig::default()
-            },
-            crate::advanced_cache::Overflow::RefuseNew,
-            span,
-        )
-    }
-    .expect("the span holds a table");
+    // SAFETY: `words` outlives the memory, and nothing else touches it.
+    let memory = unsafe { crate::advanced_cache::CacheMemory::lent(span) }.expect("a table");
+    let lent = cache_in(
+        &memory,
+        CacheConfig {
+            max_samples: 2,
+            ..CacheConfig::default()
+        },
+        crate::advanced_cache::Overflow::RefuseNew,
+    );
     let counter = AtomicU32::new(0);
     let sent = Sent::default();
     let put = |payload: &'static [u8], time: Result<u64, PublishError>, send_ok: bool| {
@@ -542,7 +553,7 @@ fn a_lent_cache_that_refuses_new_refuses_past_its_depth_and_a_failed_put_gives_i
         [(Some(10), Some(0)), (Some(12), Some(2))],
         "the refused put past the depth sent nothing and took no number"
     );
-    lent.let_go();
+    memory.let_go();
     assert_eq!(lent.len(), 0);
 }
 
@@ -633,15 +644,13 @@ fn a_cache_in_chunks_refuses_a_sample_past_its_chunks_before_anything_is_sent() 
     let mut words = vec![0u64; len.div_ceil(8)];
     let span = core::ptr::NonNull::from(&mut words[..]).cast::<u8>();
     let span = core::ptr::NonNull::slice_from_raw_parts(span, len);
-    // SAFETY: `words` outlives the cache, which nothing else touches.
-    let lent = unsafe {
-        crate::advanced_cache::LentCache::over(
-            CacheConfig::default(),
-            crate::advanced_cache::Overflow::EvictOldest,
-            span,
-        )
-    }
-    .expect("the span holds a table");
+    // SAFETY: `words` outlives the memory, which nothing else touches.
+    let memory = unsafe { crate::advanced_cache::CacheMemory::lent(span) }.expect("a table");
+    let lent = cache_in(
+        &memory,
+        CacheConfig::default(),
+        crate::advanced_cache::Overflow::EvictOldest,
+    );
     let counter = AtomicU32::new(0);
     let sent = Sent::default();
     let put = |payload: &'static [u8], options: AdvancedPutOptions<'static>| {

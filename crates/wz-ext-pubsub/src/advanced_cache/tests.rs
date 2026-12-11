@@ -892,6 +892,7 @@ fn declared(span: &mut Span, depth: usize) -> CacheRows {
             max_samples: depth,
             ..CacheConfig::default()
         },
+        Overflow::EvictOldest,
         span.table(),
     )
     .expect("the span holds a table with a chunk free")
@@ -1162,7 +1163,12 @@ fn a_sample_past_the_table_is_refused_and_bytes_too_few_make_no_cache() {
     );
     // SAFETY: as above.
     assert!(unsafe { chunks::lent_table(skewed) }.is_none());
-    assert!(CacheRows::declare(CacheConfig::default(), &mut chunks::CacheTable::none()).is_none());
+    assert!(CacheRows::declare(
+        CacheConfig::default(),
+        Overflow::EvictOldest,
+        &mut chunks::CacheTable::none()
+    )
+    .is_none());
 }
 
 /// A cache that is data of its publisher's row keeps its newest samples of its depth in the table
@@ -1252,27 +1258,30 @@ fn lent_words(len: usize) -> (Vec<u64>, core::ptr::NonNull<[u8]>) {
     (words, core::ptr::NonNull::slice_from_raw_parts(base, len))
 }
 
+/// A cache in a memory of its own, which stands where it was made while the cache does.
+struct Lent {
+    memory: Box<CacheMemory>,
+    cache: CacheIn,
+}
+
 /// A cache of `depth` over `span`, with `overflow`.
 ///
 /// # Safety
 /// `span` outlives the cache and nothing else touches it.
-unsafe fn lent_cache(
-    span: core::ptr::NonNull<[u8]>,
-    depth: usize,
-    overflow: Overflow,
-) -> LentCache {
+unsafe fn lent_cache(span: core::ptr::NonNull<[u8]>, depth: usize, overflow: Overflow) -> Lent {
+    let config = CacheConfig {
+        max_samples: depth,
+        ..CacheConfig::default()
+    };
     // SAFETY: the caller's.
-    unsafe {
-        LentCache::over(
-            CacheConfig {
-                max_samples: depth,
-                ..CacheConfig::default()
-            },
-            overflow,
-            span,
-        )
+    let memory = Box::new(unsafe { CacheMemory::lent(span) }.expect("the span holds a table"));
+    let rows = memory.declare(config, overflow).expect("a chunk free");
+    // SAFETY: the memory stays in its box, held beside the cache.
+    let at = unsafe { CacheMemoryAt::new(core::ptr::NonNull::from(&*memory)) };
+    Lent {
+        cache: CacheIn::new(rows, at),
+        memory,
     }
-    .expect("the span holds a table")
 }
 
 /// A plain body of eight bytes: a sample of one chunk.
@@ -1294,7 +1303,8 @@ fn plain_body(sn: u32) -> SampleBody<'static> {
 
 /// Admit and keep a plain sample numbered `sn` in `cache`, as a put does: the admission's
 /// answer.
-fn lent_put(cache: &LentCache, sn: u32) -> Result<(), PublishError> {
+fn lent_put(lent: &Lent, sn: u32) -> Result<(), PublishError> {
+    let cache = &lent.cache;
     let room = cache.check_room(&plain_body(sn))?;
     cache.keep(
         room,
@@ -1306,9 +1316,9 @@ fn lent_put(cache: &LentCache, sn: u32) -> Result<(), PublishError> {
 }
 
 /// What `cache` answers a query of every sample with.
-fn lent_replies(cache: &LentCache) -> Rec {
+fn lent_replies(lent: &Lent) -> Rec {
     let mut replies = Rec::default();
-    cache.answer(
+    lent.cache.answer(
         "demo/k",
         &query(None),
         &mut replies,
@@ -1325,12 +1335,12 @@ fn lent_replies(cache: &LentCache) -> Rec {
 fn a_lent_cache_that_evicts_keeps_its_newest_samples() {
     let (_words, span) = lent_words(1024);
     // SAFETY: `_words` outlives the cache.
-    let cache = unsafe { lent_cache(span, 3, Overflow::EvictOldest) };
-    assert_eq!(cache.len(), 0, "the lent bytes were zeroed");
+    let lent = unsafe { lent_cache(span, 3, Overflow::EvictOldest) };
+    assert!(lent.cache.is_empty(), "the lent bytes were zeroed");
     for sn in 0..6 {
-        assert_eq!(lent_put(&cache, sn), Ok(()));
+        assert_eq!(lent_put(&lent, sn), Ok(()));
     }
-    assert_eq!(sns(&lent_replies(&cache)), [3, 4, 5]);
+    assert_eq!(sns(&lent_replies(&lent)), [3, 4, 5]);
 }
 
 /// A cache in lent bytes that refuses a new sample refuses it past its depth and past its chunks,
@@ -1343,13 +1353,13 @@ fn a_lent_cache_that_refuses_new_keeps_what_it_holds_and_holds_what_it_admitted(
     // SAFETY: `_words` outlives the cache.
     let by_bytes = unsafe { lent_cache(span, 9, Overflow::RefuseNew) };
     assert_eq!(lent_put(&by_bytes, 0), Ok(()));
-    let admitted = by_bytes.check_room(&plain_body(1)).expect("admitted");
+    let admitted = by_bytes.cache.check_room(&plain_body(1)).expect("admitted");
     assert_eq!(
-        by_bytes.check_room(&plain_body(2)),
+        by_bytes.cache.check_room(&plain_body(2)),
         Err(PublishError::ExceedsCacheRoom),
         "the chunks are kept or admitted"
     );
-    by_bytes.withdraw(admitted);
+    by_bytes.cache.withdraw(admitted);
     assert_eq!(
         lent_put(&by_bytes, 2),
         Ok(()),
@@ -1375,15 +1385,18 @@ fn a_lent_cache_that_refuses_new_keeps_what_it_holds_and_holds_what_it_admitted(
 fn a_lent_cache_answers_a_sample_with_all_it_was_sent_with() {
     let (_words, span) = lent_words(1024);
     // SAFETY: `_words` outlives the cache.
-    let cache = unsafe { lent_cache(span, 4, Overflow::RefuseNew) };
-    let room = cache.check_room(&numbered_body(b"payload")).expect("room");
-    cache.keep(
+    let lent = unsafe { lent_cache(span, 4, Overflow::RefuseNew) };
+    let room = lent
+        .cache
+        .check_room(&numbered_body(b"payload"))
+        .expect("room");
+    lent.cache.keep(
         room,
         numbered_body(b"payload"),
         Some(&SourceInfo::new(&[0x07], 9, 41)),
         &TimestampHint::new(1234, &[1]).unwrap(),
     );
-    let replies = lent_replies(&cache);
+    let replies = lent_replies(&lent);
     assert_eq!(replies.keyed, [("demo/k".to_string(), b"payload".to_vec())]);
     assert_eq!(replies.sourced, [Some((vec![0x07], 9, 41))]);
     assert_eq!(
@@ -1395,24 +1408,31 @@ fn a_lent_cache_answers_a_sample_with_all_it_was_sent_with() {
     );
 }
 
-/// Once a lent cache let its bytes go it reads them no more: it admits, keeps and answers
-/// nothing, and a second let-go does nothing. Turned red by a let-go that only lets the samples
-/// go (a later put writes the program's bytes again).
+/// Once a memory let its bytes go a cache there reads them no more: it admits, keeps and answers
+/// nothing, its retraction and a second let-go do nothing, and no cache is declared in it nor a
+/// share reserved. Turned red by a let-go that leaves the table (a later put writes the program's
+/// bytes again).
 #[test]
 fn a_lent_cache_let_go_of_reads_its_bytes_no_more() {
     let (words, span) = lent_words(1024);
     // SAFETY: `words` outlives the cache.
-    let cache = unsafe { lent_cache(span, 4, Overflow::EvictOldest) };
-    assert_eq!(lent_put(&cache, 0), Ok(()));
-    cache.let_go();
-    cache.let_go();
-    assert_eq!(cache.len(), 0);
-    assert!(lent_replies(&cache).sourced.is_empty());
+    let lent = unsafe { lent_cache(span, 4, Overflow::EvictOldest) };
+    let (cache, memory) = (lent.cache, &lent.memory);
+    assert_eq!(lent_put(&lent, 0), Ok(()));
+    memory.let_go();
+    memory.let_go();
+    assert_eq!((cache.len(), memory.free()), (0, 0));
+    assert!(lent_replies(&lent).sourced.is_empty());
     assert_eq!(
         cache.check_room(&plain_body(1)),
         Err(PublishError::ExceedsCacheRoom)
     );
+    assert!(memory
+        .declare(CacheConfig::default(), Overflow::EvictOldest)
+        .is_none());
+    assert!(memory.reserve(1).is_none());
     let before = words.clone();
+    cache.retract();
     cache.keep(
         CacheRoom::unreserved(),
         plain_body(1),
@@ -1428,9 +1448,8 @@ fn a_lent_cache_let_go_of_reads_its_bytes_no_more() {
 #[test]
 fn lent_bytes_too_short_or_misaligned_make_no_cache() {
     let (words, span) = lent_words(chunks::span_bytes(2).expect("a size") - 8);
-    let config = CacheConfig::default();
     // SAFETY: `words` outlives the call.
-    assert!(unsafe { LentCache::over(config, Overflow::EvictOldest, span) }.is_none());
+    assert!(unsafe { CacheMemory::lent(span) }.is_none());
     assert!(words.iter().all(|word| *word == 0xA5A5_A5A5_A5A5_A5A5));
     let (words, span) = lent_words(1024);
     let base = span.cast::<u8>();
@@ -1440,13 +1459,13 @@ fn lent_bytes_too_short_or_misaligned_make_no_cache() {
         span.len() - 8,
     );
     // SAFETY: as above.
-    assert!(unsafe { LentCache::over(config, Overflow::RefuseNew, skewed) }.is_none());
+    assert!(unsafe { CacheMemory::lent(skewed) }.is_none());
     assert!(words.iter().all(|word| *word == 0xA5A5_A5A5_A5A5_A5A5));
 }
 
-/// A cache in lent bytes is the cache a session's table holds, over bytes of its own: the same
+/// A cache in lent bytes is the cache a table holds, reached through its memory: the same
 /// depth lets the same oldest go, the same query is answered with the same replies, and a sample
-/// past its chunks is refused as the rows refuse one past theirs. Turned red by a lent keep that
+/// past its chunks is refused as the rows refuse one past theirs. Turned red by a keep that
 /// takes another room than the rows', or an answer that reads another queue or another reply QoS.
 #[test]
 fn a_lent_cache_keeps_and_answers_as_the_rows_of_a_table_do() {
@@ -1455,11 +1474,10 @@ fn a_lent_cache_keeps_and_answers_as_the_rows_of_a_table_do() {
         ..CacheConfig::default()
     };
     let mut span = Span::of(16);
-    let rows = CacheRows::declare(config, span.table()).expect("a table");
+    let rows = CacheRows::declare(config, Overflow::EvictOldest, span.table()).expect("a table");
     let (_words, lent_span) = lent_words(chunks::span_bytes(16).expect("a size"));
     // SAFETY: `_words` outlives the cache.
-    let lent = unsafe { LentCache::over(config, Overflow::EvictOldest, lent_span) }
-        .expect("the span holds a table");
+    let lent = unsafe { lent_cache(lent_span, 2, Overflow::EvictOldest) };
     let payloads: Vec<Vec<u8>> = (0..3u8).map(|sn| vec![sn; 120]).collect();
     for (sn, payload) in payloads.iter().enumerate() {
         let sn = sn as u32;
@@ -1467,8 +1485,11 @@ fn a_lent_cache_keeps_and_answers_as_the_rows_of_a_table_do() {
             rows_put(&rows, &mut span, sn, numbered_body(payload)),
             Ok(())
         );
-        let room = lent.check_room(&numbered_body(payload)).expect("room");
-        lent.keep(
+        let room = lent
+            .cache
+            .check_room(&numbered_body(payload))
+            .expect("room");
+        lent.cache.keep(
             room,
             numbered_body(payload),
             Some(&SourceInfo::new(&[0x07], 9, sn)),
@@ -1480,7 +1501,7 @@ fn a_lent_cache_keeps_and_answers_as_the_rows_of_a_table_do() {
     assert_eq!(from_lent.sourced, from_rows.sourced);
     assert_eq!(from_lent.keyed, from_rows.keyed);
     assert_eq!(from_lent.metas, from_rows.metas);
-    assert_eq!(lent.len(), 2);
+    assert_eq!(lent.cache.len(), 2);
 
     let long = [0u8; 4096];
     assert_eq!(
@@ -1488,9 +1509,62 @@ fn a_lent_cache_keeps_and_answers_as_the_rows_of_a_table_do() {
         Err(PublishError::ExceedsCacheRoom)
     );
     assert_eq!(
-        lent.check_room(&numbered_body(&long)),
+        lent.cache.check_room(&numbered_body(&long)),
         Err(PublishError::ExceedsCacheRoom)
     );
+}
+
+/// A memory made in a place lies at the place's start, over as many chunks as the rest of it
+/// holds, every one free, on a chunk's alignment; a cache's samples and a share come out of the
+/// one table, a retraction and a release give them back, and a place of a head alone holds no
+/// cache. Turned red by a table laid over its head, one that counts the head's bytes as chunks, or
+/// a retraction that leaves chunks taken.
+#[test]
+fn a_memory_made_in_a_place_shares_its_chunks_among_its_caches_and_shares() {
+    let head = CacheMemory::HEAD;
+    assert!(head.size() >= core::mem::size_of::<CacheMemory>());
+    assert_eq!(head.size() % chunks::SPAN_ALIGN, 0);
+    let len = head.size() + chunks::span_bytes(6).expect("a size") + chunks::CHUNK_BYTES - 1;
+    let mut words = vec![0u64; len.div_ceil(8)];
+    let place = core::ptr::NonNull::slice_from_raw_parts(
+        core::ptr::NonNull::from(&mut words[..]).cast::<u8>(),
+        len,
+    );
+    // SAFETY: the words are zero, on a word's alignment, and outlive the memory, which alone uses
+    // them.
+    let memory = unsafe { CacheMemory::make_in(place) };
+    assert_eq!(memory.cast::<u8>(), place.cast::<u8>());
+    // SAFETY: as above.
+    let at = unsafe { CacheMemoryAt::new(memory) };
+    assert_eq!(at.get().free(), 6);
+    let rows = at
+        .get()
+        .declare(CacheConfig::default(), Overflow::EvictOldest)
+        .expect("a chunk free");
+    let cache = CacheIn::new(rows, at);
+    let room = cache.check_room(&plain_body(1)).expect("room");
+    cache.keep(room, plain_body(1), None, &TimestampHint::default());
+    assert_eq!(cache.len(), 1);
+    assert_eq!(at.get().free(), 4, "the queue's chunk and the sample's");
+    assert!(at.get().reserve(5).is_none(), "taken whole or not at all");
+    let share = at.get().reserve(4).expect("every chunk left");
+    assert_eq!(at.get().free(), 0);
+    cache.retract();
+    assert_eq!(at.get().free(), 2, "the cache's chunks came back");
+    assert_eq!(at.get().release(share), 4);
+    assert_eq!(at.get().free(), 6);
+
+    let mut words = vec![0u64; head.size().div_ceil(8)];
+    let place = core::ptr::NonNull::slice_from_raw_parts(
+        core::ptr::NonNull::from(&mut words[..]).cast::<u8>(),
+        head.size(),
+    );
+    // SAFETY: as above.
+    let bare = unsafe { CacheMemoryAt::new(CacheMemory::make_in(place)) };
+    assert!(bare
+        .get()
+        .declare(CacheConfig::default(), Overflow::EvictOldest)
+        .is_none());
 }
 
 /// A reading chosen for each query reads and holds a range as the reader it names does, each

@@ -712,14 +712,6 @@
       ]
     },
     {
-      "module": "wz-capi-coop::engine::open::region",
-      "fact": "replay",
-      "to": "docs/c-abi-architecture.md section 5 step 6a",
-      "sites": [
-        "StateTables.cache"
-      ]
-    },
-    {
       "module": "wz-capi-coop::engine::owed",
       "fact": "queries",
       "to": "docs/c-abi-architecture.md section 5 step 6d",
@@ -1182,6 +1174,7 @@
     "wz-capi-coop::arena::PlaceTables.abi_value",
     "wz-capi-coop::arena::PlaceTables.handle",
     "wz-capi-coop::arena::PlaceTables.lookup",
+    "wz-capi-coop::engine::open::region::StateTables.cache",
     "wz-capi-coop::engine::router_role::HostAs::Liveliness.heard",
     "wz-capi-coop::engine::router_role::LocalFace.answering",
     "wz-capi-coop::engine::router_role::LocalFace.hosted",

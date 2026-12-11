@@ -146,11 +146,6 @@ pub const ALLOWED: &[Site] = &[
         "a constant that sizes the room the store of kept Requests keeps past its batch (KEPT_BYTES) for the one Request a read hands before it is asked again: its head, the build's longest key (MAX_KEYEXPR_BYTES) and its longest message, a batch or one rejoined from the build's PICO_FRAG_MAX_BYTES",
     ),
     Site::new(
-        "crates/wz-session-core/src/cache_chunk.rs",
-        "SESSION_TABLE_BYTES",
-        "a constant that bounds the bytes a session's cache table takes where tables take their memory on use: the build's caches and a hold-back share for each advanced subscriber the build lets a session hold, which keeps the table's layout below isize::MAX; a session's limits size its span within it",
-    ),
-    Site::new(
         "crates/wz-session-core/src/face.rs",
         "LINK_LOCATOR_BYTES",
         "a constant that sizes the text a link's snapshot and row hold a locator in: the build's longest locator, the longest endpoint of a group and the longest IP end",

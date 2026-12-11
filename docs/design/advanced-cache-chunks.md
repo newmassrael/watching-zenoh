@@ -66,13 +66,13 @@ pbuf pool.
   - A put that fails after its admission gives the reserved chain back (`withdraw`).
   - This is zenoh-pico's order, cache before send, with the room taken before the send rather
     than after.
-- **Lent bytes.** A cache over bytes a program lent it (`LentCache`) lays the same table in
-  those bytes: flags, then chunks, its queue in one chunk.
+- **Lent bytes.** A cache over bytes a program lent it (`CacheMemory::lent`) lays the same table
+  in those bytes, its queue in one chunk.
   - It runs the same queue code over its own table.
   - `Overflow::RefuseNew` refuses at the admission when the cache holds its depth or the table
     lacks the chunks, letting nothing go.
-  - The two forms become one cache over a table, differing only in whose table it is and under
-    which lock.
+  - The two forms are one cache in one kind of memory (`CacheIn`, `CacheMemory`), differing only
+    in whose bytes it lies over (`docs/design/abi-places-at-the-facade.md` section 3.6).
 - **Answer.** The answer walks its own queue, oldest first, twice: count, then reply. It is as
   today (`answer_from_ring`) but over one cache's chain, with no walk past other caches'
   records.
@@ -91,7 +91,7 @@ pbuf pool.
     back, so no cache and no other subscriber reaches them. A table is neither `Clone` nor
     `Copy`, and `reserve`'s answer is `must_use`.
   - The session's plan counts the shares: the table is `ADVANCED_CACHE_BYTES` and
-    `HOLD_BACK_BYTES` for each of `MAX_ADVANCED_SUBSCRIBERS` (`SESSION_TABLE_BYTES`).
+    `HOLD_BACK_BYTES` for each of `MAX_ADVANCED_SUBSCRIBERS` (`SessionRows::kind_rows`).
 
 ## 3. The block table's API (fixed by the heap lane, branch size-chunks-1207 at `a5b5e5987a`)
 
@@ -114,7 +114,7 @@ The cache's calls below are now a pool's, with no class (section 10): `take()`,
 | `free_in(class)` | how many chunks of the class are free, kept by the table; the admission reads it to refuse before letting anything go |
 | `give(id)`, `give_chain(head)` | a queue's chunk at the retraction; an evicted or withdrawn sample's chain |
 | `chained(id)`, `next(id)` | a chunk's bytes past its link, and the chain's next chunk; the answer hands them to the gathered write (section 4) |
-| `over(base, &[ChunkClass { size, count: len / size }])` | the same table over bytes a program lent (`LentCache`) |
+| `over(base, &[ChunkClass { size, count: len / size }])` | the same table over bytes a program lent (`CacheMemory::lent`) |
 
 A free chunk's first word names the next free chunk and a taken chunk's names its chain's next
 one, so the table keeps no bytes beside its chunks. The table is `&mut self` throughout with no

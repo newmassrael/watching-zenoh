@@ -43,7 +43,7 @@ use wz_session_core::session_zid::SessionZid;
 
 #[cfg(any(test, feature = "cache-heap"))]
 use crate::advanced_cache::CacheStore;
-use crate::advanced_cache::{CacheConfig, CacheRoom, LentCache, SampleBody};
+use crate::advanced_cache::{CacheConfig, CacheIn, CacheRoom, SampleBody};
 use crate::prelude::*;
 
 /// How an advanced publisher tags its samples for downstream detection /
@@ -692,9 +692,8 @@ impl NumberOrder {
 
 /// Where a publisher's samples are kept, as the one put body asks it: the room a sample will be
 /// kept in, before it takes a time or a number, and the sample with the stamps it went out with,
-/// in that room, once it was sent. A cache on the heap is one ([`CacheStore`]); a host whose
-/// caches are queues of its session's table, or of bytes a program lent, keeps them through the
-/// table.
+/// in that room, once it was sent. A cache on the heap is one ([`CacheStore`]), and a cache in a
+/// memory of chunks another ([`CacheIn`]).
 pub trait SampleKeep {
     /// Admit `body`: the room the cache will keep it in, or the refusal of a cache that cannot.
     fn check_room(&self, body: &SampleBody<'_>) -> Result<CacheRoom, PublishError>;
@@ -737,9 +736,9 @@ impl SampleKeep for CacheStore {
     }
 }
 
-impl SampleKeep for LentCache {
+impl SampleKeep for CacheIn {
     fn check_room(&self, body: &SampleBody<'_>) -> Result<CacheRoom, PublishError> {
-        LentCache::check_room(self, body)
+        CacheIn::check_room(self, body)
     }
 
     fn keep(
@@ -749,11 +748,11 @@ impl SampleKeep for LentCache {
         source_info: Option<&SourceInfo>,
         timestamp: &TimestampHint,
     ) {
-        LentCache::keep(self, room, body, source_info, timestamp);
+        CacheIn::keep(self, room, body, source_info, timestamp);
     }
 
     fn withdraw(&self, room: CacheRoom) {
-        LentCache::withdraw(self, room);
+        CacheIn::withdraw(self, room);
     }
 }
 

@@ -33,43 +33,6 @@ impl FormBeside {
     }
 }
 
-/// The plain tables of a session's state, lent by an open's one lender
-/// (`SessionRows::lent_from`): the Requests the reader keeps and the ring of the advanced
-/// publishers' caches; the region holds the rest (`StatePlaces::tables`).
-struct StateTables {
-    /// The place of the Requests the reader keeps, none for a session of datagram links alone.
-    #[cfg(feature = "queryable")]
-    kept: Option<LentByteCells>,
-    #[cfg(feature = "advanced-cache")]
-    cache: Option<LentByteCells>,
-    /// The rows of the session's gossip, none for a session that does not gossip.
-    #[cfg(wz_gossip_rows)]
-    gossip: Option<gossip::held::GossipRows>,
-}
-
-impl SessionRows {
-    /// The session's plain tables, lent by `lend` in the order the plan laid them out, each key
-    /// at most `longest` bytes. A count past the address space is a table the lender refuses.
-    fn lent_from(&self, lend: &mut TableLender<'_>) -> StateTables {
-        // A build that answers no query, caches no sample and holds no gossip in rows lends the
-        // state no plain table: its lender is asked nothing.
-        #[cfg(not(any(feature = "queryable", feature = "advanced-cache", wz_gossip_rows)))]
-        let _ = lend;
-        StateTables {
-            #[cfg(feature = "queryable")]
-            kept: (self.kept_bytes() != 0).then(|| lend.byte_cells(self.kept_bytes(), 1)),
-            #[cfg(feature = "advanced-cache")]
-            cache: (self.cache_bytes() != 0).then(|| lend.byte_cells(self.cache_bytes(), 1)),
-            // After the ring, as the plan lays them out.
-            #[cfg(wz_gossip_rows)]
-            gossip: self
-                .gossip()
-                .gossips()
-                .then(|| gossip::held::GossipRows::lent(lend, self.gossip())),
-        }
-    }
-}
-
 /// The layout of the block an open takes for its session's image with an arena of `reserved` bytes
 /// after its rows, as [`lend_session`] takes it (`crate::image::take_with_arena`): one function of
 /// the engine's types and the region's bytes, so a build that lays its images out when it is
@@ -91,7 +54,7 @@ pub(in crate::engine) const fn image_block_layout<
 /// reserve its arena in `memory`, after the session's state and the place of its engine in the
 /// session's image, and lend from it every table of the session. One lender lends each layer its
 /// plain tables from the rows the plan counts for it: the transport's links, cells, reassembly and
-/// endpoints, the state's ring and gossip, and the ABI's places; it gives the tables after a
+/// endpoints, the state's gossip, and the ABI's places; it gives the tables after a
 /// refusal no rows and is asked once, after them all. The region holds the state's own tables in
 /// fields of it (`StatePlaces`), and the application's tables, which their maker binds. What was
 /// lent before a refusal goes back with the arena. Out of line, one body for every source the open
@@ -147,9 +110,7 @@ pub(in crate::engine) fn lend_session<
     )?;
     let mut arena = SessionArena::over(tail);
     let mut lend = arena.lender();
-    // Held whole to the end, as the value handed back holds it; the state's tables, which the
-    // open moves into what it makes one by one, are taken apart at once instead: a table held as
-    // a field of a set partly moved out would need its own drop on each refusal below.
+    // Held whole to the end, as the value handed back holds it.
     #[cfg(not(feature = "grow-with-peers"))]
     let transport = plan.transport().lent_from(&mut lend);
     #[cfg(feature = "grow-with-peers")]
@@ -160,18 +121,19 @@ pub(in crate::engine) fn lend_session<
     // lend (`PortsLent`).
     #[cfg(feature = "udp-listen")]
     let ports = plan.transport().ports_from(&mut lend);
-    let StateTables {
-        #[cfg(feature = "queryable")]
-        kept,
-        #[cfg(feature = "advanced-cache")]
-        cache,
-        #[cfg(wz_gossip_rows)]
-        gossip,
-    } = plan.session().lent_from(&mut lend);
-    let abi_places = <Abi::Places as wz_capi_port::AbiPlaces>::lent_from(
-        &mut lend,
-        &plan.entities().kind_rows(),
-    );
+    // The place of the Requests the reader keeps, none for a session of datagram links alone.
+    #[cfg(feature = "queryable")]
+    let kept =
+        (plan.session().kept_bytes() != 0).then(|| lend.byte_cells(plan.session().kept_bytes(), 1));
+    // The rows of the session's gossip, none for a session that does not gossip.
+    #[cfg(wz_gossip_rows)]
+    let gossip = plan
+        .session()
+        .gossip()
+        .gossips()
+        .then(|| gossip::held::GossipRows::lent(&mut lend, plan.session().gossip()));
+    let abi_places =
+        <Abi::Places as wz_capi_port::AbiPlaces>::lent_from(&mut lend, &plan.session().kind_rows());
     #[cfg(feature = "lookup-walk")]
     let lookup = plan.places().lookup_from(&mut lend);
     lend.finish().map_err(ArenaRefused::Lend)?;
@@ -197,12 +159,6 @@ pub(in crate::engine) fn lend_session<
     let lookup = plan.claim_lookup(lookup)?;
     #[cfg(feature = "queryable")]
     let kept = crate::arena::claimed_place(kept, plan.session().kept_bytes())?;
-    #[cfg(feature = "advanced-cache")]
-    let cache = SessionCacheTable::claimed(
-        cache
-            .map(|cells| CacheChunkSpan::claimed(cells, plan.session().cache_bytes()))
-            .transpose()?,
-    );
     // The lookup's sockets lie in the place the plan laid out for them.
     #[cfg(feature = "lookup-walk")]
     let lookup = look_up(config, lookup)?;
@@ -263,7 +219,7 @@ pub(in crate::engine) fn lend_session<
     // its handle to it: written by nothing until a member takes a row.
     #[cfg(all(wz_face_spans, feature = "group"))]
     let members = {
-        let mut lend = TableLender::new(arena.arena_mut());
+        let mut lend = wz_session_core::bounded::TableLender::new(arena.arena_mut());
         let members = FacePeerRows::lent(&mut lend, plan.face_peer_rows());
         lend.finish().map_err(ArenaRefused::Lend)?;
         members
@@ -342,12 +298,6 @@ pub(in crate::engine) fn lend_session<
         parked::KeptRequests::init_at(
             NonNull::new_unchecked(addr_of_mut!((*engine_at).requests_kept)),
             kept,
-        );
-        // As the handed table's: a lock made where it stays around the ring.
-        #[cfg(feature = "advanced-cache")]
-        os::mutex_in(
-            NonNull::new_unchecked(addr_of_mut!((*engine_at).cache)),
-            |held| held.write(cache),
         );
         addr_of_mut!((*core).holds.places).write(abi_places);
         addr_of_mut!((*core).holds._state).write(state);

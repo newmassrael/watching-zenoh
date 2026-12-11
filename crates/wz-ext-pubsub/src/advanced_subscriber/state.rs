@@ -34,6 +34,8 @@ use super::held::{Held, Kept, Order};
 use super::walked::WalkedSample;
 #[cfg(feature = "advanced-recovery")]
 use crate::advanced_cache::chunks::Chain;
+#[cfg(feature = "engine-host")]
+use crate::advanced_cache::CacheMemoryAt;
 #[cfg(feature = "advanced-recovery")]
 use crate::advanced_cache::Overflow;
 #[cfg(feature = "advanced-recovery")]
@@ -45,6 +47,8 @@ pub use wz_capi_port::column::{Job, JobOut};
 use wz_host_sync::CalledGuard;
 #[cfg(feature = "advanced-recovery")]
 use wz_session_core::cache_chunk::CacheTable;
+#[cfg(feature = "engine-host")]
+use wz_session_core::cache_chunk::HOLD_BACK_CHUNKS;
 #[cfg(feature = "advanced-recovery")]
 use wz_session_core::chunks::ChunkId;
 
@@ -812,9 +816,9 @@ pub(crate) struct HoldIn {
 }
 
 /// The chunks a subscriber holds samples back in, and what it does with a sample it has none
-/// free for: a span its host lends it, sized for that subscriber, or a share of its session's
-/// table reserved at its declaration (`ADVANCED_SUBSCRIBER_PENDING_BYTES`), or, for an engine
-/// whose sessions keep no table, a span of that size its part keeps.
+/// free for: a span its host lends it, sized for that subscriber, or a share of a memory its host
+/// keeps for its session, reserved at its declaration (`ADVANCED_SUBSCRIBER_PENDING_BYTES`), or,
+/// for a host that lends neither, a span of that size its part keeps.
 ///
 /// Under [`Overflow::EvictOldest`] a sample it has no chunks free for gives up the wait: what its
 /// source holds goes on first, in order, with a [`Miss`] for each hole given up, and then it.
@@ -834,8 +838,9 @@ pub struct HoldBack {
 pub(crate) enum HoldFrom {
     /// Bytes its host lent, shared whole.
     Lent(NonNull<[u8]>),
-    /// A share of its session's table, given back to it as the subscriber goes.
-    Session(CacheTable),
+    /// A share of a memory, given back to it as the subscriber goes: of no chunk until the
+    /// declaration is admitted ([`HoldBack::reserved`]).
+    Memory(Option<CacheMemoryAt>, CacheTable),
     /// A span of [`PendingSpan`]'s size its part keeps, shared whole.
     #[cfg(any(test, feature = "cache-heap"))]
     Heap,
@@ -843,12 +848,28 @@ pub(crate) enum HoldFrom {
 
 #[cfg(feature = "engine-host")]
 impl HoldBack {
-    /// A share of its session's table, which gives up the wait once it has no chunk free.
-    pub(crate) fn session(share: CacheTable) -> Self {
+    /// A share of `memory`, its session's, which gives up the wait once it has no chunk free. It is
+    /// reserved whole as the declaration it is handed to is admitted, which is refused as a spent
+    /// memory's is where the session keeps none, and given back as the subscriber goes, before its
+    /// core is.
+    pub fn share_of(memory: Option<CacheMemoryAt>) -> Self {
         Self {
-            from: HoldFrom::Session(share),
+            from: HoldFrom::Memory(memory, CacheTable::none()),
             overflow: Overflow::EvictOldest,
         }
+    }
+
+    /// This, its share of a memory taken now; `None` when the memory has too few chunks free. A
+    /// build that holds no sample back (`HOLD_BACK_CHUNKS` of none) takes none.
+    pub(crate) fn reserved(self) -> Option<Self> {
+        let Self { from, overflow } = self;
+        let from = match from {
+            HoldFrom::Memory(memory, _) if HOLD_BACK_CHUNKS != 0 => {
+                HoldFrom::Memory(memory, memory?.get().reserve(HOLD_BACK_CHUNKS)?)
+            }
+            from => from,
+        };
+        Some(Self { from, overflow })
     }
 
     /// A span its part keeps, which gives up the wait once it has no chunk free.

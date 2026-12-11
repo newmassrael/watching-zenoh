@@ -22,7 +22,7 @@ The fact register (`deploy/fact_owners.json`) files seven rows under step 6a:
 | `wz-runtime-coop::link_region` | link-records | `RxBytes::Pool.pool` | 6a-2 |
 | `wz-runtime-coop::link_storage` | link-records | `LinkTables.rx`, `LinkTables.tx` | 6a-2 |
 | `wz-capi-coop::engine::open::region` | link-session | `FormBeside.cells` | 6a-2 |
-| `wz-capi-coop::engine::open::region` | replay | `StateTables.cache` | 6a-1d (section 3.6) |
+| `wz-capi-coop::engine::open::region` | replay | `StateTables.cache` | 6a-1d, paid there (section 3.6) |
 | `wz-capi-coop::region` | keys | `StateRegion.keys` | 6a-3 |
 
 This note designs 6a-1 in full and fixes the frame 6a-2 and 6a-3 follow. The coordinator's
@@ -202,6 +202,16 @@ row where m2b2 adds the hold-back share, lent with the rest and reached through 
 The port's chunk trait and the session's cache term go with it, and the C ABI, which keeps no
 advanced object, lays none of it.
 
+As built, the row is a count of its own (`PlacesPer::SessionCache`): one place a session, its
+bytes a head and the bytes the session's plan gives its caches (`ADVANCED_CACHE_BYTES` and a share
+for each advanced subscriber), which the engine alone resolves, as it resolves every limit, and
+hands the ABI with the rows of each kind (`KindRows::cache_bytes`). What lies in the place is the
+extension's own value, `wz_ext_pubsub`'s `CacheMemory`: the chunk table and its lock. A cache over
+bytes a program lends is the same value over those bytes, so a publisher reaches its cache one way
+wherever the memory lies (`CacheIn`), and a subscriber's hold-back names the memory its share goes
+back to. The memory is made in its place at the first declaration that asks for it; `with_places`
+is used for its address alone, so its lock is never taken under the session's.
+
 ## 4. Alternatives considered
 
 | alternative | why not |
@@ -294,7 +304,7 @@ imports of `EntityKind`, so it may land before m2b2; whichever lands second take
   `PlaceLender`, `EntityPlace`, `keeps_place` go. The abi-places row's six sites paid and
   `REPAY_CEILING` lowered by six in the same commit, the lookup's among them (section 3.5).
 - **6a-1d.** After m2b2: the advanced caches' chunk table becomes a kind of the pico ABI's
-  places, the port's chunk trait absorbed, the register's replay row paid (section 3.6).
+  places, the port's chunk trait absorbed, the register's replay row paid (section 3.6). Built.
 - **6a-2, 6a-3** as section 5, each with its note.
 - **6b** moves the lookup's row with the dial walk (section 3.5).
 

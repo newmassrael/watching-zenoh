@@ -121,9 +121,6 @@ pub(in crate::engine) fn lend_session<
     // The Requests the reader keeps take a place of their own too, held by their store.
     #[cfg(feature = "queryable")]
     let kept = crate::arena::OwnHandle::taken(plan.session().kept_bytes())?;
-    // The caches' table is laid out in no row: its chunks are taken at the caches' first use.
-    #[cfg(feature = "advanced-cache")]
-    let cache = SessionCacheTable::counted(plan.session().cache_bytes());
     // The lookup's sockets lie in a place of their own taken here.
     #[cfg(feature = "lookup-walk")]
     let lookup = look_up(config, crate::arena::OwnHandle::taken(plan.lookup_bytes())?)?;
@@ -181,8 +178,7 @@ pub(in crate::engine) fn lend_session<
     }
     let departed = registry::Departed::new();
     // The ABI's tables are counted and take each place of their own as the ABI fills them.
-    let abi_places =
-        <Abi::Places as wz_capi_port::AbiPlaces>::counted(&plan.entities().kind_rows());
+    let abi_places = <Abi::Places as wz_capi_port::AbiPlaces>::counted(&plan.session().kind_rows());
     let TransportTables {
         links,
         #[cfg(feature = "group")]
@@ -230,12 +226,6 @@ pub(in crate::engine) fn lend_session<
         parked::KeptRequests::init_at(
             NonNull::new_unchecked(addr_of_mut!((*engine_at).requests_kept)),
             kept,
-        );
-        // As the handed table's: a lock made where it stays around the ring.
-        #[cfg(feature = "advanced-cache")]
-        os::mutex_in(
-            NonNull::new_unchecked(addr_of_mut!((*engine_at).cache)),
-            |held| held.write(cache),
         );
         addr_of_mut!((*core).holds.places).write(abi_places);
         addr_of_mut!((*core).holds._state).write(state);

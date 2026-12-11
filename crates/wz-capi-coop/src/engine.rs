@@ -44,8 +44,6 @@ use crate::prelude::*;
 
 #[cfg(any(feature = "runtime-plan", test))]
 use crate::arena::AllocatorMemory;
-#[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
-use crate::arena::CacheChunkSpan;
 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
 use crate::arena::HandedTable;
 #[cfg(feature = "runtime-plan")]
@@ -54,10 +52,9 @@ use crate::arena::{
     ArenaMemory, ArenaPlan, ArenaRefused, ArenaRegion, DroppedOn, HeldPlaces, OpenRegion,
     OpenRegions, OpenStorage, PlanFrom, PlanShape, RegionSet, ShapeRegion, TransportTables,
 };
-// The arena an open reserves and the tables its lender lends the state: none where the tables
-// take their memory on use.
+// The arena an open reserves: none where the tables take their memory on use.
 #[cfg(not(wz_on_use))]
-use crate::arena::{SessionArena, SessionRows};
+use crate::arena::SessionArena;
 use crate::form::{CoopForm, Latch};
 use crate::form::{LinkCount, LockForm, SessionLock, SharedCount, StateLock};
 use crate::image::{ImageState, Taken};
@@ -67,8 +64,6 @@ use wz_runtime_coop::kept::SharedClaim;
 use wz_session_core::bounded::Arena;
 #[cfg(not(wz_on_use))]
 use wz_session_core::bounded::KeyUnkept;
-#[cfg(not(wz_on_use))]
-use wz_session_core::bounded::TableLender;
 use wz_session_core::bounded::{KeyBacking, LendRefused};
 use wz_session_core::caps;
 use wz_session_core::face_table::FaceKind;
@@ -164,8 +159,6 @@ use wz_runtime_coop::transport::{LinkCalls, TransportFaces, TransportSession, Wi
 #[cfg(not(wz_on_use))]
 use wz_runtime_coop::RuntimePlace;
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeRows};
-#[cfg(all(any(feature = "advanced-cache", feature = "queryable"), not(wz_on_use)))]
-use wz_session_core::byte_cells::LentByteCells;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::declare_form::{InterestAsk, InterestForm, RetractionKey};
 use wz_session_core::driver_loop::{EventSink, IterationEvent};
@@ -265,12 +258,6 @@ pub(crate) use query::QueryableCall;
 // forms a build lays out at the open. The on-use form counts them in its own tables.
 #[cfg(all(feature = "queryable", not(wz_on_use)))]
 pub(crate) use query::{FinalHold, KeptRow};
-
-// The ring the advanced publishers' caches keep their samples in, as the session's form holds it.
-#[cfg(feature = "advanced-cache")]
-mod cache_table;
-#[cfg(feature = "advanced-cache")]
-use cache_table::SessionCacheTable;
 
 #[cfg(feature = "group")]
 mod group;
@@ -2584,10 +2571,6 @@ pub struct Session<
     /// The bytes the open reserved for the session's arena ([`Self::arena_bytes`]).
     #[cfg(not(wz_on_use))]
     arena_bytes: usize,
-    /// The table the session's advanced publishers' caches keep their samples in, under a lock of
-    /// its own, which nothing that holds the session's lock takes ([`wz_capi_port::CacheChunks`]).
-    #[cfg(feature = "advanced-cache")]
-    cache: Mutex<SessionCacheTable>,
     /// The takes of the session's locks on a message's paths, which the tests count.
     #[cfg(test)]
     pub(crate) takes: Takes,
@@ -15512,8 +15495,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).reach).write(reach);
         }
         // Each field of the engine is written above, one statement each, and its state (`state`), the
-        // handle's place, the ABI's value, the handed table, the Requests kept and the caches' ring
-        // by the open (`lend_session`): a field added to the engine and not in one of them fails this pattern.
+        // handle's place, the ABI's value, the handed table and the Requests kept by the open
+        // (`lend_session`): a field added to the engine and not in one of them fails this pattern.
         let _every_field_is_written = |engine: &Self| {
             let Self {
                 #[cfg(feature = "router")]
@@ -15649,8 +15632,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     published: _,
                 #[cfg(not(wz_on_use))]
                     arena_bytes: _,
-                #[cfg(feature = "advanced-cache")]
-                    cache: _,
                 #[cfg(test)]
                     takes: _,
                 #[cfg(any(feature = "engine-rows", test))]
@@ -25480,12 +25461,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// The session's [`SessionApi::cache_chunks`].
-    #[cfg(feature = "advanced-cache")]
-    pub(crate) fn cache_chunks(&self) -> Option<&dyn wz_capi_port::CacheChunks> {
-        Some(self)
-    }
-
     /// The session's [`wz_capi_port::KeyHolds::release_keyexpr`].
     #[inline(never)]
     pub(crate) fn release_keyexpr(&self, row: KeyexprHandle) {
@@ -25639,20 +25614,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> R {
         let mut held = self.lock_called();
         with(&mut held.0.holds.places, arg)
-    }
-
-    /// Closed or not: the table is the session's memory and not its state, and stands until the
-    /// engine is let go, which the caches that hold the engine hold off. A plan of no chunk lends a
-    /// table of none.
-    #[cfg(feature = "advanced-cache")]
-    pub(crate) fn with_cache_table(
-        &self,
-        with: &mut dyn FnMut(&mut wz_session_core::cache_chunk::CacheTable),
-    ) {
-        let mut held = self.cache.lock();
-        // SAFETY: the table is lent to this lock alone, which is held for the call, and the arena
-        // it may lie in stands while the engine does.
-        unsafe { held.with_table(with) };
     }
 
     /// The session's [`SessionKeys::key`].
@@ -26316,12 +26277,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Session::names_keys_by_link(self)
     }
 
-    #[cfg(feature = "advanced-cache")]
-    #[inline(always)]
-    fn cache_chunks(&self) -> Option<&dyn wz_capi_port::CacheChunks> {
-        Session::cache_chunks(self)
-    }
-
     #[inline(always)]
     unsafe fn key_of_loan(
         &self,
@@ -26361,24 +26316,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn key_arena(&self) -> Option<&dyn SessionKeys> {
         Session::key_arena(self)
-    }
-}
-
-/// The table the session keeps for its advanced publishers' caches (`SessionCacheTable`): laid by
-/// its open over the chunks its arena laid out, or over chunks of its own taken at the caches' first
-/// use where the tables take their memory on use, lent under a lock of its own: a cache's put and
-/// its queryable's answer take it, from whatever thread, and neither takes the session's lock with
-/// it.
-#[cfg(feature = "advanced-cache")]
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    wz_capi_port::CacheChunks for Session<L, C, Abi>
-{
-    #[inline(always)]
-    fn with_cache_table(
-        &self,
-        with: &mut dyn FnMut(&mut wz_session_core::cache_chunk::CacheTable),
-    ) {
-        Session::with_cache_table(self, with)
     }
 }
 

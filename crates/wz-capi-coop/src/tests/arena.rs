@@ -2609,12 +2609,11 @@ fn the_pico_presets_arena_lends_the_presets_rows() {
     let preset = pico_value;
     let mut held = 0;
     for row in plan.rows() {
-        // The key arena's row and the advanced table's chunks are one area of the limits' bytes, a
-        // pool's one area of the rows its faces share, the watchers' one row of the spans of their
+        // The key arena's row is one area of the limit's bytes, a pool's one area of the rows its
+        // faces share, the watchers' one row of the spans of their
         // lists, and the session's table set one area of its tables, not a row of each. The udp ports' slots and their queue are a listening
         // session's, which the preset's client is not: it holds none whatever the limit.
         if row.basis() == "KEY_ARENA_BYTES"
-            || row.basis().starts_with("ADVANCED_CACHE_BYTES")
             || row.basis() == "UDP_PORT_SLOTS"
             || row.basis() == "MAX_DECL_OBSERVERS"
             || row.part() == "session tables"
@@ -4591,4 +4590,22 @@ fn a_region_lays_its_plan_over_one_that_held_another() {
         .lay_out_on(&mut held, &config)
         .expect("the region admits a client of its own shape");
     assert_eq!(held, vacant);
+}
+
+/// The bytes a session's plan gives its advanced caches are the chunks `ADVANCED_CACHE_BYTES`
+/// holds whole and a share for each advanced subscriber the session holds at once, as an ABI's
+/// place for them is counted, and the plan itself lays no row out for them. Turned red by a count
+/// that leaves a subscriber's share out, or a row of the engine's own for the caches.
+#[cfg(feature = "advanced")]
+#[test]
+fn a_plan_counts_the_bytes_of_the_sessions_advanced_caches_and_lays_none_out() {
+    use wz_session_core::cache_chunk::{table_bytes, HOLD_BACK_BYTES};
+    let plan = ArenaPlan::of(&client_config(), &SessionLimits::defaults()).expect("a plan");
+    let bytes =
+        table_bytes(caps::ADVANCED_CACHE_BYTES) + caps::MAX_ADVANCED_SUBSCRIBERS * HOLD_BACK_BYTES;
+    assert!(bytes != 0, "the build's default holds a chunk");
+    assert_eq!(plan.session().kind_rows().cache_bytes(), bytes);
+    assert!(plan
+        .rows()
+        .all(|row| !row.basis().contains("ADVANCED_CACHE_BYTES")));
 }

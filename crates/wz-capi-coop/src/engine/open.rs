@@ -169,7 +169,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn drop(&mut self) {
         #[cfg(any(
             all(wz_one_lock, any(feature = "listen", feature = "group")),
-            feature = "advanced-cache",
             feature = "queryable"
         ))]
         let engine = self.engine_at();
@@ -200,8 +199,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             drop_part(addr_of_mut!((*core).engine.lookup));
             #[cfg(feature = "queryable")]
             drop_part(addr_of_mut!((*engine).requests_kept));
-            #[cfg(feature = "advanced-cache")]
-            drop_part(addr_of_mut!((*engine).cache));
             drop_part(addr_of_mut!((*core).holds.places));
             drop_part(addr_of_mut!((*core).holds._state));
             #[cfg(not(wz_on_use))]

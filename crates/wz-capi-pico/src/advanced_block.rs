@@ -22,20 +22,21 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use wz_capi_port::lent::GiveBack;
 use wz_capi_port::Tickers as _;
 use wz_capi_port::{EntityRow, QueryRow, Tick, TickerId};
-use wz_ext_pubsub::advanced_cache::CacheRows;
 #[cfg(feature = "advanced-time-grammar")]
 use wz_ext_pubsub::advanced_cache::ChosenTime;
-use wz_ext_pubsub::advanced_cache::{CacheConfig, CacheRoom, LentCache, Retained, SampleBody};
+use wz_ext_pubsub::advanced_cache::{
+    CacheConfig, CacheIn, CacheMemory, CacheMemoryAt, CacheRows, Overflow, Retained,
+};
 use wz_ext_pubsub::advanced_contract::AdvancedContract;
 use wz_ext_pubsub::advanced_publisher::{
-    heartbeat_due, publish_sample, AdvancedPutOptions, NumberOrder, OnePut, SampleKeep,
-    SamplePayload, SampleStamps, Sequencing,
+    heartbeat_due, publish_sample, AdvancedPutOptions, NumberOrder, OnePut, SamplePayload,
+    SampleStamps, Sequencing,
 };
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
 use wz_session_core::query_sink::QueryRef;
 use wz_session_core::reliability::Reliability;
-use wz_session_core::sample::{EncodingRef, SampleKind, SourceInfo, TimestampHint};
+use wz_session_core::sample::{EncodingRef, SampleKind};
 use wz_session_core::session_init_params::OutboundKeyGate;
 
 use crate::advanced::AdvPubState;
@@ -45,13 +46,12 @@ use crate::pubsub::{
     z_publisher_options_default, z_publisher_options_t, PlainPublisher, PublisherQos,
 };
 use crate::query::PlainQueryable;
-use crate::session_ext::NodeClockHold;
-// A cache's room in the session's cache memory is the cooperative engine's alone.
-use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
 use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_FAILED_TO_SPAWN_TASK, Z_ERR_GENERIC, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
+    ZResult, Z_EINVAL, Z_ERR_FAILED_TO_SPAWN_TASK, Z_ERR_GENERIC, Z_ERR_SYSTEM_OUT_OF_MEMORY,
+    Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
 use crate::session::EngineHold;
+use crate::session_ext::NodeClockHold;
 use crate::write_filter::PicoSession;
 
 /// The sets of links the parts the block of the advanced publisher at `place` declared stand on,
@@ -162,7 +162,7 @@ pub(crate) struct Block {
 /// The cache: its queryable's row and where its samples lie.
 struct Cache {
     queryable: PlainQueryable,
-    store: CacheOf,
+    store: CacheIn,
     /// The publisher's key as a cached sample holds it, asked once at the declaration so a put
     /// makes nothing to hold the key with.
     key: Option<Retained>,
@@ -315,57 +315,32 @@ fn beacon_options() -> PublishOptions<'static> {
     options
 }
 
-/// What a cache is made of before its publisher's place stands: its queue in its session's cache
-/// memory on the cooperative engine, which reserved that memory at its open, so the cache is data of its publisher's
-/// row and a put takes no memory; or a cache over bytes the program lent it alone.
-enum MadeStore {
-    Rows(CacheRows),
-    Lent(LentCache),
+/// The memory a cache was declared in before its publisher's place stands: its session's, which the
+/// session keeps, or one over the bytes a program lent it alone.
+enum MadeIn {
+    Session(CacheMemoryAt),
+    Lent(CacheMemory),
 }
 
 /// A cache as [`Block::begin`] makes it, and what gives the program's bytes back after it.
 pub(crate) struct MadeCache {
-    store: MadeStore,
+    rows: CacheRows,
+    memory: MadeIn,
     back: Option<GiveBack>,
 }
 
-/// Where a cache's samples lie, as the block reaches them: its queue in the session's cache memory, or the
-/// cache over the program's bytes, which lies in the place's kept part ([`AdvPubKept::lent`]) for
-/// the cache's queryable to answer out of.
-#[derive(Clone, Copy)]
-enum CacheOf {
-    Rows(CacheRows),
-    Lent(KeptLent),
-}
-
-/// The cache over the program's bytes where it lies in its place's kept part.
-#[derive(Clone, Copy)]
-struct KeptLent(NonNull<LentCache>);
-
-// SAFETY: the cache is shareable across threads (its lock guards the bytes), and the place's kept
-// part it lies in stands at least as long as the block in the place's object does.
-unsafe impl Send for KeptLent {}
-// SAFETY: as `Send`.
-unsafe impl Sync for KeptLent {}
-
-impl KeptLent {
-    /// The cache, which stands while the block holding this does.
-    fn get(&self) -> &LentCache {
-        // SAFETY: the kept part of the block's place stands while the block does (`Self`).
-        unsafe { self.0.as_ref() }
-    }
-}
-
 /// What an advanced publisher's place keeps past its object for the queryable of its cache and the
-/// heartbeat's job, each of which holds a keep of the place: the cache's queue in the session's
-/// cache memory or the cache over the program's bytes, the counter of sequence numbers and the beacon,
-/// written once at the declaration before the queryable or the job stands.
+/// heartbeat's job, each of which holds a keep of the place: the cache, the memory over the
+/// program's bytes it lies in where it does not lie in its session's, the counter of sequence
+/// numbers and the beacon, written once at the declaration before the queryable or the job
+/// stands.
 #[derive(Default)]
 pub(crate) struct AdvPubKept {
-    cache: Option<CacheRows>,
-    /// The cache over the program's bytes, let go of as the publisher is retracted, before the
-    /// bytes are given back; a query still on its way then finds it empty.
-    lent: Option<LentCache>,
+    cache: Option<CacheIn>,
+    /// The memory over the program's bytes, whose chunks are let go of as the publisher is
+    /// retracted, before the bytes are given back; a query still on its way then finds the cache
+    /// empty.
+    lent: Option<CacheMemory>,
     /// The publisher's key as the cache's answer names its samples, written before the queryable
     /// stands and kept until the place goes back, since a query on its way reads it after the
     /// publisher is retracted. It holds the key's text alone: the declaration goes with the key
@@ -381,15 +356,15 @@ pub(crate) struct AdvPubKept {
     beacon: Option<Beacon>,
 }
 
-// The rows and the counter are plain data, and the beacon goes with the job that reads it; the
-// cache over the program's bytes holds a lock, which the place ends as it goes back, as the
+// The cache and the counter are plain data, and the beacon goes with the job that reads it; the
+// memory over the program's bytes holds a lock, which the place ends as it goes back, as the
 // queryable that reads it may hold the place last.
 impl crate::object_slot::KeptPast for AdvPubKept {
     const END: Option<unsafe fn(*mut Self)> = Some(end_kept);
 }
 
-/// End what an advanced publisher's place keeps as the place goes back: the cache over the
-/// program's bytes, whose bytes were given back when the publisher was retracted, and the key its
+/// End what an advanced publisher's place keeps as the place goes back: the memory over the
+/// program's bytes, which were given back when the publisher was retracted, and the key its
 /// answers named their samples with.
 ///
 /// # Safety
@@ -402,8 +377,8 @@ unsafe fn end_kept(kept: *mut AdvPubKept) {
     }
 }
 
-/// A cache of `config` in `engine`'s session's cache memory, declared in its table before anything
-/// is declared (`Z_ERR_SYSTEM_OUT_OF_MEMORY` when the session keeps none or its table has no chunk
+/// A cache of `config` in the memory `engine`'s session keeps for its caches, declared there before
+/// anything else is (`Z_ERR_SYSTEM_OUT_OF_MEMORY` when the session keeps none or it has no chunk
 /// free for the cache's queue), or over the bytes `storage` lends (`Z_EINVAL` for bytes too few
 /// for a sample, which are given back).
 fn cache_of(
@@ -411,161 +386,79 @@ fn cache_of(
     config: CacheConfig,
     storage: Option<HistoryStorage>,
 ) -> Result<MadeCache, ZResult> {
-    if let Some(HistoryStorage {
+    let Some(HistoryStorage {
         lent,
         overflow,
         back,
     }) = storage
-    {
-        // SAFETY: the door's contract: the bytes are the library's until `back` gives them back,
-        // which goes after the cache let them go (`let_go_made`, `Block::retract`).
-        let lent = unsafe { LentCache::over(config, overflow, lent.span()) }.ok_or(Z_EINVAL)?;
+    else {
+        let memory = EngineHold::as_ref(engine)
+            .with_places((), crate::session_places::PicoPlaces::cache_memory)
+            .ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
+        // zenoh-pico's cache lets its own oldest sample go for a new one.
+        let rows = memory.get().declare(config, Overflow::EvictOldest);
         return Ok(MadeCache {
-            store: MadeStore::Lent(lent),
-            back: Some(back),
+            rows: rows.ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?,
+            memory: MadeIn::Session(memory),
+            back: None,
         });
-    }
-    let memory =
-        wz_capi_port::SessionApi::cache_chunks(&**engine).ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
-    let mut rows = None;
-    memory.with_cache_table(&mut |table| rows = CacheRows::declare(config, table));
+    };
+    // SAFETY: the door's contract: the bytes are the library's until `back` gives them back,
+    // which goes after the memory let them go (`let_go_made`, `Block::retract`).
+    let memory = unsafe { CacheMemory::lent(lent.span()) }.ok_or(Z_EINVAL)?;
     Ok(MadeCache {
-        store: MadeStore::Rows(rows.ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?),
-        back: None,
+        rows: memory.declare(config, overflow).ok_or(Z_EINVAL)?,
+        memory: MadeIn::Lent(memory),
+        back: Some(back),
     })
 }
 
 /// Let go of a cache no queryable answered out of yet, and then give the program's bytes back.
-fn let_go_made(made: MadeCache, engine: &EngineHold) {
-    let MadeCache { store, back } = made;
-    {
-        match store {
-            MadeStore::Rows(rows) => let_go_of(CacheOf::Rows(rows), engine),
-            MadeStore::Lent(lent) => {
-                lent.let_go();
-                drop(lent);
-            }
-        }
+fn let_go_made(made: MadeCache) {
+    let MadeCache { rows, memory, back } = made;
+    match memory {
+        MadeIn::Session(memory) => CacheIn::new(rows, memory).retract(),
+        MadeIn::Lent(memory) => drop(memory),
     }
     drop(back);
 }
 
-/// The cache as the block reaches it once its place stands: a cache over the program's bytes is
-/// moved into the place's kept part, where the cache's queryable reads it.
+/// The cache `rows` as the block reaches it once its place stands: a memory over the program's
+/// bytes is moved into the place's kept part, where the cache's queryable reads it.
 ///
 /// # Safety
-/// `place` is the object of a live advanced publisher's place, whose owner holds it and whose
-/// kept part holds no cache yet.
-unsafe fn placed(store: MadeStore, place: *mut AdvPubState) -> CacheOf {
-    match store {
-        MadeStore::Rows(rows) => CacheOf::Rows(rows),
-        MadeStore::Lent(lent) => {
-            // SAFETY: the caller's: the kept part lies in the place and is written here once,
-            // before the queryable that reads it stands.
-            let at = unsafe {
-                (*crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place))
-                    .lent
-                    .insert(lent)
-            };
-            CacheOf::Lent(KeptLent(NonNull::from(at)))
-        }
-    }
-}
-
-/// Keep a sample a put published in `cache` in the `room` its admission took, with the stamps it
-/// went out with: copied into the chunks of the session's cache memory under its lock, or of the
-/// program's bytes under the cache's.
-fn keep_in(
-    cache: &CacheOf,
-    engine: &EngineHold,
-    room: CacheRoom,
-    body: SampleBody<'_>,
-    source_info: Option<&SourceInfo>,
-    timestamp: &TimestampHint,
-) {
-    let rows = match cache {
-        CacheOf::Rows(rows) => rows,
-        CacheOf::Lent(lent) => {
-            lent.get().keep(room, body, source_info, timestamp);
-            return;
-        }
+/// `place` is the object of a live advanced publisher's place, whose owner holds it, whose kept
+/// part holds no memory yet, and which stands while the cache is reached.
+unsafe fn placed(rows: CacheRows, memory: MadeIn, place: *mut AdvPubState) -> CacheIn {
+    let memory = match memory {
+        MadeIn::Session(memory) => memory,
+        // SAFETY: the caller's: the kept part lies in the place, is written here once, before the
+        // queryable that reads it stands, and stands as long as the place.
+        MadeIn::Lent(memory) => unsafe {
+            let kept = crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place);
+            CacheMemoryAt::new(NonNull::from((*kept).lent.insert(memory)))
+        },
     };
-    // The cache memory stands while the engine does, and the cache was declared in it: there is one.
-    let Some(memory) = wz_capi_port::SessionApi::cache_chunks(&**engine) else {
-        return;
-    };
-    let mut parts = Some((room, body));
-    memory.with_cache_table(&mut |table| {
-        if let Some((room, body)) = parts.take() {
-            rows.keep(table, room, body, source_info, timestamp);
-        }
-    });
+    CacheIn::new(rows, memory)
 }
 
-/// A block's cache as the one put body keeps a sample in it, through its session's engine.
-struct KeepIn<'a> {
-    cache: &'a CacheOf,
-    engine: &'a EngineHold,
-}
-
-impl SampleKeep for KeepIn<'_> {
-    fn check_room(&self, body: &SampleBody<'_>) -> Result<CacheRoom, PublishError> {
-        let rows = match self.cache {
-            CacheOf::Rows(rows) => rows,
-            CacheOf::Lent(lent) => return lent.get().check_room(body),
-        };
-        let mut room = Err(PublishError::ExceedsCacheRoom);
-        if let Some(memory) = wz_capi_port::SessionApi::cache_chunks(&**self.engine) {
-            memory.with_cache_table(&mut |table| room = rows.check_room(table, body));
-        }
-        room
-    }
-
-    fn keep(
-        &self,
-        room: CacheRoom,
-        body: SampleBody<'_>,
-        source_info: Option<&SourceInfo>,
-        timestamp: &TimestampHint,
-    ) {
-        keep_in(self.cache, self.engine, room, body, source_info, timestamp);
-    }
-
-    fn withdraw(&self, room: CacheRoom) {
-        let rows = match self.cache {
-            CacheOf::Rows(rows) => rows,
-            CacheOf::Lent(lent) => return lent.get().withdraw(room),
-        };
-        if let Some(memory) = wz_capi_port::SessionApi::cache_chunks(&**self.engine) {
-            let mut room = Some(room);
-            memory.with_cache_table(&mut |table| {
-                if let Some(room) = room.take() {
-                    rows.withdraw(table, room);
-                }
-            });
+/// Let the samples of `cache` go, so their chunks and its queue's come back to the session's other
+/// caches, or, for a cache over the program's bytes, which `back` gives back, let the bytes go and
+/// give them back: a query in flight then finds no sample, and an answer under way has finished.
+fn let_go_of(cache: CacheIn, back: Option<GiveBack>) {
+    match back {
+        None => cache.retract(),
+        Some(back) => {
+            cache.let_go();
+            drop(back);
         }
     }
 }
 
-/// Let the samples of `cache` go: from its session's cache memory, so their chunks and its queue's come
-/// back to the session's other caches, or from the program's bytes, which the cache then reads no
-/// more; a query in flight then finds none.
-fn let_go_of(cache: CacheOf, engine: &EngineHold) {
-    match cache {
-        CacheOf::Rows(rows) => {
-            if let Some(memory) = wz_capi_port::SessionApi::cache_chunks(&**engine) {
-                memory.with_cache_table(&mut |table| rows.retract(table));
-            }
-        }
-        CacheOf::Lent(lent) => lent.get().let_go(),
-    }
-}
-
-/// Declare the cache's queryable on the `@adv` key, answering out of the cache's queue in
-/// the session's cache memory: a plain function over the publisher's place, which the queryable keeps while it
-/// stands ([`answer_cache`]), so the answer takes no memory and holds no count of the session.
-/// The rows are written in the place's kept part first, so the first query finds them; a cache over
-/// the program's bytes lies there already ([`placed`]).
+/// Declare the cache's queryable on the `@adv` key, answering out of `cache`: a plain function over
+/// the publisher's place, which the queryable keeps while it stands ([`answer_cache`]), so the
+/// answer takes no memory and holds no count of the session. The cache is written in the place's
+/// kept part first, so the first query finds it.
 ///
 /// # Safety
 /// `place` is the object of a live advanced publisher's place (`crate::advanced::AdvPubPlace`),
@@ -573,7 +466,7 @@ fn let_go_of(cache: CacheOf, engine: &EngineHold) {
 unsafe fn declare_cache_queryable(
     session: PicoSession<'_>,
     keyexpr: &str,
-    cache: &CacheOf,
+    cache: CacheIn,
     sample_key: crate::keyexpr::DeclaredKeyexpr,
     place: *mut AdvPubState,
     options: &BlockOptions<'_>,
@@ -583,9 +476,7 @@ unsafe fn declare_cache_queryable(
     // takes it back, once, and `answer_cache` reads the place only while it is held.
     let sink = unsafe {
         let kept = crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place);
-        if let CacheOf::Rows(rows) = cache {
-            (*kept).cache = Some(*rows);
-        }
+        (*kept).cache = Some(cache);
         (*kept).key = Some(sample_key);
         (*kept).time_grammar = options.time_grammar;
         let _parted =
@@ -600,9 +491,8 @@ unsafe fn declare_cache_queryable(
     PlainQueryable::declare_cache(session, keyexpr, sink, options.links).map_err(|_| Z_ERR_GENERIC)
 }
 
-/// One query of an advanced publisher's cache, answered out of the cache's queue in the session's
-/// cache memory or out of the program's bytes, the wall clock read before the lock is taken. A publisher
-/// retracted while the query was on its way let its records go, and the answer finds none.
+/// One query of an advanced publisher's cache, answered out of the memory the cache lies in, the
+/// wall clock read before its lock is taken. A publisher retracted while the query was on its way let its records go, and the answer finds none.
 ///
 /// # Safety
 /// `context` is the object of an advanced publisher's place a keep of which the queryable holds
@@ -641,35 +531,22 @@ unsafe fn answer_cache_with<F: wz_ext_pubsub::advanced_cache::TimeFilter>(
 ) {
     // SAFETY: the caller's: the kept part is read through a shared borrow, and the engine is the
     // one the place's lender holds, which stands with the place.
-    let (lent, cache, key, engine) = unsafe {
+    let (cache, key, engine) = unsafe {
         let kept = crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(place);
         (
-            (*kept).lent.as_ref(),
             (*kept).cache,
             (*kept).key.as_ref(),
             crate::object_slot::entity_engine(place.cast_const()),
         )
     };
-    // Written before the queryable stood, so a query finds it.
-    let Some(key) = key.map(crate::keyexpr::DeclaredKeyexpr::literal) else {
+    // Written before the queryable stood, so a query finds them.
+    let (Some(cache), Some(key)) = (cache, key.map(crate::keyexpr::DeclaredKeyexpr::literal))
+    else {
         return;
     };
     let now = wz_node_time::timestamp_source::wall_clock_ntp64();
-    if let Some(lent) = lent {
-        let _ = wz_capi_port::SessionApi::answer_query(&**engine, row, view.keyexpr, &mut |out| {
-            lent.answer(key, view, &mut *out, now, filter);
-        });
-        return;
-    }
-    let Some(cache) = cache else {
-        return;
-    };
-    let Some(memory) = wz_capi_port::SessionApi::cache_chunks(&**engine) else {
-        return;
-    };
     let _ = wz_capi_port::SessionApi::answer_query(&**engine, row, view.keyexpr, &mut |out| {
-        memory
-            .with_cache_table(&mut |table| cache.answer(table, key, view, &mut *out, now, filter));
+        cache.answer(key, view, &mut *out, now, filter);
     });
 }
 
@@ -747,7 +624,7 @@ impl Block {
             Ok(publisher) => publisher,
             Err(_) => {
                 if let Some(cache) = cache {
-                    let_go_made(cache, session.engine);
+                    let_go_made(cache);
                 }
                 return Err(Z_ERR_GENERIC);
             }
@@ -783,9 +660,10 @@ impl Block {
         options: &BlockOptions<'_>,
         place: *mut AdvPubState,
     ) -> Result<(), ZResult> {
-        if let Some(MadeCache { store, back }) = cache {
-            // SAFETY: the caller's: the place's kept part holds no cache before this.
-            let store = unsafe { placed(store, place) };
+        if let Some(MadeCache { rows, memory, back }) = cache {
+            // SAFETY: the caller's: the place's kept part holds no memory before this, and the
+            // cache is reached by the block in the place and by the queryable that keeps it.
+            let store = unsafe { placed(rows, memory, place) };
             // The key a sample holds is the publisher's own declaration, as pico's cached sample
             // copies it; a key whose declaration's count has no room keeps nothing.
             let key = publisher.key_copy(session.engine).ok();
@@ -800,12 +678,11 @@ impl Block {
             };
             // SAFETY: the caller's.
             let queryable = match sample_key.and_then(|sample_key| unsafe {
-                declare_cache_queryable(session, adv_keyexpr, &store, sample_key, place, options)
+                declare_cache_queryable(session, adv_keyexpr, store, sample_key, place, options)
             }) {
                 Ok(queryable) => queryable,
                 Err(code) => {
-                    let_go_of(store, session.engine);
-                    drop(back);
+                    let_go_of(store, back);
                     return Err(code);
                 }
             };
@@ -893,10 +770,6 @@ impl Block {
         if let Some(attachment) = attachment {
             options = options.with_attachment_lent(attachment);
         }
-        let keep = self.cache.as_ref().map(|cache| KeepIn {
-            cache: &cache.store,
-            engine,
-        });
         let zid = engine.session_zid();
         let clock = self.clock.view(EngineHold::as_ref(engine));
         let mut wire = PublishOptions::put();
@@ -914,7 +787,7 @@ impl Block {
                 counter: self.next.as_ref().map(KeptCounter::get),
                 order: NUMBER_ORDER,
             },
-            keep.as_ref(),
+            self.cache.as_ref().map(|cache| &cache.store),
             || self.time.history_stamp(clock),
             wire,
             |options| {
@@ -967,9 +840,7 @@ impl Block {
         }) = self.cache.take()
         {
             queryable.retract(engine);
-            let_go_of(store, engine);
-            // The cache reads the program's bytes no more, an answer under way having finished.
-            drop(back);
+            let_go_of(store, back);
         }
         drop(cached_key);
     }
@@ -1461,7 +1332,7 @@ mod tests {
                     counter: Some(&kept.next),
                     order: NUMBER_ORDER,
                 },
-                None::<&KeepIn<'_>>,
+                None::<&CacheIn>,
                 || Ok(1),
                 PublishOptions::put(),
                 |options| {
@@ -1494,7 +1365,7 @@ mod tests {
                 counter: Some(&next),
                 order: NUMBER_ORDER,
             },
-            None::<&KeepIn<'_>>,
+            None::<&CacheIn>,
             || Err(PublishError::TimestampExhausted),
             PublishOptions::put(),
             |_| Ok(1),

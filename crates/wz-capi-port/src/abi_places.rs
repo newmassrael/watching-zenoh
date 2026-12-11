@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The places an ABI keeps in a session's region (L4): the rows its places ask the session's plan
-//! for, each a layout for the session or for each row the session keeps of a kind of its
-//! entities, and the tables the open lends it from them. The engine adds the rows to the plan,
+//! for, each a layout for the session, for each row the session keeps of a kind of its entities or
+//! for the session's advanced caches, and the tables the open lends it from them. The engine adds the rows to the plan,
 //! lends them at the open and keeps the value the ABI makes of them for the session's life, under
 //! the session's lock; it reads nothing in it.
 
@@ -13,8 +13,10 @@ use wz_session_core::byte_cells::{CellFlag, LentByteCells};
 use wz_session_core::session_tables::{EntityKind, ENTITY_KINDS};
 
 /// The most rows an ABI's places state ([`AbiPlaces::ROWS`]): a session's plan has room for this
-/// many beside its own rows, as it has for every row of the build.
-pub const MOST_PLACE_ROWS: usize = 4;
+/// many beside its own rows, as it has for every row of the build. A session's handle and its
+/// connectivity hub have a row each, and in a build that hosts the advanced plane
+/// (`column-sides`) so do its publishers' objects, its subscribers' and their caches.
+pub const MOST_PLACE_ROWS: usize = 2 + 3 * cfg!(feature = "column-sides") as usize;
 
 /// What counts the places of a row of an ABI's places ([`PlaceRow`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,12 +26,16 @@ pub enum PlacesPer {
     /// One place for each row the session keeps of the kind, as many as the session's limit of
     /// the kind admits.
     RowOf(EntityKind),
+    /// One place for the session's advanced caches: the bytes the session gives them
+    /// ([`KindRows::cache_bytes`]) after the row's layout; none for a session that gives none.
+    SessionCache,
 }
 
 /// One row of an ABI's places: the layout of each place, and what counts them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlaceRow {
-    /// The layout of each place, at most as aligned as a span of the session's arena starts on.
+    /// The layout of each place, at most as aligned as a span of the session's arena starts on:
+    /// of the start of the place, for one longer than it ([`PlacesPer::SessionCache`]).
     pub layout: Layout,
     /// What counts the places.
     pub per: PlacesPer,
@@ -52,6 +58,23 @@ impl PlaceRow {
         }
     }
 
+    /// A row of one place for the session's advanced caches, whose bytes lie after `head`.
+    pub const fn session_cache(head: Layout) -> Self {
+        Self {
+            layout: head,
+            per: PlacesPer::SessionCache,
+        }
+    }
+
+    /// The bytes of each place of the row in a session that keeps `rows`; past the address space,
+    /// as many as it holds, for which no plan lays out a table.
+    pub const fn bytes(&self, rows: &KindRows) -> usize {
+        match self.per {
+            PlacesPer::Session | PlacesPer::RowOf(_) => self.layout.size(),
+            PlacesPer::SessionCache => self.layout.size().saturating_add(rows.cache_bytes()),
+        }
+    }
+
     /// How many places of the row a session that keeps `rows` holds: none for a row of no bytes,
     /// for which the plan lays out no table.
     pub const fn count(&self, rows: &KindRows) -> usize {
@@ -61,39 +84,59 @@ impl PlaceRow {
         match self.per {
             PlacesPer::Session => 1,
             PlacesPer::RowOf(kind) => rows.of_kind(kind),
+            PlacesPer::SessionCache => (rows.cache_bytes() != 0) as usize,
         }
     }
 
     /// The row's table, lent from `lend` as the session's plan laid it out: [`Self::count`] cells
-    /// of the layout's size, each flagged as `F` flags it, and the table of none for a row of no
+    /// of [`Self::bytes`], each flagged as `F` flags it, and the table of none for a row of no
     /// place, which takes no byte of the arena.
     pub fn lend<F: CellFlag>(
         &self,
         lend: &mut TableLender<'_>,
         rows: &KindRows,
     ) -> LentByteCells<F> {
-        lend.byte_cells_of::<F>(self.layout.size(), self.count(rows))
+        lend.byte_cells_of::<F>(self.bytes(rows), self.count(rows))
     }
 }
 
-/// The rows a session keeps of each kind of its entities, as its open resolved them under its
-/// limits, each at its kind's place in [`EntityKind::ALL`]: what counts a row of an ABI's places
-/// for a kind ([`PlacesPer::RowOf`]).
+/// What a session keeps that counts an ABI's places, as its open resolved it under its limits: the
+/// rows of each kind of its entities, each at its kind's place in [`EntityKind::ALL`]
+/// ([`PlacesPer::RowOf`]), and the bytes it gives its advanced caches
+/// ([`PlacesPer::SessionCache`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct KindRows([usize; ENTITY_KINDS]);
+pub struct KindRows {
+    kinds: [usize; ENTITY_KINDS],
+    cache_bytes: usize,
+}
 
 impl KindRows {
-    /// No row of any kind.
-    pub const NONE: Self = Self([0; ENTITY_KINDS]);
+    /// No row of any kind, and no byte of cache.
+    pub const NONE: Self = Self::new([0; ENTITY_KINDS]);
 
-    /// `rows`, each the rows of the kind at its place in [`EntityKind::ALL`].
+    /// `rows`, each the rows of the kind at its place in [`EntityKind::ALL`], and no byte of
+    /// cache.
     pub const fn new(rows: [usize; ENTITY_KINDS]) -> Self {
-        Self(rows)
+        Self {
+            kinds: rows,
+            cache_bytes: 0,
+        }
+    }
+
+    /// These rows, `bytes` given to the session's advanced caches.
+    pub const fn holding_cache(mut self, bytes: usize) -> Self {
+        self.cache_bytes = bytes;
+        self
+    }
+
+    /// The bytes the session gives its advanced caches, its subscribers' hold-backs among them.
+    pub const fn cache_bytes(&self) -> usize {
+        self.cache_bytes
     }
 
     /// These rows, `count` of them of `kind`.
     pub const fn with(mut self, kind: EntityKind, count: usize) -> Self {
-        if let Some((_, [rows, ..])) = self.0.split_at_mut_checked(kind as usize) {
+        if let Some((_, [rows, ..])) = self.kinds.split_at_mut_checked(kind as usize) {
             *rows = count;
         }
         self
@@ -102,7 +145,7 @@ impl KindRows {
     /// The rows the session keeps of `kind`.
     pub const fn of_kind(&self, kind: EntityKind) -> usize {
         // Every kind has its place among the rows, so the read always finds one.
-        match self.0.split_at_checked(kind as usize) {
+        match self.kinds.split_at_checked(kind as usize) {
             Some((_, [rows, ..])) => *rows,
             _ => 0,
         }
@@ -179,6 +222,32 @@ mod tests {
             PlaceRow::row_of(EntityKind::AdvancedSubscriber, none).count(&rows),
             0
         );
+    }
+
+    /// A row for the session's caches holds one place, of the bytes the session gives its caches
+    /// after the row's head, and none for a session that gives none, or a row of no head; a place
+    /// of any other row is its layout whatever the session gives. Turned red by a place laid for
+    /// a session with no cache, or one without its head or its bytes.
+    #[test]
+    fn a_sessions_caches_lie_in_one_place_of_the_bytes_it_gives_them() {
+        let head = Layout::new::<[u64; 3]>();
+        let row = PlaceRow::session_cache(head);
+        let given = KindRows::NONE.holding_cache(64);
+        assert_eq!((row.count(&given), row.bytes(&given)), (1, 24 + 64));
+        assert_eq!(row.count(&KindRows::NONE), 0);
+        assert_eq!(
+            PlaceRow::session_cache(Layout::new::<()>()).count(&given),
+            0
+        );
+        assert_eq!(PlaceRow::session(head).bytes(&given), 24);
+        let kinded = given.with(EntityKind::AdvancedPublisher, 2);
+        assert_eq!(kinded.cache_bytes(), 64);
+        assert_eq!(
+            PlaceRow::row_of(EntityKind::AdvancedPublisher, head).bytes(&kinded),
+            24
+        );
+        let most = KindRows::NONE.holding_cache(usize::MAX);
+        assert_eq!(row.bytes(&most), usize::MAX);
     }
 
     /// Each kind's rows lie at the kind's own place, the first kind's and the last's alike, and

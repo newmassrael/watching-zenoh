@@ -299,8 +299,6 @@ pub enum ArenaPart {
     PeerRowDirectory,
     KeptRequestRecord,
     KeptRequests,
-    CacheTableRecord,
-    CacheChunks,
     GossipNodes,
     GossipFaces,
     GossipOwed,
@@ -366,14 +364,6 @@ impl ArenaPart {
             Self::PeerRowDirectory => ("peer row directory", ""),
             Self::KeptRequestRecord => ("kept request record", ""),
             Self::KeptRequests => ("kept requests", ""),
-            Self::CacheTableRecord => (
-                "cache table record",
-                "ADVANCED_CACHE_BYTES, MAX_ADVANCED_SUBSCRIBERS",
-            ),
-            Self::CacheChunks => (
-                "cache chunks",
-                "ADVANCED_CACHE_BYTES, MAX_ADVANCED_SUBSCRIBERS",
-            ),
             Self::GossipNodes => ("gossip nodes", "MAX_GOSSIP_NODES + 1"),
             Self::GossipFaces => ("gossip faces", "MAX_FACES + 1"),
             Self::GossipOwed => ("gossip owed", "MAX_GOSSIP_NODES + 1, MAX_GOSSIP_LOCATORS"),
@@ -523,7 +513,6 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + ABI_PLACE_ROWS
     + LOOKUP_ROWS
     + KEPT_REQUEST_ROWS
-    + CACHE_TABLE_ROWS
     + GOSSIP_ROWS
     + RUNTIME_ROWS
     + ADMISSION_ROWS;
@@ -540,10 +529,6 @@ const LOOKUP_ROWS: usize = 2 * cfg!(all(feature = "lookup-walk", not(wz_on_use))
 /// owe answers (`SessionRows::kept_bytes`): none where the tables take their memory on use, whose
 /// Requests lie in a place of their own taken at the open.
 const KEPT_REQUEST_ROWS: usize = 2 * cfg!(all(feature = "queryable", not(wz_on_use))) as usize;
-/// The record and the span of the chunks the advanced publishers' caches keep their samples in
-/// (`advanced-cache`): none where the tables take their memory on use, whose table takes its own
-/// chunks at the caches' first use.
-const CACHE_TABLE_ROWS: usize = 2 * cfg!(all(feature = "advanced-cache", not(wz_on_use))) as usize;
 /// The rows of a session's gossip where it is held in rows (`wz_gossip_rows`): its nodes, its
 /// faces and the span it owes in. None where the tables take their memory on use, whose gossip
 /// takes its rows of the allocator at the open.
@@ -559,12 +544,13 @@ const ADMISSION_ROWS: usize = cfg!(all(feature = "link-admission", not(wz_on_use
 
 use wz_capi_port::{KindRows, PlaceRow, PlacesPer, MOST_PLACE_ROWS};
 
-/// The limit a row of the ABI's places is counted by, as a report names it: none for the
+/// The limits a row of the ABI's places is counted by, as a report names them: none for the
 /// session's one place.
 const fn places_basis(per: PlacesPer) -> &'static str {
     match per {
         PlacesPer::Session => "",
         PlacesPer::RowOf(kind) => kind_limit(kind).name(),
+        PlacesPer::SessionCache => "ADVANCED_CACHE_BYTES, MAX_ADVANCED_SUBSCRIBERS",
     }
 }
 
@@ -1419,11 +1405,6 @@ impl EntityRows {
         history_queryables: 0,
     };
 
-    /// The rows of each kind, as the ABI's places are counted by them ([`PlacesPer::RowOf`]).
-    pub const fn kind_rows(&self) -> KindRows {
-        KindRows::new(self.kinds)
-    }
-
     /// The rows the engine keeps of `kind`, each of which an ABI's place of the kind is for.
     pub const fn of_kind(&self, kind: EntityKind) -> usize {
         // Every kind has its place among `kinds`, so the read always finds one.
@@ -1773,8 +1754,8 @@ pub struct SessionRows {
     kept_bytes: usize,
     /// The bytes of the chunks the session's advanced publishers' caches keep their samples in
     /// (`ADVANCED_CACHE_BYTES` held to whole chunks) and its advanced subscribers hold samples
-    /// back in, a share for each, none for no table.
-    #[cfg(feature = "advanced-cache")]
+    /// back in, a share for each, none for no cache.
+    #[cfg(feature = "advanced")]
     cache_bytes: usize,
     /// The rows of the session's gossip (`wz_gossip_rows`), none for a session that does not
     /// gossip.
@@ -1807,7 +1788,7 @@ impl SessionRows {
         key_bytes: 0,
         #[cfg(feature = "queryable")]
         kept_bytes: 0,
-        #[cfg(feature = "advanced-cache")]
+        #[cfg(feature = "advanced")]
         cache_bytes: 0,
         #[cfg(wz_gossip_rows)]
         gossip: GossipRowCounts::NONE,
@@ -1845,19 +1826,20 @@ impl SessionRows {
         self.held_queries
     }
 
-    /// The bytes of the chunks the session's advanced publishers' caches keep their samples in
-    /// (`ADVANCED_CACHE_BYTES` held to whole chunks), and a share for each advanced subscriber it
-    /// holds at once (`HOLD_BACK_BYTES`), each reserved whole at its declaration so no cache and no
-    /// other subscriber takes it: one table of one buffer, claimed for the
-    /// session's life (`CacheChunkSpan::claimed`), or, where the tables take their memory on use,
-    /// the bytes the caches' table takes at their first use.
-    #[cfg(feature = "advanced-cache")]
-    pub fn cache_bytes(&self) -> usize {
-        self.cache_bytes
+    /// What counts the ABI's places ([`PlaceRow::count`]): the rows of each kind of the session's
+    /// entities, and, in a build with the advanced plane, the bytes of the chunks its advanced
+    /// publishers' caches keep their samples in (`ADVANCED_CACHE_BYTES` held to whole chunks) and
+    /// its advanced subscribers hold samples back in, a share for each it holds at once
+    /// (`HOLD_BACK_BYTES`), reserved whole at its declaration so no cache and no other subscriber
+    /// takes it.
+    pub const fn kind_rows(&self) -> KindRows {
+        let rows = KindRows::new(self.entities.kinds);
+        #[cfg(feature = "advanced")]
+        let rows = rows.holding_cache(self.cache_bytes);
+        rows
     }
 
-    /// The rows of the session's gossip, lent in the order the plan lays them out after the
-    /// caches' chunks, or, where the tables take their memory on use, taken of the allocator
+    /// The rows of the session's gossip, lent in the order the plan lays them out, or, where the tables take their memory on use, taken of the allocator
     /// at the open: none for a session that does not gossip.
     #[cfg(wz_gossip_rows)]
     pub fn gossip(&self) -> GossipRowCounts {
@@ -2438,9 +2420,9 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 crate::engine::KEPT_REQUEST_BYTES,
             );
         }
-        #[cfg(feature = "advanced-cache")]
+        #[cfg(feature = "advanced")]
         {
-            // The caches' table is as many chunks as the limit's bytes hold, and nothing beside
+            // The caches' memory is as many chunks as the limit's bytes hold, and nothing beside
             // them: the class is derived here, in the one place the session's memory is planned.
             let caches = wz_session_core::cache_chunk::table_bytes(self.lent(
                 ArenaLimit::AdvancedCacheBytes,
@@ -2448,23 +2430,14 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 caps::ADVANCED_CACHE_BYTES,
             ));
             // Each advanced subscriber the session holds at once reserves its share of the same
-            // table at its declaration, whole chunks of the same class.
+            // memory at its declaration, whole chunks of the same class.
             let hold_backs = self
                 .session
                 .entities
                 .of_kind(EntityKind::AdvancedSubscriber)
                 .saturating_mul(wz_session_core::cache_chunk::HOLD_BACK_BYTES);
+            // Laid out where the ABI keeps a place for its caches (`PlacesPer::SessionCache`).
             self.session.cache_bytes = caches.saturating_add(hold_backs);
-            // Where the tables take their memory on use the table takes its own chunks at the
-            // caches' first use, and none is laid out.
-            #[cfg(not(wz_on_use))]
-            if self.session.cache_bytes != 0 {
-                self.put_table(
-                    [ArenaPart::CacheTableRecord, ArenaPart::CacheChunks],
-                    1,
-                    self.session.cache_bytes,
-                );
-            }
         }
         // The rows of the gossip of a session that may gossip, where it is held in rows: its
         // nodes, a row for each face that is a link's (the dial role's and each one beside it),
@@ -2725,9 +2698,10 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     }
 
     /// Lay out the ABI's places, `rows` ([`wz_capi_port::AbiPlaces::ROWS`]), lent after every
-    /// other row: for each row a table of a place of its layout for the session, or of one for
-    /// each row the session keeps of its kind. A row of no bytes, or of a kind the session keeps no
-    /// row of, takes none, and where the tables take their memory on use none is laid out, the
+    /// other row: for each row a table of a place of its layout for the session, of one for each
+    /// row the session keeps of its kind, or of one for the bytes the session gives its advanced
+    /// caches. A row of no bytes, of a kind the session keeps no row of, or for the caches of a
+    /// session that gives them no byte takes none, and where the tables take their memory on use none is laid out, the
     /// ABI taking each place of its own. Refused as past the address space for more rows than an
     /// ABI states at most ([`MOST_PLACE_ROWS`]), or for a row that asks for more alignment than a
     /// span of the arena starts on ([`ARENA_ALIGN`]), or as the plan keeps it otherwise. The plan
@@ -2745,7 +2719,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             return Err(ArenaRefused::TooLarge);
         }
         #[cfg(not(wz_on_use))]
-        let kinds = self.session.entities.kind_rows();
+        let kinds = self.session.kind_rows();
         let mut rest = rows;
         while let Some((row, after)) = rest.split_first() {
             rest = after;
@@ -2763,7 +2737,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                         ArenaPart::AbiPlaces(row.per),
                     ],
                     count,
-                    row.layout.size(),
+                    row.bytes(&kinds),
                 ),
             }
         }
@@ -4460,68 +4434,12 @@ pub(crate) fn claimed_place(
 
 /// The one buffer of `cells`, a table of one buffer, claimed and never given back:
 /// its place and length, `None` for a table lent no buffer.
-#[cfg(all(
-    not(wz_on_use),
-    any(
-        feature = "lookup-walk",
-        feature = "queryable",
-        feature = "advanced-cache"
-    )
-))]
+#[cfg(all(not(wz_on_use), any(feature = "lookup-walk", feature = "queryable")))]
 fn claimed(cells: LentByteCells) -> Option<(NonNull<u8>, usize)> {
     let buffer = cells.claim()?;
     let (base, len) = buffer.raw();
     core::mem::forget(buffer);
     Some((NonNull::new(base)?, len))
-}
-
-/// The span of a session's arena its advanced publishers' caches keep their chunks in
-/// ([`SessionRows::cache_bytes`]): claimed at the open for the session's life, zero as its table
-/// was lent, so the open lays the caches' table over it with every chunk free, and lent under the
-/// engine's lock of its own (`wz_capi_port::CacheChunks`).
-#[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct CacheChunkSpan {
-    base: NonNull<u8>,
-    len: usize,
-}
-
-#[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
-impl CacheChunkSpan {
-    /// The one buffer of `cells`, a table of one buffer of `bytes`, claimed and never given back.
-    /// Its bytes are as the table was lent them, zero (`Arena::lend_byte_cells`), and the open
-    /// claims it before anything writes it, so the claim writes none of them and chunks the caches
-    /// never take are never written. Refused as an arena with no room for a table lent no buffer.
-    pub(crate) fn claimed(cells: LentByteCells, bytes: usize) -> Result<Self, ArenaRefused> {
-        let (base, len) = claimed(cells).ok_or(ArenaRefused::Lend(LendRefused::Exhausted {
-            asked: Some(bytes),
-            left: 0,
-        }))?;
-        Ok(Self { base, len })
-    }
-
-    /// The caches' table laid over the span, as many chunks as it holds, every one free; `None`
-    /// for a span short of a chunk.
-    ///
-    /// # Safety
-    /// The span is zero, as its claim left it, and the table's alone, with the chains it hands out,
-    /// while the arena it lies in stands.
-    pub(crate) unsafe fn table(self) -> Option<wz_session_core::cache_chunk::CacheTable> {
-        let plan = wz_session_core::cache_chunk::plan_of(self.len)?;
-        // SAFETY: the caller's; the plan's chunks lie in the span, which holds them whole.
-        unsafe { wz_session_core::cache_chunk::CacheTable::over(self.base, &plan) }
-    }
-
-    /// The span's bytes.
-    ///
-    /// # Safety
-    /// The caller holds the span alone for as long as the bytes are borrowed, and the arena the
-    /// span lies in stands that long.
-    #[cfg(test)]
-    pub(crate) unsafe fn bytes<'a>(self) -> &'a mut [u8] {
-        // SAFETY: the caller's; the span is `len` bytes of the arena.
-        unsafe { core::slice::from_raw_parts_mut(self.base.as_ptr(), self.len) }
-    }
 }
 
 /// A session's arena: the tail of the session's image, the memory its open reserved by its plan
@@ -4785,29 +4703,6 @@ mod tests {
         );
     }
 
-    /// The caches' span is claimed as its table lent it and written by nothing more: bytes put in
-    /// the table's one buffer before the claim are still there after it, its give back writing
-    /// none of them (a buffer of a fresh table is lent zero, which the claim then keeps). Turned
-    /// red by a claim or a give back that writes the span.
-    #[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
-    #[test]
-    fn the_caches_span_is_claimed_as_its_table_lent_it() {
-        let mut arena = SessionArena::of_bytes(4096, &AllocatorMemory).expect("the host has it");
-        let mut lend = arena.lender();
-        let cells = lend.byte_cells(64, 1);
-        lend.finish().expect("the arena holds the table");
-        {
-            let mut buffer = cells.claim().expect("the table's one buffer");
-            assert!(buffer.as_mut_slice().iter().all(|b| *b == 0), "lent zero");
-            buffer.as_mut_slice().fill(MARK);
-        }
-        let span = CacheChunkSpan::claimed(cells, 64).expect("the buffer is free again");
-        // SAFETY: the span is this test's alone, and the arena it lies in stands past its use.
-        let bytes = unsafe { span.bytes() };
-        assert_eq!(bytes.len(), 64, "the table's one buffer");
-        assert!(bytes.iter().all(|b| *b == MARK), "the claim wrote the span");
-    }
-
     /// A plan lays out `ARENA_ROWS` rows and refuses the one past them, keeping those it holds.
     /// Turned red by a row written past the table, or a plan settled with a row it could not hold.
     #[test]
@@ -4817,7 +4712,7 @@ mod tests {
             plan.put(ArenaPart::EndpointTexts, 1, 8);
         }
         assert_eq!(plan.refused, None);
-        plan.put(ArenaPart::CacheChunks, 1, 8);
+        plan.put(ArenaPart::PeerTables, 1, 8);
         assert_eq!(plan.rows().count(), ARENA_ROWS);
         assert_eq!(plan.settled(), Err(ArenaRefused::TooLarge));
     }
@@ -4835,7 +4730,7 @@ mod tests {
         let mut plan = empty_plan();
         assert_eq!(plan.reserved_bytes(), Some(0));
         plan.put(ArenaPart::EndpointTexts, 3, 8);
-        plan.put(ArenaPart::CacheChunks, 1, 1);
+        plan.put(ArenaPart::PeerTables, 1, 1);
         assert_eq!(plan.reserved_bytes(), summed(&plan));
         assert!(plan.reserved_bytes() > Some(24), "both rows are counted");
         for _ in 2..ARENA_ROWS {
@@ -4843,10 +4738,10 @@ mod tests {
         }
         let full = plan.reserved_bytes();
         assert_eq!(full, summed(&plan));
-        plan.put(ArenaPart::CacheChunks, 1, 4096);
+        plan.put(ArenaPart::PeerTables, 1, 4096);
         assert_eq!(plan.reserved_bytes(), full, "a refused row adds nothing");
         let mut past = empty_plan();
-        past.put(ArenaPart::CacheChunks, 2, usize::MAX);
+        past.put(ArenaPart::PeerTables, 2, usize::MAX);
         assert_eq!(past.reserved_bytes(), None);
         past.put(ArenaPart::EndpointTexts, 1, 8);
         assert_eq!(
@@ -4914,12 +4809,16 @@ mod tests {
         let rows = [
             PlaceRow::session(Layout::new::<[u64; 5]>()),
             PlaceRow::row_of(EntityKind::Publisher, Layout::new::<[u64; 3]>()),
+        ];
+        let of_none = [
             PlaceRow::row_of(EntityKind::Subscriber, Layout::new::<[u64; 2]>()),
             PlaceRow::session(Layout::new::<()>()),
         ];
         let mut plan = empty_plan();
         plan.session.entities.kinds[EntityKind::Publisher as usize] = 4;
         plan.session.entities.kinds[EntityKind::Querier as usize] = 7;
+        plan.holding_places(&of_none).expect("no place to lay out");
+        assert_eq!(plan.rows().count(), 0);
         plan.holding_places(&rows).expect("the places fit");
         let laid: alloc::vec::Vec<_> = plan
             .rows()
@@ -4945,20 +4844,58 @@ mod tests {
         );
         assert_eq!(ArenaPart::AbiPlaces(publishers).basis(), "MAX_PUBLISHERS");
         assert_eq!(ArenaPart::AbiPlaces(PlacesPer::Session).basis(), "");
+        assert_eq!(
+            lent_from_plan(&plan, &[rows, of_none].concat()),
+            [1, 4, 0, 0]
+        );
+    }
 
-        let mut arena = SessionArena::reserve(&plan, &AllocatorMemory).expect("an arena");
-        let kinds = plan.entities().kind_rows();
+    /// How many places each of `rows` is lent of the arena `plan` reserves, whose every byte the
+    /// rows' tables take.
+    #[cfg(not(wz_on_use))]
+    fn lent_from_plan(plan: &ArenaPlan, rows: &[PlaceRow]) -> alloc::vec::Vec<usize> {
+        let mut arena = SessionArena::reserve(plan, &AllocatorMemory).expect("an arena");
+        let kinds = plan.session().kind_rows();
         let mut lend = arena.lender();
         let tables: alloc::vec::Vec<LentByteCells> =
             rows.iter().map(|row| row.lend(&mut lend, &kinds)).collect();
         lend.finish().expect("the plan holds every table");
-        let held: alloc::vec::Vec<_> = tables.iter().map(LentByteCells::capacity).collect();
-        assert_eq!(held, [1, 4, 0, 0]);
         assert_eq!(
             Some(arena.arena_mut().high_water()),
             plan.reserved_bytes(),
             "the tables take every byte the plan reserved"
         );
+        tables.iter().map(LentByteCells::capacity).collect()
+    }
+
+    /// The ABI's row for the session's advanced caches is laid out as one place, its head and
+    /// after it the bytes the plan gives the caches, under the names of the limits that count
+    /// them; a plan that gives them none lays out none. Turned red by a place of the row's layout
+    /// alone, or one laid out for no bytes.
+    #[cfg(all(feature = "advanced", not(wz_on_use)))]
+    #[test]
+    fn the_abis_place_for_the_caches_holds_the_bytes_the_session_gives_them() {
+        let rows = [PlaceRow::session_cache(Layout::new::<[u64; 3]>())];
+        let mut none = empty_plan();
+        none.holding_places(&rows).expect("no place to lay out");
+        assert_eq!(none.rows().count(), 0);
+
+        let mut plan = empty_plan();
+        plan.session.cache_bytes = 96;
+        plan.holding_places(&rows).expect("the place fits");
+        let laid: alloc::vec::Vec<_> = plan
+            .rows()
+            .map(|row| (row.name, row.count, row.entry_bytes))
+            .collect();
+        assert_eq!(
+            laid.last(),
+            Some(&(ArenaPart::AbiPlaces(PlacesPer::SessionCache), 1, 24 + 96))
+        );
+        assert_eq!(
+            plan.rows().last().map(|row| row.basis()),
+            Some("ADVANCED_CACHE_BYTES, MAX_ADVANCED_SUBSCRIBERS")
+        );
+        assert_eq!(lent_from_plan(&plan, &rows), [1]);
     }
 
     /// The ABI's rows are refused as past the address space when one asks for more alignment than

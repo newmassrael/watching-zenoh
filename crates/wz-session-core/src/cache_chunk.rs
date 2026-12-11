@@ -13,8 +13,8 @@
 
 use crate::chunks::{ChunkClass, ChunkPlan, ChunkPool, LINK_BYTES};
 
-/// A table of cached samples, one pool of one class: the session's, laid by its open, or one over
-/// bytes a program lent a cache of its own. Every chunk lies one after another, so where a chunk
+/// A table of cached samples, one pool of one class: a session's, or one over bytes a program lent
+/// a cache of its own. Every chunk lies one after another, so where a chunk
 /// lies is its index times the chunk's bytes.
 pub type CacheTable = ChunkPool;
 
@@ -70,11 +70,6 @@ pub const HOLD_BACK_CHUNKS: usize = crate::caps::ADVANCED_SUBSCRIBER_PENDING_BYT
 
 /// The bytes of one advanced subscriber's share of its session's table ([`HOLD_BACK_CHUNKS`]).
 pub const HOLD_BACK_BYTES: usize = HOLD_BACK_CHUNKS * CHUNK_BYTES;
-
-/// The most bytes a session's table lies in: its caches' (`ADVANCED_CACHE_BYTES`) and a share for
-/// each advanced subscriber the build lets a session hold at once (`MAX_ADVANCED_SUBSCRIBERS`).
-pub const SESSION_TABLE_BYTES: usize =
-    crate::caps::ADVANCED_CACHE_BYTES + crate::caps::MAX_ADVANCED_SUBSCRIBERS * HOLD_BACK_BYTES;
 
 /// The class of the chunks `bytes` holds whole: as many as fit, the rest of the bytes left out.
 pub const fn class_of(bytes: usize) -> ChunkClass {

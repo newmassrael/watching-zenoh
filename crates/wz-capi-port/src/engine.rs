@@ -41,7 +41,6 @@ use crate::cancellation::TokenRef;
 use crate::declare_request::{
     DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder, FilterOrder, FilteredRequest,
 };
-use crate::entity_place::CacheChunks;
 use crate::peers::PeerIdentity;
 use crate::{
     BatchStep, Declared, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite,
@@ -1155,13 +1154,6 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// Whether any connected peer is a ROUTER — zenoh-pico's `_z_session_has_router_peer`, the
     /// condition under which a peer-mode session sends Interests at all.
     fn has_router_peer(&self) -> bool;
-
-    /// The table of chunks the session's advanced publishers' caches keep their samples in, when
-    /// the session reserves one at its open. `None`, the provided answer, from an engine whose
-    /// sessions keep none, whose caches keep their samples on the heap.
-    fn cache_chunks(&self) -> Option<&dyn CacheChunks> {
-        None
-    }
 
     /// Declare the entity `request` names on its own key, in one body for every kind: the key's
     /// own declaration first, whole or up to its non-wild prefix as the request states (none for

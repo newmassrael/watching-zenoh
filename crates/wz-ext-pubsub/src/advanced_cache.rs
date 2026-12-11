@@ -305,15 +305,15 @@ impl Default for CacheConfig {
 }
 
 pub(crate) mod chunks;
-mod lent;
+mod memory;
 
 use chunks::{CacheTable, ChunkQueue, Reserved};
-pub use lent::{lent_span_bytes, LentCache, Overflow};
+pub use memory::{lent_span_bytes, CacheIn, CacheMemory, CacheMemoryAt, Overflow};
 use wz_session_core::byte_run::RunRef;
 use wz_session_core::reply_stage::ReplyEncoding;
 
 /// A sample as a put hands it to its cache, borrowed where the put holds it: a cache in chunks
-/// copies it into the chain it was admitted to ([`CacheRows`]), a cache on the heap into a
+/// copies it into the chain it was admitted to ([`CacheIn`]), a cache on the heap into a
 /// [`CachedSample`]. The stamps a put takes only once the sample is known to fit go to
 /// [`CacheStore::retain`] beside it.
 pub struct SampleBody<'a> {
@@ -363,9 +363,9 @@ impl SampleBody<'_> {
     }
 }
 
-/// The room a cache admitted a put's sample to ([`CacheRows::check_room`]): the chain taken for it
-/// in the cache's table, which the put fills once it was sent ([`CacheRows::keep`]) or gives back
-/// when it fails after the admission ([`CacheRows::withdraw`]). A cache on the heap takes none.
+/// The room a cache admitted a put's sample to ([`CacheIn::check_room`]): the chain taken for it
+/// in the cache's table, which the put fills once it was sent ([`CacheIn::keep`]) or gives back
+/// when it fails after the admission ([`CacheIn::withdraw`]). A cache on the heap takes none.
 #[derive(Debug, PartialEq, Eq)]
 #[must_use = "an admitted room is kept or withdrawn, or its chunks stay taken"]
 pub struct CacheRoom(Option<Reserved>);
@@ -508,9 +508,9 @@ fn evict_for_one(samples: &mut VecDeque<CachedSample>, max_samples: usize) -> Op
 /// declaration (the cache's queryable each host declares on its own session).
 ///
 /// The samples lie on the heap, each a [`CachedSample`] of its own, under a lock of the store's:
-/// the store of an engine whose sessions keep no table of cached samples (`cache-heap`). A host
-/// whose sessions keep one keeps each cache as a queue of its own there ([`CacheRows`]), or in
-/// bytes a program lent it ([`LentCache`]), and has no store.
+/// the store of a host that keeps no memory of chunks for them (`cache-heap`). A host that keeps
+/// one ([`CacheMemory`]) keeps each cache as a queue of its own there ([`CacheIn`]), and has no
+/// store.
 ///
 /// Cloning shares the samples: the publisher feeds them and the queryable's handler reads them,
 /// and both hold one of these.
@@ -728,10 +728,10 @@ impl TimeFilter for ChosenTime {
     }
 }
 
-/// A cache's samples in its session's table of cached samples, as data: a queue of its own there
+/// A cache's samples in the table of a [`CacheMemory`], as data: a queue of its own there
 /// (`ChunkQueue`), what it does with a sample it has no room for, and the QoS its answers carry.
-/// It holds no reach of the table: each call is handed the table, under the one take of its lock
-/// the caller makes, so the cache is data of its publisher's row, which the
+/// It holds no reach of the table ([`CacheIn`] adds it): each call is handed the table, under the
+/// one take of its lock the caller makes, so the cache is data of its publisher's row, which the
 /// publisher's put and its queryable's answer read alike, as zenoh-pico's cache is read under its
 /// one mutex. Its samples are the cache's alone: a put of another cache never lets one go.
 #[derive(Clone, Copy, Debug)]
@@ -742,16 +742,10 @@ pub struct CacheRows {
 }
 
 impl CacheRows {
-    /// A cache of `config`'s depth (one sample at least) declared in `table`, which lets its own
-    /// oldest go for a new sample, as zenoh's cache does; `None` when the table has no chunk free
-    /// for the cache's queue or no chunk that holds a sample's header.
-    pub fn declare(config: CacheConfig, table: &mut CacheTable) -> Option<Self> {
-        Self::declared_in(config, Overflow::EvictOldest, table)
-    }
-
-    /// A cache of `config`'s depth declared in `table`, doing `overflow` with a sample it has no
-    /// room for.
-    fn declared_in(
+    /// A cache of `config`'s depth (one sample at least) declared in `table`, doing `overflow`
+    /// with a sample it has no room for; `None` when the table has no chunk free for the cache's
+    /// queue or no chunk that holds a sample's header.
+    pub(crate) fn declare(
         config: CacheConfig,
         overflow: Overflow,
         table: &mut CacheTable,
@@ -763,12 +757,8 @@ impl CacheRows {
         })
     }
 
-    /// Admit `body` to the cache in `table`, asked before its put takes a time or a number: the
-    /// room it will be kept in, taken now, so no other cache's put takes it before it is kept
-    /// (`ChunkQueue::admit`). Refused with [`PublishError::ExceedsCacheRoom`] when the cache
-    /// cannot keep it: the put then sends nothing, as a sample sent and not kept would leave empty a
-    /// recovering subscriber's `get` that upstream's cache answers.
-    pub fn check_room(
+    /// Admit `body` to the cache in `table` ([`CacheIn::check_room`], `ChunkQueue::admit`).
+    pub(crate) fn check_room(
         &self,
         table: &mut CacheTable,
         body: &SampleBody<'_>,
@@ -778,12 +768,9 @@ impl CacheRows {
             .map(|reserved| CacheRoom(Some(reserved)))
     }
 
-    /// Keep a sample a put published, with the stamps it went out with, in the room it was
-    /// admitted to in `table`, letting the cache's own oldest go past its depth. A room that
+    /// Keep a sample in the room it was admitted to in `table` ([`CacheIn::keep`]). A room that
     /// reserved nothing is taken now, and a sample with no room then is not kept.
-    // Out of line: a cache in the session's table and one in lent bytes keep through this one body.
-    #[inline(never)]
-    pub fn keep(
+    pub(crate) fn keep(
         &self,
         table: &mut CacheTable,
         room: CacheRoom,
@@ -802,25 +789,15 @@ impl CacheRows {
             .keep(table, reserved, body, source_info, timestamp);
     }
 
-    /// Give back the room [`Self::check_room`] took for a put that failed after it and keeps
-    /// nothing.
-    // Out of line: a cache in the session's table and one in lent bytes withdraw through this one
-    // body.
-    #[inline(never)]
-    pub fn withdraw(&self, table: &mut CacheTable, room: CacheRoom) {
+    /// Give back the room [`Self::check_room`] took ([`CacheIn::withdraw`]).
+    pub(crate) fn withdraw(&self, table: &mut CacheTable, room: CacheRoom) {
         if let Some(reserved) = room.0 {
             self.queue.withdraw(table, reserved);
         }
     }
 
-    /// Answer one query out of the cache's samples in `table`, every one on its publisher's key
-    /// `keyexpr`, as a store's handler does ([`CacheStore::query_handler_reading`]):
-    /// `now_ntp64` is the wall clock's reading the `_time` filter resolves against, and `filter`
-    /// reads a `_time` selector.
-    // Out of line: a cache in the session's table and one in lent bytes answer through this one
-    // body, one for each `_time` reading.
-    #[inline(never)]
-    pub fn answer<F: TimeFilter>(
+    /// Answer one query out of the cache's samples in `table` ([`CacheIn::answer`]).
+    pub(crate) fn answer<F: TimeFilter>(
         &self,
         table: &CacheTable,
         keyexpr: &str,
@@ -838,13 +815,12 @@ impl CacheRows {
     }
 
     /// How many samples the cache keeps in `table`.
-    pub fn live(&self, table: &CacheTable) -> usize {
+    pub(crate) fn live(&self, table: &CacheTable) -> usize {
         self.queue.len(table)
     }
 
-    /// Let the cache's samples go from `table` and give its queue back, so their chunks serve the
-    /// session's other caches: what the cache's publisher does as it is retracted.
-    pub fn retract(self, table: &mut CacheTable) {
+    /// Let the cache's samples go from `table` and give its queue back ([`CacheIn::retract`]).
+    pub(crate) fn retract(self, table: &mut CacheTable) {
         self.queue.retract(table);
     }
 }
