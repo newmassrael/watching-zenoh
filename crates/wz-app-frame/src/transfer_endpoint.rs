@@ -87,6 +87,12 @@ pub struct Options {
     pub lease_ms: u64,
     /// How long a place still names the transfer of a message given back.
     pub linger_ms: u64,
+    /// Whether the program judges each transfer offered that there is room for: it is told
+    /// [`Event::Offered`] and answers with [`Endpoint::admit`]. `false`: every one is taken.
+    pub decides: bool,
+    /// How long the program has to judge a transfer offered, when it judges them, before the
+    /// sender is told the receiver is busy. At least 1 then.
+    pub decide_ms: u64,
 }
 
 impl Default for Options {
@@ -107,6 +113,8 @@ impl Default for Options {
             ends: 3,
             lease_ms: 5000,
             linger_ms: 5000,
+            decides: false,
+            decide_ms: 500,
         }
     }
 }
@@ -137,6 +145,8 @@ pub enum NewRefused {
     PutBytes,
     /// The options' `stall_ms` is 0.
     StallMs,
+    /// The options' `decide_ms` is 0 where the program judges what is offered.
+    DecideMs,
 }
 
 /// A node a message goes to.
@@ -326,6 +336,17 @@ impl End {
 /// What came of a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
+    /// A transfer is offered and holds `place`, told where the program judges what is offered.
+    Offered {
+        /// The place it holds.
+        place: usize,
+        /// The transfer.
+        offer: Offer,
+        /// Whether the program is to take or refuse it with [`Endpoint::admit`]. `false` for a
+        /// transfer of a protocol with no offer, which opens with its first piece: it is received,
+        /// and given up with [`Endpoint::cancel_received`].
+        asks: bool,
+    },
     /// A message was received whole: [`Endpoint::whole`] lends it until
     /// [`Endpoint::give_back`].
     Received {
@@ -458,6 +479,9 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         if options.stall_ms == 0 {
             return Err(NewRefused::StallMs);
         }
+        if options.decides && options.decide_ms == 0 {
+            return Err(NewRefused::DecideMs);
+        }
         if piece_bytes == usize::MAX && !messages.is_empty() {
             return Err(NewRefused::NoPieceBytes);
         }
@@ -497,14 +521,13 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     }
 
     /// Take `payload`, a sample of the key of the channel at `channel`, which `from` put when the
-    /// caller knows. `admit` is asked of a transfer offered that there is room for.
+    /// caller knows.
     pub fn receive(
         &mut self,
         channel: usize,
         payload: &[u8],
         from: Option<Node>,
         now_ms: u64,
-        admit: &mut dyn FnMut(&Offer) -> Admission,
     ) -> Result<(), NoMessage> {
         let plan = self.plan;
         let message = transfer_message::read(&plan, channel, payload)?;
@@ -522,8 +545,8 @@ impl<'s, 'w> Endpoint<'s, 'w> {
             return Ok(());
         }
         match message.class {
-            Class::Offer if for_me => self.offered(&message, from, now_ms, admit),
-            Class::Piece if for_me => self.take_piece(&message, from, now_ms, admit),
+            Class::Offer if for_me => self.offered(&message, from, now_ms),
+            Class::Piece if for_me => self.take_piece(&message, from, now_ms),
             Class::End if for_me => self.asked_for_end(&message, from, now_ms),
             Class::Answer if sends != Some(false) => self.answered(&message, from, now_ms),
             Class::EndAnswer if sends != Some(false) => self.ended(&message),

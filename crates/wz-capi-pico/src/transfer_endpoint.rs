@@ -28,7 +28,7 @@ use core::ffi::{c_char, c_void};
 
 use wz_app_frame::transfer_endpoint::{
     Admission, End, Endpoint, Event, Failure, MessageSlot, NewRefused, Node, Offer, Options,
-    Outcome, PlaceSlot, Put, Receiver, ReceiverSlot, SendRefused, Storage,
+    Outcome, PlaceSlot, Put, Receiver, ReceiverSlot, Refusal, SendRefused, Storage,
 };
 use wz_app_frame::transfer_message::{Class, OfferResult, To};
 use wz_app_frame::transfer_protocol::TransferProtocol;
@@ -92,6 +92,8 @@ pub const ZEXT_TRANSFER_EVENT_FAILED: zext_transfer_event_kind_t = 2;
 pub const ZEXT_TRANSFER_EVENT_RECEIVER_ENDED: zext_transfer_event_kind_t = 3;
 /// A message sent is over for every receiver, and its bytes are the program's again.
 pub const ZEXT_TRANSFER_EVENT_OVER: zext_transfer_event_kind_t = 4;
+/// A transfer is offered and holds `place`; see the event's `asks`.
+pub const ZEXT_TRANSFER_EVENT_OFFERED: zext_transfer_event_kind_t = 5;
 
 /// How a receiver of a message sent came out.
 pub type zext_transfer_end_t = u8;
@@ -199,7 +201,7 @@ unsafe impl crate::sized_in::SizedIn for zext_transfer_endpoint_shape_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
-/// How an endpoint conducts its transfers, sized by the program (`crate::sized_options`): 80
+/// How an endpoint conducts its transfers, sized by the program (`crate::sized_options`): 88
 /// bytes on every target, with no padding.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,6 +242,13 @@ pub struct zext_transfer_endpoint_options_t {
     /// How long a receiver may go with none of its puts taken before it is given up; 0 the
     /// default, 500.
     pub stall_ms: u32,
+    /// Nonzero: the program judges each transfer offered that there is room for, told
+    /// `ZEXT_TRANSFER_EVENT_OFFERED` and answering with `zext_transfer_endpoint_admit`. 0: every
+    /// one is taken.
+    pub decides: u32,
+    /// How long the program has to judge a transfer offered before its sender is told the
+    /// receiver is busy; 0 the default, 500.
+    pub decide_ms: u32,
 }
 
 // The C header's layout, with no padding, on every target.
@@ -250,7 +259,8 @@ const _: () = {
     assert!(offset_of!(zext_transfer_endpoint_options_t, piece_bytes) == 32);
     assert!(offset_of!(zext_transfer_endpoint_options_t, linger_ms) == 68);
     assert!(offset_of!(zext_transfer_endpoint_options_t, put_bytes) == 72);
-    assert!(size_of::<zext_transfer_endpoint_options_t>() == 80);
+    assert!(offset_of!(zext_transfer_endpoint_options_t, decides) == 80);
+    assert!(size_of::<zext_transfer_endpoint_options_t>() == 88);
 };
 
 impl Default for zext_transfer_endpoint_options_t {
@@ -273,6 +283,8 @@ impl Default for zext_transfer_endpoint_options_t {
             linger_ms: 5000,
             put_bytes: PUT_BYTES,
             stall_ms: STALL_MS,
+            decides: 0,
+            decide_ms: DECIDE_MS,
         }
     }
 }
@@ -282,6 +294,9 @@ const PUT_BYTES: u32 = 1400;
 
 /// How long a receiver may go with none of its puts taken, where its options state none.
 const STALL_MS: u32 = 500;
+
+/// How long the program has to judge a transfer offered, where its options state none.
+const DECIDE_MS: u32 = 500;
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct.
 unsafe impl crate::sized_in::SizedIn for zext_transfer_endpoint_options_t {
@@ -409,7 +424,12 @@ pub struct zext_transfer_endpoint_event_t {
     /// For `ZEXT_TRANSFER_EVENT_RECEIVER_ENDED`, the `ZEXT_TRANSFER_ANSWER_*` of the receiver's
     /// answer to the offer.
     pub answer: zext_transfer_answer_t,
-    pub reserved: [u8; 3],
+    /// For `ZEXT_TRANSFER_EVENT_OFFERED`, 1 when the program is to take or refuse the transfer
+    /// with `zext_transfer_endpoint_admit`; 0 for one of a protocol with no offer, which opened
+    /// with its first piece, is received, and is given up with
+    /// `zext_transfer_endpoint_cancel_received`.
+    pub asks: u8,
+    pub reserved: [u8; 2],
     /// The message received whole, in the program's storage until it is given back; null for
     /// another event.
     pub whole: *const u8,
@@ -430,7 +450,8 @@ const _: () = {
     assert!(offset_of!(zext_transfer_endpoint_event_t, kind) == 80);
     assert!(offset_of!(zext_transfer_endpoint_event_t, has) == 83);
     assert!(offset_of!(zext_transfer_endpoint_event_t, answer) == 84);
-    assert!(offset_of!(zext_transfer_endpoint_event_t, reserved) == 85);
+    assert!(offset_of!(zext_transfer_endpoint_event_t, asks) == 85);
+    assert!(offset_of!(zext_transfer_endpoint_event_t, reserved) == 86);
     assert!(offset_of!(zext_transfer_endpoint_event_t, whole) == 88);
     assert!(offset_of!(zext_transfer_endpoint_event_t, whole_len) == 88 + W);
     assert!(offset_of!(zext_transfer_endpoint_event_t, key) == 88 + 2 * W);
@@ -458,7 +479,8 @@ impl Default for zext_transfer_endpoint_event_t {
             failure: 0,
             has: 0,
             answer: ZEXT_TRANSFER_ANSWER_NONE,
-            reserved: [0; 3],
+            asks: 0,
+            reserved: [0; 2],
             whole: core::ptr::null(),
             whole_len: 0,
             key: 0,
@@ -764,6 +786,7 @@ static ENDPOINT_DEFAULTS: Defaults =
         preset!(zext_transfer_endpoint_options_t, linger_ms: u32 = 5000),
         preset!(zext_transfer_endpoint_options_t, put_bytes: u32 = PUT_BYTES),
         preset!(zext_transfer_endpoint_options_t, stall_ms: u32 = STALL_MS),
+        preset!(zext_transfer_endpoint_options_t, decide_ms: u32 = DECIDE_MS),
     ]));
 
 /// Fill in the default endpoint options: known by 0, ids counted from 1, pieces as long as a sample
@@ -820,6 +843,8 @@ unsafe fn endpoint_options(
         linger_ms: u64::from(options.linger_ms),
         put_bytes: usize::try_from(or(options.put_bytes, PUT_BYTES)).unwrap_or(usize::MAX),
         stall_ms: u64::from(or(options.stall_ms, STALL_MS)),
+        decides: options.decides != 0,
+        decide_ms: u64::from(or(options.decide_ms, DECIDE_MS)),
     })
 }
 
@@ -937,6 +962,11 @@ pub unsafe extern "C" fn zext_transfer_endpoint_new_in(
                 write_refusal(refusal, "options: stall_ms is 0");
                 return Z_ERR_CONFIG_INVALID_VALUE;
             }
+            // A `decide_ms` of 0 is read as the default.
+            Err(NewRefused::DecideMs) => {
+                write_refusal(refusal, "options: decide_ms is 0");
+                return Z_ERR_CONFIG_INVALID_VALUE;
+            }
         };
         let state = State {
             #[cfg(all(
@@ -1025,12 +1055,8 @@ pub unsafe extern "C" fn zext_transfer_endpoint_receive(
         if bound(&state) || channel >= state.held.protocol().channels().len() {
             return Z_EINVAL;
         }
-        let mut admit = |_: &Offer| Admission::Take;
         let payload = bytes_arg(payload, len);
-        match state
-            .endpoint
-            .receive(channel, payload, from, now_ms, &mut admit)
-        {
+        match state.endpoint.receive(channel, payload, from, now_ms) {
             Ok(()) => Z_OK,
             Err(_) => ZEXT_ERR_PAYLOAD_WIRE,
         }
@@ -1429,6 +1455,12 @@ pub unsafe extern "C" fn zext_transfer_endpoint_next_event(
             return ZEXT_ERR_NOT_FOUND;
         };
         let told = match event {
+            Event::Offered { place, offer, asks } => zext_transfer_endpoint_event_t {
+                kind: ZEXT_TRANSFER_EVENT_OFFERED,
+                place: u32::try_from(place).unwrap_or(u32::MAX),
+                asks: u8::from(asks),
+                ..zext_transfer_endpoint_event_t::offered(&offer)
+            },
             Event::Received { place, offer } => {
                 let whole = state.endpoint.whole(place).unwrap_or(&[]);
                 zext_transfer_endpoint_event_t {
@@ -1480,6 +1512,61 @@ pub unsafe extern "C" fn zext_transfer_endpoint_next_event(
         out.put(&told);
         Z_OK
     })
+}
+
+/// The program's word, at `now_ms`, on the transfer offered that holds `place`, which a
+/// `ZEXT_TRANSFER_EVENT_OFFERED` that asks told: `ZEXT_TRANSFER_ANSWER_ACCEPTED` takes it; any other
+/// answer refuses it with that answer, `room` the bytes there is room for with
+/// `ZEXT_TRANSFER_ANSWER_NO_ROOM` and unread otherwise, and the place is free again. An endpoint
+/// bound to a session acts at its binding's time, `now_ms` unread.
+///
+/// Returns `Z_ERR_NULL` for a null endpoint or the gravestone; `Z_EINVAL` for
+/// `ZEXT_TRANSFER_ANSWER_NONE` or a value no `ZEXT_TRANSFER_ANSWER_*` is; `ZEXT_ERR_NOT_FOUND` for
+/// a place no transfer awaits the program's word in (none is offered there, the program has said,
+/// or its time is over); `Z_OK` otherwise.
+///
+/// # Safety
+/// `this_` is null or a loaned endpoint.
+#[no_mangle]
+pub unsafe extern "C" fn zext_transfer_endpoint_admit(
+    this_: *const zext_loaned_transfer_endpoint_t,
+    place: u32,
+    answer: zext_transfer_answer_t,
+    room: u64,
+    now_ms: u64,
+) -> ZResult {
+    guarded(|| {
+        let Some(state) = behind::<State>(word(this_)) else {
+            return Z_ERR_NULL;
+        };
+        let Some(admission) = admission_of(answer, room) else {
+            return Z_EINVAL;
+        };
+        let Ok(place) = usize::try_from(place) else {
+            return ZEXT_ERR_NOT_FOUND;
+        };
+        let mut state = locked(state);
+        let now_ms = now_of(&state, now_ms);
+        if state.endpoint.admit(place, admission, now_ms) {
+            Z_OK
+        } else {
+            ZEXT_ERR_NOT_FOUND
+        }
+    })
+}
+
+/// What the program says of a transfer offered, by its C answer; `None` for none.
+fn admission_of(answer: zext_transfer_answer_t, room: u64) -> Option<Admission> {
+    let refusal = match answer {
+        ZEXT_TRANSFER_ANSWER_ACCEPTED => return Some(Admission::Take),
+        ZEXT_TRANSFER_ANSWER_NO_ROOM => Refusal::NoRoom { room },
+        ZEXT_TRANSFER_ANSWER_BUSY => Refusal::Busy,
+        ZEXT_TRANSFER_ANSWER_UNSUPPORTED => Refusal::Unsupported,
+        ZEXT_TRANSFER_ANSWER_INVALID_SIZE => Refusal::InvalidSize,
+        ZEXT_TRANSFER_ANSWER_INVALID_PARAMETER => Refusal::InvalidParameter,
+        _ => return None,
+    };
+    Some(Admission::Refuse(refusal))
 }
 
 /// Give back, at `now_ms`, the message received whole in `place`: its bytes are the endpoint's
@@ -1629,6 +1716,12 @@ mod tests {
     /// The protocol's result of a transfer whose message is longer than can ever be taken.
     const INVALID_SIZE: u64 = 5;
 
+    /// The protocol's result of a transfer refused for want of room.
+    const NO_ROOM: u64 = 3;
+
+    /// The protocol's result of a receiver that is busy.
+    const BUSY: u64 = 2;
+
     /// The longest message the receiving end takes.
     pub(super) const PLACE_BYTES: usize = 200;
 
@@ -1729,9 +1822,19 @@ mod tests {
 
     impl Peer {
         unsafe fn new(number: u64, messages: usize, places: usize) -> Self {
+            Self::with(number, messages, places, &options(number))
+        }
+
+        /// A peer made as `options` says.
+        unsafe fn with(
+            number: u64,
+            messages: usize,
+            places: usize,
+            options: &zext_transfer_endpoint_options_t,
+        ) -> Self {
             let shape = shape(messages, places);
             let mut storage = vec![0u8; places * PLACE_BYTES];
-            let this = made(&mut storage, &shape, protocol(), &options(number)).expect("made");
+            let this = made(&mut storage, &shape, protocol(), options).expect("made");
             Self {
                 number,
                 this,
@@ -1758,14 +1861,34 @@ mod tests {
 
     impl Link {
         fn new() -> Self {
+            Self::of(&options(2))
+        }
+
+        /// A link whose high end is made as `receiver` says.
+        fn of(receiver: &zext_transfer_endpoint_options_t) -> Self {
             // SAFETY: the endpoints are the link's, dropped with it.
             unsafe {
                 Self {
                     now: 0,
-                    peers: [Peer::new(1, 1, 0), Peer::new(2, 0, 1)],
+                    peers: [Peer::new(1, 1, 0), Peer::with(2, 0, 1, receiver)],
                     sent: Vec::new(),
                 }
             }
+        }
+
+        /// The program's word on the transfer offered at `place` of the high end, now.
+        fn admit(&self, place: u32, result: zext_transfer_answer_t, room: u64) -> ZResult {
+            // SAFETY: the peer's endpoint.
+            unsafe {
+                zext_transfer_endpoint_admit(self.peers[1].loan(), place, result, room, self.now)
+            }
+        }
+
+        /// The transfers the high end was told were offered.
+        fn offered(&self) -> Vec<zext_transfer_endpoint_event_t> {
+            let events = self.peers[1].events.iter();
+            let offered = events.filter(|event| event.kind == ZEXT_TRANSFER_EVENT_OFFERED);
+            offered.copied().collect()
         }
 
         /// Send `len` bytes from the low end to the high one: the door's code and the number.
@@ -2328,17 +2451,26 @@ mod tests {
             let read = unsafe { endpoint_options(&set) };
             assert_eq!(read, Err(ZEXT_ERR_UNSUPPORTED), "byte {at}");
         }
-        // A program built before `put_bytes` and `stall_ms`, or one that leaves them 0, has the
-        // defaults.
+        // A program built before `put_bytes`, `stall_ms` and `decide_ms`, or one that leaves them
+        // 0, has the defaults; one built before `decides` judges nothing.
         let unset = zext_transfer_endpoint_options_t {
             put_bytes: 0,
             stall_ms: 0,
+            decides: 0,
+            decide_ms: 0,
             ..defaults
         };
         // SAFETY: a live struct of this build's size.
         let read = unsafe { endpoint_options(&unset) };
-        let read = read.map(|options| (options.put_bytes, options.stall_ms));
-        assert_eq!(read, Ok((1400, 500)));
+        let read = read.map(|o| (o.put_bytes, o.stall_ms, o.decides, o.decide_ms));
+        assert_eq!(read, Ok((1400, 500, false, 500)));
+        let judges = zext_transfer_endpoint_options_t {
+            decides: 2,
+            ..defaults
+        };
+        // SAFETY: a live struct of this build's size.
+        let read = unsafe { endpoint_options(&judges) }.map(|options| options.decides);
+        assert_eq!(read, Ok(true), "any value but 0");
     }
 
     /// A link lost ends the transfer under way at once for both ends, and only once; a struct of a
@@ -2543,5 +2675,74 @@ mod tests {
             "zext.h does not compile whole:\n{}",
             String::from_utf8_lossy(&compiled.stderr)
         );
+    }
+
+    /// A receiver whose options set `decides` is told each transfer offered and answers nothing
+    /// until the program says: a refusal is answered with the program's result and room, and a
+    /// word on no transfer, or of no result, is turned away. Turned red by the receive door taking
+    /// what the program was to judge, or `admission_of` reading an answer as another.
+    #[test]
+    fn a_receiver_whose_program_judges_answers_what_it_says() {
+        let judges = zext_transfer_endpoint_options_t {
+            decides: 1,
+            ..options(2)
+        };
+        let mut link = Link::of(&judges);
+        let (code, number) = link.send(30);
+        assert_eq!(code, Z_OK);
+        link.settle();
+        let offered = link.offered();
+        assert_eq!(offered.len(), 1);
+        let offer = offered[0];
+        assert_eq!((offer.asks, offer.place, offer.total), (1, 0, 30));
+        assert!(offer.has & ZEXT_TRANSFER_HAS_TOTAL != 0);
+        assert!(link.peers[1].received.is_empty(), "nothing before it says");
+        assert_eq!(link.admit(0, ZEXT_TRANSFER_ANSWER_NONE, 0), Z_EINVAL);
+        assert_eq!(link.admit(0, 7, 0), Z_EINVAL);
+        assert_eq!(
+            link.admit(1, ZEXT_TRANSFER_ANSWER_NO_ROOM, 0),
+            ZEXT_ERR_NOT_FOUND
+        );
+        assert_eq!(link.admit(0, ZEXT_TRANSFER_ANSWER_NO_ROOM, 12), Z_OK);
+        let again = link.admit(0, ZEXT_TRANSFER_ANSWER_ACCEPTED, 0);
+        assert_eq!(again, ZEXT_ERR_NOT_FOUND, "it has said");
+        link.run(10_000);
+        assert!(link.peers[1].received.is_empty());
+        assert_eq!(
+            link.ended(number),
+            (ZEXT_TRANSFER_END_REFUSED, Some(NO_ROOM))
+        );
+
+        let mut link = Link::of(&judges);
+        let (_, number) = link.send(30);
+        link.settle();
+        assert_eq!(link.admit(0, ZEXT_TRANSFER_ANSWER_ACCEPTED, 0), Z_OK);
+        link.run(10_000);
+        assert_eq!(link.peers[1].received, [message(30)]);
+        assert_eq!(link.ended(number), (ZEXT_TRANSFER_END_RELEASED, Some(1)));
+    }
+
+    /// A transfer the program never judges is answered busy each time its time is over, and its
+    /// sender, asked again as often as it asks, ends refused busy. Turned red by a place held for
+    /// a word that never comes.
+    #[test]
+    fn a_transfer_the_program_never_judges_ends_refused_busy() {
+        let judges = zext_transfer_endpoint_options_t {
+            decides: 1,
+            decide_ms: 200,
+            ..options(2)
+        };
+        let mut link = Link::of(&judges);
+        let (_, number) = link.send(30);
+        link.run(10_000);
+        assert!(link.peers[1].received.is_empty());
+        assert_eq!(link.offered().len(), 4, "the offer and three more");
+        assert_eq!(link.ended(number), (ZEXT_TRANSFER_END_REFUSED, Some(BUSY)));
+        let ended = link.peers[0]
+            .events
+            .iter()
+            .find(|event| event.kind == ZEXT_TRANSFER_EVENT_RECEIVER_ENDED);
+        let answer = ended.map(|event| event.answer);
+        assert_eq!(answer, Some(ZEXT_TRANSFER_ANSWER_BUSY));
     }
 }
