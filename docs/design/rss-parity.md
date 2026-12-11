@@ -352,9 +352,13 @@ whole at the first insert.
 
 How a column's rows lie is a property of its type (`slot_map::RowLayout`, `Storage::Layout`):
 `Flat`, one place the rows follow one another from, a word, read as `first + at * stride` as every
-column was before; and `Paged`, the list of the pages' places and a shift, two words, read as
-`list[at >> shift] + (at & mask) * stride`. The fixed, the lent and the region policies' tables
-are flat; the on-use policy's and the growable policy's chunks (32 rows to a page) are paged. The
+column was before; and `Paged`, the place of the list of the pages' places, a word too, read as
+`list[at >> shift] + (at & mask) * stride`, its shift read off the stride every body is handed
+(`PageRows`: a page of memory's rows for the on-use policy, by bit operations and no division;
+32 rows to a chunk for the growable policy). So a body called with a paged table's rows takes the
+arguments it takes for a flat one. The fixed, the lent and the region policies' tables are flat;
+the on-use policy's and the growable policy's are paged. The list is taken with the first page, in
+one block, so a table's first row takes as many allocations as when its rows were taken whole. The
 bodies every table shares (`find_row`, `next_row`, `RawSlots`) are one source generic over the
 layout, which the compiler emits once for each layout a build keeps: no flag is read at run time,
 and a build whose tables all lie flat is the code it was. The search of a row by an address inside
@@ -367,6 +371,12 @@ The forms set aside:
   words and the load for its flat tables too. Measured on the merge base of the time: the
   client image without the heap +1,272 B and its API twin +1,688 B, neither of which keeps a paged
   table.
+- **`Paged` carrying its shift beside the list** (two words): every call of a shared body with a
+  paged table's rows took one argument more, though the shift is a function of the stride; the
+  on-use image grew 3,048 B, most of it spread over the callers of those bodies.
+- **The list taken apart from the first page**: a table's first row took three allocations where
+  it took two, and a declaration of a subscriber, a queryable or a publisher took ten where it
+  took six.
 - **The layout chosen by a cargo feature**: a feature is unified across the build graph, so it
   leaks into every crate that builds this one, and it cannot tell apart two forms of column kept
   in one build (a fixed table beside an on-use one). The column's type can.

@@ -2541,10 +2541,12 @@ fn a_tables_rows_are_found_by_its_columns_layout() {
             TypeId::of::<<crate::bounded::OnUse as Storage>::Layout>(),
             TypeId::of::<Paged>()
         );
-        let heap = if cfg!(feature = "heap-tables-refused") {
-            TypeId::of::<Flat>()
-        } else {
-            TypeId::of::<Paged>()
+        #[cfg(feature = "heap-tables-refused")]
+        let heap = TypeId::of::<Flat>();
+        #[cfg(not(feature = "heap-tables-refused"))]
+        let heap = {
+            assert_eq!(core::mem::size_of::<Paged<Chunks>>(), word);
+            TypeId::of::<Paged<Chunks>>()
         };
         assert_eq!(
             TypeId::of::<<crate::bounded::Heap as Storage>::Layout>(),

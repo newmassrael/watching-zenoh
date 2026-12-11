@@ -922,50 +922,95 @@ impl RowLayout for Flat {
     }
 }
 
-/// The rows of a column kept in pages of `1 << shift` rows each, the place of each page listed at
-/// `pages`: the pages of an on-use table (`on_use::PagedRows`) and the chunks of a growable one
-/// (`Chunked`). A row's place is its page's, loaded from the list, and its own in that page, a
-/// shift and a mask of its index.
+/// How many rows a page of a paged column holds, read off the bytes of a row, which every body that
+/// finds a row is handed: so a paged column's rows are found by the place of its list alone, a word,
+/// as a flat column's are by the place of its first row, and a body called with them takes the
+/// arguments it took for a flat one.
+#[cfg(feature = "alloc")]
+pub trait PageRows: Copy + fmt::Debug + sealed::Sealed + 'static {
+    /// How many rows of `stride` bytes a page holds, as a power of two's exponent.
+    fn shift(stride: usize) -> u32;
+}
+
+/// Pages of one page of memory each, the most rows a power of two counts that fit
+/// (`on_use::page_shift`): the on-use policy's.
 #[cfg(feature = "alloc")]
 #[derive(Clone, Copy, Debug)]
-pub struct Paged {
+pub struct MemoryPages;
+
+#[cfg(feature = "alloc")]
+impl sealed::Sealed for MemoryPages {}
+
+#[cfg(feature = "alloc")]
+impl PageRows for MemoryPages {
+    #[inline(always)]
+    fn shift(stride: usize) -> u32 {
+        crate::on_use::page_shift(stride)
+    }
+}
+
+/// Chunks of [`CHUNK_ROWS`] rows whatever a row's bytes: the growable policy's.
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
+#[derive(Clone, Copy, Debug)]
+pub struct Chunks;
+
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
+impl sealed::Sealed for Chunks {}
+
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
+impl PageRows for Chunks {
+    #[inline(always)]
+    fn shift(_stride: usize) -> u32 {
+        CHUNK_SHIFT
+    }
+}
+
+/// The rows of a column kept in pages, the place of each page listed at `pages`, as many rows to a
+/// page as `S` reads off a row's bytes: the pages of an on-use table (`on_use::PagedRows`) and the
+/// chunks of a growable one (`Chunked`). A row's place is its page's, loaded from the list, and its
+/// own in that page, a shift and a mask of its index.
+#[cfg(feature = "alloc")]
+#[derive(Clone, Copy, Debug)]
+pub struct Paged<S: PageRows = MemoryPages> {
     /// The list of the places of the pages made.
     pages: NonNull<NonNull<u8>>,
-    /// How many rows a page holds, as a power of two's exponent.
-    shift: u32,
+    rows: PhantomData<S>,
 }
 
 #[cfg(feature = "alloc")]
-impl Paged {
-    /// The rows of a column kept in pages of `1 << shift` rows, the place of each listed at
-    /// `pages`.
-    fn at(pages: NonNull<NonNull<u8>>, shift: u32) -> Self {
-        Self { pages, shift }
+impl<S: PageRows> Paged<S> {
+    /// The rows of a column kept in pages, the place of each listed at `pages`.
+    fn at(pages: NonNull<NonNull<u8>>) -> Self {
+        Self {
+            pages,
+            rows: PhantomData,
+        }
     }
 
-    /// The first row of the page the row at `at` lies in, and its place in that page.
+    /// The first row of the page the row at `at` lies in, and its place in that page, a page
+    /// `1 << shift` rows.
     ///
     /// # Safety
-    /// `at` is a place the column has made.
-    unsafe fn run_of(self, at: usize) -> (NonNull<u8>, usize) {
+    /// `at` is a place the column has made, and `shift` its pages'.
+    unsafe fn run_of(self, at: usize, shift: u32) -> (NonNull<u8>, usize) {
         // SAFETY: the caller's: the page of a place made was made and its place is listed.
-        let page = unsafe { self.pages.as_ptr().add(at >> self.shift).read() };
-        (page, at & (1_usize << self.shift).wrapping_sub(1))
+        let page = unsafe { self.pages.as_ptr().add(at >> shift).read() };
+        (page, at & (1_usize << shift).wrapping_sub(1))
     }
 }
 
 #[cfg(feature = "alloc")]
-impl sealed::Sealed for Paged {}
+impl<S: PageRows> sealed::Sealed for Paged<S> {}
 
 #[cfg(feature = "alloc")]
-impl RowLayout for Paged {
+impl<S: PageRows> RowLayout for Paged<S> {
     fn none() -> Self {
-        Self::at(NonNull::dangling(), 0)
+        Self::at(NonNull::dangling())
     }
 
     unsafe fn row(self, at: usize, stride: usize) -> NonNull<u8> {
-        // SAFETY: the caller's.
-        let (first, at) = unsafe { self.run_of(at) };
+        // SAFETY: the caller's; the shift is the one the column's pages were taken by.
+        let (first, at) = unsafe { self.run_of(at, S::shift(stride)) };
         // SAFETY: the caller's: the place lies among the rows of its page, so it is in the same
         // allocation and not null.
         unsafe { NonNull::new_unchecked(first.as_ptr().add(at.wrapping_mul(stride))) }
@@ -978,18 +1023,24 @@ impl RowLayout for Paged {
 }
 
 /// [`RowLayout::place_over`] of a paged column: read back by the first row of each page. Out of
-/// line, the one body every paged table finds a row by its address through.
+/// line, the one body every paged table of a kind finds a row by its address through.
 ///
 /// # Safety
 /// As [`RowLayout::place_over`]'s.
 #[cfg(feature = "alloc")]
 #[inline(never)]
-unsafe fn place_over_pages(rows: Paged, slots: usize, at: usize, stride: usize) -> Option<usize> {
-    let page_rows = 1_usize << rows.shift;
+unsafe fn place_over_pages<S: PageRows>(
+    rows: Paged<S>,
+    slots: usize,
+    at: usize,
+    stride: usize,
+) -> Option<usize> {
+    let shift = S::shift(stride);
+    let page_rows = 1_usize << shift;
     let mut first = 0_usize;
     while first < slots {
         // SAFETY: the caller's: a page holding a place made was made.
-        let (base, _) = unsafe { rows.run_of(first) };
+        let (base, _) = unsafe { rows.run_of(first, shift) };
         let run = slots.wrapping_sub(first).min(page_rows);
         if let Some(place) = place_in(base.as_ptr(), run, at, stride) {
             return Some(first.wrapping_add(place));
@@ -1315,7 +1366,7 @@ impl<T, const N: usize> RowColumn<T> for crate::on_use::PagedRows<T, N> {
     type Layout = Paged;
 
     fn rows_at(&self) -> Paged {
-        paged_at(self.list(), Self::SHIFT)
+        paged_at(self.list())
     }
 
     fn rows_at_mut(&mut self) -> Paged {
@@ -1327,12 +1378,12 @@ impl<T, const N: usize> RowColumn<T> for crate::on_use::PagedRows<T, N> {
     }
 }
 
-/// Where the rows of a paged column whose list is `list` lie, `1 << shift` to a page: none
-/// before the list is taken, when no slot was made.
+/// Where the rows of an on-use column whose list is `list` lie: none before the list is taken,
+/// when no slot was made.
 #[cfg(feature = "alloc")]
-fn paged_at(list: Option<NonNull<NonNull<u8>>>, shift: u32) -> Paged {
+fn paged_at(list: Option<NonNull<NonNull<u8>>>) -> Paged {
     match list {
-        Some(list) => Paged::at(list, shift),
+        Some(list) => Paged::at(list),
         None => Paged::none(),
     }
 }
@@ -1341,7 +1392,7 @@ fn paged_at(list: Option<NonNull<NonNull<u8>>>, shift: u32) -> Paged {
 #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 pub const CHUNK_ROWS: usize = 1 << CHUNK_SHIFT;
 
-/// [`CHUNK_ROWS`] as the shift of the pages its column is read by ([`Paged`]).
+/// [`CHUNK_ROWS`] as the shift of the pages its column is read by ([`Chunks`]).
 #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 const CHUNK_SHIFT: u32 = 5;
 
@@ -1455,13 +1506,13 @@ impl<T> RowColumn<T> for Chunked<T> {
         Ok(())
     }
 
-    type Layout = Paged;
+    type Layout = Paged<Chunks>;
 
-    fn rows_at(&self) -> Paged {
-        Paged::at(NonNull::from(self.chunks.as_slice()).cast(), CHUNK_SHIFT)
+    fn rows_at(&self) -> Paged<Chunks> {
+        Paged::at(NonNull::from(self.chunks.as_slice()).cast())
     }
 
-    fn rows_at_mut(&mut self) -> Paged {
+    fn rows_at_mut(&mut self) -> Paged<Chunks> {
         self.rows_at()
     }
 }
@@ -2215,7 +2266,7 @@ unsafe fn take_first_use_slot<'a>(
     n: usize,
     row: &NoneRow,
 ) -> Option<RawVacant<'a>> {
-    use crate::on_use::{first_erased, page_shift, pages_erased};
+    use crate::on_use::{first_erased, pages_erased};
     let [meta, rows] = cols;
     if core.free == NIL {
         // SAFETY: the caller's contract; the metadata column holds a value for each slot made.
@@ -2227,7 +2278,7 @@ unsafe fn take_first_use_slot<'a>(
         // No slot made, no rows taken: the metadata is an empty slice, read at no address.
         meta: meta.map_or(NonNull::dangling(), NonNull::<u8>::cast::<Meta>),
         slots,
-        rows: paged_at(pages, page_shift(row.size)),
+        rows: paged_at(pages),
     };
     // SAFETY: the columns' places, of rows of `row.size` bytes, reached by the table's mutable
     // borrow alone.

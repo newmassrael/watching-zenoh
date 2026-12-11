@@ -993,7 +993,7 @@ impl Storage for Heap {
     type SlotColumns<T, const N: usize> =
         crate::slot_map::OwnSlots<T, N, Heap, crate::slot_map::Chunked<Option<T>>>;
     #[cfg(not(feature = "heap-tables-refused"))]
-    type Layout = crate::slot_map::Paged;
+    type Layout = crate::slot_map::Paged<crate::slot_map::Chunks>;
     #[cfg(feature = "heap-tables-refused")]
     type SlotColumns<T, const N: usize> =
         crate::slot_map::OwnSlots<T, N, Heap, crate::slot_map::HeapRowsRefused<Option<T>>>;
