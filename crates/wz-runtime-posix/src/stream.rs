@@ -1210,7 +1210,7 @@ mod tests {
 
             assert!(!link.owes_write(), "CONTROL: nothing is owed");
             let started = Instant::now();
-            waits.wait(&[LinkWait::input(on)], 200);
+            waits.wait(&[LinkWait::input(on)], 200_000);
             assert!(
                 started.elapsed() >= Duration::from_millis(150),
                 "CONTROL: a wait for input alone is not woken by room"
@@ -1235,7 +1235,7 @@ mod tests {
             let mut wakes = 0;
             while link.owes_write() {
                 let started = Instant::now();
-                waits.wait(&[LinkWait::input_or_room(on)], 10_000);
+                waits.wait(&[LinkWait::input_or_room(on)], 10_000_000);
                 assert!(
                     started.elapsed() < Duration::from_secs(10),
                     "the stream's room ended the wait"
