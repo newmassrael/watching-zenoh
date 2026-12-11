@@ -4,6 +4,7 @@
 //! `scripts/lib/{git_tree,lane_decl,lane_graph,runci_plan,lane_digest,gate_ledger}.py` that gives
 //! the same plan and the same digests on the same tree.
 
+pub mod bounded;
 pub mod calls;
 pub mod digest;
 pub mod doc_part_sources;

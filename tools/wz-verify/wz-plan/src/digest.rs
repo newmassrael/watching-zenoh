@@ -6,6 +6,7 @@
 //! A `Digester` holds what the Python caches in module globals (one context per commit, one
 //! analysis per tree and entry, one machine reading per channel).
 
+use crate::bounded::{bytes_of, Bounded};
 use crate::calls::{
     assign_re, cargo_calls, given_sites, given_texts, parameters_re, plain_word_re,
     spawns_cargo_re, units, Call, COMMAND_LEAD, FORWARDS_WHY,
@@ -1697,11 +1698,26 @@ struct LegReach {
     named: BTreeSet<String>,
 }
 
+impl LegReach {
+    fn bytes(&self) -> usize {
+        bytes_of(&self.files)
+            + bytes_of(self.views.iter().flat_map(|(p, v)| [p, v]))
+            + bytes_of(&self.links)
+            + bytes_of(&self.lock)
+            + bytes_of(self.sources.iter().flat_map(|(k, s)| s.iter().chain([k])))
+            + bytes_of(&self.named)
+    }
+}
+
 /// `_GATED_OFF`'s key: a [`LegReach`]'s, a package of it and those of its features on that some
 /// source of it asks for.
-type GatedKey = (LegReachKey, String, BTreeSet<String>);
+type GatedKey = (String, String, BTreeSet<String>);
 
-type LegReachKey = (String, String, String, BTreeSet<String>);
+/// The bytes of [`LegReach`]s a digester holds: those of the legs of one package, which are asked
+/// one after another.
+const LEG_REACH_BYTES: usize = 32 << 20;
+/// The bytes of what [`lane_graph::gated_off`] left out of their packages.
+const GATED_OFF_BYTES: usize = 4 << 20;
 
 /// `_leg_ask`: what a leg asks of its package: every feature token of its row, and the default
 /// set unless the token `-default` leaves it out. A token `@env:` is no feature.
@@ -1779,11 +1795,11 @@ pub struct Digester {
     narrowed: HashMap<(String, String, String, String), Rc<Analysis>>,
     /// `_CRATE_REACH`: what every part of one crate reads alike, by (commit, lane, entry, crate)
     crate_reach: HashMap<(String, String, String, String), Rc<CrateReach>>,
-    /// `_LEG_REACH`: what the build of a leg reads, by (commit, workspace root, package, the
-    /// packages the leg's form compiles)
-    leg_reach: HashMap<LegReachKey, Rc<LegReach>>,
+    /// `_LEG_REACH`: what the build of a leg reads, by the hash of the commit, workspace root,
+    /// package and packages the leg's form compiles
+    leg_reach: Bounded<String, Rc<LegReach>>,
     /// `_GATED_OFF`: what [`lane_graph::gated_off`] leaves out of a package of a [`LegReach`]
-    gated_off: HashMap<GatedKey, BTreeSet<String>>,
+    gated_off: Bounded<GatedKey, Rc<BTreeSet<String>>>,
     asks: HashMap<String, IndexMap<String, Asks>>,
     machine: HashMap<Option<String>, Machine>,
     refs: HashMap<RefsKey, Option<Rc<PyRefs>>>,
@@ -1817,8 +1833,8 @@ impl Digester {
             analyses: HashMap::new(),
             narrowed: HashMap::new(),
             crate_reach: HashMap::new(),
-            leg_reach: HashMap::new(),
-            gated_off: HashMap::new(),
+            leg_reach: Bounded::new(LEG_REACH_BYTES),
+            gated_off: Bounded::new(GATED_OFF_BYTES),
             asks: HashMap::new(),
             machine: HashMap::new(),
             refs: HashMap::new(),
@@ -2164,14 +2180,26 @@ impl Digester {
         if let Some(found) = self.built.get(&key) {
             return Ok(found.clone());
         }
+        let got = Rc::new(self.build_now(b, builds, &key.2)?);
+        self.built.insert(key, got.clone());
+        Ok(got)
+    }
+
+    /// [`Digester::built`], made and not kept.
+    fn build_now(
+        &mut self,
+        b: &Base,
+        builds: &IndexMap<String, BTreeSet<String>>,
+        asks: &BTreeMap<String, BTreeMap<String, lane_graph::Ask>>,
+    ) -> Result<Built, Error> {
         let tree = &b.tree;
         let since = Instant::now();
         let mut files: BTreeSet<String> = BTreeSet::new();
         let mut links: IndexMap<String, String> = IndexMap::new();
         let mut lock: BTreeSet<String> = BTreeSet::new();
-        for (root, keys) in &key.1 {
+        for (root, keys) in builds {
             let (paths, ws_links, entries) =
-                lane_graph::inputs(tree, &b.spaces[root], keys, key.2.get(root))?;
+                lane_graph::inputs(tree, &b.spaces[root], keys, asks.get(root))?;
             files.extend(paths);
             links.extend(ws_links);
             lock.extend(entries.into_iter().map(|e| format!("{root}: {e}")));
@@ -2179,17 +2207,15 @@ impl Digester {
         self.spent.add("built: inputs", since);
         let since = Instant::now();
         let (dropped, views) =
-            lane_graph::test_free(tree, &b.spaces, builds, &files, &key.2, &mut self.scans)?;
+            lane_graph::test_free(tree, &b.spaces, builds, &files, asks, &mut self.scans)?;
         self.spent.add("built: test_free", since);
-        let got = Rc::new(Built {
+        Ok(Built {
             files,
             links,
             lock,
             dropped,
             views,
-        });
-        self.built.insert(key, got.clone());
-        Ok(got)
+        })
     }
 
     /// `analyse`: what lane `lane` runs and reads at this tree, once per tree and entry; `part`
@@ -2397,17 +2423,17 @@ impl Digester {
         let tree = &b.tree;
         let asks = BTreeMap::from([(key.to_string(), ask)]);
         let sets = lane_graph::feature_sets(tree, &b.spaces[root], &asks)?;
-        let memo: LegReachKey = (
-            commit_of(tree).to_string(),
-            root.to_string(),
-            key.to_string(),
-            sets.keys().cloned().collect(),
-        );
+        let named: Vec<&str> = [commit_of(tree), root, key]
+            .into_iter()
+            .chain(sets.keys().map(String::as_str))
+            .collect();
+        let memo = sha(named.join("\0").as_bytes());
         let reach = match self.leg_reach.get(&memo) {
-            Some(found) => found.clone(),
+            Some(found) => found,
             None => {
-                let made = Rc::new(self.leg_reach_of(b, root, key, asks, &memo.3)?);
-                self.leg_reach.insert(memo.clone(), made.clone());
+                let made = Rc::new(self.leg_reach_of(b, root, key, asks, &sets)?);
+                self.leg_reach
+                    .keep(memo.clone(), made.clone(), made.bytes());
                 made
             }
         };
@@ -2419,28 +2445,39 @@ impl Digester {
             let asked = lane_graph::cfg_features(tree, files, &mut self.scans)?;
             let on: BTreeSet<String> = features.intersection(&asked).cloned().collect();
             let held: GatedKey = (memo.clone(), k.clone(), on);
-            if !self.gated_off.contains_key(&held) {
-                let off =
-                    lane_graph::gated_off(tree, files, &held.2, &reach.named, &mut self.scans)?;
-                self.gated_off.insert(held.clone(), off);
-            }
-            left_out.extend(self.gated_off[&held].iter().cloned());
+            let off = match self.gated_off.get(&held) {
+                Some(found) => found,
+                None => {
+                    let made = Rc::new(lane_graph::gated_off(
+                        tree,
+                        files,
+                        &held.2,
+                        &reach.named,
+                        &mut self.scans,
+                    )?);
+                    let bytes = bytes_of(made.iter().chain(&held.2).chain([&held.0, &held.1]));
+                    self.gated_off.keep(held, made.clone(), bytes);
+                    made
+                }
+            };
+            left_out.extend(off.iter().cloned());
         }
         Ok((reach, left_out))
     }
 
-    /// The [`LegReach`] of [`Digester::leg_reach`], whose form compiles the packages `compiled`.
+    /// The [`LegReach`] of [`Digester::leg_reach`], whose form compiles the packages of `sets`.
     fn leg_reach_of(
         &mut self,
         b: &Base,
         root: &str,
         key: &str,
         asks: BTreeMap<String, lane_graph::Ask>,
-        compiled: &BTreeSet<String>,
+        sets: &lane_graph::FeatureSets,
     ) -> Result<LegReach, Error> {
         let tree = &b.tree;
         let builds = IndexMap::from([(root.to_string(), BTreeSet::from([key.to_string()]))]);
-        let got = self.built(b, &builds, &IndexMap::from([(root.to_string(), asks)]))?;
+        let asks = BTreeMap::from([(root.to_string(), asks)]);
+        let got = self.build_now(b, &builds, &asks)?;
         let mut files: BTreeSet<String> = got.files.difference(&got.dropped).cloned().collect();
         let (named, named_links) = lane_graph::named_reach(
             tree,
@@ -2450,7 +2487,7 @@ impl Digester {
             &mut self.scans,
             &mut self.places,
         )?;
-        let sources = lane_graph::package_sources(&b.spaces, root, compiled.iter(), &files);
+        let sources = lane_graph::package_sources(&b.spaces, root, sets.keys(), &files);
         files.extend(named);
         let named =
             lane_graph::named_sources(tree, &b.spaces, &files, &got.views, &mut self.scans)?;
@@ -2458,14 +2495,13 @@ impl Digester {
             files,
             sources,
             named,
-            views: got.views.clone(),
+            views: got.views,
             links: got
                 .links
-                .keys()
-                .cloned()
+                .into_keys()
                 .chain(named_links.into_keys())
                 .collect(),
-            lock: got.lock.iter().cloned().collect(),
+            lock: got.lock.into_iter().collect(),
         })
     }
 
@@ -2473,8 +2509,9 @@ impl Digester {
     /// of the table of legs its entry declares, the leg whose part [`row_table::leg_part`] names.
     /// Of the files of local packages it keeps what the leg's build reads ([`Digester::leg_reach`]:
     /// no module a `cfg` of a feature the form leaves off gates, which is a selection the night's
-    /// whole run of the lane holds), and it lists the table with that leg's rows alone ([`LEG_ROWS`]), so a row another leg owns
-    /// moves no other part; the rest of the key is the whole lane's. An error for a part no leg of
+    /// whole run of the lane holds), and it lists the table with that leg's rows alone
+    /// ([`LEG_ROWS`]), so a row another leg owns moves no other part; the rest of the key is the
+    /// whole lane's. An error for a part no leg of
     /// the table is, or of a package that is no one member of `crates/`.
     fn leg_narrow(
         &mut self,

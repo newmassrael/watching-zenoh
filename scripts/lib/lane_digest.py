@@ -5124,12 +5124,13 @@ class _LegReach(NamedTuple):
     named: frozenset[str]
 
 
-#: `_LegReach` by (commit, workspace root, package, the packages the leg's form compiles): two
-#: forms that compile the same packages read the same files.
-_LEG_REACH: dict[tuple[str, str, str, frozenset[str]], _LegReach] = {}
+#: `_LegReach` by the hash of the commit, workspace root, package and packages the leg's form
+#: compiles: two forms that compile the same packages read the same files. The legs of one
+#: package are asked one after another, so the 32 MB read last serve them.
+_LEG_REACH = git_tree.Bounded(32 << 20, lambda _key, reach: git_tree.held_bytes(reach))
 #: What `lane_graph.gated_off` leaves out of a package of a `_LegReach`, by that one's key, the
-#: package and those of its features on that some source of it asks for.
-_GATED_OFF: dict[tuple[tuple, str, frozenset[str]], set[str]] = {}
+#: package and those of its features on that some source of it asks for: the 4 MB read last.
+_GATED_OFF = git_tree.Bounded(4 << 20, lambda key, off: git_tree.held_bytes((key, off)))
 
 
 def _leg_ask(leg: row_table.Leg) -> lane_graph.Ask:
@@ -5147,27 +5148,27 @@ def _leg_reach(ctx: Ctx, root: str, key: str, ask: lane_graph.Ask) -> tuple[_Leg
     tree = ctx.tree
     asks = {key: ask}
     sets = lane_graph.feature_sets(tree, ctx.spaces[root], asks)
-    memo = (tree.commit, root, key, frozenset(sets))
-    if memo not in _LEG_REACH:
+    memo = _sha("\0".join((tree.commit, root, key, *sorted(sets))))
+
+    def made() -> _LegReach:
         paths, links, lock = lane_graph.inputs(tree, ctx.spaces[root], {key}, asks)
         dropped, views = lane_graph.test_free(tree, ctx.spaces, {root: {key}}, paths, {root: asks})
         kept = paths - dropped
         named, named_links = lane_graph.named_reach(tree, ctx.spaces, kept, views)
-        _LEG_REACH[memo] = _LegReach(frozenset(kept | named), views, frozenset(links) | frozenset(named_links),
-                                     sorted({f"{root}: {e}" for e in lock}),
-                                     lane_graph.package_sources(ctx.spaces, root, sets, kept),
-                                     frozenset(lane_graph.named_sources(tree, ctx.spaces, kept | named, views)))
-    reach = _LEG_REACH[memo]
+        return _LegReach(frozenset(kept | named), views, frozenset(links) | frozenset(named_links),
+                         sorted({f"{root}: {e}" for e in lock}),
+                         lane_graph.package_sources(ctx.spaces, root, sets, kept),
+                         frozenset(lane_graph.named_sources(tree, ctx.spaces, kept | named, views)))
+
+    reach = _LEG_REACH.take(memo, made)
     left_out: set[str] = set()
     for k, files in reach.sources.items():
         features = sets[k]
         if features is None:
             continue
         on = features & lane_graph.cfg_features(tree, files)
-        held = (memo, k, on)
-        if held not in _GATED_OFF:
-            _GATED_OFF[held] = lane_graph.gated_off(tree, files, on, reach.named)
-        left_out |= _GATED_OFF[held]
+        left_out |= _GATED_OFF.take((memo, k, on),
+                                    lambda files=files, on=on: lane_graph.gated_off(tree, files, on, reach.named))
     return reach, left_out
 
 
@@ -9194,6 +9195,17 @@ def selftest() -> int:
         }
         expect("a leg's part reads its leg's rows and its form's build and nothing else", all(got.values()),
                [name for name, held in got.items() if not held])
+        was, mosts = [dl(opened, leg) for leg in one_leg], (_LEG_REACH.most, _GATED_OFF.most)
+        try:
+            for cache in (_LEG_REACH, _GATED_OFF):
+                cache.clear()
+                cache.most = 1
+            _NARROWED.clear()
+            # Red if a leg's digest counts on what its readings' caches let go of.
+            expect("a leg's digest is the same where no reading of another leg is held",
+                   [dl(opened, leg) for leg in one_leg] == was and len(_LEG_REACH) == 1, len(_LEG_REACH))
+        finally:
+            _LEG_REACH.most, _GATED_OFF.most = mosts
         for bad in ("core", one_leg["core:*:0"].replace("core.", "app."), "core.000000000000"):
             try:
                 digest(fx6.root, start, f"C1bnl:{bad}", env_reader=reader)

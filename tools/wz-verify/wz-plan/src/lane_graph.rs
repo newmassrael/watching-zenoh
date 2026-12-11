@@ -11,6 +11,7 @@ use std::sync::OnceLock;
 
 use indexmap::IndexMap;
 
+use crate::bounded::Bounded;
 use crate::error::Error;
 use crate::rust_items::{rust_scan, string_end, Needs, RustScan};
 use wz_corpus::py;
@@ -1296,12 +1297,12 @@ impl Asked {
 }
 
 /// Manifests' models, by each one's blob and the workspace manifest's.
-type Models = HashMap<(String, String), Option<Rc<FeatureModel>>>;
+type Models = Bounded<(String, String), Option<Rc<FeatureModel>>>;
 
 thread_local! {
     /// What [`feature_model`] reads of a manifest: each leg of Layer C1bnl asks the manifests of
-    /// its package's closure.
-    static MODELS: RefCell<Models> = RefCell::new(HashMap::new());
+    /// its package's closure. As many as 8 MB of manifests hold.
+    static MODELS: RefCell<Models> = RefCell::new(Bounded::new(8 << 20));
 }
 
 /// `feature_model` of the manifest `path` of a tree, read once a blob ([`MODELS`]).
@@ -1318,11 +1319,11 @@ fn model_of(
         tree.oid(path)?.unwrap_or_default(),
         tree.oid(root_manifest)?.unwrap_or_default(),
     );
-    if let Some(found) = MODELS.with(|m| m.borrow().get(&key).cloned()) {
+    if let Some(found) = MODELS.with(|m| m.borrow_mut().get(&key)) {
         return Ok(found);
     }
     let model = feature_model(text, workspace_text).map(Rc::new);
-    MODELS.with(|m| m.borrow_mut().insert(key, model.clone()));
+    MODELS.with(|m| m.borrow_mut().keep(key, model.clone(), text.len()));
     Ok(model)
 }
 

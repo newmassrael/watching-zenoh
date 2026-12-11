@@ -789,11 +789,18 @@ def _flag(value, default: bool) -> bool:
     return value
 
 
-@functools.lru_cache(maxsize=None)
+#: `feature_model` of the manifests read last, up to 8 MB of them and their models.
+_MODELS = git_tree.Bounded(8 << 20, lambda key, model: git_tree.held_bytes((key[0], model)))
+
+
 def feature_model(text: str, workspace_text: str) -> FeatureModel | None:
     """The features and dependencies of a package's manifest, the workspace's `[workspace.
-    dependencies]` filled in; None for a manifest this reader does not read. A text is read once:
+    dependencies]` filled in; None for a manifest this reader does not read. A text is kept read:
     each leg of Layer C1bnl asks the manifests of its package's closure (`feature_closure`)."""
+    return _MODELS.take((text, workspace_text), lambda: _read_feature_model(text, workspace_text))
+
+
+def _read_feature_model(text: str, workspace_text: str) -> FeatureModel | None:
     try:
         doc = read_toml(text)
         inherited = (read_toml(workspace_text).get("workspace") or {}).get("dependencies") or {}

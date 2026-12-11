@@ -765,6 +765,17 @@ class Bounded(dict):
         self.held = 0
 
 
+def held_bytes(value) -> int:
+    """The bytes a value's containers and what they hold take, an object held twice counted
+    twice: the weight of a `Bounded` whose values are containers."""
+    took = sys.getsizeof(value)
+    if isinstance(value, dict):
+        return took + sum(held_bytes(k) + held_bytes(v) for k, v in value.items())
+    if isinstance(value, (tuple, list, set, frozenset)):
+        return took + sum(map(held_bytes, value))
+    return took
+
+
 #: Blobs by object id. An id names its content, so two trees, or two repositories, that hold one
 #: id hold the same bytes, and one read serves both.
 _BLOBS = Bounded(16 << 20)
@@ -994,6 +1005,13 @@ def selftest() -> int:
     few.take("e", lambda: "e")
     expect("a value larger than the cache is held alone, until another is taken", list(few) == ["e"] and few.held == 1,
            list(few))
+    # Red if what a container holds at any depth is not counted in its weight.
+    one_name = "x" * 1000
+    expect("the weight of a container holds what it holds",
+           1000 < held_bytes(one_name) < 2000
+           and all(3000 < held_bytes(v) < 4500 for v in ([one_name] * 3, ((one_name,), {one_name: [one_name]}),
+                                                         {"k": (one_name, one_name), one_name: None})),
+           held_bytes([one_name] * 3))
     # A reading of many names of no path, as a Rust source's strings are, taken by two readings.
     many: dict = {}
 
