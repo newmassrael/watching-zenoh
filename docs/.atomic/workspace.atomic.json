@@ -12181,6 +12181,22 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5410": {
+      "decision_summary": "Take a maker's licence grants into a Windows package (cherry-picked, same Change-Id) and compile the no-heap program by the package's header name; packager selftest OK, no image changes.",
+      "changes_bullets": [
+        "feat(capi-pico): Take a maker's licence grants into a package.",
+        "fix(capi-pico): Compile the no-heap program by the package's header name."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
