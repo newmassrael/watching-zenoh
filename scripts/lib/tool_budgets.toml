@@ -1490,6 +1490,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."text_faults.py"]
+mem_mb = 512
+where = "local"
+
+[tool."text_faults.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."text_owner_gate.py"]
 mem_mb = 512
 where = "local"
