@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Build the cooperative C library in every reduced form the documentation lane lays.
+'''
+changes = '''
+- fix(capi-core): Import LinkRestriction only where liveliness uses it.
+- fix(capi-coop): Write the runtime's items whichever crate enabled them.
+'''
+verification = '''
+- 11 tests pass on this tip.
+'''
+carry = '''
+- None.
+'''
