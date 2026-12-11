@@ -13,7 +13,7 @@
 use core::net::SocketAddr;
 
 use crate::address_text::read_port;
-use crate::locator_grammar::{split_byte, split_once_byte, split_tail};
+use crate::locator_grammar::{pairs, split_once_byte, split_tail};
 use crate::text_out::{socket_addr_text, PieceOut, SOCKET_ADDR_TEXT_LEN};
 
 /// The scheme an endpoint's text opens with, as a tag: the name is compared once, by
@@ -245,11 +245,8 @@ impl<'a> EndpointView<'a> {
             malformed: false,
         };
         // The pairs between the `;`, an empty one skipped.
-        for pair in split_byte(self.config, b';') {
-            if pair.is_empty() {
-                continue;
-            }
-            let Some((key, value)) = split_once_byte(pair, b'=') else {
+        for pair in pairs(self.config) {
+            let Ok((key, value)) = pair else {
                 read.malformed = true;
                 break;
             };

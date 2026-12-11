@@ -45,11 +45,11 @@ use wz_session_core::address_text::{read_socket_addr_v4, read_socket_addr_v6};
 use wz_session_core::endpoint::{read_endpoint, EndpointView, Scheme};
 #[cfg(feature = "quic")]
 use wz_session_core::locator::{QuicCarriage, QuicStreams};
+use wz_session_core::locator_grammar::pairs;
 #[cfg(feature = "serial")]
 use wz_session_core::locator_grammar::{read_serial_locator, SerialAddress, SerialTextError};
 #[cfg(feature = "unixpipe")]
 use wz_session_core::locator_grammar::{read_unixpipe_locator, UnixpipeTextError};
-use wz_session_core::locator_grammar::{split_byte, split_once_byte};
 use wz_session_core::transport_refusal::DialRefused;
 
 /// The longest host name a dial reads, as written (RFC 1035 section 2.3.4's name without its
@@ -515,9 +515,10 @@ impl MetadataReader {
 /// asked for.
 fn metadata_part(metadata: &str, reader: MetadataReader) -> Result<(), DialRefused> {
     // One walk over the span's pairs reads its form, the band or class a build without the QoS
-    // metadata refuses, and the first key no reader knows, so the span is cut once. It is cut at
-    // the `;` byte (`split_byte`): a cut at the character searches the text through `core`'s char
-    // searcher, whose slicing keeps a panic in the image.
+    // metadata refuses, and the first key no reader knows, so the span is cut once, by the
+    // grammar's one walk of a span's pairs (`pairs`), which cuts at the bytes: a cut at the
+    // character searches the text through `core`'s char searcher, whose slicing keeps a panic in
+    // the image.
     let mut formed = false;
     #[cfg(not(feature = "session-extqos"))]
     let mut states_qos = false;
@@ -526,15 +527,12 @@ fn metadata_part(metadata: &str, reader: MetadataReader) -> Result<(), DialRefus
     #[cfg(all(not(feature = "session-extqos"), not(feature = "quic")))]
     let link_reads_class = false;
     let mut passed_over = None;
-    for pair in split_byte(metadata, b';') {
-        if pair.is_empty() {
-            continue;
-        }
+    for pair in pairs(metadata) {
         formed = true;
         // A pair with no `=` names no key; one whose `=` opens it names an empty one, which
         // upstream refuses (`commons/zenoh-protocol/src/core/parameters.rs` @
         // `pub fn is_well_formed(s: &str) -> bool {`).
-        let Some((key, _)) = split_once_byte(pair, b'=') else {
+        let Ok((key, _)) = pair else {
             continue;
         };
         if key.is_empty() {

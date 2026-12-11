@@ -373,11 +373,7 @@ pub fn parse_multicast_locator(
     locator: &str,
 ) -> Result<ScoutingLocator<'_>, ScoutingLocatorRefusal<'_>> {
     use crate::group_locator::IFACE_KEY;
-    use crate::locator_grammar::{split_byte, split_once_byte};
-    // zenoh-pico's separators of a `key=value;...` span (`INT_STR_MAP_LIST_SEPARATOR`,
-    // `INT_STR_MAP_KEYVALUE_SEPARATOR`).
-    const PAIRS: u8 = b';';
-    const VALUE: u8 = b'=';
+    use crate::locator_grammar::pairs;
     // `UDP_CONFIG_TOUT_STR` and `UDP_CONFIG_JOIN_STR`.
     const TOUT_KEY: &str = "tout";
     const JOIN_KEY: &str = "join";
@@ -385,15 +381,16 @@ pub fn parse_multicast_locator(
     if parts.scheme != crate::endpoint::Scheme::Udp {
         return Err(ScoutingLocatorRefusal::NotAGroup);
     }
-    let pairs = |span| split_byte(span, PAIRS).filter(|pair: &&str| !pair.is_empty());
-    let key_of = |pair| split_once_byte(pair, VALUE).ok_or(ScoutingLocatorRefusal::NoValue(pair));
+    // zenoh-pico's separators of a `key=value;...` span (`INT_STR_MAP_LIST_SEPARATOR`,
+    // `INT_STR_MAP_KEYVALUE_SEPARATOR`) are the grammar's.
     // zenoh-pico's link reads no key of a locator's metadata.
     if let Some(pair) = pairs(parts.metadata).next() {
-        return Err(ScoutingLocatorRefusal::UnreadKey(key_of(pair)?.0));
+        let (key, _) = pair.map_err(ScoutingLocatorRefusal::NoValue)?;
+        return Err(ScoutingLocatorRefusal::UnreadKey(key));
     }
     let mut iface = None;
     for pair in pairs(parts.config) {
-        match key_of(pair)? {
+        match pair.map_err(ScoutingLocatorRefusal::NoValue)? {
             (IFACE_KEY, "") => return Err(ScoutingLocatorRefusal::NoInterface),
             (IFACE_KEY, name) => iface = Some(name),
             (TOUT_KEY | JOIN_KEY, _) => {}
