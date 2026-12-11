@@ -1394,6 +1394,19 @@
 "wz-capi-coop:tests::congestion:::21519900" = "wz-capi-coop|hook|tests::congestion::|"
 "wz-capi-coop:tests::congestion:::21519900 listen" = ""
 
+# The stalled links' tests in zenoh-pico's locks (`wz_send_lock`: `threads` and `listen`
+# without the default `face-send-places`), where one transmit lock holds every face: what a
+# publish's caller is answered beside a blocking one must hold there as in each face's place.
+"wz-capi-coop:tests::congestion::stalled_link:::c77c33c0" = "wz-capi-coop|hook|tests::congestion::stalled_link::|"
+"wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 -default" = ""
+"wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 key-matching-listener" = ""
+"wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 listen" = ""
+"wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 query" = ""
+"wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 queryable" = ""
+"wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 std" = ""
+"wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 threads" = ""
+"wz-capi-coop:tests::congestion::stalled_link:::c77c33c0 tx-held-wait" = ""
+
 # A publish that states a bounded retry (`admission-retry`), carried out where each face's legs
 # are sent apart (`listen` beside the default `threads`, `wz_face_places`): the retried
 # publishes of `tests::congestion::stalled_link::retried::`, and the retry a session carries
