@@ -2242,24 +2242,41 @@ pub(crate) fn derived_zid<T: AsRef<str>>(
     wire_zid(&zid)
 }
 
-/// One session the program steps; see the module doc.
+/// One session the program steps; see the module doc. Laid out as declared (`repr(C)`), so the
+/// state, which every hold of the session reads, lies at its start whatever its size: in the
+/// compiler's order it followed every field whose size is a multiple of a larger power of two, and
+/// its fields' reads took longer offsets in every function of the session.
+#[repr(C)]
 pub struct Session<
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks = wz_capi_port::PortCallbacks,
 > {
+    /// The session's state behind its one lock (`lock`). Every hold of it goes through here, and tells the
+    /// session's key arena, or its key budget, that the lock is held for as long as it is
+    /// ([`KeySpace::guard_by_owner_lock`](wz_session_core::key_arena::KeySpace::guard_by_owner_lock)):
+    /// the counts of the session's keys are touched only under this lock, so a key let go of after the
+    /// lock (a row taken out of a table and dropped outside it) fails a debug build at once instead of
+    /// racing a reader that holds the lock.
+    /// The state lies beside the lock and not in its cell, at a place its type alone fixes
+    /// ([`Self::state_place`]): the open writes it there, part by part, before the lock is made, and an
+    /// open refused meanwhile lets go of the parts it wrote with no lock to end.
+    ///
+    /// Reached through a hold of `lock` ([`CoreGuard`]), or through the only reference there is
+    /// ([`Self::dropping`]).
+    state: StateCell<Confined<EngineState<L, C, Abi>>>,
     /// The router over the session's faces and what drives it (`router`, `Self::route_faces`),
-    /// empty until it is made. Before `direct`: each face the router holds is a handle on a row of
-    /// `direct` (`router_role::CoopFace`), so the router, and every handle with it, is dropped
-    /// before the rows; and before `state`, whose wait the role's waker of the reader names
-    /// (`router_role::RouterRole`).
+    /// empty until it is made. Let go of by the session's drop before `direct`: each face the
+    /// router holds is a handle on a row of `direct` (`router_role::CoopFace`), so the router, and
+    /// every handle with it, goes before the rows; and before `state`, whose wait the role's waker
+    /// of the reader names (`router_role::RouterRole`).
     #[cfg(feature = "router")]
     router: std::sync::OnceLock<router_role::RouterRole<L, C, Abi>>,
     /// The session's faces as the read steps them, apart from the session's state, so that a
     /// callback a link's records reach takes the state while the link lends them
-    /// (`direct`). Before `state`: dropped first, as a link's session holds handles of the
-    /// state's cells.
-    direct: direct::DirectRows<L, C, Abi>,
+    /// (`direct`). Let go of by the session's drop, before `state`, as a link's session holds
+    /// handles of the state's cells.
+    direct: core::mem::ManuallyDrop<direct::DirectRows<L, C, Abi>>,
     /// The reading of the session's clock, in microseconds, its millisecond clock counts from: what
     /// a row's due word, in the links' milliseconds, is read on (`direct`'s
     /// `DirectFace::word_due_us`).
@@ -2269,15 +2286,170 @@ pub struct Session<
     /// and their links' due words', a read waits for in their place (`direct`'s `RowsTimers`).
     #[cfg(any(feature = "listen", feature = "group"))]
     timers: direct::RowsTimers,
+    /// The number of the last take of a publish that read which faces are up (`direct`'s
+    /// `next_put`).
+    #[cfg(wz_face_places)]
+    put_takes: AtomicU64,
+    /// The session's one wake (`EngineHalf::wake`), the one its reader's seat waits on, held here
+    /// off the session's lock: a thread that causes the session work off that lock (a group's send
+    /// that left the group due, `Session::group_sent`) rings it once it wrote the due, and so
+    /// does the stop of the read task. Let go of by the session's drop before `state`, which owns
+    /// the wake's handles (`SessionWake::waker`).
+    #[cfg(feature = "threads")]
+    reader_wake: Option<core::task::Waker>,
+    #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+    ways: FilterWays,
+    /// The put each write filter's plan prepared: kept by the take that finds the plan standing,
+    /// forgotten by every hold that writes the verdicts, and read by a bare put with nothing of
+    /// the session held but the place it is sent under (`Session::put_prepared`).
+    #[cfg(wz_prepared_puts)]
+    prepared: PreparedPuts,
+    /// Where a read task reads the faces on the kept set of its waits, the session's own due
+    /// (`direct::SessionDue`): one word as a face row's due is, which every hold writes as it lets
+    /// go and the read task reads with nothing of the session held.
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+    due: direct::SessionDue<L, C, Abi>,
+    /// The takes of the lock by the reader's seat (`seat::SeatMonitor::hold`), which no take
+    /// through [`Session::live`] counts: read by a test of what a message costs the session.
+    #[cfg(test)]
+    seat_holds: core::sync::atomic::AtomicUsize,
+    /// Where the lock was taken from, while a test asks ([`Session::note_lock_sites`]).
+    #[cfg(all(test, feature = "std"))]
+    sites: LockSites,
+    wait_before_drop_us: u64,
+    /// The count the name of each send that waits for room with nothing held is taken from
+    /// (`Self::chain_sender`).
+    chain_senders: AtomicU64,
+    /// The session's ingress rules (`CoopConfig::traffic_policy`), which judge each record a
+    /// face's peer sends before it is handed out: built once by the open and read with no take of
+    /// its lock, as `answers_link_interests` is. Empty for a session that states no policy, whose
+    /// records are not judged.
+    #[cfg(feature = "interceptors")]
+    ingress: ingress::IngressRules,
+    /// The session's judge of the samples it receives (`CoopConfig::sample_judge`), asked once for
+    /// each sample before any subscriber is handed it (`Self::call_pinned`): taken by the open and
+    /// read with no take of its lock, as `ingress` is.
+    #[cfg(feature = "sample-verdict")]
+    sample_judge: Option<SessionSampleJudge>,
+    /// The mark of who holds the session ([`Holder::mark`]): the place of the face a publish
+    /// holding it sends on now, or a holder that sends on no face ([`SendingOn`]): the face pico's profile drops a droppable publish on, as
+    /// against the session's other faces, which it is still sent to, and a session held by a read
+    /// step, a timer or the drive, which it waits for.
+    sending_on: AtomicU64,
+    /// The session's send lock (`SendHeld`), where the faces share one send place beside a read
+    /// task that steps them under the face's locks.
+    #[cfg(wz_send_lock)]
+    send_lock: wz_host_sync::in_place::Mutex<()>,
+    /// The droppable publishes that found the session held and were dropped on the faces its
+    /// holder waits on, owed to the session's other faces ([`HandedTable`]), in the order they
+    /// were handed. A build of the dial face alone owes a dropped publish to no face, and keeps
+    /// no queue; nor does one that sends a publish to each face on that face's own hold
+    /// (`direct`), where a leg dropped is dropped on its own face and the next face's leg tries
+    /// the session again.
+    #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+    handed: Mutex<HandedTable>,
+    /// Whether the program drives the session, which a session opened with
+    /// [`OpenUntil::DialBegun`] is, and how many writes it refused while no link was up since the
+    /// last take ([`Session::write_unlinked`]).
+    program_drive: ProgramDrive,
+    /// The seat of the session's one reader ([`seat`]): the read task's for its run, a program's
+    /// read's for one read, the open's for its handshake's turns. A read that finds it taken reads
+    /// nothing. Its mark lies in the session's state, under the session's lock (`EngineHalf::seat`).
+    seat: seat::ReaderSeat<ReaderOwn>,
+    /// The slots of the operations' plans, and the one wait object of the faces' writers
+    /// ([`plan::PlanRoom`]), reserved at the open by the session's `PLAN_SLOTS`.
+    #[cfg(wz_plans)]
+    plans: plan::PlanRoom,
+    /// The rows the reads that stepped them gave back since the reader that leads the session's
+    /// reads last read them, where reads run beside each other (`leader_seat`).
+    #[cfg(wz_leaders)]
+    returned: leader_seat::ReturnedRows,
+    /// The place of each face's claim, where a read that leads a pass holds the faces it claimed
+    /// until it gives them back (`direct::ClaimRoom`), reserved at the open.
+    #[cfg(wz_leaders)]
+    claim_room: direct::ClaimRoom<L, C, Abi>,
+    /// Which owner of the pool owns each face, and in which run of read tasks (`owners`).
+    #[cfg(wz_owners)]
+    owners: owners::Owners,
+    /// A clone of the session's clock, which shares its source: what a read that leads while the
+    /// dial role's row is lent reads its wait's end on with nothing of the session held
+    /// (`leader_seat`), where no due of the session's holds a clock to read.
+    #[cfg(all(wz_leaders, not(any(feature = "listen", feature = "group"))))]
+    lead_clock: C,
+    /// How many handed legs of each priority are held at most: as many as the session's queue
+    /// holds batches of that priority (`TxQueueConf::sizes`), which is as many as a face whose
+    /// queue were its own would take before a droppable message found no room on it.
+    #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+    handed_limits: HandedLimits,
+    /// The droppable publishes dropped before they reached a link: on the faces a held session
+    /// waits on, for want of room or by the profile's drop at once ([`Self::live_to_publish`]),
+    /// one each whatever the number of those faces. Charged to the transport's drops in
+    /// [`Self::transport_stats`], where a link's session charges its own.
+    #[cfg(feature = "transport-stats")]
+    unsent_drops: AtomicU64,
+    /// The messages dropped on receive because their first fragment found no buffer in the
+    /// session's pool of chain buffers (a best-effort message, or a reliable one on a link that
+    /// keeps no datagram to read on from): counted by the session and not by the face, so a drop
+    /// is still read after the face that made it is gone. Charged to the transport's received
+    /// drops in [`Self::transport_stats`].
+    #[cfg(feature = "transport-stats")]
+    reassembly_drops: AtomicU64,
+    /// What the session's reader owes a link it found no room on, past the Finals the rows hold:
+    /// the replies its callbacks made there and the Finals of the Requests refused for want of a
+    /// row (`owed`).
+    #[cfg(feature = "queryable")]
+    answers_owed: owed::OwedAnswers,
+    /// The Requests the session's reader read from a link it owes answers and keeps for their
+    /// dispatch once the link owes none (`parked`).
+    #[cfg(feature = "queryable")]
+    requests_kept: parked::KeptRequests,
+    /// How long what the reader owes a link waits for the link's room before it is settled by the
+    /// session's expiry policy: a blocking message's wait (`blocking_wait_us`).
+    #[cfg(feature = "queryable")]
+    owed_wait_us: u64,
+    /// The session's node clock, built by the open from [`CoopConfig::node_clock`], a disabled one
+    /// for a session that asked for none: in the engine's place, so the session's block counts it,
+    /// and borrowed by whatever stamps for the session through its hold ([`Self::node_clock`]),
+    /// which counts no holder of the clock.
+    #[cfg(feature = "node-clock")]
+    node_clock: wz_node_time::node_clock::PlacedNodeHlc,
+    /// The ids of what the session holds for the program and never names to a peer: its periodic
+    /// jobs. A space of their own, so they are not refused when the entity ids are spent.
+    #[cfg(feature = "ticker")]
+    next_local: AtomicU64,
+    #[cfg(feature = "threads")]
+    reader: Mutex<Option<ReadTask>>,
+    /// The run of read tasks, one past each stop: a read task steps the session while the run is
+    /// the one it was started in, so a stop needs no word made for it (`ReaderBody`).
+    #[cfg(feature = "threads")]
+    reader_run: crate::atomic::AtomicUsize,
+    /// The threads handing deliveries out for this engine now, and the callbacks each runs
+    /// ([`Deliveries`]): a callback that steps its session again from one of them queues what it
+    /// delivers for the outer delivery, and the session's own put or get tells a callback it can
+    /// call at once from one the asking thread is inside of.
+    deliveries: Deliveries,
+    /// The subscribers' rows of the session's tables as a Push's read finds them with nothing of
+    /// the session held (`published`): declared after the state, whose tables tell them, so they
+    /// outlive the tables.
+    #[cfg(wz_pushes_apart)]
+    published: published::PublishedRows<CoopSubscriber<Abi>>,
+    /// How often the subscribers' rows of the session's tables and their key gate moved, which a
+    /// run of one publisher's Pushes stands on (`repeats`): declared after the state, whose tables
+    /// move it, so it outlives the tables.
+    #[cfg(wz_push_runs)]
+    rows_moved: repeats::RowsMoved,
+    /// The takes of the session's locks on a message's paths, which the tests count.
+    #[cfg(test)]
+    pub(crate) takes: Takes,
+    /// The row of the process's table the engine is reached through without being held
+    /// ([`EngineHandle`]), taken out at the session's close.
+    #[cfg(any(feature = "engine-rows", test))]
+    reach: ReachEngine<Self>,
     /// The word of the thread that keeps the faces' send places across its calls (`direct`'s
     /// `keep_transmit`), `0` while none does: claimed before a place is tried, so two takes
     /// never interleave.
     #[cfg(wz_transmit_hold)]
     transmit_holder: crate::atomic::AtomicUsize,
-    /// The number of the last take of a publish that read which faces are up (`direct`'s
-    /// `next_put`).
-    #[cfg(wz_face_places)]
-    put_takes: AtomicU64,
     /// How many times a send reached a group's send part through its row's send place
     /// (`direct`'s `FaceTx::tell_group`), which the tests count.
     #[cfg(all(
@@ -2287,6 +2459,55 @@ pub struct Session<
         feature = "threads"
     ))]
     groups_told: core::sync::atomic::AtomicUsize,
+    /// The waits for room of the faces that are up, asked by a publish that may be dropped while
+    /// another holds the session ([`Self::live_to_publish`]), how long it waits
+    /// (`congestion_control/drop/wait_before_drop`), and whether the queue profile has it ask at
+    /// all (`TxQueueConf::held_drop`). A handle of the rooms `state` owns, dropped after it.
+    rooms: PlacedRef<LinkRooms<L::Waits>>,
+    /// The puts a write filter held back because no peer declared what it counts, which the
+    /// caller is answered `Z_OK` for and which reach no link (`Self::count_held_back`).
+    held_back_puts: core::sync::atomic::AtomicUsize,
+    /// The rows taken out of their tables whose drop has not ended: each walk ends its own calls
+    /// and lets their rows go itself, so no row is marked and only the drops under way are
+    /// counted, for an undeclaration after the close (`Self::undeclare_row`).
+    releases: RowReleases,
+    /// The queries waiting for their callbacks and the Finals held for them (`query`).
+    #[cfg(feature = "queryable")]
+    plane: PlacedRef<QueryPlane<Abi>>,
+    /// What the session's watchers of its faces are owed, and who they are (`connectivity`).
+    #[cfg(feature = "connectivity")]
+    faces: PlacedRef<FacePlane>,
+    /// The program's watches of what the peers declare and what is owed to them, which the
+    /// session's state owns and the registry's observers stage (`decl_watch`).
+    #[cfg(any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
+    decl_watches: PlacedRef<DeclWatches<Abi::DeclWatch>>,
+    /// The pool a test gave the session (`Session::use_pool`), null for the process's.
+    #[cfg(all(test, wz_owners))]
+    test_pool: core::sync::atomic::AtomicPtr<owners::OwnerPool>,
+    /// The longest key a row of the session holds, its `MAX_KEYEXPR_BYTES` as the open resolved
+    /// it, kept apart from the state so a declaration refuses a longer key without the lock.
+    longest_key: wz_session_core::limit_binding::Quota,
+    /// The bytes the open reserved for the session's arena ([`Self::arena_bytes`]).
+    #[cfg(not(wz_on_use))]
+    arena_bytes: usize,
+    /// Beside the lock, the verdict of each of the session's write filters, and (`ways`) where a
+    /// dropped put is handed to the next holder each filter's plain way, which every hold that moved
+    /// what they are read off writes as it lets go (`Declarations::publish_verdicts`) and every put reads
+    /// with nothing of it held (`Session::way_of`).
+    verdicts: FilterVerdicts,
+    /// The condition paired with the session's lock: a reader that must read waits on it for the
+    /// reader's seat (`seat::SeatMonitor`), and the hold that frees the seat, or ends what the
+    /// reader waits for, tells it before the lock is let go.
+    #[cfg(feature = "threads")]
+    changed: os::monitor::Condvar,
+    lock: SessionMutex<()>,
+    /// Notified, under the reader's lock, when a read task of the program's thread is withdrawn or
+    /// its run returns: what a stop of such a task waits on, as it joins the library's thread.
+    #[cfg(feature = "threads")]
+    reader_ended: os::Condvar,
     /// Whether the session's config names a group, each joined at the open or the open refused
     /// (`Groups::join_groups`): a session that joined none writes a put on no group's row and
     /// steps no group at a read, so in a build with groups it costs what it costs in one without.
@@ -2311,66 +2532,7 @@ pub struct Session<
     /// it not once; written before the step reads which faces are up, under that lock, so a link
     /// either is among them or is brought up after the write and reads it.
     batching: AtomicBool,
-    /// The session's one wake (`EngineHalf::wake`), the one its reader's seat waits on, held here
-    /// off the session's lock: a thread that causes the session work off that lock (a group's send
-    /// that left the group due, `Session::group_sent`) rings it once it wrote the due, and so
-    /// does the stop of the read task. Declared before `state`, which owns the wake's handles, so
-    /// this clone of its waker is let go of first (`SessionWake::waker`).
-    #[cfg(feature = "threads")]
-    reader_wake: Option<core::task::Waker>,
-    /// The session's state behind its one lock (`lock`). Every hold of it goes through here, and tells the
-    /// session's key arena, or its key budget, that the lock is held for as long as it is
-    /// ([`KeySpace::guard_by_owner_lock`](wz_session_core::key_arena::KeySpace::guard_by_owner_lock)):
-    /// the counts of the session's keys are touched only under this lock, so a key let go of after the
-    /// lock (a row taken out of a table and dropped outside it) fails a debug build at once instead of
-    /// racing a reader that holds the lock.
-    /// The state lies beside the lock and not in its cell, at a place its type alone fixes
-    /// ([`Self::state_place`]): the open writes it there, part by part, before the lock is made, and an
-    /// open refused meanwhile lets go of the parts it wrote with no lock to end.
-    ///
-    /// Reached through a hold of `lock` ([`CoreGuard`]), or through the only reference there is
-    /// ([`Self::dropping`]).
-    state: StateCell<Confined<EngineState<L, C, Abi>>>,
-    lock: SessionMutex<()>,
-    /// The condition paired with the session's lock: a reader that must read waits on it for the
-    /// reader's seat (`seat::SeatMonitor`), and the hold that frees the seat, or ends what the
-    /// reader waits for, tells it before the lock is let go.
-    #[cfg(feature = "threads")]
-    changed: os::monitor::Condvar,
-    /// Beside the lock, the verdict of each of the session's write filters, and (`ways`) where a
-    /// dropped put is handed to the next holder each filter's plain way, which every hold that moved
-    /// what they are read off writes as it lets go (`Declarations::publish_verdicts`) and every put reads
-    /// with nothing of it held (`Session::way_of`).
-    verdicts: FilterVerdicts,
-    #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-    ways: FilterWays,
-    /// The put each write filter's plan prepared: kept by the take that finds the plan standing,
-    /// forgotten by every hold that writes the verdicts, and read by a bare put with nothing of
-    /// the session held but the place it is sent under (`Session::put_prepared`).
-    #[cfg(wz_prepared_puts)]
-    prepared: PreparedPuts,
-    /// Where a read task reads the faces on the kept set of its waits, the session's own due
-    /// (`direct::SessionDue`): one word as a face row's due is, which every hold writes as it lets
-    /// go and the read task reads with nothing of the session held.
-    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    due: direct::SessionDue<L, C, Abi>,
-    /// The takes of the lock by the reader's seat (`seat::SeatMonitor::hold`), which no take
-    /// through [`Session::live`] counts: read by a test of what a message costs the session.
-    #[cfg(test)]
-    seat_holds: core::sync::atomic::AtomicUsize,
-    /// Where the lock was taken from, while a test asks ([`Session::note_lock_sites`]).
-    #[cfg(all(test, feature = "std"))]
-    sites: LockSites,
-    /// The waits for room of the faces that are up, asked by a publish that may be dropped while
-    /// another holds the session ([`Self::live_to_publish`]), how long it waits
-    /// (`congestion_control/drop/wait_before_drop`), and whether the queue profile has it ask at
-    /// all (`TxQueueConf::held_drop`). A handle of the rooms `state` owns, dropped after it.
-    rooms: PlacedRef<LinkRooms<L::Waits>>,
-    wait_before_drop_us: u64,
     held_drop: HeldDrop,
-    /// The count the name of each send that waits for room with nothing held is taken from
-    /// (`Self::chain_sender`).
-    chain_senders: AtomicU64,
     /// Whether the session's own put reaches its own subscribers, as the `local-subscriber` policy
     /// it opened under says: read with no take of its lock, so a put of a session whose policy is
     /// off, as upstream's, takes the lock no more often than in a build without the delivery.
@@ -2385,17 +2547,6 @@ pub struct Session<
     /// off drops an Interest with the session not taken, as a build without the answer does.
     #[cfg(feature = "interest-answer")]
     answers_link_interests: bool,
-    /// The session's ingress rules (`CoopConfig::traffic_policy`), which judge each record a
-    /// face's peer sends before it is handed out: built once by the open and read with no take of
-    /// its lock, as `answers_link_interests` is. Empty for a session that states no policy, whose
-    /// records are not judged.
-    #[cfg(feature = "interceptors")]
-    ingress: ingress::IngressRules,
-    /// The session's judge of the samples it receives (`CoopConfig::sample_judge`), asked once for
-    /// each sample before any subscriber is handed it (`Self::call_pinned`): taken by the open and
-    /// read with no take of its lock, as `ingress` is.
-    #[cfg(feature = "sample-verdict")]
-    sample_judge: Option<SessionSampleJudge>,
     /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).
     #[cfg(any(feature = "query", feature = "queryable"))]
     reply_keys: ReplyKeyDialect,
@@ -2403,23 +2554,6 @@ pub struct Session<
     /// ([`CoopConfig::wire_dialect`]).
     #[cfg(feature = "query")]
     wire_dialect: WireDialect,
-    /// The mark of who holds the session ([`Holder::mark`]): the place of the face a publish
-    /// holding it sends on now, or a holder that sends on no face ([`SendingOn`]): the face pico's profile drops a droppable publish on, as
-    /// against the session's other faces, which it is still sent to, and a session held by a read
-    /// step, a timer or the drive, which it waits for.
-    sending_on: AtomicU64,
-    /// The session's send lock (`SendHeld`), where the faces share one send place beside a read
-    /// task that steps them under the face's locks.
-    #[cfg(wz_send_lock)]
-    send_lock: wz_host_sync::in_place::Mutex<()>,
-    /// The droppable publishes that found the session held and were dropped on the faces its
-    /// holder waits on, owed to the session's other faces ([`HandedTable`]), in the order they
-    /// were handed. A build of the dial face alone owes a dropped publish to no face, and keeps
-    /// no queue; nor does one that sends a publish to each face on that face's own hold
-    /// (`direct`), where a leg dropped is dropped on its own face and the next face's leg tries
-    /// the session again.
-    #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-    handed: Mutex<HandedTable>,
     /// Whether `handed` holds a leg, written under its lock: a publish that reads it clear takes
     /// no lock for the queue, which is otherwise two lock round trips on every put of a stream for
     /// what is almost always nothing. A publish that reads it stale leaves the leg to the next
@@ -2427,33 +2561,10 @@ pub struct Session<
     /// read, which looks at it as its pass ends ([`Self::send_handed_owed`]).
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     owed: AtomicBool,
-    /// Whether the program drives the session, which a session opened with
-    /// [`OpenUntil::DialBegun`] is, and how many writes it refused while no link was up since the
-    /// last take ([`Session::write_unlinked`]).
-    program_drive: ProgramDrive,
-    /// The seat of the session's one reader ([`seat`]): the read task's for its run, a program's
-    /// read's for one read, the open's for its handshake's turns. A read that finds it taken reads
-    /// nothing. Its mark lies in the session's state, under the session's lock (`EngineHalf::seat`).
-    seat: seat::ReaderSeat<ReaderOwn>,
     /// Whether the session has one reader though its reads may lead and follow each other: its
     /// `concurrent-reads` policy is off (`seat::SoleRead`). Read with no take of its lock.
     #[cfg(wz_leaders)]
     sole_reader: bool,
-    /// The slots of the operations' plans, and the one wait object of the faces' writers
-    /// ([`plan::PlanRoom`]), reserved at the open by the session's `PLAN_SLOTS`.
-    #[cfg(wz_plans)]
-    plans: plan::PlanRoom,
-    /// The rows the reads that stepped them gave back since the reader that leads the session's
-    /// reads last read them, where reads run beside each other (`leader_seat`).
-    #[cfg(wz_leaders)]
-    returned: leader_seat::ReturnedRows,
-    /// The place of each face's claim, where a read that leads a pass holds the faces it claimed
-    /// until it gives them back (`direct::ClaimRoom`), reserved at the open.
-    #[cfg(wz_leaders)]
-    claim_room: direct::ClaimRoom<L, C, Abi>,
-    /// Which owner of the pool owns each face, and in which run of read tasks (`owners`).
-    #[cfg(wz_owners)]
-    owners: owners::Owners,
     /// Whether threads of the library's read team past its first come to the reader's seat beside
     /// it (`Session::team_follows`): set by a start that made such a team, cleared by its
     /// stop. A team whose threads own faces (`owners`), a read of the program's and a read with
@@ -2464,75 +2575,7 @@ pub struct Session<
         any(feature = "listen", feature = "group")
     ))]
     followers: AtomicBool,
-    /// The pool a test gave the session (`Session::use_pool`), null for the process's.
-    #[cfg(all(test, wz_owners))]
-    test_pool: core::sync::atomic::AtomicPtr<owners::OwnerPool>,
-    /// A clone of the session's clock, which shares its source: what a read that leads while the
-    /// dial role's row is lent reads its wait's end on with nothing of the session held
-    /// (`leader_seat`), where no due of the session's holds a clock to read.
-    #[cfg(all(wz_leaders, not(any(feature = "listen", feature = "group"))))]
-    lead_clock: C,
-    /// How many handed legs of each priority are held at most: as many as the session's queue
-    /// holds batches of that priority (`TxQueueConf::sizes`), which is as many as a face whose
-    /// queue were its own would take before a droppable message found no room on it.
-    #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-    handed_limits: HandedLimits,
-    /// The droppable publishes dropped before they reached a link: on the faces a held session
-    /// waits on, for want of room or by the profile's drop at once ([`Self::live_to_publish`]),
-    /// one each whatever the number of those faces. Charged to the transport's drops in
-    /// [`Self::transport_stats`], where a link's session charges its own.
-    #[cfg(feature = "transport-stats")]
-    unsent_drops: AtomicU64,
-    /// The messages dropped on receive because their first fragment found no buffer in the
-    /// session's pool of chain buffers (a best-effort message, or a reliable one on a link that
-    /// keeps no datagram to read on from): counted by the session and not by the face, so a drop
-    /// is still read after the face that made it is gone. Charged to the transport's received
-    /// drops in [`Self::transport_stats`].
-    #[cfg(feature = "transport-stats")]
-    reassembly_drops: AtomicU64,
-    /// The puts a write filter held back because no peer declared what it counts, which the
-    /// caller is answered `Z_OK` for and which reach no link (`Self::count_held_back`).
-    held_back_puts: core::sync::atomic::AtomicUsize,
-    /// The rows taken out of their tables whose drop has not ended: each walk ends its own calls
-    /// and lets their rows go itself, so no row is marked and only the drops under way are
-    /// counted, for an undeclaration after the close (`Self::undeclare_row`).
-    releases: RowReleases,
-    /// The queries waiting for their callbacks and the Finals held for them (`query`).
-    #[cfg(feature = "queryable")]
-    plane: PlacedRef<QueryPlane<Abi>>,
-    /// What the session's reader owes a link it found no room on, past the Finals the rows hold:
-    /// the replies its callbacks made there and the Finals of the Requests refused for want of a
-    /// row (`owed`).
-    #[cfg(feature = "queryable")]
-    answers_owed: owed::OwedAnswers,
-    /// The Requests the session's reader read from a link it owes answers and keeps for their
-    /// dispatch once the link owes none (`parked`).
-    #[cfg(feature = "queryable")]
-    requests_kept: parked::KeptRequests,
-    /// How long what the reader owes a link waits for the link's room before it is settled by the
-    /// session's expiry policy: a blocking message's wait (`blocking_wait_us`).
-    #[cfg(feature = "queryable")]
-    owed_wait_us: u64,
-    /// What the session's watchers of its faces are owed, and who they are (`connectivity`).
-    #[cfg(feature = "connectivity")]
-    faces: PlacedRef<FacePlane>,
-    /// The program's watches of what the peers declare and what is owed to them, which the
-    /// session's state owns and the registry's observers stage (`decl_watch`).
-    #[cfg(any(
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
-    ))]
-    decl_watches: PlacedRef<DeclWatches<Abi::DeclWatch>>,
     zid: SessionZid,
-    /// The session's node clock, built by the open from [`CoopConfig::node_clock`], a disabled one
-    /// for a session that asked for none: in the engine's place, so the session's block counts it,
-    /// and borrowed by whatever stamps for the session through its hold ([`Self::node_clock`]),
-    /// which counts no holder of the clock.
-    #[cfg(feature = "node-clock")]
-    node_clock: wz_node_time::node_clock::PlacedNodeHlc,
-    /// The longest key a row of the session holds, its `MAX_KEYEXPR_BYTES` as the open resolved
-    /// it, kept apart from the state so a declaration refuses a longer key without the lock.
-    longest_key: wz_session_core::limit_binding::Quota,
     closed: AtomicBool,
     /// Whether the program's close has begun: a declaration or a get made from then on is refused
     /// as one on a closed session, while the close may still wait for the read task to stop
@@ -2547,45 +2590,6 @@ pub struct Session<
     /// ([`Self::hold_links_to_start`]). Set by the ABI on an engine it made with its links held
     /// back before the session is handed out, and taken by what opens them.
     links_held: AtomicU8,
-    /// The ids of what the session holds for the program and never names to a peer: its periodic
-    /// jobs. A space of their own, so they are not refused when the entity ids are spent.
-    #[cfg(feature = "ticker")]
-    next_local: AtomicU64,
-    #[cfg(feature = "threads")]
-    reader: Mutex<Option<ReadTask>>,
-    /// The run of read tasks, one past each stop: a read task steps the session while the run is
-    /// the one it was started in, so a stop needs no word made for it (`ReaderBody`).
-    #[cfg(feature = "threads")]
-    reader_run: crate::atomic::AtomicUsize,
-    /// Notified, under the reader's lock, when a read task of the program's thread is withdrawn or
-    /// its run returns: what a stop of such a task waits on, as it joins the library's thread.
-    #[cfg(feature = "threads")]
-    reader_ended: os::Condvar,
-    /// The threads handing deliveries out for this engine now, and the callbacks each runs
-    /// ([`Deliveries`]): a callback that steps its session again from one of them queues what it
-    /// delivers for the outer delivery, and the session's own put or get tells a callback it can
-    /// call at once from one the asking thread is inside of.
-    deliveries: Deliveries,
-    /// The subscribers' rows of the session's tables as a Push's read finds them with nothing of
-    /// the session held (`published`): declared after the state, whose tables tell them, so they
-    /// outlive the tables.
-    #[cfg(wz_pushes_apart)]
-    published: published::PublishedRows<CoopSubscriber<Abi>>,
-    /// How often the subscribers' rows of the session's tables and their key gate moved, which a
-    /// run of one publisher's Pushes stands on (`repeats`): declared after the state, whose tables
-    /// move it, so it outlives the tables.
-    #[cfg(wz_push_runs)]
-    rows_moved: repeats::RowsMoved,
-    /// The bytes the open reserved for the session's arena ([`Self::arena_bytes`]).
-    #[cfg(not(wz_on_use))]
-    arena_bytes: usize,
-    /// The takes of the session's locks on a message's paths, which the tests count.
-    #[cfg(test)]
-    pub(crate) takes: Takes,
-    /// The row of the process's table the engine is reached through without being held
-    /// ([`EngineHandle`]), taken out at the session's close.
-    #[cfg(any(feature = "engine-rows", test))]
-    reach: ReachEngine<Self>,
 }
 
 /// What the session's one reader owns while it reads ([`seat::ReaderSeat`]): the buffer its waits
@@ -3427,6 +3431,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// # Safety
     /// `at` is the place of a `Self`, aligned for it; none of it need be written.
     unsafe fn state_place(at: NonNull<Self>) -> NonNull<EngineState<L, C, Abi>> {
+        // Every open reaches here, so a build whose session's state no longer leads it is refused.
+        const {
+            assert!(
+                core::mem::offset_of!(Self, state) == 0,
+                "the session's state lies at its start"
+            )
+        };
         // SAFETY: the caller's: the field's place lies inside `at`, so it is not null, and no
         // reference to the unwritten state is made.
         unsafe {
@@ -15471,8 +15482,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // the waker (`wz_node_time::time_base::MoveWatch`).
             moves.watch(unsafe { wake.waker() });
         }
-        // SAFETY: `Session::reader_wake` is declared before the engine's state, which holds
-        // the wake, so it is let go of first.
+        // SAFETY: `Session::reader_wake` is let go of by the session's drop before the engine's
+        // state, which holds the wake.
         #[cfg(feature = "threads")]
         let reader_wake = core
             .engine
@@ -15510,7 +15521,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "router")]
             addr_of_mut!((*at).router).write(std::sync::OnceLock::new());
             direct::init_face_rows(
-                NonNull::new_unchecked(addr_of_mut!((*at).direct)),
+                NonNull::new_unchecked(addr_of_mut!((*at).direct))
+                    .cast::<direct::DirectRows<L, C, Abi>>(),
                 #[cfg(all(
                     not(any(feature = "listen", feature = "group")),
                     feature = "reassembly-router"
@@ -27177,6 +27189,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // of its own tasks, say): each goes here, before the state's fields, what its tasks borrow
         // among them, as the set's last handle would drop them.
         self.dropping().engine.local.drop_tasks();
+        // What holds handles of the state goes before it, which the fields' own drop reaches
+        // first: the router, whose faces are handles on the rows; the rows; the reader's waker.
+        #[cfg(feature = "router")]
+        drop(self.router.take());
+        // SAFETY: the rows are let go of once, here, and nothing reads them after.
+        unsafe { core::mem::ManuallyDrop::drop(&mut self.direct) };
+        #[cfg(feature = "threads")]
+        drop(self.reader_wake.take());
     }
 }
 

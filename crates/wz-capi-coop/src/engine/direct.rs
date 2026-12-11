@@ -2183,7 +2183,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     fn parts(&mut self) -> (&mut EngineState<L, C, Abi>, Legs<'_, C, L, Abi>) {
         let Self { engine, slot, held } = self;
         let (core, tx) = held.parts();
-        (core, Legs::planned(tx, Draft::new(slot, &engine.direct)))
+        (core, Legs::planned(tx, Draft::new(slot, &*engine.direct)))
     }
 }
 
