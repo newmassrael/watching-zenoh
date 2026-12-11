@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The transfer endpoint form also builds the refusal slot module it now uses.
+'''
+changes = '''
+- fix(capi-pico): Build the refusal slot for the transfer endpoint.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
