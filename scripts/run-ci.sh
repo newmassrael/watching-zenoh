@@ -23016,6 +23016,20 @@ PY
             -- --ignored --test-threads=1
     fi
 
+    # A group member on the cooperative engine whose socket stays full cuts its chain with the drop
+    # marker, and zenohd, reading the group behind a veth a slow qdisc shapes, drops that chain and
+    # delivers the next. Two tests: the group reader's own calibration and the witness. Needs
+    # zenohd, `tc`, and a namespace, which each test builds in a network fixture of its own.
+    if [[ ! -x "$m_zenohd" ]]; then
+        _runci_leg zenohd.group-cut -- _zenohd_fixture_lacks "zenohd ($m_zenohd)"
+    else
+        wz_test_args wz-integration-tests wz_group_cut_marker_netns_zenohd_interop
+        _runci_leg group-cut-marker-vs-zenohd -- _runci_guarded_test "M group cut marker vs zenohd" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" \
+            -- --ignored --test-threads=1
+    fi
+
     # One process, two sessions of different transport modes at once (AP): a
     # client session dialled to zenohd answers its queries while a peer session
     # joined to the group receives its samples, both drive loops alive to the

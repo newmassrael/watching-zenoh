@@ -161,6 +161,15 @@ fn group_cut_tap_entry_of_the_zenohd_leg() {
         std::process::exit(0);
     }
 
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(group_cut_tap_entry_of_the_zenohd_leg),
+        &[],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
+
     // CALIBRATION: a fragment that carries the drop marker and one that does not, looped back on
     // `lo`: one fragment of each must be counted, and only the first as marked.
     const CALIBRATION_GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 73, 41);
@@ -243,12 +252,11 @@ fn tap_result(reader: std::process::Child) -> TapCount {
 }
 
 /// The send buffer a socket of this host is given, in bytes: what the cut value is sized past.
+/// Asked of a socket: the `net.core` sysctl that states it is not in a network namespace's own.
 fn send_buffer_bytes() -> usize {
-    std::fs::read_to_string("/proc/sys/net/core/wmem_default")
-        .expect("read net.core.wmem_default")
-        .trim()
-        .parse()
-        .expect("net.core.wmem_default is a number")
+    Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))
+        .and_then(|socket| socket.send_buffer_size())
+        .expect("the send buffer of a new socket")
 }
 
 /// A session of the zenoh API on the cooperative engine opened on `config`.
@@ -273,8 +281,16 @@ fn held_within(stall: Duration, what: impl Fn() -> bool) -> bool {
 // wz-proves: transport-fragmentation wz->zenohd
 #[test]
 #[ignore = "binary-dep multicast e2e (zenohd and a group reader inside a network namespace \
-            behind a shaped veth, sudo or the netns sandbox); Layer M runs via --ignored"]
+            behind a shaped veth, in a stack of its own); Layer M runs via --ignored"]
 fn zenohd_drops_the_chain_a_full_group_socket_cut() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(zenohd_drops_the_chain_a_full_group_socket_cut),
+        &[wz_codegen_build::ZENOHD_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let zenohd = zenohd_binary();
     // The cut value fills the socket several times over, and the qdisc holds all of it, so the
     // socket is what refuses and the qdisc drops nothing.
