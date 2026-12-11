@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The analyzer reads each transfer as one row: what its messages said, and what wz judges of them.
+'''
+changes = '''
+- feat(capture): Say what became of each described transfer.
+- feat(wz-capi-dissect): List the transfers of a capture or a handle.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
