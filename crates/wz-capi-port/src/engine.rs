@@ -11,7 +11,7 @@
 //! nothing else (`docs/capi-pico-on-coop-engine.md`, decision D1).
 //!
 //! The queryable joined when the cooperative engine answered queries, the get (over
-//! session-core's `QueryOptions`) when it asked them, and the liveliness token and subscriber
+//! session-core's `QueryAsk`) when it asked them, and the liveliness token and subscriber
 //! when it held and heard them, the liveliness get when it asked for the ones alive, and the
 //! faces (the snapshot of each and the watch of their coming and going) when a connectivity
 //! plane and an admin space read them; a capability no second engine has yet (scouting, the
@@ -29,7 +29,7 @@ use wz_session_core::key_gate::EntityKind;
 use wz_session_core::link_restriction::{LinkRestriction, LinkSlot};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
-use wz_session_core::query_options::QueryOptionsOf;
+use wz_session_core::query_parts::QueryAsk;
 use wz_session_core::query_sink::{QueryAnswer, ReplyError, ReplyOut};
 use wz_session_core::reply_sink::DeadlineTold;
 use wz_session_core::sample::TimestampHint;
@@ -170,21 +170,21 @@ pub trait Tickers: Send + Sync {
 /// it asks on, how the wire names it, and the get's kind as data. Built by the door that asks it
 /// and carried whole by every engine's one issue of a get.
 #[derive(Clone, Copy)]
-pub struct GetAsk<'a, 'o> {
+pub struct GetAsk<'a> {
     /// The key expression asked on.
     pub keyexpr: &'a str,
     /// How the wire names `keyexpr`.
     pub wire: &'a WireKey,
     /// What kind of get it is, and what that kind is asked with.
-    pub of: GetOf<'a, 'o>,
+    pub of: GetOf<'a>,
 }
 
 /// The kind of a get ([`GetAsk`]), with what it is asked with.
 #[derive(Clone, Copy)]
-pub enum GetOf<'a, 'o> {
-    /// A query, by its options: the selector's parameters, the target, the consolidation, the
-    /// destination and the timeout.
-    Query(&'a QueryOptionsOf<'o>),
+pub enum GetOf<'a> {
+    /// A query, by what it asks: the selector's parameters, the target, the consolidation, the
+    /// destination and the timeout, written once by the door and read where they lie.
+    Query(&'a QueryAsk<'a>),
     /// The liveliness tokens alive on the key, each reply a token's declaration under the token's
     /// key.
     Tokens {
@@ -773,7 +773,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// larger than the session sends.
     fn get(
         &self,
-        ask: GetAsk<'_, '_>,
+        ask: GetAsk<'_>,
         token: Option<TokenRef>,
         callback: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Reply,
     ) -> Result<usize, Refusal> {
@@ -789,7 +789,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     fn get_through_filter(
         &self,
         filter: FilterId,
-        ask: GetAsk<'_, '_>,
+        ask: GetAsk<'_>,
         token: Option<TokenRef>,
         callback: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Reply,
     ) -> Result<usize, Refusal> {
@@ -820,21 +820,21 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// [`Self::get`] of a query whose VALUE is a buffer of shared memory some owner of a
     /// segment holds, as upstream's `get(..).payload(shm_buf)`: a peer that negotiated shared
     /// memory is sent the buffer's descriptor, any other its bytes, and a queryable of this
-    /// session is handed the buffer. The value is `value` under the encoding `opts` name, and not
-    /// `opts`' payload. The provided answer asks with the bytes, which is right for an engine with
+    /// session is handed the buffer. The value is `value` under the encoding `query` states, and not
+    /// its payload. The provided answer asks with the bytes, which is right for an engine with
     /// no shared memory, and is what [`Self::publish_shm_on_wire_all`]'s is for a publication.
     #[cfg(feature = "transport-shm")]
     fn get_shm_on_wire(
         &self,
         keyexpr: &str,
         wire: &WireKey,
-        opts: &QueryOptionsOf<'_>,
+        query: &QueryAsk<'_>,
         value: wz_session_core::extshm::ShmSendHandle,
         token: Option<TokenRef>,
         callback: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Reply,
     ) -> Result<usize, Refusal> {
-        let opts = opts.clone().with_payload_lent(value.bytes());
-        let of = GetOf::Query(&opts);
+        let query = query.with_payload(value.bytes());
+        let of = GetOf::Query(&query);
         self.get(GetAsk { keyexpr, wire, of }, token, callback)
     }
 
@@ -843,7 +843,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// is issued and `callback` is dropped.
     fn get_on_link_set(
         &self,
-        ask: GetAsk<'_, '_>,
+        ask: GetAsk<'_>,
         links: LinkRestriction,
         token: Option<TokenRef>,
         callback: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Reply,
@@ -1160,14 +1160,6 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// the session reserves one at its open. `None`, the provided answer, from an engine whose
     /// sessions keep none, whose caches keep their samples on the heap.
     fn cache_chunks(&self) -> Option<&dyn CacheChunks> {
-        None
-    }
-
-    /// The listener rows the session holds for an extension's listeners (the advanced subscriber's
-    /// sample-miss listeners), which the session lets go of with itself. `None`, the provided
-    /// answer, from an engine built without them, whose ABI declares no such listener.
-    #[cfg(feature = "ext-listeners")]
-    fn ext_listeners(&self) -> Option<&wz_session_core::ext_listeners::ExtListenerRows> {
         None
     }
 

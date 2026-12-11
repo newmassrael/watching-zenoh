@@ -7607,7 +7607,7 @@ mod tests {
             wz_capi_port::GetAsk {
                 keyexpr: "demo/close/kept",
                 wire: &wz_capi_port::WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(&opts),
+                of: wz_capi_port::GetOf::Query(&opts.ask()),
             },
             None,
             callback,
@@ -7688,7 +7688,7 @@ mod tests {
                 wz_capi_port::GetAsk {
                     keyexpr: "demo/bound/kept",
                     wire: &wz_capi_port::WireKey::literal(),
-                    of: wz_capi_port::GetOf::Query(&opts),
+                    of: wz_capi_port::GetOf::Query(&opts.ask()),
                 },
                 None,
                 callback,
@@ -7792,7 +7792,7 @@ mod tests {
                 wz_capi_port::GetAsk {
                     keyexpr: "demo/unbound",
                     wire: &wz_capi_port::WireKey::literal(),
-                    of: wz_capi_port::GetOf::Query(&opts),
+                    of: wz_capi_port::GetOf::Query(&opts.ask()),
                 },
                 None,
                 wz_capi_port::ReplyCallback::shared(|_| {}),
@@ -7898,7 +7898,7 @@ mod tests {
                     wz_capi_port::GetAsk {
                         keyexpr: "demo/close/g",
                         wire: &wz_capi_port::WireKey::literal(),
-                        of: wz_capi_port::GetOf::Query(opts),
+                        of: wz_capi_port::GetOf::Query(&opts.ask()),
                     },
                     None,
                     callback,

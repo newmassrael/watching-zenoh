@@ -556,15 +556,7 @@
         "advanced-subscriber-receive",
         "advanced-subscriber-history"
       ]
-    },
-    "advanced-miss-self-retract": {
-      "families": [
-        "behaviours-advanced-put",
-        "behaviours-advanced-receive",
-        "behaviours-advanced-history"
-      ]
-    },
-    "advanced-node-clock": {
+    },    "advanced-node-clock": {
       "families": [
         "behaviours-advanced-put",
         "behaviours-advanced-receive",

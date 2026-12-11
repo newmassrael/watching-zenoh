@@ -179,6 +179,76 @@ pub(crate) fn declare_filtered(
     })
 }
 
+/// What a filtered entity's door asks of its filter beside its key: the plane it counts, where
+/// the entity sends, the schema of the encoding it is declared with and the one node it is
+/// addressed to (`None` for every node), each read off the door's options before the session is.
+pub(crate) struct FilteredAsk<'s> {
+    pub(crate) plane: FilterPlane,
+    pub(crate) destination: wz_session_core::locality::Locality,
+    pub(crate) schema: Option<&'s [u8]>,
+    pub(crate) node: Option<wz_session_core::session_zid::SessionZid>,
+}
+
+/// A filtered entity its door declared ([`declare_door_filtered`]): the session it lies in, the
+/// key the door read, the set of links its writes are limited to, and its filter as
+/// [`declare_filtered`] left it.
+pub(crate) struct DoorFiltered<'a> {
+    /// The session's handle, whose policy a publisher reads what its doors admit by.
+    #[cfg(feature = "publish-retry")]
+    pub(crate) handle: &'a PicoSessionHandle,
+    pub(crate) session: PicoSession<'a>,
+    pub(crate) key: &'a str,
+    /// What a querier keeps for its gets; a publisher's filter's row keeps its own.
+    #[cfg(feature = "switch-doors")]
+    pub(crate) links: wz_session_core::link_restriction::LinkRestriction,
+    pub(crate) filtered: Filtered,
+}
+
+/// The declaration of a filtered entity a door makes, one body for the publisher's door and the
+/// querier's: the session and the key read (`crate::session::declaration_prologue`, a closed
+/// session met by the declaration), the set of links the door admitted (`links`), or, for a door
+/// that stated none, the one the session's config gives the key, then the key, the entity's id and
+/// its write filter declared as `ask` says on the caller's own declaration of the key where it
+/// is one ([`declare_filtered`]). Refused, nothing is declared.
+///
+/// # Safety
+/// `zs` and `keyexpr` are null or live loans, which outlive the answer.
+#[inline(never)]
+pub(crate) unsafe fn declare_door_filtered<'a>(
+    zs: *const crate::session::z_loaned_session_t,
+    keyexpr: *const crate::abi::z_loaned_keyexpr_t,
+    links: wz_session_core::link_restriction::LinkRestriction,
+    ask: FilteredAsk<'_>,
+) -> Result<DoorFiltered<'a>, ZResult> {
+    // SAFETY: the caller's.
+    let (handle, key) = unsafe {
+        crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Declare)
+    }?;
+    #[cfg(feature = "entity-link-table")]
+    let links = handle.ext.entity_links.entity_set(key, links);
+    let session = PicoSession::of(handle);
+    let filtered = declare_filtered(
+        session,
+        ask.plane,
+        key,
+        // SAFETY: the caller's: `keyexpr` is a live loan, which the prologue read.
+        unsafe { crate::keyexpr::declared_of(keyexpr) },
+        ask.destination,
+        ask.schema,
+        links,
+        ask.node,
+    )?;
+    Ok(DoorFiltered {
+        #[cfg(feature = "publish-retry")]
+        handle,
+        session,
+        key,
+        #[cfg(feature = "switch-doors")]
+        links,
+        filtered,
+    })
+}
+
 #[cfg(test)]
 std::thread_local! {
     /// The reads of a filter's row this thread made through [`WriteFilter`]: what a test of the

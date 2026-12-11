@@ -22,6 +22,8 @@ use crate::locality::Locality;
 use crate::metadata::QueryMetadata;
 use crate::qos::{CongestionControl, Priority};
 use crate::query_mode::{ConsolidationMode, QueryTarget};
+#[cfg(feature = "query-get")]
+use crate::query_parts::QueryAsk;
 // The two consumers are `with_accept_replies` (`query-selector-parameters`) and
 // `effective_accept_replies` (`query-get`); with neither composed the name is unused, which is
 // the cfg-gated-import shape Layer C1cf exists to catch.
@@ -1226,6 +1228,27 @@ impl<'a> QueryOptionsOf<'a> {
         }
     }
 
+    /// The query these options state, as the engine that asks it reads it: what the peers are told
+    /// ([`Self::query_parts`]) and what the session reads of it, borrowed from the options.
+    #[cfg(feature = "query-get")]
+    pub fn ask(&self) -> QueryAsk<'_> {
+        QueryAsk {
+            parts: self.query_parts(),
+            allowed_destination: self.allowed_destination,
+            links: self.links,
+            target_peer: self.target_peer,
+            node_fallback: self.node_fallback,
+            #[cfg(feature = "link-report")]
+            link_report: self.link_report,
+            expose_timestamp: self.expose_timestamp,
+            deadline_told: self.deadline_told,
+            #[cfg(feature = "pubsub-ts-stack")]
+            own_ts_stack: self.ts_stack.as_ref(),
+            #[cfg(feature = "pubsub-ts-stack")]
+            reply_arrival: self.reply_arrival.as_ref(),
+        }
+    }
+
     /// The Query body a get delivers to the session's OWN queryables (zenoh-pico's
     /// `_z_session_deliver_query_locally`, `vendor/zenoh-pico/src/session/loopback.c`): the
     /// slots a queryable can observe (the selector's parameters, the value, the source info, the
@@ -1266,6 +1289,52 @@ impl<'a> QueryOptionsOf<'a> {
     }
 }
 
+#[cfg(feature = "query-get")]
+impl QueryAsk<'_> {
+    /// Options of their own that ask what this query asks, for an engine that keeps them past the
+    /// call: every slot copied, the parameters as they are sent. They state no report of the
+    /// sends, which is the caller's for the call.
+    pub fn to_owned_options(&self) -> QueryOptions {
+        let parts = &self.parts;
+        // No bytes under the zero encoding are no value ([`crate::query_parts::QueryParts::value`]).
+        let value = parts.value.filter(|(encoding, payload)| {
+            !payload.is_empty() || encoding.packed_id != 0 || encoding.schema.is_some()
+        });
+        let mut parameters = parts.parameters.to_vec();
+        if parts.anyke {
+            parameters.extend_from_slice(crate::selector_params::anyke_suffix(parts.parameters));
+        }
+        QueryOptionsOf {
+            allowed_destination: self.allowed_destination,
+            links: self.links,
+            target_peer: self.target_peer,
+            node_fallback: self.node_fallback,
+            #[cfg(feature = "link-report")]
+            link_report: None,
+            target: parts.target,
+            consolidation: parts.consolidation,
+            payload: value.map(|(_, payload)| Cow::Owned(payload.to_vec())),
+            encoding: value.map(|(encoding, _)| CarriedEncoding::Owned(encoding.to_hint())),
+            attachment: (!parts.attachment.is_empty())
+                .then(|| Cow::Owned(parts.attachment.to_vec())),
+            parameters: (!parameters.is_empty()).then_some(Cow::Owned(parameters)),
+            source_info: parts.source_info.cloned(),
+            timeout_ms: parts.timeout_ms,
+            qos: (parts.qos != QosLevel::DEFAULT).then_some(parts.qos),
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: self.own_ts_stack.cloned(),
+            #[cfg(feature = "pubsub-ts-stack")]
+            wire_ts_stack: parts.ts_stack.cloned(),
+            #[cfg(feature = "pubsub-ts-stack")]
+            reply_arrival: self.reply_arrival.cloned(),
+            expose_timestamp: self.expose_timestamp,
+            remote_inclusion: false,
+            anyke: false,
+            deadline_told: self.deadline_told,
+        }
+    }
+}
+
 /// The session's own get as each of its own queryables is shown it, read where the options and the
 /// key lie: what a Query of the same options carries ([`crate::query_parts::QueryParts::carried`]),
 /// so a queryable of the session is shown what `QueryOptionsOf::loopback_query`'s body would
@@ -1278,23 +1347,22 @@ pub struct OwnQuery<'a> {
     parameters: Option<Cow<'a, [u8]>>,
     rid: crate::wire_id::RequestId,
     qos: QosLevel,
-    /// The stack of the loopback leg (`QueryOptionsOf::ts_stack`): the node's own queryables are
+    /// The stack of the loopback leg ([`QueryAsk::own_ts_stack`]): the node's own queryables are
     /// shown the query as it left the asker, and not the stack it leaves on a link with.
     #[cfg(feature = "pubsub-ts-stack")]
     ts_stack: Option<&'a crate::ts_stack::TsStack>,
 }
 
 #[cfg(all(feature = "query-get", feature = "storage-profile"))]
-impl<'o> QueryOptionsOf<'o> {
-    /// The get `rid` of these options on `keyexpr`, as the session's own queryables are shown it.
+impl<'a> QueryAsk<'a> {
+    /// The get `rid` of this query on `keyexpr`, as the session's own queryables are shown it.
     /// Refused as the wire refuses the Query, so a get no link could carry asks none of them.
-    pub fn own_query<'a>(
-        &'a self,
+    pub fn own_query(
+        &self,
         rid: crate::wire_id::RequestId,
         keyexpr: &'a str,
     ) -> Result<OwnQuery<'a>, sce_forge_runtime::codec::CodecError> {
-        let parts = self.query_parts();
-        let carried = parts.carried()?;
+        let carried = self.parts.carried()?;
         let parameters = carried.parameters.map(|(stated, flag)| {
             if flag.is_empty() {
                 Cow::Borrowed(stated)
@@ -1309,9 +1377,9 @@ impl<'o> QueryOptionsOf<'o> {
             carried,
             parameters,
             rid,
-            qos: parts.qos,
+            qos: self.parts.qos,
             #[cfg(feature = "pubsub-ts-stack")]
-            ts_stack: self.ts_stack.as_ref(),
+            ts_stack: self.own_ts_stack,
         })
     }
 }
@@ -1621,6 +1689,110 @@ mod tests {
         }
     }
 
+    /// What an engine is asked of options is what they state: the parts are theirs, the replies it
+    /// accepts are read as they read them in each dialect, and the options an engine keeps past
+    /// the call ask the same, with the flag in their own parameters and no report. Turned red by
+    /// an ask that leaves a statement out, or by kept options that lose a slot.
+    #[test]
+    fn a_querys_ask_is_what_its_options_state_and_the_kept_options_ask_the_same() {
+        use crate::reply_acceptance::ReplyKeyDialect;
+        let mut every = QueryOptions::get()
+            .with_allowed_destination(Locality::Remote)
+            .with_links(LinkRestriction::only([1]).expect("one slot"))
+            .with_target_peer([0xc3, 0x01])
+            .with_node_fallback(crate::peer_target::NodeFallback::Groups)
+            .with_expose_timestamp(false)
+            .with_deadline_told(crate::reply_sink::DeadlineTold::Silent)
+            .with_target(QueryTarget::AllComplete)
+            .with_consolidation(ConsolidationMode::Monotonic)
+            .with_timeout_ms(1_234)
+            .with_payload(b"value".to_vec())
+            .with_encoding(EncodingHint {
+                packed_id: 0x0B,
+                schema: Some(b"json".to_vec()),
+            })
+            .with_qos(QosLevel::from_parts(
+                Priority::RealTime,
+                CongestionControl::Block,
+                true,
+            ));
+        // Written past the setters, which only the builds that carry these slots have.
+        every.attachment = Some(Cow::Owned(alloc::vec![1, 2]));
+        every.parameters = Some(Cow::Owned(b"_time=[..]".to_vec()));
+        every.source_info = Some(SourceInfo::new(&[4; 8], 3, 2));
+        let mut any_key = every.clone();
+        any_key.anyke = true;
+        for opts in [QueryOptions::get(), every, any_key] {
+            let ask = opts.ask();
+            assert_eq!(ask.parts, opts.query_parts(), "{opts:?}");
+            for dialect in [ReplyKeyDialect::Zenoh, ReplyKeyDialect::Pico] {
+                assert_eq!(
+                    ask.parts.accepts_in(dialect),
+                    opts.effective_accept_replies_in(dialect),
+                    "{opts:?}"
+                );
+            }
+            assert_eq!(ask.remote_finals(3), opts.remote_finals(3), "{opts:?}");
+            let kept = ask.to_owned_options();
+            // As metadata, whose parameters are in one piece: what both send.
+            let (sent, keeps) = (opts.query_metadata(), kept.query_metadata());
+            assert_eq!(
+                crate::query_parts::QueryParts::of_metadata(&keeps),
+                crate::query_parts::QueryParts::of_metadata(&sent),
+                "{opts:?}"
+            );
+            let states = |opts: &QueryOptions| {
+                (
+                    opts.allowed_destination,
+                    opts.links,
+                    opts.target_peer,
+                    opts.node_fallback,
+                    opts.expose_timestamp(),
+                    opts.deadline_told(),
+                )
+            };
+            assert_eq!(states(&kept), states(&opts), "{opts:?}");
+            assert!(!kept.anyke, "kept in its parameters: {opts:?}");
+        }
+    }
+
+    /// A door that fills a query's slots itself states none the build composes no reading of, as
+    /// options state none, and an ask given a payload keeps the encoding it states. Turned red by
+    /// a slot `composed` leaves, or by a payload that drops the encoding.
+    #[test]
+    fn a_query_filled_by_hand_states_what_the_build_composes() {
+        use crate::query_parts::{QueryAsk, QueryParts};
+        let filled = QueryParts {
+            target: Some(QueryTarget::All),
+            consolidation: Some(ConsolidationMode::Monotonic),
+            timeout_ms: 7,
+            ..QueryParts::PLAIN
+        }
+        .composed();
+        let stated = QueryOptions::get()
+            .with_target(QueryTarget::All)
+            .with_consolidation(ConsolidationMode::Monotonic)
+            .with_timeout_ms(7);
+        assert_eq!(filled, stated.query_parts());
+        let json = EncodingRef {
+            packed_id: 0x0A,
+            schema: None,
+        };
+        let opts = QueryOptionsOf::get().with_encoding_ref(json);
+        assert_eq!(
+            opts.ask().with_payload(b"v").parts.value,
+            Some((json, &b"v"[..]))
+        );
+        assert_eq!(
+            QueryAsk::PLAIN
+                .with_payload(b"v")
+                .parts
+                .value
+                .map(|(_, payload)| payload),
+            Some(&b"v"[..])
+        );
+    }
+
     /// A target is read, and carried on the wire, only where the build carries the slot
     /// (`query-target`). Elsewhere it is not read even when the field is written past the setter,
     /// so a build that cannot put a target on the wire does not select queryables by one either.
@@ -1736,7 +1908,10 @@ mod tests {
         let mut wire = TsStack::new(point::SEND | point::ROUTE);
         assert!(wire.record(point::ROUTE, alloc::vec![1], false));
         let opts = QueryOptions::get().with_ts_stack(Some(local.clone()), Some(wire.clone()));
-        let own = opts.own_query(7, "demo/a").expect("the options carry it");
+        let own = opts
+            .ask()
+            .own_query(7, "demo/a")
+            .expect("the options carry it");
         assert_eq!(own.record().ts_stack, Some(&local));
         assert_eq!(
             opts.query_parts().ts_stack,
@@ -1744,7 +1919,10 @@ mod tests {
             "CONTROL: the leg on a link leaves with the wire stack"
         );
         let plain = QueryOptions::get();
-        let own = plain.own_query(7, "demo/a").expect("the options carry it");
+        let own = plain
+            .ask()
+            .own_query(7, "demo/a")
+            .expect("the options carry it");
         assert_eq!(own.record().ts_stack, None);
     }
 }

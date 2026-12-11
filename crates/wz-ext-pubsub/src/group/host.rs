@@ -98,7 +98,7 @@ where
             wz_capi_port::GetAsk {
                 keyexpr: &key,
                 wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(&options),
+                of: wz_capi_port::GetOf::Query(&options.ask()),
             },
             None,
             ReplyCallback::shared(move |reply: &ReplyRef<'_>| {

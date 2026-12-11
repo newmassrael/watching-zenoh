@@ -1,0 +1,16 @@
+summary = '''
+A sample-miss listener may be undeclared from inside a miss callback, its own included, in every
+build: the listeners are rows of their advanced subscriber, called in its turn, and a listener
+retracted during its own call is let go of as the call returns. The capability
+`advanced-miss-self-retract` that chose this behaviour is retired with its policy and its
+configuration names: `ZEXT_CAP_ADVANCED_MISS_SELF_RETRACT` is gone, its id is never given again,
+and `zext_capability_present` answers false for it.
+'''
+change = "break"
+reason = '''
+The behaviour the capability turned off was only a wait on a lock that never returns, which no
+preset promises; a name that changes nothing would be a false surface, so the capability goes and
+the API takes its final form, with no freeze.
+'''
+approved_by = "the owner's delegate, 2026-12-10"
+retires = ["advanced-miss-self-retract"]
