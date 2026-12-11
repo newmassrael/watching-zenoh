@@ -174,6 +174,7 @@ fn values(wire: &mut Wire, text: &str, paths: &str) -> Json5Value {
             through_seq: u64::MAX,
         },
         &mut ValuesMemory::new(),
+        &mut crate::E2eMemory::new(),
         None,
     )
     .expect("a document");

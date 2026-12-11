@@ -14291,6 +14291,7 @@ mod tests {
             })
             .collect();
         docs.push(field_values_of_pieces());
+        docs.push(transfers::field_values_document());
         docs
     }
 

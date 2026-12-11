@@ -18,6 +18,8 @@ use alloc::vec::Vec;
 use wz_session_core::json5::{self, Json5Value};
 
 use crate::e2e_row_tests::{frame, profile_text, Link, Wire, LINKS};
+use crate::field_values::{field_values_since, ValuesAsk, ValuesMemory};
+use crate::field_values_tests::Numbered;
 use crate::fields_json::{fields_json, fields_json_where};
 use crate::filter::Filter;
 use crate::payload::formats::FormatMap;
@@ -264,6 +266,138 @@ fn a_judge_kept_between_calls_joins_across_them() {
 /// `transfer_message` block and every word of its families, over stream
 /// captures for the reason `e2e_row_tests::pin_documents` gives.
 pub(crate) fn pin_documents() -> Vec<String> {
+    let (mut wire, text) = pin_capture();
+    alloc::vec![document(&mut wire, &text)]
+}
+
+/// The values document over the same capture, for the same gates.
+pub(crate) fn values_document_for_the_gates() -> String {
+    let (mut wire, text) = pin_capture();
+    let mut memory = (ValuesMemory::new(), crate::E2eMemory::new());
+    values(&mut wire, &text, "", "1", 0, &mut memory)
+}
+
+/// The values document over `wire` for the rows after `after` that `selector`
+/// picks.
+fn values(
+    wire: &mut Wire,
+    text: &str,
+    selector: &str,
+    paths: &str,
+    after: u64,
+    memory: &mut (ValuesMemory, crate::E2eMemory),
+) -> String {
+    wire.d.finish();
+    let filter = match selector {
+        "" => Filter::any(),
+        text => Filter::parse(text).expect("parses"),
+    };
+    field_values_since(
+        &wire.d,
+        &Numbered,
+        ValuesAsk {
+            declarations: text,
+            selector,
+            filter: &filter,
+            paths,
+            after_seq: after,
+            through_seq: u64::MAX,
+        },
+        &mut memory.0,
+        &mut memory.1,
+        None,
+    )
+    .expect("a document")
+}
+
+/// What `key` says on each record of a values document, in order.
+fn on_records(doc: &str, key: &str) -> Vec<Json5Value> {
+    let records = all(doc, "records").remove(0);
+    let Json5Value::Array(records) = records else {
+        panic!("{doc}");
+    };
+    records
+        .iter()
+        .map(|record| member(record, key).expect("a key of every record").clone())
+        .collect()
+}
+
+/// The values document reads the message a transfer moved under the key it was
+/// announced by, though the selector picked the pieces' key alone; the other
+/// pieces have no value, and one whose target no rule reads is not written.
+#[test]
+fn the_values_of_a_moved_message_are_read_under_its_own_key() {
+    let text = format!("{}\ndemo/pose=json", declarations());
+    for link in LINKS {
+        let mut wire = Wire::new(link, true);
+        transfer(&mut wire, 7, None, MESSAGE);
+        wire.put(true, None, "demo/pose", br#"{"temp":4}"#);
+        let mut memory = (ValuesMemory::new(), crate::E2eMemory::new());
+        let pieces = "key == demo/ctl/part";
+        let doc = values(&mut wire, &text, pieces, "$.temp", 0, &mut memory);
+        let states = on_records(&doc, "state");
+        assert_eq!(
+            states.iter().map(|s| word(Some(s))).collect::<Vec<_>>(),
+            ["segment_piece", "segment_piece", "decoded"],
+            "{link:?}: {doc}"
+        );
+        let keys = on_records(&doc, "keyexpr");
+        assert!(keys.iter().all(|k| word(Some(k)) == "demo/ctl/part"));
+        assert_eq!(word(all(&doc, "typed_value").first()), "21", "{doc}");
+        let moved = on_records(&doc, "transfer_message");
+        assert_eq!(each(&moved, "protocol"), ["handover-a"; 3]);
+        assert_eq!(each(&moved, "id"), ["7"; 3]);
+        assert_eq!(each(&moved, "place"), ["first", "continuing", "closing"]);
+        assert_eq!(each(&moved, "joined")[..2], ["null"; 2]);
+        let joined = member(&moved[2], "joined").expect("a message");
+        let said = ["target", "target_keyexpr", "target_cause", "whole_bytes"];
+        assert_eq!(
+            said.map(|key| word(member(joined, key))),
+            ["257", "demo/pose", "null", "11"],
+            "{link:?}: {doc}"
+        );
+
+        // Every key: the sample on the message's own key is no piece.
+        let doc = values(&mut wire, &text, "", "$.temp", 0, &mut memory);
+        let moved = on_records(&doc, "transfer_message");
+        assert_eq!(moved.len(), 4, "{link:?}: {doc}");
+        assert_eq!(moved[3], Json5Value::Null);
+        // No rule reads the message: its last piece was not asked about.
+        let doc = values(&mut wire, &declarations(), "", "$.temp", 0, &mut memory);
+        assert_eq!(on_records(&doc, "state").len(), 2, "{link:?}: {doc}");
+    }
+}
+
+/// A message announced before the cursor is read on the piece that completes
+/// it after, and one announced by a number no table has is told with no value.
+#[test]
+fn a_moved_message_is_read_after_the_cursor_passed_its_beginning() {
+    let text = format!("{}\ndemo/pose=json", declarations());
+    let mut wire = Wire::new(Link::Tcp, true);
+    wire.put(true, None, "demo/ctl/open", &offer(7, 257, 11));
+    wire.put(true, None, "demo/ctl/part", &piece(7, 0, false, b"{\"te"));
+    wire.put(true, None, "demo/ctl/part", &piece(7, 1, false, b"mp\":"));
+    let mut memory = (ValuesMemory::new(), crate::E2eMemory::new());
+    let pieces = "key == demo/ctl/part";
+    let doc = values(&mut wire, &text, pieces, "$.temp", 0, &mut memory);
+    let seqs = on_records(&doc, "seq");
+    let after = word(seqs.last()).parse().expect("a number");
+    wire.put(true, None, "demo/ctl/part", &piece(7, 2, true, b"21}"));
+    wire.put(true, None, "demo/ctl/open", &offer(8, 4660, 2));
+    wire.put(true, None, "demo/ctl/part", &piece(8, 0, true, b"{}"));
+    let doc = values(&mut wire, &text, pieces, "$.temp", after, &mut memory);
+    let states = on_records(&doc, "state");
+    assert_eq!(
+        states.iter().map(|s| word(Some(s))).collect::<Vec<_>>(),
+        ["decoded", "keyexpr_unresolved"],
+        "{doc}"
+    );
+    let causes = all(&doc, "target_cause");
+    assert_eq!(word(causes.last()), "target_unknown", "{doc}");
+}
+
+/// The capture the pins read, and the declarations it is read by.
+fn pin_capture() -> (Wire, String) {
     const EVERY: &str = concat!(
         r#"{"name":"every","transfer":{"layouts":{"#,
         r#""control":{"protobuf":[{"name":"kind","number":1},{"name":"id","number":2},"#,
@@ -346,7 +480,7 @@ pub(crate) fn pin_documents() -> Vec<String> {
     wire.put(true, None, "demo/ctl", &[8, 1, 16, 4, 48, 9]);
     // The key of a message that names no target.
     wire.put(true, None, "demo/flat", &[1, 0, 2, b'a', b'b']);
-    alloc::vec![document(&mut wire, &text)]
+    (wire, text)
 }
 
 #[test]

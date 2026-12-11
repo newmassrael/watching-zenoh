@@ -110,6 +110,28 @@ pub(super) fn documents() -> Vec<String> {
     vec![whole, since]
 }
 
+/// The values document of the same capture: the moved message's field on the
+/// piece that completed it.
+pub(super) fn field_values_document() -> String {
+    let handle = replayed(&capture());
+    let doc = call_field_values(handle, TEXT, "key == demo/ctl", "$.t", 0);
+    unsafe { wz_dissect_live_close(handle) };
+    doc
+}
+
+#[test]
+fn the_values_door_reads_a_moved_message_under_its_own_key() {
+    let doc = field_values_document();
+    for said in [
+        "\"joined\":{\"target\":5,\"target_keyexpr\":\"demo/pose\",\"target_cause\":null,\"whole_bytes\":8}},\
+         \"state\":\"decoded\"",
+        "\"path\":\"$.t\",\"type\":\"number\",\"typed_value\":21,",
+        "\"joined\":null},\"state\":\"segment_piece\"",
+    ] {
+        assert!(doc.contains(said), "{said} in {doc}");
+    }
+}
+
 #[test]
 fn a_capture_says_what_became_of_its_transfers() {
     let doc = call_pcap(&capture(), TEXT, WZ_DISSECT_LIMITS_NONE).expect("a document");

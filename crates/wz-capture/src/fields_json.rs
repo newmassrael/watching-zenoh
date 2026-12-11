@@ -13836,7 +13836,7 @@ pub(crate) mod tests {
         // against a rename and against each other and against NOTHING a
         // consumer could read.
         let mut failures: Vec<String> = Vec::new();
-        let live: [(&str, &str, Vec<&'static str>); 128] = [
+        let live: [(&str, &str, Vec<&'static str>); 130] = [
             // The node a `payload` range is the span of: the walk over the
             // closed set its writer's word comes from.
             (
@@ -14147,6 +14147,24 @@ pub(crate) mod tests {
                 crate::segment_chain::Unjoined::ALL
                     .iter()
                     .map(|u| u.word())
+                    .collect(),
+            ),
+            // What is wrong with a piece of a transfer, and why its message's
+            // key is not known (values revision 6).
+            (
+                rev::FIELD_VALUES,
+                "fault",
+                crate::transfer_ledger::Fault::ALL
+                    .iter()
+                    .map(|f| f.word())
+                    .collect(),
+            ),
+            (
+                rev::FIELD_VALUES,
+                "target_cause",
+                crate::transfer_ledger::NoKey::ALL
+                    .iter()
+                    .map(|c| c.word())
                     .collect(),
             ),
             // How a record's format was chosen (values revision 4), the field
