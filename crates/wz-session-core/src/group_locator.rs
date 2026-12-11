@@ -334,7 +334,8 @@ pub fn parse_group_locator(endpoint: &str) -> Result<GroupLocator, GroupLocatorE
 
 /// Whether every `key=value` of `metadata` is one a group's link keeps.
 fn kept_metadata(metadata: &str) -> Result<(), GroupLocatorError> {
-    let kept = pairs(metadata).all(|pair| pair == Ok((RELIABILITY_KEY, BEST_EFFORT)));
+    let kept =
+        pairs(metadata).all(|pair| pair == Ok((RELIABILITY_KEY, BEST_EFFORT)) || pair == Err(""));
     if kept {
         Ok(())
     } else {
@@ -447,6 +448,21 @@ mod tests {
             [IpAddr::V6(Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1))]
         );
         assert_eq!((v6.ttl(), v6.bind(), v6.dscp()), (None, None, None));
+    }
+
+    /// An empty pair of either span is passed over: the metadata keeps only `rel=0` and the config
+    /// reads its keys around it; a pair with no `=` in the metadata is refused as a key not kept.
+    /// Turned red by a reader of the metadata that refuses an empty pair, or passes over a pair
+    /// with no `=`.
+    #[test]
+    fn an_empty_pair_of_either_span_is_passed_over() {
+        let group = udp("udp/239.1.2.3:7447?;rel=0;#;iface=eth0;;");
+        assert_eq!(group.iface(), Some("eth0"));
+        assert!(udp("udp/239.1.2.3:7447?#iface=eth0").iface().is_some());
+        assert_eq!(
+            parse_group_locator("udp/239.1.2.3:7447?rel=0;best"),
+            Err(GroupLocatorError::MetadataNotKept)
+        );
     }
 
     /// An endpoint with two bad keys is refused for the one judged first, whatever the order they

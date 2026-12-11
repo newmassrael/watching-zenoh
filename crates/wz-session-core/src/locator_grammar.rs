@@ -96,19 +96,19 @@ impl<'a> Iterator for BytePieces<'a> {
     }
 }
 
-/// The pairs of a `key=value;...` span, an empty pair passed over: each `Ok((key, value))`, cut at
-/// its first `=`, or `Err(pair)` for a pair with no `=`, which names no key. The one walk of a
-/// span's pairs, for every reader of one (a group's endpoint, a scout's, a link's config and its
-/// metadata, a serial link's options), each reading the keys it knows by its own rules.
+/// The pairs of a `key=value;...` span, as [`split_byte`] gives its pieces: each `Ok((key, value))`,
+/// cut at its first `=`, or `Err(pair)` for a pair with no `=`, which names no key, an empty pair
+/// among them. The one walk of a span's pairs, for every reader of one (a group's endpoint, a
+/// scout's, a link's config and its metadata, a serial link's options), each reading the keys it
+/// knows by its own rules; a reader that refuses a pair naming no key passes over an empty one
+/// first, as zenoh-pico's and upstream's readers do. A reader that passes over every pair naming
+/// no key ([`config_values`]) needs none of that telling and keeps the two cuts.
 pub fn pairs(span: &str) -> Pairs<'_> {
-    Pairs { rest: span }
+    Pairs(split_byte(span, PAIR_SEPARATOR))
 }
 
 /// The iterator [`pairs`] answers.
-pub struct Pairs<'a> {
-    /// What is left to walk.
-    rest: &'a str,
-}
+pub struct Pairs<'a>(BytePieces<'a>);
 
 impl<'a> Iterator for Pairs<'a> {
     type Item = Result<(&'a str, &'a str), &'a str>;
@@ -118,15 +118,8 @@ impl<'a> Iterator for Pairs<'a> {
     // groups has the two readers alone, where a call costs more than the copies.
     #[cfg_attr(feature = "session-multicast", inline(never))]
     fn next(&mut self) -> Option<Self::Item> {
-        while !self.rest.is_empty() {
-            let (pair, after) =
-                split_once_byte(self.rest, PAIR_SEPARATOR).unwrap_or((self.rest, ""));
-            self.rest = after;
-            if !pair.is_empty() {
-                return Some(split_once_byte(pair, KEY_SEPARATOR).ok_or(pair));
-            }
-        }
-        None
+        let pair = self.0.next()?;
+        Some(split_once_byte(pair, KEY_SEPARATOR).ok_or(pair))
     }
 }
 
@@ -629,7 +622,10 @@ pub fn stream_buffers(config: &str) -> Result<StreamBuffers, BadStreamBuffer<'_>
 /// those keys alone leaves of the span, an empty pair being none. A pair with no `=`, which names
 /// no key ([`config_value`]), is a pair left.
 pub fn names_only(config: &str, keys: &[&str]) -> bool {
-    pairs(config).all(|pair| pair.is_ok_and(|(key, _)| keys.contains(&key)))
+    pairs(config).all(|pair| match pair {
+        Ok((key, _)) => keys.contains(&key),
+        Err(pair) => pair.is_empty(),
+    })
 }
 
 /// The first value a `key=value;...` span gives `key`, as upstream's `Parameters::get` reads it;
@@ -645,7 +641,9 @@ pub fn config_value<'a>(config: &'a str, key: &'a str) -> Option<&'a str> {
 /// The one reader of a span's keys, for a reader that checks them against a set with a heap or
 /// without one (an engine's endpoint metadata).
 pub fn config_keys(config: &str) -> impl Iterator<Item = &str> {
-    pairs(config).filter_map(Result::ok).map(|(key, _)| key)
+    split_byte(config, PAIR_SEPARATOR)
+        .filter_map(|pair| split_once_byte(pair, KEY_SEPARATOR))
+        .map(|(key, _)| key)
 }
 
 /// Every value a `key=value;...` span gives `key`, in the order written, as upstream's
@@ -654,8 +652,8 @@ pub(crate) fn config_values<'a>(
     config: &'a str,
     key: &'a str,
 ) -> impl Iterator<Item = &'a str> + 'a {
-    pairs(config)
-        .filter_map(Result::ok)
+    split_byte(config, PAIR_SEPARATOR)
+        .filter_map(|pair| split_once_byte(pair, KEY_SEPARATOR))
         .filter(move |(k, _)| *k == key)
         .map(|(_, value)| value)
 }
@@ -695,22 +693,30 @@ mod tests {
     };
     use crate::text_out::FixedText;
 
-    /// The pairs of a span: an empty pair passed over, each pair cut at its first `=`, a pair with
-    /// no `=` handed as it is, nothing for an empty span or one of separators alone. Turned red by a
-    /// walk that hands an empty pair, cuts at a later `=`, or drops the last pair.
+    /// The pairs of a span are the pieces a split at `;` gives, each cut at its first `=`, a pair
+    /// with no `=` (an empty one among them) handed as it is. Turned red by a walk that drops an
+    /// empty pair, cuts at a later `=`, or drops the last pair.
     #[test]
-    fn the_pairs_of_a_span_are_cut_at_their_first_equals_and_empty_ones_passed_over() {
+    fn the_pairs_of_a_span_are_its_pieces_cut_at_their_first_equals() {
         let walked: std::vec::Vec<_> = super::pairs(";a=1;;b;c=x=y;d=").collect();
         assert_eq!(
             walked,
-            [Ok(("a", "1")), Err("b"), Ok(("c", "x=y")), Ok(("d", ""))]
+            [
+                Err(""),
+                Ok(("a", "1")),
+                Err(""),
+                Err("b"),
+                Ok(("c", "x=y")),
+                Ok(("d", ""))
+            ]
         );
-        assert_eq!(super::pairs("").next(), None);
-        assert_eq!(super::pairs(";;").next(), None);
+        assert_eq!(super::pairs("").collect::<std::vec::Vec<_>>(), [Err("")]);
         assert_eq!(
             super::pairs("k=v").collect::<std::vec::Vec<_>>(),
             [Ok(("k", "v"))]
         );
+        assert!(super::names_only(";so_sndbuf=1;;", &["so_sndbuf"]));
+        assert!(!super::names_only("so_sndbuf=1;b", &["so_sndbuf"]));
     }
 
     /// A byte split gives the pieces `str::split` gives at the same ASCII byte, an empty piece for

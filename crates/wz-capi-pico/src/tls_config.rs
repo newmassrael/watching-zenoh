@@ -114,9 +114,13 @@ impl<'a> LocatorTls<'a> {
             malformed: false,
         };
         for pair in pairs(parts.config) {
-            let Ok((key, value)) = pair else {
-                read.malformed = true;
-                break;
+            let (key, value) = match pair {
+                Ok(pair) => pair,
+                Err("") => continue,
+                Err(_) => {
+                    read.malformed = true;
+                    break;
+                }
             };
             let Some(slot) = KEYS
                 .iter()

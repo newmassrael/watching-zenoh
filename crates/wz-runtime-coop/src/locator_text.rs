@@ -528,6 +528,9 @@ fn metadata_part(metadata: &str, reader: MetadataReader) -> Result<(), DialRefus
     let link_reads_class = false;
     let mut passed_over = None;
     for pair in pairs(metadata) {
+        if pair == Err("") {
+            continue;
+        }
         formed = true;
         // A pair with no `=` names no key; one whose `=` opens it names an empty one, which
         // upstream refuses (`commons/zenoh-protocol/src/core/parameters.rs` @

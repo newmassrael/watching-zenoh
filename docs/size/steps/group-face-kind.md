@@ -340,12 +340,13 @@ Five readers of an endpoint's text are in the `api` image: `parse_group_locator`
   config are views it gives. That is the link's one endpoint parse, and nothing above it re-cuts
   the text.
 - Each reader of a `key=value;...` span walked the pairs with a copy of its own: the group's
-  `config_value` and `config_values` and its metadata's `ascii_split` walk, the scout's
-  `pairs` closure, `link_config`, the dial's `metadata_part`, a `tls/` locator's keys, a
+  metadata's `ascii_split` walk, the scout's `pairs` closure, `link_config`, the dial's `metadata_part`, a `tls/` locator's keys, a
   serial link's options and `names_only`. These fold: `locator_grammar::pairs` is the one walk,
-  each pair cut at its first `=` and an empty one passed over; out of line in a build with
-  groups, where its readers multiply, in line in a build without, where the two left (`link_config`
-  and `metadata_part`) cost less as copies than as calls.
+  each piece `split_byte` gives cut at its first `=`, an empty one handed as a pair naming no
+  key, which the readers that refuse such a pair pass over first, as their references do
+  (`config_values`, which passes over both, keeps the two shared cuts it already read by); out
+  of line in a build with groups, where its readers multiply, in line in a build without, where the two left
+  (`link_config` and `metadata_part`) cost less as copies than as calls.
 - The rule each reader applies to the keys does not fold, because each mirrors another reference:
   `link_config` reads as zenoh-pico's link (up to the first unknown key, the last value standing,
   a pair with no `=` refusing the endpoint); the group as upstream's `Parameters::get` (the first
@@ -373,7 +374,7 @@ choreography is built once (section 8).
 | step | change | deletes | tests that hold it | estimate (`api`) |
 |---|---|---|---|---:|
 | GKN-2 | section 6.2: R1, R2, R3 | the unrolled `let_go_every`, the second fragment arm, the inlined lifecycle copies | `face_rejoin`'s (`a_member_that_leaves_gives_its_buffers_back`, `a_member_past_the_fixed_rows_rejoins_in_a_grown_row`, `a_message_in_fragments_is_rejoined_in_its_faces_buffer_and_walked_once`), `group_step`'s and `multicast_dispatch`'s by name, a new one that every fixed and grown row is let go | 1,600 to 2,100 |
-| GKN-3 | section 6.2: one walk of a span's pairs | each endpoint reader's own walk of its pairs | `locator_grammar`'s (`the_pairs_of_a_span_are_cut_at_their_first_equals_and_empty_ones_passed_over`), `group_locator`'s (`two_bad_keys_are_refused_for_the_first_one_judged`), `scouting_host`'s, `endpoint`'s, `locator_text`'s and `tls_config`'s by name | 200 to 500 |
+| GKN-3 | section 6.2: one walk of a span's pairs | each endpoint reader's own walk of its pairs | `locator_grammar`'s (`the_pairs_of_a_span_are_its_pieces_cut_at_their_first_equals`), `group_locator`'s (`two_bad_keys_are_refused_for_the_first_one_judged`, `an_empty_pair_of_either_span_is_passed_over`), `scouting_host`'s, `endpoint`'s, `locator_text`'s and `tls_config`'s by name | 200 to 500 |
 | GKN-1 | section 6.2: O1, O2 | two interface selectors, the open's by-value parts | `wz-runtime-posix`'s `multicast` plan tests, `wz-runtime-coop`'s `open_group` tests, `tests::host_group` (lane) | 400 to 700 |
 | GK4 | one owed answer: a member's query and Interest answered through the face's records, its owed answer the records' `owed_answer` | `RowReplies`, `StageReplies` | `owed::an_answer_the_socket_refuses_part_of_is_owed_and_written_whole_with_one_final`, `owed::a_final_the_socket_refuses_stays_in_its_row_and_leaves_on_a_later_walk` | 500 to 1,200 |
 | GK3 | the facts of a join written where they lie in the row, not copied in by value | `build_answered_join`, `first_group_steps`, `GroupRow::place`'s by-value parts | `a_join_is_built_in_its_row_and_owes_the_row_nothing`, `a_lost_group_is_joined_again_at_its_rows_due` | 800 to 1,500 |

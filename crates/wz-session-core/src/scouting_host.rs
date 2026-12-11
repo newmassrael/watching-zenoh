@@ -384,12 +384,15 @@ pub fn parse_multicast_locator(
     // zenoh-pico's separators of a `key=value;...` span (`INT_STR_MAP_LIST_SEPARATOR`,
     // `INT_STR_MAP_KEYVALUE_SEPARATOR`) are the grammar's.
     // zenoh-pico's link reads no key of a locator's metadata.
-    if let Some(pair) = pairs(parts.metadata).next() {
+    if let Some(pair) = pairs(parts.metadata).find(|pair| *pair != Err("")) {
         let (key, _) = pair.map_err(ScoutingLocatorRefusal::NoValue)?;
         return Err(ScoutingLocatorRefusal::UnreadKey(key));
     }
     let mut iface = None;
     for pair in pairs(parts.config) {
+        if pair == Err("") {
+            continue;
+        }
         match pair.map_err(ScoutingLocatorRefusal::NoValue)? {
             (IFACE_KEY, "") => return Err(ScoutingLocatorRefusal::NoInterface),
             (IFACE_KEY, name) => iface = Some(name),
