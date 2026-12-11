@@ -144,7 +144,12 @@ const PINNED: [(&str, &[&str]); 1] = [(
 )];
 
 /// How many of `LITERAL`'s base64 reproducers each target has.
-const LITERAL: [(&str, usize); 3] = [("replay", 3), ("text", 1), ("selector_term", 1)];
+const LITERAL: [(&str, usize); 4] = [
+    ("replay", 3),
+    ("text", 1),
+    ("pico_node", 1),
+    ("selector_term", 1),
+];
 
 /// How many seeds `derived` writes out of the script's own literals for each target that reads
 /// nothing of the tree: `TEXTS`, the e2e profiles, the replay mutations, `CONFIGS`,
@@ -799,7 +804,7 @@ mod tests {
                     sender 6\nselector_term 5\ningress_frames 3\ncodec_roundtrip 3\n\
                     session_unicast 3\nslot_session 3\ncoop_read 3\npico_transport 3\n\
                     pico_config 4\npico_e2e 6\npico_instance_key 3\npico_catalog 5\n\
-                    pico_payload 6\npico_stream_supervisor 4\npico_node 3\npico_statements 3\n\
+                    pico_payload 6\npico_stream_supervisor 4\npico_node 4\npico_statements 3\n\
                     pico_session 3\npico_replies 3\npico_tls 6\npico_links 4\npico_transfer 9";
         let mut lines: Vec<String> = want
             .lines()
