@@ -419,17 +419,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .key_form_at(declared, ask.retraction(named.own))
             .owning(self.own_at(own, handed));
         let written = match entity {
-            // Taken out of the caller's place for the write alone, and put back where it was
-            // taken from when the write refuses it.
-            RowAsk::Listener(place) => match place.take() {
-                Some(order) => self
-                    .declare_listener_on(ask.key, form, order, make, ask.links)
-                    .map_err(|refused| {
-                        *place = Some(refused.callback);
-                        (refused.why, refused.kept)
-                    }),
-                None => Err((RegisterError::TableFull, (None, None))),
-            },
+            // Taken out of the caller's place once the table admits the row, and left there when
+            // the table refuses it.
+            RowAsk::Listener(place) => {
+                self.declare_listener_on(ask.key, form, place, make, ask.links)
+            }
             // A write filter counts the session's own entities only where the session delivers
             // to them, and asks nothing of the peers under `write-filter-scope = off`.
             RowAsk::WriteFilter {

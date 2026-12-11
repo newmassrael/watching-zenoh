@@ -3599,7 +3599,7 @@ impl<C> ListenerAsk<C> {
 
     /// The ask with `with` beside its callback, the facts as they were: what the maker of the row's
     /// callback is handed with it where the tables write the row
-    /// ([`SessionTables::declare_listener_on`]), and what a refusal hands back with it, so a value
+    /// ([`SessionTables::declare_listener_on`]), and what a refusal leaves in its place, so a value
     /// the row is made of is carried as one with the callback and never made into a row of its own.
     pub fn carrying<W>(self, with: W) -> ListenerAsk<(W, C)> {
         let Self { facts, callback } = self;
@@ -5853,27 +5853,39 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         .map(Declared::entity)
     }
 
-    /// [`Self::declare_entity_on`] of an entity whose row's callback `make` makes of what `ask`
-    /// holds, once the row is admitted and numbered, in the one write of the row: a callback that
-    /// is a large value of its engine's is never carried through the declaration, and a refusal
-    /// hands back the ask whole, as it was handed, nothing made, so a caller keeps what it lets go
-    /// of after a refusal as the one value it asked with.
+    /// [`Self::declare_entity_on`] of an entity whose row's callback `make` makes of what the ask
+    /// in `ask`, the caller's place, holds, once the row is admitted and numbered, in the one write
+    /// of the row: a callback that is a large value of its engine's is never carried through the
+    /// declaration. The ask leaves its place only once the table admits the row; refused, it is
+    /// there as it was handed, nothing made, so a caller lets go of what it asked with where it
+    /// keeps it. An empty place is refused as a full table, nothing admitted. Why, and the holds
+    /// the refusal kept ([`Refused::kept`]).
     pub fn declare_listener_on<C>(
         &mut self,
         key: &str,
         form: KeyForm,
-        ask: ListenerAsk<C>,
+        ask: &mut Option<ListenerAsk<C>>,
         make: impl FnOnce(C) -> ListenerCallback<F>,
         links: RowLinks,
-    ) -> Result<DeclaredEntity, Refused<ListenerAsk<C>>> {
-        let ListenerAsk { facts, callback } = ask;
-        let asked = |callback| ListenerAsk { facts, callback };
-        match self.admit_listener(key, form, RowFacts { links, ..facts }) {
-            Ok(place) => place
-                .put_made(callback, make)
-                .map_err(|refused| refused.taking(asked)),
-            Err(why) => Err(Refused::new(why, asked(callback))),
-        }
+    ) -> Result<DeclaredEntity, (RegisterError, HeldKeyexprs)> {
+        let Some(facts) = ask.as_ref().map(|ask| ask.facts) else {
+            return Err((RegisterError::TableFull, (None, None)));
+        };
+        let place = self
+            .admit_listener(key, form, RowFacts { links, ..facts })
+            .map_err(|why| (why, (None, None)))?;
+        // An admitted place dropped unput is free again, nothing numbered or held.
+        let Some(ListenerAsk { callback, .. }) = ask.take() else {
+            return Err((RegisterError::TableFull, (None, None)));
+        };
+        place.put_made(callback, make).map_err(|refused| {
+            // The place is empty, its ask taken above: nothing in it is let go of.
+            core::mem::forget(ask.replace(ListenerAsk {
+                facts,
+                callback: refused.callback,
+            }));
+            (refused.why, refused.kept)
+        })
     }
 
     /// Undeclare the subscriber `handle` names, its callback handed back. The row leaves every

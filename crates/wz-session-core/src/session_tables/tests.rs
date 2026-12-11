@@ -493,10 +493,10 @@ fn a_full_table_refuses_before_an_id_is_spent_and_hands_the_callback_back() {
 }
 
 /// A row whose callback the tables make where they write it is made once, of what its ask held,
-/// only once the table admits it; a full table hands back what the ask held, the callback never
-/// made, and spends no id. Turned red by a maker called before the table admits the row, or more
-/// than once (`SessionTables::declare_listener_on`, `SubscriberPlace::put_made`), or by a
-/// refusal that hands back anything but the ask's own value.
+/// only once the table admits it, the ask taken out of its place; a full table leaves the ask in
+/// its place, the callback never made, and spends no id. Turned red by a maker called before the
+/// table admits the row, or more than once (`SessionTables::declare_listener_on`,
+/// `SubscriberPlace::put_made`), or by a refusal that leaves anything but the ask's own value.
 #[test]
 fn a_row_made_where_it_is_written_is_made_once_and_a_refusal_hands_its_parts_back_unmade() {
     let mut tables = of_build::<Calls>();
@@ -514,41 +514,40 @@ fn a_row_made_where_it_is_written_is_made_once_and_a_refusal_hands_its_parts_bac
             }
         }
     };
+    let mut ask = Some(ListenerAsk::subscriber(Locality::Any, 7));
     let declared = tables
-        .declare_listener_on(
-            "a",
-            KeyForm::default(),
-            ListenerAsk::subscriber(Locality::Any, 7),
-            maker(),
-            RowLinks::ANY,
-        )
+        .declare_listener_on("a", KeyForm::default(), &mut ask, maker(), RowLinks::ANY)
         .unwrap();
+    assert!(ask.is_none(), "the ask taken into the row");
     assert_eq!(declared.id, 1);
     assert_eq!(made.get(), 1, "the row's callback is made once");
     assert_eq!(reached(&tables, "a", false), std::vec![70]);
+    let mut ask = Some(ListenerAsk::subscriber(Locality::Any, 8));
     let refused = tables
-        .declare_listener_on(
-            "b",
-            KeyForm::default(),
-            ListenerAsk::subscriber(Locality::Any, 8),
-            maker(),
-            RowLinks::ANY,
-        )
+        .declare_listener_on("b", KeyForm::default(), &mut ask, maker(), RowLinks::ANY)
         .unwrap_err();
-    assert_eq!(refused.why, RegisterError::TableFull);
+    assert_eq!(refused, (RegisterError::TableFull, (None, None)));
     assert!(matches!(
-        refused.callback.into_callback(),
-        EntityCallback::Samples(8)
+        ask.map(ListenerAsk::into_callback),
+        Some(EntityCallback::Samples(8))
     ));
+    let refused = tables
+        .declare_listener_on("b", KeyForm::default(), &mut None, maker(), RowLinks::ANY)
+        .unwrap_err();
+    assert_eq!(
+        refused.0,
+        RegisterError::TableFull,
+        "an empty place admits nothing"
+    );
     assert_eq!(made.get(), 1, "a refused row's callback is never made");
     let token = tables.declare_token("c", KeyForm::default()).unwrap();
     assert_eq!(token.id, 2, "the refusal spent no id");
 }
 
 /// What an ask carries beside its callback reaches the row's maker with the callback, the ask's
-/// facts as the door made them, and a refusal hands the ask back whole: its facts as they were
-/// and what it carries beside its callback. Turned red by a carry that drops or swaps what it
-/// carries, or loses the facts (`ListenerAsk::carrying`), or by a refusal that hands back the
+/// facts as the door made them, and a refusal leaves the ask whole in its place: its facts as they
+/// were and what it carries beside its callback. Turned red by a carry that drops or swaps what
+/// it carries, or loses the facts (`ListenerAsk::carrying`), or by a refusal that leaves the
 /// callback alone or facts the table changed (`SessionTables::declare_listener_on`).
 #[test]
 fn what_an_ask_carries_reaches_the_rows_maker_and_comes_back_with_a_refusal() {
@@ -561,32 +560,28 @@ fn what_an_ask_carries_reaches_the_rows_maker_and_comes_back_with_a_refusal() {
         EntityCallback::Samples(part) => Listener::Samples(with + u32::from(part)),
         _ => unreachable!("only a subscriber is asked"),
     };
-    let ask = ListenerAsk::subscriber(Locality::SessionLocal, 7).carrying(100);
+    let mut ask = Some(ListenerAsk::subscriber(Locality::SessionLocal, 7).carrying(100));
     tables
-        .declare_listener_on("a", KeyForm::default(), ask, maker, RowLinks::ANY)
+        .declare_listener_on("a", KeyForm::default(), &mut ask, maker, RowLinks::ANY)
         .unwrap();
     assert_eq!(reached(&tables, "a", true), std::vec![107]);
     assert!(
         reached(&tables, "a", false).is_empty(),
         "the origin as the door made it: the session's own samples alone"
     );
+    let mut ask = Some(ListenerAsk::subscriber(Locality::Remote, 8).carrying(200));
     let refused = tables
-        .declare_listener_on(
-            "b",
-            KeyForm::default(),
-            ListenerAsk::subscriber(Locality::Remote, 8).carrying(200),
-            maker,
-            RowLinks::ANY,
-        )
+        .declare_listener_on("b", KeyForm::default(), &mut ask, maker, RowLinks::ANY)
         .unwrap_err();
-    assert_eq!(refused.why, RegisterError::TableFull);
+    assert_eq!(refused.0, RegisterError::TableFull);
+    let left = ask.expect("the refused ask left in its place");
     assert_eq!(
-        (refused.callback.kind(), refused.callback.origin()),
+        (left.kind(), left.origin()),
         (ListenerKind::Samples, Locality::Remote),
         "the refused ask's facts as they were handed"
     );
     assert!(matches!(
-        refused.callback.into_callback(),
+        left.into_callback(),
         (200, EntityCallback::Samples(8))
     ));
 }
@@ -1482,7 +1477,7 @@ fn a_filters_verdict_is_judged_by_what_the_session_reads_of_itself() {
         .declare_listener_on(
             "k",
             KeyForm::default(),
-            ListenerAsk::subscriber(Locality::Any, 7),
+            &mut Some(ListenerAsk::subscriber(Locality::Any, 7)),
             |parts: EntityCallback<u16, u16, (), u16>| -> ListenerCallback<Calls> {
                 match parts {
                     EntityCallback::Samples(part) => Listener::Samples(u32::from(part)),
