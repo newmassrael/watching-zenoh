@@ -7181,17 +7181,19 @@ scope = "session"
 binding_heap = "open"
 binding_fixed = "open"
 read = "snapshot"
-# `wire` is none: a datagram that finds no slot is dropped as one a full socket buffer drops,
-# and nothing the session sends differs.
+# `wire` is none: a datagram that finds no slot waits in its socket's receive buffer, and
+# nothing the session sends differs.
 wire = "none"
 help = '''
 How many datagrams the udp ports a session listens on hold at once, read off
 their sockets and waiting for the links of their peers to take them, in slots of
 the batch the session advertises that it reserves when it opens. The ports of a
-session share the slots, and a port reads each datagram into one. A datagram
-that finds every slot held is dropped and counted, as one a full socket receive
-buffer drops, and so is one past the most one peer may have waiting. At least 1;
-a session may lower it and never raise it.
+session share the slots, and a port reads each datagram into one. A port whose
+slots are all held reads no further: the next datagram waits in its socket's
+receive buffer until a link reads one of those held, so a burst past the slots
+is late and not lost while the socket's own buffer holds it. A datagram past the
+most one peer may have waiting is dropped and counted. At least 1; a session
+may lower it and never raise it.
 '''
 
 [limit.upstream]
