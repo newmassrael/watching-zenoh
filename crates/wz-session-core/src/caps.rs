@@ -731,7 +731,8 @@ pub const HANDED_LEG_BYTES: usize = generated::HANDED_LEG_BYTES;
 
 /// How many datagrams the udp ports a session listens on hold at once, read off their sockets and
 /// waiting for the links of their peers, in slots of the batch it advertises that its engine lends
-/// from its arena; a datagram that finds every slot held is dropped and counted. At least `1`.
+/// from its arena; with every slot held a port reads no further, and the next datagram waits in
+/// its socket's receive buffer. At least `1`.
 pub const UDP_PORT_SLOTS: usize = generated::UDP_PORT_SLOTS;
 
 /// How many buffers, each of [`PICO_FRAG_MAX_BYTES`], the links of a session whose engine lends
