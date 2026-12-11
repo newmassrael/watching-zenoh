@@ -17,14 +17,14 @@ use crate::declare_form::RetractionKey;
 use crate::key_gate::{EntityKind, CLOSED_BUILT};
 use crate::link_restriction::RowLinks;
 use crate::registry_error::RegisterError;
-use crate::wire_id::{EntityId, ExprId};
+use crate::wire_id::EntityId;
 
 #[cfg(doc)]
 use super::EntityAsk;
 use super::{
-    DeclaredEntity, FilterAsk, HeldKeyexprs, InterestName, KeyexprDeclared, KeyexprGone,
-    KeyexprHandle, KeyexprRef, ListenerAsk, ListenerCallback, Plane, Retraction, RowCallbacks,
-    SessionTables,
+    DeclaredEntity, FilterAsk, HeldKeyexprs, InterestName, KeyIdRule, KeyexprDeclared, KeyexprGone,
+    KeyexprHandle, KeyexprRef, LentRule, ListenerAsk, ListenerCallback, Plane, Retraction,
+    RowCallbacks, SessionTables,
 };
 use crate::bounded::Storage;
 use crate::session_init_params::OutboundKeyGate;
@@ -292,14 +292,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &mut self,
         prefix: &str,
         links: RowLinks,
-        usable: impl Fn(ExprId) -> bool,
+        usable: impl KeyIdRule,
         told: &mut KeyTold,
     ) -> Result<KeyexprDeclared, Unnamed> {
-        let made = match self.declare_keyexpr_on(prefix, links, false, &usable) {
+        let made = match self.declare_keyexpr_on(prefix, links, false, LentRule(&usable)) {
             Err(RegisterError::TableFull) => {
                 told.evicted = self.evict_retired_keyexpr();
                 match told.evicted {
-                    Some(_) => self.declare_keyexpr_on(prefix, links, false, &usable),
+                    Some(_) => self.declare_keyexpr_on(prefix, links, false, LentRule(&usable)),
                     None => Err(RegisterError::TableFull),
                 }
             }
@@ -335,7 +335,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &mut self,
         ask: &NameAsk<'_>,
         named: &mut KeyNamed,
-        usable: impl Fn(ExprId) -> bool,
+        usable: impl KeyIdRule,
     ) -> Result<(), RefusedAt> {
         if let OwnKey::Own {
             prefix,
@@ -405,7 +405,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         entity: RowAsk<'k, '_, C>,
         make: impl FnOnce(C) -> ListenerCallback<F>,
         named: &mut KeyNamed,
-        usable: impl Fn(ExprId) -> bool,
+        usable: impl KeyIdRule,
     ) -> Result<DeclaredEntity, RefusedAt> {
         self.name_key(ask, named, usable)?;
         let (declared, (own, handed)) = ask.row_keys(named);

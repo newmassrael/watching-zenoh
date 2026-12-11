@@ -6628,29 +6628,45 @@ struct RowMade {
     entity: EntityId,
 }
 
-/// Run `step` on the session's tables with what a key step of the session's own reads beside them:
-/// the ids a declaration may take, none a dictionary of shared key ids names, handed as one type,
-/// so the tables' key step is one body whichever caller asks it.
-fn key_step<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks, R>(
-    core: &mut EngineState<L, C, Abi>,
-    step: impl FnOnce(&mut CoopTables<Abi>, &dyn Fn(ExprId) -> bool) -> R,
-) -> R {
+/// The ids a key expression declaration of the session's own may take: none a dictionary of shared
+/// key ids names, whose id names its key in this session's space too. One type for every door that
+/// declares, so the tables' key step is one body whichever asks it.
+#[derive(Clone, Copy)]
+struct OwnIds<'a> {
     #[cfg(feature = "shared-key-ids")]
-    let shared = core.key_ids.as_ref();
-    // An id of the shared dictionary names its key in this session's space too, so no key
-    // expression is declared under one.
-    let usable = |id: ExprId| -> bool {
+    shared: Option<&'a SharedKeyIds>,
+    #[cfg(not(feature = "shared-key-ids"))]
+    shared: core::marker::PhantomData<&'a ()>,
+}
+
+impl wz_session_core::session_tables::KeyIdRule for OwnIds<'_> {
+    fn admits(&self, id: ExprId) -> bool {
         #[cfg(feature = "shared-key-ids")]
         {
-            shared.is_none_or(|ids| ids.next_free_id(id) == Some(id))
+            self.shared
+                .is_none_or(|ids| ids.next_free_id(id) == Some(id))
         }
         #[cfg(not(feature = "shared-key-ids"))]
         {
             let _ = id;
             true
         }
+    }
+}
+
+/// Run `step` on the session's tables with the ids a key step of the session's own may take
+/// beside them ([`OwnIds`]).
+fn key_step<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks, R>(
+    core: &mut EngineState<L, C, Abi>,
+    step: impl FnOnce(&mut CoopTables<Abi>, OwnIds<'_>) -> R,
+) -> R {
+    let ids = OwnIds {
+        #[cfg(feature = "shared-key-ids")]
+        shared: core.key_ids.as_ref(),
+        #[cfg(not(feature = "shared-key-ids"))]
+        shared: core::marker::PhantomData,
     };
-    step(tables_mut(&mut core.app), &usable)
+    step(tables_mut(&mut core.app), ids)
 }
 
 /// A key step's refusal as the port answers it, by the step that refused.

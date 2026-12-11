@@ -3951,6 +3951,29 @@ pub struct GetBegun {
     pub request: RequestId,
 }
 
+/// Which ids a key expression declaration of the session's own may take
+/// ([`SessionTables::declare_keyexpr_on`]): any `Fn(ExprId) -> bool`, or a caller's rule of its
+/// own, one type for every caller of the engine so the key step is one body whichever asks it.
+pub trait KeyIdRule {
+    /// Whether a declaration may take `id`.
+    fn admits(&self, id: ExprId) -> bool;
+}
+
+impl<R: Fn(ExprId) -> bool> KeyIdRule for R {
+    fn admits(&self, id: ExprId) -> bool {
+        self(id)
+    }
+}
+
+/// A rule lent to the steps that ask it more than once ([`KeyIdRule`]), one type for each.
+pub(crate) struct LentRule<'r, R>(pub(crate) &'r R);
+
+impl<R: KeyIdRule> KeyIdRule for LentRule<'_, R> {
+    fn admits(&self, id: ExprId) -> bool {
+        self.0.admits(id)
+    }
+}
+
 /// The session's one table set. See the module.
 pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// What each face's peer was told of the declarations, and the retractions owed
@@ -5288,7 +5311,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &mut self,
         key: &str,
         apart: bool,
-        usable: impl Fn(ExprId) -> bool,
+        usable: impl KeyIdRule,
     ) -> Result<KeyexprDeclared, RegisterError> {
         self.declare_keyexpr_on(key, RowLinks::ANY, apart, usable)
     }
@@ -5304,7 +5327,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         key: &str,
         links: RowLinks,
         apart: bool,
-        usable: impl Fn(ExprId) -> bool,
+        usable: impl KeyIdRule,
     ) -> Result<KeyexprDeclared, RegisterError> {
         // Find, then insert: the key the text is kept as already is looked up, taking no room, and
         // the declaration found by it; a key is made only once the table has room for its row, so
@@ -5598,11 +5621,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// The next key expression id: from 1, past any still declared and any `usable` refuses;
     /// `None` when every id is one or the other.
-    fn mint_expr(&mut self, usable: impl Fn(ExprId) -> bool) -> Option<ExprId> {
+    fn mint_expr(&mut self, usable: impl KeyIdRule) -> Option<ExprId> {
         for _ in 0..=usize::from(ExprId::MAX) {
             let id = self.next_expr.max(1);
             self.next_expr = id.wrapping_add(1);
-            if usable(id) && keyexpr_row_by_id(self.keyexprs(), id).is_none() {
+            if usable.admits(id) && keyexpr_row_by_id(self.keyexprs(), id).is_none() {
                 return Some(id);
             }
         }
