@@ -4411,6 +4411,14 @@ impl WaitingOnSet {
     pub(crate) fn leave_every_line(&mut self) {}
 }
 
+/// Whether the build lets a session select `held-publish-drop = every-face`: where its domain
+/// leaves that value out, no walk judges a put's faces together, and none of that judgement is in
+/// the image.
+#[cfg(wz_drops_whole)]
+const EVERY_FACE_ALLOWED: bool =
+    <wz_session_core::policy::HeldPublishDrop as wz_session_core::policy_binding::PolicyValue>::DOMAIN
+        .contains_index(wz_session_core::policy::HeldPublishDrop::EveryFace as usize);
+
 /// Whether `faces` names more than one face, or every face: a put that reaches one face has no
 /// other to be dropped on with it, and is judged there alone.
 #[cfg(all(wz_drops_whole, any(wz_face_places, wz_send_lock)))]
@@ -4487,10 +4495,7 @@ impl BehindWaiters {
     /// until one drops it: before any face is sent, where a send one face drops is sent to none
     /// (`held-publish-drop = every-face`). So judged, the send is judged on no face again: the walk
     /// after it sends every face, or none.
-    // Out of line, and the walk's own judgement left as it is: a put of several faces under
-    // every-face alone is judged here, and the walk keeps one loop for every put.
     #[cfg(all(wz_drops_whole, any(wz_send_lock, wz_one_lock)))]
-    #[inline(never)]
     fn judges_whole<W: LinkWaits>(
         &mut self,
         rooms: &LinkRooms<W>,
@@ -19605,7 +19610,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // none where one drops it. Once none does, each face's place is waited for, so no
                 // face drops it behind a sender that took a place since.
                 #[cfg(wz_drops_whole)]
-                let whole = first_droppable && self.drops_whole && several(reached);
+                let whole =
+                    EVERY_FACE_ALLOWED && first_droppable && self.drops_whole && several(reached);
                 #[cfg(wz_drops_whole)]
                 if whole {
                     if let Some(told) = self.held_anywhere(reached) {
@@ -20701,10 +20707,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             (0..=last.unwrap_or(0)).filter(move |at| last.is_some() && to.contains(*at))
         };
         // Under `every-face` a put that may be dropped is judged on each of its faces before any
-        // is sent, and one face that drops it drops it on all. A put of one face is judged there.
-        let whole = fan.droppable && self.drops_whole && several(to);
-        let last = if whole && behind.judges_whole(&self.rooms, self.held_drop, faces(last)) {
-            None
+        // is sent, and one face that drops it drops it on all (`Self::judge_whole`).
+        let last = if EVERY_FACE_ALLOWED && fan.droppable && self.drops_whole {
+            self.judge_whole(&mut behind, to, last)
         } else {
             last
         };
@@ -20767,6 +20772,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         outcome
+    }
+
+    /// The faces `to` up to `last` of a droppable put under `every-face` (`Self::legs_after_take`),
+    /// each judged by `behind` before any is sent: `None` where one drops the put, which then goes
+    /// to none, else `last`. A put of one face is judged by the walk there alone.
+    // Out of line: a put of several faces under every-face alone pays for it.
+    #[cfg(wz_send_lock)]
+    #[inline(never)]
+    fn judge_whole(
+        &self,
+        behind: &mut BehindWaiters,
+        to: &DroppedOn,
+        last: Option<usize>,
+    ) -> Option<usize> {
+        if !several(to) {
+            return last;
+        }
+        let faces = (0..=last.unwrap_or(0)).filter(|at| last.is_some() && to.contains(*at));
+        if behind.judges_whole(&self.rooms, self.held_drop, faces) {
+            None
+        } else {
+            last
+        }
     }
 
     /// `step` on the link of the face at place `at`, lent under the session's send lock the caller
@@ -21104,7 +21132,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Under `every-face` a put that may be dropped is judged on each of its faces before any
         // is sent, and one face that drops it drops it on all (`Self::legs_after_take`).
         #[cfg(wz_drops_whole)]
-        let dropped_whole = fan.droppable
+        let dropped_whole = EVERY_FACE_ALLOWED
+            && fan.droppable
             && self.drops_whole
             && core.up_wires_on(leg.put.reach).nth(1).is_some()
             && behind.judges_whole(
