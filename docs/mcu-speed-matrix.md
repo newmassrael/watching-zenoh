@@ -32,10 +32,10 @@ and sockets (Layer Qza). QEMU runs with `-icount shift=0,align=off,sleep=on`:
 
 - **Instructions are counted, not timed.** Under -icount the guest's clock advances 2^shift nanoseconds per
   instruction it executes, so the cycles the kernel's counter shows while a thread runs are a count of the
-  instructions that thread ran. Zephyr's runtime statistics (`CONFIG_THREAD_RUNTIME_STATS`) add up
-  the counter over every thread but the idle thread, so the busy cycles of a span are the instructions the
-  guest ran in it, the network stack's threads and the library's tasks with the program's. That figure is
-  the emulator's and does not move with the host's load: the same work gives the same count.
+  instructions that thread ran. The image counts the cycles the core was awake (below), so the busy
+  cycles of a span are the instructions the guest ran in it, the network stack's threads, the library's
+  tasks, the program's and every interrupt's. That figure is the emulator's and does not move with the
+  host's load: the same work gives the same count.
 - **Why shift 0.** At one instruction a nanosecond the emulated core is faster than QEMU emulates it, so a
   busy guest's clock runs behind the host's and no lease the guest holds runs out early; and the busy
   nanoseconds are the instructions themselves.
@@ -54,13 +54,31 @@ So an instruction count is exact and repeatable, and a time is the guest's own w
 nanosecond plus the real time the host side took: the same router, the same probe and the same emulated
 network for both arms.
 
+**The busy cycles are the cycles the core was awake.** Zephyr's runtime statistics count the cycles of
+every thread but the idle thread, and bill an interrupt to the thread it interrupted: an interrupt over
+the idle thread is left out. On this board the receive interrupt copies each frame out of the card a word
+at a time (about 280 calls of `net_pkt_write` for a frame of 1,024 bytes), so a library that waits idle
+for a frame was not billed that copy and one that did not wait idle was, the same work counted for one arm
+and not the other. The image counts instead the cycles the core was awake: the kernel's tracing
+(`CONFIG_TRACING_USER`) calls the program where the idle thread is about to wait for an interrupt, with
+interrupts held off until the wait, and at the start of every interrupt, the first of which ends the wait;
+the span's cycles less those slept are every instruction any thread or interrupt ran in it. Every figure
+read off the busy cycles (`instr_per_put`, `instr_per_sample`, `sub_msgs_per_busy_s`, `instr_per_rtt`,
+`rtt_p50_instr`) is read so; the threads' count is on the result line beside it (`thread_cycles`), read,
+not held. The hooks cost both arms the same few instructions an interrupt and an idle wait.
+
+The control of that count, fixed before its first run: the same commit is run twice at three
+repetitions of every workload, and the count is adopted only when, for each held figure read off it, arm
+P's six repetitions of every cell lie within 5% (the largest at most 1.05 times the smallest). A figure
+that misses it stays read and not held, its rows unfilled, until the cause is placed.
+
 **A round trip is held by its instructions.** A round trip's time runs from the ping's put to the pong seen,
 and between the two the guest is idle while the host's network, router and probe answer, so its clock follows
 the host's real time there. On a host shared with other work that time is the host's scheduling: two runs
 of one commit read the single-threaded 8-byte p99 at 494 to 3,030 us for wz and 209 to 1,950 us for
 zenoh-pico, while the instructions per round trip of the same cells moved by under 1% for zenoh-pico.
-So the image reads, for each counted round trip, the busy cycles of every thread but the idle thread
-between the same two points, and the gate holds their median (`rtt_p50_instr`); the 99th percentile and
+So the image reads, for each counted round trip, the cycles the core was awake between the same two
+points, and the gate holds their median (`rtt_p50_instr`); the 99th percentile and
 the microseconds are read and not held. What can still move them:
 
 1. Work a timer starts that falls inside a round trip: a keep-alive, a lease's check. Its time is the
@@ -165,7 +183,7 @@ After its workload every image reports every thread's stack high-water mark (Zep
 | `instr_per_sample` | sub | busy instructions over the window, per sample delivered in it | lower | yes |
 | `sub_msgs_per_busy_s` | sub | samples delivered in the window per second of busy time: the most the core could take if receiving were all it did | higher | yes |
 | `sub_msgs_per_s`, `sub_bytes_per_s` | sub | samples and payload bytes delivered per second of the window, which is at most the offered rate | higher | no |
-| `rtt_p50_instr` | rtt | the median, by nearest rank, of the busy instructions of each counted round trip: what every thread but the idle thread ran from the ping's put to the pong seen | lower | yes |
+| `rtt_p50_instr` | rtt | the median, by nearest rank, of the busy instructions of each counted round trip: what the core ran, awake, from the ping's put to the pong seen | lower | yes |
 | `rtt_p90_instr`, `rtt_p99_instr` | rtt | the same at the 90th and 99th percentiles | lower | no |
 | `rtt_p50_us`, `rtt_p90_us`, `rtt_p99_us`, `rtt_mean_us`, `rtt_min_us`, `rtt_max_us` | rtt | percentiles of the counted round trips, by nearest rank, microseconds of the guest's clock, the host side's real time with them | lower | no |
 | `instr_per_rtt` | rtt | busy instructions over the counted round trips, per round trip attempted | lower | yes |

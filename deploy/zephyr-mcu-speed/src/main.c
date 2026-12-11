@@ -14,9 +14,9 @@
  *   mcu-speed <locator> sub <size> <window ms> <warm-up ms> <hold>   (size up to MAX_SUB_PAYLOAD)
  *   mcu-speed <locator> rtt <size> <round trips> <warm-up round trips> <timeout ms>
  *
- * The figures are the kernel's: cycles of its cycle counter, the cycles every thread but the idle
- * thread ran (the network stack's threads and the library's tasks with the program's), and after the
- * workload every thread's stack high-water mark and the kernel heap's peak. The host turns cycles into
+ * The figures are the kernel's: cycles of its cycle counter, the cycles the core was awake (every
+ * thread's and every interrupt's, the network stack's with the library's and the program's), the
+ * cycles every thread but the idle thread ran, read beside them, and after the workload every thread's stack high-water mark and the kernel heap's peak. The host turns cycles into
  * instructions and time with the emulator's settings, which this program does not know. Nothing is
  * printed while a cell is measured.
  *
@@ -57,7 +57,7 @@
  * libraries rejoin (a message of 4,096 bytes with its key and headers).
  */
 #define MAX_SUB_PAYLOAD 3072
-/* Each counted round trip keeps two words, its time and its busy cycles; the two arrays are as large as
+/* Each counted round trip keeps two words, its time and its awake cycles; the two arrays are as large as
  * one array of twice the count, so the program's static RAM, which both arms carry and every RAM row
  * counts, is what the matrix's rows were read with.
  */
@@ -133,18 +133,60 @@ static uint64_t busy_cycles(void)
 	return stats.total_cycles;
 }
 
-/* The same cycles as busy_cycles(), read for one round trip through the core's own door: the board has
- * one core, and k_thread_runtime_stats_all_get() stays entered only at the two ends of a measured span,
- * the window scripts/host-bench/mcu_profile.py reads a traced cell by.
+/* The cycles the core slept in the idle thread's wait for an interrupt, since boot. The kernel's
+ * tracing calls the first hook where the idle thread is about to wait, with interrupts held off until
+ * the wait, and the second at the start of every interrupt, the first of which ends the wait: a sleep
+ * is the cycles between the two. The figures are the cycles the core was awake (awake_since), so an
+ * interrupt costs the same whichever thread it interrupted, the idle thread among them, where the
+ * kernel's count of the threads' cycles bills it to the thread it interrupted and leaves it out over
+ * the idle thread.
  */
-static uint64_t core_busy_cycles(void)
-{
-	k_thread_runtime_stats_t stats;
+static volatile uint32_t sleep_began;
+static volatile bool asleep;
+static volatile uint64_t slept_cycles;
 
-	if (k_thread_runtime_stats_cpu_get(0, &stats) != 0) {
-		return 0;
+/* The kernel's tracing (CONFIG_TRACING_USER) calls these in place of its own empty ones. */
+void sys_trace_idle_user(void);
+void sys_trace_isr_enter_user(void);
+
+void sys_trace_idle_user(void)
+{
+	sleep_began = k_cycle_get_32();
+	asleep = true;
+}
+
+void sys_trace_isr_enter_user(void)
+{
+	if (asleep) {
+		asleep = false;
+		slept_cycles += (uint32_t)(k_cycle_get_32() - sleep_began);
 	}
-	return stats.total_cycles;
+}
+
+/* Where the core stood at one instant: the counter, and what it had slept by then. */
+struct awake_mark {
+	uint32_t at;
+	uint64_t slept;
+};
+
+static struct awake_mark awake_now(void)
+{
+	const unsigned int key = irq_lock();
+	const struct awake_mark mark = {.at = k_cycle_get_32(), .slept = slept_cycles};
+
+	irq_unlock(key);
+	return mark;
+}
+
+/* The cycles the core was awake since `from`: every instruction any thread or interrupt ran, at one
+ * instruction a cycle of the counter's rate under -icount. A span is far shorter than the 32-bit
+ * counter's wrap.
+ */
+static uint64_t awake_since(struct awake_mark from)
+{
+	const struct awake_mark now = awake_now();
+
+	return (uint64_t)(uint32_t)(now.at - from.at) - (now.slept - from.slept);
 }
 
 /* One line a thread of its cycles since boot, read at a measured span's two ends: `at=begin` just
@@ -178,20 +220,40 @@ static void report_span_end(const struct k_thread *thread, void *unused)
 	report_span_of(thread, "end");
 }
 
-/* The busy cycles at a span's start, every thread's cycles printed first. */
-static uint64_t span_begin(void)
+/* A measured span's start: the core's mark and the threads' cycles, every thread's printed first. The
+ * two reads of every thread's cycles (busy_cycles) are the window scripts/host-bench/mcu_profile.py
+ * reads a traced cell by; nothing else in a cell enters k_thread_runtime_stats_all_get().
+ */
+struct span {
+	struct awake_mark awake;
+	uint64_t threads;
+};
+
+/* What a span cost: the cycles the core was awake, the figures' count, and the cycles every thread but
+ * the idle thread ran, the kernel's count, read beside it.
+ */
+struct span_cycles {
+	uint64_t awake;
+	uint64_t threads;
+};
+
+static struct span span_begin(void)
 {
 	k_thread_foreach_unlocked(report_span_begin, NULL);
-	return busy_cycles();
+
+	const uint64_t threads = busy_cycles();
+
+	return (struct span){.awake = awake_now(), .threads = threads};
 }
 
-/* The busy cycles of the span that began at `busy0`, every thread's cycles printed after. */
-static uint64_t span_end(uint64_t busy0)
+/* The cycles of the span that began at `from`, every thread's cycles printed after. */
+static struct span_cycles span_end(struct span from)
 {
-	const uint64_t busy = busy_cycles() - busy0;
+	const uint64_t awake = awake_since(from.awake);
+	const uint64_t threads = busy_cycles() - from.threads;
 
 	k_thread_foreach_unlocked(report_span_end, NULL);
-	return busy;
+	return (struct span_cycles){.awake = awake, .threads = threads};
 }
 
 /* One step of a wait: the program steps the session in the single-threaded arm, and the session's
@@ -369,7 +431,7 @@ static int run_put(uint32_t size, uint32_t count)
 
 	uint32_t sent = 0;
 	uint32_t failed = 0;
-	const uint64_t busy0 = span_begin();
+	const struct span span0 = span_begin();
 	const uint32_t t0 = k_cycle_get_32();
 
 	for (uint32_t i = 0; i < count; i++) {
@@ -385,11 +447,12 @@ static int run_put(uint32_t size, uint32_t count)
 	const uint32_t loop = k_cycle_get_32() - t0;
 
 	k_msleep(SETTLE_MS);
-	const uint64_t busy = span_end(busy0);
+	const struct span_cycles busy = span_end(span0);
 
 	printk("MCU-SPEED RESULT workload=put size=%u sent=%u failed=%u loop_cycles=%u busy_cycles=%llu "
-	       "hz=%u\n",
-	       size, sent, failed, loop, (unsigned long long)busy, (uint32_t)sys_clock_hw_cycles_per_sec());
+	       "thread_cycles=%llu hz=%u\n",
+	       size, sent, failed, loop, (unsigned long long)busy.awake,
+	       (unsigned long long)busy.threads, (uint32_t)sys_clock_hw_cycles_per_sec());
 	z_bytes_drop(z_bytes_move(&payload));
 	put_end_markers(sent);
 	return 0;
@@ -430,20 +493,21 @@ static int run_sub(uint32_t size, uint32_t window_ms, uint32_t warm_ms)
 
 	const unsigned int n0 = atomic_load(&thr_count);
 	const unsigned int b0 = atomic_load(&thr_bytes);
-	const uint64_t busy0 = span_begin();
+	const struct span span0 = span_begin();
 	const uint32_t t0 = k_cycle_get_32();
 
 	wait_ms(window_ms);
 
 	const uint32_t window = k_cycle_get_32() - t0;
-	const uint64_t busy = span_end(busy0);
+	const struct span_cycles busy = span_end(span0);
 	const unsigned int n1 = atomic_load(&thr_count);
 	const unsigned int b1 = atomic_load(&thr_bytes);
 
 	/* total says whether a window that took nothing followed a warm-up that did. */
 	printk("MCU-SPEED RESULT workload=sub size=%u received=%u bytes=%u window_cycles=%u "
-	       "busy_cycles=%llu hz=%u total=%u\n",
-	       size, n1 - n0, b1 - b0, window, (unsigned long long)busy,
+	       "busy_cycles=%llu thread_cycles=%llu hz=%u total=%u\n",
+	       size, n1 - n0, b1 - b0, window, (unsigned long long)busy.awake,
+	       (unsigned long long)busy.threads,
 	       (uint32_t)sys_clock_hw_cycles_per_sec(), n1);
 	wait_ms(QUIET_MS);
 	return 0;
@@ -553,8 +617,8 @@ static void on_pong(z_loaned_sample_t *sample, void *context)
 }
 
 /* One round trip of the sequence number, in cycles, or 0 when no answer came within the timeout; and in
- * `busy` the cycles every thread but the idle thread ran over it. The time carries the host side's real
- * time, which an idle guest's clock follows under -icount sleep=on; the busy cycles are the guest's own
+ * `busy` the cycles the core was awake over it (awake_since). The time carries the host side's real
+ * time, which an idle guest's clock follows under -icount sleep=on; the awake cycles are the guest's own
  * instructions and leave that out.
  */
 static uint32_t round_trip(const z_loaned_publisher_t *pub, uint32_t size, uint32_t seq,
@@ -568,7 +632,7 @@ static uint32_t round_trip(const z_loaned_publisher_t *pub, uint32_t size, uint3
 		return 0;
 	}
 	k_sem_reset(&answered);
-	const uint64_t busy0 = core_busy_cycles();
+	const struct awake_mark awake0 = awake_now();
 	const uint32_t t0 = k_cycle_get_32();
 
 	if (z_publisher_put(pub, z_bytes_move(&payload), NULL) != Z_OK) {
@@ -588,7 +652,7 @@ static uint32_t round_trip(const z_loaned_publisher_t *pub, uint32_t size, uint3
 	}
 	const uint32_t cycles = k_cycle_get_32() - t0;
 
-	*busy = (uint32_t)(core_busy_cycles() - busy0);
+	*busy = (uint32_t)awake_since(awake0);
 	return cycles == 0U ? 1U : cycles;
 }
 
@@ -645,7 +709,7 @@ static int run_rtt(uint32_t size, uint32_t count, uint32_t warm, uint32_t timeou
 	uint32_t counted = 0;
 	uint32_t lost = 0;
 	uint32_t attempts = 0;
-	const uint64_t busy0 = span_begin();
+	const struct span span0 = span_begin();
 
 	for (uint32_t i = 0; i < count; i++) {
 		const uint32_t cycles = round_trip(loaned, size, ++seq, timeout_ms, &busy_one);
@@ -658,7 +722,7 @@ static int run_rtt(uint32_t size, uint32_t count, uint32_t warm, uint32_t timeou
 			break;
 		}
 	}
-	const uint64_t busy = span_end(busy0);
+	const struct span_cycles busy = span_end(span0);
 	uint64_t sum = 0;
 
 	if (counted == 0U) {
@@ -671,11 +735,12 @@ static int run_rtt(uint32_t size, uint32_t count, uint32_t warm, uint32_t timeou
 	}
 	printk("MCU-SPEED RESULT workload=rtt size=%u round_trips=%u lost=%u attempts=%u p50_cycles=%u "
 	       "p90_cycles=%u p99_cycles=%u min_cycles=%u max_cycles=%u mean_cycles=%u busy_cycles=%llu "
-	       "busy_p50_cycles=%u busy_p90_cycles=%u busy_p99_cycles=%u hz=%u\n",
+	       "thread_cycles=%llu busy_p50_cycles=%u busy_p90_cycles=%u busy_p99_cycles=%u hz=%u\n",
 	       size, counted, lost, attempts, nearest_rank(rtt_cycles, counted, 50U),
 	       nearest_rank(rtt_cycles, counted, 90U), nearest_rank(rtt_cycles, counted, 99U),
 	       rtt_cycles[0], rtt_cycles[counted - 1U], (uint32_t)(sum / counted),
-	       (unsigned long long)busy, nearest_rank(rtt_busy, counted, 50U),
+	       (unsigned long long)busy.awake, (unsigned long long)busy.threads,
+	       nearest_rank(rtt_busy, counted, 50U),
 	       nearest_rank(rtt_busy, counted, 90U), nearest_rank(rtt_busy, counted, 99U),
 	       (uint32_t)sys_clock_hw_cycles_per_sec());
 	/* Three stops, apart: a datagram may be lost. */

@@ -59,8 +59,8 @@ image with the cell on its command line (semihosting), the image opens a client 
 QEMU's user network and runs the workload against the host probe, which is a peer of the same router:
 
   * put  the probe subscribes (perf/thr), the image puts --puts samples as fast as the session takes them
-         once its publisher matches; figures: instructions per put (every thread but the idle thread, over
-         the loop and the network stack's tail), puts a second over the loop, and the share the probe got.
+         once its publisher matches; figures: instructions per put (the cycles the core was awake, every
+         thread's and interrupt's, over the loop and the network stack's tail), puts a second over the loop, and the share the probe got.
   * sub  the image subscribes, the pacer puts --offer-rate samples a second, held to --offer-bytes of
          the guest's link a second (size plus 64 bytes of headers a sample), once it matches; from the
          image's first sample it waits --warmup-ms, then counts over a --window-ms window: instructions
@@ -82,7 +82,7 @@ QEMU's user network and runs the workload against the host probe, which is a pee
          other cell's image reserves what this matrix's program holds, as zenoh-pico's heap does.
   * rtt  the probe answers perf/ping on perf/pong; the image times --round-trips after
          --warmup-round-trips, each waited for up to --timeout-ms: the percentiles of the instructions the
-         guest ran over a round trip (every thread but the idle thread), the instructions per round trip, and
+         guest ran over a round trip (the cycles the core was awake), the instructions per round trip, and
          the percentiles in microseconds, which carry the host side's real time and are read, not held.
 
 After its workload the image says the sum of every thread's stack high-water mark and the kernel heap's
@@ -1799,6 +1799,9 @@ def cmd_selftest() -> int:
            math.isclose(figs["instr_per_put"], 50000.0))
     expect("a shift of 1 halves the instructions",
            math.isclose(cell_figures("put", put, "", 1)["instr_per_put"], 25000.0))
+    with_threads = put.replace("busy_cycles=1250000", "busy_cycles=1250000 thread_cycles=400000")
+    expect("the threads' count beside the awake cycles is read, and the figures are the awake cycles'",
+           cell_figures("put", with_threads, put_probe, 0) == figs)
     expect("puts a second are over the loop's cycles", math.isclose(figs["put_msgs_per_s"], 10000.0))
     expect("the share the probe got is read", math.isclose(figs["delivered_share"], 0.8))
     expect("a probe that printed no total leaves the share unknown",
