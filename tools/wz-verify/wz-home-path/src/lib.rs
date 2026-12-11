@@ -138,9 +138,9 @@ fn changed_blobs(
     let out = git(&args)?;
     let fields: Vec<&[u8]> = out.split(|&b| b == 0).collect();
     let mut rows = Vec::new();
-    for pair in fields.chunks_exact(2) {
-        let meta = String::from_utf8_lossy(pair[0]);
-        let path = String::from_utf8_lossy(pair[1]).into_owned();
+    for [meta, path] in fields.as_chunks::<2>().0 {
+        let meta = String::from_utf8_lossy(meta);
+        let path = String::from_utf8_lossy(path).into_owned();
         let Some(meta) = meta.strip_prefix(':') else {
             continue;
         };
