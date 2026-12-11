@@ -18,6 +18,11 @@
 //! reads it later reach the same storage with nothing to bind again between them, as the tokio host
 //! needs (`RuntimeStorageManager::rebind_all`).
 //!
+//! A plugin of a library the `--plugins` section names is loaded and started by the node itself,
+//! as upstream's runtime loads the plugins its configuration names, in a build with
+//! `plugin-dynamic-loading`; `--cfg <key>:<value>`, zenohd's own flag, writes the node's
+//! `plugins_loading` keys and any other key of its document.
+//!
 //! What the arguments ask that this host does not carry is refused by its flag before the session
 //! opens ([`CoopStorageHost::refused`]), with what states the same on this host where something
 //! does.
@@ -40,7 +45,7 @@ use crate::coop_demo::{
     tuning_is_carried, tuning_members, TUNING_NOT_CARRIED,
 };
 
-/// The one plugin this host starts, and so the one member a `--plugins` section may configure.
+/// The plugin this host starts, beside the plugins of a library the node loads itself.
 const STORAGE_MANAGER: &str = "storage_manager";
 
 /// The id of the filesystem volume `--storage-host-dir` roots, the tokio host's.
@@ -52,7 +57,7 @@ const WATCH_PERIOD: Duration = Duration::from_millis(100);
 /// The flags of the tokio storage host this one has no part for, each with what states the same on
 /// this host. The storage manager's document is upstream's, so what the tokio host takes as a flag
 /// is a member of the document here.
-pub(crate) const UNCARRIED_FLAGS: [(&str, &str); 7] = [
+pub(crate) const UNCARRIED_FLAGS: [(&str, &str); 4] = [
     (
         "--storage-gc-period-ms",
         "state each storage's `garbage_collection/period` (seconds) in --plugins, \
@@ -73,19 +78,20 @@ pub(crate) const UNCARRIED_FLAGS: [(&str, &str); 7] = [
         "state the volume's configuration beside its `__path__` in --plugins, \
          `storage_manager/volumes/<id>`",
     ),
-    (
-        "--plugin",
-        "a plugin loaded from a library is the tokio host's; this host starts the storage manager",
-    ),
-    (
-        "--plugins-loading",
-        "a plugin loaded by name is the tokio host's; this host starts the storage manager",
-    ),
-    (
-        "--plugin-search-dirs",
-        "a plugin loaded by name is the tokio host's; this host starts the storage manager",
-    ),
 ];
+
+/// Why `args` give `--cfg` to a run that does not read it: the node of the cooperative storage
+/// host (`coop_engine` and `--storage-host`) is the one the demo opens from a document it writes
+/// before the open, and every other run would leave the key unwritten.
+pub(crate) fn cfg_refusal(args: &[String], coop_engine: bool) -> Option<String> {
+    let given = args.iter().any(|arg| arg == "--cfg");
+    let read = coop_engine && args.iter().any(|arg| arg == "--storage-host");
+    (given && !read).then(|| {
+        String::from(
+            "--cfg writes a key of the node the --coop-engine --storage-host opens, and no other              run reads it",
+        )
+    })
+}
 
 /// The flags of `args` this host has no part for ([`UNCARRIED_FLAGS`]), in the table's order.
 pub(crate) fn uncarried_flags(args: &[String]) -> Vec<&'static str> {
@@ -107,6 +113,9 @@ pub(crate) struct CoopStorageHost {
     pub(crate) admin: SessionAdminSpec,
     /// `--plugins`: the configuration's `plugins` section, as JSON5 text.
     pub(crate) plugins: Option<String>,
+    /// `--cfg <key>:<value>`, repeated: keys of the node's document, written over the host's own
+    /// in argv order, as zenohd writes them over its file.
+    pub(crate) cfg: Vec<String>,
     /// `--batch-size`, `--lease-ms` and the rest of the transport's tuning.
     pub(crate) tuning: TransportTuning,
     /// Whether `--aggregation-subscribers` or `--aggregation-publishers` was given.
@@ -150,7 +159,7 @@ impl CoopStorageHost {
 
     /// The configuration the node opens with: a peer listening on its endpoint that scouts for
     /// nobody, its admin space, its tuning, the `plugins` section the arguments state and, with
-    /// `--storage-host-dir`, the filesystem volume rooted there.
+    /// `--storage-host-dir`, the filesystem volume rooted there; then each `--cfg` key.
     pub(crate) fn config(&self) -> io::Result<Config> {
         let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidInput, message);
         let mut members: Vec<(&str, String)> = vec![
@@ -180,6 +189,12 @@ impl CoopStorageHost {
                 .insert_json5(key, &value)
                 .map_err(|e| invalid(format!("{key} = {value}: {e}")))?;
         }
+        for pair in &self.cfg {
+            let (key, value) = cfg_pair(pair)?;
+            config
+                .insert_json5(key, value)
+                .map_err(|e| invalid(format!("--cfg {pair}: {e}")))?;
+        }
         Ok(config)
     }
 
@@ -192,9 +207,28 @@ impl CoopStorageHost {
     }
 }
 
+/// One `--cfg` value as zenohd reads it, `<key>:<value>` split at the first colon with the key's
+/// leading `/` dropped. Refused where zenohd panics, with no colon, and where it would take the
+/// value as the whole configuration, with no key: this host writes the document it opens with.
+fn cfg_pair(pair: &str) -> io::Result<(&str, &str)> {
+    let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidInput, message);
+    let Some((key, value)) = pair.split_once(':') else {
+        return Err(invalid(format!(
+            "--cfg accepts KEY:VALUE pairs. {pair} is not a valid KEY:VALUE pair."
+        )));
+    };
+    let key = key.strip_prefix('/').unwrap_or(key);
+    if key.is_empty() {
+        return Err(invalid(format!(
+            "--cfg {pair}: an empty KEY is the whole configuration, which this host writes itself;              name the keys"
+        )));
+    }
+    Ok((key, value))
+}
+
 /// The `plugins` section `text` states, as the configuration takes it: refused where it
-/// configures a plugin other than the storage manager, which this host does not start, or, beside
-/// `--storage-host-dir` (`dir`), a volume of the id that flag roots.
+/// configures a plugin other than the storage manager in a build whose node loads no plugin of a
+/// library, or, beside `--storage-host-dir` (`dir`), a volume of the id that flag roots.
 fn plugins_section(text: &str, dir: bool) -> io::Result<String> {
     let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidInput, message);
     let section = json5::parse(text)
@@ -202,10 +236,12 @@ fn plugins_section(text: &str, dir: bool) -> io::Result<String> {
     let Json5Value::Object(members) = &section else {
         return Err(invalid(format!("--plugins {text}: no object of plugins")));
     };
-    if let Some((other, _)) = members.iter().find(|(name, _)| name != STORAGE_MANAGER) {
+    let loads_libraries = cfg!(feature = "plugin-dynamic-loading");
+    let library = members.iter().find(|(name, _)| name != STORAGE_MANAGER);
+    if let Some((other, _)) = library.filter(|_| !loads_libraries) {
         return Err(invalid(format!(
-            "--plugins configures `{other}`, a plugin this host does not start; it starts \
-             `{STORAGE_MANAGER}` alone"
+            "--plugins configures `{other}`, a plugin of a library, which this build does not \
+             load (build with `plugin-dynamic-loading`); it starts `{STORAGE_MANAGER}`"
         )));
     }
     if dir
@@ -400,6 +436,7 @@ mod tests {
                 metadata: None,
             },
             plugins: None,
+            cfg: Vec::new(),
             tuning: TransportTuning::default(),
             aggregation: false,
             uncarried: Vec::new(),
@@ -467,11 +504,13 @@ mod tests {
         assert!(refused[0].starts_with("--storage-host-dir"), "{refused:?}");
     }
 
-    /// The storage manager's member of `--plugins` is the node's document, and a section that
-    /// configures another plugin, or declares the volume `--storage-host-dir` roots, is refused by
-    /// what it names. Turned red by a section passed through unread.
+    /// The storage manager's member of `--plugins` is the node's document, a plugin of a library
+    /// is the node's to load where the build loads one and refused by its name where it does not,
+    /// and a section that declares the volume `--storage-host-dir` roots is refused by what it
+    /// names. Turned red by a section passed through unread, or by a library plugin dropped from a
+    /// build that loads it.
     #[test]
-    fn the_plugins_section_configures_the_storage_manager_alone() {
+    fn the_plugins_section_configures_the_storage_manager_and_the_libraries() {
         let section = r#"{ storage_manager: { storages: { s: { key_expr: "demo/**", volume: "memory" } } } }"#;
         let config = CoopStorageHost {
             plugins: Some(section.to_owned()),
@@ -481,13 +520,25 @@ mod tests {
         .expect("a configuration");
         assert!(read(&config, "plugins/storage_manager/storages/s/key_expr").contains("demo/**"));
 
-        let other = CoopStorageHost {
-            plugins: Some(String::from(r#"{ rest: { http_port: 8000 } }"#)),
+        let library = CoopStorageHost {
+            plugins: Some(String::from(r#"{ wz_example: { __path__: "/lib/x.so" } }"#)),
             ..host()
         }
-        .config()
-        .expect_err("another plugin is refused");
-        assert!(other.to_string().contains("`rest`"), "{other}");
+        .config();
+        if cfg!(feature = "plugin-dynamic-loading") {
+            let config = library.expect("the node loads the plugins of a library");
+            assert_eq!(
+                read(&config, "plugins/wz_example/__path__"),
+                r#""/lib/x.so""#
+            );
+        } else {
+            let refused = library.expect_err("a build that loads none refuses it");
+            assert!(
+                refused.to_string().contains("`wz_example`")
+                    && refused.to_string().contains("plugin-dynamic-loading"),
+                "{refused}"
+            );
+        }
 
         let clash = plugins_section(
             r#"{ storage_manager: { volumes: { fs: { backend: "fs" } } } }"#,
@@ -515,13 +566,13 @@ mod tests {
             "127.0.0.1:7447",
             "--storage-gc-period-ms",
             "10",
-            "--plugin",
-            "/lib/x.so",
+            "--storage-volume",
+            "/lib/v.so",
             "--plugins",
             "{}",
         ]);
         let uncarried = uncarried_flags(&args);
-        assert_eq!(uncarried, ["--storage-gc-period-ms", "--plugin"]);
+        assert_eq!(uncarried, ["--storage-gc-period-ms", "--storage-volume"]);
         let refused = CoopStorageHost {
             uncarried,
             aggregation: true,
@@ -538,6 +589,83 @@ mod tests {
             assert_eq!(uncarried_flags(&words(&[flag])), [flag]);
             assert!(!instead.is_empty(), "{flag}");
         }
+    }
+
+    /// Each `--cfg` key is written into the node's document after the host's own, in argv order,
+    /// so a later one wins, as zenohd writes its `--cfg` over its file; a leading `/` of the key is
+    /// dropped. Turned red by a pair applied before the host's keys or not at all.
+    #[test]
+    fn a_cfg_pair_writes_its_key_over_the_hosts_own() {
+        let config = CoopStorageHost {
+            cfg: words(&[
+                "plugins_loading/enabled:true",
+                r#"/plugins_loading/search_dirs:["/opt/wz/plugins"]"#,
+                "scouting/multicast/enabled:true",
+                "scouting/multicast/enabled:false",
+                r#"mode:"router""#,
+            ]),
+            ..host()
+        }
+        .config()
+        .expect("a configuration");
+        assert_eq!(read(&config, "plugins_loading/enabled"), "true");
+        assert!(read(&config, "plugins_loading/search_dirs").contains("/opt/wz/plugins"));
+        assert_eq!(read(&config, "scouting/multicast/enabled"), "false");
+        assert_eq!(read(&config, "mode"), r#""router""#);
+    }
+
+    /// A `--cfg` value with no colon is refused in zenohd's words, one with no key is refused as the
+    /// whole configuration this host writes itself, and one the configuration does not take is
+    /// refused by the pair. Turned red by a pair that is dropped rather than refused.
+    #[test]
+    fn a_cfg_pair_that_names_no_key_is_refused() {
+        let refused = |pair: &str| {
+            CoopStorageHost {
+                cfg: words(&[pair]),
+                ..host()
+            }
+            .config()
+            .expect_err(pair)
+            .to_string()
+        };
+        assert!(
+            refused("plugins_loading").contains("is not a valid KEY:VALUE pair"),
+            "{}",
+            refused("plugins_loading")
+        );
+        assert!(
+            refused(":{}").contains("an empty KEY"),
+            "{}",
+            refused(":{}")
+        );
+        assert!(
+            refused("/:{}").contains("an empty KEY"),
+            "{}",
+            refused("/:{}")
+        );
+        assert!(
+            refused("plugins_loading/enabled:7").starts_with("--cfg plugins_loading/enabled:7"),
+            "{}",
+            refused("plugins_loading/enabled:7")
+        );
+    }
+
+    /// `--cfg` is read by the cooperative storage host alone, and any other run that is given it
+    /// is refused by the flag. Turned red by a run that takes the flag and leaves its key unwritten.
+    #[test]
+    fn a_cfg_pair_is_refused_by_a_run_that_does_not_read_it() {
+        let storage_host = words(&["--storage-host", "127.0.0.1:7447", "--cfg", "a:1"]);
+        assert_eq!(cfg_refusal(&storage_host, true), None, "CONTROL");
+        assert!(cfg_refusal(&storage_host, false).is_some());
+        assert!(cfg_refusal(
+            &words(&["--listen", "127.0.0.1:7447", "--cfg", "a:1"]),
+            true
+        )
+        .is_some());
+        assert_eq!(
+            cfg_refusal(&words(&["--storage-host", "127.0.0.1:7447"]), false),
+            None
+        );
     }
 
     /// The storages of a document are each named with the volume it is on, whether the volume is

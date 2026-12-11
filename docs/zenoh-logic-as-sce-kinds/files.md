@@ -1010,8 +1010,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/peer_board.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/peer_identity.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/periodic.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/plugin.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/plugin_plane.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/plugins_config.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/pubsub.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/query.rs` | S5 | |
@@ -1898,6 +1896,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-zenoh/src/api/info.rs` | S6 | |
 | `crates/wz-zenoh/src/api/key_expr.rs` | S6 | |
 | `crates/wz-zenoh/src/api/liveliness.rs` | S6 | |
+| `crates/wz-zenoh/src/api/loader.rs` | S6 | |
 | `crates/wz-zenoh/src/api/matching.rs` | S6 | |
 | `crates/wz-zenoh/src/api/mod.rs` | S6 | |
 | `crates/wz-zenoh/src/api/plugins.rs` | S6 | |

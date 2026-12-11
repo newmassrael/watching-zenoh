@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A node loads the plugins its own section names from libraries; the tokio storage host's plugin side ends.
+'''
+changes = '''
+- feat(zenoh): load the plugins a node's section names from libraries.
+- test(plugins): run the plugin legs on the cooperative storage host.
+- docs(tokio-exit): record the plugins manager on the zenoh node.
+- docs(census): place the zenoh plugins manager in the logic census.
+- test(zenoh): read a refused open with expect_err.
+- build(plugins): Name the loader's unstable features at its users.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''

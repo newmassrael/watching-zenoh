@@ -125,11 +125,6 @@ pub use wz_session_core::sample::TimestampText;
 #[cfg(feature = "link-interfaces")]
 pub mod link_interfaces;
 
-// R311y492 (§5.22) — the dynamic plugin host: `dlopen` loading, the ABI gate,
-// the lifecycle FSM and the runtime registry. AP/std/unix-only and opt-in; see
-// the module doc for why four atoms R311y256 deprecated return with it.
-#[cfg(all(unix, feature = "plugin-dynamic-loading"))]
-pub mod plugin;
 #[cfg(feature = "transport-unicast")]
 pub mod session_glue;
 
@@ -1289,17 +1284,6 @@ pub mod config;
 #[cfg(feature = "adminspace-config-hotreload")]
 pub mod plugins_config;
 
-// R2820 (§5.23 `adminspace-config-hotreload`) — the notification plane for
-// library plugins: a change to the `plugins` section starts, stops and
-// restarts the plugins this node loads with `dlopen`. Needs both the section
-// and the loader.
-#[cfg(all(
-    unix,
-    feature = "plugin-dynamic-loading",
-    feature = "adminspace-config-hotreload"
-))]
-pub mod plugin_plane;
-
 // `aggregation/{subscribers,publishers}`: the key expressions a session
 // declares its subscribers and publishers under, one declaration per aggregate.
 // Held in every build; a build without `keyexpr-includes` refuses a non-empty
@@ -1308,8 +1292,7 @@ pub use wz_open_plan::declaration_aggregation;
 
 // `plugins_loading/search_dirs`: the directories a plugin named without a
 // `__path__` is searched for in, and the file name it is searched for by. Plain
-// data and file-system reads, so the config reader holds it in every build and
-// the plugin plane searches with it where a build loads plugins.
+// data and file-system reads, so the config reader holds it in every build.
 pub use wz_open_plan::plugin_search_dirs;
 
 // R311y786 — the connection-retry SCHEDULE (zenoh's `ConnectionRetryPeriod`):

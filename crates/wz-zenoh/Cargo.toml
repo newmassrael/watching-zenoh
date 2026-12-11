@@ -370,6 +370,19 @@ plugins = [
     "dep:wz-storage",
     "dep:wz-session-core",
 ]
+# Upstream's plugins manager, for a plugin of a library: the node loads and starts each plugin of
+# a library its `plugins` section names (by the plugin's `__path__`, or by its name in
+# `plugins_loading/search_dirs` while `plugins_loading/enabled` is on), and brings them to every
+# later change of the section (`api::loader`). A library is a wz plugin (`wz-plugin-abi`), gated
+# before it runs. The reader of the configuration reads `plugins_loading/enabled` with it. As
+# upstream's `plugins` is, it is refused without `unstable` and `internal`, which its user names.
+plugin-dynamic-loading = [
+    "plugins",
+    "dep:wz-plugin-abi",
+    "dep:libloading",
+    "dep:wz-open-plan",
+    "wz-open-plan/plugin-dynamic-loading",
+]
 shared-memory = [
     "dep:zenoh-shm",
     "zenoh-buffers/shared-memory",
@@ -465,6 +478,10 @@ wz-node-time = { path = "../wz-node-time", optional = true, default-features = f
 # (`plugins`). Neither names a session, so neither closes a cycle back to this crate.
 wz-admin = { path = "../wz-admin", optional = true, default-features = false, features = ["adminspace-config-hotreload"] }
 wz-storage = { path = "../wz-storage", optional = true }
+# The ABI a plugin of a library is gated by and called through, and the library it is loaded as
+# (`plugin-dynamic-loading`).
+wz-plugin-abi = { path = "../wz-plugin-abi", optional = true }
+libloading = { version = "0.8", optional = true }
 wz-runtime-posix = { path = "../wz-runtime-posix", optional = true }
 # What the configuration document means for an open, read for the engine the build selects: the
 # one reader every engine's open shares.
@@ -530,6 +547,9 @@ tokio ={ version = "1.47.1", default-features = false, features = ["macros", "rt
 # The numbers the scouting tests give to sockets of their own (a group's port, a TCP listener's):
 # a number the kernel never autoselects, taken without a socket bound for the moment of the pick.
 wz-host-test-support = { path = "../wz-host-test-support" }
+# Where the example plugin's library is built, which the loader's tests load
+# (`plugin-dynamic-loading`).
+wz-codegen-build = { path = "../wz-codegen-build" }
 # The witness of `tracing-instrument` over an open: a subscriber that knows the parents of the
 # spans the engine opens. The registry is the smallest; the family's other crates take the same.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }

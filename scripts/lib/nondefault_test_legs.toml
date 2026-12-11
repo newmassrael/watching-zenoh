@@ -4896,7 +4896,6 @@
 "wz-runtime-tokio:*:50964007 liveliness-get" = ""
 "wz-runtime-tokio:*:50964007 locator-iface" = ""
 "wz-runtime-tokio:*:50964007 multicast-declarations" = ""
-"wz-runtime-tokio:*:50964007 plugin-dynamic-loading" = ""
 "wz-runtime-tokio:*:50964007 pubsub-ts-stack" = ""
 "wz-runtime-tokio:*:50964007 reassembly" = ""
 "wz-runtime-tokio:*:50964007 remote-declaration-watch" = ""
@@ -7412,6 +7411,13 @@
 "zenoh:api::config::tests::the_members_key_ids_are_read_as_a_documents:821ad718" = "zenoh|hook|api::config::tests::the_members_key_ids_are_read_as_a_documents|"
 "zenoh:api::config::tests::the_members_key_ids_are_read_as_a_documents:821ad718 shared-key-ids" = ""
 
+# The plugins a node loads from the libraries its section names (`plugin-dynamic-loading`): the
+# requests the section makes, the search of the named directories, and the example library's life.
+"zenoh:api::loader:::8fa37c02" = "zenoh|hook|api::loader::|"
+"zenoh:api::loader:::8fa37c02 internal" = ""
+"zenoh:api::loader:::8fa37c02 plugin-dynamic-loading" = ""
+"zenoh:api::loader:::8fa37c02 unstable" = ""
+
 # The same tests on the cooperative engine (`engine-coop` without the default tokio one): the
 # runtime's admin space putting a write of a plugin's configuration to the plugin is the engine's.
 "zenoh:api::plugins:::5b69e0e8" = "zenoh|hook|api::plugins::|"
@@ -7428,6 +7434,7 @@
 # default engine.
 "zenoh:api::plugins:::93a970d0" = "zenoh|hook|api::plugins::|"
 "zenoh:api::plugins:::93a970d0 internal" = ""
+"zenoh:api::plugins:::93a970d0 plugin-dynamic-loading" = ""
 "zenoh:api::plugins:::93a970d0 plugins" = ""
 "zenoh:api::plugins:::93a970d0 unstable" = ""
 
@@ -7712,6 +7719,12 @@
 "zenoh:api::session::tests:::393d45d5 transport_udp" = ""
 "zenoh:api::session::tests:::393d45d5 unstable" = ""
 
+# A library the node's section requires, and one it does not, that does not load.
+"zenoh:api::session::tests::a_required_plugin_that_does_not_load_refuses_the_open:8fa37c02" = "zenoh|hook|api::session::tests::a_required_plugin_that_does_not_load_refuses_the_open|"
+"zenoh:api::session::tests::a_required_plugin_that_does_not_load_refuses_the_open:8fa37c02 internal" = ""
+"zenoh:api::session::tests::a_required_plugin_that_does_not_load_refuses_the_open:8fa37c02 plugin-dynamic-loading" = ""
+"zenoh:api::session::tests::a_required_plugin_that_does_not_load_refuses_the_open:8fa37c02 unstable" = ""
+
 # The open for a driver of the program's (`program-driver`) in a build that runs the tokio
 # engine, which the default features select beside the cooperative one the door names: the one
 # test of its refusal by name. The door's sessions run in the cooperative engine's leg
@@ -7743,6 +7756,12 @@
 # `the_members_`.
 "zenoh:api::session::tests::the_members_:821ad718" = "zenoh|hook|api::session::tests::the_members_|"
 "zenoh:api::session::tests::the_members_:821ad718 shared-key-ids" = ""
+
+# The directories a plugin is looked up in, in the build that looks one up.
+"zenoh:api::session::tests::the_search_dirs_are_acted_on_where_the_build_loads_libraries:8fa37c02" = "zenoh|hook|api::session::tests::the_search_dirs_are_acted_on_where_the_build_loads_libraries|"
+"zenoh:api::session::tests::the_search_dirs_are_acted_on_where_the_build_loads_libraries:8fa37c02 internal" = ""
+"zenoh:api::session::tests::the_search_dirs_are_acted_on_where_the_build_loads_libraries:8fa37c02 plugin-dynamic-loading" = ""
+"zenoh:api::session::tests::the_search_dirs_are_acted_on_where_the_build_loads_libraries:8fa37c02 unstable" = ""
 
 # The simulated world the cooperative engine's tests meet in (`api::sim_world`): a stream accepted
 # and not read is no rest, a dial reaches its locator's listener alone, an open over the

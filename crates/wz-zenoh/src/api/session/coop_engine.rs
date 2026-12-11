@@ -267,6 +267,7 @@ pub(super) const SESSION_REACH: SessionReach = SessionReach {
         PromotedMessages::NONE
     },
     plugin_host: cfg!(feature = "plugins"),
+    plugin_loader: cfg!(feature = "plugin-dynamic-loading"),
 };
 
 /// The session's engine as a driver of the program's turns it (`program-driver`), and the run the

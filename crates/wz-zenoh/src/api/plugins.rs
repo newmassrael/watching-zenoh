@@ -158,11 +158,22 @@ type Shared = Arc<dyn RunningPluginTrait + Send + Sync>;
 pub(crate) struct StartedPlugins(Arc<Started>);
 
 #[derive(Default)]
-struct Started(Mutex<BTreeMap<String, Shared>>);
+struct Started {
+    /// The plugins the application runs, by name.
+    running: Mutex<BTreeMap<String, Shared>>,
+    /// The plugins the node loaded from a library its configuration names.
+    #[cfg(feature = "plugin-dynamic-loading")]
+    libraries: Mutex<crate::api::loader::Libraries>,
+}
 
 impl StartedPlugins {
-    /// Run `plugin` as the started plugin `name`, in place of one started under that name before.
+    /// Run `plugin` as the started plugin `name`, in place of one started under that name before,
+    /// a library's among them.
     pub(crate) fn start(&self, name: &str, plugin: RunningPlugin) {
+        #[cfg(feature = "plugin-dynamic-loading")]
+        if let Err(e) = self.0.libraries().stop(name) {
+            tracing::error!("{e}");
+        }
         let replaced = self.0.lock().insert(name.to_owned(), Arc::from(plugin));
         // Dropped once the table is let go of: a plugin's drop undeclares what it declared on the
         // node, and may wait for a callback of its own that writes a plugin's configuration, which
@@ -181,6 +192,32 @@ impl StartedPlugins {
     pub(crate) fn stop_all(&self) {
         let stopped = std::mem::take(&mut *self.0.lock());
         drop(stopped);
+        #[cfg(feature = "plugin-dynamic-loading")]
+        self.0.libraries().stop_all();
+    }
+
+    /// Load and start each plugin of a library the `plugins` section of `config` names, as
+    /// upstream's node does when it opens, and bring them to each later change of the section
+    /// (`crate::api::loader`). A required plugin that fails refuses the open, in the words of
+    /// upstream's panic.
+    #[cfg(feature = "plugin-dynamic-loading")]
+    pub(crate) fn load_from(
+        &self,
+        config: &crate::api::config::Notifier<zenoh_config::ExpandedConfig>,
+    ) -> ZResult<()> {
+        let mut required = None;
+        for failure in self.0.apply(config) {
+            tracing::error!("Plugin load failure: {}", failure.message);
+            if failure.required && required.is_none() {
+                required = Some(failure.message);
+            }
+        }
+        let started: std::sync::Weak<Started> = Arc::downgrade(&self.0);
+        config.observe(started);
+        match required {
+            Some(message) => bail!("Plugin load failure: {}", message),
+            None => Ok(()),
+        }
     }
 
     /// Put every later change of a plugin's document in `config` to the plugin of that name. The
@@ -230,7 +267,7 @@ impl PluginsStatus {
             .map(|(name, plugin)| (name.clone(), plugin.clone()))
             .collect();
         let query = KeyExpr::try_from(query).ok();
-        started
+        let records: Vec<AdminPlugin> = started
             .into_iter()
             .map(|(name, plugin)| {
                 let leaves = query
@@ -246,7 +283,29 @@ impl PluginsStatus {
                 .with_long_version(plugin.plugin_long_version())
                 .with_status_leaves(leaves)
             })
-            .collect()
+            .collect();
+        self.with_libraries(records)
+    }
+
+    /// `records` with the record of each plugin the node loaded from a library beside them, in
+    /// key order; a plugin the application runs under the same key is its own record.
+    #[cfg(feature = "plugin-dynamic-loading")]
+    fn with_libraries(&self, mut records: Vec<AdminPlugin>) -> Vec<AdminPlugin> {
+        let libraries = self.plugins.0.libraries().records();
+        let application: Vec<String> = records.iter().map(|record| record.id.clone()).collect();
+        records.extend(
+            libraries
+                .into_iter()
+                .filter(|library| !application.contains(&library.id)),
+        );
+        records.sort_by(|a, b| a.id.cmp(&b.id));
+        records
+    }
+
+    /// `records`: a build that loads no library has no other plugin to report.
+    #[cfg(not(feature = "plugin-dynamic-loading"))]
+    fn with_libraries(&self, records: Vec<AdminPlugin>) -> Vec<AdminPlugin> {
+        records
     }
 
     /// What the plugin `name` answers of its part of the space to `query`: nothing for a query
@@ -344,9 +403,89 @@ impl UnnamedStorages {
 
 impl Started {
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Shared>> {
-        self.0
+        self.running
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(feature = "plugin-dynamic-loading")]
+    fn libraries(&self) -> std::sync::MutexGuard<'_, crate::api::loader::Libraries> {
+        self.libraries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Bring the plugins of a library to the `plugins` section `config` holds now, read with the
+    /// node's library loader (`plugins_loading`) and taken out of the configuration's lock before
+    /// a library is touched; the plugins the application runs are not looked up.
+    #[cfg(feature = "plugin-dynamic-loading")]
+    fn apply(
+        &self,
+        config: &crate::api::config::Notifier<zenoh_config::ExpandedConfig>,
+    ) -> Vec<crate::api::loader::Failure> {
+        let (section, loader) = {
+            let config = config.lock();
+            let section = config
+                .get_json("plugins")
+                .map_err(|e| e.to_string())
+                .and_then(|text| serde_json::from_str(&text).map_err(|e| e.to_string()));
+            (section, config.libloader())
+        };
+        let section = match section {
+            Ok(section) => section,
+            Err(e) => {
+                tracing::error!("the `plugins` section cannot be read: {e}");
+                return Vec::new();
+            }
+        };
+        let application: std::collections::BTreeSet<String> = self.lock().keys().cloned().collect();
+        self.libraries().apply(&section, &loader, &application)
+    }
+
+    /// A change of the document of `name`, a plugin the application does not run, as upstream's
+    /// reader would load it: refused where that reader panics, and refused below a plugin that
+    /// runs from a library, which has no checker, as upstream's default checker refuses it.
+    #[cfg(feature = "plugin-dynamic-loading")]
+    fn check_library_change(&self, name: &str, new: &Document) -> ZResult<()> {
+        if crate::api::loader::composed(name) {
+            return Ok(());
+        }
+        if let Err(e) =
+            crate::api::loader::LoadRequest::of(name, &serde_json::Value::Object(new.clone()))
+        {
+            bail!("{e}");
+        }
+        if self.libraries().runs(name) {
+            bail!("Runtime configuration change not supported");
+        }
+        Ok(())
+    }
+}
+
+/// After a change below `plugins` has landed, the plugins of a library are brought to the
+/// section, as upstream's admin space brings them on each change it is told of; the plugins that
+/// then run are logged in upstream's words.
+#[cfg(feature = "plugin-dynamic-loading")]
+impl crate::api::config::Observer for Started {
+    fn changed(
+        &self,
+        config: &crate::api::config::Notifier<zenoh_config::ExpandedConfig>,
+        key: &str,
+    ) {
+        let key = key.strip_prefix('/').unwrap_or(key);
+        if !key.starts_with("plugins") {
+            return;
+        }
+        for failure in self.apply(config) {
+            let required = if failure.required { "required " } else { "" };
+            tracing::error!(
+                "Failed to load {required}plugin `{}`: {}",
+                failure.plugin,
+                failure.message
+            );
+        }
+        let running: Vec<String> = self.libraries().running().map(str::to_owned).collect();
+        tracing::info!("Running plugins: {:?}", running);
     }
 }
 
@@ -363,6 +502,8 @@ impl zenoh_config::ConfigValidator for Started {
         // The plugin is taken out of the table before it is asked, so a plugin that starts or
         // stops another one while it checks does not wait on itself.
         let Some(plugin) = self.lock().get(name).cloned() else {
+            #[cfg(feature = "plugin-dynamic-loading")]
+            self.check_library_change(name, new)?;
             tracing::warn!("Plugin `{}` is not started", name);
             return Ok(None);
         };
