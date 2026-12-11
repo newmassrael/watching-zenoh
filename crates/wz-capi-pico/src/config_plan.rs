@@ -6,6 +6,8 @@
 //! (`crate::session::plan_open`) with [`OpenMeasure`] for the memory of its session, so the answer
 //! is what `z_open` would ask and no reckoning of this module's.
 
+mod record;
+
 use core::alloc::Layout;
 use core::cell::Cell;
 use core::ffi::c_char;
@@ -272,14 +274,14 @@ mod tests {
     use crate::result::Z_EINVAL;
     use wz_capi_coop::arena::ArenaLimit;
 
-    fn loaned(cfg: &ConfigState) -> z_loaned_config_t {
+    pub(super) fn loaned(cfg: &ConfigState) -> z_loaned_config_t {
         z_loaned_config_t {
             handle: core::ptr::from_ref(cfg).cast_mut().cast(),
             _pad: [core::ptr::null_mut(); 3],
         }
     }
 
-    fn asked(config: *const z_loaned_config_t) -> (ZResult, zext_config_plan_t) {
+    pub(super) fn asked(config: *const z_loaned_config_t) -> (ZResult, zext_config_plan_t) {
         let mut out = zext_config_plan_t {
             struct_size: size_of::<zext_config_plan_t>(),
             ..zext_config_plan_t::NONE

@@ -1616,6 +1616,17 @@ fn reserve_from_heap(plan: &Plan) -> Option<Pools> {
 /// object a program makes, which reserves the region of it ([`Reserved::region`]).
 const BUILT_PLAN: Result<Plan, Unplanned> = open_plan(&Held::BUILD).checked();
 
+/// The bytes of the build's pools ([`BUILT_PLAN`]), as the plan it states of itself gives them; 0
+/// where its counts make none.
+#[cfg(feature = "config-plan")]
+pub(crate) const BUILT_BYTES: usize = match &BUILT_PLAN {
+    Ok(plan) => match plan.bytes() {
+        Ok(bytes) => bytes,
+        Err(_) => 0,
+    },
+    Err(_) => 0,
+};
+
 /// The plan the region is reserved from when no program's door reserved one: the build's
 /// ([`BUILT_PLAN`]), read where it lies rather than copied out.
 #[cfg(not(test))]

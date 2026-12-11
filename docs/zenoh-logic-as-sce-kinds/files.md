@@ -464,6 +464,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/config_limits.rs` | S7 | |
 | `crates/wz-capi-pico/src/config_members.rs` | S7 | |
 | `crates/wz-capi-pico/src/config_plan.rs` | S7 | |
+| `crates/wz-capi-pico/src/config_plan/record.rs` | S7 | |
 | `crates/wz-capi-pico/src/config_policy.rs` | S7 | |
 | `crates/wz-capi-pico/src/config_e2e.rs` | S12 | |
 | `crates/wz-capi-pico/src/conformance.rs` | S7 | |

@@ -3097,7 +3097,19 @@
 "wz-capi-pico:config_members::tests:::f5c1be69 config-document" = ""
 
 # The plan of an open (`config_plan::`): what its door refuses, the violations it writes and the
-# block it states, with the region a program would hand over.
+# block it states, with the region a program would hand over. The session's tables lie in that
+# block here, so the plan the library states of itself (`config_plan::record`) counts them.
+"wz-capi-pico:config_plan:::0bbddb59" = "wz-capi-pico|hook|config_plan::|"
+"wz-capi-pico:config_plan:::0bbddb59 -default" = ""
+"wz-capi-pico:config_plan:::0bbddb59 config-plan" = ""
+"wz-capi-pico:config_plan:::0bbddb59 link-tcp" = ""
+"wz-capi-pico:config_plan:::0bbddb59 link-udp" = ""
+"wz-capi-pico:config_plan:::0bbddb59 multi-thread" = ""
+"wz-capi-pico:config_plan:::0bbddb59 object-pool-region" = ""
+"wz-capi-pico:config_plan:::0bbddb59 os-host" = ""
+"wz-capi-pico:config_plan:::0bbddb59 peer" = ""
+
+# The same tests where each table takes its memory at its first row.
 "wz-capi-pico:config_plan:::1b0df47c" = "wz-capi-pico|hook|config_plan::|"
 "wz-capi-pico:config_plan:::1b0df47c config-plan" = ""
 "wz-capi-pico:config_plan:::1b0df47c object-pool-region" = ""

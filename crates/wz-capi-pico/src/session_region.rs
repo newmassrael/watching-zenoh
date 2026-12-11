@@ -45,19 +45,32 @@ const ARENA: usize = 2;
 /// The bytes of a region that holds `block` after its head, and the alignment its base is handed on
 /// for them to: what [`RegionHead`] asks of a region so aligned. `None` past the address space.
 #[cfg(feature = "config-plan")]
-pub(crate) fn region_for(block: Layout) -> Option<(usize, usize)> {
-    let align = block.align().max(ZEXT_SESSION_REGION_ALIGN);
-    Some((arena_end(0, block)?.1, align))
+pub(crate) const fn region_for(block: Layout) -> Option<(usize, usize)> {
+    let align = if block.align() > ZEXT_SESSION_REGION_ALIGN {
+        block.align()
+    } else {
+        ZEXT_SESSION_REGION_ALIGN
+    };
+    match arena_end(0, block) {
+        Some((_, end)) => Some((end, align)),
+        None => None,
+    }
 }
 
 /// Where `block` lies after the head of a region whose first byte is at the address `base`, and
 /// where it ends, each counted from that byte. `None` past the address space.
-fn arena_end(base: usize, block: Layout) -> Option<(usize, usize)> {
-    let offset = base
-        .checked_add(ZEXT_SESSION_REGION_HEAD_BYTES)?
-        .checked_next_multiple_of(block.align())?
-        .checked_sub(base)?;
-    Some((offset, offset.checked_add(block.size())?))
+const fn arena_end(base: usize, block: Layout) -> Option<(usize, usize)> {
+    let Some(headed) = base.checked_add(ZEXT_SESSION_REGION_HEAD_BYTES) else {
+        return None;
+    };
+    let Some(start) = headed.checked_next_multiple_of(block.align()) else {
+        return None;
+    };
+    let offset = start.saturating_sub(base);
+    match offset.checked_add(block.size()) {
+        Some(end) => Some((offset, end)),
+        None => None,
+    }
 }
 
 /// The library's record of a region, in its head.

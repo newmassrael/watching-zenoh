@@ -3790,6 +3790,22 @@ const PRESET_APP: PresetRegions = preset_over::<AppLinks>();
 ))]
 const PRESET_BOTH: PresetRegions = preset_over::<PicoLinks>();
 
+/// The build's regions over each stack of links it opens on, as the plan it states of itself
+/// numbers the stacks: the host's, the program's transport, both.
+#[cfg(all(wz_preset_regions, feature = "config-plan"))]
+pub(crate) const PLANNED_STACKS: &[&wz_capi_coop::arena::OpenRegions] = &[
+    &PRESET,
+    #[cfg(feature = "app-transport")]
+    &PRESET_APP,
+    #[cfg(all(feature = "app-transport", feature = "link-settings"))]
+    &PRESET_BOTH,
+];
+
+/// How many of each stack's regions are of the policy the build opens by, the first of them
+/// ([`preset_layouts`]): the plan the build states of itself gives those.
+#[cfg(all(wz_preset_regions, feature = "config-plan"))]
+pub(crate) const PLANNED_SHAPES: usize = BUILD_SHAPES;
+
 // A build that opens by its regions alone and whose limits lay a shape out no arena is refused
 // when it is compiled, not at every open of that shape.
 #[cfg(wz_preset_regions)]
