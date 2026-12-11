@@ -16223,12 +16223,17 @@ mod tests {
     /// which is the failure R311y854 named for the selector.
     #[test]
     fn the_declaration_diagnostic_names_the_line_and_needs_no_capture() {
-        // R2100 (open-debt item 509) — the verdict opens with its own revision.
-        const HEAD: &str = "{\"document\":{\"name\":\"declarations_diagnose\",\"revision\":6}";
+        // R2100 (open-debt item 509) — the verdict opens with its own revision,
+        // the one the document's history names newest, so a revision the
+        // document gains does not move this test.
+        let head = format!(
+            "{{{}",
+            wz_capture::doc_revision::envelope(wz_capture::doc_revision::DECLARATIONS_DIAGNOSE)
+        );
         assert_eq!(
             call_declarations_diagnose("demo/**=protobuf\ndemo/**:1=temperature"),
             format!(
-                "{HEAD},\"ok\":true,\"installed\":2,\"lines\":[\
+                "{head},\"ok\":true,\"installed\":2,\"lines\":[\
                  {{\"line\":0,\"kind\":\"format_rule\",\"pattern\":\"demo/**\",\"rule_index\":0}},\
                  {{\"line\":1,\"kind\":\"field_name\",\"pattern\":\"demo/**\"}}]}}"
             )
@@ -16241,7 +16246,7 @@ mod tests {
         let verdict = call_declarations_diagnose("demo/**=protobuf\nnot a declaration");
         assert!(
             verdict.starts_with(&format!(
-                "{HEAD},\"ok\":false,\"line\":1,\"text\":\"not a declaration\""
+                "{head},\"ok\":false,\"line\":1,\"text\":\"not a declaration\""
             )),
             "the verdict must point at the offending line and quote it: {verdict}"
         );
