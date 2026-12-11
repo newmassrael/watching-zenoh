@@ -9183,6 +9183,100 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5243": {
+      "decision_summary": "The lanes that had no owner get their rows and gates.",
+      "changes_bullets": [
+        "feat(land): Say how long each part of the preflight took.",
+        "fix(land): End the preflight in seconds, and build nothing in it.",
+        "feat(land): Validate the round's commit beside the preflight.",
+        "test(land): Read the submit steps in the order land.sh runs them.",
+        "fix(ci): Count a footprint lane with no number as unmeasured.",
+        "docs(design): Measure the footprint lanes on a probe of the facade.",
+        "fix(ci): Settle reduced doc builds against the crates' own guards.",
+        "feat(footprint): Add a probe of the facade for Layer F to measure.",
+        "build(ci): Measure the codec catalog on the facade probe.",
+        "fix(footprint): Re-read Layer F's pins on the facade probe."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5244": {
+      "decision_summary": "Each C11 runtime header has a size row of its own, and each unit's row counts its own share only.",
+      "changes_bullets": [
+        "feat(land): Say how long each part of the preflight took.",
+        "fix(land): End the preflight in seconds, and build nothing in it.",
+        "feat(land): Validate the round's commit beside the preflight.",
+        "test(land): Read the submit steps in the order land.sh runs them.",
+        "feat(ci): Weigh each C11 runtime header in a row of its own.",
+        "build(c11): Record each C11 unit's own share and 11 headers."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5245": {
+      "decision_summary": "The dissector joins an announced transfer's pieces into one message and judges it by the key its announcement names: what it did not see it says it did not see.",
+      "changes_bullets": [
+        "feat(capture): Join a described transfer and read it under its key.",
+        "test(capture): Hold the transfer message's words and keys.",
+        "docs(dissect): Name the transfer message's words in the header.",
+        "docs(dissect): Say what each word of a transfer message means."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5246": {
+      "decision_summary": "The memory doors a program hands wz share one lender and one give-back: the refusals and what they write are as they were; nostd is unchanged and api is 115 bytes smaller at the tip measured before this restack.",
+      "changes_bullets": [
+        "refactor(capi): Take the memory a program lends through one type.",
+        "docs(logic): Place the type of lent memory among the kinds.",
+        "docs(zext): Say that memory lent to two functions does not overlap."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5247": {
+      "decision_summary": "The port rows and the UDP ports of one open have names of their own, so a build with udp-listen compiles again.",
+      "changes_bullets": [
+        "fix(capi-coop): Name the ports' rows apart from the udp ports' lend."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
