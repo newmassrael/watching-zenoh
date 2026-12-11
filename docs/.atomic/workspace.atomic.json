@@ -9294,6 +9294,46 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5249": {
+      "decision_summary": "A lane's digest reads what the lane reads: a nameless wildcard no longer stands for the whole repository, and the check runs in 104 s in place of 504.",
+      "changes_bullets": [
+        "feat(verify): Key a declared script with the modules it imports.",
+        "fix(verify): Bound what a C1bnl leg's key keeps by its bytes.",
+        "fix(verify): Read a build's workspaces in their names' order.",
+        "fix(verify): Read each file and build of a plan once.",
+        "fix(ci): Name the images Layer C2 lints one by one.",
+        "fix(ci): Name each manifest Layer C2's image loop lints.",
+        "fix(verify): Tell a unit whose analysis is made again alike.",
+        "fix(verify): Read no wildcards alone as a glob, hold few records.",
+        "test(wz-plan): Ask a wildcard under a root variable as the reader does.",
+        "fix(gates): Name no deploy directory a gate does not read.",
+        "fix(verify): Let the gate of a landing's filings read the records."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5250": {
+      "decision_summary": "The arena test of a plan with every row lays the port rows the plan counts.",
+      "changes_bullets": [
+        "test(capi-coop): Lay the ports' rows in the plan of every row."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
