@@ -14,13 +14,11 @@
 //! - closing the session while peers are still putting returns, and once it has returned no
 //!   callback is running and none starts: the stop is a barrier over every face, not over one.
 //!
-//! The tokio engine's per-face drive steps every face on its own. The cooperative engine's
-//! (`os-host`) partitions the faces among the threads of the process's pool
+//! The engine's drive partitions the faces among the threads of the process's pool
 //! (docs/design/tokio-engine-exit.md, section 6, decision 4), so the first claim is the
-//! partitioned one there: the callbacks of two peers run at the same time where the pool has two
+//! partitioned one: the callbacks of two peers run at the same time where the pool has two
 //! threads or more, the other faces of a thread whose callback waits being taken by another
-//! (docs/design/coop-fanin-cost.md, 4.4), and one after the other where it has one. The other two
-//! claims hold on every drive.
+//! (docs/design/coop-fanin-cost.md, 4.4), and one after the other where it has one.
 
 #![cfg(feature = "peer")]
 
@@ -52,18 +50,10 @@ const PATIENCE: Duration = Duration::from_secs(30);
 /// How long a callback waits for its partner in the rendezvous.
 const RENDEZVOUS: Duration = Duration::from_secs(10);
 
-/// How many threads of the build's drive step the peers' faces at once: every face its own on the
-/// tokio engine's per-face drive, the width of the process's pool on the cooperative engine's,
-/// as the program, `ZENOH_RUNTIME` or the CPUs make it.
+/// How many threads of the engine's drive step the peers' faces at once: the width of the
+/// process's pool, as the program, `ZENOH_RUNTIME` or the CPUs make it.
 fn partitions() -> usize {
-    #[cfg(feature = "os-host")]
-    {
-        wz_capi_coop::read_team_width()
-    }
-    #[cfg(not(feature = "os-host"))]
-    {
-        usize::MAX
-    }
+    wz_capi_coop::read_team_width()
 }
 
 /// What the callbacks of one test share.

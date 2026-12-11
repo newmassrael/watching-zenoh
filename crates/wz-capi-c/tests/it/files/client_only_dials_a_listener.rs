@@ -7,18 +7,15 @@
 //!
 //! Such a build cannot listen, so the node it dials is the `hold_a_listener` example of a build
 //! that does, run as a process. The two are built by two invocations (a feature set is one per
-//! build), which is why the example's path is a named input. Layer C1cq runs both on the
-//! cooperative engine, the example in the drop-in's build of it:
+//! build), which is why the example's path is a named input. Layer C1cq runs both, the
+//! example in the drop-in's default build:
 //!
 //! ```text
-//! cargo build -p wz-capi-c $(python3 scripts/lib/wz_config.py --default-on-engine c coop) \
-//!     --example hold_a_listener
+//! cargo build -p wz-capi-c --example hold_a_listener
 //! WZ_CAPI_C_LISTENER_BIN=target/debug/examples/hold_a_listener \
 //!     cargo test -p wz-capi-c --no-default-features --features os-host \
 //!     --test it files::client_only_dials_a_listener::
 //! ```
-//!
-//! The file asks for no engine: a build without `peer` on either one has the same client to show.
 //!
 //! A missing example is a failure and not a skip: a test that passes by not running would say a
 //! stripped build connects when nothing has shown it.

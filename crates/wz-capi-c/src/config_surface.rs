@@ -57,13 +57,13 @@
 /// # Why this door is here and not beside its precedent
 ///
 /// Measured, and it is the opposite of where item 548's own prescription
-/// pointed. `wz-capi-dissect` does not depend on `wz-runtime-tokio`, and
+/// pointed. `wz-capi-dissect` does not depend on `wz-open-plan`, and
 /// `analysis_surface_parity.py`'s `NO_REACH_PATH[2]` already DECLARES that
 /// neither analysis surface reads or writes configuration — *"they take capture
 /// bytes and hand back documents"* — so a config symbol there would contradict a
 /// live gate rather than merely widen a crate. This crate already takes
 /// configuration (`z_config_*`, seventeen doors), already depends on
-/// `wz-runtime-tokio`, and already carries wz-own doors of this exact shape:
+/// `wz-open-plan`, and already carries wz-own doors of this exact shape:
 /// `wz_capi_c_layout` (`crate::layout`), whose doc gives this door's argument word for
 /// word — the alternative is a second copy of the list in the tool, which is the
 /// drift hazard the exported form was introduced to remove.
@@ -79,9 +79,8 @@
 /// report. For such a key
 /// [`wz_capi_c_config_disposition`] answers [`WZ_CAPI_C_CONFIG_NOT_IN_BUILD`]. It is less as
 /// well the keys the engine this library's sessions run on drops and the keys those sessions do not
-/// apply ([`wz_open_plan::open_plan::honoured_config_keys_of`]): a link's close at its peer's
-/// expiry on the tokio engine, an interest's wait on the cooperative one and the plugins its
-/// sessions do not host there, each of which the disposition door answers as not honoured.
+/// apply ([`wz_open_plan::open_plan::honoured_config_keys_of`]): an interest's wait
+/// and the plugins, each of which the disposition door answers as not honoured.
 ///
 /// # Safety
 /// None; takes no arguments and touches no memory.
@@ -502,12 +501,10 @@ mod config_disposition_tests {
     }
 
     /// A key the reader honours that the engine of this library's sessions drops is answered
-    /// declared unhonoured and left out of the enumeration: the tokio engine closes no link when
-    /// its peer's chain expires, and the cooperative one waits on no interest's answers and hosts
-    /// no plugin. The cooperative engine closes a
-    /// `tls/` or `quic/` link at its peer's expiry, so there the key of it is honoured and
-    /// enumerated. A key both act on whenever it is read is honoured and enumerated by either
-    /// (the CONTROL). Turned red by the door answering the reader's word whatever the engine, or
+    /// declared unhonoured and left out of the enumeration: the engine waits on no interest's
+    /// answers and hosts no plugin. It closes a `tls/` or `quic/` link at its peer's expiry, so
+    /// the key of it is honoured and enumerated, and so is a key it acts on whenever it is read (the
+    /// CONTROL). Turned red by the door answering the reader's word whatever the engine, or
     /// by the enumeration listing a key the engine drops.
     #[test]
     fn a_key_this_librarys_engine_drops_is_not_answered_honoured() {
@@ -519,7 +516,6 @@ mod config_disposition_tests {
         let lease = "transport/link/tx/lease";
         assert_eq!(ask(lease), (Z_OK, WZ_CAPI_C_CONFIG_HONOURED), "CONTROL");
         assert!(listed.contains(&lease), "CONTROL");
-        let tokio = false;
         let dropped_where = |drops: bool| {
             if drops {
                 WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED
@@ -527,12 +523,12 @@ mod config_disposition_tests {
                 WZ_CAPI_C_CONFIG_HONOURED
             }
         };
-        for (key, drops) in [("routing/interests/timeout", !tokio), ("plugins", !tokio)] {
-            assert_eq!(ask(key), (Z_OK, dropped_where(drops)), "{key}");
-            assert_eq!(listed.contains(&key), !drops, "{key}");
+        for key in ["routing/interests/timeout", "plugins"] {
+            assert_eq!(ask(key), (Z_OK, dropped_where(true)), "{key}");
+            assert!(!listed.contains(&key), "{key}");
         }
         let leaf = "plugins/storage_manager/storages/demo/key_expr";
-        assert_eq!(ask(leaf), (Z_OK, dropped_where(!tokio)), "{leaf}");
+        assert_eq!(ask(leaf), (Z_OK, dropped_where(true)), "{leaf}");
         let expiry = "transport/link/tls/close_link_on_expiration";
         let closes = cfg!(any(feature = "transport_tls", feature = "transport_quic"));
         if config_key_disposition(expiry) == ConfigKeyDisposition::Honoured {
@@ -542,7 +538,7 @@ mod config_disposition_tests {
     }
 
     /// The partition a node places its remotes by (`gateway/south`) is answered by the library's
-    /// `router-node` on either engine: honoured by a library that holds a node, and `NOT_IN_BUILD`
+    /// `router-node`: honoured by a library that holds a node, and `NOT_IN_BUILD`
     /// by one that does not. Turned red by an engine whose build leaves the partition's reader out
     /// of a library that holds a node, which then refuses the key it carries.
     #[test]

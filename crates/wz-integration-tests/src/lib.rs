@@ -1328,8 +1328,7 @@ pub mod common {
     ///
     /// It is the oracle form, the test fixture [`WZ_CAPI_C_ORACLE_FIXTURE`]: built in the arm of
     /// the zenoh-c oracle the caller compares against (`WZ_ZENOH_C_PREFIX`, else the `zenoh-c`
-    /// fixture), on the engine it names (`WZ_CAPI_C_ENGINE`, else the cooperative one), with the
-    /// observation plane on, in a target directory of its own (`scripts/lib/wz-builds.sh`).
+    /// fixture), with the observation plane on, in a target directory of its own (`scripts/lib/wz-builds.sh`).
     pub fn wz_capi_c_cdylib() -> PathBuf {
         let library = wz_codegen_build::ensure_fixture(WZ_CAPI_C_ORACLE_FIXTURE);
         assert_capi_cdylib_is_not_stale(&library, &capi_c_package(), "wz-capi-c");

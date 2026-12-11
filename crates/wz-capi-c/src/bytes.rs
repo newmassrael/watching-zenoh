@@ -75,7 +75,7 @@ pub(crate) enum Payload {
     /// and not a copy, as upstream's `ZBytes` clone is. Immutable, like every payload once
     /// built; the last holder frees it.
     Counted(std::sync::Arc<Vec<u8>>),
-    /// What a session received, which only the doors on the tokio engine hand out yet.
+    /// What a session received.
     Shared(wz_session_core::link::RxBytes),
     /// A buffer the CALLER owns, left where they put it: the payload `z_bytes_from_buf` and
     /// `z_bytes_from_str` build. The caller's deleter runs when the last holder lets go of
@@ -740,8 +740,6 @@ pub(crate) fn publish_outbound(
     payload: Outbound,
     opts: &wz_session_core::publish_options::PublishOptions,
 ) -> Result<usize, wz_capi_port::FanoutError> {
-    // The cooperative engine's session is stamped here, the tokio engine's session stamps its own.
-    #[cfg(feature = "os-host")]
     let opts = &*crate::session::own_publication(engine, opts);
     match payload {
         Outbound::Bytes(bytes) => {
@@ -769,7 +767,6 @@ pub(crate) fn delete_outbound(
     mapping: Option<wz_session_core::wire_id::ExprId>,
     opts: &wz_session_core::publish_options::PublishOptions,
 ) -> Result<usize, wz_capi_port::FanoutError> {
-    #[cfg(feature = "os-host")]
     let opts = &*crate::session::own_publication(engine, opts);
     engine.publish_on_wire_all(keyexpr, &wire_key(mapping), &[], opts)
 }

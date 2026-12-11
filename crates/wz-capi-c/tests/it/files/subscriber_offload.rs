@@ -9,8 +9,7 @@
 //! plain subscriber in the same session shows here as the control. An offloaded one must not run
 //! there, and must not hold the put while its callback is busy.
 
-// A session that delivers its own puts to its own subscribers: the tokio engine's does, and the
-// cooperative engine's under `local-subscriber`.
+// A session delivers its own puts to its own subscribers under `local-subscriber`.
 #![cfg(all(
     feature = "rx-callback-offload",
     feature = "peer",

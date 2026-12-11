@@ -24,7 +24,7 @@ use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_OK};
 /// The filter is a comma list of directives, each a level (`error` to `trace`, or `off`), a
 /// target, or `target=level`: a record's target is one of the few words the library names its
 /// records by (`session`, `link`), so a directive naming one of upstream's module paths admits
-/// nothing of wz's. On the cooperative engine; the tokio engine, which is leaving, prints nothing.
+/// nothing of wz's.
 ///
 /// # Safety
 /// `fallback_filter` must be null or a NUL-terminated string.
@@ -38,7 +38,6 @@ pub unsafe extern "C" fn zc_init_log_from_env_or(fallback_filter: *const c_char)
         let Ok(fallback) = unsafe { CStr::from_ptr(fallback_filter) }.to_str() else {
             return Z_EINVAL;
         };
-        #[cfg(feature = "os-host")]
         wz_host_sync::env_var(c"RUST_LOG", |filter| {
             handed::to_print(
                 filter
@@ -46,8 +45,6 @@ pub unsafe extern "C" fn zc_init_log_from_env_or(fallback_filter: *const c_char)
                     .unwrap_or(fallback),
             );
         });
-        #[cfg(not(feature = "os-host"))]
-        let _ = fallback;
         Z_OK
     })
 }
@@ -254,12 +251,11 @@ pub unsafe extern "C" fn zc_internal_closure_log_null(this_: *mut zc_owned_closu
 /// upstream's subscriber hands its events (`src/lib.rs` of zenoh-c @
 /// `pub extern "C" fn zc_init_log_with_callback(`).
 ///
-/// On the cooperative engine the records are the session core's diagnostics, handed on where an
+/// The records are the session core's diagnostics, handed on where an
 /// engine's thread holds nothing of the library (`handed`). The process has one log: a second
 /// install, or one beside a logger the host program installed, keeps the first and drops
-/// `callback`, as upstream's second global subscriber is refused. The tokio engine, which is
-/// leaving, keeps none and drops the closure. Either way the closure is CONSUMED, as upstream's
-/// `zc_moved_*` parameter says.
+/// `callback`, as upstream's second global subscriber is refused. Either way the closure is CONSUMED,
+/// as upstream's `zc_moved_*` parameter says.
 ///
 /// # Safety
 /// `callback` must be null or a valid moved log closure, which is consumed.
@@ -268,7 +264,6 @@ pub unsafe extern "C" fn zc_init_log_with_callback(
     min_severity: zc_log_severity_t,
     callback: *mut zc_moved_closure_log_t,
 ) {
-    #[cfg(feature = "os-host")]
     guard_val((), || {
         if callback.is_null() {
             return;
@@ -283,13 +278,6 @@ pub unsafe extern "C" fn zc_init_log_with_callback(
             unsafe { zc_closure_log_drop(&mut moved) };
         }
     });
-    #[cfg(not(feature = "os-host"))]
-    {
-        let _ = min_severity;
-        // SAFETY: the caller's contract, delegated — the drop runs the caller's
-        // `drop(context)` and gravestones their slot.
-        unsafe { zc_closure_log_drop(callback) };
-    }
 }
 
 /// Initialise logging from `RUST_LOG` ONLY (zenoh-c `zc_try_init_log_from_env`): with the
@@ -298,7 +286,6 @@ pub unsafe extern "C" fn zc_init_log_with_callback(
 #[no_mangle]
 pub extern "C" fn zc_try_init_log_from_env() {
     guard_val((), || {
-        #[cfg(feature = "os-host")]
         wz_host_sync::env_var(c"RUST_LOG", |filter| {
             if let Some(filter) = filter.and_then(|f| core::str::from_utf8(f).ok()) {
                 handed::to_print(filter);
@@ -309,31 +296,22 @@ pub extern "C" fn zc_try_init_log_from_env() {
 
 /// Stop zenoh's internal runtime (zenoh-c `zc_stop_z_runtime`).
 ///
-/// Stops the process-wide pool of tokio runtimes the sessions' links run on
-/// (`wz_runtime_tokio::runtime_pool::WzRuntime::stop_all`): their threads end and what they
-/// held is freed, which is what upstream's `ZRuntimePoolGuard` does and why upstream's own leak
-/// programs (`z_leak_pub_sub_test`, `z_leak_queryable_get_test`) call it last and then hold a
-/// memory checker to zero errors. This was a no-op once, on the belief that wz has no such
-/// singleton; it has one, and `valgrind` reported its threads as lost blocks.
-///
-/// As upstream states it: every structure is to be dropped or undeclared PRIOR to this call, and
-/// none of the library can be used after it.
+/// Nothing is left to stop: a session's threads are its own or the engine's pool's, and end with
+/// the session's close, which upstream's contract has the program make before this call (every
+/// structure is to be dropped or undeclared PRIOR to it, and none of the library used after it).
+/// Upstream's leak programs (`z_leak_pub_sub_test`, `z_leak_queryable_get_test`) call it last and
+/// then hold a memory checker to zero errors.
 ///
 /// It lives in this module because it is the other process-lifecycle entry
 /// point a `zc_*` program calls, next to log init.
-///
-/// The cooperative engine has no such pool: a session's read task is its own and ends with the
-/// session's close, which upstream's contract has the program make before this call, so there is
-/// nothing left to stop.
 #[no_mangle]
 pub extern "C" fn zc_stop_z_runtime() {}
 
-/// The cooperative engine's log as zenoh-c hands its own on: the session core's diagnostics
+/// The engine's log as zenoh-c hands its own on: the session core's diagnostics
 /// (`wz_session_core::diag`), the one sink of the process, which keeps each record where it is
 /// written, on a thread that may hold an engine's locks, and hands it to the program's closure, or
 /// prints it, where the delivering thread holds nothing of the library (`diag::flush`, which the
 /// engine calls at the end of its passes and the open and the close at their return).
-#[cfg(feature = "os-host")]
 mod handed {
     use std::collections::VecDeque;
     use std::fmt::{self, Write as _};
@@ -643,8 +621,6 @@ mod tests {
     // to get wrong.
     static CLOSURE_CALLS: AtomicU32 = AtomicU32::new(0);
     static CLOSURE_DROPS: AtomicU32 = AtomicU32::new(0);
-    #[cfg(not(feature = "os-host"))]
-    static INSTALL_DROPS: AtomicU32 = AtomicU32::new(0);
 
     unsafe extern "C" fn on_log(
         _severity: zc_log_severity_t,
@@ -656,12 +632,6 @@ mod tests {
 
     unsafe extern "C" fn on_drop(_context: *mut c_void) {
         CLOSURE_DROPS.fetch_add(1, Ordering::SeqCst);
-    }
-
-    #[cfg(not(feature = "os-host"))]
-    /// The install test's own drop counter — see the note on the statics.
-    unsafe extern "C" fn on_install_drop(_context: *mut c_void) {
-        INSTALL_DROPS.fetch_add(1, Ordering::SeqCst);
     }
 
     /// The closure round trip: construct, check, loan, call, drop.
@@ -700,35 +670,6 @@ mod tests {
         }
     }
 
-    /// `zc_init_log_with_callback` CONSUMES the closure, and the tokio engine, which keeps no log,
-    /// drops it.
-    ///
-    /// The assertion is on the caller's `drop` having run, not on the call
-    /// returning: a version that read the pointer and returned would pass a
-    /// weaker test while leaking the caller's context.
-    #[cfg(not(feature = "os-host"))]
-    #[test]
-    fn installing_a_callback_consumes_it() {
-        let mut closure = zc_owned_closure_log_t::null_value();
-        // SAFETY: as above.
-        unsafe {
-            zc_closure_log(
-                &mut closure,
-                Some(on_log),
-                Some(on_install_drop),
-                std::ptr::null_mut(),
-            );
-            let mut moved = zc_moved_closure_log_t { _this: closure };
-            zc_init_log_with_callback(ZC_LOG_SEVERITY_INFO, &mut moved);
-            assert_eq!(
-                INSTALL_DROPS.load(Ordering::SeqCst),
-                1,
-                "the moved closure was not consumed, so its context leaks"
-            );
-            assert!(!zc_internal_closure_log_check(&moved._this));
-        }
-    }
-
     /// Every entry point survives a null argument.
     #[test]
     fn the_null_arguments_are_all_no_ops() {
@@ -750,15 +691,11 @@ mod tests {
         // other tests of this binary share. It has a process of its own in `tests/`.
     }
 
-    #[cfg(feature = "os-host")]
     static HANDED: std::sync::Mutex<Vec<(zc_log_severity_t, String)>> =
         std::sync::Mutex::new(Vec::new());
-    #[cfg(feature = "os-host")]
     static HANDED_DROPS: AtomicU32 = AtomicU32::new(0);
-    #[cfg(feature = "os-host")]
     static REFUSED_DROPS: AtomicU32 = AtomicU32::new(0);
 
-    #[cfg(feature = "os-host")]
     unsafe extern "C" fn on_handed(
         severity: zc_log_severity_t,
         msg: *const z_loaned_string_t,
@@ -772,19 +709,16 @@ mod tests {
             .push((severity, String::from_utf8_lossy(bytes).into_owned()));
     }
 
-    #[cfg(feature = "os-host")]
     unsafe extern "C" fn on_handed_drop(_context: *mut c_void) {
         HANDED_DROPS.fetch_add(1, Ordering::SeqCst);
     }
 
-    #[cfg(feature = "os-host")]
     unsafe extern "C" fn on_refused_drop(_context: *mut c_void) {
         REFUSED_DROPS.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Whether `message` was handed at `severity`, flushing until it is or a while passed: a
     /// flush another thread's delivery holds leaves its records to the next.
-    #[cfg(feature = "os-host")]
     fn handed(severity: zc_log_severity_t, message: &str) -> bool {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
@@ -806,7 +740,6 @@ mod tests {
     /// a flush runs; a second install is refused and its closure dropped, the first kept. Turned
     /// red by a callback dropped at its install, a record below the severity handed, a severity
     /// mapped off by one, or a second install that replaces the first.
-    #[cfg(feature = "os-host")]
     #[test]
     fn an_installed_callback_is_handed_the_records_at_its_severity() {
         let mut closure = zc_owned_closure_log_t::null_value();
@@ -870,7 +803,6 @@ mod tests {
 
     /// The severities and the levels map one to one, and a severity past the most serious admits
     /// nothing. Turned red by an off-by-one in either table.
-    #[cfg(feature = "os-host")]
     #[test]
     fn a_severity_and_a_level_name_the_same_records() {
         use wz_session_core::diag::Level;
@@ -895,7 +827,6 @@ mod tests {
     /// level of every target; `off` and an empty filter admit none, and a word that is no level
     /// names a target. Turned red by a target directive that does not override the level of
     /// every target, or a directive's level read the wrong way round.
-    #[cfg(feature = "os-host")]
     #[test]
     fn a_filter_admits_by_its_most_specific_directive() {
         use wz_session_core::diag::Level;

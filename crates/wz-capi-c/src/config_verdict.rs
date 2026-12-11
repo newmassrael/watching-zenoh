@@ -6,7 +6,7 @@
 //!
 //! # The question this answers, and the verdict
 //!
-//! `wz-runtime-tokio`'s `zenoh_config` renders a stock-zenoh config document
+//! `wz-open-plan`'s `zenoh_config` renders a stock-zenoh config document
 //! and validates it — one node's values, this build's link schemes, and a
 //! whole topology — and until this round NONE of that was reachable through a
 //! C ABI. Measured at `5226af3c`: `to_json5`, `validate_topology` and
@@ -24,7 +24,7 @@
 //! 2. THE SURFACE IS ALREADY CONFIGURATION'S. Nineteen `extern "C"` config
 //!    doors stand in this crate, seventeen of them upstream zenoh-c's own.
 //! 3. THE DEPENDENCY IS ALREADY PAID. `wz-capi-c` names `zenoh-config`
-//!    unconditionally in its `wz-runtime-tokio` dependency (R2172, item 548),
+//!    unconditionally in its `wz-open-plan` dependency (R2172, item 548),
 //!    so all four functions are ALREADY LINKED INTO THIS LIBRARY. What was
 //!    missing is only the door, which is why "it would widen the graph" is not
 //!    among the reasons above — it would have been false.

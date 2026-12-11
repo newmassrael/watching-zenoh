@@ -18,9 +18,6 @@
 #[cfg(feature = "zenoh-c-shared-memory")]
 use std::sync::Arc;
 
-// The cooperative engine is its own type and answers the port's calls by the trait; the tokio
-// engine is reached as the trait's object, whose calls need no import, but by a node.
-#[cfg(feature = "os-host")]
 use wz_capi_port::SessionApi;
 use wz_capi_port::{FilterId, FilterPlane, WireKey};
 #[cfg(all(test, feature = "timestamping", feature = "peer"))]
@@ -38,15 +35,13 @@ use wz_session_core::session_zid::SessionZid;
 use crate::session::EngineHold;
 
 /// One zenoh-c session, as its advanced publishers declare and send on it: every declaration and
-/// every sample goes through the session's engine, the tokio engine's registry or the cooperative
-/// engine, by the port.
+/// every sample goes through the session's engine, by the port.
 pub(crate) struct CPlane {
     engine: EngineHold,
 }
 
 impl CPlane {
     /// The host of the session `engine` holds.
-    #[cfg(feature = "os-host")]
     pub(crate) fn new(engine: EngineHold) -> Self {
         Self { engine }
     }
@@ -62,14 +57,12 @@ impl CPlane {
 
     /// The session's node clock, which stamps every sample, lent for one use: the one the engine's
     /// place holds, which stamps the session's own publications too.
-    #[cfg(feature = "os-host")]
     fn clock(&self) -> NodeHlcRef<'_> {
         self.engine.node_clock().view()
     }
 
     /// The entity id of the `SourceInfo.eid` id space: the engine's own, which its program's
     /// declarations take. `None` once they are spent.
-    #[cfg(feature = "os-host")]
     fn next_entity_id(&self) -> Option<u32> {
         SessionApi::next_entity_id(&*self.engine)
     }
@@ -130,8 +123,8 @@ impl CPlane {
     }
 
     /// Send a chunk of shared memory: the descriptor where a face negotiated shared memory, for a
-    /// chunk this runtime mapped; any other chunk goes as its bytes. The tokio engine's registry
-    /// sends it; the cooperative engine is asked through the port, as a put of a chunk is.
+    /// chunk this runtime mapped; any other chunk goes as its bytes. The engine is
+    /// asked through the port, as a put of a chunk is.
     #[cfg(feature = "zenoh-c-shared-memory")]
     fn publish_shm(
         &self,
@@ -143,7 +136,6 @@ impl CPlane {
             .into_any()
             .downcast::<wz_shm_host::shm_buffer::IssuedBuffer>()
         {
-            #[cfg(feature = "os-host")]
             Ok(chunk) => self
                 .engine
                 .publish_shm_on_wire_all(
@@ -218,7 +210,6 @@ impl SessionPublisher {
 
     /// What the publisher's matching is read from: the write filter of the plain publisher it
     /// sends through, on the session's engine.
-    #[cfg(feature = "os-host")]
     pub(crate) fn match_host(&self) -> crate::advanced::AdvMatchHost {
         crate::advanced::AdvMatchHost::Session {
             engine: self.plane.engine.clone(),
@@ -295,7 +286,6 @@ mod tests {
     use wz_ext_pubsub::advanced_publisher::{MissDetectionConfig, Sequencing};
 
     use crate::abi::z_owned_session_t;
-    #[cfg(feature = "os-host")]
     use crate::session::quiet_peer::engine_of;
     use crate::session::quiet_peer::{close, open_stating};
     use crate::session::{session_handle, z_session_loan};
@@ -314,7 +304,6 @@ mod tests {
     ///
     /// # Safety
     /// `session` is open and not let go of yet.
-    #[cfg(feature = "os-host")]
     unsafe fn plane_of(session: &z_owned_session_t) -> CPlane {
         // SAFETY: the caller's.
         CPlane::new(unsafe { engine_of(session) })

@@ -10,14 +10,12 @@
 //! the build's own policy: the refusal and the nothing-sent of a build whose policy is off (the
 //! default build), and the call going through of a build that states it on. Whichever build runs
 //! this file, one half is exercised, and the pure mapping of a statement to the options (both
-//! halves of each policy) is held by the unit tests of `switch_doors.rs`, and the node's refusal
-//! by its `node_tests`.
+//! halves of each policy) is held by the unit tests of `switch_doors.rs`.
 //!
 //! What a statement of nothing does is the same in every build, and is what the first leg holds:
 //! the door answers what the `z_*` function answers, and the same samples arrive.
 
-// A session that listens and delivers to its own entities: a build with `peer`, whose tokio
-// engine delivers to its own subscribers and queryables and whose cooperative engine does under
+// A session that listens and delivers to its own entities: a build with `peer`,
 // `local-subscriber` and `local-queryable`.
 #![cfg(all(
     feature = "switch-doors",

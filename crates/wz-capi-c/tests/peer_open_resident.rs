@@ -7,10 +7,9 @@
 //! largest mappings of the process are printed beside the totals, so the session's arena, its
 //! threads' stacks and the allocator's heap can be told apart, and each step's resident set is
 //! read by its cells: the executable's text, data and `.bss`, the libraries, the heap, the thread
-//! stacks and the anonymous blocks. Built on either engine (`os-host`, `engine-tokio`), as the
-//! parity run's two arms are. Read with `--ignored --nocapture`.
+//! stacks and the anonymous blocks. Read with `--ignored --nocapture`.
 
-#![cfg(all(feature = "os-host", feature = "peer", target_os = "linux"))]
+#![cfg(all(feature = "peer", target_os = "linux"))]
 
 use std::ffi::CString;
 use std::time::Duration;

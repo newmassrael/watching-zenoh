@@ -304,7 +304,7 @@ fn a_router_opened_through_the_c_abi_forwards_between_its_clients() {
 /// On the cooperative engine the session is the router, and a router asked to aggregate the
 /// session's declarations opens through the C ABI and keeps them, as a peer does: its router hosts
 /// each aggregate as one subscriber. The CONTROL is the same router without the key.
-#[cfg(all(feature = "router-node", feature = "os-host"))]
+#[cfg(feature = "router-node")]
 #[test]
 fn a_cooperative_router_asked_to_aggregate_opens_as_a_peer_does() {
     let aggregation = r#"{ subscribers: ["wz/session-roles/**"] }"#;

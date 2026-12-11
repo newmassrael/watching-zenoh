@@ -13,7 +13,7 @@
 mod files;
 
 // The owner of a session a test opened, which every file of `files/` that opens one holds it in:
-// every build has one, `open_refusals` holding it on either engine.
+// every build has one.
 mod opened;
 
 // The listener that binds port 0 and the endpoint its dialler is told, which the files of

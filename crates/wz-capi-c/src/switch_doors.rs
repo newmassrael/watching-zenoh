@@ -38,14 +38,9 @@
 //!
 //! ## A session opened as a router
 //!
-//! On the cooperative engine a session opened as a router (`router-node`) routes between its own
-//! faces, so a statement is carried there as on any session: there is no node apart from the
-//! session for a call to be refused by. On the tokio engine the data plane behind such a session
-//! is a node that writes to its faces by its own tables and reads none of these statements, so a
-//! call that states one answers `Z_EUNAVAILABLE`, the code every other operation that node does
-//! not carry answers, and sends or declares nothing; a call that states nothing is carried as its
-//! `z_*` twin is there too. The carrying answer is the library's meaning, and the refusal is the
-//! tokio engine's alone.
+//! A session opened as a router (`router-node`) routes between its own faces, so a statement is
+//! carried there as on any session: there is no node apart from the session for a call to be
+//! refused by.
 
 use std::ffi::c_char;
 
@@ -375,8 +370,7 @@ unsafe fn admitted_on<E: Stated>(
 }
 
 /// `z_put`, stating more than its options do (`ext`, null for nothing). See the module note for
-/// the refusals: `WZ_CAPI_C_E_POLICY_OFF`, `Z_EINVAL`, and, on the tokio engine, `Z_EUNAVAILABLE`
-/// for a session opened as a router. The payload and the options' owned fields are consumed on
+/// the refusals: `WZ_CAPI_C_E_POLICY_OFF`, `Z_EINVAL`. The payload and the options' owned fields are consumed on
 /// every path.
 ///
 /// # Safety

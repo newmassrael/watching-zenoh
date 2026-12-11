@@ -1954,9 +1954,8 @@ impl Promotion {
     /// What `session` copies a payload by, or `None` for a session opened without a provider.
     pub(crate) fn of(session: &crate::session::SessionHandle) -> Option<Self> {
         let shm = Arc::clone(session.shm()?);
-        // A reach of the engine that does not hold it, as the tokio arms reach their state: the
+        // A reach of the engine that does not hold it: the
         // session closes and goes while a queryable that copies replies stands.
-        #[cfg(feature = "os-host")]
         let peer_shares_memory: Arc<dyn Fn() -> bool + Send + Sync> = {
             let engine = wz_capi_port::EngineHolder::downgrade(&session.engine());
             Arc::new(move || {
@@ -2222,8 +2221,6 @@ pub unsafe extern "C" fn z_obtain_shm_provider(
         let Some(session) = (unsafe { crate::session::session_handle(this_) }) else {
             // SAFETY: checked non-null above.
             unsafe { *out_state = Z_SHM_PROVIDER_STATE_DISABLED };
-            // The cooperative engine's session has one form, so no session is all this can be.
-            #[cfg(feature = "os-host")]
             return Z_ENULL;
         };
         let Some(shm) = session.shm() else {

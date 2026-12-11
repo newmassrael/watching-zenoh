@@ -7,7 +7,7 @@
 //! The pool is the process's (`wz_host_sync::THREADS`, the limit `HOST_THREADS`), so the test
 //! holds every record of it, which no other test may share: it runs in a process of its own.
 
-#![cfg(all(feature = "os-host", feature = "peer", any(unix, windows)))]
+#![cfg(all(feature = "peer", any(unix, windows)))]
 
 use std::ffi::CString;
 use std::sync::{Arc, RwLock};

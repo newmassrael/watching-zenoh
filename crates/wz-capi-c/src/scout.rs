@@ -82,10 +82,9 @@ fn scout_plan(cfg: &ConfigState, what: u8) -> Option<(ScoutingPlan, SessionPolic
     Some((plan, policy))
 }
 
-/// The scout window of the cooperative engine, as `tokio_window` is the tokio engine's: its
-/// scout on the host's sockets and clock, whose config names no time base.
-#[cfg(feature = "os-host")]
-mod coop_window {
+/// The scout window: the engine's scout on the host's sockets and clock, whose config names no
+/// time base.
+mod window {
     use wz_capi_coop::scout::sockets_of;
     use wz_capi_port::ScoutAsk;
     use wz_open_plan::scouting_plan::ScoutingPlan;
@@ -111,11 +110,6 @@ mod coop_window {
         true
     }
 }
-
-// The scout window of the engine this build runs its sessions on: one name for the two engines'
-// modules, which the lint of module names holds apart although the two engines exclude each other.
-#[cfg(feature = "os-host")]
-use coop_window as window;
 
 /// `Z_WHATAMI_ROUTER` = 1.
 pub const Z_WHATAMI_ROUTER: c_int = 1;
@@ -762,7 +756,6 @@ mod tests {
     /// then answers `Z_OK` and drops its closure once, as zenoh-c's `z_scout` sleeps its timeout
     /// whatever it finds. Turned red by a scout that returned before its budget, failed, or did not
     /// drop its closure.
-    #[cfg(feature = "os-host")]
     #[test]
     fn a_scout_on_the_cooperative_engine_runs_its_budget_and_drops_its_closure_once() {
         use crate::abi::{z_moved_config_t, z_owned_config_t};

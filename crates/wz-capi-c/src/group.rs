@@ -926,11 +926,9 @@ pub(crate) struct GroupHandleState {
     agg: Arc<GroupAggregate>,
 }
 
-/// Where the group is joined: the tokio engine's registry, which joins a wz group for each face it
-/// holds, or a node, which holds one copy over its data plane, or the cooperative engine, which is
-/// one data plane and holds one copy over its port. Each leaves the group when it is let go of.
+/// Where the group is joined: the engine, which is one data plane and holds one copy over its
+/// port. It leaves the group when it is let go of.
 enum GroupHost {
-    #[cfg(feature = "os-host")]
     #[allow(dead_code)] // held for its drop, which leaves the group
     Hosted(wz_ext_pubsub::group::HostedGroup<crate::session::EngineHold>),
 }
@@ -1020,7 +1018,6 @@ pub unsafe extern "C" fn wz_capi_c_group_join(
 
 /// Join `gid` as `member` on the session `held`, its events at `priority`: the cooperative engine
 /// is one data plane, so it holds one copy of the group over its port, as a node does.
-#[cfg(feature = "os-host")]
 fn join_on(
     held: &SessionHandle,
     gid: &str,
@@ -1038,7 +1035,6 @@ fn join_on(
 
 /// What a group joined over an engine's port answers its refusal with: an id upstream refuses as
 /// a key expression is `Z_EINVAL`, a declaration the engine refused `Z_EGENERIC`.
-#[cfg(feature = "os-host")]
 fn hosted_refusal(refused: wz_ext_pubsub::group::HostedGroupError) -> ZResult {
     match refused {
         wz_ext_pubsub::group::HostedGroupError::Id(_) => Z_EINVAL,

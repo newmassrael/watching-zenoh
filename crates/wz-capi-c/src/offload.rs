@@ -14,8 +14,7 @@
 //! session held. A slow callback then holds up its own lane and nothing else: not the read task of
 //! a session, not the drive thread of a face, not the thread that made a put, and not another
 //! offloaded subscriber, which a thread shared by several would make it wait for. The lane is the
-//! session core's ([`CopiedLane`]), the one every engine's offloaded subscription runs, so the door
-//! is the same on either engine and names neither.
+//! session core's ([`CopiedLane`]), the one every engine's offloaded subscription runs.
 //!
 //! ## The answers it takes, and the one it refuses
 //!

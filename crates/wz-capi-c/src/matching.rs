@@ -218,7 +218,6 @@ struct MatchTarget {
 /// for one declared on an entity's write filter, which the engine retracts as an entity's.
 enum MatchRow {
     Key(MatchId),
-    #[cfg(feature = "os-host")]
     Filter(wz_capi_port::EntityRow),
 }
 
@@ -226,7 +225,6 @@ impl Drop for MatchTarget {
     fn drop(&mut self) {
         match self.id {
             MatchRow::Key(id) => self.engine.undeclare_matching_listener(id),
-            #[cfg(feature = "os-host")]
             MatchRow::Filter(row) => {
                 // A listener's retraction lets go of nothing a holder waits on.
                 let _ = self.engine.undeclare_entity(row);
@@ -245,7 +243,6 @@ pub(crate) struct MatchSubject<'a> {
     /// The write filter the entity asks the peers by, which counts what it matches on the
     /// cooperative engine as zenoh-pico's listener is a callback of its entity's filter; `None`
     /// for one that asks nobody, which the engine is asked of by its key.
-    #[cfg(feature = "os-host")]
     pub(crate) filter: Option<wz_capi_port::FilterId>,
 }
 
@@ -257,7 +254,6 @@ impl MatchSubject<'_> {
         self,
         sink: Arc<dyn Fn(bool) + Send + Sync>,
     ) -> Result<MatchTarget, wz_capi_port::Refusal> {
-        #[cfg(feature = "os-host")]
         if let Some(filter) = self.answering_filter() {
             let row = self
                 .engine
@@ -288,7 +284,6 @@ impl MatchSubject<'_> {
     /// locality instead. So is a querier's where the session counts a peer's queryable only when
     /// it includes the querier's key (`querier-matching-includes`), since a filter counts every
     /// queryable whose key meets it.
-    #[cfg(feature = "os-host")]
     fn answering_filter(&self) -> Option<wz_capi_port::FilterId> {
         let counts_as_filter = match self.plane {
             wz_capi_port::FilterPlane::Subscribers => true,
@@ -304,7 +299,6 @@ impl MatchSubject<'_> {
     fn status(&self) -> bool {
         // The filter is active while nothing it counts is declared, and holds the writes back
         // (zenoh-pico's `_z_write_filter_active`).
-        #[cfg(feature = "os-host")]
         if let Some(filter) = self.answering_filter() {
             return !self.engine.write_filter_active(filter);
         }
@@ -594,7 +588,6 @@ pub unsafe extern "C" fn ze_advanced_publisher_declare_matching_listener(
         let target = match host {
             // The cooperative engine's session is asked as the plain publisher the advanced one
             // sends through is.
-            #[cfg(feature = "os-host")]
             crate::advanced::AdvMatchHost::Session {
                 engine,
                 keyexpr,
@@ -666,7 +659,6 @@ pub unsafe extern "C" fn ze_advanced_publisher_get_matching_status(
             return Z_ENULL;
         };
         let matching = match host {
-            #[cfg(feature = "os-host")]
             crate::advanced::AdvMatchHost::Session {
                 engine,
                 keyexpr,

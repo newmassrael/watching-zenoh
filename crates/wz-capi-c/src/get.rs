@@ -1784,7 +1784,7 @@ mod tests {
     /// wire, end to end, from the zenoh-c option struct.
     ///
     /// This half ends at `QueryOptions.qos`, which is exactly where
-    /// `wz-runtime-tokio`'s `query_options_qos_reaches_the_request_wire` picks
+    /// `query_options_qos_reaches_the_request_wire` picks
     /// it up (`QueryOptions` -> `query_metadata()` -> the Request bytes). The
     /// two meet at that field and nothing between the C struct and the wire is
     /// taken on trust; the split is because `query_metadata` is `pub(super)`

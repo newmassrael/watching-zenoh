@@ -157,9 +157,8 @@ const char *wz_capi_c_layout_name(size_t index);
  * `interceptors`, transport/link/tls in one with no tls/ or quic/ link,
  * gateway/south in one without `router-node`. For such a key
  * wz_capi_c_config_disposition answers WZ_CAPI_C_CONFIG_NOT_IN_BUILD.
- * Nor is a key the engine this library's sessions run on drops: the
- * socket buffers of a link on the tokio engine, an interest's wait and
- * the plugins on the cooperative one. For such a key
+ * Nor is a key the engine this library's sessions run on drops: an
+ * interest's wait and the plugins. For such a key
  * wz_capi_c_config_disposition answers
  * WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED. Since revision
  * @abi-revision(config-not-in-build). */
@@ -1552,12 +1551,8 @@ z_result_t wz_capi_c_identity_make(const char *certificate,
  * success, which is what the z_* twins do on every path.
  *
  * A session opened as a router (the `router-node` role) routes
- * between its own faces on the cooperative engine and carries these
- * statements as any session does. On the tokio engine it is a node
- * that writes to its faces by its own tables and reads none of them: a
- * call stating one there answers Z_EUNAVAILABLE, the code every
- * operation that node does not carry answers, and sends or declares
- * nothing.
+ * between its own faces and carries these statements as any session
+ * does.
  * ------------------------------------------------------------------ */
 
 /* A call stated something this build's policy does not allow. Nothing
@@ -1829,9 +1824,7 @@ bool wz_capi_c_internal_time_base_check(
  * A TRANSPORT THE PROGRAM SUPPLIES, THE APPLICATION'S DRIVE AND ITS STEP.
  *
  * In builds with the `app-transport`, `config-drive` and `session-step`
- * features, each OFF by default (zenoh-c has no such functions), on the
- * cooperative engine (`os-host`) alone: a build of any of them with
- * `engine-tokio` is refused by name. The pico ABI's zext_transport_*,
+ * features, each OFF by default (zenoh-c has no such functions). The pico ABI's zext_transport_*,
  * zext_config_set_drive and zext_session_step are the same functions
  * under that ABI's names, with the same numbers.
  *

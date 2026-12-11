@@ -129,8 +129,7 @@ pub(crate) fn locality_from_c(value: zc_locality_t) -> Locality {
 /// ABI: the real library runs a same-session delivery inside the `z_put`, on the
 /// calling thread, and a C program written for it tolerates a callback on either
 /// thread. The field means what the caller said, and the callback runs where
-/// zenoh-c's does ([`wz_runtime_tokio::session::LocalDeliveryDrain::Caller`],
-/// chosen by [`crate::session::z_open`]).
+/// zenoh-c's does.
 fn put_options() -> PublishOptions<'static> {
     PublishOptions::put()
         .with_locality(Locality::Any)
@@ -414,9 +413,7 @@ pub(crate) fn publish_promoted(
     handle: wz_session_core::extshm::ShmSendHandle,
     options: &PublishOptions,
 ) -> Result<usize, wz_capi_port::FanoutError> {
-    // The cooperative engine's session is stamped here, as `crate::bytes::publish_outbound`
-    // stamps a put of bytes; the tokio engine's session stamps its own.
-    #[cfg(feature = "os-host")]
+    // Stamped here, as `crate::bytes::publish_outbound` stamps a put of bytes.
     let options = &*crate::session::own_publication(engine, options);
     wz_capi_port::SessionApi::publish_shm_on_wire_all(
         engine,
@@ -526,8 +523,7 @@ mod tests {
     /// that drains staged fires ON THE CALLER'S THREAD. y552 attempted the fan
     /// split, measured the race, and reverted — correctly.
     ///
-    /// What changed then was the drain, not the argument:
-    /// [`wz_runtime_tokio::session::LocalDeliveryDrain::DriveTask`], so the C
+    /// What changed then was the drain, not the argument: the C
     /// thread staged and returned and the drive task drained. R3069 withdrew the
     /// premise itself for this ABI (see `crate::sub`): the real library runs the
     /// callback on the calling thread, so the node's local plane drains there.

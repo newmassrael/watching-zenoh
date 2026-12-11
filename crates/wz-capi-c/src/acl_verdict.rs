@@ -9,7 +9,7 @@
 //! The question takes a zenoh config document, and the reader of that document
 //! and the compile of its `access_control` subtree live in `wz-open-plan`'s
 //! `zenoh_config`, behind `access-acl`, which this library already links for
-//! the open and for the config verdict, on either engine. The analysis surfaces reach no
+//! the open and for the config verdict. The analysis surfaces reach no
 //! configuration at all (`scripts/lib/analysis_surface_config_free.py`), so a
 //! door there would either pull the runtime in or read the document a second
 //! way. Here the verdict is the router's by construction: the document goes

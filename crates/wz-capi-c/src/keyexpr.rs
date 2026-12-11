@@ -46,7 +46,6 @@ pub(crate) struct KeyexprState {
     pub(crate) mapping: Option<wz_session_core::wire_id::ExprId>,
     /// The hold `z_declare_keyexpr` took of the cooperative engine's declaration, with the engine
     /// it was taken of: what `z_undeclare_keyexpr` gives back, to that engine alone.
-    #[cfg(feature = "os-host")]
     hold: Option<(crate::session::EngineHold, wz_capi_port::KeyHold)>,
 }
 
@@ -65,7 +64,6 @@ impl KeyexprState {
         Self {
             keyexpr,
             mapping,
-            #[cfg(feature = "os-host")]
             hold: None,
         }
     }
@@ -1069,7 +1067,6 @@ pub unsafe extern "C" fn z_declare_keyexpr(
 /// [`z_declare_keyexpr`]'s declaration on the cooperative engine's session: a hold of the
 /// declaration, taken through the port and kept by the key until its undeclaration gives it back.
 /// A session with no id left, or closed, binds nothing.
-#[cfg(feature = "os-host")]
 fn declared_on(
     held: &crate::session::SessionHandle,
     literal: String,
@@ -1125,7 +1122,6 @@ pub unsafe extern "C" fn z_undeclare_keyexpr(
 /// declared on another session is refused with zenoh's `Z_EGENERIC` (`zenoh/src/api/key_expr.rs`
 /// @ `as it was declared by another Session`), and its hold is given back to no session: a row
 /// of one engine's tables named to another would let go of a declaration that engine never made.
-#[cfg(feature = "os-host")]
 fn undeclared_on(
     held: &crate::session::SessionHandle,
     state: Option<Box<KeyexprState>>,

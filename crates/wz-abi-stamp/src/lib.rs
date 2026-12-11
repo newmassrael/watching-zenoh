@@ -372,16 +372,13 @@ macro_rules! facts {
     };
 }
 
-/// The facts list that names the engine a C library of wz runs its sessions on, one word of
-/// [`ENGINE_TOKIO`] and [`ENGINE_COOP`]: what a harness that links a program to a library of one
-/// engine reads to refuse a library of the other, which is built under the same file name.
+/// The facts list that names the engine a C library of wz runs its sessions on, the one word
+/// [`ENGINE_COOP`]: what a harness that links a program to a library reads to refuse one built
+/// before that engine was the only one, which is under the same file name.
 pub const ENGINE_FACT: &str = "engine";
 
-/// The tokio engine's word in [`ENGINE_FACT`], as `scripts/lib/wz_config.py`
-/// (`statement_engine`) names the engine of the ABIs other than pico's.
-pub const ENGINE_TOKIO: &str = "tokio";
-
-/// The cooperative engine's word in [`ENGINE_FACT`], named as [`ENGINE_TOKIO`] is.
+/// The cooperative engine's word in [`ENGINE_FACT`], as `scripts/lib/wz_config.py`
+/// (`statement_engine`) names the engine of the C ABIs.
 pub const ENGINE_COOP: &str = "coop";
 
 /// The facts list that names what a C library of wz does BEYOND the upstream preset it is a

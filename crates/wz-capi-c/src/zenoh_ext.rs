@@ -585,7 +585,6 @@ unsafe fn reply_cached(query: *const z_loaned_query_t, sample: &CachedSample) {
 ///
 /// # Safety
 /// `session` must be null or a live loaned session.
-#[cfg(feature = "os-host")]
 unsafe fn session_stamps(session: *const z_loaned_session_t) -> Result<bool, ZResult> {
     // SAFETY: the caller's contract.
     let held = unsafe { crate::session::session_handle(session) }.ok_or(Z_ENULL)?;

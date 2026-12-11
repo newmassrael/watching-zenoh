@@ -16,7 +16,7 @@
 //! read back as the TLS link reads them (`wz_tls_rustls::Identity`, which refuses a key that is not
 //! the certificate's), and the zid answered is the one a peer computes from the certificate. The
 //! files are made and read by the host's own calls (`wz_host_file`), as a declared node
-//! makes its own, so the door is one on either engine.
+//! makes its own.
 //!
 //! The files are what a configuration names (`transport/link/tls/connect_certificate`,
 //! `connect_private_key`, with `enable_mtls`), and the zid is the spelling its `id` takes, so a

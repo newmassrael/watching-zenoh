@@ -47,7 +47,7 @@ pub(crate) fn reply_keyexpr_is_covered(query_keyexpr: &str, reply: &str, anyke: 
 /// coverage gate above then DROPPED replies the querier had explicitly asked
 /// for — silently, on both the responder side (`QueryMarshal`) and the receive
 /// side (`crate::get`). wz's own GETs emit exactly that shape:
-/// `wz-runtime-tokio`'s history selector builds `_max=2;_time=[…];_anyke`.
+/// `wz-ext-pubsub`'s history selector builds `_max=2;_time=[…];_anyke`.
 ///
 /// It calls [`ReplyKeyExpr::from_parameter_bytes`], not the parameter reader under
 /// it, because that enum IS the question — "which reply-keyexpr mode does this
@@ -90,7 +90,7 @@ mod tests {
     /// split on `&`; the two agreed with each other and with nothing else.
     /// Upstream's rule is cited where the parser is; this test only has to
     /// state it. wz's own GETs emit that
-    /// spelling too — `wz-runtime-tokio`'s history selector builds
+    /// spelling too — `wz-ext-pubsub`'s history selector builds
     /// `_max=2;_time=[now(-30s)..];_anyke`.
     ///
     /// So the shipped parser found the flag ONLY when it was the whole

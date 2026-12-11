@@ -1024,7 +1024,7 @@ mod tests {
             );
             z_encoding_drop(&mut *(&mut parsed as *mut _ as *mut z_moved_encoding_t));
         }
-        // What arrives is read by the tokio engine's receive alone.
+        // The same schema arriving off a link is shown, and not refused.
         {
             let arrived = wz_session_core::encoding_hint::hint_from_schema_bytes(4, raw);
             assert_eq!(

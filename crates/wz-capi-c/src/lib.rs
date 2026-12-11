@@ -358,7 +358,6 @@ mod sized;
 // symbols on the no-unstable arm — the direction R311y570's reverse census
 // exists to catch, and the y536 rule read forwards: every user of the option
 // structs' unstable fields is gated, so the module is.
-// Both are made of this crate's own doors, so they are built on either engine.
 #[cfg(all(
     feature = "query",
     feature = "queryable",

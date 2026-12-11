@@ -49,9 +49,6 @@ use crate::keyexpr::{keyexpr_str, KeyexprState};
 use crate::result::{publish_refusal, ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::session_handle;
 use crate::statement::PublishStatement;
-// The cooperative engine is its own type and answers the port's calls by the traits; the tokio
-// engine is reached as the trait's object, whose calls need no import.
-#[cfg(feature = "os-host")]
 use wz_capi_port::SessionApi;
 
 /// zenoh-c's `z_congestion_control_t` — a plain C enum, so `c_int`-sized.
@@ -641,7 +638,6 @@ impl PublisherHandle {
                 plane: wz_capi_port::FilterPlane::Subscribers,
                 key: &state.keyexpr.keyexpr,
                 locality: state.destination(),
-                #[cfg(feature = "os-host")]
                 filter: state.interest,
             },
         }
@@ -928,7 +924,6 @@ fn plain_way(
     params: &wz_session_core::publish_options::PlainPutParams,
     key: wz_session_core::session_tables::KeyexprRef,
 ) -> Option<wz_capi_port::BareWrite> {
-    #[cfg(feature = "os-host")]
     if crate::session::stamps_publications(engine) {
         return None;
     }
@@ -1532,9 +1527,6 @@ mod engine_tests {
     use crate::session::quiet_peer::{close, engine_of, open, open_as};
     use crate::session::{z_close, z_session_loan, z_session_loan_mut};
     use wz_capi_port::HoldRefused;
-    // The cooperative engine answers a hold of a key by the trait; the tokio engine is reached as
-    // the trait's object, whose calls need no import.
-    #[cfg(feature = "os-host")]
     use wz_capi_port::KeyHolds;
 
     const KEY: &str = "wz/publisher/engine";

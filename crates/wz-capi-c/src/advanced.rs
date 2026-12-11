@@ -19,7 +19,7 @@
 //!
 //! wz already owns advanced pub/sub
 //! ([`wz_ext_pubsub::advanced_publisher`] / [`wz_ext_pubsub::advanced_subscriber`],
-//! graded against zenoh-ext), and either engine already fans a declaration out per face and
+//! graded against zenoh-ext), and the engine already fans a declaration out per face and
 //! replays it onto every future face. The sibling
 //! `wz-capi-pico` binds the same core through pico's spelling
 //! (`crates/wz-capi-pico/src/advanced.rs`). This module is the zenoh-c spelling
@@ -616,7 +616,6 @@ pub(crate) unsafe fn adv_pub_match_host(
 pub(crate) enum AdvMatchHost {
     /// The session's engine and the write filter of the plain publisher the advanced one sends
     /// through, which counts its subscribers; `None` for a publisher that asks nobody.
-    #[cfg(feature = "os-host")]
     Session {
         engine: EngineHold,
         keyexpr: String,
@@ -708,16 +707,6 @@ unsafe fn advanced_publisher_options(
     out
 }
 
-/// What a declaration answers for a session or a key that is not there: `Z_ENULL`, as every
-/// door of the cooperative engine's session answers it.
-///
-/// # Safety
-/// None: `session` is not read.
-#[cfg(feature = "os-host")]
-unsafe fn not_there(_session: *const z_loaned_session_t) -> ZResult {
-    Z_ENULL
-}
-
 /// Declare an advanced publisher (zenoh-c `ze_declare_advanced_publisher`,
 /// `zenoh_commons.h:6011-6014`).
 ///
@@ -744,7 +733,7 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
         let (Some(held), Some(ke)) = (unsafe { session_handle(session) }, unsafe {
             keyexpr_str(key_expr)
         }) else {
-            return unsafe { not_there(session) };
+            return Z_ENULL;
         };
         let ke = ke.to_owned();
         // The same outbound canon gate every declare in this crate hoists: the
@@ -772,7 +761,6 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
         let declared = ke.clone();
         // The cooperative engine's session: the publisher's source identity is the zid its
         // handshake carries, and a refusal is upstream's `Z_EGENERIC`, as above.
-        #[cfg(feature = "os-host")]
         let host = {
             let zid = wz_capi_port::SessionApi::session_zid(held.engine_ref());
             let plane = crate::advanced_plane::CPlane::new(held.engine());
@@ -1473,7 +1461,7 @@ unsafe fn declare_subscriber_state(
     let (Some(held), Some(ke)) = (unsafe { session_handle(session) }, unsafe {
         keyexpr_str(key_expr)
     }) else {
-        return Err(unsafe { not_there(session) });
+        return Err(Z_ENULL);
     };
     let ke = ke.to_owned();
     if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {

@@ -9,12 +9,9 @@
 //! so does not copy the number: the limit is the one the library enforces, read
 //! from the constant it enforces it with.
 //!
-//! The limit is the bound the session's senders refuse by, which each engine's
-//! session answers (`SessionHandle::max_message_bytes`): on the tokio engine the
-//! bound its reassembly Router is built with
-//! (`wz_runtime_tokio::reassembly::REASSEMBLY_CHAIN_CAP`), and on the cooperative
-//! engine the bound its links' senders hold, which it declares none of. It is none
-//! on both: the number is `SIZE_MAX`, and no message is refused for its size, as
+//! The limit is the bound the session's senders refuse by, which the session
+//! answers (`SessionHandle::max_message_bytes`): the bound its links' senders
+//! hold, which is none: the number is `SIZE_MAX`, and no message is refused for its size, as
 //! upstream's sender refuses none. Until the fan-in lane measured it (Round
 //! 4617) it was the AP pool's 1 MiB slot, and a longer value was refused here
 //! while every peer configured as upstream would have taken it. What a peer

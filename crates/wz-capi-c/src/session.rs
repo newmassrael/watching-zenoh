@@ -6,11 +6,9 @@
 //!
 //! What a config document means for an open (the role, the endpoints, the phases, the security,
 //! and every refusal) is `wz_open_plan::open_plan::OpenPlan`, one value for every engine, read
-//! here for the engine the build runs its sessions on (`plan_of`). This module holds what is
-//! the same on every engine: the doors that take the config and own the handle, and the codes a
-//! refusal is answered with. The session itself and its open are the engine's half: the tokio
-//! engine's (`tokio_engine`, `engine-tokio`) or the cooperative one's (`os-host`), each a
-//! handle type `SessionHandle` with its `open`, `close` and `is_closed`.
+//! here for the engine the sessions run on (`plan_of`). This module holds the doors that take the
+//! config and own the handle, and the codes a refusal is answered with. The session itself and its
+//! open are the engine's half (`coop_engine`), whose handle type is `SessionHandle`.
 
 use std::ffi::c_void;
 
@@ -29,21 +27,13 @@ use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_ENULL, Z_OK};
 // Read by the link doors (`crate::events`) and the session's admin space alone.
 #[cfg(any(
     not(feature = "zenoh-c-no-unstable-api"),
-    all(
-        feature = "os-host",
-        feature = "queryable",
-        feature = "local-queryable"
-    )
+    all(feature = "queryable", feature = "local-queryable")
 ))]
 pub(crate) use udp_mtu::ZENOH_UDP_MTU;
 
 #[cfg(any(
     not(feature = "zenoh-c-no-unstable-api"),
-    all(
-        feature = "os-host",
-        feature = "queryable",
-        feature = "local-queryable"
-    )
+    all(feature = "queryable", feature = "local-queryable")
 ))]
 mod udp_mtu {
     /// The MTU zenoh's UDP multicast link reports, by target
@@ -64,18 +54,15 @@ mod udp_mtu {
 #[cfg(all(test, feature = "peer"))]
 pub(crate) mod quiet_peer;
 
-// The engine's half of the session: one per build (`lib.rs` refuses a build with none or two).
-#[cfg(feature = "os-host")]
+// The engine's half of the session.
 mod coop_engine;
-#[cfg(feature = "os-host")]
 use coop_engine as engine;
-#[cfg(all(feature = "os-host", feature = "scout"))]
+#[cfg(feature = "scout")]
 pub(crate) use coop_engine::survey;
-#[cfg(feature = "os-host")]
 pub(crate) use coop_engine::{
     own_publication, stamps_publications, Engine, EngineHold, SessionHandle,
 };
-/// Where a session's listeners can be dialled, the one path either engine answers it on.
+/// Where a session's listeners can be dialled.
 pub use engine::info_locators;
 /// The link schemes a session of this build opens a link of, as its engine carries them.
 #[cfg(feature = "config-verdict")]

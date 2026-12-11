@@ -54,9 +54,6 @@ use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
 use crate::session::{session_handle, SessionHandle};
 use crate::string::view_string_over;
 
-// The cooperative engine is its own type and answers the port's calls by the trait; the tokio
-// engine is reached as the trait's object, whose calls need no import.
-#[cfg(feature = "os-host")]
 use wz_capi_port::SessionApi;
 use wz_capi_port::WireKey;
 use wz_capi_port::{
@@ -1981,8 +1978,8 @@ pub unsafe extern "C" fn z_query_drop(this_: *mut z_moved_query_t) {
 mod tests {
     use super::*;
 
-    /// See the tokio engine's spelling: a reach of no engine of the cooperative one.
-    #[cfg(all(feature = "os-host", not(feature = "zenoh-c-no-unstable-api")))]
+    /// A reach of no engine.
+    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
     fn detached_engine() -> EngineReach {
         wz_capi_coop::EngineHandle::vacant()
     }
