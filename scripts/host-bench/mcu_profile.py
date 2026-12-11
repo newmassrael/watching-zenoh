@@ -533,7 +533,7 @@ def compare(args) -> int:
     p_owners, _ = load_tsv(args.p)
     print(f"{'owner':<28} {'W':>10} {'P':>10} {'W - P':>10}")
     for owner in sorted(set(w_owners) | set(p_owners),
-                        key=lambda o: -(w_owners.get(o, 0.0) - p_owners.get(o, 0.0))):
+                        key=lambda o: (p_owners.get(o, 0.0) - w_owners.get(o, 0.0), o)):
         w, p = w_owners.get(owner, 0.0), p_owners.get(owner, 0.0)
         print(f"{owner:<28} {w:>10.1f} {p:>10.1f} {w - p:>+10.1f}")
     w_sum, p_sum = sum(w_owners.values()), sum(p_owners.values())
