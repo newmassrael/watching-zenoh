@@ -493,7 +493,7 @@ pub unsafe extern "C" fn zext_transfer_endpoint_bind(
             subscribers: Vec::with_capacity(count),
             listener: core::mem::zeroed(),
         };
-        for at in 0..count {
+        for (at, (_, key)) in shared.keys.iter().enumerate() {
             let context = Box::into_raw(Box::new(Channel {
                 shared: Arc::clone(&shared),
                 at,
@@ -510,7 +510,7 @@ pub unsafe extern "C" fn zext_transfer_endpoint_bind(
             let declared = z_declare_subscriber(
                 &shared.session,
                 &mut subscriber,
-                z_view_keyexpr_loan(&shared.keys[at].1),
+                z_view_keyexpr_loan(key),
                 z_closure_sample_move(&mut closure),
                 core::ptr::null(),
             );
@@ -587,7 +587,7 @@ pub unsafe extern "C" fn zext_transfer_endpoint_drive(
             let Some((channel, len, node)) = owed else {
                 break;
             };
-            let outcome = shared.put(channel, &out[..len], node);
+            let outcome = shared.put(channel, out.get(..len).unwrap_or_default(), node);
             locked(state).endpoint.settle(outcome, now_ms);
         }
         if !next_ms.is_null() {
