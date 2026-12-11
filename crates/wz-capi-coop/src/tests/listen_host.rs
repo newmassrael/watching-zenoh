@@ -3036,6 +3036,42 @@ fn until_owned(listener: &Engine, peer: &Engine, heard: &AtomicUsize) {
     }
 }
 
+/// What a send that leaves an owned face's link owing a write wakes is the thread that owns the
+/// face, which waits on the link, and not the session's seat, which does not: the owner's wait
+/// ends at the wake, its bound a minute away. CONTROL: one face owned, its owner waiting. Turned
+/// red by a link's reader that is always the seat (`LinkReader::wake_by_ref`).
+#[cfg(wz_owners)]
+#[test]
+fn a_write_left_owed_on_an_owned_face_wakes_its_owner() {
+    let (listener, endpoint) = listening_to_own(|config| {
+        config.idle_wait_ms = 60_000;
+        config.lease_ms = 240_000;
+    });
+    let heard = hearing(&listener);
+    let peer = Stepped::new(open_with(CoopConfig {
+        endpoints: vec![endpoint],
+        zid: config_zid(0xc1),
+        lease_ms: 240_000,
+        ..client_config()
+    }));
+    until_known(&peer);
+    until_owned(&listener, &peer, &heard);
+    // The owner of a face that owes nothing more ends no wait of its own before its bound.
+    let ended = || listener.takes.owner_waits_ended.load(Ordering::SeqCst);
+    until("the owner at rest", || {
+        let before = ended();
+        std::thread::sleep(Duration::from_millis(100));
+        owners_waiting(&listener) == 1 && ended() == before
+    });
+    let before = ended();
+    assert_eq!(
+        listener.wake_owned_links_readers(),
+        1,
+        "CONTROL: one face owned"
+    );
+    until("the owner's wait ended", || ended() > before);
+}
+
 /// What one side of a round trip made where the team's threads own the faces (`owners`): the
 /// takes of the session's lock, the waits its owners made on their sets, the waits its seat made,
 /// the reads, the writes, the tries of a face's read slot, the faces turned whole, the walks of
