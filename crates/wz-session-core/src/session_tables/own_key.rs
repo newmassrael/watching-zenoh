@@ -328,6 +328,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Refused, what it took is given back ([`Self::give_back_named`]): the caller tells the
     /// retraction of the declaration evicted on the way ([`KeyTold::evicted`]) and lets go of the
     /// holds handed back ([`KeyNamed::holds`]).
+    // Out of line: every kind's declaration is this one key step. What it took is written where
+    // the caller keeps it, so nothing of it is laid out twice.
+    #[inline(never)]
     pub fn name_key(
         &mut self,
         ask: &NameAsk<'_>,
