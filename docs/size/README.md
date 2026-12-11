@@ -12,7 +12,7 @@ Read at `f4a5cf0e13` on 2026-12-10, zenoh-pico `6a881c21dad1`.
 
 The image: wz 579,008 B against zenoh-pico 302,040 B (1.92); at 1.0 wz is 302,040 B, 276,968 B less.
 
-Over zenoh-pico in its losing cells: 335,743 B. The steps still to land that name this case estimate 45,468 to 106,280 B.
+Over zenoh-pico in its losing cells: 335,743 B. The steps still to land that name this case estimate 45,668 to 106,480 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -341,9 +341,9 @@ Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that nam
 | D2-left: multicast the session's one transport: the steps its design's state still leaves | branch `sized-d2-1210` | multicast | * | 1,100 to 2,500 | - | [docs/design/d2-multicast-one-transport.md 8.3](../design/d2-multicast-one-transport.md) | sized-1210 |
 | D5-left: the open a layout the build writes: the steps its design's state still leaves | branch `sized-d5l2-1210` | open-close, heap | * | 0 to 2,500 | pico-api-coop-nostd=-4311, pico-client-coop-nostd=-1466 | [docs/design/d5-build-time-open.md 9](../design/d5-build-time-open.md) | sized-1210 |
 | D8-left: the language's residue: bounds, cells, drops, panics: the steps its design's state still leaves | branch `sized-d8l3-1210` | residue, rest | * | 0 to 5,383 | pico-api-coop-nostd=-635, pico-client-coop-nostd=+0 | [docs/design/d8-rust-residue.md 7](../design/d8-rust-residue.md) | sized-1210 |
-| GK2: a group's look, step and telling the Group arm of S1R-4's row turn | branch `group1-1212` | multicast | pico-api-coop-nostd | 2,000 to 3,000 | - | [steps/group-face-kind.md 7](steps/group-face-kind.md) | group1-1212 |
+| GK2: a group's look, step, telling and replies the Group arm of S1R-4's row turn | branch `group1-1212` | multicast | pico-api-coop-nostd | 2,300 to 3,600 | - | [steps/group-face-kind.md 7](steps/group-face-kind.md) | group1-1212 |
 | GK3: the facts of a group's join written where they lie in its row | branch `group1-1212` | multicast | pico-api-coop-nostd | 800 to 1,500 | - | [steps/group-face-kind.md 7](steps/group-face-kind.md) | group1-1212 |
-| GK4: a member's owed answer the face records' owed answer, after S1R-4 | branch `group1-1212` | multicast | pico-api-coop-nostd | 500 to 1,200 | - | [steps/group-face-kind.md 7](steps/group-face-kind.md) | group1-1212 |
+| GK4: a member's owed answer an OwedAnswer as a link's, in the row's cells | branch `gk4-1212` | multicast | pico-api-coop-nostd | 400 to 800 | - | [steps/group-face-kind.md 7](steps/group-face-kind.md) | group1-1212 |
 | GKN-1: a group's open read against zenoh-pico's by line: one selector, no copies | branch `group1-gkn1-open` | multicast | pico-api-coop-nostd | 400 to 700 | - | [steps/group-face-kind.md 6.2](steps/group-face-kind.md) | group1-1212 |
 | GKN-2: the group step read against zenoh-pico's receive and lease by line | branch `group1-1212` | multicast | pico-api-coop-nostd | 1,600 to 2,100 | - | [steps/group-face-kind.md 6.2](steps/group-face-kind.md) | group1-1212 |
 | GKN-3: an endpoint's key=value span walked by one body for every reader | branch `group1-gkn1` | multicast | pico-api-coop-nostd | 100 to 300 | pico-api-coop-nostd=-158 | [steps/group-face-kind.md 6.2](steps/group-face-kind.md) | group1-1212 |
