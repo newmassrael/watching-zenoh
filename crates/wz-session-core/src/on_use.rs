@@ -15,6 +15,14 @@
 //! the count, or one the allocator refuses, is handed back as a value past a fixed table's capacity
 //! is. A column never pushed to takes nothing, and a read, a removal or a clear takes nothing either.
 //!
+//! # The rows of a table
+//!
+//! A slot map's rows are a [`PagedRows`]: pages of the most rows a power of two counts that fit in
+//! one page of memory (`PAGE_BYTES`), each taken as a row first reaches it, the list of their
+//! places taken with the first. A table of a large count so takes a page of rows at its first row,
+//! not all of them, and its rows still never move. Its metadata column, a word a row, is a
+//! [`FirstUse`].
+//!
 //! # The keys
 //!
 //! A [`HeapKey`] is one allocation of its own: a header (how many keys hold it, its length and the
@@ -430,6 +438,360 @@ unsafe fn drop_column(
     if row.size != 0 && count != 0 {
         // SAFETY: the caller's contract: `take_rows` answered `rows` for these three.
         unsafe { give_rows(rows, row.size, row.align, count) };
+    }
+}
+
+/// The bytes a page of a paged column ([`PagedRows`]) holds at most: one page of the system's
+/// memory, so a table's first row takes a page of its rows and not all of its count.
+pub(crate) const PAGE_BYTES: usize = 4096;
+
+/// The exponent of [`PAGE_BYTES`], a power of two.
+const PAGE_SHIFT: u32 = {
+    assert!(PAGE_BYTES.is_power_of_two());
+    PAGE_BYTES.trailing_zeros()
+};
+
+/// How many rows of `size` bytes, a byte at least, one page of a paged column holds, as a power
+/// of two's exponent: the most that fit in [`PAGE_BYTES`], and one for a row as large or larger,
+/// so a place's page and its place in it are a shift and a mask.
+#[inline(always)]
+pub(crate) const fn page_shift(size: usize) -> u32 {
+    // The power of two under `PAGE_BYTES / size` is the page's exponent less the bits of `size`
+    // rounded up to a power of two, the log of `2 * size - 1`: no division and no test of zero
+    // (the `| 1`, which changes no odd number), as a body handed a row's bytes at run time reads
+    // it at every row it finds.
+    let bits = (size.wrapping_mul(2).wrapping_sub(1) | 1).ilog2();
+    PAGE_SHIFT.saturating_sub(bits)
+}
+
+/// How many pages a paged column of `count` rows, `1 << shift` to a page, lists.
+const fn pages_of(count: usize, shift: u32) -> usize {
+    count.div_ceil(1_usize << shift)
+}
+
+/// How many rows the page `page` of a paged column of `count` rows holds: `1 << shift` but the
+/// last, which holds what is left, so the column takes no row past its count.
+const fn page_rows(count: usize, shift: u32, page: usize) -> usize {
+    let first = page << shift;
+    let left = count.saturating_sub(first);
+    let full = 1_usize << shift;
+    if left < full {
+        left
+    } else {
+        full
+    }
+}
+
+/// The layout of the list of a paged column's pages: a place for each, none at first.
+fn list_layout(pages: usize) -> Option<Layout> {
+    Layout::array::<Option<NonNull<u8>>>(pages).ok()
+}
+
+/// The block a paged column takes at its first row: the list of its `pages` places, and after it
+/// its first page, `rows` rows of `size` bytes aligned to `align`, and where that page lies in
+/// the block. One allocation, so a table's first row takes as many as when its rows were taken
+/// whole. `None` past the address space.
+fn head_layout(pages: usize, size: usize, align: usize, rows: usize) -> Option<(Layout, usize)> {
+    list_layout(pages)?
+        .extend(rows_layout(size, align, rows)?)
+        .ok()
+}
+
+/// The rows' column of a slot map of the on-use policy: at most `count` rows, at most `N`, kept
+/// in pages of [`page_shift`]'s rows taken from the allocator as a row first reaches each, the list
+/// of their places taken with the first, in its block ([`head_layout`]). A page once taken is neither moved nor grown, so a row
+/// stays where it was put while it stands, and its place is its page's place and its own in it,
+/// one load, a shift and a mask away ([`crate::slot_map::Paged`]). Its count and its zero bytes
+/// are a [`FirstUse`]'s: all zero bytes are an empty column of the build's bound.
+// `repr(C)`: its fields are of no row type, so they lie at the same offsets for every `T` and `N`,
+// and one body grows a column of any of them by its rows' size (`room_for_one_paged`).
+#[repr(C)]
+pub struct PagedRows<T, const N: usize> {
+    /// The list of the pages' places, once the first row took it: `None` before; a place is
+    /// `None` until a row reaches its page.
+    pages: Option<NonNull<Option<NonNull<u8>>>>,
+    /// The rows that hold values: never more than the count.
+    len: u32,
+    /// How many rows the count lies under the build's bound, as a [`FirstUse`]'s.
+    lowered: u32,
+    _owns: PhantomData<T>,
+}
+
+// SAFETY: zero bytes are no list taken (`None`), no value held and a count of the build's bound; a
+// column that took no list holds no page and gives nothing back.
+unsafe impl<T, const N: usize> ZeroEmpty for PagedRows<T, N> {}
+
+// SAFETY: the column owns its values and the pages it took, which nothing else reaches, as a `Vec`
+// owns its buffer.
+unsafe impl<T: Send, const N: usize> Send for PagedRows<T, N> {}
+// SAFETY: as `Send`: a shared column hands out shared references to its values only.
+unsafe impl<T: Sync, const N: usize> Sync for PagedRows<T, N> {}
+
+impl<T, const N: usize> PagedRows<T, N> {
+    /// The most values a column holds: the build's `N`, at most what a `u32` counts.
+    const BOUND: u32 = bound_of(N);
+
+    /// How many rows a page holds, as a shift. A row of no bytes is refused by the compiler: a
+    /// slot map's rows are an `Option` of its type, of a byte at least.
+    pub(crate) const SHIFT: u32 = {
+        assert!(
+            core::mem::size_of::<T>() != 0,
+            "a paged column of rows of no bytes"
+        );
+        page_shift(core::mem::size_of::<T>())
+    };
+
+    /// A column of at most `rows` values, held to the build's `N`, that has taken no memory; one of
+    /// `N` rows is all zero bytes.
+    pub const fn counted(rows: usize) -> Self {
+        Self {
+            pages: None,
+            len: 0,
+            lowered: FirstUse::<T, N>::lowered_by(rows),
+            _owns: PhantomData,
+        }
+    }
+
+    /// Hold the column to at most `rows` values, as [`FirstUse::count_to`] holds one: a column that
+    /// took its list keeps the count it was taken for.
+    pub fn count_to(&mut self, rows: usize) {
+        debug_assert!(
+            self.pages.is_none(),
+            "a column is counted before its first value takes its pages"
+        );
+        if self.pages.is_none() {
+            self.lowered = FirstUse::<T, N>::lowered_by(rows);
+        }
+    }
+
+    /// Whether the column took the list of its pages.
+    pub fn holds_rows(&self) -> bool {
+        self.pages.is_some()
+    }
+
+    /// The most values the column holds.
+    pub fn count(&self) -> usize {
+        // `lowered` never passes the bound.
+        Self::BOUND.wrapping_sub(self.lowered) as usize
+    }
+
+    /// The rows that hold values.
+    pub fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    /// Whether no row holds a value.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The list of the pages' places, once taken, as the places of pages made: what a column's
+    /// rows are read through.
+    pub(crate) fn list(&self) -> Option<NonNull<NonNull<u8>>> {
+        self.pages.map(NonNull::cast)
+    }
+
+    /// The place of the row `at`, among the rows the column made room for.
+    fn place(&self, at: usize) -> Option<NonNull<T>> {
+        let list = self.pages?;
+        // SAFETY: the list holds a place for each of the count's pages, and `at` is under the count.
+        let page = unsafe { list.as_ptr().add(at >> Self::SHIFT).read() }?;
+        let mask = (1_usize << Self::SHIFT).wrapping_sub(1);
+        // SAFETY: the page was taken for its rows, and `at`'s place in it is under them.
+        Some(unsafe { page.cast::<T>().add(at & mask) })
+    }
+
+    /// Room for one value after the last, its page and the list taken now where they were not:
+    /// `false`, nothing taken, past the count or where the allocator refuses.
+    pub fn room_for_one(&mut self) -> bool {
+        // SAFETY: the column is a live `PagedRows` of `T` and `N`, reached by `&mut self` alone,
+        // its rows `T`s, of some bytes (`SHIFT`).
+        unsafe {
+            room_for_one_paged(
+                NonNull::from(self).cast(),
+                N,
+                core::mem::size_of::<T>(),
+                core::mem::align_of::<T>(),
+            )
+        }
+    }
+
+    /// Put `value` after the last row; refused, handing it back, where no room was made for it
+    /// ([`Self::room_for_one`]).
+    pub fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
+        let at = self.len();
+        // The count first: the list holds no place past its pages.
+        let Some(place) = (at < self.count()).then(|| self.place(at)).flatten() else {
+            return Err(CapacityFull(value));
+        };
+        // SAFETY: the row at `len` is the column's, under the count, and holds no value.
+        unsafe { place.as_ptr().write(value) };
+        self.len = self.len.wrapping_add(1);
+        Ok(())
+    }
+}
+
+impl<T, const N: usize> Drop for PagedRows<T, N> {
+    fn drop(&mut self) {
+        let shift = Self::SHIFT;
+        // SAFETY: the first `len` rows hold values, and nothing reads them after; the list and the
+        // pages were taken by `room_for_one_paged` for the column's count, which never changes once
+        // the list is taken.
+        unsafe {
+            drop_pages(
+                self.pages,
+                self.len(),
+                self.count(),
+                shift,
+                RowFacts::of::<T>(),
+            )
+        };
+    }
+}
+
+/// Room for one row after the last of the paged column at `column`, whatever its row type and
+/// bound: the list of its pages taken with the first page where none was, and the page the row
+/// lies in where it was not taken. `false`, nothing taken, past its count or where the allocator
+/// refuses. One body for every row type, out of line, as [`room_for_one_erased`] is for a
+/// [`FirstUse`].
+///
+/// # Safety
+/// `column` points at a live [`PagedRows`] of some `T` and `N`, reached by nothing else during the
+/// call, whose `N` is `n` and whose `T` is `size` bytes, not zero, aligned to `align`.
+#[inline(never)]
+pub(crate) unsafe fn room_for_one_paged(
+    column: NonNull<u8>,
+    n: usize,
+    size: usize,
+    align: usize,
+) -> bool {
+    let column = column.cast::<PagedRows<u8, 0>>().as_ptr();
+    // SAFETY: the caller's contract. `PagedRows` is `repr(C)` of fields of no row type, so they lie
+    // at the same offsets whatever its row type and bound; they are reached through the raw pointer.
+    let (len, lowered, pages) = unsafe { ((*column).len, (*column).lowered, (*column).pages) };
+    // `lowered` never passes the bound.
+    let count = bound_of(n).wrapping_sub(lowered);
+    if len >= count {
+        return false;
+    }
+    let (count, shift) = (count as usize, page_shift(size));
+    let Some(list) = pages else {
+        // No row was put before the list was taken, so the row at `len` is the first page's.
+        let listed = pages_of(count, shift);
+        let Some((layout, first)) = head_layout(listed, size, align, page_rows(count, shift, 0))
+        else {
+            return false;
+        };
+        let Some(head) = take_block(layout, false) else {
+            return false;
+        };
+        let list = head.cast::<Option<NonNull<u8>>>();
+        // SAFETY: the block holds the list's `listed` places from its start and the first page at
+        // `first`; a place of no page is `None`, zero bytes. The column is the caller's, as above.
+        unsafe {
+            list.as_ptr().write_bytes(0, listed);
+            list.as_ptr().write(Some(head.add(first)));
+            (*column).pages = Some(list);
+        }
+        return true;
+    };
+    let page = (len as usize) >> shift;
+    // SAFETY: the list holds a place for each of the count's pages, and the row at `len` is under the
+    // count.
+    let place = unsafe { list.as_ptr().add(page) };
+    // SAFETY: as above.
+    if unsafe { place.read() }.is_none() {
+        let Some(rows) = take_rows(size, align, page_rows(count, shift, page)) else {
+            return false;
+        };
+        // SAFETY: as above.
+        unsafe { place.write(Some(rows)) };
+    }
+    true
+}
+
+/// Write one value after the last of the paged column at `column` by `write`, and count it. One
+/// body for every row type, as [`room_for_one_paged`] is.
+///
+/// # Safety
+/// As [`room_for_one_paged`]'s, with room made for the value by it, and no value put in the column
+/// since; `write` writes a whole `T` at the place it is handed and does not unwind.
+pub(crate) unsafe fn push_one_paged(
+    column: NonNull<u8>,
+    size: usize,
+    write: unsafe fn(NonNull<u8>),
+) {
+    let column = column.cast::<PagedRows<u8, 0>>().as_ptr();
+    let shift = page_shift(size);
+    // SAFETY: the caller's contract, the fields reached as in `room_for_one_paged`. Room was made,
+    // so the list and the page of the row at `len` are taken, the row under the page's rows.
+    unsafe {
+        let len = (*column).len as usize;
+        let page = (*column)
+            .pages
+            .unwrap_unchecked()
+            .as_ptr()
+            .add(len >> shift)
+            .read()
+            .unwrap_unchecked();
+        write(page.add((len & (1_usize << shift).wrapping_sub(1)).wrapping_mul(size)));
+        (*column).len = (*column).len.wrapping_add(1);
+    }
+}
+
+/// The list of the pages of the paged column at `column`, `None` before its first value took it,
+/// whatever its row type and bound: what a body compiled once for every row type reads a table's
+/// rows by.
+///
+/// # Safety
+/// `column` points at a live [`PagedRows`] of some `T` and `N`, which nothing changes during the
+/// call.
+pub(crate) unsafe fn pages_erased(column: NonNull<u8>) -> Option<NonNull<NonNull<u8>>> {
+    let column = column.cast::<PagedRows<u8, 0>>().as_ptr();
+    // SAFETY: the caller's contract, the field reached as in `room_for_one_paged`.
+    unsafe { (*column).pages.map(NonNull::cast) }
+}
+
+/// Drop the values of a paged column's first `len` rows and give back its pages and its list, the
+/// first page with it; nothing where it took no list. One body for every row type, as
+/// [`drop_column`] is.
+///
+/// # Safety
+/// `pages` is the column's list, taken by [`room_for_one_paged`] for `count` rows of the type
+/// `row` describes, `1 << shift` to a page, or `None`; its first `len` rows hold values, which
+/// nothing reads after; the pages and the list are given back once and read by nothing after.
+#[inline(never)]
+unsafe fn drop_pages(
+    pages: Option<NonNull<Option<NonNull<u8>>>>,
+    len: usize,
+    count: usize,
+    shift: u32,
+    row: &RowFacts,
+) {
+    let Some(list) = pages else {
+        return;
+    };
+    let listed = pages_of(count, shift);
+    for page in 0..listed {
+        // SAFETY: the caller's contract: the list holds a place for each of its pages.
+        let Some(rows) = (unsafe { list.as_ptr().add(page).read() }) else {
+            continue;
+        };
+        // The first page lies in the list's block and is given back with it: none of its own.
+        let held = if page == 0 {
+            0
+        } else {
+            page_rows(count, shift, page)
+        };
+        let values = page_rows(len, shift, page);
+        // SAFETY: the caller's contract: the page was taken for its rows of the type, `held` of
+        // them in a block of its own, and its first `values` hold values; it is given back once.
+        unsafe { drop_column(Some(rows), 0, values, held, row) };
+    }
+    if let Some((layout, _)) = head_layout(listed, row.size, row.align, page_rows(count, shift, 0))
+    {
+        // SAFETY: the caller's contract: the list and the first page were taken as this block.
+        unsafe { give_block(list.cast(), layout) };
     }
 }
 
@@ -1308,6 +1670,40 @@ mod tests {
     use crate::bounded::SeqGrow;
     use crate::limit_binding::{LimitSpec, Quota};
     use crate::limits::SessionLimits;
+
+    /// A page holds the most rows a power of two counts that fit in one page of memory, one for a
+    /// row as large or larger, and the last page of a column what is left of its count. Turned red
+    /// by a page past `PAGE_BYTES`, a shift that is not the most that fits, or a last page that
+    /// takes rows past the count.
+    #[test]
+    fn a_page_holds_the_most_rows_of_a_power_of_two_that_fit() {
+        assert_eq!(page_shift(1), 12);
+        assert_eq!(page_shift(184), 4, "22 fit, 16 are a power of two");
+        assert_eq!(page_shift(32), 7);
+        assert_eq!(page_shift(2048), 1);
+        assert_eq!(page_shift(4096), 0);
+        assert_eq!(
+            page_shift(5000),
+            0,
+            "a row past a page is a page of its own"
+        );
+        for size in 1..=3 * PAGE_BYTES {
+            let fit = PAGE_BYTES / size;
+            let most = if fit > 1 { fit.ilog2() } else { 0 };
+            assert_eq!(page_shift(size), most, "rows of {size} bytes");
+        }
+        assert_eq!(pages_of(232, 4), 15);
+        assert_eq!(
+            (
+                page_rows(232, 4, 0),
+                page_rows(232, 4, 13),
+                page_rows(232, 4, 14)
+            ),
+            (16, 16, 8)
+        );
+        assert_eq!(page_rows(0, 4, 0), 0);
+        assert_eq!(page_rows(3, 7, 0), 3, "a count under a page takes no more");
+    }
 
     /// A value that counts its drops in a cell.
     struct Counted<'a>(&'a Cell<u32>);

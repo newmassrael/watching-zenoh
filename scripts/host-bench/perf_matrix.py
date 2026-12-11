@@ -100,10 +100,12 @@ committed rows.
         the record of arm X written to OUT: with WHY, not measured for that reason; without, built from
         the library and the headers WZ_PERF_EXTERNAL_LIB and WZ_PERF_EXTERNAL_INCLUDE name (its label,
         WZ_PERF_EXTERNAL_NAME, and the digests of both, kept in the run's local result file only)
-    perf_matrix.py heap-sites RUN PERF
+    perf_matrix.py heap-sites RUN PERF [--whole BYTES]
         the heap each role of the run RUN (made with --heap-sites) held as its role ended, summed by the functions
         of its arm's library (in PERF, the arms' build directory: lib-W, lib-Wudp, lib-Wapp, lib-P) that obtained
-        it (`held_sites`, `site_of`): what a session keeps of the heap past its open, by name.
+        it (`held_sites`, `site_of`): what a session keeps of the heap past its open, by name. With --whole, each
+        block of BYTES (as the sum of a one-block site prints it) by every frame, the plumbing among them
+        (`whole_sites`): which column or collection it is, where its site names only the caller.
     perf_matrix.py run --bin-dir DIR --run DIR [--reps 3] [--sizes 8,64,1024] [--transports ...]
                        [--batching off,on] [--workloads rtt,thr] [--client-cpus CPUS] [--server-cpus CPUS]
                        [--pings 20000] [--warmup-ms 3000] [--window-s 5] [--timeout-ms 100]
@@ -639,16 +641,23 @@ def held_sites(text: str) -> list[tuple[int, list[int]]] | None:
     return None
 
 
-def site_of(frames: list[int], symbols: list[tuple[int, int, str]]) -> str:
-    """What a block's `frames` (offsets in its object) name, by `symbols` (address, size, demangled name, sorted by
-    address): the first SITE_DEPTH functions past the allocator's plumbing (SITE_PLUMBING), innermost first, `<`
-    between; the plumbing itself where no frame lies past it; `unnamed` where no frame lies in a function."""
+def frame_names(frames: list[int], symbols: list[tuple[int, int, str]]) -> list[str]:
+    """The functions a block's `frames` (offsets in its object) lie in, by `symbols` (address, size, demangled name,
+    sorted by address), innermost first; a frame in no function is left out."""
     starts = [address for address, _, _ in symbols]
     named = []
     for frame in frames:
         at = bisect.bisect_right(starts, frame) - 1
         if at >= 0 and frame < symbols[at][0] + symbols[at][1]:
             named.append(symbols[at][2])
+    return named
+
+
+def site_of(frames: list[int], symbols: list[tuple[int, int, str]]) -> str:
+    """What a block's `frames` name (`frame_names`): the first SITE_DEPTH functions past the allocator's plumbing
+    (SITE_PLUMBING), innermost first, `<` between; the plumbing itself where no frame lies past it; `unnamed` where
+    no frame lies in a function."""
+    named = frame_names(frames, symbols)
     owners = [name for name in named if not name.startswith(SITE_PLUMBING) and "CHeap" not in name]
     shown = (owners or named)[:SITE_DEPTH]
     return " < ".join(short_name(name) for name in shown) if shown else "unnamed"
@@ -708,6 +717,20 @@ def sites_report(blocks: list[tuple[int, list[int]]],
         held[0] += size
         held[1] += 1
     return sorted(((site, held[0], held[1]) for site, held in by_site.items()), key=lambda row: (-row[1], row[0]))
+
+
+def whole_sites(blocks: list[tuple[int, list[int]]], symbols: list[tuple[int, int, str]],
+                size: int) -> list[tuple[str, int]]:
+    """The blocks of `size` bytes a role held (`held_sites`), each by every function its frames lie in, the
+    plumbing that `site_of` leaves out among them, innermost first: (frames, blocks), the most blocks first. What
+    names the column or the collection a block is, where the frames past the plumbing name only its caller."""
+    ordered = sorted(symbols)
+    by_frames: dict[str, int] = {}
+    for held, frames in blocks:
+        if held == size:
+            named = " < ".join(short_name(name) for name in frame_names(frames, ordered)) or "unnamed"
+            by_frames[named] = by_frames.get(named, 0) + 1
+    return sorted(by_frames.items(), key=lambda row: (-row[1], row[0]))
 
 
 def smaps_class(name: str) -> str:
@@ -4631,6 +4654,14 @@ def cmd_selftest() -> int:
     expect("the blocks a role held are summed by site, the most bytes first",
            sites_report(held or [], list(reversed(site_symbols)))
            == [("wz_session_core::table::Rows::open < z_open", 12288, 2), ("unnamed", 1024, 1)])
+    expect("the blocks of one size are named by every frame, the allocator's among them, and none of another size",
+           whole_sites(held or [], list(reversed(site_symbols)), 4096)
+           == [("<wz_cdylib_runtime::c_heap::CHeap as core::alloc::global::GlobalAlloc>::alloc"
+                " < wz_session_core::table::Rows::open < z_open", 1)]
+           and whole_sites(held or [], site_symbols, 1024) == [("unnamed", 1)]
+           and whole_sites(held or [], site_symbols, 2048) == []
+           and frame_names([0x40, 0x500, 0x2f0], site_symbols)
+           == [site_symbols[0][2], "z_open"])
     expect("the reliable streams are transports of the matrix, and the drain outlasts the datagrams' wait",
            set(STREAM_TRANSPORTS) <= set(TRANSPORTS) and "multicast" not in STREAM_TRANSPORTS
            and "udp" not in STREAM_TRANSPORTS and DRAIN_S > MARK_WAIT_S > 0)
@@ -5969,10 +6000,11 @@ def site_library(perf: pathlib.Path, arm: str, transport: str) -> pathlib.Path |
     return found[0] if found else None
 
 
-def cmd_heap_sites(run: pathlib.Path, perf: pathlib.Path) -> int:
+def cmd_heap_sites(run: pathlib.Path, perf: pathlib.Path, whole: int | None = None) -> int:
     """The heap each role of a run made with --heap-sites held as it ended, by where its blocks were obtained
-    (`held_sites`, `sites_report`), each named in the library of its arm in `perf` (`site_library`): exit 0 when
-    read, 2 when a library's symbols did not read, 3 when the run holds no sites."""
+    (`held_sites`, `sites_report`), each named in the library of its arm in `perf` (`site_library`), and with
+    `whole` its blocks of that many bytes by every frame (`whole_sites`): exit 0 when read, 2 when a library's
+    symbols did not read, 3 when the run holds no sites."""
     files = sorted(run.glob(f"*{SITES_SUFFIX}"))
     if not files:
         print(f"perf-matrix: heap-sites NOT-MEASURED, {run} holds no {SITES_SUFFIX} file (a run with --heap-sites "
@@ -6004,6 +6036,9 @@ def cmd_heap_sites(run: pathlib.Path, perf: pathlib.Path) -> int:
               f"{sum(row[2] for row in rows)} block(s) held as the role ended, named in {library.name}", flush=True)
         for site, size, count in rows[:SITES_SHOWN]:
             print(f"heap-sites   {size} B in {count} block(s): {site}", flush=True)
+        if whole is not None:
+            for frames, count in whole_sites(blocks, symbols_of[library], whole):
+                print(f"heap-sites   whole {whole} B x{count}: {frames}", flush=True)
     return 0
 
 
@@ -6034,8 +6069,13 @@ def main(argv: list[str]) -> int:
         return cmd_lengths(pathlib.Path(argv[2]), pathlib.Path(argv[3]))
     if len(argv) == 3 and argv[1] == "phases":
         return cmd_phases(pathlib.Path(argv[2]))
-    if len(argv) == 4 and argv[1] == "heap-sites":
-        return cmd_heap_sites(pathlib.Path(argv[2]), pathlib.Path(argv[3]))
+    if len(argv) >= 4 and argv[1] == "heap-sites":
+        sites = argparse.ArgumentParser(prog="perf_matrix.py heap-sites")
+        sites.add_argument("run")
+        sites.add_argument("perf")
+        sites.add_argument("--whole", type=int, default=None)
+        asked = sites.parse_args(argv[2:])
+        return cmd_heap_sites(pathlib.Path(asked.run), pathlib.Path(asked.perf), asked.whole)
     if len(argv) == 3 and argv[1] == "windows-counts":
         return cmd_windows_counts(pathlib.Path(argv[2]))
     if len(argv) == 3 and argv[1] == "pico-sys-include":
