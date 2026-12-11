@@ -319,8 +319,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Refused, the step that refused it; what it took stays written to `named`, a retired
     /// declaration a full table evicted among it, for its caller to give back
     /// ([`Self::give_back_named`]).
-    // Inlined: its one caller, the declaration, gives back every refusal's take by one call.
-    #[inline(always)]
     pub fn name_key(
         &mut self,
         ask: &NameAsk<'_>,
@@ -418,8 +416,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The row of the entity `ask` names, beside its key as the key step `named` left it: an
     /// entity's, its callback made by `make` where it is written, or a write filter's. Refused,
     /// why, and the holds the refusal kept.
-    // Inlined: the declaration is its one caller.
-    #[inline(always)]
     fn write_row<'k, C>(
         &mut self,
         ask: &NameAsk<'k>,
@@ -482,9 +478,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// the entity's id, and each hold let go of as its holder's going does, a declaration made now
     /// going with nothing to retract. What went on the way, for the caller to tell its retraction:
     /// the declaration the step evicted, then each that went with its last hold.
-    // Inlined: the declaration gives back every refusal's take by its one call of it, and answers
-    // the refusal's retractions whole where the refusal carries them.
-    #[inline(always)]
     pub fn give_back_named(
         &mut self,
         named: &KeyNamed,
