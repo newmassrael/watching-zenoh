@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Publisher metadata, its record and the listener reservation at declaration move to their own capability publisher-metadata; set_settings does its work under one engine hold.
+'''
+changes = '''
+- refactor(pico): change a publisher's settings under one hold.
+- feat(pico): hold a publisher's metadata in a capability of its own.
+- fix(session-core): compile a link's wait only where a send asks it.
+- docs(abi): file the publisher-metadata feature macro as an addition.
+'''
+verification = '''
+- size vs 16c0ee08dc (agent run): 0/0/0; clippy -D in ten forms; eleven named tests ran>=1 (closed-session set_settings returns Z_ERR_GENERIC covered); session-core and wz-capture check rc 0; capi_abi_baseline, abi_register, prose_feature, facade_forward PASS
+'''
+carry = '''
+- None.
+'''

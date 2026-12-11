@@ -351,6 +351,12 @@ impl PicoPlaces {
     /// The session's value, which stands while the places do; `None` before it was kept.
     #[cfg(any(feature = "connectivity", feature = "publisher-settings"))]
     pub(crate) fn value(&mut self, (): ()) -> Option<NonNull<crate::session_value::SessionValue>> {
+        self.value_at()
+    }
+
+    /// [`Self::value`], read where the places are lent to read alone.
+    #[cfg(any(feature = "connectivity", feature = "publisher-settings"))]
+    pub(crate) fn value_at(&self) -> Option<NonNull<crate::session_value::SessionValue>> {
         self.value.at.filter(|_| self.value.made)
     }
 

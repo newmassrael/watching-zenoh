@@ -1365,13 +1365,16 @@ publication-options = [
     "wz-capi-coop?/publish-target",
 ]
 # `publisher-settings`: `zext_publisher_get_settings` and `zext_publisher_set_settings`, a live
-# publisher's QoS read back and changed for its next writes; `zext_publisher_set_metadata`,
-# `zext_publisher_get_metadata` and `zext_publisher_get_capacity`, the encoding, the attachment and
-# the source it holds for the writes that state none, in bytes `zext_declare_publisher` reserves; and
-# `zext_publisher_get_encoding`, the encoding its puts go with read as `encoding-parts` reads one.
-# The settings are the publisher's own word and, for what the word has no bits for, a record its
-# write filter's row keeps (`wz-capi-coop`'s `filter-room`).
+# publisher's QoS read back and changed for its next writes, and `zext_publisher_get_encoding`,
+# the encoding its puts go with read as `encoding-parts` reads one. The settings are the
+# publisher's own word and, for what the word has no bits for (a retry, with `publish-retry`), a
+# record its write filter's row keeps (`wz-capi-coop`'s `filter-room`).
 publisher-settings = ["unstable-api", "encoding-parts", "wz-capi-coop?/filter-room"]
+# `publisher-metadata`: `zext_publisher_set_metadata`, `zext_publisher_get_metadata` and
+# `zext_publisher_get_capacity`, the encoding, the attachment and the source a live publisher holds
+# for the writes that state none, in its record, with the bytes and the matching listeners
+# `zext_declare_publisher` reserves (`wz-capi-coop`'s `filter-listeners`).
+publisher-metadata = ["publisher-settings", "wz-capi-coop?/filter-listeners"]
 # `gossip`: a session that is told of a node by one it holds a link to dials it, on the
 # cooperative engine (`wz-capi-coop`'s `gossip`), under the policy the `scouting/gossip` keys of
 # the config's document resolve to (`src/gossip.rs`). Pico itself has no such plane, and the
@@ -1612,6 +1615,7 @@ pinning-lock = [
     "encoding-parts",
     "publication-options",
     "publisher-settings",
+    "publisher-metadata",
     "key-set-closed",
     "token-state",
     "link-settings",
