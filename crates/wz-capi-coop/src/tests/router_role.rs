@@ -1630,7 +1630,7 @@ mod routed_queries {
                     keyexpr: "demo/held/a",
                     wire: &WireKey::literal(),
                     of: wz_capi_port::GetOf::Query(
-                        &QueryOptions::get().with_timeout_ms(TIMEOUT_MS),
+                        &QueryOptions::get().with_timeout_ms(TIMEOUT_MS).ask(),
                     ),
                 },
                 None,
