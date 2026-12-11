@@ -13742,6 +13742,8 @@ pub(crate) mod tests {
         // profile brings, over every place and every reason a piece joins
         // nothing.
         rendered.extend(crate::segment_row_tests::pin_documents());
+        // Revision 100 — a message of a described transfer.
+        rendered.extend(crate::transfer_row_tests::pin_documents());
         // Revision 66 — a reply's pieces and frames, which only a reply under a
         // declared rule brings: `unjudged_reason` says `reply` there.
         rendered.extend(crate::reply_segment_tests::pin_documents());
@@ -13825,7 +13827,7 @@ pub(crate) mod tests {
         // against a rename and against each other and against NOTHING a
         // consumer could read.
         let mut failures: Vec<String> = Vec::new();
-        let live: [(&str, &str, Vec<&'static str>); 117] = [
+        let live: [(&str, &str, Vec<&'static str>); 121] = [
             // The node a `payload` range is the span of: the walk over the
             // closed set its writer's word comes from.
             (
@@ -14030,6 +14032,39 @@ pub(crate) mod tests {
                 crate::segment_chain::Place::ALL
                     .iter()
                     .map(|p| p.word())
+                    .collect(),
+            ),
+            // A message of a described transfer (fields revision 100).
+            (
+                rev::FIELDS,
+                "class",
+                crate::transfer_protocol::Class::ALL
+                    .iter()
+                    .map(|c| c.word())
+                    .collect(),
+            ),
+            (
+                rev::FIELDS,
+                "role",
+                crate::transfer_protocol::Role::ALL
+                    .iter()
+                    .map(|r| r.word())
+                    .collect(),
+            ),
+            (
+                rev::FIELDS,
+                "fault",
+                crate::transfer_ledger::Fault::ALL
+                    .iter()
+                    .map(|f| f.word())
+                    .collect(),
+            ),
+            (
+                rev::FIELDS,
+                "target_cause",
+                crate::transfer_ledger::NoKey::ALL
+                    .iter()
+                    .map(|c| c.word())
                     .collect(),
             ),
             (
