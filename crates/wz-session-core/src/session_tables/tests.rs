@@ -2328,12 +2328,8 @@ fn a_write_that_states_its_reach_is_judged_by_that_reach_alone() {
     );
     assert_eq!(
         verdicts.way(filter, PutBrings::Options(Locality::Remote)),
-        Some(if WRITE_FILTERS_KEEP_PEERS {
-            PutWay::HeldBack
-        } else {
-            PutWay::Goes
-        }),
-        "the peers' half: shut where the rows keep it"
+        Some(PutWay::HeldBack),
+        "the peers' half is shut"
     );
     assert_eq!(
         verdicts.way(filter, PutBrings::Facts(Locality::Any)),
@@ -2344,6 +2340,20 @@ fn a_write_that_states_its_reach_is_judged_by_that_reach_alone() {
         verdicts.way(filter, PutBrings::Nothing),
         Some(PutWay::HeldBack),
         "a bare put is judged by the row's reach"
+    );
+    verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict {
+        shut_own: true,
+        shut_peers: false,
+        ..RowVerdict::default()
+    });
+    assert_eq!(
+        verdicts.way(filter, PutBrings::Options(Locality::SessionLocal)),
+        Some(if WRITE_FILTERS_KEEP_PEERS {
+            PutWay::HeldBack
+        } else {
+            PutWay::Goes
+        }),
+        "a build whose rows keep no column for the peers counts them for every write"
     );
     #[cfg(feature = "publish-statements")]
     {
