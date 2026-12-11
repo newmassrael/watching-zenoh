@@ -211,7 +211,7 @@ impl<'a> TargetNodes<'a> {
             if node.iter().all(|byte| *byte == 0) {
                 return Err(TargetNodesError::NoNode(at));
             }
-            if nodes[..at].contains(node) {
+            if nodes.iter().take(at).any(|earlier| earlier == node) {
                 return Err(TargetNodesError::Repeated(at));
             }
         }
