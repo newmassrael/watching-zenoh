@@ -3935,6 +3935,10 @@ layer_c0_test_discipline() {
     # toolchain SCE pins read, and the places and the admission of the jar over literals. The
     # checker's own selftest needs those tools and runs in Layer FM, after the judge installs them.
     _runci_leg formal_tools.selftest -- python3 scripts/lib/formal_tools.py --selftest
+    # The supply path of the pinned Python interpreter a check unit of the selftests runs
+    # (`[tools.python3]` of bx.toml): the pin read, and the installation and its refusals over
+    # literals, no network and no process.
+    _runci_leg python_tool.selftest -- python3 scripts/lib/python_tool.py --selftest
     # The pins this repository copies from vendor/sce for the tool of bx.toml that reads them (the
     # Arm GNU Toolchain): each copy holds its source's values.
     _runci_leg sce_pin_copies.selftest -- python3 scripts/lib/sce_pin_copies.py --selftest

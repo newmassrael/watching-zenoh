@@ -1,0 +1,3 @@
+{
+  "python": {"version": "3.12.16", "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261210/cpython-3.12.16%2B20261210-x86_64-unknown-linux-gnu-install_only.tar.gz", "sha256": "d9f2542139c783f5a26c42fec82b6a3cb0b1a3bef3b3863e3db9e7d67b650122"}
+}

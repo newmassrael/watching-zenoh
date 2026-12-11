@@ -389,6 +389,24 @@ install_inputs  = ["vendor/sce/sce-build/src/formal/install_tool.sh", "vendor/sc
 packages        = ["git"]
 needed_by       = ["api_trace_check.py", "--layer C0det", "over_this_repository::python_selftest_determinism"]
 
+# THE PYTHON INTERPRETER a check unit of a Python selftest runs (`python_selftest_determinism
+# --member`, which names it by `--python`), so the unit's pass is kept under the tool's version and
+# not under whatever `python3` the machine has: the fleet keys a unit by its declared tools and the
+# files it reads (bx RFC 0020), and a machine's own interpreter is neither. The release is
+# python-build-standalone's `install_only` CPython, pinned by version, URL and digest in
+# `scripts/python-tool.json`, with the packages a selftest imports beyond the standard library
+# (`scripts/requirements-python-tool.txt`) installed into it by hash; `python_tool.py --store`
+# fetches, admits and installs both, through `formal_tools.py`'s fetch and admission. A unit's
+# command line holds `python_selftest_determinism --member`, which `needed_by` names.
+[tools.python3]
+version_file    = "scripts/python-tool.json"
+version_pattern = '^  "python": \{"version": "([0-9.]+)"'
+path            = "~/.local/python/{version}/bin/python3"
+prefix_link     = "~/.local/python/{version}"
+install         = "python3 scripts/lib/python_tool.py --store --prefix {prefix}"
+install_inputs  = ["scripts/lib/python_tool.py", "scripts/lib/formal_tools.py", "scripts/lib/tool_memory.py", "scripts/python-tool.json", "scripts/requirements-python-tool.txt"]
+needed_by       = ["python_selftest_determinism --member"]
+
 [commands]
 # NOT `cargo test --workspace`: this tree refuses a whole-workspace build on
 # purpose (`sce-rust-runtime` raises a `compile_error!`), so the workspace form
@@ -1075,12 +1093,9 @@ local = "never"
 #   digest of a fixture's inputs, built in place under a lock of its key and read only once its
 #   marker holds that key. Unshared, every slot built the zenoh-pico fixture again, and a test run by
 #   name in a slot that had not built it could not run.
-# - .cache/watching-zenoh/selftest-twice: the receipts of the Python selftests run twice
-#   (python_selftest_determinism), one per digest of what a selftest reads, each linked into place
-#   whole. Unshared, every run ran all two hundred twice again.
 shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/sce-codegen",
           ".cache/watching-zenoh/oracles/codec-gen", ".cache/watching-zenoh/rocksdb-engine",
-          ".cache/watching-zenoh/oracles/fixtures", ".cache/watching-zenoh/selftest-twice"]
+          ".cache/watching-zenoh/oracles/fixtures"]
 
 [land]
 remote         = "origin"
