@@ -140,6 +140,7 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -208,11 +209,10 @@ ZEPHYR_BUILD_VALUES: tuple[tuple[str, str], ...] = (
 # The limits the fixed client's overlays state (`overlays/t2g_client.conf` and
 # `overlays/t2g_client_fixed.conf`), which `west` hands cargo as `WZ_LIMIT_*` and the crates size
 # their tables by. The census builds the client with them, because a build with the crates' own
-# defaults is a larger node than any image of it: the run arena that holds the node's host, factory
-# and node (`fixed_client::RUN`) is asserted when the node's code is generated, and the defaults
-# made that assertion fail for the plain client (it was 832 bytes and the stand-in node needed
-# more than 2,432), where the board's own build, with these, fits the 832. A stand-in that is not
-# the image's numbers measures something else, and says so only by failing.
+# defaults is a larger node than any image of it: its tables, and the run arena that holds the
+# node's host, factory and node (`fixed_client::RUN`, derived from the types those limits size),
+# follow the limits, so a stand-in that is not the image's numbers builds and links clean and
+# measures another node's memory, with nothing to say so.
 FIXED_CLIENT_LIMITS: tuple[tuple[str, str], ...] = (
     ("WZ_LIMIT_MAX_KEYEXPR_BYTES", "64"),
     ("WZ_LIMIT_MAX_LOCATOR_LEN", "32"),
@@ -2039,15 +2039,42 @@ def render(report: Report, verbose: bool = True) -> str:
     return "\n".join(out)
 
 
+def tool_output(*tool_args: str) -> str:
+    """What one reader of a linked artifact prints; a reader that fails ends the run."""
+    proc = subprocess.run(list(tool_args), capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise SystemExit(f"no_allocator_link_gate: {' '.join(tool_args[:2])} failed: {proc.stderr[-400:]}")
+    return proc.stdout
+
+
+@dataclass(frozen=True)
+class Readers:
+    """The binaries a judgement reads a linked artifact with, and how it runs them: found on
+    this machine (`Readers.found`), or handed in by the selftest, which has no toolchain and
+    still walks the branch of an image that allocates."""
+
+    nm: str
+    objdump: str | None
+    addr2line: str | None
+    output: Callable[..., str] = tool_output
+
+    @staticmethod
+    def found() -> Readers:
+        nm, nm_reason = resolve_nm()
+        if nm is None:
+            raise SystemExit(f"no_allocator_link_gate: {nm_reason} (cannot judge)")
+        return Readers(
+            nm,
+            find_tool("OBJDUMP", ("arm-none-eabi-objdump", "llvm-objdump")),
+            find_tool("ADDR2LINE", ("arm-none-eabi-addr2line", "llvm-addr2line")),
+        )
+
+
 def judge_build(
-    name: str, image: Image, build: Build, run: Run
+    name: str, image: Image, build: Build, run: Run, readers: Readers | None = None
 ) -> Report:
-    nm, nm_reason = resolve_nm()
-    objdump = find_tool("OBJDUMP", ("arm-none-eabi-objdump", "llvm-objdump"))
-    addr2line = find_tool("ADDR2LINE", ("arm-none-eabi-addr2line", "llvm-addr2line"))
+    readers = Readers.found() if readers is None else readers
     problems: list[str] = []
-    if nm is None:
-        raise SystemExit(f"no_allocator_link_gate: {nm_reason} (cannot judge)")
 
     refused = ""
     if run.units:
@@ -2080,14 +2107,8 @@ def judge_build(
     if not artifact or not Path(artifact).exists():
         raise SystemExit(f"no_allocator_link_gate: no linked artifact for {name} [{build.label}]")
 
-    def run(*tool_args: str) -> str:
-        proc = subprocess.run(list(tool_args), capture_output=True, text=True)
-        if proc.returncode != 0:
-            raise SystemExit(f"no_allocator_link_gate: {' '.join(tool_args[:2])} failed: {proc.stderr[-400:]}")
-        return proc.stdout
-
-    mangled = run(nm, "-S", "-p", artifact)
-    demangled = run(nm, "-S", "-p", "-C", artifact)
+    mangled = readers.output(readers.nm, "-S", "-p", artifact)
+    demangled = readers.output(readers.nm, "-S", "-p", "-C", artifact)
     syms = parse_nm(mangled, demangled)
     try:
         elf = classify(syms)
@@ -2097,8 +2118,9 @@ def judge_build(
 
     sites: list[CallSite] = []
     frees = 0
+    objdump, addr2line = readers.objdump, readers.addr2line
     if elf is not None and not elf.clean and image.kind == "bin" and objdump and addr2line and run.lines:
-        branches = list(parse_branches(run(objdump, "-d", "--no-show-raw-insn", artifact)))
+        branches = list(parse_branches(readers.output(objdump, "-d", "--no-show-raw-insn", artifact)))
         hits, kinds, frees = call_sites(syms, branches)
         callers_of: dict[int, list[int]] = defaultdict(list)
         for at, target in branches:
@@ -2108,7 +2130,7 @@ def judge_build(
             chains: dict[int, list[tuple[str, str, int]]] = {}
             for i in range(0, len(addrs), 400):
                 chunk = addrs[i : i + 400]
-                text = run(addr2line, "-a", "-i", "-f", "-C", "-e", artifact, *[hex(a) for a in chunk])
+                text = readers.output(addr2line, "-a", "-i", "-f", "-C", "-e", artifact, *[hex(a) for a in chunk])
                 chains.update(parse_addr2line(text))
             return chains
 
@@ -2665,6 +2687,50 @@ def _selftest() -> int:
         and mode("--list", PRINT_CARGO_ARGV) == (0, ""),
         "a mode that prints builds nothing, and --zephyr-build-values prints the stand-ins",
     )
+
+    # an image whose ELF allocates is judged through to its call sites: the branch the
+    # lane takes only when an image is not clean, walked with stand-ins for the readers
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "src").mkdir()
+        (root / "src/main.rs").write_text("fn main() {}\n")
+        elf_file = root / V7M / "release" / "mcu-x"
+        elf_file.parent.mkdir(parents=True)
+        elf_file.write_bytes(b"")
+        units_file = root / "units.json"
+        units_file.write_text(json.dumps({
+            "reason": "compiler-artifact",
+            "package_id": "path+file:///r/deploy/mcu-x#mcu-x@0.1.0",
+            "target": {"name": "mcu-x", "kind": ["bin"], "src_path": str(root / "src/main.rs")},
+            "features": [],
+            "filenames": [str(elf_file)],
+            "executable": str(elf_file),
+        }) + "\n")
+        asked: list[str] = []
+
+        def reads(*tool_args: str) -> str:
+            asked.append(tool_args[0])
+            if tool_args[0] == "nm":
+                return HEAP_NM_C if "-C" in tool_args else HEAP_NM
+            if tool_args[0] == "objdump":
+                return "   640:\tbl\t400 <x>\n"
+            return chain_text
+        stand_ins = Readers("nm", "objdump", "addr2line", reads)
+        x_image = Image("deploy/mcu-x/Cargo.toml", "bin", "mcu-x", "pending", (Build(V7M),))
+        heap_report = judge_build("mcu-x", x_image, Build(V7M), Run(units=str(units_file), lines=True), stand_ins)
+        check(
+            heap_report.elf is not None and not heap_report.elf.clean
+            and [(s.crate, s.where) for s in heap_report.sites]
+            == [("wz-link-lwip", "crates/wz-link-lwip/src/lib.rs:797")],
+            f"an allocating image is judged to its call sites: {heap_report.sites}",
+        )
+        check(verdict(heap_report)[0] == 0, "an allocating image is what a pending row expects")
+        asked.clear()
+        unlined = judge_build("mcu-x", x_image, Build(V7M), Run(units=str(units_file)), stand_ins)
+        check(
+            unlined.sites == [] and asked == ["nm", "nm"],
+            f"a run without --lines reads the symbols alone: {asked}",
+        )
 
     if failures:
         for f in failures:

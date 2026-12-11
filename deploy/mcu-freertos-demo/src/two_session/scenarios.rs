@@ -225,9 +225,8 @@ impl Member {
         let params = group_params(MEMBER_ZID, lease_ms, &resolve_policy(), &resolve_limits());
         Ok(Self {
             socket: bind_session_rx(link, own_port).map_err(|e| format!("bind member: {:?}", e))?,
-            transmit: wz::runtime_coop::gates::new_gates()
-                .and_then(|gates| GroupTransmit::new(&params, None, &params.limits, &gates))
-                .ok_or_else(|| String::from("member transmit state: the heap refused it"))?,
+            transmit: GroupTransmit::new(&params, None, &params.limits)
+                .ok_or_else(|| String::from("member transmit state: the heap refused its batch"))?,
             port: group_port,
         })
     }

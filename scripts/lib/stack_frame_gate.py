@@ -163,7 +163,22 @@ IMAGES = (
         # `hmac_key_block` 352 and SHA-256's two frames. The task's frame fell with the receive
         # that lends each record where its datagram lies; the commits that moved it were not
         # separated.
-        peak=6956,
+        #
+        # 2026-12-11 -- 5,708 bytes over 11 frames (-1,248), read by Layer Q on build host pc6 at
+        # `e4e79e1e9a` (main with this figure's two commits, rust 1.100.0), 3 calls through a
+        # register on the path not followed: `wz_task` 3,200, `PumpRx::take_held` 128,
+        # `StreamFlow::receive` 176, `dispatch_datagram` 192, `control_unit` 120,
+        # `dispatch_control_in_place` 80, `read_control_in_place` 576, `decode_accept_cookie` 616,
+        # `signing_key::keyed` 256 and SHA-256's two frames. Main read 7,476 before them. Of the
+        # growth since the last figure, the pin to rust 1.100.0 (`4ce85799ad`) is 176: 7,292 the
+        # tree before it and 7,468 at it, `wz_task` 4,616 -> 4,864 and `admit_open_syn` inlined
+        # into `read_control_in_place` (304 + 320 -> 576); the rest is the code before it, the
+        # receive that walks the face, which put `take_held` and `StreamFlow::receive` on the
+        # chain. Then `b899eea5df` writes a held session's link and kernel in their heap cells,
+        # not on the task's frame (`wz_task` 4,864 -> 3,200), and `e4e79e1e9a` hashes a long
+        # signing key where it is made, so no MAC hashes one (`hmac_key_block` 352 ->
+        # `keyed` 256).
+        peak=5708,
     ),
     Image(
         key="frt2",
@@ -212,7 +227,20 @@ IMAGES = (
         # the static chain, which the test's lent records (`29b0b0c5ad`) do not move. The commits
         # that put the group task's poll on a path of direct calls (the group's driver held by one
         # owner in its own row, the lent group records) were not separated.
-        peak=6860,
+        #
+        # 2026-12-11 -- 6,080 bytes over 10 frames (-780), read by Layer Q on build host pc6 at
+        # `3e635bdb5a` (main's e4e79e1e9a with this branch, rust 1.100.0), 2 calls through a
+        # register on the path not followed. The same Layer Q read 7,036 over 14 frames at
+        # `dacfbcc9a6`, the tree before `fddcc46738`: the group task's receive chain above, with
+        # the poll of `multicast_session_task_seeded` at 3,608. `fddcc46738` reads a group
+        # datagram where the socket's queue holds it, as the unicast link does, where the task's
+        # step had copied the 1,548-byte slot to its stack twice; that poll's frame is 832 now
+        # and its chain is no longer the worst. The worst is now the group session's spawn:
+        # `wz_task` 1,784, `TwoSessions::spawn` 2,080, `spawn_multicast_session_seeded` 2,048,
+        # four drop glues of 16 (the group task's future, its transport and its socket, dropped
+        # when the spawn does not take them), `vPortFree` 24, `xTaskResumeAll` 40 and
+        # `xTaskIncrementTick` 40. The image's largest frame is `wz_link_lwip::recv_thunk` 3,112.
+        peak=6080,
     ),
     # The Zephyr node on the fixed-memory profile: its main thread's stack is the overlay's
     # `CONFIG_MAIN_STACK_SIZE`, and the image is built by west into a directory Layer Qzb

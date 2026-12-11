@@ -64,10 +64,10 @@ use host_slot_node_glue::fresh_zid;
 #[cfg(feature = "tls")]
 use host_slot_node_glue::tls;
 use host_slot_node_glue::tuning::{
-    BATCH_SIZE, DOC_MAX, IDLE_SLEEP_US, IDLE_WAIT_MS, RUN, RX, SESSIONS, TASKS, TIMERS, TX,
+    BATCH_SIZE, DOC_MAX, IDLE_SLEEP_US, IDLE_WAIT_MS, RX, SESSIONS, TASKS, TIMERS, TX,
 };
 use host_slot_node_glue::{fresh_signing_key, ConsoleName, HostPort};
-use wz_runtime_coop::session_drive::{pump_task_cell_bytes, Locator, SlotStack};
+use wz_runtime_coop::session_drive::{pump_task_cell_bytes, Locator, NoAccept, SlotStack};
 use wz_runtime_posix::glue::{log, log_args};
 #[cfg(not(feature = "tls"))]
 use wz_runtime_posix::slot::PosixStack;
@@ -87,8 +87,8 @@ use wz_session_mcu::slot_node::Answering;
 use wz_session_mcu::slot_node::NoPlane;
 use wz_session_mcu::slot_node::SessionLayer;
 use wz_session_mcu::slot_node::{
-    documents_of, BodyPool, ClientNode, Declared, Entities, LaunchedPeers, NodeIdentity,
-    NodeStorage, SingleEndpoint,
+    documents_of, run_arena_bytes, BodyPool, ClientNode, Declared, Entities, LaunchedPeers,
+    NodeIdentity, NodeStorage, SingleEndpoint,
 };
 #[cfg(feature = "tls")]
 use wz_tls_mbedtls::stream::RING_CELL_BYTES;
@@ -124,6 +124,11 @@ const TASK_BYTES: usize = pump_task_cell_bytes::<
     Driver,
     EventsOf<<AskLayer as SessionLayer<Clock, Driver>>::Events>,
 >();
+
+/// Bytes of the arena the loop builds its host, factory and node in: what the three are, as the
+/// compiler lays them out for this build's types (the node listens on nothing, so it accepts no
+/// session), and not a figure found by building the node with each size.
+const RUN: usize = run_arena_bytes::<Clock, Stack, PosixEntropy, AskLayer, NoAccept, SESSIONS, 0>();
 
 /// The node's big tables, in one `static` whose initial value is ALL ZERO BYTES, so the linker
 /// places it in `.bss` and not in `.data` (`wz_session_mcu::slot_node`, shared with the kit).
@@ -444,10 +449,9 @@ fn run(args: Args) -> i32 {
         host_slot_node_glue::control::host_node(&NODE.peers),
         own_zid,
     );
-    let mut app = app;
     // The line a lab (or a person at the console) waits for, once the node is built: who it claims
-    // to be and the router it dials.
-    node.run(&mut Port::new(), &mut app, |_, zid_hex| {
+    // to be and the router it dials. The application is moved into the run, which lends it.
+    node.run(&mut Port::new(), &mut { app }, |_, zid_hex| {
         // The router is a `Locator`, which is printed through its `Display`: the host has no
         // image size to keep, so this line is the one that does not go through the port's parts.
         match &args.router {

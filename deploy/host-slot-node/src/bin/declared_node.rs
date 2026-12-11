@@ -35,19 +35,35 @@ use host_slot_node_glue::group::{HostGroupTransport, PosixGroupBind};
 #[cfg(feature = "tls")]
 use host_slot_node_glue::tls;
 use host_slot_node_glue::tuning::{
-    BATCH_SIZE, DOC_MAX, IDLE_SLEEP_US, IDLE_WAIT_MS, RUN_ACTIVE, RX, TIMERS, TX,
+    BATCH_SIZE, DOC_MAX, IDLE_SLEEP_US, IDLE_WAIT_MS, RX, TIMERS, TX,
 };
 use host_slot_node_glue::{fresh_signing_key, ConsoleName, HostPort};
+#[cfg(all(feature = "listen", not(feature = "listen-tls")))]
+use wz_runtime_coop::ip_stack::IpAcceptor;
+#[cfg(feature = "listen-tls")]
+use wz_runtime_coop::ip_stack::IpTlsAcceptor;
+#[cfg(not(feature = "listen"))]
+use wz_runtime_coop::session_drive::NoAccept;
 use wz_runtime_coop::session_drive::{pump_task_cell_bytes, SlotStack};
+#[cfg(all(feature = "listen", not(feature = "tls")))]
+use wz_runtime_coop::stream_link::NoStream;
+#[cfg(all(feature = "listen", feature = "tls", not(feature = "listen-tls")))]
+use wz_runtime_coop::stream_link::StreamDial;
 #[cfg(feature = "tls")]
 use wz_runtime_posix::glue::out_whole;
 use wz_runtime_posix::glue::{log, log_args, log_whole};
+#[cfg(feature = "listen")]
+use wz_runtime_posix::net::PosixUdpSocket;
 #[cfg(not(feature = "tls"))]
 use wz_runtime_posix::slot::PosixStack;
 #[cfg(not(feature = "tls"))]
 use wz_runtime_posix::stream::PosixTcpDial;
+#[cfg(all(feature = "listen", feature = "tls", not(feature = "listen-tls")))]
+use wz_runtime_posix::stream::PosixTcpDial;
 #[cfg(feature = "listen")]
 use wz_runtime_posix::stream::PosixTcpListener;
+#[cfg(feature = "listen-tls")]
+use wz_runtime_posix::stream::PosixTcpSocket;
 use wz_runtime_posix::{PosixClock, PosixEntropy};
 use wz_session_core::caps::{MAX_QUERYABLES, MAX_REPLY_PAYLOAD_BYTES, MAX_SUBSCRIPTIONS};
 use wz_session_core::lifecycle_wire::{ReplyRead, VerbKey};
@@ -65,8 +81,8 @@ use wz_session_mcu::slot_group::{group_task_cell_bytes, GroupState, GroupTiming,
 #[cfg(not(feature = "multicast"))]
 use wz_session_mcu::slot_node::NoPlane;
 use wz_session_mcu::slot_node::{
-    documents_of, BodyPool, ClientNode, Declared, Entities, Mirror, NodeApp, NodeHandle,
-    NodeIdentity, NodePort, NodeStorage, SessionLayer, Subscription,
+    documents_of, run_arena_bytes, BodyPool, ClientNode, Declared, Entities, Mirror, NodeApp,
+    NodeHandle, NodeIdentity, NodePort, NodeStorage, SessionLayer, Subscription,
 };
 use wz_session_mcu::slot_publisher::{
     Body, MadeBuffer, Process, Publication, PublishCounts, PublishWatch,
@@ -76,6 +92,10 @@ use wz_session_mcu::slot_querier::{
     LaunchedKeys, LaunchedKeysRefused, Query, QueryState, QueryWatch,
 };
 use wz_session_mcu::slot_replay::{Decimal, Replay, ReplayCounts, ReplayWatch, Sample, Schedule};
+#[cfg(all(feature = "listen", feature = "tls", not(feature = "listen-tls")))]
+use wz_tls_mbedtls::stream::TlsDial;
+#[cfg(feature = "listen-tls")]
+use wz_tls_mbedtls::stream::TlsListener;
 
 wz_runtime_posix::posix_image_no_heap!();
 
@@ -399,9 +419,7 @@ const SESSION_TASK_BYTES: usize = pump_task_cell_bytes::<
     Clock,
     <Stack as SlotStack>::Pump,
     Driver,
-    EventsOf<
-        <Active<PUBLISHERS, QUERIERS, REPLAYS, MADE_MAX> as SessionLayer<Clock, Driver>>::Events,
-    >,
+    EventsOf<<Layer as SessionLayer<Clock, Driver>>::Events>,
 >();
 /// Bytes of the task cell of the group the node is a member of, the same way; none for a node that
 /// is not a member of one.
@@ -418,20 +436,30 @@ const TASK_BYTES: usize = if SESSION_TASK_BYTES > GROUP_TASK_BYTES {
     GROUP_TASK_BYTES
 };
 
+/// What the node's sessions report to: its publishers, queriers and replays.
+type Layer = Active<PUBLISHERS, QUERIERS, REPLAYS, MADE_MAX>;
+/// The acceptor of the connections the node takes, as `main` makes it of its listener: none for a
+/// node that listens on nothing, the stack's own over the TCP port otherwise, and the secure
+/// channel's where the port is `tls/`.
+#[cfg(not(feature = "listen"))]
+type Acceptor = NoAccept;
+#[cfg(all(feature = "listen", not(feature = "tls")))]
+type Acceptor = IpAcceptor<PosixTcpListener, PosixUdpSocket, NoStream>;
+#[cfg(all(feature = "listen", feature = "tls", not(feature = "listen-tls")))]
+type Acceptor =
+    IpAcceptor<PosixTcpListener, PosixUdpSocket, <TlsDial<PosixTcpDial> as StreamDial>::Stream>;
+#[cfg(feature = "listen-tls")]
+type Acceptor = IpTlsAcceptor<TlsListener<PosixTcpListener>, PosixUdpSocket, PosixTcpSocket>;
+/// Bytes of the arena the loop builds its host, factory and node in: what the three are, as the
+/// compiler lays them out for this node's types (its layer and its acceptor among them), and not a
+/// figure found by building the node with each size.
+const RUN: usize =
+    run_arena_bytes::<Clock, Stack, PosixEntropy, Layer, Acceptor, SESSIONS, ACCEPTS>();
+
 /// The node's big tables, in one `static` whose initial value is ALL ZERO BYTES, so the linker
 /// places it in `.bss` and not in `.data`.
-type Storage = NodeStorage<
-    Clock,
-    Stack,
-    PosixEntropy,
-    TASKS,
-    TASK_BYTES,
-    TIMERS,
-    SESSIONS,
-    RX,
-    TX,
-    RUN_ACTIVE,
->;
+type Storage =
+    NodeStorage<Clock, Stack, PosixEntropy, TASKS, TASK_BYTES, TIMERS, SESSIONS, RX, TX, RUN>;
 
 static NODE: Storage = Storage::new();
 
@@ -1004,7 +1032,7 @@ fn run() -> i32 {
     let listen_at = core::net::SocketAddr::new(LISTEN_ADDR, LISTEN_PORT);
     #[cfg(all(feature = "listen", not(feature = "listen-tls")))]
     let listening = match PosixTcpListener::bind(listen_at) {
-        Ok(listener) => Listening::<_, ACCEPTS>::new(stack.acceptor(listener)),
+        Ok(listener) => Listening::<Acceptor, ACCEPTS>::new(stack.acceptor(listener)),
         Err(why) => {
             log_args(format_args!(
                 "wz: FAIL - cannot listen on {LISTEN}: {why:?}"
@@ -1017,7 +1045,7 @@ fn run() -> i32 {
     #[cfg(feature = "listen-tls")]
     let listening = match PosixTcpListener::bind(listen_at) {
         Ok(port) => match tls::listener(port, &TLS_RINGS, channel_identity) {
-            Ok(listener) => Listening::<_, ACCEPTS>::new(stack.tls_acceptor(listener)),
+            Ok(listener) => Listening::<Acceptor, ACCEPTS>::new(stack.tls_acceptor(listener)),
             Err(why) => {
                 log(why);
                 return 3;
@@ -1031,7 +1059,7 @@ fn run() -> i32 {
         }
     };
     #[cfg(not(feature = "listen"))]
-    let listening = Listening::NONE;
+    let listening: Listening<Acceptor, ACCEPTS> = Listening::NONE;
     // The group is joined by the node's first round, and the line a lab waits for says when.
     #[cfg(feature = "multicast")]
     let plane = SlotGroup {
