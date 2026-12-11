@@ -225,10 +225,12 @@ impl TwoClients {
             SESSION_HOST,
             |config| {
                 config.max_faces = 2;
-                // A blocking put's wait, spent well within the lease: a client the listener
-                // sends nothing to closes its link once the lease is out, which the put would
-                // find lost rather than short of room.
+                // A blocking put's wait, spent well within the lease, and the session kept past
+                // an expiry of what its links owe: a client the listener sends nothing to closes
+                // its link once the lease is out, and upstream's expiry closes the session, either
+                // of which the put would find as a lost face rather than one short of room.
                 config.tx_queue.wait_before_close_us = WAIT_US;
+                config.tx_queue.expiry_keeps_session = true;
             },
             super::delivering_locally,
         );
