@@ -268,7 +268,7 @@ pub struct KeyNamed {
     /// The rows the peers are told, in order: the own declaration made, then, once the entity's
     /// row stands ([`SessionTables::declare`]), the caller's declaration and the own one each
     /// moved to the wire with this first entity.
-    pub tell: [Option<KeyexprHandle>; 3],
+    pub tell: [Option<KeyexprHandle>; KEY_ROWS],
     /// The own declaration told again ([`OwnMade::again`]).
     pub again: Option<KeyexprHandle>,
     /// The declaration a full table evicted on the way.
@@ -287,30 +287,47 @@ pub enum KeyTell {
     New(KeyexprHandle),
 }
 
-/// The key expression declarations a key step answers for the peers, in the order they are told:
-/// the evicted one's retraction before any declaration, so the peers never hold more of the
-/// session's declarations than its table does, then the one told again, then each told now.
+/// The key expression declarations a key step answers for the peers ([`Self::tell`]).
 #[derive(Clone, Copy, Debug)]
 pub struct KeyTells {
     evicted: Option<KeyexprGone>,
     again: Option<KeyexprHandle>,
-    rows: [Option<KeyexprHandle>; 3],
+    rows: [Option<KeyexprHandle>; KEY_ROWS],
 }
 
-impl Iterator for KeyTells {
-    type Item = KeyTell;
+/// How far a key step's telling went ([`KeyTells::tell`]): the place of the first declaration
+/// told now that a link refused, or past the last where none was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Told(usize);
 
-    fn next(&mut self) -> Option<KeyTell> {
-        if let Some(gone) = self.evicted.take() {
-            return Some(KeyTell::Retract(gone));
+impl Told {
+    /// Whether every declaration was told.
+    pub fn whole(self) -> bool {
+        self.0 >= KEY_ROWS
+    }
+}
+
+/// The rows a key step tells now ([`KeyNamed::tell`]).
+const KEY_ROWS: usize = 3;
+
+impl KeyTells {
+    /// Tell each declaration by `tell`, in order: the evicted one's retraction before any
+    /// declaration, so the peers never hold more of the session's declarations than its table
+    /// does, then the one told again, then each told now, until `tell` answers that a link
+    /// refused one told now, the rest then untold. `tell`'s answer is read for those alone.
+    // Each call names its kind, so a caller's `tell` laid out here reads no kind back.
+    pub fn tell(self, mut tell: impl FnMut(KeyTell) -> bool) -> Told {
+        if let Some(gone) = self.evicted {
+            tell(KeyTell::Retract(gone));
         }
-        if let Some(row) = self.again.take() {
-            return Some(KeyTell::Again(row));
+        if let Some(row) = self.again {
+            tell(KeyTell::Again(row));
         }
-        self.rows
-            .iter_mut()
-            .find_map(Option::take)
-            .map(KeyTell::New)
+        let refused = self
+            .rows
+            .iter()
+            .position(|row| row.is_some_and(|row| tell(KeyTell::New(row))));
+        Told(refused.unwrap_or(KEY_ROWS))
     }
 }
 
@@ -385,28 +402,25 @@ impl Declaring {
         self.key()
     }
 
-    /// A client's one link refused the declaration's telling: of its keys, `refused` (`None`
-    /// where every key was told and the link refused the entity or what came after it), so the
-    /// declaration fails whole, as zenoh-pico's client takes back a subscription its one transport
-    /// refused (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// A client's one link refused the declaration's telling at `told` ([`KeyTells::tell`]):
+    /// a key, or, with every key told, the entity or what came after it, so the declaration fails
+    /// whole, as zenoh-pico's client takes back a subscription its one transport refused
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @
     /// `_z_unregister_subscription(_Z_RC_IN_VAL(zn), _Z_SUBSCRIBER_KIND_SUBSCRIBER, &sp_s);`).
     /// The keys from the refused one on, which no peer was told, are held `Local` again, so the
     /// row's going takes them with nothing to retract; those told before it stay told. The row
     /// stands: the caller takes it back as an undeclaration takes it, nothing of the entity told.
-    /// Refused at the key where the key refused was the declaration the step made now.
+    /// Refused at the key where the key refused was the first told, the declaration the step made
+    /// now.
     pub fn refuse_told<F: RowCallbacks, P: Storage>(
         self,
         tables: &mut SessionTables<F, P>,
-        refused: Option<KeyexprHandle>,
+        told: Told,
     ) -> RefusedAt {
-        let rows = self.named.tell;
-        let from = refused
-            .and_then(|refused| rows.iter().position(|row| *row == Some(refused)))
-            .unwrap_or(rows.len());
-        for row in rows.iter().skip(from).flatten() {
+        for row in self.named.tell.iter().skip(told.0).flatten() {
             tables.untell_keyexpr(*row);
         }
-        if from == 0 {
+        if told.0 == 0 {
             RefusedAt::Key(Unnamed::Untold)
         } else {
             RefusedAt::Entity(Unnamed::Untold)

@@ -13037,6 +13037,20 @@ fn stepped_by<F: RowCallbacks, P: Storage>(
     tables.name_key(&ask, &mut named, |_| true).map(|()| named)
 }
 
+/// What a key step's telling tells, in order, a link refusing `refused` (none for none), and how
+/// far the telling went.
+fn telling(
+    tells: own_key::KeyTells,
+    refused: Option<own_key::KeyTell>,
+) -> (Vec<own_key::KeyTell>, own_key::Told) {
+    let mut seen = Vec::new();
+    let told = tells.tell(|tell| {
+        seen.push(tell);
+        Some(tell) == refused
+    });
+    (seen, told)
+}
+
 /// A declaration made: its row, what its key step left, and the declaration to answer.
 struct StepMade {
     row: DeclaredEntity,
@@ -13420,7 +13434,7 @@ fn a_callers_declaration_goes_to_the_wire_once_its_first_row_stands() {
     });
     let made = declare_in(&mut tables, ask, subscriber(6)).expect("a row with room");
     assert_eq!(
-        made.declaring.tells().collect::<Vec<_>>(),
+        telling(made.declaring.tells(), None).0,
         std::vec![own_key::KeyTell::New(handle)]
     );
     assert_eq!(stage(&tables), KeyexprStage::OnWire);
@@ -13432,7 +13446,10 @@ fn a_callers_declaration_goes_to_the_wire_once_its_first_row_stands() {
 /// nothing to retract. Refused at the key where the key refused was made now, at the entity
 /// otherwise, and with every key told where the entity was refused. Turned red by a told key held
 /// back, an untold one left on the wire, or a refusal read at the wrong step
-/// (`Declaring::refuse_told`).
+/// (`Declaring::refuse_told`): on any path, this one or the engine's earlier one that held back
+/// by a count of the keys told, holding back from another place than the refused key puts the
+/// told caller's declaration back `Local` (from the first) or leaves the refused key on the wire,
+/// its row's going then retracting what no peer holds (past it).
 #[test]
 fn a_refused_telling_holds_back_what_no_peer_was_told() {
     use crate::link_restriction::RowLinks;
@@ -13483,13 +13500,15 @@ fn a_refused_telling_holds_back_what_no_peer_was_told() {
         .own
         .and_then(|own| own.row)
         .expect("its own declaration");
+    let (told, at) = telling(made.declaring.tells(), Some(KeyTell::New(own)));
     assert_eq!(
-        made.declaring.tells().collect::<Vec<_>>(),
+        told,
         std::vec![KeyTell::New(given.handle), KeyTell::New(own)],
         "CONTROL: the caller's declaration, then the entity's own, moved to the wire with it"
     );
+    assert!(!at.whole());
     assert_eq!(
-        made.declaring.refuse_told(&mut tables, Some(own)),
+        made.declaring.refuse_told(&mut tables, at),
         RefusedAt::Entity(Unnamed::Untold)
     );
     assert_eq!(
@@ -13527,13 +13546,14 @@ fn a_refused_telling_holds_back_what_no_peer_was_told() {
         .own
         .and_then(|own| own.row)
         .expect("its own declaration");
+    let (told, at) = telling(made.declaring.tells(), Some(KeyTell::New(own)));
     assert_eq!(
-        made.declaring.tells().collect::<Vec<_>>(),
+        told,
         std::vec![KeyTell::New(own)],
         "CONTROL: made now, told as it is made"
     );
     assert_eq!(
-        made.declaring.refuse_told(&mut tables, Some(own)),
+        made.declaring.refuse_told(&mut tables, at),
         RefusedAt::Key(Unnamed::Untold),
         "the key made now refused: the declaration is refused at its key"
     );
@@ -13550,8 +13570,10 @@ fn a_refused_telling_holds_back_what_no_peer_was_told() {
         .own
         .and_then(|own| own.row)
         .expect("its own declaration");
+    let at = telling(made.declaring.tells(), None).1;
+    assert!(at.whole(), "CONTROL: every key told");
     assert_eq!(
-        made.declaring.refuse_told(&mut tables, None),
+        made.declaring.refuse_told(&mut tables, at),
         RefusedAt::Entity(Unnamed::Untold),
         "the entity refused, every key told"
     );
@@ -13566,7 +13588,8 @@ fn a_refused_telling_holds_back_what_no_peer_was_told() {
 /// the evicted one before any declaration is told, so no peer holds more of the session's
 /// declarations than its table does; a key held once more under `redeclared-key-announce`
 /// `again` is told again. Turned red by the eviction's retraction told after a declaration, or
-/// lost (`KeyTells`).
+/// lost (`KeyTells::tell`): the engine's earlier telling put the retraction first by the order
+/// of its own statements, and this pins that order where the core answers it.
 #[test]
 fn a_declarations_telling_retracts_what_it_evicted_first() {
     use crate::link_restriction::RowLinks;
@@ -13607,7 +13630,7 @@ fn a_declarations_telling_retracts_what_it_evicted_first() {
         .own
         .and_then(|own| own.row)
         .expect("its own declaration");
-    let tells = made.declaring.tells().collect::<Vec<_>>();
+    let tells = telling(made.declaring.tells(), None).0;
     assert!(
         matches!(
             tells.as_slice(),
@@ -13627,7 +13650,7 @@ fn a_declarations_telling_retracts_what_it_evicted_first() {
         .declare_own("k/1", RowLinks::ANY, any)
         .expect("held once more");
     assert_eq!(
-        again.tells().collect::<Vec<_>>(),
+        telling(again.tells(), None).0,
         std::vec![KeyTell::Again(second.declared.handle)]
     );
 }
