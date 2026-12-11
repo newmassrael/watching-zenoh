@@ -6,7 +6,7 @@
 # line with the host's own target, from `crates/`, alone or after the configuration of the form
 # without `std`:
 #
-#   cargo build -p wz-capi-pico-lib --no-default-features --features abi/engine-tokio,abi/link-udp \
+#   cargo build -p wz-capi-pico-lib --no-default-features --features abi/os-host,abi/link-udp \
 #       --release --config .cargo/capi-packed-relocs.toml --target x86_64-unknown-linux-gnu
 #   cargo build -p wz-capi-pico-lib --no-default-features --features abi/os-host,abi/link-udp \
 #       --profile capi-nostd --config .cargo/capi-nostd.toml \

@@ -298,7 +298,8 @@ moves toward its target, and a reading under it is committed as the tighter row.
   `wz-capi-core`'s place under the C ABIs and the tokio pico cases with their D9 rows go in one
   change (the ceiling refuses a row left for a case that is gone). The pico ABI's half is done
   (T2e of `docs/design/tokio-engine-exit.md`): `wz-capi-pico` has no `engine-tokio` and no
-  `wz-capi-core` dependency, and its lanes build the cooperative library alone.
+  `wz-capi-core` dependency, and its lanes build the cooperative library alone. So is the zenoh-c
+  ABI's (T6 of the same note): `wz-capi-c` has one engine and neither tokio crate.
 - **P6. The deterministic simulation lane.** The engine over the in-memory network
   (`wz-session-mcu`'s `MemoryNetwork`) and a clock the lane moves (`time-base`), every choice
   (delivery order, loss, a partition, a peer's restart, a pool at its limit) drawn from a seed.

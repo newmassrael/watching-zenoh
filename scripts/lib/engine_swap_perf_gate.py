@@ -15,8 +15,8 @@ and peer swap does not wait for the router.
 
 ## What winning a cell is
 
-A cell is read over alternating boots of the two engines (`scripts/pico-compare.sh parity
-c-engines`, 24 of each by default) and judged as `kit_compare.py` judges every cell of a host run
+A cell is read over alternating boots of the two engines (a parity run of
+`scripts/pico-compare.sh`, 24 of each by default) and judged as `kit_compare.py` judges every cell of a host run
 (decision D1 of docs/upstream-parity.md): the ratio of the median of the cooperative engine's boot
 figures to the median of the tokio engine's, with its 95% bootstrap interval over the boots
 (resampled with replacement, seeded). The cell is won when the whole interval is on the

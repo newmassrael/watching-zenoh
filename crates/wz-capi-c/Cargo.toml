@@ -343,8 +343,7 @@ link-admission = [
 # does not run passed over as their bytes arrive (`wz-capi-coop`'s `handshake-sieve`), as zenoh's
 # reader passes over every extension it does not know. The session's `handshake-sieve` policy turns
 # it on, and the zenoh-c original's own value is on (`deploy/wz-config.toml`). Off, such a message
-# ends the link. The tokio engine reads its handshakes into buffers of its own whatever is named, so
-# it forwards nothing to it.
+# ends the link.
 handshake-sieve = [
     "wz-capi-coop?/handshake-sieve",
     "wz-session-core/carries-handshake-sieve",

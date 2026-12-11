@@ -1,6 +1,7 @@
 # T6, the zenoh-c library on the cooperative engine: the features, the ABI and the steps
 
-Status: design note for step T6 of `docs/design/tokio-engine-exit.md` (section 3, row T6; section
+Status: carried out; section 3.6 of `docs/design/tokio-engine-exit.md` says what stands. What
+follows is the note as it was written, when the library had both engines: the design note for step T6 of `docs/design/tokio-engine-exit.md` (section 3, row T6; section
 2.2). Read at `origin/main` `d732dd87fb`. Nothing was built or run for it: the counts are read off
 the manifests (`cargo metadata --no-deps`) and the sources, and every line number below was read off
 that tree.

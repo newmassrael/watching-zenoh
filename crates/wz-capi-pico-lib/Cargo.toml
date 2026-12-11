@@ -17,9 +17,7 @@
 #
 # The library is without `std` under the profiles it ships with, which do not unwind; under one that
 # unwinds (`dev`, `release`, `ship`), the workspace's own build and lint of it, it links `std`,
-# since a stable toolchain builds no unwinding library without it (`src/lib.rs`). The tokio
-# engine's library (`abi/engine-tokio`) links `std`, defines none of those items and builds with
-# any profile. Every export is the ABI crate's `#[no_mangle]`
+# since a stable toolchain builds no unwinding library without it (`src/lib.rs`). Every export is the ABI crate's `#[no_mangle]`
 # function; that each reaches the artifact is held by the export check of the library's symbols
 # (`nm`, `scripts/lib/capi_abi_pin.py`).
 

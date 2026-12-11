@@ -636,3 +636,19 @@ The throughput cells are the publisher's, which puts at 1.34 us a message (10,85
   budget first, and not at waits whose last looks found nothing.
 - **A `sched_getaffinity` at every turn.** The owner asked the pool's width before the tests that
   need no call of the host's. Done by asking it last (`OwnerPool::turn_begins`).
+
+## 9. The reading the swap moved on
+
+Run `host-c-engines-20261211T050951-25`, 24 boots of each arm, W / P (P = the tokio engine) with its
+95% interval. Every cell is won, which is what decision 5 of `docs/design/tokio-engine-exit.md` asks
+of a default that moves.
+
+| cell | W / P | better |
+|---|---:|---|
+| `fanin_1p_0us_8B` throughput | 1.084 [1.078, 1.089] | higher |
+| `fanin_4p_0us_8B` throughput | 1.187 [1.179, 1.205] | higher |
+| `fanin_4p_1us_8B` throughput | 1.402 [1.399, 1.406] | higher |
+| subscriber CPU per message, the same three cells | 0.508, 0.387, 0.713 | lower |
+| `rtt_us` | 0.963 [0.945, 0.981] (25.4 against 26.4) | lower |
+| peak resident set of the round trip's program | 0.630 [0.626, 0.636] | lower |
+| code bytes of the library | 0.485 | lower |
