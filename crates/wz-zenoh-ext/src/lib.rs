@@ -66,8 +66,12 @@ mod subscriber_ext;
 pub use crate::serialization::VarInt;
 pub use crate::serialization::{
     z_deserialize, z_serialize, Deserialize, Serialize, ZDeserializeError, ZDeserializer,
-    ZReadIter, ZSerializeError, ZSerializer,
+    ZReadIter, ZSerializer,
 };
+// A wz-only door, so it is outside the surface the build holds to upstream's unless the feature
+// is asked for: the error `ZSerializer::try_serialize` refuses a value past the quota with.
+#[cfg(feature = "serialize-quota")]
+pub use crate::serialization::ZSerializeError;
 #[cfg(feature = "unstable")]
 #[allow(deprecated)]
 pub use crate::{

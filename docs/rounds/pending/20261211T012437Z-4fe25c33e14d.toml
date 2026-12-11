@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repair the zenoh-ext and zenoh surface reds: the serializer's quota door behind its feature, FEATURES hidden as upstream hides it.
+'''
+changes = '''
+- fix(ci): Find an upstream crate where the pin's workspace puts it.
+- fix(zenoh): Hide FEATURES from the documentation as upstream does.
+- fix(zenoh-ext): Keep the serializer's quota door behind its feature.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''

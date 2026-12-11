@@ -7329,6 +7329,12 @@
 "zenoh-ext:members:::2aa40a21 zenoh/engine-coop" = ""
 "zenoh-ext:members:::2aa40a21 zenoh/transport_tcp" = ""
 
+# zenoh-ext's serializer held to the process's quota (`serialize-quota`, wz's own door beside
+# upstream's `serialize`): a value past it refused whole by `try_serialize`, and `serialize`
+# panicking naming it. The default build runs the module's twin, the serializer with no quota.
+"zenoh-ext:serialization::tests:::7a87c73a" = "zenoh-ext|hook|serialization::tests::|"
+"zenoh-ext:serialization::tests:::7a87c73a serialize-quota" = ""
+
 # ── R3506 — zenoh-keyexpr, the family crate that carries upstream's feature names ──
 #
 # `internal` gates the doc-hidden items zenoh's own crates use (`chunks`, `is_wild`) and
