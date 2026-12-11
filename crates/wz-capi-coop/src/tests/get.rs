@@ -795,7 +795,7 @@ fn a_reads_wait_ends_at_a_gets_deadline_to_the_microsecond() {
         get.timeout_ms = 50;
         let (issued, leg) = ask(&engine, "demo/g/exact", &get, None);
         assert_eq!(issued, Ok(1), "CONTROL: the leg held");
-        let deadline_us = (asked_us.div_ceil(1_000) + 50) * 1_000;
+        let deadline_us = asked_us + 50_000;
         sim.take_waits();
         let now_us = sim.clock().now_us();
         let _ = SessionDrive::read(&*engine, false);

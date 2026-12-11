@@ -4578,7 +4578,12 @@ impl<W: LinkWaits> LinkRooms<W> {
     }
 
     /// How many times a send's question of the lines took the table's lock.
-    #[cfg(all(test, feature = "std", wz_behind_waiters))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        wz_behind_waiters,
+        any(feature = "listen", feature = "group")
+    ))]
     pub(crate) fn table_reads(&self) -> usize {
         self.table_reads.load(Ordering::Relaxed)
     }

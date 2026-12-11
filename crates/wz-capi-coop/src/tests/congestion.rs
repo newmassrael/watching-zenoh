@@ -106,9 +106,10 @@ fn places(count: usize) -> RoomPlaces {
     RoomPlaces::counted(count).expect("the test allocator answers")
 }
 
-/// The rooms of a session over a stack whose waits are `answers`, four places.
+/// The rooms of a session over a stack whose waits are `answers`: four places, or the one of a
+/// build that takes no face beside its dial role's, which holds no more.
 fn rooms(answers: &Answers) -> Box<LinkRooms<Answers>> {
-    let places = places(4);
+    let places = places(crate::arena::MAX_FACE_SETS.min(4));
     let mut place = Box::<LinkRooms<Answers>>::new_uninit();
     // SAFETY: the box's place is valid for writes of the rooms, which stay there.
     unsafe {
@@ -140,6 +141,7 @@ fn a_session_whose_links_give_no_wait_is_not_asked() {
 /// Each link that is up is asked, for the wait it is handed, and one that takes no bytes within it
 /// is the congestion; with room on every link, whoever holds the session is not waiting on one.
 #[cfg(feature = "tx-held-wait")]
+#[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn each_link_is_asked_and_one_without_room_is_congestion() {
     let answers = Answers::default();
@@ -165,6 +167,7 @@ fn each_link_is_asked_and_one_without_room_is_congestion() {
 /// not dropped on. The first face without room spends the wait, and the faces asked after it are
 /// asked without one, so the publish spends one deadline however many faces the session has.
 #[cfg(feature = "tx-held-wait")]
+#[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn only_the_faces_without_room_are_the_congestion() {
     let answers = Answers::default();
@@ -255,6 +258,7 @@ fn a_session_held_by_a_read_working_out_its_wait_is_tried_again_without_asking()
 /// every face. Turned red by a leg that asks every face's room, where a full face it is not sent
 /// on drops it, or by one dropped behind another face's send.
 #[cfg(feature = "tx-held-wait")]
+#[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn a_leg_held_alone_answers_for_its_own_face_behind_a_held_session() {
     use wz_session_core::session_init_params::HeldDrop;
@@ -302,6 +306,7 @@ fn a_leg_held_alone_answers_for_its_own_face_behind_a_held_session() {
 /// share the session's lock as their one send place (`wz_one_send_place`) asks no held face place,
 /// nor does the one-lock form (`wz_one_lock`), whose sends are made under the session's lock.
 #[cfg(all(not(any(wz_one_send_place, wz_one_lock)), feature = "tx-held-wait"))]
+#[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn a_held_face_place_answers_as_a_send_on_that_face() {
     use wz_session_core::session_init_params::HeldDrop;
@@ -347,6 +352,7 @@ fn a_held_face_place_answers_as_a_send_on_that_face() {
 /// face, and no link is asked for room. Turned red by `for_held` asking a face's room in this
 /// build, or answering zenoh's profile otherwise than pico's.
 #[cfg(not(feature = "tx-held-wait"))]
+#[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn without_the_held_wait_every_profile_answers_as_pico() {
     use wz_session_core::session_init_params::HeldDrop;
@@ -406,6 +412,7 @@ fn without_the_held_wait_every_profile_answers_as_pico() {
     not(any(wz_one_send_place, wz_one_lock)),
     not(feature = "tx-held-wait")
 ))]
+#[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn without_the_held_wait_a_held_face_place_drops_at_once() {
     use wz_session_core::session_init_params::HeldDrop;
@@ -463,6 +470,7 @@ fn a_link_that_has_gone_is_not_asked() {
 /// places are free before it: a drop on it names that place. Turned red by a room put at the
 /// first free place of the table.
 #[cfg(feature = "tx-held-wait")]
+#[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn a_faces_room_lies_at_its_own_place() {
     let answers = Answers::default();
@@ -487,6 +495,7 @@ fn a_faces_room_lies_at_its_own_place() {
 /// reading through `made_mut`), or by a hold that makes no place (`RoomTable::taken` reading
 /// through `row_mut`).
 #[cfg(wz_on_use)]
+#[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn an_on_use_rooms_place_is_made_at_its_faces_first_hold() {
     let answers = Answers::default();
@@ -562,6 +571,7 @@ fn a_face_that_takes_a_place_after_a_drop_is_not_sent_it() {
 
 /// The counts of the generations of the line of the face at place `at`.
 #[cfg(wz_behind_waiters)]
+#[cfg(any(feature = "listen", feature = "group"))]
 fn counted(
     rooms: &LinkRooms<Answers>,
     at: usize,
@@ -572,6 +582,7 @@ fn counted(
 
 /// The set of the one place `at`.
 #[cfg(wz_behind_waiters)]
+#[cfg(any(feature = "listen", feature = "group"))]
 fn only(at: usize) -> crate::arena::DroppedOn {
     let mut set = crate::arena::DroppedOn::none(0);
     set.insert(at);
@@ -580,6 +591,7 @@ fn only(at: usize) -> crate::arena::DroppedOn {
 
 /// A send that waits on the faces of `set`, standing in their lines.
 #[cfg(wz_behind_waiters)]
+#[cfg(any(feature = "listen", feature = "group"))]
 fn waiting_on<'r>(
     rooms: &'r LinkRooms<Answers>,
     set: &crate::arena::DroppedOn,
@@ -594,6 +606,7 @@ fn waiting_on<'r>(
 /// first alone. The CONTROL is the send ahead of it there, which is passed over nowhere. Turned
 /// red by a stand that answers for any face of its set, or for the faces it stood on before.
 #[cfg(wz_behind_waiters)]
+#[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn a_send_passed_over_on_one_of_its_faces_is_not_passed_over_on_all() {
     let answers = Answers::default();
@@ -619,6 +632,7 @@ fn a_send_passed_over_on_one_of_its_faces_is_not_passed_over_on_all() {
 /// every set, never waited on. Turned red by a generation served while the one before still
 /// counts a send, one never served once that one is empty, or a count left past its send's end.
 #[cfg(wz_behind_waiters)]
+#[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn a_faces_line_serves_its_generations_in_turn() {
     let answers = Answers::default();
@@ -693,6 +707,7 @@ fn a_faces_line_serves_its_generations_in_turn() {
 /// table's lock where no send stands in a line, or a summary of the lines left standing past the
 /// last send's leaving.
 #[cfg(wz_behind_waiters)]
+#[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn a_send_reads_no_table_where_no_send_stands_in_a_line() {
     let answers = Answers::default();
@@ -752,6 +767,7 @@ fn a_send_reads_no_table_where_no_send_stands_in_a_line() {
 /// served. The CONTROL is the face's line before it goes: a send waits there. Turned red by a
 /// count kept past its face, or one a send counts out of a later face's line.
 #[cfg(wz_behind_waiters)]
+#[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn a_faces_line_ends_with_the_face() {
     let answers = Answers::default();
@@ -794,6 +810,7 @@ fn a_faces_line_ends_with_the_face() {
 /// one included. CONTROL: a send that comes while the next generation has room counts in it.
 /// Turned red by a count that wraps past its word, or a full line that keeps the send in a line.
 #[cfg(wz_behind_waiters)]
+#[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn a_send_past_a_full_generation_waits_outside_every_line() {
     use crate::engine::LINE_SENDS;
