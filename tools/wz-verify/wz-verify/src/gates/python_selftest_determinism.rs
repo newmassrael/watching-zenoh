@@ -196,9 +196,10 @@ const KEPT: Duration = Duration::from_secs(60 * 24 * 60 * 60);
 
 /// Remove from the receipt store `place` each digest whose receipts were written `KEPT` or longer
 /// before `now`. What cannot be read or removed stays: a receipt too many spares a run.
-fn sweep(place: &Path, now: SystemTime) {
+fn sweep(receipts: Outside<'_>, place: &Path, now: SystemTime) {
     let below = |dir: &Path| -> Vec<PathBuf> {
-        std::fs::read_dir(dir)
+        receipts
+            .read_dir(dir)
             .into_iter()
             .flatten()
             .flatten()
@@ -206,7 +207,8 @@ fn sweep(place: &Path, now: SystemTime) {
             .collect()
     };
     for digest in below(&place.join(LANE)).iter().flat_map(|dir| below(dir)) {
-        let old = std::fs::metadata(&digest)
+        let old = receipts
+            .metadata(&digest)
             .and_then(|found| found.modified())
             .is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age >= KEPT));
         if old {
@@ -1381,8 +1383,7 @@ fn judge(
 
 /// What a run of this process gives its members of its environment, read as [`KEYED_BY`].
 fn host_given(cx: &Context) -> Vec<(String, String)> {
-    cx.tracer().outside(KEYED_BY).note();
-    given(std::env::vars_os())
+    given(cx.tracer().outside(KEYED_BY).vars_os())
 }
 
 /// The runner of the host: `python3` in `cwd` and the environment `given`, read as [`RUNNER`].
@@ -1443,7 +1444,11 @@ fn check(cx: &Context, guard: f64) -> Report {
         .and_then(|place| Store::open(cx.root(), &gate_port(GATE.name()), None, place, &given));
     let mut store = match opened {
         Ok(store) => {
-            sweep(&store.place, cx.tracer().now());
+            sweep(
+                cx.tracer().outside(RECEIPTS),
+                &store.place,
+                cx.tracer().now(),
+            );
             Some(store)
         }
         Err(why) => {
@@ -2320,6 +2325,7 @@ mod tests {
     use std::sync::atomic::AtomicBool;
     use std::sync::Mutex;
     use wz_corpus::scratch::Fixture;
+    use wz_corpus::trace::Tracer;
     use wz_plan::digest::Machine;
 
     #[test]
@@ -2797,14 +2803,20 @@ mod tests {
         let digest = place.path.join(LANE).join("ab").join("abcd");
         std::fs::create_dir_all(&digest).unwrap();
         std::fs::write(digest.join("x.json"), "{}").unwrap();
-        let written = std::fs::metadata(&digest).unwrap().modified().unwrap();
+        let tracer = Tracer::default();
+        let receipts = tracer.outside(RECEIPTS);
+        let written = receipts.metadata(&digest).unwrap().modified().unwrap();
         // Red when a receipt is removed before its time, or kept past it.
-        sweep(&place.path, written + KEPT - Duration::from_secs(1));
-        assert!(digest.exists());
-        sweep(&place.path, written + KEPT);
-        assert!(!digest.exists());
+        sweep(
+            receipts,
+            &place.path,
+            written + KEPT - Duration::from_secs(1),
+        );
+        assert!(receipts.exists(&digest));
+        sweep(receipts, &place.path, written + KEPT);
+        assert!(!receipts.exists(&digest));
         // A store that is not there yet is nothing to sweep.
-        sweep(&place.path.join("none"), written);
+        sweep(receipts, &place.path.join("none"), written);
     }
 
     #[test]
