@@ -1129,6 +1129,7 @@ branch = "sizemisc-1210"
 families = ["peers"]
 cases = ["*"]
 owner = "sizemisc"
+measured = ["pico-api-coop-nostd=-43", "pico-client-coop-nostd=-151"]
 estimate = [50, 200]
 
 [[step]]
