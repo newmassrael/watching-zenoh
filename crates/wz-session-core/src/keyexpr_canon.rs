@@ -589,9 +589,10 @@ enum Chunk {
     },
 }
 
-/// zenoh-pico's judgement of one byte of a chunk (`__zp_canon_prefix`,
-/// `vendor/zenoh-pico/src/session/keyexpr.c` lines 166-199): its `in_dollar` after `byte`, or
-/// the refusal `byte` earns there.
+/// zenoh-pico's judgement of one byte of a chunk, in `__zp_canon_prefix`
+/// (`vendor/zenoh-pico/src/session/keyexpr.c` @
+/// `for (char const *c = chunk_start; (c < chunk_end) && (ret == Z_KEYEXPR_CANON_SUCCESS);`): its
+/// `in_dollar` after `byte`, or the refusal `byte` earns there.
 fn judge(in_dollar: u8, byte: u8) -> Result<u8, KeyexprCanonError> {
     match byte {
         b'#' | b'?' => Err(KeyexprCanonError::ContainsSharpOrQmark),
