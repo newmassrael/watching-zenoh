@@ -1054,15 +1054,17 @@ fn an_operation_holds_no_face_place_and_tries_each_as_it_sends() {
 /// A put of a listener with two clients takes the session once, to answer it and read the faces
 /// it goes to, and sends each face its leg with that face's send place alone held
 /// (`Session::put_on_faces`): a droppable put that finds one face's place held by another
-/// sender is dropped on that face alone and its caller told, under the pico profile the tests'
-/// sessions open with, as pico's put fails when its try of that peer's transmit lock finds it held,
-/// and the other face is sent it once. With the place free, a blocking put takes the session once
-/// too and reaches each face once. The place is held by the test's own thread, as a send holds it,
-/// and the put is made inside that hold barred from a wait on a face (`NoFaceWait`), so a leg
-/// that waited for the held place panics rather than hangs. Turned red by a put that takes the
-/// session for each face's leg, by a droppable leg that waits for a held place, or by a leg sent
-/// to the held face or to no face. Run under each seed of `SEEDS`, every session handed to the
-/// world.
+/// sender is dropped on that face alone, under the pico profile the tests' sessions open with, as
+/// pico's put drops it when its try of that peer's transmit lock finds it held, and the other face
+/// is sent it once; its caller is answered as sent, as pico's put fails only where it wrote the
+/// message to no peer, so a caller that sends again on a failure hands that face no second copy.
+/// With the place free, a blocking put takes the session once too and reaches each face once. The
+/// place is held by the test's own thread, as a send holds it, and the put is made inside that hold
+/// barred from a wait on a face (`NoFaceWait`), so a leg that waited for the held place panics
+/// rather than hangs. Turned red by a put that takes the session for each face's leg, by a
+/// droppable leg that waits for a held place, by a leg sent to the held face or to no face, or by
+/// a drop told though the other face took the put (`SendWait::answer`). Run under each seed of
+/// `SEEDS`, every session handed to the world.
 #[cfg(all(debug_assertions, feature = "std", wz_face_places))]
 #[test]
 fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() {
@@ -1114,8 +1116,8 @@ fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() 
         );
         assert_eq!(
             dropped,
-            Err(wz_capi_port::FanoutError::HeldConduit),
-            "dropped on the held face and told"
+            Ok(0),
+            "dropped on the held face alone, and answered as sent: the other face took it"
         );
         sim.turns_until("the other client to hear the put", || {
             heard_each() == [0, 1]
@@ -1132,6 +1134,87 @@ fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() 
         sim.turns_until("both clients to hear it", || heard_each() == [1, 2]);
         sim.turns_to_rest();
         assert_eq!(heard_each(), [1, 2], "each face was sent it once");
+    });
+}
+
+/// A droppable put of a listener with two clients made while another sender holds both faces'
+/// send places is dropped on each and its caller told, under the pico profile the tests' sessions
+/// open with, as pico's put fails where it wrote the message to no peer: neither client hears it,
+/// while the CONTROL, the same put once both places are let go of, is heard by both. Turned red by
+/// a drop answered as sent where no face's link took the put (`SendWait::answer`), or by a leg
+/// sent to a held face. The places are held by the test's own threads, as sends hold them, and the
+/// put is made inside the test thread's hold barred from a wait on a face (`NoFaceWait`). Run under each
+/// seed of `SEEDS`, every session handed to the world.
+#[cfg(all(debug_assertions, feature = "std", wz_face_places))]
+#[test]
+fn a_listeners_droppable_put_held_on_both_faces_is_told_and_heard_by_none() {
+    use std::sync::Barrier;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| config.max_faces = 2);
+        let first = world_client(&sim, &endpoint, 3, 0xc1);
+        let second = world_client(&sim, &endpoint, 4, 0xc2);
+        let heard = [
+            counting(&first, "demo/both/**"),
+            counting(&second, "demo/both/**"),
+        ];
+        sim.turns_until("both faces", || listener.faces_up() == 2);
+        sim.turns_to_rest();
+        let heard_each = || {
+            heard
+                .iter()
+                .map(|n| n.load(Ordering::SeqCst))
+                .collect::<Vec<usize>>()
+        };
+        let publish = || {
+            listener.publish_on_wire_all(
+                "demo/both/x",
+                &WireKey::literal(),
+                b"v",
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Drop),
+            )
+        };
+        // No thread holds two places: the second is held by a thread of the test's own until the
+        // put returned.
+        let (held, done) = (Barrier::new(2), Barrier::new(2));
+        let session: &IpEngine = &listener;
+        let dropped = std::thread::scope(|scope| {
+            let holder = scope.spawn(|| {
+                session.holding_the_send_place_of(2, || {
+                    held.wait();
+                    done.wait();
+                })
+            });
+            held.wait();
+            let dropped = session.holding_the_send_place_of(1, publish);
+            done.wait();
+            assert!(
+                holder.join().expect("the holder returns").is_some(),
+                "the second client's face holds its link at the second place past the dial role's"
+            );
+            dropped
+        })
+        .expect("a client's face holds its link at the first place past the dial role's");
+        assert_eq!(
+            dropped,
+            Err(wz_capi_port::FanoutError::HeldConduit),
+            "dropped on both faces and told"
+        );
+        sim.turns_to_rest();
+        assert_eq!(heard_each(), [0, 0], "neither client heard it");
+
+        assert!(
+            publish().is_ok(),
+            "CONTROL: the put with both places free is sent"
+        );
+        sim.turns_until("CONTROL: both clients to hear it", || {
+            heard_each() == [1, 1]
+        });
+        sim.turns_to_rest();
+        assert_eq!(heard_each(), [1, 1], "each client once");
     });
 }
 
@@ -1250,7 +1333,7 @@ fn a_put_held_behind_a_send_on_one_face_is_kept_for_the_other_face() {
 ))]
 #[test]
 fn a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans() {
-    use wz_capi_port::{BareWrite, FanoutError, FilterPlane, FilteredPut, FilteredWrite};
+    use wz_capi_port::{BareWrite, FilterPlane, FilteredPut, FilteredWrite};
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -1301,8 +1384,8 @@ fn a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans() {
             .expect("a client's face holds its link at the first place past the dial role's");
         assert_eq!(
             held,
-            FilteredPut::Sent(Err(FanoutError::HeldConduit)),
-            "CONTROL: the put is dropped on the held face and its caller told"
+            FilteredPut::Sent(Ok(0)),
+            "CONTROL: the put is dropped on the held face alone, the other face taking it"
         );
         assert!(
             listener.plan_links() > asked,

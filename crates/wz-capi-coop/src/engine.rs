@@ -17845,6 +17845,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ),
                 None => Ok(0),
             };
+            // Told of a drop on a face only where no face's link took the put
+            // (`SendWait::answer`).
+            #[cfg(not(wz_dial_alone))]
+            let sent = passes.wait.answer(sent);
             (asked.answer_or(|| self.decide_alone(put)), sent)
         };
         // The key a put let through was named on is read where the session's own subscribers are
@@ -19019,7 +19023,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// place to answer its peer, and a peer whose read is so held stops reading too: two such
     /// peers would wait on each other until a lease ended. Once the wait is spent each of those
     /// faces is sent the leg by a send that has spent it (`FaceSend::Spent`). What the last leg
-    /// that failed came to, else `Ok(0)`. A sender that waits for no room
+    /// that failed came to, else `Ok(0)`, a drop told on a face answered as sent where another
+    /// face's link took the leg (`SendWait::answer`). A sender that waits for no room
     /// (`Self::waits_for_no_room`), a callback's put on the session's reader among them, is
     /// refused the put by a face that had no room (`FanoutError::NoRoom`).
     #[cfg(wz_face_places)]
@@ -19033,7 +19038,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let sender = self.chain_sender();
         let wait = SendWait::of(droppable);
         let windowed = self.batching.load(Ordering::Relaxed);
-        self.until_room(
+        let outcome = self.until_room(
             reached.as_of(),
             &wait,
             None,
@@ -19055,6 +19060,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             self.takes.planned.fetch_add(1, Ordering::Relaxed);
                             self.takes.joined.fetch_add(1, Ordering::Relaxed);
                         }
+                        wait.joined();
                         return Ok(0);
                     }
                     let at = tx.leg_place().unwrap_or(0);
@@ -19087,7 +19093,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.count_unsent_drop();
                 Err(FanoutError::NoRoom)
             },
-        )
+        );
+        wait.answer(outcome)
     }
 
     /// The faces' legs of a put that states the admission retry `retry` (`Self::put_on_faces`),
