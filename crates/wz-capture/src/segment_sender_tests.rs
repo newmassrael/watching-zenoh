@@ -90,7 +90,7 @@ fn the_reader_joins_what_the_sender_wrote() {
             if i + 1 < got.len() {
                 assert!(v.joined.is_none());
             } else {
-                joined = v.joined;
+                joined = v.taken.joined;
             }
         }
         assert_eq!(joined.as_deref(), Some(&msg[..]), "chunk {chunk}");
