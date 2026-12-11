@@ -270,7 +270,9 @@ pub struct KeyNamed {
     pub told: KeyTold,
     /// The holds a refusal hands back for the caller to let go of, as their holders' going does,
     /// after the evicted declaration's retraction is told: those a refused row kept and the
-    /// step's own ([`SessionTables::give_back_named`]).
+    /// step's own ([`SessionTables::give_back_named`]). A caller that keeps one leaks its
+    /// declaration: the engine's refused-request tests read the declarations left after each
+    /// refusal that hands holds back, the row's and the id's.
     pub holds: [Option<KeyexprHandle>; 3],
 }
 
