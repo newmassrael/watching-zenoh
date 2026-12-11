@@ -3874,6 +3874,9 @@ struct LinkCells<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     /// Declared after the actions, so the session's actions go before the link does. Never read:
     /// what it keeps is its drop.
     _held: Option<LinkCellOf<L>>,
+    /// What wakes the reader that waits on the link (`Session::link_reader`).
+    #[cfg(feature = "threads")]
+    reader: Option<core::task::Waker>,
 }
 
 /// The session of a link placed in a face's row: its actions, with the link's state, and the
@@ -4014,6 +4017,9 @@ struct PartsMade<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     placed: PlacedActions<L, C, Abi>,
     /// The link's cell, where the face's gate holds the link.
     held: Option<LinkCellOf<L>>,
+    /// What wakes the reader that waits on the link.
+    #[cfg(feature = "threads")]
+    reader: Option<core::task::Waker>,
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
@@ -4026,6 +4032,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
             facts,
             placed,
             held,
+            #[cfg(feature = "threads")]
+            reader,
         } = made;
         Self {
             tx: RowSend::of(RowTx::Link(session)),
@@ -4033,6 +4041,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
                 facts,
                 _placed: placed,
                 _held: held,
+                #[cfg(feature = "threads")]
+                reader,
             }),
             of: PhantomData,
         }
@@ -4062,6 +4072,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Wir
             session: self.tx.wire()?,
             facts: &*self.link.as_ref()?.facts,
         })
+    }
+
+    #[cfg(feature = "threads")]
+    fn reader(&self) -> Option<&core::task::Waker> {
+        self.link.as_ref()?.reader.as_ref()
     }
 }
 
@@ -4391,6 +4406,54 @@ struct RowPlacing<'a, 'p, L: CoopLinks + 'static, C: ClockSource + 'static, Abi:
     slot: &'a mut RowRead<L, C, Abi>,
     #[cfg(wz_place_waits)]
     placing: &'a mut DirectPlacing<'p, L, C, Abi>,
+}
+
+/// The wake of whichever thread waits on the link of the session's face of row `at`
+/// (`Session::link_reader`): found as it is woken, since an owner of the pool takes the face and
+/// gives it back beside the sends that wake it.
+#[cfg(wz_owners)]
+struct LinkReader<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> {
+    session: NonNull<Session<L, C, Abi>>,
+    at: usize,
+}
+
+// SAFETY: the session is reached by other threads already, the calls of its program, its read task
+// and the pool's owners, and what a wake reads of it, the marks of its owners and its reader's
+// waker, any of them reads. It lies where it was made until its drop, which lets go of the rows of
+// its faces, and the parts of a face's link alone hold this (`DirectParts`), so none outlives it.
+#[cfg(wz_owners)]
+unsafe impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Send
+    for LinkReader<L, C, Abi>
+{
+}
+
+// SAFETY: as for `Send`.
+#[cfg(wz_owners)]
+unsafe impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Sync
+    for LinkReader<L, C, Abi>
+{
+}
+
+#[cfg(wz_owners)]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    alloc::task::Wake for LinkReader<L, C, Abi>
+{
+    fn wake(self: alloc::sync::Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &alloc::sync::Arc<Self>) {
+        // SAFETY: the session outlives the parts that hold this (the `Send` above).
+        let session = unsafe { self.session.as_ref() };
+        match session.owners.owner_of(self.at) {
+            Some(member) => session.pool().wake(member),
+            None => {
+                if let Some(waker) = &session.reader_wake {
+                    waker.wake_by_ref();
+                }
+            }
+        }
+    }
 }
 
 /// Keep in the place of the face at `at` why `endpoint` came to no link, `why`: what the session
@@ -7654,6 +7717,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     pub(crate) fn owners_holding(&self) -> usize {
         self.pool().holding(self.pooled_at())
+    }
+
+    /// Wake the reader of the link of each face a thread of the read team owns, as a send that
+    /// leaves the link owing a write does (`Self::link_reader`): how many.
+    // Called by the listening host's tests alone (`tests::listen_host`), built where they are.
+    #[cfg(all(
+        test,
+        wz_owners,
+        feature = "listen",
+        feature = "query",
+        feature = "queryable"
+    ))]
+    pub(crate) fn wake_owned_links_readers(&self) -> usize {
+        (0..crate::arena::MAX_FACE_SETS)
+            .filter(|&at| self.owners.owner_of(at).is_some())
+            .filter_map(|at| self.link_reader(at))
+            .map(core::task::Waker::wake)
+            .count()
     }
 
     /// How many program calls the read task's thread made, which the seat's is where the faces
@@ -12083,6 +12164,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             facts,
             placed: PlacedActions::of(face),
             held: link_cell,
+            #[cfg(feature = "threads")]
+            reader: self.link_reader(face.at()),
         });
         let make = move || FaceHeld::gather(move || DirectParts::holding(carried.get()));
         #[cfg(wz_place_waits)]
@@ -12892,6 +12975,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         core.engine.ledger.owe();
         drop(live);
         self.wake_face(face);
+    }
+
+    /// What wakes the reader that waits on the link of the face of row `at`, which a send that
+    /// leaves the link owing a write wakes (`WireParts::reader`): the session's, or, while a thread
+    /// of the read team owns the face, that one. None where the session's stack gives no wake, whose
+    /// reader finds the write at its wait's bound.
+    #[cfg(feature = "threads")]
+    fn link_reader(&self, at: usize) -> Option<core::task::Waker> {
+        #[cfg(wz_owners)]
+        {
+            Some(core::task::Waker::from(alloc::sync::Arc::new(LinkReader {
+                session: NonNull::from(self),
+                at,
+            })))
+        }
+        #[cfg(not(wz_owners))]
+        {
+            let _ = at;
+            self.reader_wake.clone()
+        }
     }
 
     /// Mark `face` due and wake the reader, so the face's turn is made.

@@ -2183,6 +2183,66 @@ fn a_wait_for_room_is_not_kept_past_the_write_owed() {
     });
 }
 
+/// A put made beside the session's waiting read that leaves its link owing bytes ends that wait, so
+/// the read writes them as soon as the stream takes them: the wait was made for input alone, the
+/// link owing nothing then, and the stream's room ends it at no time. The room is given inside the
+/// wait, so the clock stands still from the put to the write. CONTROL: the put's bytes owed as it
+/// returns. Turned red by a write left owed that wakes no reader (`FaceSite::tell_written`), whose
+/// rest goes out once the wait spent its bound.
+#[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+#[test]
+fn a_put_that_leaves_bytes_owed_ends_the_wait_beside_it() {
+    use std::rc::Rc;
+
+    use wz_runtime_coop::time::ClockSource;
+
+    const READS: usize = 64;
+
+    each_seed(|seed| {
+        let sim = Rc::new(Sim::new(seed));
+        let _router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::Held);
+        let engine = sim.open_ip(CoopConfig {
+            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+            ..sim.config()
+        });
+        sim.rest(&engine);
+        sim.withhold_room(STAND_IN_AT);
+        sim.spend_idle_waits();
+        let put_us = Arc::new(Mutex::new(None));
+        let (putting, world, at) = (engine.clone(), Rc::clone(&sim), Arc::clone(&put_us));
+        sim.beside_idle_wait(
+            || true,
+            move || {
+                // Express, so the put goes to the link at once rather than waiting in a batch.
+                putting
+                    .publish_on_wire_all(
+                        "demo/owed",
+                        &WireKey::literal(),
+                        b"w",
+                        &PublishOptions::put()
+                            .with_locality(Locality::Remote)
+                            .with_express(true),
+                    )
+                    .expect("a put the link takes to owe");
+                assert!(putting.owes_write(), "CONTROL: no byte of the put taken");
+                world.give_room(STAND_IN_AT);
+                *at.lock().unwrap() = Some(world.clock().now_us());
+            },
+        );
+        let mut reads = 0;
+        while put_us.lock().unwrap().is_none() || engine.owes_write() {
+            assert!(reads < READS, "the put made in a wait and its rest written");
+            let _ = SessionDrive::read(&*engine, false);
+            reads += 1;
+        }
+        assert_eq!(
+            Some(sim.clock().now_us()),
+            *put_us.lock().unwrap(),
+            "the rest of the put waited for the read's bound"
+        );
+    });
+}
+
 /// What a read waits for is never past the earliest due of the faces as their rows hold it: each
 /// due is an entry of the session's timers (`wz_session_core::session_timers::RowTimers`), written
 /// by the holder of the face's slot through the timers' bound, which a read of several faces waits

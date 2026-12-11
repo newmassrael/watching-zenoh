@@ -481,6 +481,13 @@ pub trait WireParts: FaceParts {
     /// The link the parts hold, while they hold one.
     fn link(&self) -> Option<LentLink<'_, Self::Session>>;
 
+    /// What wakes the reader that waits on the parts' link, woken as a holder of the place leaves
+    /// a write owed on a link that owed none ([`FaceSite::tell_written`]). The provided form wakes
+    /// none: a reader that makes every send itself is in no wait as it makes one.
+    fn reader(&self) -> Option<&core::task::Waker> {
+        None
+    }
+
     /// What the record of the parts' link keeps of what the link counts
     /// ([`PlacedLink::counted_by`]).
     #[cfg(any(feature = "resource-snapshot", feature = "link-loss-count"))]
@@ -654,12 +661,13 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// at `mark` ([`SiteFacts::write_mark`]), left: whether the link owes its stack a write now
     /// ([`SiteFacts::wrote`]). Every holder that may write the link tells it as it lets go;
     /// nothing is told while the read has the link's send half, as its step's tell follows
-    /// (`told_owes`).
+    /// (`told_owes`). A write left owed on a link that owed none wakes the link's reader
+    /// ([`WireParts::reader`]), whose wait under way was made for input alone: it waits for the
+    /// link's room from then on and writes the rest, which no other holder need ever come to do.
     #[inline]
     pub fn tell_written(&self, mark: WriteMark, held: &mut FaceHeld<P>) {
-        if let Some(owes) = held.lend(|parts| told_owes(parts)) {
-            self.facts.wrote(mark, owes);
-        }
+        let facts = &self.facts;
+        held.lend(|parts| tell_parts(parts, facts, mark));
     }
 
     /// [`Self::lend`] that waits for nothing ([`FacePlace::try_with_place`]).
@@ -972,14 +980,30 @@ impl<K: LockKind, P: SendParts> Drop for SiteSend<'_, K, P> {
 // a send's is (`FaceSite::tell_written`).
 fn close_held<P: WireParts>(held: &mut FaceHeld<P>, facts: &SiteFacts) {
     let mark = facts.write_mark();
-    let owes = held.lend(move |parts| {
+    held.lend(move |parts| {
         if let Some(link) = parts.link() {
             link.close();
         }
-        told_owes(parts)
+        tell_parts(parts, facts, mark);
     });
-    if let Some(owes) = owes {
-        facts.wrote(mark, owes);
+}
+
+/// Tell `facts` what a write through `parts` begun at `mark` left ([`FaceSite::tell_written`]).
+#[inline]
+fn tell_parts<P: WireParts>(parts: &P, facts: &SiteFacts, mark: WriteMark) {
+    if told_owes(parts).is_some_and(|owes| facts.wrote(mark, owes)) {
+        wake_reader(parts);
+    }
+}
+
+/// Wake the reader of the link of `parts`, which a holder of their place leaves owing. Inside the
+/// hold, which ends at once after: a reader that finds it held yet finds the write owed all the
+/// same. Out of line and cold: only a link with no room leaves a write owed.
+#[cold]
+#[inline(never)]
+fn wake_reader<P: WireParts>(parts: &P) {
+    if let Some(reader) = parts.reader() {
+        reader.wake_by_ref();
     }
 }
 
@@ -1286,16 +1310,19 @@ impl SiteFacts {
     /// What a write begun at `mark` left: the link owes its stack a write (`owes`), counted as
     /// one more write left owed, or it owes nothing, and every write counted up to `mark` was
     /// drained. A write counted after `mark` stays owed, whichever of the two writers is last.
+    /// Whether the link begins to owe with it: a write left owed on a link that owed none.
     #[inline]
-    pub fn wrote(&self, mark: WriteMark, owes: bool) {
+    pub fn wrote(&self, mark: WriteMark, owes: bool) -> bool {
         if owes {
-            self.written.fetch_add(1, Ordering::Release);
+            let before = self.written.fetch_add(1, Ordering::AcqRel);
+            before == self.drained.load(Ordering::Acquire)
         } else {
             debug_assert!(
                 self.written.load(Ordering::Relaxed).wrapping_sub(mark.0) <= u32::MAX / 2,
                 "a write's mark is a count its own site's writes reached"
             );
             self.drained.store(mark.0, Ordering::Release);
+            false
         }
     }
 
@@ -6665,10 +6692,8 @@ mod tests {
     }
 
     /// A waker that counts its wakes.
-    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
     struct WakeTally(core::sync::atomic::AtomicU32);
 
-    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
     impl alloc::task::Wake for WakeTally {
         fn wake(self: alloc::sync::Arc<Self>) {
             self.wake_by_ref();
@@ -8423,6 +8448,89 @@ mod tests {
         );
     }
 
+    /// Parts whose link's reader is woken by `.1`, with the count a test's send adds to.
+    struct ReadParts(ApartWire, core::task::Waker, Ended);
+
+    // SAFETY: as for `ApartParts`.
+    unsafe impl FaceParts for ReadParts {}
+
+    impl WireParts for ReadParts {
+        type Session = ApartWire;
+
+        #[cfg(any(feature = "resource-snapshot", feature = "link-loss-count"))]
+        type Count = Ended;
+
+        fn link(&self) -> Option<LentLink<'_, ApartWire>> {
+            Some(LentLink {
+                session: &self.0,
+                facts: &self.0,
+            })
+        }
+
+        fn reader(&self) -> Option<&core::task::Waker> {
+            Some(&self.1)
+        }
+    }
+
+    impl SendParts for ReadParts {
+        type Tx = Ended;
+
+        fn tx(&mut self) -> &mut Ended {
+            &mut self.2
+        }
+    }
+
+    /// A send that leaves its link owing a write wakes the link's reader, once for each time the
+    /// link comes to owe: not while it holds the place, not where the link owed already, not
+    /// where nothing is left owed, and not for a hold that wrote nothing. A close made by the
+    /// place's holder, which writes the link, wakes it too. Turned red by a write owed that wakes no
+    /// reader (`tell_parts`), a close that tells none (`close_held`), or a write owed told each time
+    /// (`SiteFacts::wrote`).
+    #[test]
+    fn a_write_left_owed_wakes_the_links_reader_once() {
+        let site = FaceSite::<crate::sync::Confined<TestOwner>, ReadParts>::empty();
+        let told = alloc::sync::Arc::new(WakeTally(core::sync::atomic::AtomicU32::new(0)));
+        let wakes = || told.0.load(Ordering::SeqCst);
+        let owing = |owes| {
+            let parts = ReadParts(
+                ApartWire {
+                    holds: false,
+                    owes,
+                    finished: false,
+                    aborted: Rc::new(Cell::new(0)),
+                    ended: Ended::default(),
+                },
+                core::task::Waker::from(alloc::sync::Arc::clone(&told)),
+                Ended::default(),
+            );
+            // SAFETY: no handle on a cell of the parts lives outside them.
+            unsafe { FaceHeld::gathered(parts) }
+        };
+        let send = |before: u32| {
+            // SAFETY: the test keeps no handle of the parts past the send.
+            let held = unsafe { site.hold_send() }.expect("a free place is held");
+            assert_eq!(wakes(), before, "nothing told before the send is over");
+            drop(held);
+        };
+        let drained = || site.facts().wrote(site.facts().write_mark(), false);
+        assert!(site.hold(owing(false)).is_none());
+        send(0);
+        assert_eq!(wakes(), 0, "CONTROL: a send that left nothing owed");
+        assert!(site.hold(owing(true)).is_some());
+        assert!(site.lend(|_| ()).is_some());
+        assert_eq!(wakes(), 0, "CONTROL: a hold that wrote nothing");
+        send(0);
+        assert_eq!(wakes(), 1, "the write the send left owed");
+        send(1);
+        assert_eq!(wakes(), 1, "a link that owed already");
+        drained();
+        send(1);
+        assert_eq!(wakes(), 2, "a link that came to owe again");
+        drained();
+        assert!(site.lend(|_| site.close_or_next()).is_some());
+        assert_eq!(wakes(), 3, "the close its holder made");
+    }
+
     /// A close made by the place's holder tells the place's facts what it left owed on the link, as
     /// a send does, since a close writes the link. Turned red by a close that tells nothing
     /// (`close_held`).
@@ -8520,7 +8628,9 @@ mod tests {
             sending.set(false);
             drop(send);
         };
-        read_through(&|mark: WriteMark| facts.wrote(mark, link.owes_write()));
+        read_through(&|mark: WriteMark| {
+            facts.wrote(mark, link.owes_write());
+        });
         assert!(
             facts.owes_write(),
             "CONTROL: a held half told as a write left owed outlives the send"
