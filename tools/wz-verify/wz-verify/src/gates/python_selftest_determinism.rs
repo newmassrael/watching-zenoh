@@ -2433,7 +2433,7 @@ mod tests {
         assert_eq!(filed, 1);
 
         // Red when a member whose own text moved is spared, or one whose text did not runs.
-        let moved = format!("{STEADY}X = 1\n");
+        let moved = STEADY.replace("one", "two");
         fx.commit(&[("scripts/b.py", Some(moved.as_str()))], &[]);
         assert_eq!(names(&round().0), ["b", "env", "tabled"]);
 
