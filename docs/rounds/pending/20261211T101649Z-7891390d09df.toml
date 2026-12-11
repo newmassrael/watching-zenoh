@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Arm W reserves what its program holds and the session keeps no place a build never fills, so MCU session RAM falls again.
+'''
+changes = '''
+- test(mcu-speed): Reserve in arm W what its program holds.
+- test(mcu-speed): Size arm W by the rows its program uses.
+- refactor(session): Keep no place a build never fills.
+'''
+verification = '''
+- size-verdict 4ad2d0d946 vs 84881c8b6b: nostd -11, api 0, pdef 0. Worker ran the_held_bytes (2), a_peer_open_syn_cookie in two heap forms (1+1), clippy -D warnings in 3 forms, 14 static gates, gate_provenance_lint, stack_bound --contract, prose_feature and facade_forward gates. MCU matrix arm W runs after landing.
+'''
+carry = '''
+- None.
+'''
