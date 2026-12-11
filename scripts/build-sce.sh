@@ -154,11 +154,13 @@ echo "build-sce: building sce-codegen from vendor/sce ..."
 cd "$SCE_DIR"
 # sce-codegen bin is feature-gated on `cli` (= clap dep). Build with
 # the feature flag so the binary target is selected and emitted to
-# target/release/. Cargo's own lines are its progress and are not filtered: a
+# target/release/. `-p`: without it cargo takes the features every crate of
+# SCE's workspace asks of a shared one, and the generator would link what only
+# its server crates use (SQLite). Cargo's own lines are its progress and are not filtered: a
 # build that went quiet for an hour would be ended as hung. `9>&-`: the lock is
 # this script's, and a process the build leaves running (a compiler cache's
 # server) must not keep holding it after this script ends.
-cargo build --release --features cli --bin sce-codegen 9>&-
+cargo build --release -p sce-build --features cli --bin sce-codegen 9>&-
 
 if [[ ! -x "$BIN" ]]; then
     echo "build-sce: build succeeded but binary not at expected path" >&2
