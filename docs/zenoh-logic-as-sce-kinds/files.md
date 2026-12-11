@@ -598,6 +598,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-port/src/entity_place.rs` | S7 | |
 | `crates/wz-capi-port/src/group.rs` | S7 | |
 | `crates/wz-capi-port/src/face_record.rs` | S7 | |
+| `crates/wz-capi-port/src/lent.rs` | S7 | |
 | `crates/wz-capi-port/src/lib.rs` | S7 | |
 | `crates/wz-capi-port/src/link_facts.rs` | S7 | |
 | `crates/wz-capi-port/src/lodge.rs` | S7 | |
