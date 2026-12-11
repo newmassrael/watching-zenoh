@@ -11206,6 +11206,22 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5357": {
+      "decision_summary": "A frame sequence number is written by one out-of-line VLE loop every writer shares.",
+      "changes_bullets": [
+        "refactor(session): Encode a sink's VLE on the stack in one loop.",
+        "refactor(session): Share one out-of-line VLE loop with every writer."
+      ],
+      "verification_bullets": [
+        "size-verdict against bc8cbe6a32: nostd -2, api -2, pdef -2; the worker ran the vle and codec tests and clippy."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
