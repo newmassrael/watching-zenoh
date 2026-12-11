@@ -8601,11 +8601,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// once, for the wait and the entry together. The entry is served at `read_us`, the last
     /// reading of the clock a face's look in the pass made, or else the pass's own: the clock is
     /// read for it only where the pass read it not at all.
-    // Out of line: inlined into its one caller, the read's pass, it cost every received message
-    // about fifteen instructions of the pass's own (pc5 receive profile), for an end that runs
-    // once a pass.
+    // Inlined into its one caller, the read's pass: out of line, its call cost every received
+    // message about twenty-three instructions more (pc5 receive profile).
     #[cfg(any(feature = "listen", feature = "group"))]
-    #[inline(never)]
     fn end_pass(
         &self,
         own: &mut ReaderOwn,
