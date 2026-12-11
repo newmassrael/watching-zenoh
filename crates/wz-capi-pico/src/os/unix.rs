@@ -852,8 +852,10 @@ mod c_number {
             std::env::var_os(MADE).is_none(),
             "the locale made for this process is one it can read"
         );
+        // Its name holds no `:`, which `LOOKS_IN` sets its directories apart by.
+        let name = test.replace("::", "-");
         let dir =
-            std::env::temp_dir().join(format!("wz-comma-locale-{}-{test}", std::process::id()));
+            std::env::temp_dir().join(format!("wz-comma-locale-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a directory for the locale");
         let made = Command::new("localedef")
             .args(["-i", "de_DE", "-f", "UTF-8"])
