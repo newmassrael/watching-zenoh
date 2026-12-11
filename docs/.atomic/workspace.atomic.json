@@ -9992,6 +9992,24 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5289": {
+      "decision_summary": "The congestion, get-deadline and chain-pool tests of the coop engine state what the product decides today.",
+      "changes_bullets": [
+        "test(capi-coop): Hold the chain pool to what its links claim.",
+        "test(capi-coop): Ask several faces' rooms where a build holds them.",
+        "test(capi-coop): Name the rooms' leg by its row's checksum.",
+        "test(capi-coop): Keep the host router's quiet with its one user."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
