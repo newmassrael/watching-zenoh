@@ -8470,6 +8470,132 @@ mod tests {
             );
         }
 
+        /// A close whose peer still sends once the link wrote all and ended its sending half reads
+        /// what the peer sends and lets it go, and lets go of the link only at the peer's end of
+        /// the stream: a connection closed over unread input is reset by its stack, which throws
+        /// away what it had not yet delivered of the link's own. The CONTROL is the turn before
+        /// the peer's end, which has read all the peer sent and holds the link. Turned red by a
+        /// close that ends once its peer has every byte whatever the peer still sends, or by one
+        /// that ends without reading the peer to its end (`StreamFlow::close_turn`).
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn a_close_reads_its_peer_to_its_end_before_it_lets_go() {
+            use crate::session_drive::{CloseTurn, SessionDatagramLink};
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = established(trying_link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
+            pipe(&link)
+                .pieces
+                .borrow_mut()
+                .extend([std::vec![7u8; 40], std::vec![9u8; 300]]);
+            let due_us = 5 + close_wait_us(&actions);
+            assert_ne!(
+                link.close_turn(5),
+                CloseTurn::Ended,
+                "CONTROL: the peer has not ended its stream"
+            );
+            assert!(pipe(&link).shut.get(), "the sending half ended first");
+            assert!(
+                pipe(&link).pieces.borrow().is_empty(),
+                "all the peer sent was read"
+            );
+            assert_eq!(link.lost(), None, "the link held while its peer may send");
+            pipe(&link)
+                .pieces
+                .borrow_mut()
+                .push_back(std::vec![1u8; 20]);
+            pipe(&link).ends.set(true);
+            assert!(6 < due_us, "the peer ends within the close's wait");
+            assert_eq!(link.close_turn(6), CloseTurn::Ended);
+            assert!(
+                pipe(&link).pieces.borrow().is_empty(),
+                "read to the peer's end"
+            );
+            assert_eq!(
+                link.lost(),
+                Some(wz_session_core::link::LostCause::PeerClosed)
+            );
+            assert_eq!(
+                pipe(&link).shutdowns.get(),
+                1,
+                "the sending half ended once"
+            );
+        }
+
+        /// A close whose peer never ends its stream, sending on meanwhile, lets go of the link at
+        /// the due its last take set, as a stream that takes nothing does: what the peer sends
+        /// does not give the close its wait again. Turned red by a close that ends before its due
+        /// with its peer not ended, or by one that waits past its due for the peer's end
+        /// (`StreamFlow::close_turn`).
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn a_close_whose_peer_never_ends_lets_go_at_its_due() {
+            use crate::session_drive::{CloseTurn, SessionDatagramLink};
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = established(trying_link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
+            let due_us = 5 + close_wait_us(&actions);
+            assert_ne!(link.close_turn(5), CloseTurn::Ended);
+            pipe(&link)
+                .pieces
+                .borrow_mut()
+                .push_back(std::vec![3u8; 64]);
+            assert_ne!(link.close_turn(due_us - 1), CloseTurn::Ended);
+            assert!(
+                pipe(&link).pieces.borrow().is_empty(),
+                "what the peer sent was read"
+            );
+            assert_eq!(link.lost(), None);
+            pipe(&link)
+                .pieces
+                .borrow_mut()
+                .push_back(std::vec![4u8; 64]);
+            assert_eq!(link.close_turn(due_us), CloseTurn::Ended);
+            assert_eq!(
+                link.lost(),
+                Some(wz_session_core::link::LostCause::PeerClosed)
+            );
+            assert_eq!(
+                pipe(&link).shutdowns.get(),
+                1,
+                "the sending half ended once"
+            );
+        }
+
+        /// A link ended from outside the session machine whose peer never ends its stream waits
+        /// for the peer's input a tick of its service at a time, for its close's wait and no
+        /// longer, and waits for no room once all is written. Turned red by a blocking close that
+        /// lets go of the link once all is written, or that waits for the peer past its wait
+        /// (`StreamFlow::close_blocking`).
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn an_ended_link_waits_for_its_peers_end_for_its_close_wait() {
+            use crate::session_drive::SessionDatagramLink;
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = established(trying_link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            let waits = pipe(&link).waits.get();
+            actions.end_link(wz_session_core::close_reason::CloseReason::Generic);
+            assert_eq!(
+                u64::from(pipe(&link).waits.get() - waits),
+                close_wait_us(&actions) / crate::stream_link::SERVICE_WAIT_US,
+                "a wait for the peer's input at each tick of the close's wait"
+            );
+            assert!(
+                pipe(&link).room_waits.borrow().is_empty(),
+                "no wait for room"
+            );
+            assert_eq!(
+                link.lost(),
+                Some(wz_session_core::link::LostCause::PeerClosed)
+            );
+        }
+
         /// A lean message sent while the stream owes the rest of an earlier one, behind a
         /// KeepAlive that owed message answers, is not lost: it is published behind the earlier
         /// one and leaves once the stream takes the rest, no KeepAlive written. The CONTROL is the
