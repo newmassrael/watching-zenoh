@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A write to a set of nodes is judged by the session core (peer_target::Target::faces, atomic_tx::decide_set); the engine asks once under its take. Images -30/-14/-22.
+'''
+changes = '''
+- feat(session-core): Address a publish to a set of nodes.
+- feat(capi-coop): Send a publish to a set of nodes or to none.
+- feat(capi-pico): Address one write to a set of nodes.
+- test(capi-coop): Drop an import the set-of-nodes test never uses.
+- fix(session-core): Find a repeated node with no slice that may panic.
+- test: Name the set-of-nodes tests by what they cover.
+- build: Give the set-of-nodes features their legs and rows.
+- fix(capi-port): Name the set refusals only where sets are built.
+- feat(capi-coop): Send a set every face's promised room or none.
+- fix(capi-coop): Build the owned Push wherever a set is promised room.
+- test(capi-coop): Spend a set's blocking wait within the lease.
+- test(capi-coop): Keep the session past an expiry in the set tests.
+'''
+verification = '''
+- feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes
+'''
+carry = '''
+- None.
+'''

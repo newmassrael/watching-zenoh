@@ -94,6 +94,10 @@ fn publish_code(sent: Result<usize, FanoutError>) -> ZResult {
         Err(FanoutError::HeldConduit | FanoutError::Expired | FanoutError::NoRoom) => {
             Z_ERR_TRANSPORT_TX_FAILED
         }
+        // A write to a set of nodes one of which nothing reached is sent to none, which its report
+        // says (`ZEXT_SEND_NO_ROUTE`), and answered as a write to one node no link reaches is.
+        #[cfg(feature = "publication-targets")]
+        Err(FanoutError::NotHonoured(wz_capi_port::StatementNotHonoured::NodesUnreached)) => Z_OK,
         Err(FanoutError::NotHonoured(_) | FanoutError::RetriedChain) => {
             crate::result::ZEXT_ERR_UNSUPPORTED
         }
@@ -1850,9 +1854,10 @@ impl PublisherQos {
 
 /// What a publisher sends every write with, as its handle keeps it beside its write filter's id:
 /// the QoS it was declared with (bits 0 to 8, [`QosLevels::to_bits`]), whether it was declared
-/// with an encoding (bit 9), that encoding's packed id (bits 10 to 28), whether a record of the
-/// publisher's says more of what it sends (bit 29, `crate::publisher_record`), whether it
-/// timestamps its writes (bit 30) and whether its session lets a publish state a retry (bit 31).
+/// with an encoding (bit 9), that encoding's packed id (bits 10 to 27), whether its session lets a
+/// write be addressed to a set of nodes (bit 28), whether a record of the publisher's says more of
+/// what it sends (bit 29, `crate::publisher_record`), whether it timestamps its writes (bit 30)
+/// and whether its session lets a publish state a retry (bit 31).
 /// Changed only whole, and read with no lock: a put decides whether it may be dropped and whether
 /// it leaves the session before it takes any, so the facts it decides by have no other home. The
 /// encoding's schema, which no word holds, lies in the filter's row.
@@ -1875,9 +1880,13 @@ const TIMESTAMPS: u32 = 1 << (u32::BITS - 2);
 /// The bit that says the publisher's record says something of what it sends
 /// (`crate::publisher_record`), which a write then reads.
 const RECORDS: u32 = 1 << (u32::BITS - 3);
+/// The bit that says the publisher's session lets a write be addressed to a set of nodes (policy
+/// `targeted-publication`), read off the session's policy as the publisher is declared, as
+/// `ADMITS_RETRY` is. Its place is kept from the encoding's id in a build that never sets it.
+const ADMITS_TARGETS: u32 = 1 << (u32::BITS - 4);
 /// How many bits the encoding's packed id is kept in: those between `ENCODING_AT` and
-/// `RECORDS`.
-const ENCODING_BITS: u32 = u32::BITS - 3 - ENCODING_AT;
+/// `ADMITS_TARGETS`.
+const ENCODING_BITS: u32 = u32::BITS - 4 - ENCODING_AT;
 
 /// What a live publisher's settings change (`crate::publisher_settings`).
 #[cfg(feature = "publisher-settings")]
@@ -1957,8 +1966,9 @@ impl PublisherBits {
 
     /// The packed id of the encoding the publisher was declared with; `None` for none.
     fn encoding(self) -> Option<u32> {
-        (self.0 & HAS_ENCODING != 0)
-            .then_some((self.0 & !(ADMITS_RETRY | TIMESTAMPS | RECORDS)) >> ENCODING_AT)
+        (self.0 & HAS_ENCODING != 0).then_some(
+            (self.0 & !(ADMITS_RETRY | TIMESTAMPS | RECORDS | ADMITS_TARGETS)) >> ENCODING_AT,
+        )
     }
 
     /// The same bits, each write of the publisher carrying the session's time where `stamps`.
@@ -2007,6 +2017,23 @@ impl PublisherBits {
     #[cfg(feature = "publish-retry")]
     fn admits_retry(self) -> bool {
         self.0 & ADMITS_RETRY != 0
+    }
+
+    /// The same bits, the publisher's session letting a write be addressed to a set of nodes where
+    /// `admits`.
+    #[cfg(feature = "publication-targets")]
+    fn admitting_targets(self, admits: bool) -> Self {
+        if admits {
+            Self(self.0 | ADMITS_TARGETS)
+        } else {
+            Self(self.0 & !ADMITS_TARGETS)
+        }
+    }
+
+    /// Whether the publisher's session lets a write be addressed to a set of nodes.
+    #[cfg(feature = "publication-targets")]
+    fn admits_targets(self) -> bool {
+        self.0 & ADMITS_TARGETS != 0
     }
 }
 
@@ -2099,6 +2126,21 @@ impl PlainPublisher {
     #[cfg(feature = "publish-retry")]
     pub(crate) fn admits_retry(&self) -> bool {
         self.bits().admits_retry()
+    }
+
+    /// The publisher, keeping whether its session lets a write be addressed to a set of nodes
+    /// (`admits`, the session's `targeted-publication`), which its own doors admit a set by.
+    #[cfg(feature = "publication-targets")]
+    pub(crate) fn admitting_targets(mut self, admits: bool) -> Self {
+        let bits = self.bits().admitting_targets(admits);
+        *self.bits.get_mut() = bits.0;
+        self
+    }
+
+    /// Whether the publisher's session lets a write be addressed to a set of nodes.
+    #[cfg(feature = "publication-targets")]
+    pub(crate) fn admits_targets(&self) -> bool {
+        self.bits().admits_targets()
     }
 
     /// Make `opts` what this publisher sends, where they lie: its QoS on top of whatever the call
@@ -2535,6 +2577,9 @@ impl PlainPublisher {
             // Whether its session lets a publish state a retry stands for the session's life.
             #[cfg(feature = "publish-retry")]
             let bits = bits.admitting_retry(seen.bits.admits_retry());
+            // And whether it lets a write be addressed to a set of nodes.
+            #[cfg(feature = "publication-targets")]
+            let bits = bits.admitting_targets(seen.bits.admits_targets());
             #[cfg(wz_publisher_record)]
             let record = if bits.records() || seen.bits.records() {
                 Some(crate::publisher_record::Record::kept_held(held)?)
@@ -2748,6 +2793,13 @@ impl PublisherHandle {
         change: impl Fn(LiveSettings, bool) -> Result<LiveSettings, ZResult>,
     ) -> Result<(), ZResult> {
         self.publisher.change_settings(&self.engine, change)
+    }
+
+    /// Whether every write of the publisher is addressed to one node, as it was declared: what a
+    /// write to a set of nodes is refused by. A change of settings reads it under its hold.
+    #[cfg(feature = "publication-targets")]
+    pub(crate) fn addressed(&self) -> bool {
+        self.publisher.filter.addressed(&self.engine)
     }
 
     /// The encoding of a put that states none ([`PlainPublisher::encoding`]).
@@ -4817,6 +4869,11 @@ unsafe fn send_on_session<'a>(
     if let Err(code) = stated.admitted(Some(&*opts), policy) {
         return code;
     }
+    #[cfg(feature = "publication-targets")]
+    if let Err(code) = stated.targets_admitted(|| state.ext.policy.targeted_publication(), || false)
+    {
+        return code;
+    }
     stated.apply(opts);
     let Some(ke) = keyexpr_str(keyexpr) else {
         return Z_EINVAL;
@@ -4825,18 +4882,27 @@ unsafe fn send_on_session<'a>(
         return code;
     }
     let engine = engine_ref(state);
+    // A write to a set that names no node but the session's own is meant for its subscribers
+    // alone, as one of the `SessionLocal` locality is.
+    #[cfg(feature = "publication-targets")]
+    let remote = opts.allowed_destination.allows_remote()
+        && opts
+            .target_nodes()
+            .is_none_or(|nodes| nodes.names_another(engine.session_zid().as_slice()));
+    #[cfg(not(feature = "publication-targets"))]
+    let remote = opts.allowed_destination.allows_remote();
     // A session closed by `z_close`, or a client's by the loss of its link, sends nothing and
     // hands its own subscribers nothing: zenoh-pico's `_z_write` finds the transport cleared and
     // answers `_Z_ERR_TRANSPORT_NOT_AVAILABLE` (`vendor/zenoh-pico/src/transport/common/tx.c`
     // @ `ret = _Z_ERR_TRANSPORT_NOT_AVAILABLE;`), and delivers locally only after a send that
     // succeeded. A peer's session outlives the peers it loses, and a put with none is sent. A
     // write meant for this session's subscribers alone sends nothing there either.
-    if opts.allowed_destination.allows_remote() && engine.is_closed() {
+    if remote && engine.is_closed() {
         return Z_ERR_TRANSPORT_NOT_AVAILABLE;
     }
     // A session the application drives refuses, and counts, a write made while no link of it is
     // up, as zenoh-pico answers a write with no transport: nothing is held to send later.
-    if opts.allowed_destination.allows_remote() && engine.write_unlinked() {
+    if remote && engine.write_unlinked() {
         return Z_ERR_TRANSPORT_NOT_AVAILABLE;
     }
     // A write addressed to a node no established link reaches is sent nothing, and is not widened
@@ -4898,6 +4964,14 @@ unsafe fn send_on_publisher<'a>(
     let opts = (carried || retry.is_some()).then_some(opts);
     // A publisher's write is admitted by no session's policy (`crate::publication`).
     if let Err(code) = stated.admitted(opts.as_deref(), None) {
+        return code;
+    }
+    // A set of nodes is admitted by what the publisher kept of its session's policy as it was
+    // declared, and refused on a publisher declared for one node, whose writes go to it alone.
+    #[cfg(feature = "publication-targets")]
+    if let Err(code) =
+        stated.targets_admitted(|| handle.publisher.admits_targets(), || handle.addressed())
+    {
         return code;
     }
     // As a session's put, on the key the publisher was declared on.
@@ -5232,6 +5306,8 @@ unsafe fn declare_publisher_into(
     // The session's policy stands for its life, so the publisher keeps what its doors admit by.
     #[cfg(feature = "publish-retry")]
     let publisher = publisher.admitting_retry(entity.handle.ext.policy.publisher_admission_retry());
+    #[cfg(feature = "publication-targets")]
+    let publisher = publisher.admitting_targets(entity.handle.ext.policy.targeted_publication());
     // The room its door stated for its metadata, and the matching listeners, which are its own for
     // its life; either refused, the publisher goes as it came.
     #[cfg(feature = "publisher-metadata")]
@@ -6486,6 +6562,41 @@ mod tests {
                 (levels, encoding)
             );
             assert_eq!(admitting.admitting_retry(false), bits, "cleared again");
+        }
+    }
+
+    /// Whether a publisher's session lets a write be addressed to a set of nodes is kept in a bit
+    /// of its own: set and cleared, it leaves the QoS, the encoding (the widest id the bits keep
+    /// among them), the retry bit and the record bit as they were, and it is read back as it was
+    /// set. Turned red by the bit laid over the encoding's id (`ENCODING_BITS`) or another bit,
+    /// or an encoding read with the bit in it.
+    #[cfg(feature = "publication-targets")]
+    #[test]
+    fn a_publishers_set_of_nodes_bit_lies_apart_from_its_other_settings() {
+        let levels = QosLevels::stated(
+            crate::qos::Z_PRIORITY_DEFAULT,
+            crate::qos::Z_CONGESTION_CONTROL_BLOCK,
+            true,
+            Z_RELIABILITY_RELIABLE,
+            Locality::Remote,
+        );
+        for encoding in [None, Some(0), Some((1 << ENCODING_BITS) - 1)] {
+            let bits = PublisherBits::of(levels, encoding).expect("fits");
+            assert!(
+                !bits.admits_targets(),
+                "a publisher is declared admitting none"
+            );
+            let admitting = bits.admitting_targets(true);
+            assert!(admitting.admits_targets());
+            assert_eq!(
+                (admitting.levels(), admitting.encoding()),
+                (levels, encoding)
+            );
+            #[cfg(feature = "publisher-settings")]
+            assert!(!admitting.timestamps() && !admitting.records());
+            #[cfg(feature = "publish-retry")]
+            assert!(!admitting.admits_retry());
+            assert_eq!(admitting.admitting_targets(false), bits, "cleared again");
         }
     }
 

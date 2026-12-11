@@ -155,6 +155,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_face_places)");
     println!("cargo:rustc-check-cfg=cfg(wz_prepared_puts)");
     println!("cargo:rustc-check-cfg=cfg(wz_atomic_tx)");
+    println!("cargo:rustc-check-cfg=cfg(wz_promises)");
     println!("cargo:rustc-check-cfg=cfg(wz_one_send_place)");
     println!("cargo:rustc-check-cfg=cfg(wz_transmit_hold)");
     println!("cargo:rustc-check-cfg=cfg(wz_plans)");
@@ -292,6 +293,15 @@ fn main() {
     // each face's Push before its room is.
     if set("CARGO_FEATURE_ATOMIC_TX") && set("CARGO_FEATURE_LISTEN") {
         println!("cargo:rustc-cfg=wz_atomic_tx");
+    }
+    // The promise of room a publish asks each of its faces for before it sends to any, and the
+    // send under it: what the all-or-none form is sent by, and a publish to a set of nodes too,
+    // which goes to the face of every node of the set or to none whatever room their links have.
+    // Only a session that takes faces on its ports has more than one face to be partial over.
+    if (set("CARGO_FEATURE_ATOMIC_TX") || set("CARGO_FEATURE_PUBLISH_TARGETS"))
+        && set("CARGO_FEATURE_LISTEN")
+    {
+        println!("cargo:rustc-cfg=wz_promises");
     }
     // One form of an operation's writes for each form of the locks. Where a writer can stand behind
     // the session's lock (another thread, each face's place a lock of its own), an operation

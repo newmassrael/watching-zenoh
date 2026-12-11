@@ -1179,6 +1179,14 @@ DEFERRED: dict[str, dict[str, str]] = {
             "@defer impl-method -- every public item it gates under a simple cfg is a METHOD, "
             "a variant or a field, with no `module::name` path to import"
         ),
+        # `publish-targets` addresses a publish to a set of nodes. What it gates in public is the
+        # field `PublishOptions::target_nodes`, the METHOD `PublishOptions::with_target_nodes` and
+        # the variant `PublishStatement::TargetNodes`: the set's type (`peer_target::TargetNodes`)
+        # and its reader `target_nodes()` are in every build, so every path stays.
+        "publish-targets": (
+            "@defer impl-method -- every public item it gates under a simple cfg is a METHOD, "
+            "a variant or a field, with no `module::name` path to import"
+        ),
         "initial-sn-compact": (
             "@defer cfg-not-twin -- the only path it gates has a `cfg(not(...))` "
             "twin, so the feature swaps an implementation rather than removing "
