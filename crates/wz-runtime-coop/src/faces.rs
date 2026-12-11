@@ -5070,7 +5070,7 @@ mod tests {
         }
 
         fn waits_for_buffer(&self) -> bool {
-            self.link.waits_for_buffer()
+            super::waits_for_buffer(&*self.link)
         }
 
         fn input_wait(&self) -> Option<WaitOn> {
