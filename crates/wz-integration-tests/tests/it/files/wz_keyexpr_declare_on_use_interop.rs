@@ -80,7 +80,7 @@ fn dialler_declarations_and_puts(segments: &[(Side, Vec<u8>)]) -> Vec<(&'static 
             match message {
                 NetworkMessage::Declare(declare) => {
                     if let DeclareOwnedVariant::CodecZenohDeclKexpr(key) = &declare.body {
-                        crossed.push(("keyexpr", u64::from(key.id)));
+                        crossed.push(("keyexpr", key.id));
                     }
                 }
                 NetworkMessage::Push(push) => crossed.push(("push", id_of(&push.keyexpr))),
