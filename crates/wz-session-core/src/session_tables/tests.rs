@@ -5329,18 +5329,16 @@ fn a_named_retraction_holds_its_declaration_until_the_entity_goes() {
     assert_eq!(tables.keyexpr_by_id(own.id), None);
 }
 
-/// An entity's undeclaration hands back, for each declaration it held last, the rank it stood at
-/// as it went, the one of its own key read once the one its key is named by went before it, and
-/// the links it was told to; and the entity's own links. A row named as another kind than its
-/// table's name says is not undeclared.
+/// An entity's undeclaration hands back each declaration it held last with the links it was told
+/// to, and the entity's own links. A row named as another kind than its table's name says is not
+/// undeclared.
 ///
 /// # Control
 ///
-/// Reading both ranks before either declaration goes (as a caller that ranks them while the rows
-/// stand does) reds the second rank where a pace is reachable; an `undeclare_entity` that skips
-/// the kind check reds the refusal.
+/// A declaration another row holds still stands after it. An `undeclare_entity` that skips the
+/// kind check reds the refusal.
 #[test]
-fn an_entitys_undeclaration_ranks_each_declaration_as_it_went() {
+fn an_entitys_undeclaration_hands_back_each_declaration_it_held_last() {
     let mut tables = of_build::<Calls>();
     let other = tables.declare_keyexpr("other").unwrap();
     let prefix = tables.declare_keyexpr("demo").unwrap();
@@ -5379,22 +5377,9 @@ fn an_entitys_undeclaration_ranks_each_declaration_as_it_went() {
         .unwrap();
     assert_eq!(undeclared.id, sub.id);
     assert_eq!(undeclared.links, RowLinks::ANY);
-    // `other` stands before both; `own` stood after `prefix`, which went first. A build that
-    // reaches no pace keeps no rank, and reads 0.
-    let (prefix_rank, own_rank) = if crate::replay_pacing::ReplayPacing::REACHABLE {
-        (1, 1)
-    } else {
-        (0, 0)
-    };
-    let told = |gone: Option<KeyexprGone>| gone.map(|gone| (gone.id, gone.links, gone.rank.get()));
-    assert_eq!(
-        told(undeclared.keyexpr),
-        Some((prefix.id, RowLinks::ANY, prefix_rank))
-    );
-    assert_eq!(
-        told(undeclared.named),
-        Some((own.id, RowLinks::ANY, own_rank))
-    );
+    let told = |gone: Option<KeyexprGone>| gone.map(|gone| (gone.id, gone.links));
+    assert_eq!(told(undeclared.keyexpr), Some((prefix.id, RowLinks::ANY)));
+    assert_eq!(told(undeclared.named), Some((own.id, RowLinks::ANY)));
     assert!(tables.keyexpr_by_id(other.id).is_some());
 }
 

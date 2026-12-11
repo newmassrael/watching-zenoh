@@ -119,14 +119,14 @@ pub fn change_of(owed: OwedChange<'_>) -> Change<&str, NamedKey<'_>> {
     }
 }
 
-/// What [`write_owed`] hands each change it writes, with the tables it was read off and what is
-/// owed, and what it answers of the face's link.
+/// What [`write_owed`] hands each change it writes, with the tables it was read off, and what it
+/// answers of the face's link.
 pub type OwedSink<'s, F, P> =
-    dyn FnMut(&SessionTables<F, P>, Owed, &Change<&str, NamedKey<'_>>) -> Wrote + 's;
+    dyn FnMut(&SessionTables<F, P>, &Change<&str, NamedKey<'_>>) -> Wrote + 's;
 
 /// Write the face at `at`, whose link is `link`, what it is owed, in the order the tables owe it,
-/// at most `budget` changes: each handed to `sink` with the tables it was read off and what is
-/// owed, and told to the face where the sink took it. A thing owed that tells a link nothing,
+/// at most `budget` changes: each handed to `sink` with the tables it was read off, and told to
+/// the face where the sink took it. A thing owed that tells a link nothing,
 /// or names a key the tables name no more, is told to the face with nothing written. The walk ends where the sink had no room or refused, where the budget is
 /// spent, or where the face is owed nothing, which the tables are told.
 pub fn write_owed<F: RowCallbacks, P: Storage>(
@@ -148,7 +148,7 @@ pub fn write_owed<F: RowCallbacks, P: Storage>(
         let read: &SessionTables<F, P> = tables;
         let wrote = match read.owed_change(owed).map(change_of) {
             Some(Change::Unnamed) | None => Wrote::Took,
-            Some(change) => sink(read, owed, &change),
+            Some(change) => sink(read, &change),
         };
         match wrote {
             Wrote::Took => {

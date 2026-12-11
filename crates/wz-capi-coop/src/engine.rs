@@ -8745,21 +8745,6 @@ fn send_interest<C: ClockSource + 'static, D: ?Sized + DynSink>(
         .is_ok()
 }
 
-/// Where the write filter `handle` names lies among the Interests the replay tells, in the
-/// filters' slot order, whether it holds an Interest or not: read while it stands, for its place
-/// once it is let go of. `None` when it names none. A build that reaches no pace reads no place
-/// (`replay`), so only whether it stands.
-fn filter_rank<Abi: EngineCallbacks>(
-    tables: &CoopTables<Abi>,
-    handle: WriteFilterHandle,
-) -> Option<usize> {
-    let filters = tables.write_filters();
-    if !ReplayPacing::REACHABLE {
-        return filters.get(handle).map(|_| 0);
-    }
-    filters.rank_of(handle)
-}
-
 /// The write filter the matching listener `row` names owns, declared on a key with it, which goes
 /// with it: read while the listener stands. `None` for a listener on an entity's filter and for
 /// a row of any other kind.
@@ -11706,12 +11691,9 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
         C: Clone;
 
     /// Take back the key expression declaration `row` names, which failed whole as it was announced
-    /// (`Replays::announce_whole`): its place is read while it stands, its row goes, and every face's
-    /// replay is moved past the place it counted it at. No destination is told: none took it, and
-    /// no group was told it.
-    fn take_back_keyexpr(&mut self, row: KeyexprHandle, legs: &mut Legs<'_, C, L, Abi>)
-    where
-        C: Clone;
+    /// (`Replays::announce_whole`): its row goes. No destination is told: none took it, and no
+    /// group was told it.
+    fn take_back_keyexpr(&mut self, row: KeyexprHandle);
 
     /// Declare `keyexpr` on the links of `links`, or hold once more the declaration of it the
     /// session made already on the same links: the one body of a key's declaration, the
@@ -11982,12 +11964,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
     where
         C: Clone,
     {
-        // The entity's place is read while the row and the declarations it holds stand, as every
-        // face's replay counts them until each retraction is told. A row of an earlier generation,
-        // or of another kind than its table's name says, is retracted by nothing.
-        let place = self.place_of(row);
         // What the links are told the tables read off the rows as they went: the entity's links,
-        // and the place and links of each declaration it held last.
+        // and those of each declaration it held last. A row of an earlier generation, or of
+        // another kind than its table's name says, is retracted by nothing.
         let undeclared = tables_mut(&mut self.app).undeclare_entity(row)?;
         // A subscriber under an aggregate was told to no peer: the aggregate's declaration is
         // retracted with the last of them, after its own row went.
@@ -12001,7 +11980,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         let gone = tell
             .then(|| retraction_of(row.table, undeclared.id, undeclared.retraction.as_ref()))
             .flatten();
-        self.retract(place, gone, undeclared.links, legs);
+        self.retract(gone, undeclared.links, legs);
         // Where the tables keep what each face was told, the faces told the entity are owed its
         // retraction from its row's going, written by the one writer of what a face is owed; it
         // names what the row handed as it went.
@@ -12126,17 +12105,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
     where
         C: Clone,
     {
-        // The place, the set its Interest was told through and the id the groups were asked by
-        // are read while the filter stands.
-        let (place, links) = {
+        // The set its Interest was told through and the id the groups were asked by are read while
+        // the filter stands.
+        let links = {
             let tables = tables(&self.app);
             if let Some(listener) = tables.listener_on(filter) {
                 return Some(Some(listener));
             }
-            (
-                filter_rank(tables, filter),
-                tables.links_of(DeclaredRow::of(filter)),
-            )
+            tables.links_of(DeclaredRow::of(filter))
         };
         // A listener's own filter asked no group; an entity's asked each group by the id its row
         // spent, whether or not the links were asked an Interest by it.
@@ -12148,9 +12124,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         let asked_groups = None;
         let gone = tables_mut(&mut self.app).unwatch(filter)?;
         // The row went before the links are told: a send never finds the tables borrowed.
-        self.end_interest(gone.interest_final, asked_groups, place, links, legs);
-        // The key expressions come first in the replay's order, so the Interest's end moved no
-        // place of theirs.
+        self.end_interest(gone.interest_final, asked_groups, links, legs);
         if let Some(held) = gone.held {
             self.let_go_of_keyexpr(held, legs);
         }
@@ -12179,13 +12153,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         self.retract_keyexpr(gone, legs);
     }
 
-    fn take_back_keyexpr(&mut self, row: KeyexprHandle, legs: &mut Legs<'_, C, L, Abi>)
-    where
-        C: Clone,
-    {
-        let place = self.place_of(DeclaredRow::of(row));
+    fn take_back_keyexpr(&mut self, row: KeyexprHandle) {
         tables_mut(&mut self.app).undeclare_keyexpr(row);
-        self.retract(place, None, RowLinks::ANY, legs);
     }
 
     // Out of line: the program's declaration and every kind's key step are this one body.
@@ -12246,7 +12215,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
                 return Err(Declined::ExceedsCapacity);
             }
             if told && self.announce_whole(DeclaredRow::of(declared.handle), None, legs) {
-                self.take_back_keyexpr(declared.handle, legs);
+                self.take_back_keyexpr(declared.handle);
                 return Err(Declined::ExceedsCapacity);
             }
         } else if told
@@ -12433,10 +12402,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         let Some(gone) = gone else {
             return;
         };
-        let place = self.place(DeclaredTable::Keyexprs, gone.rank.get());
-        // One the peers were never told goes with nothing sent, every replay moved past its place.
+        // One the peers were never told goes with nothing sent.
         let told = gone.told.then_some(Delta::KeyexprGone(gone.id));
-        self.retract(place, told, gone.links, legs);
+        self.retract(told, gone.links, legs);
     }
 
     #[cfg(feature = "liveliness")]
@@ -12456,7 +12424,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         }
         // Where the tables keep what each face was told, every face is owed the ask from here on.
         tables_mut(&mut self.app).tell_again(DeclaredRow::of(handle));
-        self.announce(DeclaredRow::of(handle), None, false, legs);
+        self.announce(DeclaredRow::of(handle), None, legs);
     }
 
     #[cfg(feature = "liveliness")]
@@ -15591,13 +15559,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self.node_clock
     }
 
-    /// How many declarations the replay of each face a change is walked to counts in its sequence,
-    /// and how many the session holds: equal while every row's coming and going moved each replay.
-    #[cfg(all(test, feature = "std"))]
-    pub(crate) fn replay_totals(&self) -> (std::vec::Vec<usize>, usize) {
-        self.lock().0.replay_totals()
-    }
-
     /// How many faces left the view for a refusal and hold their links still. Its one reader is
     /// the refusal test, which needs a queryable (`feature = "query"`).
     #[cfg(all(
@@ -16692,7 +16653,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let turn = core.tell_owed(
                 at,
                 now_ms,
-                &mut |wire, _, delta| legs.tell_waiting(wire, delta),
+                &mut |wire, delta| legs.tell_waiting(wire, delta),
                 None,
             );
             if turn.end == TurnEnd::EndsLink {
@@ -16732,13 +16693,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let turn = core.tell_owed(
             at,
             now_ms,
-            &mut |_, _, delta| {
+            &mut |_, delta| {
                 let send = replay::TriedSend::new(delta);
                 let took = SendTo::<C, SinkOf<L>>::send_to(&send, actions);
-                replay::OwedSend {
-                    took: send.answer(took),
-                    ended: !took && replay::ended_stream(actions),
-                }
+                send.answer(Some(took))
             },
             whole,
         );
@@ -22648,9 +22606,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // by each face as it is declared, so the places after it stay where the faces count
             // them; then a listener on a key asks its own Interest of each link from its row, and
             // one on a filter asks nothing.
-            core.announce(DeclaredRow::of(watching.handle), None, false, legs);
+            core.announce(DeclaredRow::of(watching.handle), None, legs);
             if let Some(opened) = watching.interest {
-                core.announce(DeclaredRow::of(opened.handle), None, false, legs);
+                core.announce(DeclaredRow::of(opened.handle), None, legs);
             }
             // A listener that matches already is told so as it is declared, as zenoh-pico tells
             // it (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_add_callback`):
@@ -22886,10 +22844,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Where the token `declared` names stands with each link it may use (its row's set): a face
-    /// that is up tells its peer of the session's declarations in its replay's order, so it told
-    /// the token once its replay is past the token's place, and owes it until then, held back when
-    /// the replay's last turn was refused (`Replay::has_told`, `Replay::held_back`); a group that
-    /// stands was told it as it was declared, when the group's declarations announce a token.
+    /// that is up told it once the tables say its peer holds it (`SessionTables::told_to`), and
+    /// owes it until then, held back when the last turn of the link's replay was refused
+    /// (`Replay::held_back`); a group that stands was told it as it was declared, when the group's declarations announce a token.
     /// `None` for a row that names no standing entity.
     #[cfg(all(feature = "link-sets", feature = "liveliness"))]
     fn token_state_in(
@@ -22899,14 +22856,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let tables = tables(&core.app);
         let (id, _) = tables.entity_of(declared)?;
         let links = tables.links_of(declared);
-        let place = core.place_of(declared);
+        let told = tables.told_to(declared);
+        // The faces' peers of a router are told what the session declares by the router.
+        #[cfg(feature = "router")]
+        let speaks = core.engine.speaks_on_faces();
+        #[cfg(not(feature = "router"))]
+        let speaks = true;
         let mut state = wz_capi_port::TokenState::default();
-        for (_, at) in core.faces.placed() {
+        for (place, at) in core.faces.placed() {
             let link = link_sets::face_link(at.row);
             if at.face.up(at.row).is_none() || !links.admits(link) {
                 continue;
             }
-            if at.face.up.replay.has_told(place) {
+            if !speaks || told.has(place) {
                 state.note_told(link.slot());
             } else {
                 state.owed = true;

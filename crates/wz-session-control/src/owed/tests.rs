@@ -107,7 +107,7 @@ impl Link {
 }
 
 fn write(tables: &mut Tables, at: usize, budget: usize, link: &mut Link) -> WriteEnd {
-    write_owed(tables, at, LINK, budget, &mut |_, _, change| {
+    write_owed(tables, at, LINK, budget, &mut |_, change| {
         link.write(change)
     })
 }

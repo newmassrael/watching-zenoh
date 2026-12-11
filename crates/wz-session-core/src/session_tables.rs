@@ -92,7 +92,6 @@ use crate::query::answer_queryable_interest;
 use crate::query::any_local_queryable;
 use crate::query::{fire_queryables, QueryableRef, QueryableRows};
 use crate::registry_error::RegisterError;
-use crate::replay_pacing::ReplayRank;
 use crate::row_callback::{
     CallLatch, EntityCallback, Latched, Listener, ListenerKind, RowCall, RowCallback, RowLatch,
 };
@@ -3308,8 +3307,7 @@ pub struct Undeclared<T, R = ()> {
     /// last, retracted with it: its id goes on the wire after the entity's retraction.
     pub keyexpr: Option<KeyexprGone>,
     /// The declaration of its own key ([`KeyForm::own`]), when that was another and the entity
-    /// held it last: retracted as [`Self::keyexpr`] is, after it, its rank read once that one
-    /// went.
+    /// held it last: retracted as [`Self::keyexpr`] is, after it.
     pub named: Option<KeyexprGone>,
     /// The facts its retraction is told by, read off its row while the declarations the row held
     /// still stood.
@@ -4085,9 +4083,7 @@ where
 pub type HeldKeyexprs = (Option<KeyexprHandle>, Option<KeyexprHandle>);
 
 /// A key expression declaration that went with the last hold of it, as its retraction is told:
-/// its id, the links it was told to, and its rank among the declarations as they stood when it
-/// went, after any that went before it in the same undeclaration, kept only where a paced replay
-/// reads a place ([`ReplayRank`]).
+/// its id and the links it was told to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyexprGone {
     /// The row it held, which is gone: what the faces it was told to are read by.
@@ -4096,8 +4092,6 @@ pub struct KeyexprGone {
     pub id: ExprId,
     /// The links it was told to.
     pub links: RowLinks,
-    /// Its rank in the declarations' slot order as it went.
-    pub rank: ReplayRank,
     /// Whether the peers were told it ([`KeyexprRow::told`]), so its retraction goes on the
     /// wire; one that never left the session goes with nothing sent.
     pub told: bool,
@@ -4114,9 +4108,6 @@ fn release_keyexpr<P: Storage>(
     handle: KeyexprHandle,
     rules: KeyexprRules,
 ) -> Option<KeyexprGone> {
-    // Read while the row stands, as the rows before it stand now: a declaration that went before
-    // it in the same undeclaration is out of the order already.
-    let rank = ReplayRank::of(|| keyexprs.read().rank_of(handle));
     let mut entry = keyexprs.into_entry(handle)?;
     let row = entry.get()?;
     if !row.head.count().release() {
@@ -4126,7 +4117,6 @@ fn release_keyexpr<P: Storage>(
         handle,
         id: row.id(),
         links: row.links(),
-        rank,
         told: row.told(),
     };
     if rules.retire_at_close && row.stage == KeyexprStage::OnWire {
@@ -5360,15 +5350,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .keyexpr_rows()
             .find(|(_, row)| row.stage == KeyexprStage::Retired)
             .map(|(handle, _)| handle)?;
-        let keyexprs = self.keyexprs_mut();
-        let rank = ReplayRank::of(|| keyexprs.read().rank_of(handle));
-        let entry = keyexprs.into_entry(handle)?;
+        let entry = self.keyexprs_mut().into_entry(handle)?;
         let row = entry.get()?;
         let gone = KeyexprGone {
             handle,
             id: row.id(),
             links: row.links(),
-            rank,
             told: true,
         };
         let _ = entry.discard();

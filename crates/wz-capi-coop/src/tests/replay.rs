@@ -829,8 +829,8 @@ fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
 /// session's lock, is told to the new peer once, by the replay: the announce leaves alone a link
 /// still owed its lap, which reads the declaration off the tables. The CONTROL is that the
 /// declaration was made in that window. Turned red, in a build that reaches no pace, by an
-/// announce that tells such a link at once (`fan_out`'s `synced`): the peer hears it
-/// twice.
+/// announce that tells such a link at once rather than owing it (`Replays::announce`): the peer
+/// hears it twice.
 #[test]
 fn a_declaration_made_before_the_first_lap_is_told_once() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -885,8 +885,8 @@ fn a_declaration_made_before_the_first_lap_is_told_once() {
 /// link's lap tells what stands: the declaration once, and not the retraction, whose peer was never
 /// told what it retracts. The CONTROL is the first router, told the first subscriber while its link
 /// was up, through a hold that says a link is lent. Turned red by a change with nothing to send
-/// that answers a refusal (the declaration then fails whole: `fan_out`), or by a hold that says no
-/// link is lent while one is (`FaceTx::lends_no_link`).
+/// that answers a refusal (the declaration then fails whole: `Replays::tell_owed`), or by a hold
+/// that says no link is lent while one is (`FaceTx::lends_no_link`).
 #[test]
 fn changes_made_while_no_link_is_lent_fail_nothing_and_the_next_lap_tells_what_stands() {
     let first = Router::start(CatchAll::None);

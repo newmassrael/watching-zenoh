@@ -41,7 +41,9 @@ The tables' undeclaration reads the row once (`read_row`), while it stands. It r
   as `ProgressStamp` is: a `usize` rank in every build widened `undeclare_slot` and
   `undeclare_row` by about 90 B each (`2fc55343da`: nostd +110, pdef -4, api -72).
 
-`Undeclared` carries them (`links`, and `keyexpr` and `named` as `KeyexprGone`). The entity's
+`Undeclared` carries them (`links`, and `keyexpr` and `named` as `KeyexprGone`). Since the tables
+keep what each face was told, no replay counts a place: `KeyexprGone` carries no rank and
+`remove_row` reads no place. The entity's
 own place stays read by `place_of` before the call: it counts the declarations the row still
 holds, as every face's cursor does until their retractions are told, and a build that reaches no
 pace reads none. The kind check `entity_of` made (a row named as another kind than its table's
