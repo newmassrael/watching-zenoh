@@ -92,17 +92,14 @@ impl LwipMulticastDriver {
         self.socket.try_recv()
     }
 
-    /// Whether `datagram` is one this member sent, come back on the group: from the port its
-    /// socket is bound to and from the address lwIP sends the group's datagrams from, the
-    /// address of the interface it routes the group through (`sent_by_own`). The route is
-    /// looked up only for a datagram from the socket's own port.
-    fn sent_this(&self, datagram: &Datagram<SESSION_MULTICAST_RX_SLOT_SIZE>) -> bool {
-        datagram.src_port == self.socket.local_port()
+    /// Whether a datagram from `src_addr`:`src_port` is one this member sent, come back on the
+    /// group: from the port its socket is bound to and from the address lwIP sends the group's
+    /// datagrams from, the address of the interface it routes the group through (`sent_by_own`).
+    /// The route is looked up only for a datagram from the socket's own port.
+    fn sent_this(&self, src_addr: u32, src_port: u16) -> bool {
+        src_port == self.socket.local_port()
             && wz_link_lwip::route_source(self.group).is_some_and(|own| {
-                sent_by_own(
-                    peer_key(own, datagram.src_port),
-                    peer_key(datagram.src_addr, datagram.src_port),
-                )
+                sent_by_own(peer_key(own, src_port), peer_key(src_addr, src_port))
             })
     }
 }
@@ -181,12 +178,21 @@ impl<L: Deref<Target = LwipLink>, D: BorrowMut<LwipMulticastDriver>> GroupTransp
             return false;
         };
         let driver: &mut LwipMulticastDriver = driver.borrow_mut();
-        // What this member sends comes back on the group while multicast loops back, and is
-        // dropped here, before the session reads or counts it: it is none of the group's
-        // traffic.
-        while let Some(dg) = driver.try_recv() {
-            if !driver.sent_this(&dg) {
-                f(dg.data.as_slice(), peer_key(dg.src_addr, dg.src_port));
+        // Each datagram is read where the socket's queue holds it and taken off the queue after:
+        // a datagram moved out of the queue is a slot's worth of bytes on the stack of the step
+        // that reads it, twice over once moved again, and that step is the group task's deepest
+        // frame. Nothing fills the queue meanwhile: lwIP's input, which does, runs only when the
+        // transport is serviced, and this borrow of the transport rules that out.
+        while let Some(dg) = driver.socket.peek_recv() {
+            // What this member sends comes back on the group while multicast loops back, and is
+            // dropped here, before the session reads or counts it: it is none of the group's
+            // traffic.
+            let own = driver.sent_this(dg.src_addr, dg.src_port);
+            if !own {
+                f(dg.data, peer_key(dg.src_addr, dg.src_port));
+            }
+            driver.socket.consume_recv();
+            if !own {
                 return true;
             }
         }
@@ -778,6 +784,47 @@ mod tests {
         );
 
         drop(transport);
+        link.leave_multicast_group(group).expect("leave group");
+    }
+
+    /// A group link hands the session a datagram where its socket's queue holds it, and takes it
+    /// off the queue once read: the bytes the session reads are the ones `peek_recv` lends.
+    /// Turned red by a receive that moves the datagram out of the queue first, which hands the
+    /// session a copy, or by one that leaves it queued. A distinct port (7464).
+    #[test]
+    fn a_group_link_lends_a_datagram_where_its_queue_holds_it() {
+        let (_serial, link) = lwip_test_link();
+        let group = SESSION_MULTICAST_GROUP_DEFAULT;
+        let port: u16 = 7464;
+        let socket = bind_session_multicast_rx(&link, group, port).expect("bind + join group");
+        let other = other_member(&link);
+        let mut driver = LwipMulticastDriver::new(socket, group, port);
+        other.send_to(group, port, b"member").expect("sent");
+        link.poll_loopback();
+        let queued = driver
+            .socket
+            .peek_recv()
+            .expect("the member's datagram is queued")
+            .data
+            .as_ptr();
+
+        let mut read = None;
+        let mut transport = LwipGroupTransport::new(&link, &mut driver);
+        std::assert!(
+            transport.recv_with(&mut |bytes, _| read = Some((bytes.as_ptr(), bytes.to_vec())))
+        );
+        std::assert_eq!(
+            read,
+            Some((queued, b"member".to_vec())),
+            "the queued bytes themselves"
+        );
+        drop(transport);
+        std::assert!(
+            driver.socket.peek_recv().is_none(),
+            "taken off the queue once read"
+        );
+
+        drop(driver);
         link.leave_multicast_group(group).expect("leave group");
     }
 
