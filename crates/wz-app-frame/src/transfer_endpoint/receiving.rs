@@ -7,9 +7,9 @@ use wz_session_core::duty_outbox::Duties;
 use wz_session_core::transfer_procedure::{Receiving, ReceivingEvent, ReceivingState};
 
 use super::runs::{Added, Runs};
-use super::{Admission, Endpoint, Event, Node, Offer, Refusal, Written};
+use super::{Admission, Endpoint, Event, Node, Offer, Refusal, Unjudged, Verdict, Written};
 use crate::transfer_message::{
-    self, Class, Cut, Message, NoPlace, OfferResult, PieceOrder, PieceSize, Role, To,
+    self, AbortReason, Class, Cut, Message, NoPlace, OfferResult, PieceOrder, PieceSize, Role, To,
 };
 
 /// The most replies awaiting their turn to be put: one more is not said, and is asked for again.
@@ -70,11 +70,13 @@ pub enum Failure {
     Version,
     /// No link reaches its sender any more.
     Gone,
+    /// The program rejected it whole.
+    Rejected,
 }
 
 impl Failure {
     /// Every failure.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Broken,
         Self::Incomplete,
         Self::Aborted,
@@ -82,6 +84,7 @@ impl Failure {
         Self::Cancelled,
         Self::Version,
         Self::Gone,
+        Self::Rejected,
     ];
 
     /// The word a machine reads for it.
@@ -94,6 +97,7 @@ impl Failure {
             Self::Cancelled => "cancelled",
             Self::Version => "version",
             Self::Gone => "gone",
+            Self::Rejected => "rejected",
         }
     }
 }
@@ -338,12 +342,14 @@ impl Endpoint<'_, '_> {
         let before = place.state();
         let asked = place.receiving.drive(event);
         let state = place.state();
-        if state != before || asked.has(Receiving::COUNT_TIME) {
+        // The time counted is its state's clock's: a move that keeps the clock keeps the time.
+        if clock_of(state) != clock_of(before) || asked.has(Receiving::COUNT_TIME) {
             place.due = None;
         }
         if asked.has(Receiving::COUNT_TIME) {
             let wait = match clock_of(state) {
                 Some(Clock::Decision) => Some(self.options.decide_ms),
+                Some(Clock::Judgement) => Some(self.options.judge_ms),
                 Some(Clock::Lease) => Some(place.terms.lease_ms).filter(|ms| *ms != 0),
                 Some(Clock::Linger) => Some(self.options.linger_ms),
                 None => None,
@@ -469,12 +475,13 @@ impl Endpoint<'_, '_> {
             return Again::Over;
         };
         let same = place.terms.offer == *offer;
+        let held = holding_of(place.state()).is_some();
         match place.state() {
             // What is answered is the program's, and it has not said.
             ReceivingState::Deciding if same => return Again::Same,
             ReceivingState::Deciding => return Again::Other,
             // What has no id and is whole is not what is offered now.
-            ReceivingState::Held if !same || self.plan.id_count.is_none() => return Again::Other,
+            _ if held && (!same || self.plan.id_count.is_none()) => return Again::Other,
             ReceivingState::Receiving if !same => return Again::Other,
             ReceivingState::Lingering if !same || self.plan.id_count.is_none() => {
                 self.drive_place(at, ReceivingEvent::LingerOver, now_ms);
@@ -631,7 +638,11 @@ impl Endpoint<'_, '_> {
                 place.empty();
             }
             // Its bytes are the program's, and the piece is another message's.
-            ReceivingState::Held => place.renamed = true,
+            ReceivingState::Held
+            | ReceivingState::Kept
+            | ReceivingState::Judging
+            | ReceivingState::Quiet
+            | ReceivingState::EndAsked => place.renamed = true,
             ReceivingState::Lingering if offered => {
                 let terms = place.terms;
                 self.take(at, terms, ReceivingEvent::OfferTaken, now_ms);
@@ -677,10 +688,14 @@ impl Endpoint<'_, '_> {
             Joined::Nothing => {}
             Joined::Part => self.drive_place(at, ReceivingEvent::PieceTaken, now_ms),
             Joined::Whole => {
-                self.drive_place(at, ReceivingEvent::MessageWhole, now_ms);
+                let event = match self.options.judges {
+                    true => ReceivingEvent::MessageAsked,
+                    false => ReceivingEvent::MessageWhole,
+                };
+                self.drive_place(at, event, now_ms);
             }
             Joined::Wrong => {
-                let reason = self.plan.broken.unwrap_or(0);
+                let reason = self.plan.reason(AbortReason::Broken).unwrap_or(0);
                 let event = ReceivingEvent::PieceWrong;
                 self.fail(at, event, Failure::Broken, reason, now_ms);
             }
@@ -807,7 +822,7 @@ impl Endpoint<'_, '_> {
             return;
         }
         if let Some(at) = self.place_of(message) {
-            let reason = self.plan.broken.unwrap_or(0);
+            let reason = self.plan.reason(AbortReason::Broken).unwrap_or(0);
             let event = ReceivingEvent::PieceWrong;
             self.fail(at, event, Failure::Version, reason, now_ms);
         }
@@ -816,7 +831,7 @@ impl Endpoint<'_, '_> {
     /// No link reaches `node` any more: every transfer received from it fails at once. `false` when
     /// none was being received from it.
     pub(super) fn senders_gone(&mut self, node: Node, now_ms: u64) -> bool {
-        let reason = self.plan.gone.unwrap_or(0);
+        let reason = self.plan.reason(AbortReason::Gone).unwrap_or(0);
         let mut any = false;
         for at in 0..self.places.len() {
             let state = self.places[at]
@@ -846,25 +861,29 @@ impl Endpoint<'_, '_> {
         if place.due.is_none_or(|due| due > now_ms) {
             return;
         }
-        match place.state() {
+        let lease = self.plan.reason(AbortReason::Lease).unwrap_or(0);
+        match clock_of(place.state()) {
             // The receiver is there and cannot say: busy, so the sender asks again.
-            ReceivingState::Deciding => {
+            Some(Clock::Decision) => {
                 if let Some(place) = &mut self.places[at] {
                     place.refusal = Refusal::Busy;
                 }
                 self.drive_place(at, ReceivingEvent::DecisionOver, now_ms);
             }
-            ReceivingState::Receiving => {
-                let reason = self.plan.lease.unwrap_or(0);
-                self.fail(
-                    at,
-                    ReceivingEvent::LeaseOver,
-                    Failure::Lease,
-                    reason,
-                    now_ms,
-                );
+            Some(Clock::Lease) => {
+                let event = ReceivingEvent::LeaseOver;
+                self.fail(at, event, Failure::Lease, lease, now_ms);
             }
-            _ => self.drive_place(at, ReceivingEvent::LingerOver, now_ms),
+            // A message the program said nothing of is not received: given up for its lease.
+            Some(Clock::Judgement) => {
+                if let Some(place) = &mut self.places[at] {
+                    place.why = Failure::Lease;
+                    place.reason = lease;
+                }
+                self.drive_place(at, ReceivingEvent::JudgeOver, now_ms);
+            }
+            Some(Clock::Linger) => self.drive_place(at, ReceivingEvent::LingerOver, now_ms),
+            None => {}
         }
     }
 
@@ -888,11 +907,12 @@ impl Endpoint<'_, '_> {
                     asks: true,
                 })
             }
-            ReceivingState::Held if !place.told => {
+            state if !place.told && holding_of(state).is_some() => {
                 place.told = true;
                 Some(Event::Received {
                     place: at,
                     offer: place.terms.offer,
+                    asks: holding_of(state) == Some(Holding::Judged),
                 })
             }
             ReceivingState::Failed => {
@@ -913,16 +933,20 @@ impl Endpoint<'_, '_> {
     /// The bytes of the message received whole in `place`, until it is given back.
     pub fn whole(&self, place: usize) -> Option<&[u8]> {
         let slot = self.places.get(place)?.as_ref()?;
-        if slot.state() != ReceivingState::Held {
-            return None;
-        }
+        holding_of(slot.state())?;
         let len = usize::try_from(slot.total?).ok()?;
         self.room.get(place * self.place_bytes..)?.get(..len)
     }
 
-    /// Give back the message received whole in `place`. `false` when there is none.
+    /// Give back the message received whole in `place`. `false` when there is none, or the program
+    /// has still to judge it.
     pub fn give_back(&mut self, place: usize, now_ms: u64) -> bool {
-        if self.whole(place).is_none() {
+        let state = self
+            .places
+            .get(place)
+            .and_then(|slot| slot.as_ref())
+            .map(PlaceSlot::state);
+        if state.and_then(holding_of) != Some(Holding::Kept) {
             return false;
         }
         self.drive_place(place, ReceivingEvent::MessageReturned, now_ms);
@@ -931,6 +955,31 @@ impl Endpoint<'_, '_> {
             self.drive_place(place, ReceivingEvent::LingerOver, now_ms);
         }
         true
+    }
+
+    /// The program's word, at `now_ms`, on the message received whole in `place` that it judges:
+    /// kept, its sender is told it is there when it asked; rejected, it is given up as a failure
+    /// and its sender told the reason.
+    pub fn judge(&mut self, place: usize, verdict: Verdict, now_ms: u64) -> Result<(), Unjudged> {
+        let Some(Some(slot)) = self.places.get(place) else {
+            return Err(Unjudged::NotJudging);
+        };
+        if holding_of(slot.state()) != Some(Holding::Judged) {
+            return Err(Unjudged::NotJudging);
+        }
+        let event = match verdict {
+            Verdict::Keep => ReceivingEvent::MessageJudged,
+            Verdict::Reject(reason) => {
+                let reason = self.plan.reason(reason).ok_or(Unjudged::Unnamed)?;
+                if let Some(slot) = &mut self.places[place] {
+                    slot.why = Failure::Rejected;
+                    slot.reason = reason;
+                }
+                ReceivingEvent::MessageRejected
+            }
+        };
+        self.drive_place(place, event, now_ms);
+        Ok(())
     }
 
     /// Give up the message being received in the transfer `id` of `sender`, telling it `reason`.
@@ -1000,9 +1049,13 @@ pub(super) enum OfferWord {
 pub(super) const fn offer_word_of(state: ReceivingState) -> Option<OfferWord> {
     match state {
         ReceivingState::Free => Some(OfferWord::Refused),
-        ReceivingState::Receiving | ReceivingState::Held | ReceivingState::Lingering => {
-            Some(OfferWord::Taken)
-        }
+        ReceivingState::Receiving
+        | ReceivingState::Held
+        | ReceivingState::Kept
+        | ReceivingState::Judging
+        | ReceivingState::Quiet
+        | ReceivingState::EndAsked
+        | ReceivingState::Lingering => Some(OfferWord::Taken),
         ReceivingState::Deciding | ReceivingState::Failed => None,
     }
 }
@@ -1014,6 +1067,8 @@ pub(super) enum Clock {
     Decision,
     /// The time the transfer may be silent.
     Lease,
+    /// The program's time to judge the message received whole.
+    Judgement,
     /// The time the place still names the transfer of a message given back.
     Linger,
 }
@@ -1023,8 +1078,14 @@ pub(super) const fn clock_of(state: ReceivingState) -> Option<Clock> {
     match state {
         ReceivingState::Deciding => Some(Clock::Decision),
         ReceivingState::Receiving => Some(Clock::Lease),
+        ReceivingState::Judging | ReceivingState::Quiet | ReceivingState::EndAsked => {
+            Some(Clock::Judgement)
+        }
         ReceivingState::Lingering => Some(Clock::Linger),
-        ReceivingState::Free | ReceivingState::Held | ReceivingState::Failed => None,
+        ReceivingState::Free
+        | ReceivingState::Held
+        | ReceivingState::Kept
+        | ReceivingState::Failed => None,
     }
 }
 
@@ -1043,7 +1104,11 @@ pub(super) enum Told {
 pub(super) const fn told_of(state: ReceivingState) -> Option<Told> {
     match state {
         ReceivingState::Deciding => Some(Told::Offer),
-        ReceivingState::Held => Some(Told::Message),
+        ReceivingState::Held
+        | ReceivingState::Kept
+        | ReceivingState::Judging
+        | ReceivingState::Quiet
+        | ReceivingState::EndAsked => Some(Told::Message),
         ReceivingState::Failed => Some(Told::Failure),
         ReceivingState::Free | ReceivingState::Receiving | ReceivingState::Lingering => None,
     }
@@ -1061,8 +1126,41 @@ pub(super) enum EndWord {
 /// What `answer_end` answers in `state`; `None` where it means nothing.
 pub(super) const fn end_word_of(state: ReceivingState) -> Option<EndWord> {
     match state {
-        ReceivingState::Held | ReceivingState::Lingering => Some(EndWord::There),
+        ReceivingState::Held | ReceivingState::Kept | ReceivingState::Lingering => {
+            Some(EndWord::There)
+        }
         ReceivingState::Failed => Some(EndWord::NotThere),
-        ReceivingState::Free | ReceivingState::Deciding | ReceivingState::Receiving => None,
+        // Not yet there: the question is kept in the state, and answered once the program takes it.
+        ReceivingState::Free
+        | ReceivingState::Deciding
+        | ReceivingState::Receiving
+        | ReceivingState::Judging
+        | ReceivingState::Quiet
+        | ReceivingState::EndAsked => None,
+    }
+}
+
+/// Where a message received whole stands with the program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Holding {
+    /// The program holds it, and gives it back when it is done.
+    Kept,
+    /// The program judges whether it takes it.
+    Judged,
+}
+
+/// Where the message of a place in `state` stands with the program; `None` where there is none.
+/// A state with children stands as the one it enters first, as the machine is never in it alone.
+pub(super) const fn holding_of(state: ReceivingState) -> Option<Holding> {
+    match state {
+        ReceivingState::Held | ReceivingState::Kept => Some(Holding::Kept),
+        ReceivingState::Judging | ReceivingState::Quiet | ReceivingState::EndAsked => {
+            Some(Holding::Judged)
+        }
+        ReceivingState::Free
+        | ReceivingState::Deciding
+        | ReceivingState::Receiving
+        | ReceivingState::Lingering
+        | ReceivingState::Failed => None,
     }
 }

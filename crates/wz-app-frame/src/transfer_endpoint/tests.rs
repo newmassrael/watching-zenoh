@@ -8,7 +8,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::*;
-use crate::transfer_protocol::TransferProtocol;
+use crate::transfer_protocol::{AbortReason, TransferProtocol};
 
 /// Control messages on a key, pieces to each receiver in their turn, and a count of 16 ids.
 const ASKED: &str = r#"{"name":"asked","transfer":{
@@ -175,6 +175,8 @@ struct Member {
     endpoint: Endpoint<'static, 'static>,
     /// What it says of the next offers; it takes the rest.
     admissions: Vec<Admission>,
+    /// What it says of the next messages it judges, `None` nothing; it keeps the rest.
+    verdicts: Vec<Option<Verdict>>,
     /// Whether it keeps what it receives until it is told to give it back.
     keeps: bool,
     events: Vec<Event>,
@@ -199,6 +201,7 @@ impl Net {
             number: endpoint.options.me,
             endpoint,
             admissions: Vec::new(),
+            verdicts: Vec::new(),
             keeps: false,
             events: Vec::new(),
             received: Vec::new(),
@@ -216,9 +219,11 @@ impl Net {
     fn of(text: &str, receivers: u64) -> Self {
         let plan = plan(text);
         let sender = endpoint(plan, options(1), 2, (0, 0));
-        // Its receivers judge what is offered as `admissions` says.
+        // Its receivers judge what is offered as `admissions` says, and what they receive whole as
+        // `verdicts` says.
         let judges = |number| Options {
             decides: true,
+            judges: true,
             ..options(number)
         };
         let takes = |number| endpoint(plan, judges(number), 0, (1, 200));
@@ -308,11 +313,22 @@ impl Net {
                     // Judged here: what a member keeps is what came of its transfers.
                     continue;
                 }
-                if let Event::Received { place, .. } = event {
-                    let bytes = member.endpoint.whole(place).expect("a message");
-                    member.received.push(bytes.to_vec());
-                    if !member.keeps {
-                        assert!(member.endpoint.give_back(place, self.now));
+                if let Event::Received { place, asks, .. } = event {
+                    let verdict = match (asks, member.verdicts.is_empty()) {
+                        (true, false) => member.verdicts.remove(0),
+                        _ => Some(Verdict::Keep),
+                    };
+                    if let (true, Some(verdict)) = (asks, verdict) {
+                        let judged = member.endpoint.judge(place, verdict, self.now);
+                        assert_eq!(judged, Ok(()));
+                    }
+                    // What it rejects, or has not judged, is not what it received.
+                    if verdict == Some(Verdict::Keep) {
+                        let bytes = member.endpoint.whole(place).expect("a message");
+                        member.received.push(bytes.to_vec());
+                        if !member.keeps {
+                            assert!(member.endpoint.give_back(place, self.now));
+                        }
                     }
                 }
                 member.events.push(event);
@@ -945,7 +961,11 @@ fn pieces_in_any_order_are_joined() {
         key: None,
         total: Some(40),
     };
-    let received = Event::Received { place: 0, offer };
+    let received = Event::Received {
+        place: 0,
+        offer,
+        asks: false,
+    };
     assert_eq!(receiver.next_event(), Some(received));
     assert_eq!(receiver.next_event(), None);
     assert_eq!(receiver.whole(0), Some(whole(40)));
@@ -976,7 +996,12 @@ fn pieces_in_arrival_order_are_joined_as_they_come() {
         key: None,
         total: Some(40),
     };
-    let Some(Event::Received { place, offer: of }) = receiver.next_event() else {
+    let Some(Event::Received {
+        place,
+        offer: of,
+        asks: false,
+    }) = receiver.next_event()
+    else {
         panic!("a message received");
     };
     assert_eq!(of, offer(1));
@@ -1353,7 +1378,7 @@ fn said(plan: &TransferPlan<'_>, class: Class, given: &[(Role, u64)], chunk: &[u
 fn a_message_of_another_version_is_passed_over_or_ends_its_transfer() {
     let plan = plan(VERSIONED);
     assert_eq!(plan.version, Some(1));
-    assert_eq!(plan.gone, None);
+    assert_eq!(plan.reason(AbortReason::Gone), None);
     let mut receiver = endpoint(plan, options(2), 0, (1, 200));
     let from = Some(node(1));
     let offer = |version, id| {
@@ -1967,6 +1992,10 @@ fn every_duty_of_a_place_means_something_where_it_is_asked() {
         Re::OfferRepeated,
         Re::PieceTaken,
         Re::MessageWhole,
+        Re::MessageAsked,
+        Re::MessageJudged,
+        Re::MessageRejected,
+        Re::JudgeOver,
         Re::PieceWrong,
         Re::EndAsked,
         Re::SenderAborted,
@@ -2010,5 +2039,116 @@ fn every_duty_of_a_place_means_something_where_it_is_asked() {
             }
         }
     }
-    assert_eq!(reached.len(), 6, "every state is reached: {reached:?}");
+    // A state with children is never the one the machine is in: it stands as its first child.
+    assert_eq!(reached.len(), 8, "every state is reached: {reached:?}");
+    assert!(!reached.contains(&St::Held) && !reached.contains(&St::Judging));
+    for (parent, child) in [(St::Held, St::Kept), (St::Judging, St::Quiet)] {
+        assert_eq!(receiving::holding_of(parent), receiving::holding_of(child));
+        assert_eq!(receiving::clock_of(parent), receiving::clock_of(child));
+        assert_eq!(receiving::told_of(parent), receiving::told_of(child));
+        assert_eq!(
+            receiving::offer_word_of(parent),
+            receiving::offer_word_of(child)
+        );
+    }
+}
+
+/// A message a receiver judges is kept, and its sender told it is there, or given up and its
+/// sender told the reason the program gave. Turned red by `judge` answering a rejection as a
+/// message kept, or the end of a message judged answered before the program says.
+#[test]
+fn a_message_the_program_judges_is_kept_or_given_up_as_it_says() {
+    let mut net = Net::of(ASKED, 2);
+    net.member(3).verdicts = vec![Some(Verdict::Reject(AbortReason::Broken))];
+    net.send(60, &[2, 3]);
+    net.settle();
+    assert_eq!(net.member(2).received, [whole(60)]);
+    assert!(net.member(3).received.is_empty());
+    assert_eq!(net.failures(2), []);
+    assert_eq!(net.failures(3), [(Failure::Rejected, None)]);
+    let mut ends = net.ends();
+    ends.sort_by_key(|(receiver, ..)| *receiver);
+    assert_eq!(
+        ends,
+        [(2, End::Released, Some(1)), (3, End::Aborted, Some(7))]
+    );
+}
+
+/// A message the program says nothing of in its time is given up as a silent one is: its sender,
+/// whose end was not answered while the program judged, is told the reason `lease`. Turned red by
+/// a message held for a word that never comes, or its time stopped when its sender asks its end.
+#[test]
+fn a_message_not_judged_in_time_is_given_up_for_its_lease() {
+    let mut net = Net::of(ASKED, 1);
+    net.member(2).verdicts = vec![None];
+    net.send(60, &[2]);
+    net.settle();
+    assert!(net.member(2).received.is_empty());
+    assert_eq!(net.ends(), [], "not there while the program judges");
+    net.run(10_000);
+    assert_eq!(net.failures(2), [(Failure::Lease, None)]);
+    assert_eq!(net.ends(), [(2, End::Aborted, Some(8))]);
+}
+
+/// The program says once of a message it judges, and only with a reason the protocol names; the
+/// message is lent while it judges and is not given back before. Turned red by `judge` taking a
+/// reason with no value, or a second word.
+#[test]
+fn the_program_says_once_of_a_message_it_judges() {
+    let mut net = Net::of(ASKED, 1);
+    net.member(2).verdicts = vec![None];
+    net.send(30, &[2]);
+    net.settle();
+    let asked = |event: &Event| match event {
+        Event::Received {
+            place, asks: true, ..
+        } => Some(*place),
+        _ => None,
+    };
+    let place = net.member(2).events.iter().find_map(asked).expect("asked");
+    let now = net.now;
+    let receiver = &mut net.member(2).endpoint;
+    assert_eq!(receiver.whole(place).map(<[u8]>::len), Some(30));
+    assert!(!receiver.give_back(place, now), "not before it is judged");
+    let keep = Verdict::Keep;
+    assert_eq!(
+        receiver.judge(place + 1, keep, now),
+        Err(Unjudged::NotJudging)
+    );
+    let gone = Verdict::Reject(AbortReason::Gone);
+    assert_eq!(receiver.judge(place, gone, now), Err(Unjudged::Unnamed));
+    assert_eq!(receiver.judge(place, keep, now), Ok(()));
+    assert_eq!(receiver.judge(place, keep, now), Err(Unjudged::NotJudging));
+    assert!(receiver.give_back(place, now));
+    net.settle();
+    assert_eq!(net.ends(), [(2, End::Released, Some(1))]);
+    assert_eq!(
+        net.member(2).events.iter().filter_map(asked).count(),
+        1,
+        "told once"
+    );
+}
+
+/// Judging what is received with no time to do it is refused; with none judged the time is not
+/// read. Turned red by `Endpoint::new` taking a `judge_ms` of 0.
+#[test]
+fn a_time_to_judge_a_message_of_none_is_refused() {
+    let plan = plan(ASKED);
+    let made = |judges, judge_ms| {
+        let options = Options {
+            judges,
+            judge_ms,
+            ..options(2)
+        };
+        let storage = Storage {
+            messages: &mut [],
+            receivers: &mut [],
+            places: vec![None].leak(),
+            room: vec![0; 200].leak(),
+        };
+        Endpoint::new(plan, options, storage).err()
+    };
+    assert_eq!(made(true, 0), Some(NewRefused::JudgeMs));
+    assert_eq!(made(true, 1), None);
+    assert_eq!(made(false, 0), None);
 }

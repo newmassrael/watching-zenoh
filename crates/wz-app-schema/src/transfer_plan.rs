@@ -271,6 +271,41 @@ impl OfferResult {
 /// The value each [`OfferResult`] has in a protocol, by its place in [`OfferResult::ALL`].
 pub type Results = [Option<u64>; OfferResult::ALL.len()];
 
+/// Why an endpoint gives a transfer up, as the abort it sends says: the one table of the words a
+/// protocol's `reasons` name for it. A protocol may name other reasons, which a sender gives and an
+/// endpoint reads, and never sends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AbortReason {
+    /// The message cannot become whole, or the program will not take it whole.
+    Broken,
+    /// The transfer was silent, or the program said nothing of it, for longer than it may.
+    Lease,
+    /// No link reaches the other side any more.
+    Gone,
+}
+
+impl AbortReason {
+    /// Every reason, in the order of the table.
+    pub const ALL: [Self; 3] = [Self::Broken, Self::Lease, Self::Gone];
+
+    /// The word a description writes for it.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Broken => "broken",
+            Self::Lease => "lease",
+            Self::Gone => "gone",
+        }
+    }
+
+    /// The reason `word` names.
+    pub fn of_word(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|reason| reason.word() == word)
+    }
+}
+
+/// The value each [`AbortReason`] has in a protocol, by its place in [`AbortReason::ALL`].
+pub type Reasons = [Option<u64>; AbortReason::ALL.len()];
+
 /// The run of an id's bits that counts from one transfer to the next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IdCount {
@@ -321,12 +356,8 @@ pub struct TransferPlan<'t> {
     /// The result a receiver gives the end of a transfer whose message it does not hold whole: the
     /// first the protocol names that is neither `accepted` nor `busy`.
     pub refused: Option<u64>,
-    /// The reason of an abort for a message that cannot become whole.
-    pub broken: Option<u64>,
-    /// The reason of an abort for a transfer silent for longer than it may.
-    pub lease: Option<u64>,
-    /// The reason of an abort for a transfer whose other side no link reaches any more.
-    pub gone: Option<u64>,
+    /// The value of each reason of an abort the protocol names, by [`AbortReason`].
+    pub reasons: Reasons,
     /// The version of the protocol this node writes and reads; `None` when no message states one.
     pub version: Option<u64>,
     /// The largest message the protocol moves.
@@ -338,6 +369,12 @@ impl<'t> TransferPlan<'t> {
     #[inline]
     pub const fn result(&self, result: OfferResult) -> Option<u64> {
         self.results[result as usize]
+    }
+
+    /// The value of `reason`, when the protocol names it.
+    #[inline]
+    pub const fn reason(&self, reason: AbortReason) -> Option<u64> {
+        self.reasons[reason as usize]
     }
 
     /// The result `value` is, when the protocol names one so.

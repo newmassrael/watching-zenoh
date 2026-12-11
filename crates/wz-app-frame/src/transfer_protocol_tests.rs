@@ -9,8 +9,8 @@ use crate::e2e_profile::DocError;
 use crate::message_layout::Unread;
 use crate::transfer_message::{self, Cut, NoPlace};
 use crate::transfer_protocol::{
-    name_of, read, role_cell, value_called, write, Class, IdCount, Message, NoMessage, OfferResult,
-    PieceOrder, PieceSize, Role, To, TransferProtocol,
+    name_of, read, role_cell, value_called, write, AbortReason, Class, IdCount, Message, NoMessage,
+    OfferResult, PieceOrder, PieceSize, Role, To, TransferProtocol,
 };
 
 /// A protocol with every class: control messages in protobuf on two channels, pieces on a third.
@@ -279,8 +279,8 @@ fn a_protocol_and_its_plan_read_and_write_alike() {
     assert_eq!(plan.result_of(40), Some(OfferResult::NoRoom));
     assert_eq!(plan.result_of(41), None);
     assert_eq!(
-        (plan.broken, plan.lease),
-        (None, None),
+        AbortReason::ALL.map(|reason| plan.reason(reason)),
+        [None; 3],
         "its reasons are called otherwise"
     );
     assert_eq!((plan.order, plan.total_max), (PieceOrder::Strict, 65536));
@@ -310,7 +310,10 @@ fn a_protocol_and_its_plan_read_and_write_alike() {
         (plan.result(OfferResult::Busy), plan.refused),
         (Some(30), None)
     );
-    assert_eq!((plan.broken, plan.lease), (Some(8), Some(9)));
+    let said = AbortReason::ALL.map(|reason| plan.reason(reason));
+    assert_eq!(said, [Some(8), Some(9), None]);
+    assert_eq!(AbortReason::of_word("lease"), Some(AbortReason::Lease));
+    assert_eq!(AbortReason::of_word("late"), None, "a sender's own reason");
 }
 
 /// A result is a word of the one table, each named once; any other word is refused where it
@@ -593,7 +596,7 @@ fn a_protocol_states_its_version_and_keys() {
     assert_eq!((stated.version(), stated.total_max()), (Some(3), 67108864));
     let plan = stated.plan();
     assert_eq!(plan.version, Some(3));
-    assert_eq!(plan.gone, Some(5));
+    assert_eq!(plan.reason(AbortReason::Gone), Some(5));
     assert!(plan.tells_apart(Role::Key) && plan.tells_apart(Role::Version));
     assert!(!plan.tells_apart(Role::Target) && !plan.tells_apart(Role::Id));
     let partly = protocol(&with(one, r#","version":3"#));
