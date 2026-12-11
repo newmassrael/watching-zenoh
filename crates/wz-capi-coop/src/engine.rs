@@ -12191,7 +12191,7 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     /// Tell the peers the key expression declarations a key step answered (`told`), in order:
     /// the retraction of the one a full table evicted for room, the one held once more that the
     /// session tells again, then each of its rows as every declaration is told
-    /// (`Replays::announce_key`). How many of the rows were told: all of them, or the place of
+    /// (`Replays::announce_whole`). How many of the rows were told: all of them, or the place of
     /// the first a client's one link refused, the rest untold.
     fn tell_keys(&mut self, told: &KeyTold, legs: &mut Legs<'_, C, L, Abi>) -> usize
     where
@@ -12612,15 +12612,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         C: Clone,
     {
         self.retract_keyexpr(told.evicted, legs);
+        // The faces first, as the program declared what it declares again and as every new
+        // declaration is told, a client's one link failing it whole; then each group the rows the
+        // faces took reach, in the same order, so each destination hears them as they were made.
         if let Some(row) = told.again {
-            self.announce_key(DeclaredRow::of(row), true, legs);
+            self.tell_faces_again(DeclaredRow::of(row), legs);
         }
-        told.rows
+        let taken = told
+            .rows
             .iter()
             .position(|row| {
-                row.is_some_and(|row| self.announce_key(DeclaredRow::of(row), false, legs))
+                row.is_some_and(|row| self.tell_faces_whole(DeclaredRow::of(row), legs))
             })
-            .unwrap_or(told.rows.len())
+            .unwrap_or(told.rows.len());
+        #[cfg(feature = "group")]
+        for row in told
+            .again
+            .iter()
+            .chain(told.rows.iter().take(taken).flatten())
+        {
+            self.tell_groups_declared(DeclaredRow::of(*row), None, legs);
+        }
+        taken
     }
 
     #[inline(never)]
