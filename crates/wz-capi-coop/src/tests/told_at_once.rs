@@ -13,10 +13,11 @@ use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
+use wz_session_core::replay_pacing::ReplayPacing;
 use wz_session_core::session_init_params::TxQueueConf;
 use wz_session_core::sink::SampleRef;
 
-use super::sim::{each_seed, room_for_one_write, IpEngine, Sim, StandIn, STAND_IN_AT};
+use super::sim::{each_seed, room_again, room_for_one_write, IpEngine, Sim, StandIn, STAND_IN_AT};
 use super::{config_zid, CatchAll, ROUTER_ZID};
 use crate::{CoopConfig, EngineHold};
 
@@ -182,5 +183,70 @@ fn a_declaration_whose_link_makes_no_room_is_refused_and_ends_the_link() {
         sim.reads_until(&client, "the link to end", || {
             client.peer_identities().is_empty()
         });
+    });
+}
+
+/// A turn of a paced replay that its link has no room for waits for it on the reader, the link
+/// kept, and the peer is told every row once. CONTROL: a send waited, and the build reaches a
+/// pace. Turned red by a turn that ends its link as a change made on the reader does
+/// (`at_once::resynced` reading no replay under way), which would end each next link too.
+#[test]
+fn a_replays_turn_with_no_room_waits_for_it_and_keeps_the_link() {
+    const ROWS: [&str; 3] = ["demo/r/1", "demo/r/2", "demo/r/3"];
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let config = sim.config();
+        let client = sim.open_ip(CoopConfig {
+            zid: config_zid(0xbf),
+            tx_queue: TxQueueConf {
+                wait_before_close_us: WAIT_US,
+                no_progress_us: None,
+                expiry_keeps_session: true,
+                batching: false,
+                ..config.tx_queue
+            },
+            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+            redial_ms: Some(50),
+            open_timeout_ms: 300,
+            ..config
+        });
+        sim.rest(&client);
+        for key in ROWS {
+            subscribe(&client, key).expect("a declaration");
+        }
+        sim.rest(&client);
+        drop(peer);
+        sim.reads_until(&client, "the link to be lost", || client.faces_up() == 0);
+        client
+            .set_replay_pacing(ReplayPacing::new(1, 200))
+            .expect("CONTROL: the build reaches a pace");
+        let next = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        sim.steps_with_time(&client, 10, "the link to be dialled again", || {
+            client.faces_up() == 1
+        });
+        sim.withhold_room(STAND_IN_AT);
+        let waited = Rc::new(Cell::new(false));
+        let set = Rc::clone(&waited);
+        sim.beside_withheld_room(move || {
+            set.set(true);
+            room_again(STAND_IN_AT);
+        });
+        sim.steps_with_time(&client, 10, "the replay to tell every row", || {
+            next.seen(|seen| seen.subscribers.len()) == ROWS.len()
+        });
+        assert!(
+            waited.get(),
+            "CONTROL: a send waited for room (seed {seed:#x})"
+        );
+        assert_eq!(client.faces_up(), 1, "the link is kept (seed {seed:#x})");
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&client);
+        assert_eq!(
+            next.seen(|seen| seen.subscribers.len()),
+            ROWS.len(),
+            "the peer is told each row once (seed {seed:#x})"
+        );
+        assert_eq!(client.faces_up(), 1, "the link stands (seed {seed:#x})");
     });
 }

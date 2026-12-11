@@ -352,6 +352,46 @@ fn a_stream_link_written_where_it_lies_answers_as_its_flow() {
     unsafe { place.assume_init_drop() };
 }
 
+/// A stream link promises through the body the room its ring holds, until the permit drops, and
+/// a datagram link the trivial room of a socket that takes each datagram whole at its send: a
+/// promise past the stream's ring is refused. Turned red by a body that leaves the promise to the
+/// trait's defaults, the trivial permit for either link.
+#[cfg(wz_room_promises)]
+#[test]
+fn a_stream_link_promises_the_room_its_ring_holds_and_a_datagram_link_the_trivial_room() {
+    let (class, priority) = (Reliability::Reliable, Priority::DEFAULT);
+    let wire = Rc::new(Wire::default());
+    let mut place = MaybeUninit::<LinkBody>::uninit();
+    let link = stream_in(&mut place, &wire);
+    assert!(
+        BoxedLinkDriver::try_reserve_rooms_for(&*link, class, priority, 3).is_none(),
+        "three frames past a ring of two"
+    );
+    let two = BoxedLinkDriver::try_reserve_rooms_for(&*link, class, priority, 2)
+        .expect("the ring's two frames");
+    assert!(two.is_held(), "held by the ring");
+    assert!(
+        BoxedLinkDriver::try_reserve_room_for(&*link, class, priority).is_none(),
+        "no frame past the two promised"
+    );
+    drop(two);
+    assert!(
+        BoxedLinkDriver::try_reserve_room(&*link, priority).is_some_and(|room| room.is_held()),
+        "the room is back once the permit drops"
+    );
+    // SAFETY: `stream_in` wrote the link whole in `place`, dropped once, here.
+    unsafe { place.assume_init_drop() };
+    let mut place = MaybeUninit::<LinkBody>::uninit();
+    let link = datagram_in(&mut place, &wire);
+    assert!(
+        BoxedLinkDriver::try_reserve_rooms_for(&*link, class, priority, 3)
+            .is_some_and(|room| !room.is_held()),
+        "a datagram link promises the trivial room"
+    );
+    // SAFETY: `datagram_in` wrote the link whole in `place`, dropped once, here.
+    unsafe { place.assume_init_drop() };
+}
+
 /// The flows of a body that holds datagram links alone.
 struct DatagramsAlone;
 

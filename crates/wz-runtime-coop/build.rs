@@ -40,6 +40,12 @@ fn main() {
     }
     let heap_waits = set("CARGO_FEATURE_ALLOC") && !set("CARGO_FEATURE_SESSION_SLOT");
     println!("cargo:heap_waits={}", u8::from(heap_waits));
+    // A stream link's promise of room (`room-promises`) is the heap form's alone: its permit
+    // shares the link's count by reference, and the slot form links no heap.
+    println!("cargo:rustc-check-cfg=cfg(wz_room_promises)");
+    if heap_waits && set("CARGO_FEATURE_ROOM_PROMISES") {
+        println!("cargo:rustc-cfg=wz_room_promises");
+    }
     println!("cargo:rustc-check-cfg=cfg(wz_wrap_actions)");
     println!("cargo:rerun-if-env-changed={WRAP_ACTIONS}");
     if std::env::var(WRAP_ACTIONS).is_ok_and(|declared| declared == "1") {

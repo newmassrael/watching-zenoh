@@ -881,8 +881,7 @@ impl RoomWait {
     /// (`links_wait`, [`SessionRuntime::LINKS_WAIT_FOR_ROOM`]), and none where they answer at
     /// once, the message's kind kept. A link that can wait is then never made to under the holds a
     /// send of such a runtime is made under, whose owner waits for the room with them let go of.
-    // Its callers are the session's send paths (`transport_tx`, `session_actions`), which a build
-    // that only encodes data (a capture's) does not compile.
+    // Compiled with the sends that ask it: a transport's, which a data send compiles.
     #[cfg(all(
         wz_data_send,
         feature = "storage-profile",

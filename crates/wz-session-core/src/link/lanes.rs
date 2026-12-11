@@ -175,6 +175,19 @@ impl Book {
             })
     }
 
+    /// How many blocks a record in `lane` could be lent ([`Self::free_for`]): the free blocks of
+    /// its lane once the records are shaped, the free loose ones before.
+    fn frees_for(&self, lane: TxLane) -> usize {
+        let of = match lane.priority().filter(|_| self.shaped()) {
+            Some(priority) => self.lane_of(priority),
+            None => LOOSE,
+        };
+        self.blocks
+            .iter()
+            .filter(|block| block.lane == of && !block.live())
+            .count()
+    }
+
     /// Reserve the block at `at` for a record of `room` bytes, lent last where `last` says.
     fn reserve(&mut self, at: usize, room: usize, last: bool) {
         let lent_at = self.next;
@@ -463,6 +476,16 @@ impl<F: CellFlag> TxLanes<F> {
         self.with_book(|book| {
             let room = book.record_room();
             room > 0 && book.free_for(lane, room).is_some()
+        })
+    }
+
+    /// Whether `frames` frames as long as the longest would be lent in `lane` now, one after
+    /// another: as many blocks free for them, of the lane's own once the records are shaped and
+    /// loose before.
+    pub(super) fn has_room_for_frames(&self, frames: usize, lane: TxLane) -> bool {
+        self.with_book(|book| {
+            let room = book.record_room();
+            room > 0 && frames != 0 && book.frees_for(lane) >= frames
         })
     }
 

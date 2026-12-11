@@ -136,6 +136,17 @@ zenoh-pico's send waits in its socket's write, and a link that makes no room wit
 message that may not be dropped ends (`engine/replay/at_once.rs`). What the peer of a link that
 stands was told is then every row the tables hold, and nothing of it is kept: no told set, no
 kept slot, no retraction owed, no face marked.
+A sender that may not wait for room, the session's reader and a callback on it, would wait for
+the read that makes it; a change of the declarations it makes that the link has no room for ends
+the link at once instead, its departure's cause `Resync` (`ZEXT_LINK_CAUSE_RESYNC`), and the
+replay of the link the session dials next, at the redial's pace, tells the peer what stands, as
+the peer forgot every declaration of the link that ended (`at_once::send`). The send reads
+which sender it is where the link has no room, from the reader's seat (one thread calls the
+session, so a reader seated is the sender or the read whose callback it is), and from the link's
+replay: while it is under way the send waits, as a turn of it that ended its link would end each
+next one too, each owing every row. Nothing of such a
+change is kept apart from the tables: keeping what each face was told is the state this form
+leaves out, measured at 10,670 bytes of the no-heap image's text.
 
 A link that comes up is told the rows that stand in the order of section 1, one walk of their
 places (`SessionTables::next_declared`), and a paced replay keeps the place of the next one

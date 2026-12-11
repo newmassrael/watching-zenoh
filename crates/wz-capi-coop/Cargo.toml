@@ -561,8 +561,10 @@ admission-retry = ["wz-session-core/publish-statements"]
 # nothing is sent to a face or to a subscriber of the session, and a stated retry asks again after
 # its delay. Each face's link's egress gate (`interceptors`) is asked of its Push before its room,
 # and a face it refuses takes no part. Carried out on a build that listens; every other build, and
-# a session whose policy is off or that joins a group, refuses the form by name.
-atomic-tx = ["wz-session-core/publish-statements"]
+# a session whose policy is off or that joins a group, refuses the form by name. A stream link's
+# promise is room its ring holds back from every other sender until the face's send under it
+# (`wz-runtime-coop`'s `room-promises`).
+atomic-tx = ["wz-session-core/publish-statements", "wz-runtime-coop/room-promises"]
 # `publish-target`: a publish addressed to one node (its options' target, `wz-session-core`'s
 # `publish-statements`), as the tokio engine honours one: it goes to the face whose peer is that
 # node alone, to no group and to no subscriber of the session, and a node no face reaches is sent

@@ -58,7 +58,7 @@ use crate::segment_chain::{
 };
 use crate::segment_profile::Misplaced;
 use crate::transfer_protocol::{
-    self, value_called, Class, Message, NoMessage, Role, TransferProtocol, ACCEPTED, BUSY,
+    self, value_called, Class, Message, NoMessage, OfferResult, Role, TransferProtocol,
 };
 use wz_app_frame::transfer_message::{Cut, NoPlace, PieceOrder};
 
@@ -559,7 +559,10 @@ impl Transfer {
                 .answer
                 .as_ref()
                 .and_then(|said| said.role(Role::Result));
-            result.is_some_and(|result| !self.calls(result, ACCEPTED) && !self.calls(result, BUSY))
+            result.is_some_and(|result| {
+                let (accepted, busy) = (OfferResult::Accepted.word(), OfferResult::Busy.word());
+                !self.calls(result, accepted) && !self.calls(result, busy)
+            })
         };
         self.abort.is_some()
             || (self.receivers.iter().any(|r| r.abort.is_some())
@@ -583,7 +586,7 @@ impl Transfer {
             receiver.abort.is_none()
                 && receiver.answer.as_ref().is_some_and(|said| {
                     said.role(Role::Result)
-                        .is_some_and(|result| self.calls(result, ACCEPTED))
+                        .is_some_and(|result| self.calls(result, OfferResult::Accepted.word()))
                 })
         };
         self.receivers.iter().any(|r| r.end_answer.is_some())

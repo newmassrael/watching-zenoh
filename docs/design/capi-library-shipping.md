@@ -329,7 +329,12 @@ each by the three rules of a consumer's release check (`CORE_NAME_RULES`: `wz` a
 case, alone or after `lib`; `wz` or `Wz` as a word of a camel-case name; the repository's name in
 any case and spelling), a text line by line and a library or an import library in its maximal runs
 of `[A-Za-z0-9_.:$-]` of four bytes or more, as ASCII and as UTF-16LE, so its exports, imports and
-strings alike, and every file's path in the package. Only the package's own words are no finding:
+strings alike, and every file's path in the package. The code sections of a PE image, of an ELF
+and of each member of a static or an import library are not read (`outside_code`): instructions
+are no text, and x86 code spells `wz:L$$` (`ja`, then `cmp cl, [esp+0x24]`) where no name is. What
+follows the last section (an overlay) is read, and a file whose code cannot be told apart from the
+rest (its section table unreadable, code over the headers or another section, or a code section
+holding the export, import, resource or debug directory, as `/MERGE` makes one) is read whole. Only the package's own words are no finding:
 the names its maker gives it (libraries, header, crate, the package's name) and the licence it
 ships (`licence` in the manifest), whose files are read for their names alone. The Windows packager
 refuses such a package when it makes it, and `--test`, `--verify` and `--release` find one

@@ -37,7 +37,8 @@ use wz_session_core::transfer_procedure::PeerState;
 
 use crate::message_layout::written_max;
 use crate::transfer_message::{
-    self, Class, ClassPlan, Message, NoMessage, PieceSize, Role, To, TransferPlan,
+    self, AbortReason, Class, ClassPlan, Message, NoMessage, OfferResult, PieceSize, Role, To,
+    TransferPlan,
 };
 
 pub use receiving::{Failure, PlaceSlot};
@@ -87,6 +88,19 @@ pub struct Options {
     pub lease_ms: u64,
     /// How long a place still names the transfer of a message given back.
     pub linger_ms: u64,
+    /// Whether the program judges each transfer offered that there is room for: it is told
+    /// [`Event::Offered`] and answers with [`Endpoint::admit`]. `false`: every one is taken.
+    pub decides: bool,
+    /// How long the program has to judge a transfer offered, when it judges them, before the
+    /// sender is told the receiver is busy. At least 1 then.
+    pub decide_ms: u64,
+    /// Whether the program judges each message received whole before its sender is told it is
+    /// there: it is told [`Event::Received`] that asks, and answers with [`Endpoint::judge`].
+    /// `false`: every message whole is kept.
+    pub judges: bool,
+    /// How long the program has to judge a message, when it judges them, before the message is
+    /// given up and its sender told the reason `lease`. At least 1 then.
+    pub judge_ms: u64,
 }
 
 impl Default for Options {
@@ -107,6 +121,10 @@ impl Default for Options {
             ends: 3,
             lease_ms: 5000,
             linger_ms: 5000,
+            decides: false,
+            decide_ms: 500,
+            judges: false,
+            judge_ms: 500,
         }
     }
 }
@@ -137,6 +155,10 @@ pub enum NewRefused {
     PutBytes,
     /// The options' `stall_ms` is 0.
     StallMs,
+    /// The options' `decide_ms` is 0 where the program judges what is offered.
+    DecideMs,
+    /// The options' `judge_ms` is 0 where the program judges what is received.
+    JudgeMs,
 }
 
 /// A node a message goes to.
@@ -214,12 +236,59 @@ pub struct Offer {
 pub enum Admission {
     /// It is taken.
     Take,
-    /// Not now: its sender is to ask again.
+    /// It is refused, for this cause.
+    Refuse(Refusal),
+}
+
+/// What the program says of a message received whole that it judges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// It is kept, and its sender may be told it is there.
+    Keep,
+    /// It is given up, and its sender told this reason.
+    Reject(AbortReason),
+}
+
+/// Why the program's word on a message it judges is turned away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unjudged {
+    /// No message there awaits the program's word: none is received there, it is not judged, the
+    /// program has said, or its time is over.
+    NotJudging,
+    /// The protocol names no value for the reason of a rejection, so no abort could say it.
+    Unnamed,
+}
+
+/// Why a transfer offered is refused: each the answer's result of its own, and none of them
+/// `accepted`. A receiver says none the protocol does not name, and its sender hears nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// There is no room for the message now; `room` is the bytes there are.
+    NoRoom {
+        /// The bytes of a message there is room for now.
+        room: u64,
+    },
+    /// As many transfers are under way as can be; the sender asks again.
     Busy,
-    /// It is refused, with the protocol's own result.
-    Refuse,
-    /// It is refused with this result.
-    RefuseWith(u64),
+    /// No message of the target offered is taken here.
+    Unsupported,
+    /// A message of the size offered can never be taken here.
+    InvalidSize,
+    /// The offer breaks the protocol.
+    InvalidParameter,
+}
+
+impl Refusal {
+    /// The result the answer says.
+    pub const fn result(self) -> OfferResult {
+        match self {
+            Self::NoRoom { .. } => OfferResult::NoRoom,
+            Self::Busy => OfferResult::Busy,
+            Self::Unsupported => OfferResult::Unsupported,
+            Self::InvalidSize => OfferResult::InvalidSize,
+            Self::InvalidParameter => OfferResult::InvalidParameter,
+        }
+    }
 }
 
 /// How a receiver of a message came out.
@@ -298,6 +367,17 @@ impl End {
 /// What came of a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
+    /// A transfer is offered and holds `place`, told where the program judges what is offered.
+    Offered {
+        /// The place it holds.
+        place: usize,
+        /// The transfer.
+        offer: Offer,
+        /// Whether the program is to take or refuse it with [`Endpoint::admit`]. `false` for a
+        /// transfer of a protocol with no offer, which opens with its first piece: it is received,
+        /// and given up with [`Endpoint::cancel_received`].
+        asks: bool,
+    },
     /// A message was received whole: [`Endpoint::whole`] lends it until
     /// [`Endpoint::give_back`].
     Received {
@@ -305,6 +385,9 @@ pub enum Event {
         place: usize,
         /// The transfer that moved it.
         offer: Offer,
+        /// Whether the program is to keep or reject it with [`Endpoint::judge`] before its sender
+        /// is told it is there; it is not given back until then.
+        asks: bool,
     },
     /// A message being received never became whole.
     Failed {
@@ -327,6 +410,8 @@ pub enum Event {
         end: End,
         /// What the receiver last said of it, when it said something.
         result: Option<u64>,
+        /// The result of its answer to the offer, when it answered with one the protocol names.
+        answer: Option<OfferResult>,
     },
     /// A message is over for every one of its receivers, and its bytes are the program's again.
     Over {
@@ -428,6 +513,12 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         if options.stall_ms == 0 {
             return Err(NewRefused::StallMs);
         }
+        if options.decides && options.decide_ms == 0 {
+            return Err(NewRefused::DecideMs);
+        }
+        if options.judges && options.judge_ms == 0 {
+            return Err(NewRefused::JudgeMs);
+        }
         if piece_bytes == usize::MAX && !messages.is_empty() {
             return Err(NewRefused::NoPieceBytes);
         }
@@ -467,14 +558,13 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     }
 
     /// Take `payload`, a sample of the key of the channel at `channel`, which `from` put when the
-    /// caller knows. `admit` is asked of a transfer offered that there is room for.
+    /// caller knows.
     pub fn receive(
         &mut self,
         channel: usize,
         payload: &[u8],
         from: Option<Node>,
         now_ms: u64,
-        admit: &mut dyn FnMut(&Offer) -> Admission,
     ) -> Result<(), NoMessage> {
         let plan = self.plan;
         let message = transfer_message::read(&plan, channel, payload)?;
@@ -487,13 +577,13 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         let version = message.role(Role::Version);
         if version.is_some() && version != plan.version {
             if for_me {
-                self.other_version(&message, from, now_ms);
+                self.other_version(&message, now_ms);
             }
             return Ok(());
         }
         match message.class {
-            Class::Offer if for_me => self.offered(&message, from, now_ms, admit),
-            Class::Piece if for_me => self.take_piece(&message, from, now_ms, admit),
+            Class::Offer if for_me => self.offered(&message, from, now_ms),
+            Class::Piece if for_me => self.take_piece(&message, from, now_ms),
             Class::End if for_me => self.asked_for_end(&message, from, now_ms),
             Class::Answer if sends != Some(false) => self.answered(&message, from, now_ms),
             Class::EndAnswer if sends != Some(false) => self.ended(&message),

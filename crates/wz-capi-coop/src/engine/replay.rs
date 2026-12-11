@@ -1262,7 +1262,7 @@ pub(super) type Delta<'t> = Change<&'t str, NamedKey<'t>>;
 /// sent as a message of an operation's own is, waiting for its link's room.
 struct OwedSend<'d, 't> {
     delta: &'d Delta<'t>,
-    #[cfg(not(wz_plans))]
+    #[cfg(not(any(wz_plans, wz_told_at_once)))]
     waits: bool,
     no_room: core::cell::Cell<bool>,
     ended: core::cell::Cell<bool>,
@@ -1270,9 +1270,10 @@ struct OwedSend<'d, 't> {
 
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OwedSend<'_, '_> {
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
-        #[cfg(not(wz_plans))]
+        #[cfg(not(any(wz_plans, wz_told_at_once)))]
         let waits = self.waits;
-        #[cfg(wz_plans)]
+        // A change sent as it is made asks once and waits for room itself (`at_once::send`).
+        #[cfg(any(wz_plans, wz_told_at_once))]
         let waits = false;
         let before = actions.room_ask();
         if !waits {

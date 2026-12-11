@@ -17902,6 +17902,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ),
                 None => Ok(0),
             };
+            // Told of a drop on a face only where no face's link took the put
+            // (`SendWait::answer`).
+            #[cfg(not(wz_dial_alone))]
+            let sent = passes.wait.answer(sent);
             (asked.answer_or(|| self.decide_alone(put)), sent)
         };
         // The key a put let through was named on is read where the session's own subscribers are
@@ -18271,8 +18275,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         told: bool,
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))] faces: DroppedOn,
     ) -> Result<usize, FanoutError> {
+        // A put kept for the faces it was not dropped on is theirs to receive, and its caller is
+        // answered as for a put another face's link took (`SendWait::answer`); one those faces
+        // lose before it is sent is dropped there, as any put a face loses.
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-        {
+        let kept = {
             let plain;
             let opts = match put.by {
                 PutBy::Options(opts) => opts,
@@ -18293,13 +18300,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let handed = !opts.atomic_tx;
             #[cfg(not(wz_atomic_tx))]
             let handed = true;
-            if handed {
-                self.hand_off(Self::handed_key(put), put.payload, opts, faces);
-            }
-        }
+            // A put dropped on every face is kept for none of them.
+            let every = faces.is_every();
+            handed && self.hand_off(Self::handed_key(put), put.payload, opts, faces) && !every
+        };
+        #[cfg(not(all(wz_one_lock, any(feature = "listen", feature = "group"))))]
+        let kept = false;
         self.count_unsent_drop();
         asked.answer_first(Self::dropped_answer(put));
-        if told {
+        if told && !kept {
             Err(FanoutError::HeldConduit)
         } else {
             Ok(0)
@@ -18611,7 +18620,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 leg.put.send.reliable,
                 leg.put.meta.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
             );
-        self.legs_unheld(leg, reached, drops)
+        let wait = SendWait::of(drops);
+        wait.answer(self.legs_unheld(leg, reached, &wait))
     }
 
     /// The legs of a prepared put (`Self::put_prepared`) where every face shares the session's
@@ -18713,7 +18723,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             priority: params.priority,
             shm: put.shm,
         };
-        let sent = self.put_on_group_rows(group_put, droppable, None);
+        let sent = self.put_on_group_rows(group_put, droppable, None).answer();
         Some((Some(Answer::Through(keyexpr)), sent))
     }
 
@@ -18869,7 +18879,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             drop(core);
             return (
                 Some(Answer::Through(keyexpr)),
-                self.put_on_group_rows(group_put, droppable, groups_to),
+                self.put_on_group_rows(group_put, droppable, groups_to)
+                    .answer(),
             );
         }
         // A planned put is sent on its plan's key; any other is named in the session's tables, and
@@ -18934,6 +18945,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .congestion(),
             );
         drop(core);
+        // The put's one wait, which the groups beside its faces are told of as its faces are.
+        let wait = SendWait::of(drops);
         // Where groups lie beside the links, each group's row is sent its leg on the row's own
         // place, after the take that decided the put, as each face is (`Self::put_on_group_rows`),
         // so the put is decided once for faces and groups alike. A planned put's plan stands at an
@@ -18942,7 +18955,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         let groups = match group_put {
             Some(group_put) if self.joins_groups => {
-                self.put_on_group_rows(group_put, droppable, groups_to)
+                wait.beside(self.put_on_group_rows(group_put, droppable, groups_to))
             }
             _ => Ok(0),
         };
@@ -18973,13 +18986,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ..
         }) = put.by
         {
-            let sent = groups.and(self.retry_on_faces(&leg, droppable, &reached, *retry));
+            let sent = wait
+                .answer(groups.and(self.retry_on_faces(&leg, droppable, &wait, &reached, *retry)));
             return (Some(Answer::Through(keyexpr)), sent);
         }
         // Every put waits for a face's room with none of the face's send place held, within its
         // own wait (`Self::legs_unheld`). A group that failed answers the put, as the faces'
-        // failure would.
-        let sent = groups.and(self.legs_unheld(&leg, &reached, drops));
+        // failure would, a drop told answered as sent where a face or a group took the put.
+        let sent = wait.answer(groups.and(self.legs_unheld(&leg, &reached, &wait)));
         (Some(Answer::Through(keyexpr)), sent)
     }
 
@@ -19076,7 +19090,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// place to answer its peer, and a peer whose read is so held stops reading too: two such
     /// peers would wait on each other until a lease ended. Once the wait is spent each of those
     /// faces is sent the leg by a send that has spent it (`FaceSend::Spent`). What the last leg
-    /// that failed came to, else `Ok(0)`. A sender that waits for no room
+    /// that failed came to, else `Ok(0)`, which the caller answers by `wait` once whatever else
+    /// the put reaches was sent (`SendWait::answer`). A sender that waits for no room
     /// (`Self::waits_for_no_room`), a callback's put on the session's reader among them, is
     /// refused the put by a face that had no room (`FanoutError::NoRoom`).
     #[cfg(wz_face_places)]
@@ -19084,15 +19099,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         leg: &LinkLeg<'_>,
         reached: &DroppedOn,
-        droppable: bool,
+        wait: &SendWait,
     ) -> Result<usize, FanoutError> {
         let mut outcome = Ok(0);
         let sender = self.chain_sender();
-        let wait = SendWait::of(droppable);
+        let droppable = wait.droppable();
         let windowed = self.batching.load(Ordering::Relaxed);
         self.until_room(
             reached.as_of(),
-            &wait,
+            wait,
             None,
             |spent, again, no_room| {
                 let how = if spent {
@@ -19112,6 +19127,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             self.takes.planned.fetch_add(1, Ordering::Relaxed);
                             self.takes.joined.fetch_add(1, Ordering::Relaxed);
                         }
+                        wait.joined();
                         return Ok(0);
                     }
                     let at = tx.leg_place().unwrap_or(0);
@@ -19147,6 +19163,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
+    /// The pause a put that states an admission retry makes between two of its passes
+    /// (`RetryPasses::after_pass`), `delay_ms` long.
+    #[cfg(all(feature = "admission-retry", feature = "listen"))]
+    fn retry_pause(delay_ms: u16) {
+        os::sleep_ms(u64::from(delay_ms));
+        // The one point between two passes a test of the simulated world can act at.
+        #[cfg(all(test, feature = "std"))]
+        crate::tests::beside_a_retry_pause();
+    }
+
     /// The faces' legs of a put that states the admission retry `retry` (`Self::put_on_faces`),
     /// passed as every engine passes them (`RetryPasses`): the first pass offers `leg` to each
     /// face the take that read `reached` found up, without waiting for room (`LinkLeg::offer_to`,
@@ -19157,41 +19183,62 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// apart, as upstream's router sends each face its own push, so a face that took the put is not
     /// offered it again and does not end the retry of one that had no room. A face that found no
     /// room on the last pass is not sent the put, `Ok`, the session open. A face that failed ends
-    /// the put with its failure.
+    /// the put with its failure, but for a drop a droppable put's queue profile tells on a face
+    /// whose place another holder has, which is that face's alone and ends no other face's retry.
+    /// Each face whose link took the offer is told to the put's `wait`,
+    /// so a drop told on a face is answered as sent where another face took the put
+    /// (`SendWait::answer`).
     #[cfg(all(feature = "admission-retry", wz_face_places, feature = "listen"))]
     fn retry_on_faces(
         &self,
         leg: &LinkLeg<'_>,
         droppable: bool,
+        wait: &SendWait,
         reached: &DroppedOn,
         retry: AdmissionRetry,
     ) -> Result<usize, FanoutError> {
         // A pass after the first offers the put only to a link that admitted it and had no room.
         let ask = core::cell::Cell::new(EgressAsk::Admission);
         let mut offer_on = |tx: LinkTxOf<'_, C, L>| match tx.alone_wire() {
-            Some(alone) => leg.offer_to(&alone.actions, ask.get()),
+            Some(alone) => {
+                let offered = leg.offer_to(&alone.actions, ask.get());
+                if offered.1 == Some(Offered::Took) {
+                    wait.answered(LegFate::Took, None, || None);
+                }
+                offered
+            }
             None => (Ok(0), None),
         };
         let mut passes = RetryPasses::of(retry);
         let mut again = None;
+        // A drop told on a face of a droppable put is that face's alone: the faces that had no
+        // room are offered the put again, and the drop answers the put once the retry ends, as
+        // sent where another face took it (`SendWait::answer`).
+        let mut told = Ok(0);
         loop {
             let mut no_room = DroppedOn::none(reached.as_of());
-            let sent = self.offer_face_legs(
+            let sent = match self.offer_face_legs(
                 droppable,
                 reached,
                 again.as_ref(),
                 &mut no_room,
                 &mut passes,
                 &mut offer_on,
-            )?;
+            ) {
+                Err(FanoutError::HeldConduit) => {
+                    told = Err(FanoutError::HeldConduit);
+                    0
+                }
+                pass => pass?,
+            };
             let Some(delay_ms) = passes.after_pass() else {
-                return Ok(sent);
+                return told.and(Ok(sent));
             };
             #[cfg(test)]
             self.takes.retry_pauses.fetch_add(1, Ordering::Relaxed);
-            os::sleep_ms(u64::from(delay_ms));
+            Self::retry_pause(delay_ms);
             let Some(core) = self.live() else {
-                return Ok(0);
+                return told.and(Ok(0));
             };
             core.0.engine.transport.links.write_owed_now(&core.0.faces);
             drop(core);
@@ -19448,12 +19495,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
             if !core.0.engine.config.groups.is_empty() {
                 #[cfg(not(wz_send_lock))]
-                return self.put_on_group_rows_held(
-                    &core.0,
-                    Self::group_put(put, leg.put.send),
-                    leg.put.reach,
-                    None,
-                );
+                return self
+                    .put_on_group_rows_held(
+                        &core.0,
+                        Self::group_put(put, leg.put.send),
+                        leg.put.reach,
+                        None,
+                    )
+                    .answer();
                 #[cfg(wz_send_lock)]
                 {
                     let groups = core.0.groups_reached(leg.put.reach);
@@ -19462,19 +19511,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     debug_assert!(send.is_some(), "a put's take holds the session's send lock");
                     drop(core);
                     let sent = self
-                        .put_on_group_rows_after_take(Self::group_put(put, leg.put.send), groups);
+                        .put_on_group_rows_after_take(Self::group_put(put, leg.put.send), groups)
+                        .answer();
                     drop(send);
                     return sent;
                 }
             }
             #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
             if again.is_none() {
-                groups = self.put_on_group_rows_held(
-                    &core.0,
-                    Self::group_put(put, leg.put.send),
-                    leg.put.reach,
-                    None,
-                );
+                groups = self
+                    .put_on_group_rows_held(
+                        &core.0,
+                        Self::group_put(put, leg.put.send),
+                        leg.put.reach,
+                        None,
+                    )
+                    .answer();
             }
             let mut no_room = DroppedOn::none(0);
             let mut outcome = Ok(0);
@@ -19510,7 +19562,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             #[cfg(test)]
             self.takes.retry_pauses.fetch_add(1, Ordering::Relaxed);
-            os::sleep_ms(u64::from(delay_ms));
+            Self::retry_pause(delay_ms);
             let Some(core) = self.live_to_send() else {
                 return groups.and(Ok(0));
             };
@@ -19728,10 +19780,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
         if !core.engine.config.groups.is_empty() {
             let group_put = Self::group_put(put, leg.put.send);
-            return self.put_on_group_rows_held(core, group_put, leg.put.reach, fan.skip);
+            return self
+                .put_on_group_rows_held(core, group_put, leg.put.reach, fan.skip)
+                .answer();
         }
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
-        let (skip, groups) = (fan.skip, fan.again.is_none());
+        let (skip, groups, wait) = (fan.skip, fan.again.is_none(), fan.wait);
         // A face owed changes of the declarations is written them first: the put may name what
         // they declare (`Self::send_on_links` passes over one still owed any).
         #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
@@ -19739,14 +19793,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let outcome = self.send_on_links(core, leg, fan, tx);
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         if groups {
-            if let sent @ Err(_) = self.put_on_group_rows_held(
+            let rows = self.put_on_group_rows_held(
                 core,
                 Self::group_put(put, leg.put.send),
                 leg.put.reach,
                 skip,
-            ) {
-                return sent;
-            }
+            );
+            // A put sent by passes answers a group's took through its wait, which reads its faces
+            // too (`SendWait::beside`); the caller's own send has its groups alone to read.
+            match wait {
+                Some(wait) => wait.beside(rows),
+                None => rows.answer(),
+            }?;
         }
         #[cfg(not(all(feature = "group", feature = "multicast-beside-unicast")))]
         let _ = put;
@@ -19778,13 +19836,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
         if !core.0.engine.config.groups.is_empty() {
             drop(core);
-            let sent =
-                self.put_on_group_rows_after_take(Self::group_put(put, leg.put.send), groups);
+            let sent = self
+                .put_on_group_rows_after_take(Self::group_put(put, leg.put.send), groups)
+                .answer();
             drop(send);
             return sent;
         }
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
-        let groups = fan.again.is_none().then_some(groups);
+        let (groups, wait) = (fan.again.is_none().then_some(groups), fan.wait);
         #[cfg(not(feature = "group"))]
         let _ = put;
         // The faces the put reaches that are up, as the take reads them; a pass after a wait for
@@ -19802,9 +19861,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let outcome = self.legs_after_take(leg, fan, &to, last);
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         if let Some(groups) = groups {
-            if let sent @ Err(_) =
-                self.put_on_group_rows_after_take(Self::group_put(put, leg.put.send), groups)
-            {
+            let rows =
+                self.put_on_group_rows_after_take(Self::group_put(put, leg.put.send), groups);
+            // As in `Self::fan_out_leg`: a group's took read through the put's wait.
+            let sent = match wait {
+                Some(wait) => wait.beside(rows),
+                None => rows.answer(),
+            };
+            if sent.is_err() {
                 drop(send);
                 return sent;
             }
@@ -20090,12 +20154,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Each group is sent the put where the put's reach takes it (`Reach::groups`), where groups
         // lie beside the links: a session whose transport is its links holds no group.
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
-        let groups = self.put_on_group_rows_held(
-            &core.0,
-            Self::group_put(put, leg.put.send),
-            leg.put.reach,
-            None,
-        );
+        let groups = self
+            .put_on_group_rows_held(
+                &core.0,
+                Self::group_put(put, leg.put.send),
+                leg.put.reach,
+                None,
+            )
+            .answer();
         drop(core);
         // What the publish came to before the leg: the groups' failure, where groups lie beside
         // the links.
@@ -20334,7 +20400,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// whoever next holds the session for a publish or a read, ahead of what that holder sends, and
     /// here at once when the session is free by now. Past the publishes of its priority the session
     /// keeps at most, or with no place for it, it is dropped on the other faces too, as a message
-    /// that finds its queue full is, and counted as the one drop it already is.
+    /// that finds its queue full is, and counted as the one drop it already is. Whether it was
+    /// kept.
     // Out of line: the copy of a dropped publish is taken only when a holder drops it.
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     #[inline(never)]
@@ -20344,13 +20411,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         payload: &[u8],
         opts: &PublishOptions<'_>,
         dropped_on: DroppedOn,
-    ) {
-        {
+    ) -> bool {
+        let kept = {
             let mut handed = self.handed();
-            if handed.keep_within(&self.handed_limits, key, payload, opts, dropped_on) {
+            let kept = handed.keep_within(&self.handed_limits, key, payload, opts, dropped_on);
+            if kept {
                 self.owed.store(true, Ordering::SeqCst);
             }
-        }
+            kept
+        };
         // The holder may have let go of the session since the publish found it held, with
         // nobody left to send what was handed.
         if let Some(mut core) = self.try_lock() {
@@ -20358,6 +20427,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.send_handed(&mut core.0);
             }
         }
+        kept
     }
 
     /// Send what was handed to the session ([`Self::hand_off`]), in the order it was handed, each
