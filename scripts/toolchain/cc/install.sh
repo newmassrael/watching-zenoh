@@ -4,6 +4,8 @@
 # binutils (as, ld and the rest) is built first and GCC after it, both configured for PREFIX and installed under the
 # work directory (DESTDIR), so the compiler finds its own assembler and linker in PREFIX/x86_64-pc-linux-gnu/bin
 # wherever the prefix lies and no path of the build is left in either. GCC builds gmp, mpfr, mpc and isl in its tree.
+# The m4 gmp's configure runs is built before both from its pinned release into the work directory, put on PATH for
+# GCC's build only, and is no part of PREFIX: a tool a build step runs is pinned as the sources are, not the machine's.
 # The compiler pins a release and nothing of how a build uses it: both are configured with the releases' defaults
 # (no default PIE, stack protector, hash style, build id or deterministic archive), and what a build needs of those
 # its own definition says (2026-12-11). What is configured is where it finds the machine's libraries (multiarch,
@@ -17,7 +19,7 @@
 # (install = "bash scripts/toolchain/cc/install.sh {prefix} {scratch}") with the same inputs, so bx's tool store
 # builds it once a machine. The C library and the kernel headers it compiles against are the machine's.
 #
-# What it needs and does not install: curl, sha256sum, tar, xz, bzip2, gzip, make, m4, python3 (to read pin.json),
+# What it needs and does not install: curl, sha256sum, tar, xz, bzip2, gzip, make, python3 (to read pin.json),
 # and a C and C++ compiler to build with (the machine's). Exit 0, or 1 naming what failed.
 set -euo pipefail
 prefix=${1:?usage: install.sh PREFIX [SCRATCH]}
@@ -26,7 +28,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 pin="$here/pin.json"
 refuse() { echo "install.sh (cc): $*" >&2; exit 1; }
 [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || refuse "the pin is for Linux x86-64; this is $(uname -s)-$(uname -m)"
-for t in curl sha256sum tar xz bzip2 gzip make m4 python3 cc c++; do
+for t in curl sha256sum tar xz bzip2 gzip make python3 cc c++; do
   command -v "$t" > /dev/null || refuse "no $t"
 done
 read_pin() { python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$pin" "$1"; }
@@ -66,27 +68,39 @@ done
 jobs=$(( mem_mb / 2048 ))
 [ "$jobs" -ge 1 ] || jobs=1
 [ "$jobs" -le "$(nproc)" ] || jobs=$(nproc)
-echo "install.sh (cc): building binutils and GCC $version with $jobs job(s), $mem_mb MB to use" >&2
+echo "install.sh (cc): building m4, binutils and GCC $version with $jobs job(s), $mem_mb MB to use" >&2
 
 dest="$work/dest"
 tree="$dest$prefix"
-# Its output goes on as it builds (a run that says nothing for long is ended as idle), and to build.log.
+# Its output goes on as it builds (a run that says nothing for long is ended as idle), and to build.log. The steps
+# are joined by && because errexit does not hold inside a pipeline whose failure is tested: a failed step ends the
+# build there, not hours later at a check that would name the wrong cause.
 set -o pipefail
 {
-  mkdir -p "$work/build-binutils"
-  cd "$work/build-binutils"
-  "$work/binutils/configure" --prefix="$prefix" --disable-nls --disable-werror --disable-gdb --disable-gdbserver \
-    --disable-sim --disable-gprofng --disable-gold MAKEINFO=true
-  make -j "$jobs" MAKEINFO=true
-  make install DESTDIR="$dest" MAKEINFO=true
-  # GCC is configured and built with the assembler and linker it will run with.
-  export PATH="$tree/bin:$PATH"
-  mkdir -p "$work/build-gcc"
-  cd "$work/build-gcc"
-  "$work/gcc/configure" --prefix="$prefix" --enable-languages=c,c++ --disable-bootstrap --disable-multilib \
-    --enable-multiarch --disable-nls --disable-werror
-  make -j "$jobs"
-  make install DESTDIR="$dest"
+  # m4 (which gmp's configure runs) is the pinned release, installed into a prefix of the work directory and put on
+  # PATH for GCC's build alone: what that build runs does not depend on whether, or which, m4 the machine has.
+  tools="$work/tools"
+  mkdir -p "$work/build-m4" &&
+    cd "$work/build-m4" &&
+    "$work/m4/configure" --prefix="$tools" --disable-nls MAKEINFO=true &&
+    make -j "$jobs" MAKEINFO=true &&
+    make install MAKEINFO=true &&
+    mkdir -p "$work/build-binutils" &&
+    cd "$work/build-binutils" &&
+    "$work/binutils/configure" --prefix="$prefix" --disable-nls --disable-werror --disable-gdb --disable-gdbserver \
+      --disable-sim --disable-gprofng --disable-gold MAKEINFO=true &&
+    make -j "$jobs" MAKEINFO=true &&
+    make install DESTDIR="$dest" MAKEINFO=true &&
+    # GCC is configured and built with the assembler and linker it will run with, and the m4 built above.
+    export PATH="$tools/bin:$tree/bin:$PATH" &&
+    { [ "$(command -v m4)" = "$tools/bin/m4" ] ||
+      refuse "the m4 GCC's build would run is '$(command -v m4)', not $tools/bin/m4"; } &&
+    mkdir -p "$work/build-gcc" &&
+    cd "$work/build-gcc" &&
+    "$work/gcc/configure" --prefix="$prefix" --enable-languages=c,c++ --disable-bootstrap --disable-multilib \
+      --enable-multiarch --disable-nls --disable-werror &&
+    make -j "$jobs" &&
+    make install DESTDIR="$dest"
 } 2>&1 | tee "$work/build.log" >&2 || refuse "its build failed (its output is above)"
 # GCC installs c++ beside g++ and no cc: cc is the one name a build calls that it does not install.
 [ -x "$tree/bin/c++" ] || refuse "GCC installed no bin/c++"

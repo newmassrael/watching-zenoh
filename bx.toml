@@ -480,7 +480,7 @@ check           = "{version}"
 prefix_link     = "~/.local/gcc/{version}"
 install         = "bash scripts/toolchain/cc/install.sh {prefix} {scratch}"
 install_inputs  = ["scripts/toolchain/cc/install.sh", "scripts/toolchain/cc/pin.json"]
-packages        = ["g++", "make", "m4", "bzip2", "xz-utils", "curl"]
+packages        = ["g++", "make", "bzip2", "xz-utils", "curl"]
 
 # THE PYTHON INTERPRETER a check unit of a Python selftest runs (`python_selftest_determinism
 # --member`, which names it by `--python`), so the unit's pass is kept under the tool's version and
