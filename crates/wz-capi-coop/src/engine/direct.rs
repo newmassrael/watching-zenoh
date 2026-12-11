@@ -12240,7 +12240,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .map(|stats| &stats.filters)
                 .filter(|filters| !filters.is_empty()),
             program_sender: self.program_sender(),
-            tells_end: state.engine.config.wire_dialect.tells_peers_of_a_close(),
         };
         let placed = state.engine.transport.place_wire(
             &mut calls,

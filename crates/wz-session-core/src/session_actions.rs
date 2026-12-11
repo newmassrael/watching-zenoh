@@ -967,11 +967,6 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// written and read as `room_once` is.
     #[cfg(feature = "alloc")]
     drops_for_room: R::Flag,
-    /// Whether an end of this link asked from outside the session machine tells its peer with a
-    /// Close ([`SessionLinkActions::set_tells_its_end`]): written by the session's owner before the
-    /// link carries anything, and read by the tell ([`SessionLinkActions::tell_link_end`]).
-    #[cfg(feature = "codec-close")]
-    tells_its_end: R::Flag,
     /// The last answer this session sent in its establishment (the acceptor's InitAck, the
     /// initiator's OpenSyn), as the bytes that went out, for `handshake-stray-message =
     /// ignore-and-replay` to send again when the peer repeats the step it answers. The bytes and
@@ -4291,8 +4286,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 chain_sender: <R::Word as crate::runtime_cell::WordCell>::new(0),
                 #[cfg(feature = "alloc")]
                 drops_for_room: <R::Flag as crate::runtime_cell::FlagCell>::new(true),
-                #[cfg(feature = "codec-close")]
-                tells_its_end: <R::Flag as crate::runtime_cell::FlagCell>::new(true),
                 #[cfg(wz_held_answer)]
                 held_answer: core::array::from_fn(|_| R::new_mutex(HeldAnswer::default())),
                 clock: clock,
@@ -17497,10 +17490,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `reason` goes behind everything staged ([`Self::send_close_with_reason`]), and no data
     /// frame opens on the link after it (its send gate closes, as the machine's `release_link`
     /// closes it). The link writes it as it writes what it owes; whoever ends the link drains it
-    /// ([`Self::end_link`] for this link alone). A link set to say nothing at its end
-    /// ([`Self::set_tells_its_end`]) is handed no Close, and what is staged leaves all the same. A
-    /// link whose gate is closed already was told, by this or by the machine's own close, or was
-    /// lost: it is told nothing again.
+    /// ([`Self::end_link`] for this link alone). A link whose session says nothing at its end
+    /// ([`TxQueueConf::tells_its_end`]) is handed no Close, and what is staged leaves all the
+    /// same. A link whose gate is closed already was told, by this or by the machine's own close,
+    /// or was lost: it is told nothing again.
     // Out of line: a tell, a close's turn and an end each reach it, and one copy serves them.
     #[inline(never)]
     pub fn tell_link_end(&self, reason: CloseReason) {
@@ -17512,27 +17505,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "transport-batching")]
         self.flush_open_batch();
         #[cfg(feature = "codec-close")]
-        if crate::runtime_cell::FlagCell::load(&self.tells_its_end, Ordering::Relaxed) {
+        if self.params.tx_queue.tells_its_end {
             self.write_close_on_this_link(reason as u8);
         }
         #[cfg(not(feature = "codec-close"))]
         let _ = reason;
         self.link.tx.transport_available.close();
-    }
-
-    /// Have an end of this link asked from outside the session machine ([`Self::tell_link_end`],
-    /// [`Self::end_link`]) tell its peer with a Close (`true`, as a link starts), or say nothing
-    /// (`false`) and leave the peer to read the end of its stream behind everything the link held,
-    /// as zenoh-pico's close writes nothing on its transport
-    /// (`vendor/zenoh-pico/src/session/utils.c` @ `z_result_t _z_session_close(_z_session_t *zn) {`).
-    /// Either way what the link holds is written before its stream ends. The machine's own closes
-    /// (a lease's expiry among them) are not this setting's. A build that writes no Close says
-    /// nothing whatever is set.
-    pub fn set_tells_its_end(&self, tells: bool) {
-        #[cfg(feature = "codec-close")]
-        crate::runtime_cell::FlagCell::store(&self.tells_its_end, tells, Ordering::Relaxed);
-        #[cfg(not(feature = "codec-close"))]
-        let _ = tells;
     }
 
     /// End this link from outside the session machine as the machine's own close ends it: the

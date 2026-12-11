@@ -682,6 +682,15 @@ pub struct TxQueueConf {
     /// `NetworkBodyRef::ResponseFinal(msg) => msg.ext_qos.get_congestion_control(),`). The
     /// profile's, not a key of a zenoh configuration.
     pub finals_block: bool,
+    /// Whether an end of a link asked from outside the session machine
+    /// (`SessionLinkActions::tell_link_end`) tells its peer with a Close (`true`, zenoh's), or
+    /// says nothing and leaves the peer to read the end of the stream behind everything the link
+    /// held (`false`), as zenoh-pico's close writes nothing on its transport
+    /// (`vendor/zenoh-pico/src/session/utils.c` @ `z_result_t _z_session_close(_z_session_t *zn) {`).
+    /// What the link holds is written before its stream ends either way, and the machine's own
+    /// closes (a lease's expiry among them) are not this setting's. The wire dialect's, not a key
+    /// of a zenoh configuration: an engine that holds a dialect sets it from it once, at its open.
+    pub tells_its_end: bool,
 }
 
 /// What a droppable message does when the conduit it would be staged on is held by another
@@ -796,6 +805,7 @@ impl TxQueueConf {
             fragment_credit: true,
             replies_with_final: true,
             finals_block: false,
+            tells_its_end: true,
         }
     }
 
@@ -848,6 +858,8 @@ impl TxQueueConf {
             fragment_credit: policy.tx_fragment_credit(),
             replies_with_final: policy.query_replies_with_final(),
             finals_block: true,
+            // Whether its end says so is the wire dialect's, which the queue's engine sets.
+            tells_its_end: true,
         }
     }
 
@@ -1484,6 +1496,16 @@ mod no_progress_tests {
                 "zenoh's queue under {value:?}"
             );
         }
+    }
+
+    /// Every queue tells the peer of a link's end with a Close until the engine that holds a wire
+    /// dialect says otherwise: the queue is not the dialect, and an engine whose dialect is zenoh's
+    /// may run pico's queue. Turned red by a queue whose constructor decides the tell.
+    #[test]
+    fn every_queue_tells_the_peer_of_a_links_end_until_its_engine_says_otherwise() {
+        assert!(TxQueueConf::upstream().tells_its_end);
+        assert!(zenoh_queue().tells_its_end);
+        assert!(pico_queue().tells_its_end);
     }
 
     /// zenoh's queue holds a query's replies for its `Final` whatever the snapshot says; pico's

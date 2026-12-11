@@ -466,6 +466,25 @@ fn bundle() -> (
     (actions, link)
 }
 
+/// [`bundle`] whose session tells the peer of each link's end with a Close where `tells` says so
+/// (`TxQueueConf::tells_its_end`): zenoh's with `true`, zenoh-pico's with `false`.
+#[cfg(feature = "codec-close")]
+fn bundle_telling_its_end(
+    tells: bool,
+) -> (
+    Arc<SessionLinkActions<PlainRuntime, StillClock>>,
+    Arc<CountingLink>,
+) {
+    let link = Arc::new(CountingLink::default());
+    let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+    let mut params = params();
+    params.tx_queue.tells_its_end = tells;
+    let actions =
+        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+            .expect("the heap has room");
+    (actions, link)
+}
+
 /// [`bundle`] over a link that reads the handshake's region extensions where `reads` says so
 /// (`LinkRxConf::handshake_regions`): zenoh's link with `true`, pico's under the
 /// `handshake-regions` policy off with `false`.
@@ -1609,11 +1628,11 @@ fn a_link_is_told_it_ends_once_and_only_while_it_takes_sends() {
     );
 }
 
-/// A link set to say nothing at its end (`SessionLinkActions::set_tells_its_end`) is handed no
+/// A link whose session says nothing at its end (`TxQueueConf::tells_its_end`) is handed no
 /// Close when it is told it ends, nor by the end that drains it after, and its send gate closes
 /// all the same, so no data frame opens on it behind the end. The CONTROL is a link left as it
-/// starts, which is handed its Close. Turned red by a tell that hands a Close whatever the link
-/// was set to (`SessionLinkActions::tell_link_end`), or one that leaves an untold link's gate
+/// starts, which is handed its Close. Turned red by a tell that hands a Close whatever its
+/// session says (`SessionLinkActions::tell_link_end`), or one that leaves an untold link's gate
 /// open.
 #[cfg(feature = "codec-close")]
 #[test]
@@ -1627,8 +1646,7 @@ fn a_link_set_to_say_nothing_at_its_end_is_handed_no_close() {
         "CONTROL: a link as it starts is told with a Close"
     );
 
-    let (untold, link) = bundle();
-    untold.set_tells_its_end(false);
+    let (untold, link) = bundle_telling_its_end(false);
     untold.enter_established();
     untold.tell_link_end(crate::close_reason::CloseReason::Generic);
     assert_eq!(closes_written(&link), 0, "an untold end hands no Close");
@@ -4986,7 +5004,7 @@ mod lent_control_order {
     }
 
     /// What a session staged in its window leaves ahead of an end that says nothing
-    /// (`SessionLinkActions::set_tells_its_end`) as it leaves ahead of a told end's Close: the
+    /// (`TxQueueConf::tells_its_end`) as it leaves ahead of a told end's Close: the
     /// tell writes the open batch to the link before the send gate closes, so the drain that ends
     /// the link carries it. The CONTROL is the put staged in the link's one slot. Turned red by an
     /// untold end that closes the gate over an open batch, whose data no later turn writes
@@ -4999,10 +5017,11 @@ mod lent_control_order {
             sent: Mutex::new(Vec::new()),
         });
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let mut params = params();
+        params.tx_queue.tells_its_end = false;
         let actions =
-            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
                 .expect("the heap has room");
-        actions.set_tells_its_end(false);
         actions.enter_established();
         assert_eq!(actions.batch_start(), Ok(()));
         let key = crate::named_key::NamedKey::literal("home/order").expect("a key");

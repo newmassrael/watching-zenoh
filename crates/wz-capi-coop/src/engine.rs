@@ -10321,9 +10321,6 @@ struct LinkMaking<'a, Abi: EngineCallbacks> {
     /// The name of every send of a session its program drives (`Session::program_sender`),
     /// which each of its links makes its own sends under from its making; `None` in any other.
     program_sender: Option<u64>,
-    /// Whether the session's close tells the peer of each link with a Close, as its dialect says
-    /// ([`WireDialect::tells_peers_of_a_close`]): each link's actions are set so from its making.
-    tells_end: bool,
 }
 
 impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
@@ -10362,9 +10359,6 @@ impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
         if let Some(namespace) = self.namespace {
             actions.set_namespace(namespace.clone());
         }
-        // Whether the end the close asks of the link says so with a Close is the dialect's; the
-        // link writes what it holds before its stream ends either way.
-        actions.set_tells_its_end(self.tells_end);
         // The keys a payload is counted under are the link's before it sends anything, as
         // upstream's face counts under its node's filters from its making. A build that counts
         // refuses no list.
@@ -13470,8 +13464,8 @@ trait Ending<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// End every face's link, whatever it is doing: each writes what it holds before its stream
     /// ends, its close drained side by side with the others' on the session's clock and its
     /// stack's waits, and an established peer is told with a Close where the session's dialect
-    /// says so ([`WireDialect::tells_peers_of_a_close`], set on each link at its making). The
-    /// dial role's face stays, with no link and no redial; the others go.
+    /// says so ([`WireDialect::tells_peers_of_a_close`], kept in each link's queue from the
+    /// open). The dial role's face stays, with no link and no redial; the others go.
     fn end_links(&mut self)
     where
         C: Clone;
@@ -14575,13 +14569,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             link_settings,
         } = input;
         // What goes to the transport and the judge apart from the config the engine keeps.
-        #[cfg(any(
-            feature = "auth-usrpwd",
-            feature = "auth-pubkey",
-            feature = "handshake-offer",
-            feature = "sample-verdict"
-        ))]
         let mut config = config;
+        // Whether a link's end tells its peer with a Close is the session's wire dialect's: set once
+        // where each link's session reads it (`TxQueueConf::tells_its_end`).
+        config.tx_queue.tells_its_end = config.wire_dialect.tells_peers_of_a_close();
         #[cfg(feature = "handshake-offer")]
         let handshake_offer = config.handshake_offer.take().unwrap_or_default();
         // A session that is no node keeps no south apart, the preset that announces nothing.
