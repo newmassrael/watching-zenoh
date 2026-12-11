@@ -1305,6 +1305,42 @@ fn a_callers_declaration_of_the_whole_key_is_the_filtered_entitys_own() {
     });
 }
 
+/// A filtered request is refused at its key before its filter: a key past a row of the session
+/// is the key's refusal even where the filter is one this build keeps no row of, which a key the
+/// session holds meets next, by name, with nothing declared. A build whose filters keep the peers
+/// declares that filter instead.
+///
+/// # Control
+///
+/// The filter's build read before the key reds the first match with the filter's refusal.
+#[test]
+fn a_filtered_requests_key_is_refused_before_its_unbuilt_filter() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let local = |keyexpr| FilteredRequest {
+            destination: Locality::SessionLocal,
+            ..publisher_request(keyexpr, None)
+        };
+        let too_long = "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES + 1);
+        assert_eq!(
+            engine.declare_filtered(local(&too_long)).err(),
+            Some(DeclareRefusal::Key(Refusal::KeyTooLong))
+        );
+        let held = engine.declare_filtered(local("demo/pub/local"));
+        if wz_session_core::session_tables::WRITE_FILTERS_KEEP_PEERS {
+            assert!(
+                held.is_ok(),
+                "a build whose filters keep the peers declares it"
+            );
+        } else {
+            assert_eq!(held.err(), Some(DeclareRefusal::Entity(Refusal::NotBuilt)));
+            assert!(engine.keyexpr_declarations().is_empty(), "nothing declared");
+        }
+    });
+}
+
 /// A refused filtered request holds nothing and leaves nothing declared, and says which step
 /// refused it: a key past a row of the session and a closed session at the key; no id left at the
 /// id, its key's declaration given back; a table at its bound at the filter, likewise. A
