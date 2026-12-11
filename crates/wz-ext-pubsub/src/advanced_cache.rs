@@ -1020,7 +1020,7 @@ fn parse_sn_range(val: &str) -> (Option<u32>, Option<u32>) {
 // Out of line, so every value an answer reads shares this one body of the integer reader.
 #[inline(never)]
 fn selector_u32(text: &str) -> Option<u32> {
-    text.parse().ok()
+    wz_session_core::integer_text::read_u32(text)
 }
 
 /// Whether a ring sample's `source_sn` satisfies the parsed `_sn` range.

@@ -447,15 +447,30 @@ pub struct HelloSummary<'a> {
 }
 
 impl<'a> TableHello<'a> {
-    /// The Hello read, its locators written into `views` in wire order as views of the bytes the
-    /// table keeps: each at most the `MAX_LOCATOR_LEN` the build's runtime limits state, as many
-    /// as `views` holds, and each other one skipped, never cut short, and counted. `None` for
-    /// bytes that no longer read as the Hello the window took, which a table never holds.
+    /// The Hello read ([`Self::read_each`]), the locators it lends written into `views`, as many
+    /// as they hold.
+    pub fn read(self, views: &mut [&'a str]) -> Option<HelloSummary<'a>> {
+        self.read_each(views.len(), &mut |at, text| {
+            if let Some(view) = views.get_mut(at) {
+                *view = text;
+            }
+        })
+    }
+
+    /// The Hello read, its locators handed to `lend` in wire order, each with how many were handed
+    /// before it, as views of the bytes the table keeps: each at most the `MAX_LOCATOR_LEN` the
+    /// build's runtime limits state, `most` of them, and each other one skipped, never cut short,
+    /// and counted. `None` for bytes that no longer read as the Hello the window took, which a
+    /// table never holds.
     ///
     /// Out of line: every reader of a recorded Hello (a delivery, an open dialling the node it
     /// found) calls the one read.
     #[inline(never)]
-    pub fn read(self, views: &mut [&'a str]) -> Option<HelloSummary<'a>> {
+    pub fn read_each(
+        self,
+        most: usize,
+        lend: &mut dyn FnMut(usize, &'a str),
+    ) -> Option<HelloSummary<'a>> {
         let hello = read_hello(self.bytes, self.chains, self.rules)?.body;
         // Lent, not checked again: `stage` took the Hello only when its zid names a node.
         let zid: &'a [u8] = hello.zid.into_inner().as_slice();
@@ -465,12 +480,11 @@ impl<'a> TableHello<'a> {
         if let Some(list) = hello.locators.as_option() {
             for entry in list.inner().iter() {
                 let text: &'a str = entry.locator.into_inner().as_str();
-                match views.get_mut(kept) {
-                    Some(view) if locator_len.admits(text.len()) => {
-                        *view = text;
-                        kept = kept.saturating_add(1);
-                    }
-                    _ => skipped = skipped.saturating_add(1),
+                if kept < most && locator_len.admits(text.len()) {
+                    lend(kept, text);
+                    kept = kept.saturating_add(1);
+                } else {
+                    skipped = skipped.saturating_add(1);
                 }
             }
         }

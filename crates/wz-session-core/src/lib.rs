@@ -427,6 +427,9 @@ pub mod text_out;
 // address, each as `core::net`'s `FromStr` reads it, for every reader of a locator, a scouting
 // group and an interface's address. Unconditional, no_std and no_alloc.
 pub mod address_text;
+// The one reader of a decimal integer's text, of every width, over the digits `address_text`
+// reads. Unconditional, no_std and no_alloc.
+pub mod integer_text;
 
 // Fixed-memory step S9a — the id-keyed tables a PEER writes (its keyexpr
 // aliases, the subscribers, queryables and tokens it declares to us), as ONE

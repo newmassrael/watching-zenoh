@@ -325,21 +325,18 @@ impl Lookup {
         let Some(hello) = unsafe { self.record.as_ref() }.hello() else {
             return 0;
         };
-        let mut views = [""; caps::SCOUT_HELLO_LOCATORS];
-        let Some(summary) = hello.read(&mut views) else {
+        let reading = self.reading;
+        let mut written = 0usize;
+        let Some(summary) = hello.read_each(caps::SCOUT_HELLO_LOCATORS, &mut |_, text| {
+            let mut kept = LocatorText::new();
+            if write(reading(text, &mut kept)) {
+                written = written.saturating_add(1);
+            }
+        }) else {
             return 0;
         };
         self.found = zid_from_wire(summary.zid);
-        let reading = self.reading;
-        views
-            .get(..summary.kept)
-            .unwrap_or_default()
-            .iter()
-            .filter(|text| {
-                let mut kept = LocatorText::new();
-                write(reading(text, &mut kept))
-            })
-            .count()
+        written
     }
 
     /// When the look under way ends unanswered, on the session's clock in microseconds: the
