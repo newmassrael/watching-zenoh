@@ -785,11 +785,12 @@ id = "S1-4"
 title = "one bound of the dues: the engine's bounds over the core's due words the core's alone"
 design = "docs/size/steps/s1-link-life-owner.md"
 section = "7"
-status = "not-started"
+status = "branch"
+branch = "sz-dleft-1210"
 families = ["lease"]
 cases = ["*"]
 owner = "sz-dleft-1210"
-estimate = [300, 600]
+estimate = [150, 300]
 
 [[step]]
 id = "S2-0"
@@ -1137,7 +1138,8 @@ id = "irb-R1"
 title = "one unit for the driver's waits, the one conversion at the call that waits"
 design = "docs/size/readings/inlined-runtime-bytes.md"
 section = "6"
-status = "not-started"
+status = "branch"
+branch = "sz-dleft-1210"
 families = ["tasks", "read-turn", "platform"]
 cases = ["*"]
 owner = "sz-dleft-1210"

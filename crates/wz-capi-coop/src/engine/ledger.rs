@@ -182,7 +182,7 @@ impl Ledger {
 
     /// Whether the bookkeeping is owed whatever the time and the counts (`Self::owe`, or no
     /// service yet): what the session's due word reads beside the due time
-    /// (`Timing::quiet_due_ms`).
+    /// (`Timing::quiet_due_us`).
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     #[inline]
     pub(super) fn owed(&self) -> bool {

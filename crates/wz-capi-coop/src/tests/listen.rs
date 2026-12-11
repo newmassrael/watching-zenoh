@@ -260,7 +260,7 @@ fn an_idle_listener_waits_on_its_port_and_its_links_together() {
             !waits.is_empty()
                 && waits
                     .iter()
-                    .all(|wait| wait.inputs >= 2 && wait.bound_ms == IDLE_MS),
+                    .all(|wait| wait.inputs >= 2 && wait.bound_us == u64::from(IDLE_MS) * 1_000),
             "an idle listener's read waits on its port and its link at once: {waits:?}"
         );
     });
@@ -1978,6 +1978,90 @@ fn an_established_faces_row_holds_its_links_due() {
     });
 }
 
+/// The session keeps one bound over every due its reads wait for: an established link's lease and
+/// keep-alive due, which its row's word holds, lies under the bound of the rows' entries, so a wait
+/// that reads the bound alone ends no later than the link asks. CONTROL: the listener holds an
+/// established face whose word holds a due. Turned red by a link's word lent a bound of its own
+/// (`DueLend` given any bound but the rows' `RowsTimers`), which the rows' bound then stands
+/// past. Run under each seed of `SEEDS`.
+#[test]
+fn the_rows_bound_stands_under_each_links_due() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, _client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
+        let (bound_us, dues_us) = listener.rows_bound_and_link_dues_us();
+        assert!(
+            dues_us.iter().any(|due_us| *due_us != u64::MAX),
+            "CONTROL: an established link's due, {dues_us:?}"
+        );
+        for due_us in dues_us {
+            assert!(
+                bound_us <= due_us,
+                "the rows' bound {bound_us} stands past a link's due {due_us}"
+            );
+        }
+    });
+}
+
+/// A link's due word is lent with the one bound a wait reads, the rows': the lend's first write
+/// lowers it to be read at once, so a wait that reads the bound alone wakes for a link's due as
+/// for a row's entry. CONTROL: a walk of the rows left the bound at a due. Turned red by a link's
+/// word lent a bound of its own (`Session::due_bound` answering any bound but `RowsTimers`),
+/// which the rows' bound then never hears of. Run under each seed of `SEEDS`.
+#[test]
+fn a_lent_link_word_lowers_the_rows_bound() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, _client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
+        let (walked, lent) = listener.rows_bound_around_a_lend();
+        assert_ne!(
+            walked,
+            wz_session_core::due_word::DUE_READ_ANEW,
+            "CONTROL: the walk left the bound at a due"
+        );
+        assert_eq!(
+            lent,
+            wz_session_core::due_word::DUE_READ_ANEW,
+            "the lend lowered the bound a wait reads"
+        );
+    });
+}
+
+/// The session's own due, which every hold leaves in a word the read task reads with no take of
+/// the lock, reads back as the instant it was left at, to the microsecond: a wait on the kept set
+/// that the word bounds ends at the due and not up to a millisecond short of it, which would cost
+/// a pass that finds nothing owed. The due is a periodic job's, on whole milliseconds of the
+/// clock, and the session opened 300 us past one, so the job's time lies off a millisecond of
+/// the epoch the word counts from (the CONTROL), with no look owed at once. Turned red by a word
+/// that holds the due in whole milliseconds of that epoch (`Timing::quiet_due_us` rounding to
+/// them). Run under each seed of `SEEDS`.
+#[cfg(feature = "ticker")]
+#[test]
+fn the_sessions_own_due_reads_back_to_the_microsecond() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        sim.advance_us(300);
+        let (listener, _client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
+        let id = listener
+            .start_ticker(50, wz_capi_port::Tick::shared(|| true))
+            .expect("the engine runs periodic jobs");
+        let (left_us, read_us, epoch_us) = listener.session_due_left_and_read_us();
+        assert_ne!(left_us, u64::MAX, "CONTROL: the session is due by time");
+        assert_ne!(
+            left_us.saturating_sub(epoch_us) % 1_000,
+            0,
+            "CONTROL: the due lies off a millisecond of the epoch ({epoch_us} us)"
+        );
+        assert!(read_us.is_some(), "CONTROL: no look is owed at once");
+        assert_eq!(
+            read_us,
+            Some(left_us),
+            "the word reads back the due the hold left"
+        );
+        listener.stop_ticker(id);
+    });
+}
+
 /// The face table is one table: the session's record of each face lies in that face's own place
 /// of the session's face table, and no table of records is kept apart. CONTROL: the dial role's record and the
 /// client's face's are held. Turned red by a face table that keeps its records apart from the rows
@@ -2222,7 +2306,7 @@ fn a_departed_face_kept_for_its_tokens_holds_nothing_of_its_link() {
 /// A peer's declaration a step with no look reads is served by the session's own entry at the end
 /// of that step's pass, at the clock the declaration came at, with no look at the face: the
 /// declaration moves a count the bookkeeping follows, which the session's due word reads as owed
-/// now (`Timing::quiet_due_ms`), and the pass's end reads the word (`Session::end_pass`). The
+/// now (`Timing::quiet_due_us`), and the pass's end reads the word (`Session::end_pass`). The
 /// client declares a subscriber while the listener is quiet, which lands in the listener's link at
 /// once. CONTROL: the read's quiet pass waited and its wait came back at the declaration. Turned
 /// red by an end of the pass that serves the session only where it hands the buffer back

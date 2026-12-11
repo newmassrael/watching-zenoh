@@ -174,7 +174,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         self.ask_dials_at_step();
         self.read_within(0)?;
-        let ms = self.driven_waits(most_ms, |wait| waits.push(handle_of(wait)))?;
+        let ms = self.driven_waits(super::step_bound_us(most_ms), |wait| {
+            waits.push(handle_of(wait));
+        })?;
         if let Some(wake) = wake.map(handle_of) {
             if ms > 0 && !waits.contains(&wake) {
                 waits.push(wake);

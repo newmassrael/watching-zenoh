@@ -24,8 +24,9 @@
 //! wait reads the words anew, all of them once, only after one of them was written.
 //!
 //! What the word's value holds: none while no duty is armed ([`NO_DUE`] to a reader), to be read
-//! anew at the next step, being read by the timers, or the first instant, in milliseconds on the
-//! session's clock, either deadline is to be judged.
+//! anew at the next step, being read by the timers, or the first instant either deadline is to be
+//! judged, on the session's clock in the unit of the word's writer: a link's milliseconds, or
+//! what the holder of a word of its own ([`hold_own`]) counts in.
 
 use core::ptr::NonNull;
 use core::sync::atomic::Ordering;
@@ -46,7 +47,7 @@ pub const DUE_READING: u64 = VALUE - 1;
 const MARK_SHIFT: u32 = 48;
 /// The mark of a word no table lends: its holder's alone, so every write of the holder's holds.
 const OWN_MARK: u64 = 0;
-/// The bits of a word's value: milliseconds for 8,900 years and more.
+/// The bits of a word's value: milliseconds for 8,900 years and more, microseconds for nine.
 const VALUE: u64 = (1 << MARK_SHIFT) - 1;
 /// The value of a word with no due.
 const NONE: u64 = VALUE;
@@ -63,9 +64,9 @@ const fn next_mark(word: u64) -> u64 {
     mark_of(word).wrapping_add(1 << MARK_SHIFT)
 }
 
-/// When a wait over `word`, a row's lent due, is to end, in milliseconds on the session's
-/// clock: at once where the due is to be read (re-armed, or being read), never ([`NO_DUE`]) where
-/// none is.
+/// When a wait over `word`, a row's lent due, is to end, on the session's clock in the word's
+/// unit (a link's milliseconds): at once where the due is to be read (re-armed, or being read),
+/// never ([`NO_DUE`]) where none is.
 #[inline]
 pub fn wait_due_ms<W: WordCell>(word: &W) -> u64 {
     match word.load(Ordering::Acquire) & VALUE {
@@ -90,12 +91,13 @@ pub fn end_lend<W: WordCell>(word: &W) {
     }
 }
 
-/// Hold `due_ms` in `word`, a word its holder alone writes and lends to no link (a session's own
-/// due), in the one form a lent word holds a link's due and read as one is ([`wait_due_ms`]):
+/// Hold `due` in `word`, a word its holder alone writes and lends to no link (a session's own
+/// due), in the one form a lent word holds a link's due and read as one is ([`wait_due_ms`]),
+/// in the unit the holder counts in, which no link's write mixes with:
 /// [`DUE_READ_ANEW`] to be looked at at once, [`NO_DUE`] or any instant past the word's for none.
 #[inline]
-pub fn hold_own<W: WordCell>(word: &W, due_ms: u64) {
-    word.store(due_ms.min(NONE), Ordering::Release);
+pub fn hold_own<W: WordCell>(word: &W, due: u64) {
+    word.store(due.min(NONE), Ordering::Release);
 }
 
 /// A word a table that outlives a link lends it for its due, and the bound the table waits on

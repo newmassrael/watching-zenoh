@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Read and hold the session's dues in microseconds through one clock.
+'''
+changes = '''
+- test(wz-capi-coop): Hold the rows' bound under each link's due.
+- test(wz-capi-coop): Have a link's lend lower the bound a wait reads.
+- refactor(wz-capi-coop): One bound over the rows' dues and link words.
+- docs(size): Put S1-4a on the branch and S1-4b into R1b.
+- test(wz-runtime-coop): End a read's sleep at the face's own microsecond.
+- refactor(wz-runtime-coop): Ask the links' waits in microseconds.
+- test(wz-runtime-zephyr): State the waits' test bounds in microseconds.
+- docs(size): Put irb-R1a on the branch, render the view.
+- test(wz-capi-coop): End a read's wait at a get's deadline to the us.
+- test(wz-capi-coop): Let a get's test move the sim clock by microseconds.
+- refactor(wz-capi-coop): Read the session's dues to the microsecond.
+- docs(size): Put irb-R1b's first part on the branch.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''

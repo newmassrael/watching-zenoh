@@ -28,12 +28,12 @@ use wz_session_core::link_settings::LinkCarrier;
 
 use crate::group_transport::EitherGroup;
 use crate::link_cells::{CellRef, CountKind};
-#[cfg(feature = "link-settings")]
-use crate::session_drive::StackWake;
 use crate::session_drive::{
     CloseTurn, Dialled, DynLink, DynSink, LinkListener, LinkWait, LinkWaits, Locator, OpenedLink,
     PendingDial, PortOpen, SessionDatagramLink, SessionLinks, SessionWake, SharedPump, WaitOn,
 };
+#[cfg(feature = "link-settings")]
+use crate::session_drive::{StackWake, LOOK_US};
 use crate::stream_link::DialPeer;
 use wz_session_core::transport_refusal::LinkOpenError;
 
@@ -228,12 +228,12 @@ impl<V: LinkWaits, W: LinkWaits> BothWaits<V, W> {
     }
 
     /// Park on the system's entries of `on`, those past `split`, and the wake the program's links
-    /// wake, for at most `timeout_ms`. A set that does not name the wake lends it the place of the
+    /// wake, for at most `timeout_us`. A set that does not name the wake lends it the place of the
     /// last of the program's entries while it parks, which takes it back after.
-    fn park(&self, on: &mut [LinkWait], split: usize, timeout_ms: u32) {
+    fn park(&self, on: &mut [LinkWait], split: usize, timeout_us: u64) {
         let Some(wake) = self.wake.as_ref().filter(|wake| wake.chained) else {
             if let Some(system) = on.get(split..) {
-                self.system.wait(system, timeout_ms.min(1));
+                self.system.wait(system, timeout_us.min(LOOK_US));
             }
             return;
         };
@@ -243,7 +243,7 @@ impl<V: LinkWaits, W: LinkWaits> BothWaits<V, W> {
             .is_some_and(|system| system.contains(&named))
         {
             if let Some(system) = on.get(split..) {
-                self.system.wait(system, timeout_ms);
+                self.system.wait(system, timeout_us);
             }
             return;
         }
@@ -254,7 +254,7 @@ impl<V: LinkWaits, W: LinkWaits> BothWaits<V, W> {
             return;
         };
         if let Some(parked) = on.get(at..) {
-            self.system.wait(parked, timeout_ms);
+            self.system.wait(parked, timeout_us);
         }
         if let Some(slot) = on.get_mut(at) {
             *slot = lent;
@@ -265,10 +265,10 @@ impl<V: LinkWaits, W: LinkWaits> BothWaits<V, W> {
     /// the rest the system's: the program's are asked first, and the wait parks only when none has
     /// what it waits for. Found ready: every entry of the program's, as the program's own waits
     /// answer them, and the system's a look after the wait finds ready, moved to follow them.
-    fn wait_sorted(&self, on: &mut [LinkWait], split: usize, timeout_ms: u32) -> usize {
+    fn wait_sorted(&self, on: &mut [LinkWait], split: usize, timeout_us: u64) -> usize {
         let ready = self.program.any_ready(on.get(..split).unwrap_or_default());
         if !ready {
-            self.park(on, split, timeout_ms);
+            self.park(on, split, timeout_us);
         }
         let found = on
             .get_mut(split..)
@@ -279,33 +279,33 @@ impl<V: LinkWaits, W: LinkWaits> BothWaits<V, W> {
 
 #[cfg(feature = "link-settings")]
 impl<V: LinkWaits, W: LinkWaits> LinkWaits for BothWaits<V, W> {
-    fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
+    fn wait(&self, on: &[LinkWait], timeout_us: u64) {
         let program = on.iter().filter(|wait| is_program(wait)).count();
         if program == 0 {
-            self.system.wait(on, timeout_ms);
+            self.system.wait(on, timeout_us);
         } else if program == on.len() {
-            self.program.wait(on, timeout_ms);
+            self.program.wait(on, timeout_us);
         } else {
             let mut set = [LinkWait::input(WaitOn::Wake(0)); BOTH_WAIT_SET];
             match set.get_mut(..on.len()) {
                 Some(copy) => {
                     copy.copy_from_slice(on);
                     let split = program_first(copy);
-                    let _ = self.wait_sorted(copy, split, timeout_ms);
+                    let _ = self.wait_sorted(copy, split, timeout_us);
                 }
-                None => self.system.wait(on, timeout_ms.min(1)),
+                None => self.system.wait(on, timeout_us.min(LOOK_US)),
             }
         }
     }
 
-    fn wait_ready(&self, on: &mut [LinkWait], timeout_ms: u32) -> usize {
+    fn wait_ready(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
         let split = program_first(on);
         if split == 0 {
-            self.system.wait_ready(on, timeout_ms)
+            self.system.wait_ready(on, timeout_us)
         } else if split == on.len() {
-            self.program.wait_ready(on, timeout_ms)
+            self.program.wait_ready(on, timeout_us)
         } else {
-            self.wait_sorted(on, split, timeout_ms)
+            self.wait_sorted(on, split, timeout_us)
         }
     }
 
@@ -542,12 +542,12 @@ macro_rules! on_waits {
 }
 
 impl<V: LinkWaits, W: LinkWaits> LinkWaits for EitherWaits<V, W> {
-    fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
-        on_waits!(self, waits => waits.wait(on, timeout_ms))
+    fn wait(&self, on: &[LinkWait], timeout_us: u64) {
+        on_waits!(self, waits => waits.wait(on, timeout_us))
     }
 
-    fn wait_ready(&self, on: &mut [LinkWait], timeout_ms: u32) -> usize {
-        on_waits!(self, waits => waits.wait_ready(on, timeout_ms))
+    fn wait_ready(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
+        on_waits!(self, waits => waits.wait_ready(on, timeout_us))
     }
 
     // The chosen stack's, or for both the stack the link is of: a side that registers nothing
@@ -1146,7 +1146,7 @@ mod tests {
     impl LinkWaits for Registers {
         type Wake = crate::session_drive::StackWake;
 
-        fn wait(&self, _on: &[LinkWait], _timeout_ms: u32) {}
+        fn wait(&self, _on: &[LinkWait], _timeout_us: u64) {}
         fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
             true
         }
@@ -1197,7 +1197,7 @@ mod tests {
     impl LinkWaits for Keeps {
         type Wake = crate::session_drive::StackWake;
 
-        fn wait(&self, _on: &[LinkWait], _timeout_ms: u32) {}
+        fn wait(&self, _on: &[LinkWait], _timeout_us: u64) {}
         fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
             true
         }
@@ -1289,7 +1289,7 @@ mod tests {
     impl LinkWaits for MakesSets {
         type Wake = crate::session_drive::StackWake;
 
-        fn wait(&self, _on: &[LinkWait], _timeout_ms: u32) {}
+        fn wait(&self, _on: &[LinkWait], _timeout_us: u64) {}
         fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
             true
         }
@@ -1324,7 +1324,7 @@ mod tests {
     impl<const ROOM: bool> LinkWaits for Room<ROOM> {
         type Wake = crate::session_drive::StackWake;
 
-        fn wait(&self, _on: &[LinkWait], _timeout_ms: u32) {}
+        fn wait(&self, _on: &[LinkWait], _timeout_us: u64) {}
         fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
             ROOM
         }
@@ -1743,7 +1743,7 @@ mod tests {
         const PROGRAM: WaitOn = WaitOn::AppLink(5);
 
         /// Every wait asked of a stack's waits, with its time.
-        type Told = Vec<(Vec<LinkWait>, u32)>;
+        type Told = Vec<(Vec<LinkWait>, u64)>;
 
         /// How many times a wake of [`Kept`]'s was woken.
         #[derive(Default)]
@@ -1781,8 +1781,8 @@ mod tests {
         impl LinkWaits for Kept {
             type Wake = StackWake;
 
-            fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
-                self.told.lock().unwrap().push((on.to_vec(), timeout_ms));
+            fn wait(&self, on: &[LinkWait], timeout_us: u64) {
+                self.told.lock().unwrap().push((on.to_vec(), timeout_us));
             }
             fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
                 self.ready
@@ -1836,7 +1836,7 @@ mod tests {
                 "the program's links wake the system's wake"
             );
             let mut on = [LinkWait::input(SOCKET), LinkWait::input(PROGRAM)];
-            assert_eq!(waits.wait_ready(&mut on, 500), 2);
+            assert_eq!(waits.wait_ready(&mut on, 500_000), 2);
             assert_eq!(
                 on,
                 [LinkWait::input(PROGRAM), LinkWait::input(SOCKET)],
@@ -1845,7 +1845,10 @@ mod tests {
             assert_eq!(
                 system.told(),
                 vec![
-                    (vec![LinkWait::input(WAKE), LinkWait::input(SOCKET)], 500),
+                    (
+                        vec![LinkWait::input(WAKE), LinkWait::input(SOCKET)],
+                        500_000
+                    ),
                     (vec![LinkWait::input(SOCKET)], 0),
                 ]
             );
@@ -1903,7 +1906,7 @@ mod tests {
             };
             let waits = BothWaits::new(system.clone(), program);
             let mut on = [LinkWait::input(SOCKET), LinkWait::input(PROGRAM)];
-            assert_eq!(waits.wait_ready(&mut on, 500), 2);
+            assert_eq!(waits.wait_ready(&mut on, 500_000), 2);
             assert_eq!(system.told(), vec![(vec![LinkWait::input(SOCKET)], 0)]);
         }
 
@@ -1917,11 +1920,11 @@ mod tests {
                 LinkWait::input(SOCKET),
                 LinkWait::input(WAKE),
             ];
-            assert_eq!(waits.wait_ready(&mut on, 500), 3);
+            assert_eq!(waits.wait_ready(&mut on, 500_000), 3);
             let system_set = vec![LinkWait::input(SOCKET), LinkWait::input(WAKE)];
             assert_eq!(
                 system.told(),
-                vec![(system_set.clone(), 500), (system_set, 0)]
+                vec![(system_set.clone(), 500_000), (system_set, 0)]
             );
         }
 
@@ -1933,11 +1936,11 @@ mod tests {
             for (system, program) in [(system(), Kept::default()), (Kept::default(), program())] {
                 let waits = BothWaits::new(system.clone(), program);
                 let mut on = [LinkWait::input(PROGRAM), LinkWait::input(SOCKET)];
-                assert_eq!(waits.wait_ready(&mut on, 500), 2);
+                assert_eq!(waits.wait_ready(&mut on, 500_000), 2);
                 assert_eq!(
                     system.told(),
                     vec![
-                        (vec![LinkWait::input(SOCKET)], 1),
+                        (vec![LinkWait::input(SOCKET)], LOOK_US),
                         (vec![LinkWait::input(SOCKET)], 0),
                     ]
                 );
@@ -1957,16 +1960,22 @@ mod tests {
                     ..program.clone()
                 },
             );
-            waits.wait(&[LinkWait::input(SOCKET)], 300);
-            assert_eq!(system.told(), vec![(vec![LinkWait::input(SOCKET)], 300)]);
+            waits.wait(&[LinkWait::input(SOCKET)], 300_000);
+            assert_eq!(
+                system.told(),
+                vec![(vec![LinkWait::input(SOCKET)], 300_000)]
+            );
             let mut many = vec![LinkWait::input(SOCKET); BOTH_WAIT_SET];
             many.push(LinkWait::input(PROGRAM));
-            waits.wait(&many, 300);
-            assert_eq!(system.told().last(), Some(&(many, 1)));
+            waits.wait(&many, 300_000);
+            assert_eq!(system.told().last(), Some(&(many, LOOK_US)));
             assert!(waits.wait_room(PROGRAM, 0), "the program's link has room");
             assert!(!waits.wait_room(SOCKET, 0), "the system's has none");
-            waits.wait(&[LinkWait::input(PROGRAM)], 300);
-            assert_eq!(program.told(), vec![(vec![LinkWait::input(PROGRAM)], 300)]);
+            waits.wait(&[LinkWait::input(PROGRAM)], 300_000);
+            assert_eq!(
+                program.told(),
+                vec![(vec![LinkWait::input(PROGRAM)], 300_000)]
+            );
         }
 
         fn both() -> Both {
