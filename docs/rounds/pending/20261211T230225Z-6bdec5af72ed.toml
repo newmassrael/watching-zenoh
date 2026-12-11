@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An open whose tables take memory on use makes the dial place before the part that cannot refuse, and fills it from the place token with no allocation.
+'''
+changes = '''
+- fix(capi-coop): Refuse an open whose heap has no room for its dial place.
+- refactor(capi-coop): Fill the dial place the open made with no refusal.
+- refactor(capi-coop): Name the type of the dial place the open makes.
+'''
+verification = '''
+- a_place_made_ahead_is_filled_with_no_memory passed; allocation_faults z_open points 16 and 17 now refuse by name; clippy capi-coop default and tables-on-use, session-core; static gates 16 rc 0; size vs 36892aacea nostd -17, pdef -453, api -93
+'''
+carry = '''
+- z_open allocation faults at points 18, 19 and 26 to 31 answer -102 where zenoh-pico answers -78 and -99: a link error for heap exhaustion is next.
+'''
