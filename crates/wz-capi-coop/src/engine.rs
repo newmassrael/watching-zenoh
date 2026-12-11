@@ -13270,6 +13270,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    // Out of line: the open's look and the read's look each settle the ledger, and each inlined
+    // carried the walk of the faces' replay turns and the ledger's settle of its own.
+    #[inline(never)]
     fn settle_ledger(&mut self) {
         // The tables keep the earliest deadline of a standing get, a snapshot's among them, read
         // with no walk.

@@ -620,8 +620,8 @@ impl RawAddr {
     /// beside it costs far more than the call.
     #[inline(never)]
     pub(crate) fn of(at: SocketAddr) -> Self {
-        // SAFETY: an all-zero `sockaddr_storage` is a valid value of it, an unspecified family.
-        let mut storage: libc::sockaddr_storage = unsafe { core::mem::zeroed() };
+        // Written over the empty room, so what the address does not cover is zero.
+        let mut this = Self::empty();
         let len = match at {
             SocketAddr::V4(v4) => {
                 let sin = libc::sockaddr_in {
@@ -637,9 +637,7 @@ impl RawAddr {
                 };
                 // SAFETY: `sockaddr_storage` is large and aligned enough for every socket address
                 // the kernel has, so a `sockaddr_in` written at its start is in bounds.
-                unsafe {
-                    core::ptr::write((&mut storage as *mut libc::sockaddr_storage).cast(), sin)
-                };
+                unsafe { core::ptr::write(this.as_mut_ptr().cast(), sin) };
                 size_of::<libc::sockaddr_in>()
             }
             SocketAddr::V6(v6) => {
@@ -656,19 +654,18 @@ impl RawAddr {
                 sin6.sin6_addr.s6_addr = v6.ip().octets();
                 sin6.sin6_scope_id = v6.scope_id();
                 // SAFETY: as for the IPv4 form: the storage holds any socket address.
-                unsafe {
-                    core::ptr::write((&mut storage as *mut libc::sockaddr_storage).cast(), sin6)
-                };
+                unsafe { core::ptr::write(this.as_mut_ptr().cast(), sin6) };
                 size_of::<libc::sockaddr_in6>()
             }
         };
-        Self {
-            storage,
-            len: len as libc::socklen_t,
-        }
+        this.len = len as libc::socklen_t;
+        this
     }
 
     /// Room for any address, for a call that writes one (`recvfrom`, `getsockname`, `accept`).
+    // Out of line: the receive, `name_of` and `Self::of` each start from the room, and each
+    // inlined carried the zeroing of its own.
+    #[inline(never)]
     pub(crate) fn empty() -> Self {
         Self {
             // SAFETY: an all-zero `sockaddr_storage` is a valid value of it.
@@ -1190,6 +1187,35 @@ mod tests {
             PosixUdpSocket::bind(LOOPBACK).expect("a first socket"),
             PosixUdpSocket::bind(LOOPBACK).expect("a second socket"),
         )
+    }
+
+    /// The room a call writes an address into is zero over the whole storage and names all of it,
+    /// and an address written in the kernel's form leaves the storage past its own length zero, on
+    /// either family: nothing of an earlier value lies past what a call is told to read. Turned
+    /// red by a room left as it was found (`RawAddr::empty`) or an address written over another.
+    #[test]
+    fn an_address_is_written_over_a_zeroed_room() {
+        let bytes = |raw: &RawAddr| {
+            // SAFETY: the storage is a plain value of `sockaddr_storage`'s size, live for the read.
+            unsafe {
+                core::slice::from_raw_parts(
+                    raw.as_ptr().cast::<u8>(),
+                    size_of::<libc::sockaddr_storage>(),
+                )
+            }
+            .to_vec()
+        };
+        let empty = RawAddr::empty();
+        assert_eq!(empty.size() as usize, size_of::<libc::sockaddr_storage>());
+        assert!(bytes(&empty).iter().all(|&byte| byte == 0));
+        for at in [
+            SocketAddr::from(([192, 168, 1, 50], 7447)),
+            SocketAddr::from((Ipv6Addr::LOCALHOST, 7447)),
+        ] {
+            let raw = RawAddr::of(at);
+            let past = bytes(&raw).split_off(raw.size() as usize);
+            assert!(past.iter().all(|&byte| byte == 0), "{at}");
+        }
     }
 
     /// An address goes into the kernel's form and comes back as it was, on either family, with

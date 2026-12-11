@@ -11764,6 +11764,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// wake the answer named, or at `between` where a dial under way is answered between two
     /// steps, or, where the look ended the session, `Err` with why the last endpoint came to no
     /// link, the face's life due no more.
+    // Out of line: the open's look and the read's look each arm the life after a look, and each
+    // inlined carried the arming of its own.
+    #[inline(never)]
     fn after_look(
         &self,
         face: &DirectFace<L, C, Abi>,
