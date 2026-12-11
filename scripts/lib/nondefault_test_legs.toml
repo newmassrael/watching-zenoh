@@ -4778,6 +4778,12 @@
 "wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b unixpipe" = ""
 "wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b ws" = ""
 
+# A stream link's promise of room on its ring (`room-promises`), which a publish that reaches all
+# of its faces or none asks of each face, answered through the link's body: a stream's held, a
+# datagram link's the trivial one. The ring's own leg is `stream_link::tests::`'s below.
+"wz-runtime-coop:link_body::tests:::561b2707" = "wz-runtime-coop|hook|link_body::tests::|"
+"wz-runtime-coop:link_body::tests:::561b2707 room-promises" = ""
+
 # The QUIC locators of the cooperative engine (`quic`): a `quic/` text read with the streams its
 # keys choose and written back, a text naming what the link does not carry refused, a host name
 # handed on with its streams, and the widest text written whole; a connection's ends reported
@@ -4922,6 +4928,11 @@
 "wz-runtime-coop:stream_link::tests:::1ed0b3c0 quic" = ""
 "wz-runtime-coop:stream_link::tests:::43f3d306" = "wz-runtime-coop|hook|stream_link::tests::|"
 "wz-runtime-coop:stream_link::tests:::43f3d306 quic-datagram" = ""
+
+# A stream link's promise of room on its ring (`room-promises`): held from every sender that asks
+# for room until the permit drops, and taken by the promise's own frame.
+"wz-runtime-coop:stream_link::tests:::561b2707" = "wz-runtime-coop|hook|stream_link::tests::|"
+"wz-runtime-coop:stream_link::tests:::561b2707 room-promises" = ""
 
 # The lean transport's stream framing (`transport-lowlatency`): once lean, a link frames and
 # reads each batch behind a length of four bytes, and a length past its buffer ends it.
