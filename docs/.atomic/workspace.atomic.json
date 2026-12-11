@@ -11238,6 +11238,22 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5359": {
+      "decision_summary": "The Linux performance matrix runs as a measured lane: it measures only on a quiet host and stops each cell when its verdict is decided.",
+      "changes_bullets": [
+        "docs(perf): Point the Windows boards' gap at the default platform ask.",
+        "feat(perf): Run the Linux matrix as a measured lane."
+      ],
+      "verification_bullets": [
+        "perf_matrix --selftest and bash -n pass; the worker ran perf_landings selftest and check."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
