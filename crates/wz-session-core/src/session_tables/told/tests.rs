@@ -1174,6 +1174,37 @@ fn a_told_sets_write_answers_whether_the_row_is_told_to_a_face() {
     assert!(!named(told.named()));
 }
 
+/// A row whose retraction is owed already keeps that one and its slot when it is said to go
+/// again, and a row told to no face hands its retraction back, its slot held by none. The CONTROL
+/// is the retraction owed under the row's own id. Turned red by `went` writing the second
+/// retraction over the first, or by `owe_retraction` letting go of a slot that holds one owed.
+#[test]
+fn a_row_that_owes_its_retraction_keeps_it_when_said_to_go_again() {
+    let mut tables = faces_up();
+    let sub = subscribe(&mut tables, "demo/twice");
+    tell_all(&mut tables, 0);
+    let owed = retract(&mut tables, &sub);
+    let row = sub_row(&sub);
+    let id = tables.owed_retraction(row).expect("CONTROL").id;
+    assert_eq!(id, sub.id);
+    tables.owe_retraction(row, id.wrapping_add(1), Quota::Subscribers);
+    assert_eq!(tables.owed_retraction(row).map(|gone| gone.id), Some(id));
+    assert_eq!(tables.slots_of(DeclaredTable::Subscribers).len(), 1);
+    assert_eq!(tell_all(&mut tables, 0), [owed]);
+    assert_eq!(
+        tables.slots_of(DeclaredTable::Subscribers).len(),
+        0,
+        "its slot goes once the retraction is taken"
+    );
+    let quiet = subscribe(&mut tables, "demo/untold");
+    let row = DeclaredRow::of(quiet.handle);
+    tables
+        .undeclare_subscriber(quiet.handle)
+        .expect("a declared row");
+    assert!(tables.owed_retraction(row).is_none(), "told to no face");
+    assert_eq!(tables.slots_of(DeclaredTable::Subscribers).len(), 0);
+}
+
 /// One write's walk reads on from where it handed the last declaration, and hands each row once;
 /// a retraction is handed to a walk that has handed no declaration. The CONTROL is the first
 /// row handed from the start. Turned red by a walk that starts again from the first row

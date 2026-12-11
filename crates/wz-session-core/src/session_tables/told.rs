@@ -246,8 +246,8 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
 
     /// The row at `place` of `table`, of `generation`, went while told to the faces of its set:
     /// `debt`, its retraction, is owed to them, after every retraction owed before it, and the
-    /// slot it keeps counts under `quota`. Handed back where the row is told to no face, or owes a
-    /// retraction already.
+    /// slot it keeps counts under `quota`. Handed back where the row is told to no face, whose slot
+    /// no face holds; a row that owes its retraction already keeps that one, and `debt` is dropped.
     fn went(
         &mut self,
         table: ToldTable,
@@ -845,8 +845,13 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
         let Some(told) = self.column(table).get(place).copied() else {
             return Err(debt);
         };
-        if told.generation != generation || told.went != 0 || told.faces.is_empty() {
+        if told.generation != generation || told.faces.is_empty() {
             return Err(debt);
+        }
+        if told.went != 0 {
+            // A row goes once, so this owes the retraction it is handed already: the faces are told
+            // the one first written, and the slot that holds it stays held.
+            return Ok(());
         }
         match table {
             ToldTable::Keyexprs | ToldTable::Filters => {
@@ -1366,7 +1371,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// row's bound, until it is let go of. Called as the row goes, before anything else changes
     /// the tables.
     pub(super) fn owe_retraction(&mut self, row: DeclaredRow, id: EntityId, quota: Quota) {
-        type T<F, P> = <F as RowCallbacks>::Told<<P as Storage>::Key>;
         if !Self::TOLD_KEPT {
             return;
         }
@@ -1383,11 +1387,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .went(table, place, generation, debt, quota)
             .is_err()
         {
-            // Told to no face: its slot, kept by none, is free already. A row that owes its
-            // retraction already is handed back too, and is held as it reads.
-            let told = self.told.told(table, place, generation);
-            let held = !<T<F, P> as ToldState<P::Key>>::none(&told);
-            self.hold_told_slot(table, place, generation, held);
+            // Told to no face: its slot, kept by none, is free already.
+            self.hold_told_slot(table, place, generation, false);
         }
     }
 
