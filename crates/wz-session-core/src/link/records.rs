@@ -1011,6 +1011,7 @@ mod tests {
     }
 
     /// The bytes of a published record, written whole.
+    #[cfg(not(wz_one_record))]
     fn written(region: &TxRegion) -> Option<std::vec::Vec<u8>> {
         let mut seen = None;
         region.write_first(|rest| {
