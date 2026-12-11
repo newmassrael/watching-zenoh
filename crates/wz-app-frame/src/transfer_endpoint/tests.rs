@@ -850,6 +850,136 @@ fn a_place_lingers_from_the_last_word_of_its_transfer_heard() {
     assert_eq!(lingers(true), Some(11_000));
 }
 
+/// A piece that comes after its transfer failed is late, whatever its place in the message: the
+/// transfer was offered again (an answer the sender did not hear in time), its end came before its
+/// pieces and found one missing, and the pieces then come whole. They are not joined: the sender
+/// was told the message is not there, and it is not. Turned red by `begin_again` taking a place
+/// that remembers a failure up again for a first piece.
+#[test]
+fn a_piece_after_its_transfer_failed_takes_nothing_up_again() {
+    let plan = plan(ASKED);
+    let mut receiver = endpoint(plan, options(2), 0, (1, 200));
+    let from = Some(node(1));
+    for _ in 0..2 {
+        assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 0), Ok(()));
+    }
+    let answered = answers(&plan, &mut receiver);
+    let taken =
+        |put: &(Class, Option<u64>, Option<u64>)| (put.0, put.1) == (Class::Answer, Some(1));
+    assert_eq!(answered.len(), 2, "taken, and offered again: {answered:?}");
+    assert!(answered.iter().all(taken), "{answered:?}");
+    let end = said(
+        &plan,
+        Class::End,
+        &[
+            (Role::Id, 1),
+            (Role::Sender, 1),
+            (Role::Receiver, 2),
+            (Role::Moved, 30),
+        ],
+        &[],
+    );
+    assert_eq!(receiver.receive(0, &end, from, 0), Ok(()));
+    assert_eq!(
+        answers(&plan, &mut receiver),
+        [(Class::EndAnswer, Some(9), None)]
+    );
+    while receiver.next_event().is_some() {}
+    for index in 0..3 {
+        let given = [
+            (Role::Id, 1),
+            (Role::Index, index),
+            (Role::Last, u64::from(index == 2)),
+        ];
+        let at = usize::try_from(index * 10).expect("an offset");
+        let piece = said(&plan, Class::Piece, &given, &whole(30)[at..at + 10]);
+        assert_eq!(receiver.receive(1, &piece, from, 0), Ok(()));
+    }
+    let received = |event: &Event| matches!(event, Event::Received { .. });
+    assert!(!core::iter::from_fn(|| receiver.next_event()).any(|e| received(&e)));
+    assert_eq!(receiver.whole(0), None);
+    assert_eq!(receiver.receive(0, &end, from, 0), Ok(()));
+    assert_eq!(
+        answers(&plan, &mut receiver),
+        [(Class::EndAnswer, Some(9), None)]
+    );
+}
+
+/// An offer of a transfer that failed, heard while its place remembers the failure, is late: its
+/// sender's endpoint keeps a quiet time before it uses the id again, by when the place has stopped
+/// lingering. It starts nothing and is not answered, and the pieces after it join nothing. Turned
+/// red by `offered_again` freeing a place that remembers a failure for an offer under its id.
+#[test]
+fn a_late_offer_of_a_failed_transfer_starts_nothing() {
+    let plan = plan(ASKED);
+    let mut receiver = endpoint(plan, options(2), 0, (1, 200));
+    let from = Some(node(1));
+    assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 0), Ok(()));
+    assert_eq!(answers(&plan, &mut receiver).len(), 1);
+    let end = said(
+        &plan,
+        Class::End,
+        &[
+            (Role::Id, 1),
+            (Role::Sender, 1),
+            (Role::Receiver, 2),
+            (Role::Moved, 30),
+        ],
+        &[],
+    );
+    assert_eq!(receiver.receive(0, &end, from, 0), Ok(()));
+    assert_eq!(
+        answers(&plan, &mut receiver),
+        [(Class::EndAnswer, Some(9), None)]
+    );
+    while receiver.next_event().is_some() {}
+    assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 0), Ok(()));
+    assert_eq!(
+        answers(&plan, &mut receiver),
+        [],
+        "the late offer is not answered"
+    );
+    for index in 0..3 {
+        let given = [
+            (Role::Id, 1),
+            (Role::Index, index),
+            (Role::Last, u64::from(index == 2)),
+        ];
+        let at = usize::try_from(index * 10).expect("an offset");
+        let piece = said(&plan, Class::Piece, &given, &whole(30)[at..at + 10]);
+        assert_eq!(receiver.receive(1, &piece, from, 0), Ok(()));
+    }
+    assert!(
+        core::iter::from_fn(|| receiver.next_event()).all(|e| !matches!(e, Event::Received { .. }))
+    );
+    assert_eq!(receiver.whole(0), None);
+    assert_eq!(receiver.receive(0, &end, from, 0), Ok(()));
+    assert_eq!(
+        answers(&plan, &mut receiver),
+        [(Class::EndAnswer, Some(9), None)]
+    );
+}
+
+/// A place lingers from the last word of its transfer heard, however late it came to linger: a
+/// transfer failed when its lease ran out is remembered for twice the lease from its last piece,
+/// within the quiet time of a sender made again. Turned red by `drive_place` counting a lingering
+/// place's time from when it began to linger.
+#[test]
+fn a_transfer_failed_at_its_lease_lingers_from_its_last_word() {
+    let any = edited(ASKED, &[("strict", "any")]);
+    let mut net = Net::of(any, 1);
+    net.lost = vec![(1, Class::Piece, 1, 10), (1, Class::End, 0, 10)];
+    net.send(60, &[2]);
+    net.run(6_000);
+    assert_eq!(
+        net.failures(2).len(),
+        1,
+        "failed when its lease of 5000 ran out"
+    );
+    // Its last piece was heard at 0: twice the lease from then, not from the failure at 5000.
+    assert_eq!(net.member(2).endpoint.next_due_ms(), Some(10_000));
+}
+
 /// A question of a transfer a node holds no place for, or sends no more, is answered as done: the
 /// end a receiver is asked, and an abort of either side; one for another node is answered by none.
 /// An end under the name of a message a place holds, whose pieces it did not keep, is not done
