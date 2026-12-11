@@ -5398,11 +5398,11 @@ mod tests {
     }
 
     /// A session's own subscriber of its space is told a transport, and its link, put when a
-    /// client comes, under the keys the space answers them by, and the transport alone deleted when
-    /// the client closes its session, as upstream's session publishes its transport and link events
-    /// and deletes no link of a transport the peer closes whole. Turned red by a session that
-    /// tells no change, one told under another key, a departure told as a put, or the link of a
-    /// transport closed whole told deleted.
+    /// client comes, under the keys the space answers them by, and the link and then its transport
+    /// deleted when the client closes its session, whose Close names its link alone as zenoh's does
+    /// (`close-scope-link`), as upstream's session publishes its transport and link events. Turned
+    /// red by a session that tells no change, one told under another key, a departure told as a
+    /// put, or a client whose Close ends the transport whole, of which no link is told.
     #[cfg(all(
         feature = "queryable",
         feature = "local-queryable",
@@ -5474,8 +5474,6 @@ mod tests {
             }
             assert!(holds(true), "{:?}", told.lock().unwrap());
             z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
-            // A link's delete is told before the delete of its transport, so once the transport's
-            // is told, a link's would be too.
             let gone = || {
                 told.lock()
                     .unwrap()
@@ -5487,15 +5485,17 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
             assert!(gone(), "{:?}", told.lock().unwrap());
-            assert!(
-                !told
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|(key, kind)| key.starts_with(&link) && !*kind),
-                "a transport closed whole deletes no link: {:?}",
-                told.lock().unwrap()
-            );
+            {
+                let told = told.lock().unwrap();
+                let gone_at = |wanted: &dyn Fn(&str) -> bool| {
+                    told.iter().position(|(key, kind)| !*kind && wanted(key))
+                };
+                let link_gone = gone_at(&|key| key.starts_with(&link));
+                assert!(
+                    link_gone.is_some() && link_gone < gone_at(&|key| key == transport),
+                    "the link is deleted before its transport: {told:?}"
+                );
+            }
             assert_eq!(
                 crate::sub::z_undeclare_subscriber(
                     (&mut subscriber as *mut z_owned_subscriber_t)
