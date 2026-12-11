@@ -17729,31 +17729,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return FilteredPut::Sent(Err(refused.into()));
             }
         }
+        // A bare put whose plan a take found standing is sent as that take prepared it, under
+        // each face's own place alone (`Self::put_prepared`), asked for before the put's way: one
+        // its filter holds back, or that is not plain, has no prepared put. A plain put is the
+        // links' alone: one a subscriber of the session wants is not plain.
+        #[cfg(wz_face_places)]
+        if let Some((_, sent)) = self.put_prepared(put) {
+            return FilteredPut::Sent(sent);
+        }
         // Each face's place is taken before the session, as every send on it takes them; one that
         // may be dropped is not held behind another holder of a face's place (`direct`), nor behind
         // a holder of the session. A plain put is judged by how its caller says it rides, so a
         // bare put that may be dropped is dropped as one by options is, before anything it would
         // wait for is taken. A session that drops nothing for room sends it as one that may not be
         // dropped (`Self::drops_for_room`).
-        let droppable = put.by.droppable() && self.drops_for_room();
-        // A bare put whose plan a take found standing is sent as that take prepared it, under
-        // each face's own place or the send lock alone (`Self::put_prepared`), asked for before
-        // the put's way: one its filter holds back, or that is not plain, has no prepared put. A
-        // plain put is the links' alone: one a subscriber of the session wants is not plain.
-        // Where the faces share the send lock, the passes after that one, for a face that had no
-        // room for it, are the ones every put's leg makes, told of it in place, never carried.
-        #[cfg(wz_face_places)]
-        if let Some((_, sent)) = self.put_prepared(put) {
-            return FilteredPut::Sent(sent);
-        }
-        #[cfg(not(any(wz_face_places, wz_dial_alone)))]
-        let mut passes = Passes::fresh(droppable);
-        #[cfg(wz_send_lock)]
-        let prepared = self.put_prepared(put, &mut passes);
-        #[cfg(wz_send_lock)]
-        if let (Some((_, sent)), None) = (&prepared, &passes.first) {
-            return FilteredPut::Sent(*sent);
-        }
         // The put's way, read once in its filter's word with nothing taken: a put its filter holds
         // back, or a plain put not plain on this session, is answered here, and no take asks
         // again. A row the word names no more is left to the take, which finds it gone.
@@ -17762,6 +17751,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(PutWay::NotPlain) => return FilteredPut::NotPlain,
             Some(PutWay::Goes) | None => {}
         }
+        let droppable = put.by.droppable() && self.drops_for_room();
         let remote = match put.by {
             PutBy::Options(opts) => opts.allowed_destination.allows_remote(),
             PutBy::Plain { given, .. } => {
@@ -17788,20 +17778,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_face_places))]
         let (answer, sent) = {
             let asked = Asked::new();
+            // The passes that put each leg where its face had room, in this frame alone: a pass
+            // that went before the take's is told to them in place, never carried.
+            #[cfg(not(wz_dial_alone))]
+            let mut passes = Passes::fresh(droppable);
+            // A bare put whose plan a take found standing is sent as that take prepared it, under
+            // the send lock alone (`Self::put_prepared`), and the passes after that one, where a
+            // face had no room for it, are the ones every put's leg makes.
             #[cfg(wz_send_lock)]
-            if let Some((answer, _)) = prepared {
-                asked.answer_first(answer);
-            }
-            let sent = if remote {
-                self.put_legs(
+            let done = remote
+                .then(|| self.put_prepared(put, &mut passes))
+                .flatten()
+                .and_then(|(answer, sent)| {
+                    asked.answer_first(answer);
+                    passes.first.is_none().then_some(sent)
+                });
+            #[cfg(not(wz_send_lock))]
+            let done = None;
+            let sent = match done {
+                Some(sent) => sent,
+                None if remote => self.put_legs(
                     put,
                     &asked,
                     droppable,
                     #[cfg(not(wz_dial_alone))]
                     &mut passes,
-                )
-            } else {
-                Ok(0)
+                ),
+                None => Ok(0),
             };
             (asked.answer_or(|| self.decide_alone(put)), sent)
         };
