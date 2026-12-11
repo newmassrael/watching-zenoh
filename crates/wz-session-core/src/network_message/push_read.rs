@@ -9,7 +9,9 @@
 //! and the owned parse (`decode_one_record`), which a build with an allocator has and which
 //! projects the view into its owned message.
 
-use sce_forge_runtime::codec::{CodecError, SceCursor};
+#[cfg(any(test, feature = "alloc"))]
+use sce_forge_runtime::codec::CodecError;
+use sce_forge_runtime::codec::SceCursor;
 // The entries a lent Push's read keeps, as `read_push`'s readers are.
 #[cfg(any(
     test,

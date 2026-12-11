@@ -341,9 +341,34 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
     }
 
     /// What `read`, a read shown this hook, answers of its message, its refusal named
-    /// ([`Self::named`]). Out of line: one body for every read.
+    /// ([`Self::named`]). Out of line: one body for every read. Called by the lent readers of the
+    /// network messages alone, in the forms that compile one.
     #[inline(never)]
-    #[cfg_attr(not(feature = "storage-profile"), allow(dead_code))]
+    #[cfg_attr(
+        not(all(
+            feature = "codec-frame",
+            any(
+                all(
+                    test,
+                    feature = "alloc",
+                    any(
+                        all(feature = "codec-push", feature = "rx-push"),
+                        feature = "rx-control"
+                    )
+                ),
+                feature = "session-unicast",
+                wz_group_frames
+            ),
+            any(
+                all(feature = "codec-push", feature = "rx-push"),
+                feature = "codec-request",
+                all(feature = "codec-response", feature = "rx-response"),
+                all(feature = "codec-response-final", feature = "rx-response"),
+                feature = "rx-control"
+            )
+        )),
+        allow(dead_code)
+    )]
     pub(crate) fn admitted(&self, read: Result<(), CodecError>) -> Result<(), InboundParseError> {
         read.map_err(|error| self.named(InboundParseError::Codec(error)))
     }
