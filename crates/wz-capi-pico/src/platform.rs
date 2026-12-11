@@ -431,7 +431,7 @@ unsafe fn random_value<const N: usize>() -> [u8; N] {
 ///
 /// The deleter is owed on EVERY path, success or not: pico's ownership transfer
 /// is unconditional once the call is made, so it is held in a
-/// `crate::bytes::Release` before anything can return early. A NULL deleter
+/// release before anything can return early. A NULL deleter
 /// means the buffer is static and must not be released, which pico documents at
 /// the parameter.
 #[no_mangle]
@@ -442,10 +442,7 @@ pub unsafe extern "C" fn z_bytes_from_buf(
     deleter: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
     context: *mut c_void,
 ) -> ZResult {
-    guarded(|| {
-        let release = crate::bytes::Release::new(deleter, data as *mut c_void, context);
-        crate::bytes::store_aliased_payload(bytes, data, len, release)
-    })
+    crate::bytes::bytes_from_buf(bytes, data, len, deleter, context)
 }
 
 /// Build a payload from a statically allocated buffer (pico
@@ -458,14 +455,7 @@ pub unsafe extern "C" fn z_bytes_from_static_buf(
     data: *const u8,
     len: usize,
 ) -> ZResult {
-    guarded(|| {
-        crate::bytes::store_aliased_payload(
-            bytes,
-            data,
-            len,
-            crate::bytes::Release::new(None, core::ptr::null_mut(), core::ptr::null_mut()),
-        )
-    })
+    crate::bytes::bytes_from_static_buf(bytes, data, len)
 }
 
 #[cfg(test)]

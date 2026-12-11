@@ -1622,6 +1622,12 @@ impl SliceMode {
     const BYTES_COPY: Self = Self::row(Makes::Bytes, true, false, NullSource::Empty, false);
     /// `z_bytes_copy_from_str`.
     const BYTES_COPY_STR: Self = Self::row(Makes::Bytes, true, true, NullSource::Refused, false);
+    /// `z_bytes_from_static_buf`: the payload describes the source and never frees it; a null
+    /// source is an empty payload.
+    const BYTES_STATIC: Self = Self::row(Makes::Bytes, false, false, NullSource::Empty, false);
+    /// `z_bytes_from_buf`: the payload describes the source, its deleter owed on every path; a
+    /// null source is an empty payload.
+    const BYTES_TAKE: Self = Self::row(Makes::Bytes, false, false, NullSource::Empty, true);
     /// `z_bytes_from_static_str`: the payload describes the source and never frees it.
     const BYTES_STATIC_STR: Self = Self::row(Makes::Bytes, false, true, NullSource::Refused, false);
     /// `z_bytes_from_str`: the payload describes the source, its deleter owed on every path.
@@ -1777,23 +1783,18 @@ pub unsafe extern "C" fn z_bytes_copy_from_str(
 ///
 /// A null `data` is an empty payload, as the copying constructors treat it. Bytes that no deleter
 /// releases take no block ([`ByteBuf::standing`]). With no room for the record of any other,
-/// `release` runs at once and `bytes` is left null.
+/// `release` runs at once and `bytes` is left null. [`slice_from`]'s, whose doors are every
+/// door that describes the caller's bytes as a payload.
 ///
 /// # Safety
-/// `bytes` must be null or valid and writable; `data` must be null or point at
-/// `len` readable bytes that stay valid and unchanged until `release` has run.
-// Out of line: every door that describes the caller's bytes makes its payload through this one
-// body.
-#[inline(never)]
-pub(crate) unsafe fn store_aliased_payload(
+/// `bytes` must be valid and writable; `data` must be null or point at `len` readable bytes
+/// that stay valid and unchanged until `release` has run.
+unsafe fn store_aliased_payload(
     bytes: *mut z_owned_bytes_t,
     data: *const u8,
     len: usize,
     release: Release,
 ) -> ZResult {
-    if bytes.is_null() {
-        return Z_ERR_NULL;
-    }
     let (start, len) = match NonNull::new(data.cast_mut()) {
         Some(start) => (start, len),
         None => (NonNull::dangling(), 0),
@@ -1804,6 +1805,50 @@ pub(crate) unsafe fn store_aliased_payload(
         ByteBuf::aliased(start.as_ptr(), len, release)
     };
     store_bytes(bytes, made)
+}
+
+/// [`crate::platform::z_bytes_from_buf`]'s body: the payload describes the caller's buffer and
+/// owes it `deleter` on every path.
+///
+/// # Safety
+/// As the export's.
+#[inline(always)]
+pub(crate) unsafe fn bytes_from_buf(
+    bytes: *mut z_owned_bytes_t,
+    data: *const u8,
+    len: usize,
+    deleter: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
+    context: *mut c_void,
+) -> ZResult {
+    slice_from(
+        bytes.cast(),
+        data,
+        len,
+        deleter,
+        context,
+        SliceMode::BYTES_TAKE,
+    )
+}
+
+/// [`crate::platform::z_bytes_from_static_buf`]'s body: the payload describes the caller's
+/// buffer and never frees it.
+///
+/// # Safety
+/// As the export's.
+#[inline(always)]
+pub(crate) unsafe fn bytes_from_static_buf(
+    bytes: *mut z_owned_bytes_t,
+    data: *const u8,
+    len: usize,
+) -> ZResult {
+    slice_from(
+        bytes.cast(),
+        data,
+        len,
+        None,
+        core::ptr::null_mut(),
+        SliceMode::BYTES_STATIC,
+    )
 }
 
 /// Build a payload from a statically allocated C string (pico
@@ -3465,7 +3510,8 @@ mod slice_from_tests {
 
     /// Every constructor of a payload, a slice and a string reads its source as its mode says: a
     /// copy holds its bytes after the source is written over, and a view, a static alias and a
-    /// taken buffer describe the source itself. Turned red by a view and a copy swapped.
+    /// taken buffer describe the source itself. Turned red by a view and a copy swapped, or by
+    /// `SliceMode::BYTES_STATIC` made a copy.
     #[test]
     fn each_constructor_copies_or_describes_its_source_as_its_mode_says() {
         // SAFETY: each pointer handed over is null or points at a live value of its type, which
@@ -3477,6 +3523,7 @@ mod slice_from_tests {
             let mut bytes = z_owned_bytes_t::null_value();
             let mut bytes_str = z_owned_bytes_t::null_value();
             let mut bytes_static = z_owned_bytes_t::null_value();
+            let mut bytes_static_buf = z_owned_bytes_t::null_value();
             let mut slice = z_owned_slice_t::null_value();
             let mut string = z_owned_string_t::null_value();
             let mut string_str = z_owned_string_t::null_value();
@@ -3486,6 +3533,10 @@ mod slice_from_tests {
             assert_eq!(z_bytes_copy_from_buf(&mut bytes, at, 3), Z_OK);
             assert_eq!(z_bytes_copy_from_str(&mut bytes_str, text), Z_OK);
             assert_eq!(z_bytes_from_static_str(&mut bytes_static, text), Z_OK);
+            assert_eq!(
+                crate::platform::z_bytes_from_static_buf(&mut bytes_static_buf, at, 3),
+                Z_OK
+            );
             assert_eq!(z_slice_copy_from_buf(&mut slice, at, 3), Z_OK);
             assert_eq!(z_string_copy_from_substr(&mut string, text, 3), Z_OK);
             assert_eq!(z_string_copy_from_str(&mut string_str, text), Z_OK);
@@ -3504,6 +3555,8 @@ mod slice_from_tests {
             assert_eq!(string_of(&string_str), b"abc", "a copy");
             assert_eq!(payload_of(&bytes_static), b"xbc", "a static alias");
             assert_eq!(payload_of(&bytes_static).as_ptr(), at);
+            assert_eq!(payload_of(&bytes_static_buf), b"xbc", "a static alias");
+            assert_eq!(payload_of(&bytes_static_buf).as_ptr(), at);
             let (view, view_string, view_str) = (
                 view.assume_init(),
                 view_string.assume_init(),
@@ -3512,7 +3565,12 @@ mod slice_from_tests {
             assert_eq!((view._start, view._len), (at, 3), "a view");
             assert_eq!((view_string._start, view_string._len), (at, 3), "a view");
             assert_eq!((view_str._start, view_str._len), (at, 3), "a view");
-            for owned in [&mut bytes, &mut bytes_str, &mut bytes_static] {
+            for owned in [
+                &mut bytes,
+                &mut bytes_str,
+                &mut bytes_static,
+                &mut bytes_static_buf,
+            ] {
                 z_bytes_drop(z_bytes_move(owned));
             }
             z_slice_drop(z_slice_move(&mut slice));
@@ -3548,7 +3606,7 @@ mod slice_from_tests {
 
     /// A payload, a slice and a string that take the caller's buffer describe it, and run its
     /// deleter once, when the value is dropped. Turned red by a taken buffer copied, or its
-    /// deleter run at the call or twice.
+    /// deleter run at the call or twice, or by `SliceMode::BYTES_TAKE` owing no deleter.
     #[test]
     fn a_taken_buffer_is_described_and_released_once_when_dropped() {
         // SAFETY: as above; each buffer outlives the value that describes it.
@@ -3558,10 +3616,15 @@ mod slice_from_tests {
             let mut source = *b"abc\0";
             let at = source.as_mut_ptr();
             let mut bytes = z_owned_bytes_t::null_value();
+            let mut bytes_buf = z_owned_bytes_t::null_value();
             let mut slice = z_owned_slice_t::null_value();
             let mut string = z_owned_string_t::null_value();
             assert_eq!(
                 z_bytes_from_str(&mut bytes, at.cast(), Some(counted), context),
+                Z_OK
+            );
+            assert_eq!(
+                crate::platform::z_bytes_from_buf(&mut bytes_buf, at, 3, Some(counted), context),
                 Z_OK
             );
             assert_eq!(
@@ -3575,13 +3638,15 @@ mod slice_from_tests {
             // Written where a program would write it, through a write the compiler keeps.
             core::ptr::write_volatile(source.as_mut_ptr(), b'x');
             assert_eq!(payload_of(&bytes), b"xbc");
+            assert_eq!(payload_of(&bytes_buf), b"xbc");
             assert_eq!(slice_of(&slice), b"xbc");
             assert_eq!(string_of(&string), b"xbc");
             assert_eq!(runs.load(Ordering::SeqCst), 0, "none released at the call");
             z_bytes_drop(z_bytes_move(&mut bytes));
+            z_bytes_drop(z_bytes_move(&mut bytes_buf));
             z_slice_drop(z_slice_move(&mut slice));
             z_string_drop(z_string_move(&mut string));
-            assert_eq!(runs.load(Ordering::SeqCst), 3, "each released once");
+            assert_eq!(runs.load(Ordering::SeqCst), 4, "each released once");
         }
     }
 
@@ -3589,8 +3654,9 @@ mod slice_from_tests {
     /// export answered as a body of its own: a payload copied from a null buffer is empty, a
     /// string copied from a null text is empty, a slice or a string copied from a null buffer of
     /// some length is refused, every other null source is refused; a payload or a slice that
-    /// takes a buffer runs its deleter when refused, and a string does not. Turned red by one
-    /// mode's rule read as another's.
+    /// takes a buffer runs its deleter when refused, and a string does not; a payload described
+    /// over a null buffer is empty. Turned red by one mode's rule read as another's, such as
+    /// `SliceMode::BYTES_STATIC` refusing a null source.
     #[test]
     fn each_constructor_answers_a_null_source_as_its_export_did() {
         // SAFETY: as above.
@@ -3603,6 +3669,12 @@ mod slice_from_tests {
             z_bytes_drop(z_bytes_move(&mut bytes));
             assert_eq!(z_bytes_copy_from_str(&mut bytes, text), Z_ERR_NULL);
             assert_eq!(z_bytes_from_static_str(&mut bytes, text), Z_ERR_NULL);
+            assert_eq!(
+                crate::platform::z_bytes_from_static_buf(&mut bytes, null, 3),
+                Z_OK
+            );
+            assert_eq!(payload_of(&bytes), b"", "an empty payload");
+            z_bytes_drop(z_bytes_move(&mut bytes));
             let mut slice = z_owned_slice_t::null_value();
             assert_eq!(z_slice_copy_from_buf(&mut slice, null, 3), Z_ERR_NULL);
             assert!(slice.handle.is_null(), "a refused slice is left null");
@@ -3652,8 +3724,18 @@ mod slice_from_tests {
                 Z_ERR_NULL
             );
             assert_eq!(
+                crate::platform::z_bytes_from_buf(
+                    core::ptr::null_mut(),
+                    at,
+                    3,
+                    Some(counted),
+                    context
+                ),
+                Z_ERR_NULL
+            );
+            assert_eq!(
                 runs.load(Ordering::SeqCst),
-                2,
+                3,
                 "a refused payload and slice release what they took"
             );
             assert_eq!(
