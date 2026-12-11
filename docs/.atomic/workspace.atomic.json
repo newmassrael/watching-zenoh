@@ -12367,6 +12367,22 @@
       "carry_forward_bullets": [
         "S1R-9 (a link due read from its step word) and the inline fixes follow as the next item; receive line attribution continues with the first-link profile."
       ]
+    },
+    "Round 5419": {
+      "decision_summary": "A group join is built at the open by its row first turn, so the open no longer keeps its own copy of the build and the placing of its send part.",
+      "changes_bullets": [
+        "refactor(group): Build a join at the open by its row's first turn.",
+        "fix(group): Keep a join's seat out of the row's look."
+      ],
+      "verification_bullets": [
+        "group form tests 11 passed, clippy 4 forms, 17 static gates; size-verdict vs b451f60c05 nostd +0, pdef -191, api -295"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "G3c (a join group state made in place) follows after its MCU measurement."
+      ]
     }
   },
   "inventory_entries": {
