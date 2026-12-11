@@ -1600,6 +1600,20 @@ jobs:
           echo "the statement's digest: $digest"
           bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/package_check.c "the package's check program, every check run" "$WZ_EXAMPLE_FEATURES" "$digest" crates/wz-app-frame/catalog/synthetic.json5 --every
 
+      # A program built on the C header wz_node.py writes for a node (tests/c/pico-node.toml) from the
+      # library this step builds, the package's with the plan door over it: compiled, the header's
+      # assertions hold the node to the build's config.h; run, the program holds the header's sizes
+      # to the plan of the library it links. Observed, as every new program of this job starts,
+      # until two consecutive hosted runs read it green on both hosts.
+      - name: a program built on the header of a node's plan (observed)
+        if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' }}
+        timeout-minutes: 25
+        continue-on-error: true
+        shell: bash
+        env:
+          WZ_PICO_NODE: crates/wz-capi-pico/tests/c/pico-node.toml
+        run: bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/pico_node_header.c "a program built on the header of a node's plan" "$WZ_EXAMPLE_FEATURES,config-plan"
+
       # Last: the policy's build default rebuilds the library, and every later step would
       # run against this build instead of the package's. The value is stated on the command, so it
       # holds over whatever the package's build put in the job's environment.

@@ -29,6 +29,8 @@ reading of the text for one data model.
 Public names: functions and types whose name starts with z_, zp_ or zext_, and macros starting
 with Z_, ZP_ or ZEXT_, declared in the shipped include trees, among them the capability macros
 (ZEXT_FEATURE_*) the arm's config.h states, which a program's #if reads as it reads ZEXT_HAS_*.
+A limit's value (ZEXT_LIMIT_*) the arm's config.h states is not among them: it is a number of one
+build, which the build states another of as it likes, and no layout or function follows it.
 Every type a public type or a public prototype holds by value is held with it, whatever its name,
 because a program that allocates the public type allocates it too. A pointer holds only its
 pointee's name.
@@ -264,6 +266,9 @@ DEBUG_FLAGS = ["-g", "-Xclang", "-dwarf-version=4", "-fno-eliminate-unused-debug
 FN_PREFIXES = ("z_", "zp_", "zext_")
 # ZEXT_ holds ZEXT_FEATURE_*, which states a capability of the arm a program's #if reads.
 MACRO_PREFIXES = ("Z_", "ZP_", "ZEXT_")
+#: The arm's own header, beside the trees' headers, and the prefix it states each limit's value by.
+ARM_HEADER = "zenoh-pico/config.h"
+BUILD_LIMIT_PREFIX = "ZEXT_LIMIT_"
 STRUCT_SIZE = "struct_size"
 KINDS = ("functions", "types", "macros")
 # The keys of a baseline, in the order --write writes them; a baseline holding another is a finding.
@@ -480,6 +485,7 @@ def declarations(target_flags: list[str], flags: list[str], work: pathlib.Path, 
     and so do the shipped headers the translation unit includes."""
     decls = ast_declarations(cc1_ast_dump(target_flags, flags, work), work, dirs)
     macros, included = {}, set()
+    arm_header = False
     text = run([ZIG, "cc", *target_flags, "-E", "-dD", *flags, "probe_head.c"], work)
     shipped = False
     for line in text.splitlines():
@@ -488,11 +494,14 @@ def declarations(target_flags: list[str], flags: list[str], work: pathlib.Path, 
             shipped = path is not None
             if path:
                 included.add(path)
+                arm_header = path.replace(os.sep, "/").endswith("/" + ARM_HEADER)
             continue
         if not shipped:
             continue
         if line.startswith("#define "):
             m = re.match(r"#define\s+([A-Za-z_]\w*)(\(?)\s*(.*)", line)
+            if arm_header and m and m.group(1).startswith(BUILD_LIMIT_PREFIX):
+                continue
             if m and not m.group(2) and m.group(1).startswith(MACRO_PREFIXES):
                 macros[m.group(1)] = " ".join(m.group(3).split())
     return decls, macros, included
@@ -2393,6 +2402,11 @@ def cmd_selftest() -> int:
            gated["macros"].get("ZEXT_FEATURE_GATED") == "= 0"
            and turned.get("ZEXT_FEATURE_GATED") == "= 1" and turned.get("ZEXT_HAS_GATED") == "= 1"
            and "WZ_OTHER_GATED" not in turned)
+    stated = selftest_facts('#include "zenoh-pico/config.h"\n#define ZEXT_LIMIT_OWN_BYTES 4\n', included={
+        "zenoh-pico/config.h": "#define ZEXT_LIMIT_MAX_FACES 8\n#define ZEXT_FEATURE_GATED 1\n"})["macros"]
+    expect("a limit's value the arm's config.h states is out of the population, another header's is not",
+           "ZEXT_LIMIT_MAX_FACES" not in stated and stated.get("ZEXT_FEATURE_GATED") == "= 1"
+           and stated.get("ZEXT_LIMIT_OWN_BYTES") == "= 4")
     held_before, why = judge_write(None, selftest_facts(GATED_OFF + unguarded(SELFTEST_HELD)), 1, 1,
                                    None, released=shipped)
     held_off, why = judge_write(held_before, selftest_facts(GATED_OFF + SELFTEST_HELD), 1, 1, "fixture",

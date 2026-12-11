@@ -1,0 +1,20 @@
+# A node declaration (docs/target-build-contract.md section 5b) a C program's header is written from
+# (scripts/lib/wz_node.py --emit-c, docs/design/node-c-header.md): a client that dials one router and
+# keeps the latest sample of one key. The capi-examples job writes the header of pico_node_header.c
+# from it and the library it built; no image of the registry builds it.
+
+schema = 1
+
+[node]
+id = "pico-node"
+help = "A client of one router that keeps the latest sample of one key."
+target = "slot"
+
+[[endpoint]]
+role = "dial"
+locator = "tcp/127.0.0.1:7447"
+
+[[entity]]
+kind = "subscriber"
+key = "demo/node/in"
+sample_bytes = 64
