@@ -1107,6 +1107,27 @@ fn a_retraction_in_a_quiet_spell_lets_go_of_the_rows_marked() {
     assert_eq!(tell_all(&mut tables, 0), [gone]);
 }
 
+/// Tables that owe no retraction answer none, and so do they again once the one owed was taken:
+/// the set of rows gone is read empty, and a retraction owed to one face is not another's. The
+/// CONTROL is the retraction owed to the face told its declaration. Turned red by `first_gone`
+/// answering from a set it reads empty when it is not (`RowPlaces::is_empty`), or by a
+/// retraction left in the set once taken.
+#[test]
+fn no_retraction_is_owed_by_tables_whose_rows_gone_were_all_taken() {
+    let mut tables = faces_up();
+    assert!(tables.told.gone.is_empty());
+    assert_eq!(tables.told.first_gone(0), None);
+    let sub = subscribe(&mut tables, "demo/gone/a");
+    tell_all(&mut tables, 0);
+    let gone = retract(&mut tables, &sub);
+    assert!(!tables.told.gone.is_empty());
+    assert!(tables.told.first_gone(0).is_some(), "CONTROL");
+    assert_eq!(tables.told.first_gone(1), None, "face 1 was never told it");
+    assert_eq!(tell_all(&mut tables, 0), [gone]);
+    assert!(tables.told.gone.is_empty(), "the retraction was taken");
+    assert_eq!(tables.told.first_gone(0), None);
+}
+
 /// One write's walk reads on from where it handed the last declaration, and hands each row once;
 /// a retraction is handed to a walk that has handed no declaration. The CONTROL is the first
 /// row handed from the start. Turned red by a walk that starts again from the first row

@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Answer no retraction off an empty gone set; pc5 Ir per declare -128/-95/-96 over the first_bit_from form, images 0/-1739/-77 against 9b538bb6a9.
+'''
+changes = '''
+- refactor(session-core): Answer no retraction off an empty gone set.
+'''
+verification = '''
+- feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes
+'''
+carry = '''
+- None.
+'''
