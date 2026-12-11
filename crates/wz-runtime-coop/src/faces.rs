@@ -906,16 +906,28 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// Leave `bits` of the next change to the place, and carry them out now where it is free.
     fn leave(&self, bits: u8) {
         self.next.add(bits);
-        // Made by this try where the place is free, else by its holder as it lets go: the
-        // holder's look after it let go (`Self::after_let_go`) and this try are ordered by the
-        // fence of the one and the read-modify-write of the other, so the change is never left
-        // with neither to make it. A place with no parts has no link to make it to.
+        // Made by this try where the place is free, else by its holder as it lets go: the fence
+        // of each orders this try against the holder's look after it let go
+        // (`Self::after_let_go`), so the change is never left with neither to make it. The
+        // read-modify-write above does not: a try that fails is a plain load, which it lets be
+        // made before its write is seen. A place with no parts has no link to make it to.
+        Self::fence_waits();
         if self
             .place
             .try_with_place(|place| self.carry_next(place))
             .is_some()
         {
             self.tell_room();
+        }
+    }
+
+    /// The fence between a write of the place's word and a try of the place, and between a let go
+    /// of the place and a look at the word: nothing in a kind whose values no other thread
+    /// reaches.
+    #[inline(always)]
+    fn fence_waits() {
+        if FacePlace::<K, FaceHeld<P>>::WAITS {
+            fence(Ordering::SeqCst);
         }
     }
 
@@ -1045,9 +1057,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// thread's own hold finds the place held, and that hold tells it as it lets go.
     pub fn ask_room(&self) {
         self.next.add(NEXT_ROOM);
-        if FacePlace::<K, FaceHeld<P>>::WAITS {
-            fence(Ordering::SeqCst);
-        }
+        Self::fence_waits();
         if self
             .place
             .try_with_place(|place| self.carry_next(place))
@@ -1060,9 +1070,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// [`Self::tell_asked`] after a let go that made no look of its own (a placing's, a leave's),
     /// behind the fence the look would have made where another thread may ask.
     fn tell_room(&self) {
-        if FacePlace::<K, FaceHeld<P>>::WAITS {
-            fence(Ordering::SeqCst);
-        }
+        Self::fence_waits();
         self.tell_asked();
     }
 
@@ -12607,7 +12615,9 @@ mod tests {
 
         /// A close left while another thread lets go of the face's place is told once, whichever of
         /// the two finds it, and none is left to make. Turned red by a holder that does not look
-        /// for a change after it lets go (`FaceSite::after_let_go`).
+        /// for a change after it lets go (`FaceSite::after_let_go`), or by either's fence left
+        /// out, the holder's before its look or the leaver's before its try, after which each may
+        /// miss what the other wrote.
         #[test]
         fn a_close_left_as_the_place_is_let_go_of_is_told_once() {
             check(|| {
