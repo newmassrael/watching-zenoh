@@ -157,7 +157,10 @@ reports, and each is either removed or named in the report with its bytes:
   zenoh-pico's entity holds one declared key (`_z_declared_keyexpr_declare_non_wild_prefix`);
   wz holds the program's declaration and its own. One hold, the own declaration holding its
   prefix, is the structural step left if this is where the bytes are;
-- the link sets (`RowLinks` in each row and in the key step): wz-only, not counted in the 2,100;
+- the link sets (`RowLinks` in each row and in the key step): wz-only, not counted in the 2,100.
+  zenoh-pico has no set of links an entity is limited to: every declaration goes to the
+  session's one send path (`vendor/zenoh-pico/src/net/primitives.c` @
+  `ret = _z_send_n_msg(zn, n_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL);`);
 - the told sets' marking (`owe_every`, `name_retraction`): S2-4's writer, counted where the
   reading puts it.
 
