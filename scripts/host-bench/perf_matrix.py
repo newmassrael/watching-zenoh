@@ -1736,17 +1736,40 @@ def bench_stdlib(stated: str, released: tuple[str, ...]) -> str:
     return released[0]
 
 
-def bench_case(arm: str, engine: str, stdlib: str, named: list[str]):
+#: The level a run builds arm W at in place of the level of the image its form stands for, one of
+#: `capi_library_build.LEVELS`. Arm P stays at the level of that image (`cmd_reference`), so the run reads what
+#: the level costs wz against the same zenoh-pico, before an image moves to it (`capi_library_build.IMAGES`): a
+#: reading, never a row of a ceiling table, which holds the image's level.
+LEVEL_ENV = "PICO_CMP_LEVEL"
+
+
+def bench_level(stated: str) -> str | None:
+    """The level a run names (LEVEL_ENV), or None when it names none and arm W is built at its image's level. A
+    name that is no level is refused (Refused)."""
+    import capability_cost_gate as cost
+
+    if not stated:
+        return None
+    if stated not in cost.capi_library_build.LEVELS:
+        raise Refused(f"`{stated}` is no level arm W is built at; one of "
+                      f"{', '.join(cost.capi_library_build.LEVELS)} ({LEVEL_ENV})")
+    return stated
+
+
+def bench_case(arm: str, engine: str, stdlib: str, named: list[str], level: str | None = None):
     """Arm `arm`'s build as a case of the size gate: the case of its form (SHAPE_CASES) with the bench's feature
     list `named` (`wz_config.preset_named_features`, zenoh-pico's preset on the run's engine) in the place of
-    the case's. A form no case builds is refused (Refused)."""
+    the case's, at `level` (the run's, LEVEL_ENV, when None; the form's own when empty). A form no case builds is
+    refused (Refused)."""
     import capability_cost_gate as cost
 
     shape = shape_name(engine, stdlib)
     features = ",".join(named)
     base = {case.id: case for case in cost.CASES}[shape]
-    return cost.Case(f"perf-{arm}", base.package, base.lib, features, 0, profile=base.profile,
-                     cargo_configs=base.cargo_configs)
+    case = cost.Case(f"perf-{arm}", base.package, base.lib, features, 0, profile=base.profile,
+                     cargo_configs=base.cargo_configs, image=base.image)
+    at = bench_level(os.environ.get(LEVEL_ENV, "") if level is None else level)
+    return case if at is None else cost.at_level(case, at)
 
 
 def built_as(case) -> str:
@@ -1771,8 +1794,10 @@ def cmd_reference(out: pathlib.Path, engine: str, stdlib: str) -> int:
         features = wz_config.preset_features(engine, [], table, stdlib, decl, kconf)
         program_features = wz_config.preset_features(engine, ["app-transport"], table, stdlib, decl, kconf)
         udp_features = wz_config.preset_features(engine, [UDP_LISTENER_FEATURE], table, stdlib, decl, kconf)
-        shape = bench_case("W", engine, stdlib,
-                           wz_config.preset_named_features(engine, [], table, stdlib, decl, kconf))
+        named = wz_config.preset_named_features(engine, [], table, stdlib, decl, kconf)
+        shape = bench_case("W", engine, stdlib, named)
+        # Arm P at the level of the image arm W's form stands for, whatever level the run builds arm W at.
+        own_level = cost.reference_level(bench_case("W", engine, stdlib, named, level=""))
     except (wz_config.PresetError, KeyError, ValueError, OSError, Refused) as error:
         print(f"perf-matrix: NOT-MEASURED, {error}", flush=True)
         return 2
@@ -1792,7 +1817,8 @@ def cmd_reference(out: pathlib.Path, engine: str, stdlib: str) -> int:
         print(f"perf-matrix: NOT-MEASURED, the limits of arm W's build did not resolve: {error}", flush=True)
         return 2
     link, cflags = cost.reference_build(plan.link_args)
-    work, pin, toolchain = cost.pico_reference_tree(asked, env, link, cflags)
+    # At the C level of the image's level, as the gate builds the reference of a case at its level.
+    work, pin, toolchain = cost.pico_reference_tree(asked, env, link, cflags, c_level=own_level)
     header = work / "build" / "include" / "zenoh-pico" / "config.h"
     refused = cost.refused_switches(asked, header.read_text(encoding="utf-8"))
     lib = out / "lib-P"
@@ -3915,15 +3941,26 @@ def cmd_selftest() -> int:
     expect("each form of arm W is built as a size case of the pico ABI of that form",
            all(SHAPE_CASES[key] in cases and cases[SHAPE_CASES[key]].package == "wz-capi-pico"
                for key in SHAPE_CASES)
-           and cases[SHAPE_CASES[("coop", "nostd")]].profile == "capi-nostd"
+           and cases[SHAPE_CASES[("coop", "nostd")]].profile
+           == cost.capi_library_build.profile_of(cases[SHAPE_CASES[("coop", "nostd")]].image)
            and cost.NOSTD_CONFIG in cases[SHAPE_CASES[("coop", "nostd")]].cargo_configs
            and cost.DISCARD_UNWIND_CONFIG in cases[SHAPE_CASES[("coop", "nostd")]].cargo_configs
            and set(SHAPE_CASES) == {("coop", "nostd")})
-    bare = bench_case("W", "coop", "nostd", ["os-host", "link-udp"])
+    bare = bench_case("W", "coop", "nostd", ["os-host", "link-udp"], level="")
     expect("arm W's case is its form's case with the bench's features",
-           bare.features == "os-host,link-udp" and bare.profile == "capi-nostd"
+           bare.features == "os-host,link-udp" and bare.profile == cases["pico-client-coop-nostd"].profile
            and bare.cargo_configs == cases["pico-client-coop-nostd"].cargo_configs and bare.id == "perf-W"
            and shape_name("coop", "nostd") == "pico-client-coop-nostd")
+    levels = cost.capi_library_build.LEVELS
+    moved_to = next(name for name, level in levels.items() if level.profile != bare.profile)
+    moved = bench_case("W", "coop", "nostd", ["os-host", "link-udp"], level=moved_to)
+    expect("a run that names a level builds arm W at it, in a directory of its own; one that names no level "
+           "builds the form's, and a name that is no level is refused",
+           moved.profile == levels[moved_to].profile and moved.cargo_configs == bare.cargo_configs
+           and moved.features == bare.features and moved.image == bare.image
+           and cost.case_target(moved) != cost.case_target(bare)
+           and bench_level("") is None and bench_level(moved_to) == moved_to
+           and refused_call(lambda: bench_level("fast")))
     expect("a form no size case builds is refused, the engine the pico ABI no longer has among them",
            refused_call(lambda: bench_case("W", "tokio", "std", []))
            and refused_call(lambda: bench_case("W", "tokio", "nostd", []))

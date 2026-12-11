@@ -159,6 +159,11 @@
 # `parity` builds each original's preset and `nodrop-c` the zenoh-c family, which have one engine each.
 # PICO_CMP_STDLIB (`std` or `nostd`, `perf` and `run-text` only): the standard library the wz library is built
 # with, to compare the two; unset, the one form the release ships (perf_matrix.py bench-stdlib).
+# PICO_CMP_LEVEL (`speed` or `size`, every mode whose wz library perf_matrix.py builds, by wz-arm or preset-arm:
+# `perf`, `parity`, `subprofile`, `opprofile`, `opcount` among them): the level the wz library is built
+# at, zenoh-pico staying at its own, to read what a level costs the cells before an image moves to it
+# (perf_matrix.py LEVEL_ENV, scripts/lib/capi_library_build.py IMAGES); unset, the level of the image the library
+# stands for. Its readings are never a ceiling's row.
 # `parity`, `perf` and `run-text` pin the client side of a pair (z_ping, z_pub_thr, z_put, z_get) to
 # PICO_CMP_CLIENT_CPUS and the server side to PICO_CMP_SERVER_CPUS (unset, from the topology: two whole cores a
 # side where the host has them, because zenoh-c and zenoh run several threads a process and one SMT pair would

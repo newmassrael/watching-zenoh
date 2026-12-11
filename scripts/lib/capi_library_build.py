@@ -16,7 +16,17 @@ definitions (docs/design/capi-library-shipping.md section 5).
 `--check` holds the ABI crate's `pinning-lock` (`LOCK_AGGREGATE`) to the crate's own features, read
 off its manifest: the checkout's, the index's (`:`, the pre-commit hook) or a commit's (`REV:`, the
 pre-push hook's gate 1h on the commit for main). A feature the list misses refuses every library a
-pinning repository builds, and a build of wz's own never reads the list.
+pinning repository builds, and a build of wz's own never reads the list. In the same tree it holds
+the builds to the level `IMAGES` gives each image (`level_findings`): the profiles of
+`NOSTD_CONFIG`, the `release` profile of each image built as a workspace of its own, and the
+build declaration's library.
+
+THE LEVELS. What an image is optimized for, speed or size, is chosen in one table, `IMAGES`, and
+what each level is in another, `LEVELS`: the cargo profile, the Rust `opt-level` and the C
+compiler's like. Every build of the C library takes its profile from there (`PROFILE`,
+`profile_of`: this module's, wz's packages, the size gate's cases and the performance matrix's
+arms), and the size gate builds a library's zenoh-pico reference at the C level of the library's
+level, so a reading compares two builds made alike.
 
 `--print` prints the build: the cargo command on the first line, as one shell-quoted line, then one
 `NAME=value` line for each limit and policy the presets give (`WZ_LIMIT_*`, `WZ_POLICY_*`), which the
@@ -76,7 +86,7 @@ import struct
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -92,9 +102,206 @@ CRATES = ROOT / "crates"
 ABI_CRATE = "wz-capi-pico"
 #: The manifest of that crate, whose features table `--check` reads.
 ABI_MANIFEST = f"crates/{ABI_CRATE}/Cargo.toml"
-#: The profile of the library, which `NOSTD_CONFIG` defines.
-PROFILE = "capi-nostd"
+#: The configuration that defines the library's profiles, one for each level (`LEVELS`).
 NOSTD_CONFIG = CRATES / ".cargo" / "capi-nostd.toml"
+
+
+# ---------------------------------------------------------------------------
+# The levels: what each image wz builds is optimized for
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Level:
+    """An optimization level: the cargo profile a C library is built with at it, which
+    `NOSTD_CONFIG` defines; the `opt-level` that profile, or an image's own `release` profile,
+    gives the Rust compiler; and the C compiler's like, which the library's zenoh-pico reference is
+    built at, so the two sides of a reading are built alike."""
+    profile: str
+    rust: str
+    c: str
+
+
+#: The levels. Speed: the hot code at `opt-level = 3`, the code that runs once at "s" by crate.
+#: Size: every crate at "s". The level is the image's and not a crate's: a generic is compiled in
+#: the crate that instantiates it, and nearly all of the library's code is generic code
+#: instantiated in the ABI crate (`NOSTD_CONFIG` says what was measured).
+LEVELS: Mapping[str, Level] = {
+    "speed": Level("capi-nostd", "3", "-O3"),
+    "size": Level("capi-nostd-size", "s", "-Os"),
+}
+
+
+@dataclass(frozen=True)
+class Image:
+    """An image wz builds and the level it is built at. `manifest` is the root manifest of an image
+    built as a workspace of its own, whose `release` profile states the level, since cargo reads a
+    profile from a workspace's root manifest alone; an image without one is the C library over the
+    ABI crate, built by the profile of its level. `cells` are the speed cells that hold the image:
+    a move of its level is measured on them before it lands."""
+    id: str
+    level: str
+    about: str
+    manifest: str | None = None
+    cells: tuple[str, ...] = ()
+
+
+#: The image the C library is on a host's own target.
+HOST_IMAGE = "host-linux"
+#: The image the C library is on Windows.
+WINDOWS_IMAGE = "host-windows"
+#: Every image and its level: the one place a level is chosen. A host's library is held by speed
+#: cells and is built at speed; the images of a device, whose budget is its flash, at size.
+#: `--check` holds each image's manifest, the profiles of `NOSTD_CONFIG` and the build
+#: declaration's library to it, and refuses a workspace under `deploy/` that is no image here.
+IMAGES: tuple[Image, ...] = (
+    Image(HOST_IMAGE, "speed",
+          "the pico C library on a host: the Linux release and a pinning repository's library "
+          "(`PROFILE`), the size gate's cases built by `NOSTD_CONFIG` but the Windows twin, and arm W "
+          "of the host performance matrix and its instruction counts, which is built in the release "
+          "client's form (perf_matrix.py SHAPE_CASES)",
+          cells=("deploy/pico_perf_ceiling.json",)),
+    Image(WINDOWS_IMAGE, "speed",
+          "the Windows DLL (pico_windows_package.py) and its Linux twin, the size case "
+          "pico-api-coop-nostd",
+          cells=("deploy/pico_perf_ceiling_windows.json", "deploy/pico_perf_ceiling_windows_x86.json")),
+    Image("zephyr-capi-pico", "size",
+          "the pico C library on Zephyr, and arm W of the MCU speed matrix (deploy/zephyr-mcu-speed)",
+          "deploy/zephyr-capi-pico/rust/Cargo.toml", ("deploy/pico_perf_ceiling_mcu.json",)),
+    Image("host-slot-node", "size", "the fixed-memory node built from a node declaration",
+          "deploy/host-slot-node/Cargo.toml"),
+    Image("mcu-admin-node", "size", "the admin node on a Cortex-M board",
+          "deploy/mcu-admin-node/Cargo.toml"),
+    Image("mcu-freertos-demo", "size", "the FreeRTOS cooperative client",
+          "deploy/mcu-freertos-demo/Cargo.toml"),
+    Image("mcu-link-noalloc-probe", "size", "the link layer without an allocator",
+          "deploy/mcu-link-noalloc-probe/Cargo.toml"),
+    Image("mcu-multicast-e2e", "size", "the MCU multicast footprint image",
+          "deploy/mcu-multicast-e2e/Cargo.toml"),
+    Image("mcu-noheap-probe", "size", "the bare-metal image without a heap",
+          "deploy/mcu-noheap-probe/Cargo.toml"),
+    Image("mcu-qemu-demo", "size", "the emulated Cortex-M client",
+          "deploy/mcu-qemu-demo/Cargo.toml"),
+    Image("mcu-session-acceptor", "size", "the MCU session acceptor",
+          "deploy/mcu-session-acceptor/Cargo.toml"),
+    Image("zephyr-admin-loopback", "size", "the Zephyr admin node over loopback",
+          "deploy/zephyr-admin-loopback/rust/Cargo.toml"),
+    Image("zephyr-admin-node", "size", "the Zephyr admin node",
+          "deploy/zephyr-admin-node/rust/Cargo.toml"),
+    Image("zephyr-app", "size", "the Zephyr application image",
+          "deploy/zephyr-app/rust/Cargo.toml"),
+    Image("zephyr-pico-compare", "size", "the Zephyr image compared with zenoh-pico's",
+          "deploy/zephyr-pico-compare/rust/Cargo.toml"),
+    Image("zephyr-tls-loopback", "size", "the Zephyr secure channel over loopback",
+          "deploy/zephyr-tls-loopback/rust/Cargo.toml"),
+)
+#: The build declaration, whose library artifact names a profile of `NOSTD_CONFIG`.
+BUILD_DECLARATION = "deploy/wz-config.toml"
+
+
+def image_of(image_id: str) -> Image:
+    """The image `image_id` of `IMAGES`, refused when there is none."""
+    found = [image for image in IMAGES if image.id == image_id]
+    if len(found) != 1:
+        raise Refusal(f"{len(found)} image(s) named {image_id!r} in IMAGES, not one")
+    return found[0]
+
+
+def profile_of(image_id: str) -> str:
+    """The cargo profile the C library image `image_id` is built with: its level's."""
+    return LEVELS[image_of(image_id).level].profile
+
+
+def level_of_profile(profile: str) -> Level | None:
+    """The level whose profile is `profile`, or None for a profile that is no level's."""
+    return next((level for level in LEVELS.values() if level.profile == profile), None)
+
+
+def profile_keys(text: str, name: str) -> dict[str, str] | None:
+    """The keys of the table `[profile.<name>]` of the cargo manifest or configuration `text`,
+    each value as it is written, or None when the text has no such table."""
+    header = f"[profile.{name}]"
+    keys: dict[str, str] | None = None
+    inside = False
+    for line in text.splitlines():
+        stated = line.split("#", 1)[0].strip()
+        if stated.startswith("["):
+            inside = stated == header
+            if inside:
+                keys = {}
+            continue
+        if inside and keys is not None and "=" in stated:
+            key, value = stated.split("=", 1)
+            keys[key.strip()] = value.strip()
+    return keys
+
+
+def workspace_root(text: str) -> bool:
+    """Whether the manifest `text` is the root of a workspace of its own."""
+    return any(line.strip() == "[workspace]" for line in text.splitlines())
+
+
+def level_findings(read: Callable[[str], str | None], paths: Iterable[str]) -> list[str]:
+    """What keeps `IMAGES` from being the levels the builds take. `read` gives a file's text by its
+    path from the checkout's root, None when there is no such file; `paths` are the tracked files
+    under `deploy/`. A finding: a level whose profile `NOSTD_CONFIG` does not define at the level's
+    `opt-level`, or a size profile that is not the speed profile with its level alone changed; an
+    image named twice, of no level, of a cell file that is not there, or whose manifest's `release`
+    profile states another level; a workspace under `deploy/` that is no image; and a profile of the
+    build declaration that is a level's and not the host image's."""
+    out: list[str] = []
+    config_path = NOSTD_CONFIG.relative_to(ROOT).as_posix()
+    config = read(config_path)
+    if config is None:
+        return [f"{config_path}, which defines the levels' profiles, is not there"]
+    for name, level in LEVELS.items():
+        keys = profile_keys(config, level.profile)
+        if keys is None:
+            out.append(f"level {name}: {config_path} defines no profile {level.profile}")
+        elif keys.get("opt-level", "").strip('"') != level.rust:
+            out.append(f"level {name}: {config_path}'s profile {level.profile} states opt-level "
+                       f"{keys.get('opt-level', 'none')}, not {level.rust}")
+    size = profile_keys(config, LEVELS["size"].profile) or {}
+    if size and (size.get("inherits", "").strip('"') != LEVELS["speed"].profile
+                 or set(size) != {"inherits", "opt-level"}):
+        out.append(f"{config_path}'s profile {LEVELS['size'].profile} is not {LEVELS['speed'].profile} "
+                   "with its opt-level alone changed")
+    ids = [image.id for image in IMAGES]
+    out += [f"the image {i} is named {ids.count(i)} times" for i in sorted(set(ids)) if ids.count(i) > 1]
+    for image in IMAGES:
+        if image.level not in LEVELS:
+            out.append(f"the image {image.id} is at {image.level!r}, which is no level of LEVELS")
+            continue
+        out += [f"the image {image.id}'s cells {cell} are not there" for cell in image.cells
+                if read(cell) is None]
+        if image.manifest is None:
+            continue
+        text = read(image.manifest)
+        if text is None:
+            out.append(f"the image {image.id}'s manifest {image.manifest} is not there")
+            continue
+        stated = (profile_keys(text, "release") or {}).get("opt-level")
+        if stated is None or stated.strip('"') != LEVELS[image.level].rust:
+            out.append(f"{image.manifest}: its release profile states opt-level {stated or 'none'}, and "
+                       f"the image {image.id} is at the {image.level} level ({LEVELS[image.level].rust})")
+    declared = {image.manifest for image in IMAGES}
+    for path in sorted(paths):
+        if not path.endswith("/Cargo.toml") or path in declared:
+            continue
+        text = read(path)
+        if text is not None and workspace_root(text):
+            out.append(f"{path} is a workspace of its own and no image of IMAGES: name its level there")
+    declaration = read(BUILD_DECLARATION) or ""
+    host = profile_of(HOST_IMAGE)
+    for named in re.findall(r'^cargo_profile\s*=\s*"([^"]+)"', declaration, re.MULTILINE):
+        if level_of_profile(named) is not None and named != host:
+            out.append(f"{BUILD_DECLARATION} builds the library with {named}, and the image "
+                       f"{HOST_IMAGE} is at the {image_of(HOST_IMAGE).level} level ({host})")
+    return out
+
+
+#: The profile of a library built for a host, the host image's (`IMAGES`).
+PROFILE = profile_of(HOST_IMAGE)
 #: The relative relocations packed, which asks for glibc 2.36 (docs/c-abi-size-diet.md T6).
 PACKED_RELOCS = "capi-packed-relocs"
 #: The unwind tables discarded, and GNU ld named, which honours it (T7).
@@ -213,13 +420,35 @@ def abi_manifest(root: pathlib.Path, spec: str | None) -> str:
     return run(["git", "show", f"{spec}{ABI_MANIFEST}"], root)
 
 
+def tree_files(root: pathlib.Path, spec: str | None) -> tuple[Callable[[str], str | None], list[str]]:
+    """How `level_findings` reads the tree under `root`: a reader of a file's text by its path, None
+    for a file that is not there, and the tracked files under `deploy/`; the checkout's, or, for a
+    `spec` that ends in a colon, what git holds there (`:` the index, `REV:` a commit)."""
+    if spec is not None and not spec.endswith(":"):
+        raise Refusal(f"--check {spec}: names neither the index (:) nor a commit (REV:)")
+
+    def read(path: str) -> str | None:
+        if spec is None:
+            where = root / path
+            return where.read_text(encoding="utf-8") if where.is_file() else None
+        shown = subprocess.run(["git", "show", f"{spec}{path}"], cwd=root, capture_output=True,
+                               text=True, encoding="utf-8")
+        return shown.stdout if shown.returncode == 0 else None
+
+    listing = (["git", "ls-files", "--", "deploy"] if spec in (None, ":")
+               else ["git", "ls-tree", "-r", "--name-only", spec[:-1], "--", "deploy"])
+    return read, run(listing, root).splitlines()
+
+
 def check(root: pathlib.Path, spec: str | None) -> int:
-    findings = manifest_findings(abi_manifest(root, spec))
+    findings = [f"{ABI_MANIFEST}: {finding}" for finding in manifest_findings(abi_manifest(root, spec))]
+    findings += level_findings(*tree_files(root, spec))
     for finding in findings:
-        print(f"  capi-library-build FAIL: {ABI_MANIFEST}: {finding}", file=sys.stderr)
+        print(f"  capi-library-build FAIL: {finding}", file=sys.stderr)
     if findings:
         return 1
     print(f"  capi-library-build OK: {ABI_CRATE}'s {LOCK_AGGREGATE} reaches every other feature of the crate")
+    print(f"  capi-library-build OK: {len(IMAGES)} image(s) at the level IMAGES gives each")
     return 0
 
 
@@ -846,8 +1075,23 @@ def selftest() -> int:
     expect("a manifest is judged by its features table, and one no reader reads is a finding",
            manifest_findings(whole) == [] and "misses model" in manifest_findings(grown)[0]
            and ABI_MANIFEST in manifest_findings("[features]\na = 3\n")[0])
+    def spelled(level: Level) -> str:
+        return level.rust if level.rust.isdigit() else f'"{level.rust}"'
+
+    speed, size = LEVELS["speed"], LEVELS["size"]
+    tree = {NOSTD_CONFIG.relative_to(ROOT).as_posix():
+            f'[profile.{speed.profile}]\ninherits = "release"\nopt-level = {spelled(speed)}\n'
+            f'[profile.{speed.profile}.package.x]\nopt-level = "s"\n'
+            f'[profile.{size.profile}]\ninherits = "{speed.profile}"\nopt-level = {spelled(size)}\n',
+            BUILD_DECLARATION: f'[[artifact]]\ncargo_profile = "{profile_of(HOST_IMAGE)}"\n',
+            "deploy/node/Cargo.toml": '[package]\nname = "n"\n'}
+    for image in IMAGES:
+        tree.update({cell: "{}" for cell in image.cells})
+        if image.manifest is not None:
+            tree[image.manifest] = (f"[workspace]\n[profile.release]\n"
+                                    f"opt-level = {spelled(LEVELS[image.level])}\n")
     with Fixture() as repo:
-        first = repo.commit({ABI_MANIFEST: whole})
+        first = repo.commit({ABI_MANIFEST: whole, **tree})
         (repo.root / ABI_MANIFEST).write_text(grown, encoding="utf-8")
         in_tree = [abi_manifest(repo.root, spec) == grown for spec in (None, ":", f"{first}:")]
         git(repo.root, "add", "--", ABI_MANIFEST)
@@ -885,6 +1129,51 @@ def selftest() -> int:
         out.write_text(shlex.join(argv) + "\n", encoding="utf-8")
         expect("the command is printed as one shell line that reads back to itself",
                shlex.split(out.read_text(encoding="utf-8")) == argv)
+    expect("a host's library is built with the profile of the host image's level, and each level's profile "
+           "is read back to its level",
+           PROFILE == profile_of(HOST_IMAGE) and level_of_profile(PROFILE) == LEVELS[image_of(HOST_IMAGE).level]
+           and all(level_of_profile(level.profile) == level for level in LEVELS.values())
+           and level_of_profile("release") is None and refused(lambda: image_of("ghost"), "0 image(s)"))
+    expect("a profile's table is read off a manifest or a configuration, its values as written",
+           profile_keys('[profile.a]\ninherits = "b" # why\nopt-level = "s"\n[[bin]]\nname = "x"\n', "a")
+           == {"inherits": '"b"', "opt-level": '"s"'}
+           and profile_keys('[profile.ab]\nopt-level = 1\n', "a") is None)
+    walled = next(image for image in IMAGES if image.manifest is not None)
+
+    def findings(**moved: str | None) -> list[str]:
+        files = {**tree, **moved}
+        return level_findings(files.get, [path for path, text in files.items() if text is not None])
+
+    expect("a tree whose builds take the levels the table gives has no finding", findings() == [])
+    other = next(level for level in LEVELS.values() if level != LEVELS[walled.level])
+    expect("an image's own manifest at another level, or with no level, is a finding naming it",
+           any(walled.manifest in f and walled.id in f
+               for f in findings(**{walled.manifest: f"[workspace]\n[profile.release]\nopt-level = {spelled(other)}\n"}))
+           and len(findings(**{walled.manifest: "[workspace]\n"})) == 1
+           and len(findings(**{walled.manifest: None})) == 1)
+    expect("a workspace under deploy/ that is no image is a finding, a package of another workspace none",
+           findings(**{"deploy/new-image/Cargo.toml": "[workspace]\n[profile.release]\nopt-level = 3\n"})
+           == ["deploy/new-image/Cargo.toml is a workspace of its own and no image of IMAGES: name its level there"])
+    config = NOSTD_CONFIG.relative_to(ROOT).as_posix()
+    expect("a level's profile undefined, at another opt-level, or a size profile that changes more than its "
+           "level, is a finding",
+           any(size.profile in f for f in findings(**{config: tree[config].replace(f"[profile.{size.profile}]", "[x]")}))
+           and any(speed.profile in f for f in findings(
+               **{config: tree[config].replace(f"opt-level = {spelled(speed)}\n[profile.{speed.profile}.package",
+                                               f"opt-level = 2\n[profile.{speed.profile}.package")}))
+           and len(findings(**{config: tree[config] + 'lto = "thin"\n'})) == 1
+           and findings(**{config: None}) != [])
+    host = image_of(HOST_IMAGE)
+    stray = next(level for level in LEVELS.values() if level.profile != profile_of(HOST_IMAGE))
+    expect("the build declaration's library built at a level the host image is not at, and an image's cells "
+           "that are not there, are findings",
+           any(BUILD_DECLARATION in f for f in findings(
+               **{BUILD_DECLARATION: f'cargo_profile = "{stray.profile}"\n'}))
+           and findings(**{BUILD_DECLARATION: 'cargo_profile = "dev"\n'}) == []
+           and any(host.cells[0] in f for f in findings(**{host.cells[0]: None})))
+    expect("this checkout's builds take the levels IMAGES gives", level_findings(*tree_files(ROOT, None)) == [])
+    expect("the tree is read from the checkout, the index or a commit, and nowhere else",
+           refused(lambda: tree_files(ROOT, "HEAD"), "neither the index"))
     print(f"  capi-library-build selftest: {ok}/{ok + bad} arm(s) pass")
     return 0 if bad == 0 else 1
 
