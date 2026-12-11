@@ -49,12 +49,19 @@
 # binary (its dep-info lists no file outside tools/wz-verify), so a kept binary is never older
 # than its sources. One key is built by one caller at a time (a lock of the key, where `flock`
 # is on the machine; another caller of the key waits and runs what the first kept). The store
-# keeps the 16 entries used last, and of those only what was used within
+# keeps the 32 entries used last, and of those only what was used within
 # seven days. Two arguments serve a caller that carries the store between machines and
 # run no gate:
 #   --entry <file>  append `path=<entry>` and `name=<key>` to <file> (a workflow step's output
 #                   file); build nothing
 #   --build         make the binary this checkout's calls run
+#
+# One gate has a binary of its own, `wz-home-path`: the home-path rule of a pushed range, which the
+# push hook runs on every push to the landing queue. Keyed as the rest it would be built again at
+# each change of any gate, and a submission would wait for that build; a package that depends on
+# nothing is keyed by its own directory and built in seconds. Every other form of the gate runs the
+# gates binary, and so does a copy.
+#
 # The cache that carries the store between runs is .github/actions/wz-verify. `--selftest` drives the
 # key and the pruning on a repository it makes, and builds nothing.
 
@@ -89,9 +96,20 @@ esac
 # shellcheck source=scripts/lib/artifact-root.sh
 source "$root/scripts/lib/artifact-root.sh"
 
-#: How many entries the store keeps, and for how many days an entry nobody ran is kept.
-STORE_KEEP=16
+#: How many entries the store keeps, and for how many days an entry nobody ran is kept. Sixteen were
+#: the keys of 100 minutes of one machine's landings (2026-12-11), each 32 MB.
+STORE_KEEP=32
 STORE_DAYS=7
+
+# The package a call runs and the inputs its build is keyed by, set by its name.
+select_package() {
+    package="$1"
+    inputs=(tools/wz-verify rust-toolchain.toml .cargo/config.toml)
+    # The manifest it inherits its edition from; not the lock, which names nothing it builds with.
+    [[ "$package" != wz-home-path ]] \
+        || inputs=(tools/wz-verify/wz-home-path tools/wz-verify/Cargo.toml rust-toolchain.toml .cargo/config.toml)
+}
+select_package wz-verify
 
 # The store's directory, printed; nothing when the host names no cache directory.
 store_dir() {
@@ -106,7 +124,7 @@ store_dir() {
 
 # The store's entry for the checkout at $tree, printed; nothing when there is no store.
 store_entry() {
-    local store inputs=(tools/wz-verify rust-toolchain.toml .cargo/config.toml)
+    local store
     store="$(store_dir)"
     [[ -n "$store" ]] || return 0
     if [[ "$store" != /* ]]; then
@@ -169,7 +187,7 @@ prune_store() {
 
 # The store's key and its pruning, on a repository made for it: no build, no gate.
 store_selftest() {
-    local fixture failed=0 a b c d e names
+    local fixture failed=0 a b c d e p q names
     fixture="$(mktemp -d "${TMPDIR:-/tmp}/wz-verify-selftest.XXXXXX")"
     expect() { # <what> <command that holds>...
         local what="$1"
@@ -180,6 +198,8 @@ store_selftest() {
     mkdir -p "$tree/tools/wz-verify/src" "$tree/.cargo" "$fixture/store"
     printf '[package]\n' >"$tree/tools/wz-verify/Cargo.toml"
     printf 'fn main() {}\n' >"$tree/tools/wz-verify/src/main.rs"
+    mkdir -p "$tree/tools/wz-verify/wz-home-path"
+    printf 'fn rule() {}\n' >"$tree/tools/wz-verify/wz-home-path/lib.rs"
     printf '[toolchain]\n' >"$tree/rust-toolchain.toml"
     printf '[build]\n' >"$tree/.cargo/config.toml"
     printf 'other\n' >"$tree/other.txt"
@@ -195,7 +215,17 @@ store_selftest() {
     expect "the key is an entry of the store" test "${a%/*}" = "$fixture/store"
     printf 'x\n' >>"$tree/other.txt"
     expect "a file that is no input of the build does not move the key" test "$(store_entry)" = "$a"
+    select_package wz-home-path
+    p="$(store_entry)"
     printf '// edit\n' >>"$tree/tools/wz-verify/src/main.rs"
+    q="$(store_entry)"
+    # Red when a push waits for a build that another gate's change asks for.
+    expect "a gate's change does not move the key of the push hook's binary" test "$p" = "$q"
+    printf '// edit\n' >>"$tree/tools/wz-verify/wz-home-path/lib.rs"
+    expect "a change of its own rule does" test "$(store_entry)" != "$p"
+    git -C "$tree" checkout -q -- tools/wz-verify/wz-home-path/lib.rs
+    select_package wz-verify
+    expect "the push hook's binary is another entry than the gates'" test "$p" != "$a"
     c="$(store_entry)"
     # Red when a change not yet committed shares the committed content's binary.
     expect "a change of a source not yet committed is another key" test "$c" != "$a"
@@ -246,6 +276,12 @@ entry=""
 if [[ -n "$top" && "$(cd "$top" && pwd -P)" == "$tree" ]]; then
     wz_artifact_root_init "$root" || exit 2
     target="$(wz_artifact_dir "$root/tools/wz-verify")/target"
+    if [[ "$mode" == gate && $# == 5 && "$1 $2 $4" == "home_path_range_gate --term --range" ]]; then
+        select_package wz-home-path
+        # A build of the gates binary holds its target directory's lock for minutes.
+        target+="/$package"
+        shift
+    fi
     entry="$(store_entry)"
 else
     checkout="${WZ_VERIFY_BUILD_CHECKOUT:-}"
@@ -276,9 +312,9 @@ if [[ "$mode" == entry ]]; then
 fi
 
 cd "$root"
-binary="$target/release/wz-verify"
+binary="$target/release/$package"
 build_here() {
-    cargo build --release --locked -q -p wz-verify --manifest-path "$root/tools/wz-verify/Cargo.toml" --target-dir "$target"
+    cargo build --release --locked -q -p "$package" --manifest-path "$root/tools/wz-verify/Cargo.toml" --target-dir "$target"
 }
 if [[ -z "$entry" ]]; then
     build_here
@@ -303,4 +339,5 @@ if [[ -n "$entry" ]]; then
     binary="$entry"
 fi
 [[ "$mode" == gate ]] || exit 0
+[[ "$package" == wz-verify ]] || exec "$binary" "$@"
 exec "$binary" --root "$tree" "$@"

@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+# No dependency, and none may be added: every push to the landing queue waits for this binary, so
+# scripts/wz-verify.sh keys it by this directory alone and builds it in seconds when it is missing.
+[package]
+name = "wz-home-path"
+description = "The home-path rule of a pushed range: the library its gate grades by, and the binary the push hook runs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
