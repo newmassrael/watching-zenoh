@@ -244,7 +244,10 @@ links each wz arm twice by default (`PICO_CMP_RUN_TEXT=own`): link A, a short tr
 plan, link B, placed only where `run_text.py same` holds; the plan is kept by its key (link A's
 bytes and the trace's words, `run_text.plan_key`), so a library traced before is relinked without
 a trace. `PICO_CMP_RUN_TEXT=committed` keeps the committed list as the baseline of the earlier
-layout. Left: the committed list and the fixed path of `capi-run-text.toml` (the release's half).
+layout. A pair (`perf-pair`) reads both sides by one layout: each side's tree laid out by this tree's
+lay-out over its own compilation when both trees can link a first link, else both by the committed
+list, the record naming the side that lacks its own (`perf_matrix.pair_layout`); a run whose sides
+differ is refused. Left: the committed list and the fixed path of `capi-run-text.toml` (the release's half).
 
 ### 7.1 Why a committed list does not hold
 

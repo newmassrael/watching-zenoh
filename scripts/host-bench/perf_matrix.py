@@ -44,6 +44,12 @@ committed rows.
         (`run_text.plan_key`, `trace_words`), and made, where none is kept, from one short traced run of the
         arms' cells over the probes in DIR/bin (TRACE_RUN, `run --trace-text --arms W`); each list copied to
         DIR/run-text-ARM.ld and what laid them out to DIR/run-text.json; exit 2 when a list was not had
+    perf_matrix.py pair-layout HEAD BASE OUT
+        the one layout a pair (`scripts/pico-compare.sh perf-pair`) reads both sides by, from the records of the two
+        sides' builds (HEAD and BASE, the run-text.json `perf-arms` writes): own when both were laid out by their own
+        trace, else committed for both, the sides that lack their own named (`pair_layout`); the record written to
+        OUT, which `run --run-text-record` takes and refuses when its sides differ (`layout_refusal`), and the word
+        printed
     perf_matrix.py preset-arm --out DIR --original ORIGINAL --stdlib STDLIB
         arm W of the parity matrix's pico family (scripts/pico-compare.sh parity pico): wz-capi-pico-lib for
         configs/ORIGINAL_defconfig alone, its features and its limits and policies from the one resolver
@@ -1027,15 +1033,15 @@ def probe_states_limits(source: str) -> bool:
     return stated is not None and opened != -1 and stated.end() < opened
 
 
-def probe_builds(script: str, verb: str = "perf_probe_build") -> dict[str, str]:
-    """The words after each `<verb> "$dir" <arm>` of scripts/pico-compare.sh, by arm as the script spells it, its
-    continuation lines joined: `perf_probe_build` (one probe) or `perf_wz_probes` (a wz arm's three, their
-    headers' directory after the arm)."""
+def probe_builds(script: str, verb: str = "perf_probe_build", where: str = '"$dir"') -> dict[str, str]:
+    """The words after each `<verb> <where> <arm>` of scripts/pico-compare.sh (`where` "$dir" by default), by arm as
+    the script spells it, its continuation lines joined: `perf_probe_build` (one probe) or `perf_wz_probes` (a wz
+    arm's three, their headers' directory after the arm)."""
     joined = script.replace("\\\n", " ")
     builds: dict[str, str] = {}
     for line in joined.splitlines():
         words = line.split()
-        if len(words) >= 3 and words[:2] == [verb, '"$dir"']:
+        if len(words) >= 3 and words[:2] == [verb, where]:
             builds[words[2]] = " ".join(words[3:])
     return builds
 
@@ -1684,6 +1690,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         except (OSError, ValueError) as why:
             print(f"perf-matrix: NOT-MEASURED, --run-text-record {args.run_text_record} refused: {why}", flush=True)
             return 2
+        why = layout_refusal(record["run_text"])
+        if why:
+            print(f"perf-matrix: NOT-MEASURED, the record of the layout (--run-text-record) {why}", flush=True)
+            return 2
     wanted = {binary_name(arm, t, absent) for arm in arms for t in transports} - {None}
     missing = sorted(b for b in wanted if not os.access(pathlib.Path(args.bin_dir) / b, os.X_OK))
     if missing:
@@ -2114,6 +2124,67 @@ def cmd_lay_out(out: pathlib.Path, store: pathlib.Path, client_cpus: str, server
               f"{'traced now' if arm in missing else 'kept from an earlier trace of the same library'}", flush=True)
     said = {"layout": "own", "arms": {arm: {"key": keys[arm], "traced": arm in missing} for arm in LAID_ARMS}}
     (out / "run-text.json").write_text(json.dumps(said, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    return 0
+
+
+#: What a side's record of its layout says when it states none: a build before the own layout was had.
+NO_LAYOUT_SAID = {"layout": "committed",
+                  "why": "states no layout (built before the arms were laid out by their own trace)"}
+
+
+def side_layout(path: pathlib.Path) -> dict:
+    """The layout a side of a pair was built with (its run-text.json, `perf_src_own`): `{"layout": "own", ...}` or
+    `{"layout": "committed", "why": ...}`, NO_LAYOUT_SAID for a build that wrote none or a record that is no object."""
+    try:
+        said = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return dict(NO_LAYOUT_SAID)
+    return said if isinstance(said, dict) and said.get("layout") in ("own", "committed") else dict(NO_LAYOUT_SAID)
+
+
+def pair_layout(head: dict, base: dict) -> dict:
+    """The one layout a pair reads both sides by: their own lists when both sides were laid out by them, else the
+    committed list for both, the sides that lack their own named (`said`). Never one side by each: the gain of the
+    layout would read as the step's (`layout_refusal`)."""
+    sides = {"head": head, "base": base}
+    lacking = [side for side in ("base", "head") if sides[side].get("layout") != "own"]
+    if not lacking:
+        return {"layout": "own", "said": "own both", "used": {"head": "own", "base": "own"}, "sides": sides}
+    return {"layout": "committed",
+            "said": f"committed both ({' and '.join(lacking)} {'lacks' if len(lacking) == 1 else 'lack'} own)",
+            "used": {"head": "committed", "base": "committed"}, "sides": sides}
+
+
+def layout_refusal(said: object) -> str:
+    """Why a run's record of its layout (`run --run-text-record`) cannot stand, or an empty text: a pair's record
+    whose two sides were read by different lists, or by another layout than the one it names. A record of one tree's
+    arms (`lay-out`) names no sides and stands."""
+    if not isinstance(said, dict):
+        return "is no record of a layout"
+    used = said.get("used")
+    if used is None:
+        return ""
+    if not isinstance(used, dict) or set(used) != {"head", "base"}:
+        return "names no layout of each side"
+    if used["head"] != used["base"]:
+        return (f"reads the step's side by the {used['head']} layout and the side before by the {used['base']} one, "
+                "so the layout's gain would read as the step's")
+    if used["head"] != said.get("layout"):
+        return f"reads both sides by the {used['head']} layout and names the {said.get('layout')} one"
+    return ""
+
+
+def cmd_pair_layout(head: pathlib.Path, base: pathlib.Path, out: pathlib.Path) -> int:
+    """`pair-layout`: the layout of a pair (`pair_layout` of the sides' records HEAD and BASE) written to OUT and its
+    word printed, own or committed. Exit 0, 2 when OUT was not written."""
+    said = pair_layout(side_layout(head), side_layout(base))
+    try:
+        out.write_text(json.dumps(said, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    except OSError as why:
+        print(f"perf-matrix: the layout of the pair was not written to {out}: {why}", file=sys.stderr, flush=True)
+        return 2
+    print(f"perf-matrix: the pair is read by one layout, {said['said']}", file=sys.stderr, flush=True)
+    print(said["layout"], flush=True)
     return 0
 
 
@@ -4212,7 +4283,9 @@ def cmd_selftest() -> int:
                    for arm in ('"$as"', '"${as}app"', '"${as}udp"'))
            and f"-D{WZ_PROBE_SWITCH}" not in builds["P"]
            and wz_probes == {"W": '"$root/crates/wz-capi-core/include"',
-                             '"$as"': '"$work/tree/crates/wz-capi-core/include"'},
+                             '"$as"': '"$work/tree/crates/wz-capi-core/include"'}
+           and probe_builds(compare_script, "perf_wz_probes", '"$stage"')
+           == {"W": '"$tree/crates/wz-capi-core/include"'},
            (builds, wz_probes))
     windows = (HERE / "windows" / "perf_matrix.ps1").read_text(encoding="utf-8").splitlines()
     windows_arms = {arm: [line for line in windows if f"@{{ Arm = '{arm}';" in line] for arm in ("P", "W", "Wudp")}
@@ -4432,6 +4505,30 @@ def cmd_selftest() -> int:
                and said.get("layout") == "own"
                and all(said["arms"][arm]["traced"] is False for arm in LAID_ARMS)
                and not any(out.glob("trace-*")))
+        (out / "sideways.json").write_text('{"layout": "sideways"}', encoding="utf-8")
+        expect("a side that wrote no record of its layout, or one of no layout this tree knows, was laid out by the "
+               "committed list, and a side laid out by its own trace says so",
+               side_layout(out / "none.json") == NO_LAYOUT_SAID and side_layout(out / "sideways.json") == NO_LAYOUT_SAID
+               and side_layout(out / "run-text.json")["layout"] == "own")
+    own_side = {"layout": "own", "arms": {}}
+    lacking_side = {"layout": "committed", "why": "its tree's wz-arm links no first link"}
+    both, fell, fell_head = (pair_layout(own_side, own_side), pair_layout(own_side, lacking_side),
+                             pair_layout(lacking_side, own_side))
+    expect("a pair reads both sides by their own lists only when both have them, else both by the committed list, "
+           "naming the side that lacks its own",
+           both["layout"] == "own" and both["used"] == {"head": "own", "base": "own"}
+           and fell["layout"] == "committed" and fell["used"] == {"head": "committed", "base": "committed"}
+           and fell["said"] == "committed both (base lacks own)"
+           and fell_head["said"] == "committed both (head lacks own)"
+           and pair_layout(lacking_side, lacking_side)["said"] == "committed both (base and head lack own)"
+           and all(layout_refusal(said) == "" for said in (both, fell, fell_head)))
+    expect("a run refuses a pair whose sides were read by different lists, or by a layout other than the one its "
+           "record names, and takes the record of one tree's own layout",
+           layout_refusal({"layout": "own", "used": {"head": "own", "base": "committed"}}) != ""
+           and layout_refusal({"layout": "committed", "used": {"head": "committed", "base": "own"}}) != ""
+           and layout_refusal({"layout": "own", "used": {"head": "committed", "base": "committed"}}) != ""
+           and layout_refusal({"layout": "own", "used": {"head": "own"}}) != ""
+           and layout_refusal("own") != "" and layout_refusal({"layout": "own", "arms": {}}) == "")
     with tempfile.TemporaryDirectory() as scratch:
         base = pathlib.Path(scratch)
         (base / "inc" / "zenoh-pico").mkdir(parents=True)
@@ -5458,6 +5555,8 @@ def main(argv: list[str]) -> int:
         return cmd_wz_arm(pathlib.Path(asked.out), asked.arm, asked.engine, asked.stdlib,
                           [f for f in asked.features.split(",") if f], first=asked.first_link,
                           run_text_list=pathlib.Path(asked.run_text) if asked.run_text else None)
+    if len(argv) == 5 and argv[1] == "pair-layout":
+        return cmd_pair_layout(pathlib.Path(argv[2]), pathlib.Path(argv[3]), pathlib.Path(argv[4]))
     if len(argv) >= 2 and argv[1] == "lay-out":
         lay = argparse.ArgumentParser(prog="perf_matrix.py lay-out")
         lay.add_argument("--out", required=True)

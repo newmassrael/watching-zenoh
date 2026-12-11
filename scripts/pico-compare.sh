@@ -122,7 +122,9 @@
 #                                             built into DIR (reference.json, lib-*, include-*, bin/) by that tree's
 #                                             own perf_matrix.py in a copy of it, on this tree's engine and standard
 #                                             library, their probes this tree's perf_probe.c: made once outside the
-#                                             machine that measures them (bx.toml [actions.perf-head-arms])
+#                                             machine that measures them (bx.toml [actions.perf-head-arms]); beside
+#                                             them, in DIR/own, the same arms linked by a trace of their own
+#                                             (perf_src_own), and DIR/run-text.json naming the layout it had
 #   scripts/pico-compare.sh perf-base-arms SRC DIR
 #                                             the same build of the commit before, its arm W's three builds named B,
 #                                             Bapp and Budp, and DIR/base.json, its reference.json with the commit
@@ -133,7 +135,10 @@
 #                                             repetition starting one arm later (perf_matrix.py run --base-record),
 #                                             then the gate, which reports W over B: what the change from the commit
 #                                             before costs, read in one admission of the measuring machine
-#                                             (bx.toml [checks.perf-pair]); reps as perf's. Left under
+#                                             (bx.toml [checks.perf-pair]); reps as perf's. Both sides are read by
+#                                             one layout: their own lists when both builds have them, else both by
+#                                             the committed list, the record saying which (perf_matrix.py
+#                                             pair_layout). Left under
 #                                             target/pico-compare/perf-pair-runs/host-<time>/ and
 #                                             last/perf-pair/<host>/
 #   scripts/pico-compare.sh run-text
@@ -3417,6 +3422,8 @@ perf_src_arms() {
             || perf_fail "arm $to did not move into $dir"
     done
     perf_wz_probes "$dir" "$as" "$work/tree/crates/wz-capi-core/include"
+    # Before arm P's headers leave the stage: a wz-arm build there copies them.
+    perf_src_own "$work/tree" "$stage" "$dir" "$as"
     if [ "$as" = W ]; then
         rm -rf "$dir/lib-P" "$dir/include-P"
         mv "$stage/lib-P" "$dir/lib-P" && mv "$stage/include-P" "$dir/include-P" \
@@ -3432,6 +3439,60 @@ json.dump(record, open(sys.argv[3], "w", encoding="utf-8"), indent=1, sort_keys=
     rm -rf "$work"
     bench_lock -s
     echo "pico-compare: arms $as of $commit on the $wz_engine engine, $wz_stdlib, in $dir"
+}
+
+# perf_src_own <tree> <stage> <dir> <W|B>: the arms perf_src_arms built from <tree> (its copy of the source) linked
+# again by a trace of their own, by this tree's tools on that tree's compilation: each arm's first link built by
+# <tree>'s wz-arm --first-link in <stage>, traced and planned by this tree's lay-out over probes of this tree's
+# perf_probe.c, and linked again by <tree>'s wz-arm --run-text. The laid-out libraries go to <dir>/own/lib-<arm>
+# beside the committed ones, with copies of <dir>'s probes in <dir>/own/bin, which find them by their $ORIGIN, and
+# what laid them out to <dir>/run-text.json. A tree whose wz-arm links no first link, or a host without the tracer,
+# has no own layout, which <dir>/run-text.json says: perf_pair then reads both sides by the committed list.
+perf_src_own() {
+    local tree="$1" stage="$2" dir="$3" as="$4" pair from to features
+    rm -rf "${dir:?}/own" "$dir/run-text.json"
+    if ! grep -q -e '"--first-link"' "$tree/scripts/host-bench/perf_matrix.py" \
+        || ! grep -q -e '"--run-text"' "$tree/scripts/host-bench/perf_matrix.py"; then
+        perf_layout_said "$dir" "its tree's wz-arm links no first link"
+        return 0
+    fi
+    if ! command -v valgrind >/dev/null 2>&1; then
+        perf_layout_said "$dir" "this host has no valgrind, the trace's tool"
+        return 0
+    fi
+    mkdir -p "$stage/bin" "$dir/own/bin"
+    for from in W Wapp Wudp; do
+        features="$(perf_arm_features "$from")"
+        (cd "$tree" && python3 -I scripts/host-bench/perf_matrix.py wz-arm --out "$stage" --arm "$from" \
+            --engine "$wz_engine" --stdlib "$wz_stdlib" ${features:+--features "$features"} --first-link) \
+            >"$dir/build-first-$from.log" 2>&1 \
+            || perf_fail "the first link of arm $from did not build (see $dir/build-first-$from.log)"
+    done
+    perf_wz_probes "$stage" W "$tree/crates/wz-capi-core/include"
+    python3 -I "$root/scripts/host-bench/perf_matrix.py" lay-out --out "$stage" \
+        --store "${PICO_CMP_RUN_TEXT_STORE:-$out/run-text-plans}" --client-cpus "$client_cpus" \
+        --server-cpus "$server_cpus" \
+        || perf_fail "the arms' own run-text lists were not had (perf_matrix.py lay-out said why above)"
+    for pair in "W:${as}" "Wapp:${as}app" "Wudp:${as}udp"; do
+        from="${pair%%:*}"
+        to="${pair##*:}"
+        features="$(perf_arm_features "$from")"
+        (cd "$tree" && python3 -I scripts/host-bench/perf_matrix.py wz-arm --out "$stage" --arm "$from" \
+            --engine "$wz_engine" --stdlib "$wz_stdlib" ${features:+--features "$features"} \
+            --run-text "$stage/run-text-$from.ld") >"$dir/build-laid-$to.log" 2>&1 \
+            || perf_fail "arm $to was not linked by its own list (see $dir/build-laid-$to.log)"
+        mkdir -p "$dir/own/lib-$to"
+        cp "$stage/lib-$from/libwz_capi_pico.so" "$dir/own/lib-$to/" && cp "$stage/run-text-$from.ld" "$dir/own/" \
+            && cp "$dir/bin/perf_probe_$to" "$dir/own/bin/" \
+            || perf_fail "the laid-out arm $to did not copy into $dir/own"
+    done
+    cp "$stage/run-text.json" "$dir/run-text.json" || perf_fail "the record of the own layout did not copy"
+}
+
+# perf_layout_said <dir> <why>: the record of arms that have no own layout, and why.
+perf_layout_said() {
+    printf '{"layout": "committed", "why": "%s"}\n' "$2" >"$1/run-text.json" \
+        || perf_fail "the record of the layout of $1 was not written"
 }
 
 # perf_lane_words <reps>: what the run and the gate of a matrix are told of its repetitions, into the arrays
@@ -3452,7 +3513,7 @@ perf_lane_words() {
 # perf_pair <base> <head> [reps] [sizes]: the matrix over the arms perf_arms left in <head> and arm B perf_base_arms
 # left in <base>, in one run, then the gate (its exit), which reports W over B (perf_matrix.py base_report).
 perf_pair() {
-    local base="${1:-}" head="${2:-}" reps="${3:-3}" sizes="${4:-8,64,1024}" bin run rc
+    local base="${1:-}" head="${2:-}" reps="${3:-3}" sizes="${4:-8,64,1024}" bin run rc layout
     local perf_reps_args perf_lane_args
     perf_lane_words "$reps"
     [ -f "$base/base.json" ] || perf_fail "perf-pair: $base holds no build of the commit before (perf-base-arms)"
@@ -3462,14 +3523,25 @@ perf_pair() {
     bin="$out/perf-pair/bin"
     rm -rf "${bin:?}"
     mkdir -p "$bin"
-    ln -s "$head"/bin/perf_probe_* "$base"/bin/perf_probe_B* "$bin"/ || perf_fail "perf-pair: the probes did not link into $bin"
+    # Never one side by its own list and the other by the committed one: the layout's gain would read as the step's.
+    layout="$(python3 -I "$root/scripts/host-bench/perf_matrix.py" pair-layout "$head/run-text.json" \
+        "$base/run-text.json" "$out/perf-pair/run-text.json")" \
+        || perf_fail "perf-pair: the layout of the two sides was not read (perf_matrix.py pair-layout said why above)"
+    if [ "$layout" = own ]; then
+        ln -s "$head/bin/perf_probe_P" "$head"/own/bin/perf_probe_* "$base"/own/bin/perf_probe_B* "$bin"/ \
+            || perf_fail "perf-pair: the probes did not link into $bin"
+    else
+        ln -s "$head"/bin/perf_probe_* "$base"/bin/perf_probe_B* "$bin"/ \
+            || perf_fail "perf-pair: the probes did not link into $bin"
+    fi
     run="$(bench_run_dir perf-pair)"
     bench_keep_last perf-pair "$run"
     python3 -I "$root/scripts/host-bench/perf_matrix.py" run --bin-dir "$bin" --run "$run" "${perf_reps_args[@]}" \
         --sizes "$sizes" --transports "${PICO_CMP_PERF_TRANSPORTS:-tcp,udp,multicast,program}" \
         --batching "${PICO_CMP_PERF_BATCHING:-off,on}" --workloads "${PICO_CMP_PERF_WORKLOADS:-rtt,thr}" \
         --client-cpus "$client_cpus" --server-cpus "$server_cpus" --pings "${PICO_CMP_PINGS:-20000}" \
-        --reference-record "$head/reference.json" --base-record "$base/base.json"
+        --reference-record "$head/reference.json" --base-record "$base/base.json" \
+        --run-text-record "$out/perf-pair/run-text.json"
     rc=$?
     if [ -f "$run/report.txt" ]; then
         cat "$run/report.txt"
@@ -4057,6 +4129,9 @@ time.sleep(30)' "$port" &
     selftest_check "perf_layout: unset is the own layout, which builds first links; committed builds none" \
         "$(unset PICO_CMP_RUN_TEXT; perf_layout; echo "$perf_layout:$perf_first_link")/$(PICO_CMP_RUN_TEXT=committed; perf_layout; echo "$perf_layout:$perf_first_link")" \
         own:--first-link/committed:
+    perf_layout_said "$dir" "its tree's wz-arm links no first link"
+    selftest_check "perf_layout_said: a side without its own layout records the committed one and why" \
+        "$(cat "$dir/run-text.json")" '{"layout": "committed", "why": "its tree'"'"'s wz-arm links no first link"}'
     printf 'processor\t: 0\nflags\t\t: fpu pni ssse3 cx16 sse4_1 sse4_2 avx f16c rdrand avx2 bmi2\nflags\t\t: fpu\n' \
         >"$dir/cpuinfo"
     selftest_check "opprofile_cpuid: an avx2 host's class, with the bits it passes through, off the first CPU" \
