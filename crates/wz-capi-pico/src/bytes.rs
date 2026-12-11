@@ -435,14 +435,13 @@ impl Drop for Block {
     // body inlined at each of them is several times the call.
     #[inline(never)]
     fn drop(&mut self) {
-        if self.head().refs.fetch_sub(1, Ordering::Release) != 1 {
+        // Read while this holder stands: a receive buffer is its pool's again once its count is 0,
+        // and the claim that takes it there writes its head.
+        let receive = self.is_receive();
+        if self.head().refs.fetch_sub(1, Ordering::Release) != 1 || receive {
             return;
         }
         fence(Ordering::Acquire);
-        // A receive buffer is its pool's again once its count is 0, which the step above made it.
-        if self.is_receive() {
-            return;
-        }
         // The room is what the block took past its head, so the sum is the bytes it took.
         let bytes = HEAD.saturating_add(self.room());
         if self.is_alias() {
