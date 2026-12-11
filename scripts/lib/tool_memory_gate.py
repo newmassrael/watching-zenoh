@@ -391,6 +391,14 @@ def selftest() -> int:
     expect("a file of the tree a string names is read, one a docstring names is not",
            named_paths('"""docs/a.md"""\nX = f"at {1} scripts/lib/x.py"\nY = "/docs/z", "tool/x"\n')
            == [" scripts/lib/x.py"])
+    # Red if it read the environment whole: a tool that holds itself reads what it does, and a lane's
+    # run of a program that reads the whole environment has no key, so every plan runs it.
+    whole = [line.strip() for line in (here / "tool_memory.py").read_text(encoding="utf-8").splitlines()
+             if re.search(r"os\.environ(?! if env is None else env\)\.get\(|\.get\(|\[)", line)]
+    expect("the module every tool imports reads the environment by name", whole == [], whole)
+    expect("the machine's ledger is the same whatever the session's environment names",
+           tool_memory._ledger({}) == tool_memory._ledger({"XDG_RUNTIME_DIR": "/nowhere"})
+           and tool_memory._ledger({LEDGER_ENV: "/l"}) == "/l")
     by_name = {b.name: b for b in budgets}
     expect("a run takes the table of its flag", budget_of(by_name, "a.py", ["x", "--check"]).mem_mb == 20)
     expect("a run of no flag of its own takes the tool's", budget_of(by_name, "a.py", ["--lanes"]).mem_mb == 10)

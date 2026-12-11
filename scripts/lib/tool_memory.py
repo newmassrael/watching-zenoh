@@ -557,12 +557,14 @@ def _started(pid: int) -> str:
 
 
 def _ledger(env: dict[str, str] | None = None) -> str:
-    env = os.environ if env is None else env
-    if env.get(LEDGER_ENV):
-        return env[LEDGER_ENV]
-    runtime = env.get("XDG_RUNTIME_DIR")
-    if not runtime:
-        import tempfile  # noqa: PLC0415 -- only where the session names no runtime directory
+    named = (os.environ if env is None else env).get(LEDGER_ENV)
+    if named:
+        return named
+    # The user's runtime directory by its place and not by XDG_RUNTIME_DIR, which a hook, a timer or
+    # another user's shell leaves out or names otherwise: every tool of the user reads one ledger.
+    runtime = f"/run/user/{os.getuid()}"
+    if not os.access(runtime, os.W_OK):
+        import tempfile  # noqa: PLC0415 -- only where the session has no runtime directory
         runtime = tempfile.gettempdir()
     return os.path.join(runtime, f"wz-tool-memory-{os.getuid()}")
 
