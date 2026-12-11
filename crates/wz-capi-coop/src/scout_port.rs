@@ -294,6 +294,10 @@ impl Scouting {
     /// Begin a scout of `ask` over the sockets `at` opens as `sockets` states, at `now_us`, its
     /// Scouts naming `asker` and its windows asked as `windows` says: the first Scout sent.
     /// `None` where no socket opens: a scout nobody answers.
+    ///
+    /// Out of line, as [`Self::step`] and the window it opens are: the lookup's walk and the
+    /// scout's own loop each call them.
+    #[inline(never)]
     pub(crate) fn begin(
         at: &PortPlace,
         ask: &ScoutAsk,
@@ -330,6 +334,7 @@ impl Scouting {
     }
 
     /// A window of `params` from `now_ms`, its Scout sent from the sockets at `at`.
+    #[inline(never)]
     fn window(at: &PortPlace, params: ScoutParams, verdicts: bool, now_ms: u64) -> ScoutWindow {
         let mut window = ScoutWindow::new(params);
         window.read_verdicts(verdicts);

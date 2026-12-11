@@ -56,6 +56,12 @@ pub fn read_port(text: &[u8]) -> Option<u16> {
     Text(text).port()
 }
 
+/// The whole of `text` as a decimal number, as a port is written: digits only, leading zeros taken,
+/// held at `u64::MAX` once it passes it; what [`crate::integer_text`] reads an integer's digits by.
+pub(crate) fn read_decimal(text: &[u8]) -> Option<u64> {
+    Text(text).decimal()
+}
+
 /// The whole of `text` as an address of either family, as `IpAddr`'s `FromStr` reads it: an IPv4
 /// address's text, or else an IPv6 one's.
 // Out of line for the reason `read_socket_addr` is.

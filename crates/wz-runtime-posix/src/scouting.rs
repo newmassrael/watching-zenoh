@@ -149,25 +149,44 @@ impl<S: MulticastSocket + ReadableAmong> ScoutMembers<S> {
     ) -> Self {
         let mut members = Self::empty();
         for local in locals {
-            if !members.room_to_ask() {
-                members.left_out = members.left_out.saturating_add(1);
-                continue;
-            }
-            // A refusal is the address's alone: it is left out and the others stand.
-            if let Ok(bound) = local.bind_asker::<S>(group, port) {
-                members.ask_by(ScoutMember::new(bound.socket, bound.peer));
-            }
+            members.open_asker(group, port, local);
         }
-        if members.left_out > 0 {
+        members.opened(group, port, on_group)
+    }
+
+    /// Open one more ask socket of the window, for `local`, as [`Self::open`] opens each.
+    ///
+    /// Out of line: a window opens one at each address of a walk and at the wildcard.
+    #[inline(never)]
+    pub fn open_asker(&mut self, group: IpAddr, port: u16, local: impl AskAddress) {
+        if !self.room_to_ask() {
+            self.left_out = self.left_out.saturating_add(1);
+            return;
+        }
+        // A refusal is the address's alone: it is left out and the others stand.
+        if let Ok(bound) = local.bind_asker::<S>(group, port) {
+            self.ask_by(ScoutMember::new(bound.socket, bound.peer));
+        }
+    }
+
+    /// The window whose ask sockets were opened ([`Self::open_asker`]), with the group socket
+    /// after them where `on_group`, as [`Self::open`] ends.
+    pub fn opened(self, group: IpAddr, port: u16, on_group: bool) -> Self {
+        if self.left_out > 0 {
             wz_session_core::diag_warn!(
                 "scout: the window asks on {MAX_SCOUT_INTERFACES} interface(s); {} left out",
-                members.left_out
+                self.left_out
             );
         }
         #[cfg(feature = "scout-group-socket")]
         let members = match on_group.then(|| bind_scout_group::<S>(group, port)) {
-            Some(Ok(joined)) => members.listening_on_group(joined),
-            _ => members,
+            Some(Ok(joined)) => self.listening_on_group(joined),
+            _ => self,
+        };
+        #[cfg(not(feature = "scout-group-socket"))]
+        let members = {
+            let _ = (group, port);
+            self
         };
         #[cfg(not(feature = "scout-group-socket"))]
         debug_assert!(
@@ -208,7 +227,7 @@ impl<S: MulticastSocket + ReadableAmong> ScoutMembers<S> {
 
 impl<S: ReadableAmong> ScoutMembers<S> {
     /// A window of no member.
-    fn empty() -> Self {
+    pub fn empty() -> Self {
         Self {
             members: BoundedVec::new_static(),
             readable: BoundedVec::new_static(),

@@ -2004,7 +2004,9 @@ fn open_persistence(cfg: &ConfigState, whatami: WhatAmI) -> Result<OpenPersisten
 /// and at least `-1` (`vendor/zenoh-pico/src/net/session.c` @
 /// `return (timeout_ms >= -1) ? _Z_RES_OK : _Z_ERR_CONFIG_INVALID_VALUE;`).
 fn open_timeout(stated: Option<&str>) -> Result<i32, ZResult> {
-    match stated.map_or(Some(0), |text| text.parse::<i32>().ok()) {
+    match stated.map_or(Some(0), |text| {
+        wz_session_core::integer_text::read_i32(text)
+    }) {
         Some(ms) if ms >= -1 => Ok(ms),
         _ => Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE),
     }

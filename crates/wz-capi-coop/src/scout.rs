@@ -19,7 +19,7 @@ use alloc::vec::Vec;
 #[cfg(feature = "scout-survey")]
 use core::cell::Cell;
 use core::ffi::c_int;
-use core::net::IpAddr;
+use core::net::{IpAddr, Ipv4Addr};
 
 use wz_capi_port::ScoutAsk;
 use wz_runtime_coop::udp_link::unspecified_like;
@@ -161,42 +161,43 @@ fn members_by<S: MulticastSocket + ReadableAmong>(
     ask: &ScoutAsk,
     sockets: &AskSockets<'_>,
 ) -> ScoutMembers<S> {
-    members_walked(ask, sockets, |open| {
-        wz_runtime_posix::interfaces::walk_multicast_interface_addresses(open)
-    })
+    members_walked(
+        ask,
+        sockets,
+        wz_runtime_posix::interfaces::walk_multicast_interface_addresses,
+    )
 }
 
-/// [`members_by`] over the walk `walk` makes of the host's interfaces, which hands `open` their
-/// addresses, `None` where the walk cannot be made.
+/// [`members_by`] over the walk `walk` makes of the host's interfaces, which hands each of their
+/// addresses to the call it is given: whether the walk could be made.
 fn members_walked<S: MulticastSocket + ReadableAmong>(
     ask: &ScoutAsk,
     sockets: &AskSockets<'_>,
-    walk: impl FnOnce(
-        &mut dyn FnMut(&mut dyn Iterator<Item = core::net::Ipv4Addr>) -> ScoutMembers<S>,
-    ) -> Option<ScoutMembers<S>>,
+    walk: impl FnOnce(&mut dyn FnMut(Ipv4Addr)) -> bool,
 ) -> ScoutMembers<S> {
     let group = ask.group;
-    let of_family = |address: &IpAddr| address.is_ipv4() == group.is_ipv4();
-    let open = |asked: &mut dyn Iterator<Item = IpAddr>| {
-        ScoutMembers::<S>::open(group, ask.port, asked, ask.on_group)
-    };
-    let mut members = match sockets.interface {
-        Some(text) => open(&mut named_addresses(text).filter(of_family)),
-        None => {
-            let mut found = false;
-            let walked = walk(&mut |locals| {
-                let mut asked = locals
-                    .map(IpAddr::V4)
-                    .filter(of_family)
-                    .inspect(|_| found = true);
-                open(&mut asked)
-            });
-            match walked {
-                Some(members) if !asks_by_the_wildcard(Some(found), ask.wildcard) => members,
-                _ => open(&mut core::iter::once(unspecified_like(group))),
-            }
+    let mut members = ScoutMembers::<S>::empty();
+    let mut found = false;
+    let mut ask_by = |address: IpAddr| {
+        if address.is_ipv4() == group.is_ipv4() {
+            found = true;
+            members.open_asker(group, ask.port, address);
         }
     };
+    let asks_anyhow = match sockets.interface {
+        Some(text) => {
+            each_named_address(text, &mut ask_by);
+            false
+        }
+        None => {
+            let walked = walk(&mut |local| ask_by(IpAddr::V4(local)));
+            asks_by_the_wildcard(walked.then_some(found), ask.wildcard)
+        }
+    };
+    if asks_anyhow {
+        members.open_asker(group, ask.port, unspecified_like(group));
+    }
+    let mut members = members.opened(group, ask.port, ask.on_group);
     members.keep_askers(|socket| takes_options(socket, sockets));
     members
 }
@@ -271,28 +272,27 @@ pub const STOP_LOOK_MS: u32 = 100;
 /// the interfaces it answers on.
 #[cfg(any(feature = "scout-answer", all(test, feature = "scout-survey", unix)))]
 pub(crate) fn named(text: &str) -> Vec<IpAddr> {
-    named_addresses(text).collect()
+    let mut named = Vec::new();
+    each_named_address(text, &mut |address| named.push(address));
+    named
 }
 
-/// The addresses `text` names, as [`AskSockets::interface`] reads it: each comma-separated item an
-/// address of either family or an interface's name, which stands for its interface's first IPv4
+/// Hand `each` the addresses `text` names, as [`AskSockets::interface`] reads it: each
+/// comma-separated item an address of either family or an interface's name, which stands for its interface's first IPv4
 /// address; one the host does not know names none, with a warning. Read one item at a time, with
 /// nothing collected, by the image's one address reader
 /// ([`wz_session_core::address_text::read_ip_addr`]): `core::net`'s reader and `str::trim`'s
 /// Unicode tables would link a second grammar for a key that is ASCII text.
-fn named_addresses(text: &str) -> impl Iterator<Item = IpAddr> + '_ {
-    wz_session_core::locator_grammar::split_byte(text, b',')
-        .map(str::trim_ascii)
-        .filter_map(|name| match read_ip_addr(name.as_bytes()) {
-            Some(address) => Some(address),
-            None => {
-                let found = wz_runtime_posix::interfaces::interface_ipv4_of_name(name);
-                if found.is_none() {
-                    wz_session_core::diag_warn!("scout: no interface {name} to ask by");
-                }
-                found.map(IpAddr::V4)
-            }
-        })
+fn each_named_address(text: &str, each: &mut dyn FnMut(IpAddr)) {
+    for name in wz_session_core::locator_grammar::split_byte(text, b',') {
+        let name = name.trim_ascii();
+        let address = read_ip_addr(name.as_bytes())
+            .or_else(|| wz_runtime_posix::interfaces::interface_ipv4_of_name(name).map(IpAddr::V4));
+        match address {
+            Some(address) => each(address),
+            None => wz_session_core::diag_warn!("scout: no interface {name} to ask by"),
+        }
+    }
 }
 
 /// Whether `socket` took the hop limit and the loopback `sockets` states.

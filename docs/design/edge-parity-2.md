@@ -749,13 +749,23 @@ serves both kinds, and the host's `Finish` is `History | Source`. Estimate twin 
 
 ### 8.12 SW2, the scout's delivery over the stepped window
 
-After B1b2 the window is one stepped driver. Left for SW2: `z_scout` 2,919 B (1,096 lines of
-`scout.rs`: the config read, the delivery of the table newest first and the lend), the config read
-again by `ScoutConfig::read` 238 and `config_number` 436 beside the open's reader of the same keys.
+After B1b2 the window is one stepped driver, and `z_scout` is 2,138 B. Read by its inline frames
+and its callees, four things are still said twice:
 
-Stages: (a) red: `a_scout_hands_its_hellos_newest_first` and `the_lookup_and_the_scout_read_one_table`;
-`two_threads_that_scout_at_once_both_complete` unchanged; (b) the keys read by the open's reader, the
-delivery one body `deliver(table, closure)`. Estimate twin -600 / -1,200.
+- A decimal integer is read by core's reader of each width: `config_number` 436 for the scout's two
+  numbers, `open_timeout` 564 for the open's two, `selector_u32` 429 for a cache's. One reader
+  (`wz_session_core::integer_text`) reads every width over the digits an address is read by.
+- A host's interfaces reach the window through `&mut dyn Iterator`, whose table links `next`,
+  `nth`, `size_hint` and `advance_by` of each adapter (1,294). The walk hands each address to a
+  call instead (`walk_multicast_interface_addresses`, `ScoutMembers::open_asker`).
+- A recorded Hello's locators are read into views of text and then into pico's views: `read_each`
+  hands each to its reader, a delivery or the lookup's rows.
+- `Scouting::begin` and the window it opens are inlined in the lookup's walk and in `z_scout`.
+
+Tests: `a_scout_hands_its_hellos_newest_first` over the one `deliver(table, closure)`, and
+`an_integer_is_read_as_cores_reader_reads_it`; `two_threads_that_scout_at_once_both_complete`
+unchanged. The table the lookup reads stays its own record of one Hello (`FirstHello`), which holds
+a Hello a table's arena would not. Estimate twin -600 / -1,200.
 
 ### 8.13 LK1, the open from its plan (withdrawn)
 

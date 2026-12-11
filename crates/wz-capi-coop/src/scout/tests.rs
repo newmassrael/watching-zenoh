@@ -521,8 +521,11 @@ fn a_window_with_no_list_to_walk_asks_by_the_wildcard() {
         ..pico
     };
     let over = |asked: &ScoutAsk, walked: Option<&[Ipv4Addr]>| {
-        members_walked::<host::UdpSocket>(asked, &auto(), |open| {
-            walked.map(|walked| open(&mut walked.iter().copied()))
+        members_walked::<host::UdpSocket>(asked, &auto(), |ask_by| {
+            for local in walked.unwrap_or_default() {
+                ask_by(*local);
+            }
+            walked.is_some()
         })
     };
     for asked in [&pico, &zenoh] {

@@ -101,10 +101,14 @@ impl ScoutAnswer {
         let named = ask.interface.as_deref().map(crate::scout::named);
         let sources = match &named {
             Some(named) => named.clone(),
-            None => wz_runtime_posix::interfaces::walk_multicast_interface_addresses(|locals| {
-                locals.map(IpAddr::V4).collect::<Vec<_>>()
-            })
-            .unwrap_or_default(),
+            None => {
+                let mut locals = Vec::new();
+                // A host with no list to walk is heard on no interface: there is nothing to add.
+                wz_runtime_posix::interfaces::walk_multicast_interface_addresses(&mut |local| {
+                    locals.push(IpAddr::V4(local));
+                });
+                locals
+            }
         };
         let joins: Vec<Ipv4Addr> = sources
             .iter()
