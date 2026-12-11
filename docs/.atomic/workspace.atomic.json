@@ -12588,6 +12588,16 @@
       "source": "open-debt register",
       "reason": "OPEN (filed 2026-12-11; named by deploy/pico_perf_ceiling_mcu.json since the runs of 2026-11-22 without a register row): wz's pico C ABI is behind zenoh-pico on the MCU speed matrix. Measured: scripts/mcu-speed.sh on QEMU mps2-an385 (cortex-m3, -icount shift 0), each figure of each cell the cost ratio W over P (wz over zenoh-pico, inverted for a figure better higher), gated by scripts/host-bench/mcu_speed.py. Now: 67 of the table's 76 rows are ratchets above 1, from 1.097 (mt put 1024 B msgs/s) to 3.656 (mt put 8 B stack bytes); the stack rows of the multi-threaded arm are the largest (3.5 to 3.7). Target: every row W at most P (cost ratio at most 1.0, the row locked to WIN). Closes when no row of the table names this debt."
     },
+    "debt-mcu-stack-main-thread": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN (filed 2026-12-11): on the MCU speed matrix (scripts/mcu-speed.sh, QEMU mps2-an385, the awake-cycle count) the single-threaded arm W peaks 1.32-1.36x zenoh-pico's stack in every cell; the main thread through the session open is 1,100-1,250 B deeper. Named by the 11 stack_bytes rows of deploy/pico_perf_ceiling_mcu.json (st). Closes when the main thread's open path is no deeper than pico's and those rows reach 1.0."
+    },
+    "debt-mcu-stack-read-task": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN (filed 2026-12-11): on the MCU speed matrix (scripts/mcu-speed.sh, QEMU mps2-an385, the awake-cycle count) the multi-threaded arm W peaks 1.57-1.80x zenoh-pico's stack (summed over its threads); the wz-os read task is 1,900-2,350 B deeper than pico's read task, main 1,300-1,700 B beside it. Named by the 11 mt stack_bytes rows of deploy/pico_perf_ceiling_mcu.json. Closes when both threads are no deeper than pico's and those rows reach 1.0."
+    },
     "debt-memory-document-values-door": {
       "status": "deprecated",
       "source": "carry of Round 4385",

@@ -14,7 +14,10 @@
 # It builds what it runs into target/mcu-speed under the artifact root: the images (west), one of each arm
 # and threading arm and arm W's two of the pico preset's held values, which the hold cells run, and the
 # host probe (scripts/host-bench/perf_probe.c against zenoh-pico from a copy of vendor/zenoh-pico, so the
-# submodule is only read). With --no-build it runs what is there. With --images-only it builds the images
+# submodule is only read). Each image is kept with the source it was built from (images/<name>.source,
+# mcu_speed.py --image-source), and a run refuses an image whose source is not the checkout's, by the
+# paths that differ: with --no-build it runs what is there only when it is this checkout's build. With
+# --images-only it builds the images
 # of the arms --arms names (both by default), in both threading arms, and runs nothing: Layer Qzp of
 # scripts/run-ci.sh builds arm W this way, so the lane and the matrix build the image one way. The hold
 # cells' images are not among those: they differ from arm W's in the limits of one more Kconfig file.
@@ -195,6 +198,7 @@ build_image() {
     fi
     check_modules "$arm" "$threads" "$dir"
     cp "$dir/zephyr/zephyr.elf" "$images/$name.elf" || refuse "the image $name has no ELF"
+    printf '%s\n' "$source_now" >"$images/$name.source" || refuse "$images/$name.source cannot be written"
     # Arm W's frames and its chain under `z_open` are held to the main stack (row zephyr-mcu-speed-w of
     # scripts/lib/stack_frame_gate.py): an image that would overflow it at the open is refused here,
     # by the frame that does it, and not left to a cell that never answers.
@@ -275,6 +279,9 @@ if ((build)); then
     python3 "$ROOT/scripts/lib/zephyr_patch_queue.py" --describe "$zephyr_base" >"$images/zephyr-tree" \
         || refuse "the Zephyr tree at $zephyr_base cannot be described against the pin"
     echo "mcu-speed: zephyr $(cat "$images/zephyr-tree")"
+    # What the checkout builds the images from, read before they build: the run holds each image to it.
+    source_now="$(python3 "$ROOT/scripts/host-bench/mcu_speed.py" --image-source)" \
+        || refuse "the checkout's source cannot be named (above)"
     rm -f "$images/zephyr-modules"
     ((images_only)) || build_peer
     for arm in "${build_arms[@]}"; do
