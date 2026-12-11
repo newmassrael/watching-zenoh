@@ -11509,6 +11509,22 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5375": {
+      "decision_summary": "C0f drops the C1bp demo row that now builds one demo, and C1bo reads the revisions its two checks had pinned, so CI validate and the NEG lanes go green.",
+      "changes_bullets": [
+        "fix(lane-build): Drop C1bp's demo row, which builds one demo now.",
+        "test(wz-capi-dissect): Read the revisions the two red checks pinned."
+      ],
+      "verification_bullets": [
+        "Repays hosted CI 48741101531 reds C0f and C1bo. lane_build_restore_gate over this repository 1 passed, its unit tests 6, clippy wz-verify; wz-capi-dissect the_declaration_diagnostic_names_the_line_and_needs_no_capture 1 passed, clippy; 14 static gates plus prose_feature and facade_forward rc 0. The C consumer leg runs in hosted CI."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
