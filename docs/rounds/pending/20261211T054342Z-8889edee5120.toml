@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A build of the zenoh-c form with admission retry, listening and shared memory compiles again, and the minimal client preset names its sieve.
+'''
+changes = '''
+- fix(build): Pin handshake-sieve out of the host comparison preset.
+- fix(capi-coop): Read a retried put's shared buffer off its put.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
