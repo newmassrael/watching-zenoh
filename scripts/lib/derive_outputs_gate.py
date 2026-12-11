@@ -415,13 +415,10 @@ def selftest() -> int:
     expect("a merge driver of another path does not take it",
            len(check(bx(exact, merged="docs/other.json"), read, [])) == 1)
     # Red if a broad pattern the code does not write passes because it covers what it does.
-    # The directory of a path the code writes, whole. It is made here and not spelled: a lane whose
-    # script names that directory is keyed by every file of it.
-    wide_of = "deploy/gate-landings.toml".rpartition("/")[0] + "/**"
     broad = check(bx([store, "docs/.atomic/ledger/segment-*.json", "docs/rounds/pending/*.toml",
-                      wide_of]), read, [])
+                      "deploy/**"]), read, [])
     expect("a pattern wider than the code is named, and so is each pattern it stood for",
-           any(f"{wide_of!r} is not a pattern its code writes" in f for f in broad)
+           any("'deploy/**' is not a pattern its code writes" in f for f in broad)
            and any("writes 'deploy/gate-landings.toml' and no output names it" in f for f in broad), broad)
     # Red if a path the code writes and no output names passes.
     short = check(bx([p for p in exact if p != "deploy/gate-landings.toml"]), read, [])
@@ -446,25 +443,24 @@ def selftest() -> int:
 
     # Red when an action that reads the network and has no key sits in another action's chain: the
     # landed red sheriff's shape, which every run of regen-codegen ran, or refused to serve.
-    regen = ('[actions.regen]\nrun = "bash gen.sh"\n'
-             f'inputs = ["{wide_of}", "scripts/**"]\noutputs = ["out/**"]\n')
+    regen = '[actions.regen]\nrun = "bash gen.sh"\ninputs = ["deploy/**", "scripts/**"]\noutputs = ["out/**"]\n'
     sheriff = ('[actions.sheriff]\nrun = "python3 sheriff.py"\ninputs = ["scripts/lib/**"]\n'
                'outputs = ["deploy/red-lanes.json"]\n')
     filed = bx(exact).replace('outputs = [', 'when = ["docs/rounds/pending/*.toml"]\noutputs = [', 1)
     chained = check(filed + regen + sheriff, read, [])
     expect("a keyless action in another action's chain is named, with the edge that put it there",
            chained == ["[actions.sheriff] runs before [actions.regen] (its output 'deploy/red-lanes.json' "
-                       f"meets input {wide_of!r}) and has no key: it is not cached, and no `when` of pending "
+                       "meets input 'deploy/**') and has no key: it is not cached, and no `when` of pending "
                        "inputs main never holds keeps it idle, so every run of regen runs it and bx serves no "
                        "keyless action of a chain"], chained)
     expect("a cached action in a chain passes",
            check(filed + regen + sheriff + "cache = true\n", read, []) == [])
     # Red when a derive whose `when` names only the pending inputs it consumes is refused in a chain:
     # it is idle on every tree of main.
-    reader = f'[actions.reader]\nrun = "x"\ninputs = ["{wide_of}"]\n'
+    reader = '[actions.reader]\nrun = "x"\ninputs = ["deploy/**"]\n'
     expect("a derive held idle off main by its pending inputs passes in a chain",
            check(filed + reader, read, []) == [], check(filed + reader, read, []))
-    wide = bx(exact).replace('outputs = [', f'when = ["{wide_of}"]\noutputs = [', 1)
+    wide = bx(exact).replace('outputs = [', 'when = ["deploy/**"]\noutputs = [', 1)
     expect("a `when` wider than the pending inputs keeps nothing idle",
            len(check(wide + reader, read, [])) == 1, check(wide + reader, read, []))
     named = '[actions.after]\nrun = "y"\ndeps = ["sheriff"]\n'
@@ -477,7 +473,7 @@ def selftest() -> int:
            and not may_overlap("backends/rust/*/Cargo.toml", "backends/rust/tests/src/x/**")
            and may_overlap("gen/*", "gen/a/b") and not may_overlap("gen/*.rs", "gen/a.go")
            and may_overlap("gen", "gen/a/b") and not may_overlap("a/*/c", "a/b/d")
-           and may_overlap(wide_of, "deploy/red-lanes.json"))
+           and may_overlap("deploy/**", "deploy/red-lanes.json"))
 
     # The pattern reader, as bx reads one.
     expect("`*` stays in one component", covers("scripts/lib/*.py", "scripts/lib/a.py")
@@ -488,12 +484,12 @@ def selftest() -> int:
     expect("a literal another pattern covers is left out",
            minimal(["d/*.json", "d/r.toml", "d/a.json"]) == ["d/*.json", "d/r.toml"])
 
-    kept = rel(test_sets.RECORD_DIR)
-    run = f"python3 -I scripts/lib/test_sets.py --file-pending {kept}/pending"
+    run = "python3 -I scripts/lib/test_sets.py --file-pending deploy/test-sets/pending"
     expect("the test records' filing writes the records, their timings and the pending files",
-           sorted(test_sets_writes(run)) == sorted([f"{kept}/*.txt", f"{kept}/times/*.txt",
-                                            f"{kept}/pending/*.txt", f"{kept}/pending/gone/*.txt",
-                                            f"{kept}/pending/times/*.txt"]), test_sets_writes(run))
+           sorted(test_sets_writes(run)) == sorted(["deploy/test-sets/*.txt", "deploy/test-sets/times/*.txt",
+                                            "deploy/test-sets/pending/*.txt",
+                                            "deploy/test-sets/pending/gone/*.txt",
+                                            "deploy/test-sets/pending/times/*.txt"]), test_sets_writes(run))
     view = writes_of(SIZE_VIEW_RUN, read)
     # Red if the view is read as a file an item edits the rest of: it is the register rendered,
     # written whole, so a conflict there is settled by deriving it again.
