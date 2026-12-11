@@ -187,7 +187,7 @@ given (`look_up.rs` @ `pub port: &'static LookupPort,`), held with the walk the 
 owns (step 6b). The path that does the work owns the row, so the row moves once, with the walk,
 in 6b (ruling Q1). 6a-1 leaves its row as it is: the plan's lookup term and the layout the pico ABI states for it
 stay (`HeldPlaces` but its lookup layout goes). With `PlaceTables` gone, the open lends the
-lookup's table as a value of its own (`PlaceRows::lookup_from`) and claims it at once, so no
+lookup's place as a value of its own (`HandlePlace::lent_from`), so no
 field keeps rows of it and the register's `PlaceTables.lookup` site is paid with the other five.
 
 ### 3.6 The advanced caches' memory
