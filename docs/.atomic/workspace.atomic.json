@@ -9567,6 +9567,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5264": {
+      "decision_summary": "The size register names the commit that landed AX-2a.",
+      "changes_bullets": [
+        "docs(size): Record that the one writer of the debts landed."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
