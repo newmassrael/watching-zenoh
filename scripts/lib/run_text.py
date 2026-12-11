@@ -131,6 +131,9 @@ V0_ANY = "*_"
 V0_ANY_ARGS = "*E"
 #: What an instantiating crate is written as: any characters to the end of the name.
 V0_ANY_CRATE = "*"
+#: What an impl's disambiguator is written as, present or not: it counts the impls of the same path before it in the
+#: build, and the first has none, so one impl is `M` in one build and `Ms0_` in the next.
+V0_ANY_IMPL = "*"
 #: The characters a GNU ld input section pattern takes unquoted that a Rust name of either mangling or a C name
 #: holds; a function of a name with any other is left in the linker's own order.
 SECTION_NAME = re.compile(r"[A-Za-z0-9_.$]+")
@@ -205,8 +208,9 @@ def traced_functions(text: str, library: str) -> set[str]:
 
 class V0Stem:
     """A v0-mangled name read once by the grammar of RFC 2603 and written back with the build's parts of it (V0_PREFIX)
-    matched by any characters: a crate's and an impl's disambiguator and each back-reference as V0_ANY, each list of
-    generic arguments as V0_ANY_ARGS and the instantiating crate as V0_ANY_CRATE; every other part as it is. The
+    matched by any characters: a crate's disambiguator and each back-reference as V0_ANY, an impl's disambiguator,
+    written or not, as V0_ANY_IMPL, each list of generic arguments as V0_ANY_ARGS and the instantiating crate as
+    V0_ANY_CRATE; every other part as it is. The
     grammar is read, not searched for: an identifier may hold the letters a disambiguator or a back-reference starts
     with (`16BoxedLinkDriver`). A name the grammar does not take (a constant of a structured type, a pattern type)
     raises ValueError."""
@@ -280,8 +284,12 @@ class V0Stem:
         if kind == "C":
             self.identifier(crate=True)
         elif kind in "MX":
-            if self.eat("s"):
-                self.matched(V0_BASE62, False)
+            if self.peek() == "s":
+                found = V0_BASE62.match(self.name, self.at + 1)
+                if found is None:
+                    raise ValueError(f"no impl disambiguator at {self.at} of {self.name}")
+                self.at = found.end()
+            self.out.append(V0_ANY_IMPL)
             self.path()
             self.type()
             if kind == "X":
@@ -458,15 +466,36 @@ def run_text_order(groups: dict[str, set[str]], line_bytes: dict[str, int]) -> l
     return order
 
 
-def run_text_plan(traced: dict[str, set[str]], sizes: dict[str, int]) -> tuple[list[str], list[str], list[str]]:
+def merged_names(symbols: list[tuple[int, int, str]]) -> dict[str, list[str]]:
+    """Each text symbol of `symbols` (`text_symbols`) that starts where another does, with every name that starts
+    there, itself among them, sorted. The compiler merges functions of identical code (LLVM's MergeFunctions: the
+    C doors that hand back their argument) into one body that the others are aliases of; the body lies in the
+    section of whichever of them it kept, which no symbol says, and a profile names whichever it likes, so a line
+    is written for each of them (`placed_lines`)."""
+    at: dict[int, list[str]] = {}
+    for address, _, name in symbols:
+        at.setdefault(address, []).append(name)
+    return {name: sorted(names) for names in at.values() if len(names) > 1 for name in names}
+
+
+def placed_lines(name: str, merged: dict[str, list[str]]) -> list[str]:
+    """The lines that place the function `name`: its own patterns, and those of each function the compiler merged
+    with it (`merged_names`), one of which is the section its code lies in; none for a name no pattern takes."""
+    return [line for alias in merged.get(name, [name]) if (line := section_patterns(alias)) is not None]
+
+
+def run_text_plan(traced: dict[str, set[str]], sizes: dict[str, int],
+                  merged: dict[str, list[str]] | None = None) -> tuple[list[str], list[str], list[str]]:
     """Of the names each group of profiles ran (`traced`, by `trace_group`), the functions the library defines a
     text symbol of (`sizes`, by name) and the ones of them a pattern places, each sorted, and the script's lines for
-    those in the order `run_text_order` lays them out, a line's bytes those of every function it places."""
+    those in the order `run_text_order` lays them out, a line's bytes those of every function it places; a function
+    the compiler merged with others (`merged`, `merged_names`) by the lines of each of them."""
+    merged = merged or {}
     ran = sorted({name for names in traced.values() for name in names if name in sizes})
     placed = [name for name in ran if section_patterns(name) is not None]
-    listed = {section_patterns(name) for name in placed}
+    listed = {line for name in placed for line in placed_lines(name, merged)}
     line_bytes = {line: size for line, size in line_sizes(sizes).items() if line in listed}
-    groups = {group: {line for name in names if (line := section_patterns(name)) in line_bytes}
+    groups = {group: {line for name in names for line in placed_lines(name, merged) if line in line_bytes}
               for group, names in traced.items()}
     return ran, placed, run_text_order(groups, line_bytes)
 
@@ -572,8 +601,9 @@ def make(library: pathlib.Path, script: pathlib.Path, traces: list[pathlib.Path]
     except (OSError, ValueError, struct.error, subprocess.CalledProcessError, Refused) as why:
         print(f"run-text refused: {why}", file=sys.stderr, flush=True)
         return 2
-    sizes = {name: size for _, size, name in text_symbols(listing)}
-    ran, placed, lines = run_text_plan(traced, sizes)
+    symbols = text_symbols(listing)
+    sizes = {name: size for _, size, name in symbols}
+    ran, placed, lines = run_text_plan(traced, sizes, merged_names(symbols))
     every = set().union(*traced.values())
     if not ran:
         print(f"run-text NOT-MEASURED, none of {len(traces)} profile(s) names a text symbol of "
@@ -776,7 +806,7 @@ def selftest() -> int:
     v0_after = ("_RINvMse_NtCsjqEQUXnqiT_9wz_codecs8wireexprNtB6_12WireexprWire12write_sourceINtB6_10WireexprIn"
                 "INtNtCsiU9NJU4BHbP_17sce_forge_runtime7storage4LentNtNtB8_4node4NodeEENtNtCsljq9MuREzXs_15wz_session_"
                 "core6tx_buf6TxSinkEB2F_")
-    v0_stem_of = "_RINvMs*_NtCs*_9wz_codecs8wireexprNtB*_12WireexprWire12write_source*E*"
+    v0_stem_of = "_RINvM*NtCs*_9wz_codecs8wireexprNtB*_12WireexprWire12write_source*E*"
     expect("a v0 name's crate and impl disambiguators, back-references, generic arguments and instantiating crate "
            "are matched by any, so one function of two builds is one pattern that matches both",
            v0_stem(v0_before) == v0_stem_of and v0_stem(v0_after) == v0_stem_of
@@ -788,10 +818,39 @@ def selftest() -> int:
            "suffix of the compiler's and an instantiating crate written either way",
            v0_stem("_RNvNtCs1a_3foo3bar15BoxedLinkDriver") == "_RNvNtCs*_3foo3bar15BoxedLinkDriver"
            and v0_stem("_RNvXs0_Cs1a_3fooNtCs1a_3foo3BarNtNtCs2b_4core3fmt7Display3fmt")
-           == "_RNvXs*_Cs*_3fooNtCs*_3foo3BarNtNtCs*_4core3fmt7Display3fmt"
+           == "_RNvX*Cs*_3fooNtCs*_3foo3BarNtNtCs*_4core3fmt7Display3fmt"
            and v0_stem("_RNvCs1a_3foo3bar.llvm.123") == "_RNvCs*_3foo3bar.llvm.123"
            and v0_stem("_RINvCs1a_3foo3bazRShECs2b_3bar") == v0_stem("_RINvCs1a_3foo3bazRShEB2_")
            == "_RINvCs*_3foo3baz*E*")
+    first_impl = "_RNvMNtCs1a_3foo3barNtB2_3Baz3new"
+    later_impl = "_RNvMs0_NtCs1a_3foo3barNtB6_3Baz3new"
+    expect("an impl's disambiguator is matched by any whether the build wrote one or not, so a method whose impl "
+           "moved from first in its module to later is one pattern",
+           v0_stem(first_impl) == v0_stem(later_impl) == "_RNvM*NtCs*_3foo3barNtB*_3Baz3new"
+           and all(fnmatch.fnmatchcase(f".text.{name}", f".text.{v0_stem(first_impl)}")
+                   for name in (first_impl, later_impl))
+           and v0_stem("_RNvMs_NtCs1a_3foo3barNtB5_3Baz3new") == v0_stem(first_impl)
+           and v0_stem("_RNvMs!_NtCs1a_3foo3barNtB5_3Baz3new") is None)
+    merged = merged_names([(0x100, 4, "z_bytes_loan"), (0x100, 4, "z_session_loan"), (0x104, 8, "z_open"),
+                           (0x200, 4, "a b"), (0x200, 4, "z_scout")])
+    expect("functions the compiler merged are each a name of the others, and a function of its own is not merged",
+           merged == {"z_bytes_loan": ["z_bytes_loan", "z_session_loan"],
+                      "z_session_loan": ["z_bytes_loan", "z_session_loan"],
+                      "a b": ["a b", "z_scout"], "z_scout": ["a b", "z_scout"]}
+           and placed_lines("z_session_loan", merged)
+           == [".text.z_bytes_loan .text.unlikely.z_bytes_loan", ".text.z_session_loan .text.unlikely.z_session_loan"]
+           and placed_lines("z_scout", merged) == [".text.z_scout .text.unlikely.z_scout"]
+           and placed_lines("z_open", merged) == [".text.z_open .text.unlikely.z_open"]
+           and placed_lines("a b", {}) == [])
+    merged_plan = run_text_plan({"tcp ping": {"z_session_loan", "z_open"}},
+                                {"z_bytes_loan": 4, "z_session_loan": 4, "z_open": 8}, merged)
+    expect("a run of a merged function lays out the lines of every name of it, and counts the one that ran",
+           merged_plan[0] == ["z_open", "z_session_loan"] and merged_plan[1] == ["z_open", "z_session_loan"]
+           and set(merged_plan[2]) == {".text.z_bytes_loan .text.unlikely.z_bytes_loan",
+                                      ".text.z_session_loan .text.unlikely.z_session_loan",
+                                      ".text.z_open .text.unlikely.z_open"}
+           and run_text_plan({"tcp ping": {"z_session_loan"}}, {"z_bytes_loan": 4, "z_session_loan": 4})[2]
+           == [".text.z_session_loan .text.unlikely.z_session_loan"])
     expect("a v0 name the grammar does not take is placed by itself, as it is",
            v0_stem("_RINvCs1a_3foo3bazKAj1_EE") is None and v0_stem("_RNvCs1a_3foo3ba") is None
            and v0_stem("_RNvCs1a_3foo3barX") is None and v0_stem("z_open") is None

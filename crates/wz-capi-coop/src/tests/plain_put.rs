@@ -244,6 +244,55 @@ fn a_put_with_no_link_up_is_answered_with_nothing_taken() {
     });
 }
 
+/// Where one thread sends on the dial role's one face, the take of a put's one leg decides every
+/// put: with that face's link lost, a put by options to any node and one to the session alone are
+/// each answered as sent under one take of the session, and nothing is sent. Turned red by a leg
+/// not made where the face's place holds no link (`Session::on_dial_unheld`), or not made for a
+/// put that reaches no peer (`Session::put_legs`): no take then decides the put.
+#[cfg(all(wz_one_link, not(feature = "local-subscriber")))]
+#[test]
+fn with_its_link_lost_a_put_is_decided_by_the_take_of_its_one_leg() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(CoopConfig {
+            redial_ms: Some(50),
+            open_timeout_ms: 300,
+            ..sim.config()
+        });
+        assert!(
+            !engine.peer_identities().is_empty(),
+            "CONTROL: the session opened on its link"
+        );
+        router.send(Command::Close);
+        drop(router);
+        sim.reads_until(&engine, "the link to be lost", || {
+            engine.peer_identities().is_empty()
+        });
+        for (what, locality) in [
+            ("to any node", Locality::Any),
+            ("to the session alone", Locality::SessionLocal),
+        ] {
+            let before = takes(&engine);
+            assert_eq!(
+                engine.publish_on_wire_all(
+                    "demo/x",
+                    &WireKey::literal(),
+                    b"v",
+                    &PublishOptions::put().with_locality(locality)
+                ),
+                Ok(0),
+                "{what}: answered as sent"
+            );
+            assert_eq!(
+                takes(&engine) - before,
+                1,
+                "{what}: decided by the one take of its leg"
+            );
+        }
+    });
+}
+
 /// What a put for the session alone is answered through a filter a peer's subscriber alone opened,
 /// with no subscriber of the session's own, and how many takes of the session it costs: held back
 /// by its filter's word, with nothing taken, where a build's filters count the session's entities

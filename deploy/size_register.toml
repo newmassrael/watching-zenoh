@@ -1063,8 +1063,8 @@ id = "S3-2"
 title = "one keeper of a frame's room per link"
 design = "docs/size/steps/s2-s3-declare-and-put.md"
 section = "4.2"
-status = "branch"
-branch = "sizes-1211"
+status = "folded"
+into = ["S3-5"]
 families = ["publish-tx", "links"]
 cases = ["*"]
 owner = "sizes"
@@ -1111,13 +1111,27 @@ id = "S3-1c"
 title = "the core's entry for a put read the same way"
 design = "docs/size/steps/s3-1-one-put-record.md"
 section = "3"
-status = "branch"
-branch = "sizes-1211"
+status = "folded"
+into = ["S3-5"]
 families = ["publish-tx", "transport"]
 cases = ["*"]
 owner = "sizes"
 measured = ["pico-api-coop-nostd=-842", "pico-client-coop-nostd=-380"]
 after = ["S3-1b"]
+
+[[step]]
+id = "S3-5"
+title = "a put is one walk of its links: decided once, each face sent by one body"
+design = "docs/size/steps/s3-5-one-walk-of-a-put.md"
+section = "3"
+status = "branch"
+branch = "put-walk-l3"
+families = ["publish-tx", "transport", "links"]
+cases = ["*"]
+owner = "put-walk"
+# The bytes section 2.2 of the design names over its targets, read at d18e3baac2: nostd 11,498
+# to 4,100, peer 16,697 and api 25,830 to 7,000.
+estimate = [7398, 18830]
 
 [[step]]
 id = "S3-1d"
@@ -2148,6 +2162,18 @@ owner = "kxsize"
 after = ["kx-M1"]
 deletes = ["keyexpr_walk", "keyexpr_relation_dp"]
 
+[[step]]
+id = "rx-route"
+title = "a peer's sample handed by its key's route, not the walk of every row"
+design = "docs/size/readings/rx-sample-cpu-2026-12-11.md"
+section = "6"
+status = "withdrawn"
+reason = "a route is a second hand beside the walk, which every image keeps: it saved about 67 Ir a received message and grew every image in both designs tried (section 6, closed 2026-12-12)"
+families = ["inbound"]
+cases = ["pico-client-coop-nostd", "pico-api-coop-nostd"]
+owner = "rxcpu"
+measured = ["pico-client-coop-nostd=+1901", "pico-api-coop-nostd=+2134"]
+
 # ---- documents: every file under docs/size ----
 
 [[document]]
@@ -2189,6 +2215,10 @@ about = "questions the rows raise that no step answers: the peer reference's que
 [[document]]
 path = "docs/size/readings/gap-2026-12-11.md"
 about = "The client's gap under the ruler of 2026-12-12: where it is, what grew, and the share no step pays"
+
+[[document]]
+path = "docs/size/readings/rx-sample-cpu-2026-12-11.md"
+about = "The CPU a received sample costs, and the two routes built to cut it, measured and closed"
 
 [[document]]
 path = "docs/size/readings/session-job-closure.md"
@@ -2289,6 +2319,10 @@ about = "S2 and S3: one writer of the declarations, one walk of a put"
 [[document]]
 path = "docs/size/steps/s3-1-one-put-record.md"
 about = "S3-1 at the level of code: one record of a put"
+
+[[document]]
+path = "docs/size/steps/s3-5-one-walk-of-a-put.md"
+about = "S3-5: a put as one walk of its links, against zenoh-pico's line by line"
 
 [[document]]
 path = "docs/size/steps/session-row.md"
