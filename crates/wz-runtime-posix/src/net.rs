@@ -1024,11 +1024,11 @@ impl DatagramSocket for PosixUdpSocket {
     }
 
     fn refuses_address(error: &PosixNetError) -> bool {
-        *error == PosixNetError::Socket(libc::EAFNOSUPPORT)
+        matches!(error, PosixNetError::Socket(libc::EAFNOSUPPORT))
     }
 
     fn address_in_use(error: &PosixNetError) -> bool {
-        *error == PosixNetError::Bind(libc::EADDRINUSE)
+        matches!(error, PosixNetError::Bind(libc::EADDRINUSE))
     }
 
     wz_runtime_coop::with_heap_link_seams! {
