@@ -851,6 +851,9 @@ mod tests {
             build
                 .select_link_refusal(own_or_build(original, LinkRefusal::STATED))
                 .expect("inside the domain");
+            build
+                .select_handshake_sieve(own_or_build(original, HandshakeSieve::STATED))
+                .expect("inside the domain");
             assert_eq!(
                 opened,
                 build,
@@ -884,6 +887,7 @@ mod tests {
                     "redeclared-key-announce",
                     "reply-err-key",
                     "link-refusal",
+                    "handshake-sieve",
                 ]
                 .contains(policy),
                 "{policy} of {}: an original's value this test does not expect",
