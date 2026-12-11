@@ -105,7 +105,7 @@ use wz_session_core::face_read::{FaceMarks, RowKind};
 use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput, Walked};
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_session_core::link_life::LinkPhase;
-use wz_session_core::link_life::{FaceIo, LinkInput, Refused, SessionEndedBy};
+use wz_session_core::link_life::{FaceIo, LinkInput, LoseIo, Refused, SessionEndedBy};
 use wz_session_core::row_link::{RowGate, RowPlace};
 use wz_session_core::session_timers::RowTimers;
 #[cfg(any(feature = "listen", feature = "group"))]
@@ -6066,90 +6066,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         why
     }
 
-    fn lose(&mut self, state: &mut EngineState<L, C, Abi>, at: usize, _ends_session: bool) {
-        // The lost link's chains end with it.
-        self.slot.rx_mut().end_link_chains();
-        // The router retires a face it holds after this look, with the link gone: what the link
-        // counted is kept for that retiring.
-        #[cfg(all(feature = "router", wz_router_resource_snapshot))]
-        if self.face.routed().load(Ordering::Relaxed) {
-            if let Some(records) = records_of(self.slot) {
-                self.face.keep_reading(records.actions.message_reading());
-            }
-        }
-        // A link that joined another face leaves that face's links, and was no face of its own.
-        #[cfg(wz_face_joins)]
-        if self.face.joined() {
-            // Read off the link's actions before they go.
-            #[cfg(feature = "connectivity")]
-            let cause = end_cause_of(self.slot);
-            if let Some(records) = records_of(self.slot) {
-                records.actions.del_link(&records.actions.link);
-            }
-            let face_row = self.face.kernel_row();
-            state
-                .engine
-                .transport
-                .links
-                .put_link(&mut state.faces, at, Link::Idle);
-            // Counted against `max_links` no more.
-            self.face.joined_taken.store(false, Ordering::Release);
-            // The face's sends resolve the link under the face's place, not this row's: where that
-            // place is a lock of its own, the link goes under it once the session's lock is let go
-            // of (`DirectIo::lost_joined`).
-            #[cfg(wz_joins_apart)]
-            {
-                *self.lost_joined = true;
-            }
-            #[cfg(not(wz_joins_apart))]
-            self.face.drop_recorded_link(
-                state,
-                self.slot,
-                #[cfg(wz_place_waits)]
-                self.placing.as_mut(),
-            );
-            // The last link of a face that lost its own goes, and the face with it: its look reads
-            // its link ended.
-            let ends_face = face_row.joined_links.fetch_sub(1, Ordering::AcqRel) == 1
-                && face_row.carried.swap(false, Ordering::AcqRel);
-            #[cfg(feature = "connectivity")]
-            state.joined_link_lost(at, face_row.at(), ends_face, cause);
-            if ends_face {
-                face_row.end.ended.store(true, Ordering::Release);
-                self.engine.arm_life(face_row, state.engine.now_us());
-            }
-            return;
-        }
-        #[cfg(wz_face_joins)]
-        self.end_joined_links(state);
-        // The transport the admin space's registry counts the link under keeps what the link
-        // counted as it went, read off the read's own handle before the slot lets go of it.
-        #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
-        {
-            let now_ms = state.engine.now_us() / 1000;
-            if let Some(stats) = state.engine.face_stats.as_mut() {
-                let last = records_of(self.slot).map(|records| {
-                    records.actions.close_stats_links();
-                    records.actions.stats_metrics()
-                });
-                stats.closed(at, last, now_ms);
-            }
-        }
-        if let Some(id) = self.face.face_id(state) {
-            // Read off the read's own handle on the link's actions, which the slot lets go of
-            // below: the face holds no wire to read it from.
-            // A get whose last leg the face held ended with it: the look that lost the link
-            // reads it as its hold ends and hands it out after (`LinkTurn::gets_ended`).
-            state.lose_face_link(at, id, end_cause_of(self.slot), closed_whole_of(self.slot));
-        }
-        self.face.drop_recorded_link(
-            state,
-            self.slot,
-            #[cfg(wz_place_waits)]
-            self.placing.as_mut(),
-        );
-    }
-
     /// What the link says of its peer is read off the read's own handle on its actions, with
     /// nothing of the face's send place lent.
     fn bring_up(&mut self, state: &mut EngineState<L, C, Abi>, at: usize, now_us: u64) {
@@ -6232,6 +6148,102 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "connectivity")]
     fn departure(&mut self, state: &mut EngineState<L, C, Abi>, at: usize) -> LinkInput {
         departure_of(state, at)
+    }
+}
+
+/// A read's look loses a face's link by the one body every loss of a link runs
+/// (`FaceLinks::lose_face_link`), the close's among them (`EndIo`).
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    LoseIo<StateParts<L, C, Abi>> for DirectIo<'_, '_, L, C, Abi>
+{
+    fn lose(&mut self, state: &mut EngineState<L, C, Abi>, at: usize, _ends_session: bool) {
+        // The lost link's chains end with it.
+        self.slot.rx_mut().end_link_chains();
+        // The router retires a face it holds after this look, with the link gone: what the link
+        // counted is kept for that retiring.
+        #[cfg(all(feature = "router", wz_router_resource_snapshot))]
+        if self.face.routed().load(Ordering::Relaxed) {
+            if let Some(records) = records_of(self.slot) {
+                self.face.keep_reading(records.actions.message_reading());
+            }
+        }
+        // A link that joined another face leaves that face's links, and was no face of its own.
+        #[cfg(wz_face_joins)]
+        if self.face.joined() {
+            // Read off the link's actions before they go.
+            #[cfg(feature = "connectivity")]
+            let cause = end_cause_of(self.slot);
+            if let Some(records) = records_of(self.slot) {
+                records.actions.del_link(&records.actions.link);
+            }
+            let face_row = self.face.kernel_row();
+            state
+                .engine
+                .transport
+                .links
+                .put_link(&mut state.faces, at, Link::Idle);
+            // Counted against `max_links` no more.
+            self.face.joined_taken.store(false, Ordering::Release);
+            // The face's sends resolve the link under the face's place, not this row's: where that
+            // place is a lock of its own, the link goes under it once the session's lock is let go
+            // of (`DirectIo::lost_joined`).
+            #[cfg(wz_joins_apart)]
+            {
+                *self.lost_joined = true;
+            }
+            #[cfg(not(wz_joins_apart))]
+            self.face.drop_recorded_link(
+                state,
+                self.slot,
+                #[cfg(wz_place_waits)]
+                self.placing.as_mut(),
+            );
+            // The last link of a face that lost its own goes, and the face with it: its look reads
+            // its link ended.
+            let ends_face = face_row.joined_links.fetch_sub(1, Ordering::AcqRel) == 1
+                && face_row.carried.swap(false, Ordering::AcqRel);
+            #[cfg(feature = "connectivity")]
+            state.joined_link_lost(at, face_row.at(), ends_face, cause);
+            if ends_face {
+                face_row.end.ended.store(true, Ordering::Release);
+                self.engine.arm_life(face_row, state.engine.now_us());
+            }
+            return;
+        }
+        #[cfg(wz_face_joins)]
+        self.end_joined_links(state);
+        // The transport the admin space's registry counts the link under keeps what the link
+        // counted as it went, read off the read's own handle before the slot lets go of it.
+        #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
+        {
+            let now_ms = state.engine.now_us() / 1000;
+            if let Some(stats) = state.engine.face_stats.as_mut() {
+                let last = records_of(self.slot).map(|records| {
+                    records.actions.close_stats_links();
+                    records.actions.stats_metrics()
+                });
+                stats.closed(at, last, now_ms);
+            }
+        }
+        if let Some(id) = self.face.face_id(state) {
+            // Read off the read's own handle on the link's actions, which the slot lets go of
+            // below: the face holds no wire to read it from.
+            // A get whose last leg the face held ended with it: the look that lost the link
+            // reads it as its hold ends and hands it out after (`LinkTurn::gets_ended`).
+            state.lose_face_link(
+                at,
+                id,
+                end_cause_of(self.slot),
+                closed_whole_of(self.slot),
+                false,
+            );
+        }
+        self.face.drop_recorded_link(
+            state,
+            self.slot,
+            #[cfg(wz_place_waits)]
+            self.placing.as_mut(),
+        );
     }
 }
 
@@ -14030,6 +14042,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn faces_due_waited_and_held(&self) -> (u64, u64) {
         let face = self.direct.dial();
         self.with_slot(face, |_| (self.wait_due(face), face.read.due.earliest_us()))
+    }
+
+    /// How many places of the session's table of faces hold a link or a dial under way
+    /// (`super::links_held`).
+    #[cfg(all(test, feature = "std"))]
+    pub(crate) fn links_held(&self) -> usize {
+        super::links_held(&self.lock_called().0)
     }
 
     /// The rows of the session's face table, and the faces of them a read turns: the dial

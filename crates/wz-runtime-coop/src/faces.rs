@@ -4436,8 +4436,8 @@ impl<
         }
     }
 
-    /// End the session's links: every port it listens on is let go of first, as zenoh's close
-    /// deletes each listener before it closes its transports
+    /// Begin the end of the session's links: every port it listens on is let go of first, as
+    /// zenoh's close deletes each listener before it closes its transports
     /// (`io/zenoh-transport/src/unicast/manager.rs` @ `let _ = pl.del_listener(ep).await;`), so
     /// a closed session is reached at none whatever still holds it; then every face's link,
     /// whatever it is doing, after `each` is shown the face, its established session told it
@@ -4456,9 +4456,10 @@ impl<
     /// side (`Self::drain_closes`), so the end waits for its slowest link and not for the sum of
     /// them. A table of one face has no link beside its own to drain: its link's own end tells
     /// its peer and drains the close on the link's stream ([`FaceSession::end`]), the one path a
-    /// close takes there. Each face's life is closed, which lets go of what it held; the dial
-    /// role's face stays, with no link and no redial; the others go.
-    pub fn end_faces<P: FacePlaces<F, N, Dial = L::Dial>, W: LinkWaits>(
+    /// close takes there, as the face is let go of ([`Self::let_go_face`]). Each face's life is
+    /// closed after, by its owner, which lets go of what the close asks; the dial role's face
+    /// stays, with no link and no redial, and the others go ([`FacePlaces::keep_dial_only`]).
+    pub fn tell_end<P: FacePlaces<F, N, Dial = L::Dial>, W: LinkWaits>(
         &mut self,
         faces: &mut P,
         drain: CloseDrain<'_, W>,
@@ -4472,17 +4473,8 @@ impl<
             self.again_moved();
         }
         for (_, place) in faces.placed_mut() {
-            let PlaceMut {
-                face,
-                row: face_row,
-                ..
-            } = place;
+            let PlaceMut { face, .. } = place;
             each(face);
-            // A close asks to let go of the dial or the link, which is what follows here for
-            // every face alike, so its effects are not read; it reads no time.
-            if let Some(life) = face.life_mut(face_row) {
-                let _ = life.input(LinkInput::Close, 0);
-            }
             if P::closes_side_by_side() {
                 if let Some(wire) = face.link().wire() {
                     wire.tell_close();
@@ -4492,28 +4484,34 @@ impl<
         if P::closes_side_by_side() {
             Self::drain_closes(faces, drain);
         }
-        for (_, place) in faces.placed_mut() {
-            let PlaceMut {
-                face, dials: row, ..
-            } = place;
-            if let Some(wire) = face.link().wire() {
-                // A link the drain ended is told nothing again, and its end waits for nothing.
-                wire.close();
-                wire.abort();
-            }
-            let link = core::mem::replace(face.link_mut(), Link::Idle);
-            match link {
-                Link::Placed(placed) => {
-                    #[cfg(feature = "resource-snapshot")]
-                    self.receive_ledger.retire(&placed.message_reading());
-                    #[cfg(not(feature = "resource-snapshot"))]
-                    let _ = placed;
-                }
-                Link::Dialing(_) => Dial::let_go_in(row),
-                Link::Idle => {}
-            }
+    }
+
+    /// Let go of the dial under way or of the link of the face at `at` at the end of the
+    /// session's links ([`Self::tell_end`]), as the close of its life asks: a link the drain
+    /// ended is told nothing again, and its end waits for nothing. Nothing for a place past the
+    /// table.
+    pub fn let_go_face<P: FacePlaces<F, N, Dial = L::Dial>>(&mut self, faces: &mut P, at: usize) {
+        let Some(PlaceMut {
+            face, dials: row, ..
+        }) = faces.place_mut(at)
+        else {
+            return;
+        };
+        if let Some(wire) = face.link().wire() {
+            wire.close();
+            wire.abort();
         }
-        faces.keep_dial_only();
+        let link = core::mem::replace(face.link_mut(), Link::Idle);
+        match link {
+            Link::Placed(placed) => {
+                #[cfg(feature = "resource-snapshot")]
+                self.receive_ledger.retire(&placed.message_reading());
+                #[cfg(not(feature = "resource-snapshot"))]
+                let _ = placed;
+            }
+            Link::Dialing(_) => Dial::let_go_in(row),
+            Link::Idle => {}
+        }
     }
 
     /// Drain the closes of the links of `faces` told they end (`FaceWire::tell_close`), side by
@@ -5040,12 +5038,31 @@ mod tests {
                 now_us: &mut || 0,
                 sleep_us: &mut |_| {},
             };
-            self.links.end_faces(&mut self.table, drain, each);
+            self.end(drain, each);
         }
 
         /// [`Self::end_faces`], draining the links' closes with `drain`.
         fn end_faces_draining<W: LinkWaits>(&mut self, drain: CloseDrain<'_, W>) {
-            self.links.end_faces(&mut self.table, drain, |_| {});
+            self.end(drain, |_| {});
+        }
+
+        /// The end as an engine makes it: every peer told and the closes drained, then each
+        /// face's life closed and its link let go of, then every face but the dial role's gone.
+        /// These tests place links without driving the faces' lives through them, so each face
+        /// is let go of whatever its life answers the close.
+        fn end<W: LinkWaits>(&mut self, drain: CloseDrain<'_, W>, each: impl FnMut(&mut F)) {
+            self.links.tell_end(&mut self.table, drain, each);
+            for at in 0..FacePlaces::<F>::places(&self.table) {
+                if let Some(PlaceMut { face, row, .. }) =
+                    FacePlaces::<F>::place_mut(&mut self.table, at)
+                {
+                    if let Some(life) = face.life_mut(row) {
+                        let _ = life.input(LinkInput::Close, 0);
+                    }
+                }
+                self.links.let_go_face(&mut self.table, at);
+            }
+            FacePlaces::<F>::keep_dial_only(&mut self.table);
         }
 
         #[cfg(feature = "resource-snapshot")]

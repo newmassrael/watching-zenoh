@@ -187,7 +187,7 @@ pub use wz_session_core::link_life::OpenRetry;
 pub use wz_session_core::link_life::PaceRule;
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_session_core::link_life::RetryPace;
-use wz_session_core::link_life::{FaceLives, LinkRole, LinkTimes, UnicastLink};
+use wz_session_core::link_life::{FaceLives, LetGoIo, LinkRole, LinkTimes, LoseIo, UnicastLink};
 use wz_session_core::locality::Locality;
 use wz_session_core::process_limits::ProcessRows;
 use wz_session_core::transport_refusal::TransportRefusal;
@@ -13639,12 +13639,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
         engine
             .transport
             .links
-            .end_faces(&mut self.faces, drain, |face| {
+            .tell_end(&mut self.faces, drain, |face| {
                 face.up.replay.discard();
                 // The link a dial made and no handshake took goes with the dial.
                 face.let_go_opened();
             });
-        // Every place but the dial role's went with the links (`FacePlaces::keep_dial_only`).
+        // Each face's life is closed, the one way a close reaches it: an established link is
+        // lost as any lost link is, and what the face held is let go of (`EndIo`).
+        for at in 0..self.faces.places() {
+            self.close_face(at, &mut EndIo);
+        }
+        debug_assert_eq!(links_held(self), 0, "the close let go of every face's link");
+        // Every place but the dial role's goes with the links.
+        FacePlaces::keep_dial_only(&mut self.faces);
         self.engine.rooms.forget_all();
         #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
         let gone = 1..self.faces.places();
@@ -13655,6 +13662,60 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
             gone,
             &self.matching,
         );
+    }
+}
+
+/// How many places of `state`'s table of faces hold a link or a dial under way: none once the
+/// session's close let go of its faces (`Ending::end_links`).
+fn links_held<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    state: &EngineState<L, C, Abi>,
+) -> usize {
+    FacePlaces::placed(&state.faces)
+        .filter(|(_, place)| !matches!(place.face.link(), Link::Idle))
+        .count()
+}
+
+/// The I/O of the close of each face at the end of the session's links (`Ending::end_links`),
+/// its peer told and its link drained already: an established link is lost as any lost link is
+/// (`FaceLinks::lose_face_link`), with nothing written on any link, then let go of with the dial
+/// under way of a face that holds one (`LinkSupervisor::let_go_face`). A group's link is its
+/// group's to let go of (`Ending::drop_groups`), which no unicast life names.
+struct EndIo;
+
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    LoseIo<StateParts<L, C, Abi>> for EndIo
+{
+    fn lose(&mut self, state: &mut EngineState<L, C, Abi>, at: usize, _ends_session: bool) {
+        // A link that never came up, or that joined another face's, was no face of its own.
+        if !state
+            .faces
+            .face(at)
+            .is_some_and(|face| face.up.facts.is_some())
+        {
+            return;
+        }
+        let Some(id) = state.faces.get(at).map(|place| place.row.id) else {
+            return;
+        };
+        state.lose_face_link(
+            at,
+            id,
+            wz_session_core::link::LinkCause::UNSTATED,
+            false,
+            true,
+        );
+    }
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    LetGoIo<StateParts<L, C, Abi>> for EndIo
+{
+    fn let_go(&mut self, state: &mut EngineState<L, C, Abi>, at: usize) {
+        state
+            .engine
+            .transport
+            .links
+            .let_go_face(&mut state.faces, at);
     }
 }
 
@@ -13702,12 +13763,16 @@ trait FaceLinks<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     /// What a lost link of the face at `at`, numbered `id`, takes with it: its peer's chains,
     /// its room, what its peer declared, and the face's watchers are told it went, for `told`
     /// when the caller read why off the link's session, else for what the row or the link says.
+    /// `closing` where the session's own close ends the link (`EndIo`): no loss is counted or
+    /// logged, as the close is the program's, and the link is left to the close to let go of
+    /// once its life asks (`LinkSupervisor::let_go_face`).
     fn lose_face_link(
         &mut self,
         at: usize,
         id: FaceId,
         told: wz_session_core::link::LinkCause,
         closed_whole: bool,
+        closing: bool,
     );
 
     /// The face at `at`, whose handshake completed, holds its link up, its peer as `facts` says:
@@ -13875,15 +13940,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         id: FaceId,
         told: wz_session_core::link::LinkCause,
         closed_whole: bool,
+        closing: bool,
     ) {
         #[cfg(not(feature = "transport-closed-whole"))]
         let _ = closed_whole;
         // A link that came up and went; one that never came up was no link of the session's.
         #[cfg(feature = "link-facts")]
-        if self
-            .faces
-            .face(at)
-            .is_some_and(|face| face.up.facts.is_some())
+        if !closing
+            && self
+                .faces
+                .face(at)
+                .is_some_and(|face| face.up.facts.is_some())
         {
             self.engine.links_lost = self.engine.links_lost.saturating_add(1);
         }
@@ -13891,7 +13958,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // named by its peer's locator where the build keeps the link's row. Every lost link's face
         // comes here, whether or not a read saw its session end first; the record is kept, not
         // handed on, under the session's lock.
-        if let Some(place) = self.engine.transport.links.place_mut(&mut self.faces, at) {
+        if let Some(place) = self
+            .engine
+            .transport
+            .links
+            .place_mut(&mut self.faces, at)
+            .filter(|_| !closing)
+        {
             #[cfg(feature = "connectivity")]
             if let Some(facts) = place.face.up.facts.as_ref() {
                 // What the caller read off the link's session, else what the read that saw its
@@ -13981,10 +14054,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(zid) = facts.and_then(|facts| facts.peer) {
             self.engine.transport.end_peer_chains(&zid);
         }
-        self.engine
-            .transport
-            .links
-            .put_link(&mut self.faces, at, Link::Idle);
+        if !closing {
+            self.engine
+                .transport
+                .links
+                .put_link(&mut self.faces, at, Link::Idle);
+        }
         // What the lost link's peer was told went with it: the next link's peer holds nothing.
         tables_mut(&mut self.app).forget_told(at);
         // The node the lost link reached named the face; the next link's names its own.
@@ -25787,6 +25862,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A key the program keeps past the close copies and gives back its hold at its row, with
         // no reach of the session: the row's word is what tells it the session is gone.
         tables(&core.app).close_keyexpr_counts();
+        // The watchers of the faces end before the links do, so no face the close ends is told,
+        // as zenoh's and zenoh-pico's closes take their listeners of transports and links out
+        // first (`FacePlane::close`); their sinks are let go of with no lock held.
+        #[cfg(feature = "connectivity")]
+        let face_watchers = self.faces.close();
         core.end_links();
         // The rows of the session's own declarations, its tokens among them, and the callbacks
         // they hold, go after the lock is let go of, one row at a time (`Self::let_go_of_rows`).
@@ -25802,6 +25882,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "ticker")]
         let jobs = core.engine.tickers.take_all();
         drop(guard);
+        #[cfg(feature = "connectivity")]
+        drop(face_watchers);
         // The one link's session goes once no read steps it: here, or at the end of the read
         // whose callback closed the session (`direct`).
         self.let_go_link();
