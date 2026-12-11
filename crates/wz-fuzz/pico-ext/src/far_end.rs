@@ -34,7 +34,7 @@ use wz_capi_pico::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
 use wz_capi_pico::link_cause::zext_link_cause_t;
 use wz_capi_pico::open_declared::{
     zext_close, zext_close_options_t, zext_declaration_t, zext_open, zext_open_options_t,
-    ZEXT_CLOSE_CONTINUE, ZEXT_CLOSE_PENDING_END,
+    ZEXT_CLOSE_CONTINUE, ZEXT_CLOSE_PENDING_END, ZEXT_OPEN_START_NOW,
 };
 use wz_capi_pico::result::{
     ZResult, ZEXT_ERR_LINK_CLOSED, ZEXT_ERR_LINK_FULL, ZEXT_ERR_LINK_UNKNOWN, ZEXT_ERR_UNSUPPORTED,
@@ -386,6 +386,8 @@ impl FarEnd {
                 declarations.as_mut_ptr()
             },
             count: declarations.len(),
+            start: ZEXT_OPEN_START_NOW,
+            reserved_start: 0,
         };
         let rc = zext_open(
             &mut *session,
