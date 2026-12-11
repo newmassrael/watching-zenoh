@@ -809,7 +809,8 @@ id = "S2-1"
 title = "every declaration told through the one writer"
 design = "docs/size/steps/s2-s3-declare-and-put.md"
 section = "3.3"
-status = "not-started"
+status = "branch"
+branch = "perfdecl-s25"
 families = ["declare"]
 cases = ["*"]
 owner = "perfdecl"
@@ -820,7 +821,8 @@ id = "S2-2"
 title = "a link's coming up is the writer from an empty told"
 design = "docs/size/steps/s2-s3-declare-and-put.md"
 section = "3.3"
-status = "not-started"
+status = "branch"
+branch = "perfdecl-s25"
 families = ["interest-replay"]
 cases = ["*"]
 owner = "perfdecl"
@@ -836,6 +838,18 @@ families = ["declare"]
 cases = ["*"]
 owner = "perfdecl"
 after = ["S2-1"]
+
+[[step]]
+id = "S2-4"
+title = "the told writer in one step: one body of what a face is owed"
+design = "docs/size/steps/s2-s3-declare-and-put.md"
+section = "3.3"
+status = "not-started"
+families = ["declare", "interest-replay"]
+cases = ["*"]
+owner = "perfdecl"
+after = ["S2-2"]
+estimate = [2500, 4500]
 
 [[step]]
 id = "S3-1"
