@@ -163,6 +163,10 @@ DEMO_HELD_BACK = {
     # assertion 3 refuses. The key joins the preset when the preset's zenoh crate
     # stops naming the tokio engine (docs/design/tokio-engine-exit.md, T9).
     "engine-coop": ("alt-engine", "the preset's zenoh crate runs the tokio engine"),
+    # The plugins of a library are loaded by the node of the cooperative storage host
+    # (`--coop-engine --storage-host`), the one run that reads the key, so the key turns
+    # `engine-coop` on and is held back with it, and joins the preset with it.
+    "plugin-dynamic-loading": ("alt-engine", "its loader runs in the cooperative run alone"),
 }
 
 
@@ -303,12 +307,14 @@ def zenoh_features_named(facade_features, wz_features, zenoh_features):
 
 
 def alt_engine(key, demo_features, wz_features, zenoh_features):
-    """Whether demo key `key` names the zenoh crate's `engine-coop` while the facade's
-    preset names its `engine-tokio`, over the three manifests' feature tables."""
+    """Whether demo key `key`, with what it turns on of the demo's own table, names the zenoh
+    crate's `engine-coop` while the facade's preset names its `engine-tokio`, over the three
+    manifests' feature tables."""
     facade = set()
-    for edge in demo_features.get(key, []):
-        if edge.startswith("wz/"):
-            facade |= closure(wz_features, edge.split("/", 1)[1])
+    for feature in closure(demo_features, key):
+        for edge in demo_features.get(feature, []):
+            if edge.startswith("wz/"):
+                facade |= closure(wz_features, edge.split("/", 1)[1])
     preset = closure(wz_features, PRESET)
     return "engine-coop" in zenoh_features_named(
         facade, wz_features, zenoh_features
@@ -319,8 +325,8 @@ def demo_predicates(features_of):
     """The categories of DEMO_HELD_BACK, each (its predicate over (demo key, the demo's
     features), what it requires); `features_of` as `predicates` takes it.
 
-    `alt-engine`: a demo key that asks the zenoh crate for the cooperative engine, in
-    a preset that asks it for the tokio one. A build with both runs the tokio engine,
+    `alt-engine`: a demo key that asks the zenoh crate for the cooperative engine, itself
+    or through another key of the demo it turns on, in a preset that asks it for the tokio one. A build with both runs the tokio engine,
     so the preset's binary would carry the cooperative one and refuse the flag that
     runs on it. Read from the three manifests: a key that stops naming the cooperative
     engine, or a preset that stops naming the tokio one, stops qualifying, and the key
@@ -476,6 +482,9 @@ def selftest():
           alt_engine("engine-coop", demo, wz, zenoh))
     check("a key that names no engine is not an alternative",
           not alt_engine("routing-peer", demo, wz, zenoh))
+    through = dict(demo, loader=["engine-coop"])
+    check("a key that turns the cooperative engine's key on is an alternative too",
+          alt_engine("loader", through, wz, zenoh))
     coop_preset = dict(wz, **{"api-compat-rust": ["dep:zenoh", "zenoh/engine-coop"]})
     check("a preset that stops naming the tokio engine ends the alternative",
           not alt_engine("engine-coop", demo, coop_preset, zenoh))
