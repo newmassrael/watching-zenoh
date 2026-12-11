@@ -13055,9 +13055,11 @@ fn a_key_step_gives_back_what_no_peer_was_told() {
     let next = tables.next_entity_id();
     let named = tables.name_key(ask, |_| true, |_| false).expect("named");
     assert_eq!(
-        tables.give_back_named(&named, (None, None)),
-        [None; 3],
-        "untold: nothing to retract"
+        tables
+            .give_back_named(&named, (None, None))
+            .map(|gone| gone.map(|gone| gone.told)),
+        [None, None, Some(false)],
+        "untold: it goes with nothing to retract"
     );
     assert!(tables.keyexprs().is_empty());
     assert_eq!(tables.next_entity_id(), next, "its id given back");
@@ -13117,12 +13119,15 @@ fn a_declaration_takes_its_key_and_row_in_one_step() {
             Err((RegisterError::TableFull, (None, None)))
         },
     );
+    let refused = refused.map(|_| ()).expect_err("the row refused");
     assert_eq!(
-        refused.map(|_| ()),
-        Err(own_key::DeclareRefused {
-            at: RefusedAt::Entity(Unnamed::Table(RegisterError::TableFull)),
-            gone: [None; 4],
-        })
+        refused.at,
+        RefusedAt::Entity(Unnamed::Table(RegisterError::TableFull))
+    );
+    assert_eq!(
+        refused.gone.map(|gone| gone.map(|gone| gone.told)),
+        [None, None, None, Some(false)],
+        "its key goes with nothing to retract"
     );
     assert!(tables.keyexprs().is_empty(), "nothing left declared");
 
