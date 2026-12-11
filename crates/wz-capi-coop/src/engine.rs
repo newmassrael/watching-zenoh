@@ -4183,6 +4183,7 @@ impl Line {
 /// What a pass of a send that may not be dropped is handed of the passes before it
 /// (`Session::until_room`): the faces the last one found no room on, the only ones it sends
 /// to, and, where other threads send, the send's places in those faces' lines.
+#[cfg(not(wz_one_link))]
 #[derive(Clone, Copy)]
 pub(crate) struct Again {
     faces: DroppedOn,
@@ -4190,6 +4191,7 @@ pub(crate) struct Again {
     line: Line,
 }
 
+#[cfg(not(wz_one_link))]
 impl Again {
     /// The faces the pass before found no room on.
     #[cfg(any(wz_face_places, all(wz_send_lock, feature = "query")))]
@@ -4198,7 +4200,7 @@ impl Again {
     }
 
     /// Whether the pass before found no room on the face at place `at`.
-    #[cfg(not(wz_face_places))]
+    #[cfg(not(any(wz_face_places, wz_dial_alone)))]
     pub(crate) fn contains(&self, at: usize) -> bool {
         self.faces.contains(at)
     }
@@ -5358,7 +5360,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> LegAfterTake<C, D> for LinkL
 
 /// Which of the session's faces a fan-out of a put sends to, and how
 /// ([`Session::send_on_links`]).
-#[cfg(not(wz_face_places))]
+#[cfg(not(any(wz_face_places, wz_dial_alone)))]
 struct Fan<'s> {
     /// How each face sent to is sent the put: as the caller's own send, or, on a pass of a put
     /// that may not be dropped (`Session::fan_out_unheld`), by one that waits for no room
@@ -5384,12 +5386,9 @@ struct Fan<'s> {
     wait: Option<&'s SendWait>,
 }
 
-// Only a put sent by no passes of its own is its caller's own send: the dial role's, and a
-// publish handed to the one-lock form's next holder.
-#[cfg(any(
-    wz_dial_alone,
-    all(wz_one_lock, any(feature = "listen", feature = "group"))
-))]
+// Only a put sent by no passes of its own is its caller's own send: a publish handed to the
+// one-lock form's next holder.
+#[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
 impl Fan<'_> {
     /// Every face, each by the caller's own send of a put that may be dropped when `droppable`.
     const fn every(droppable: bool) -> Self {
@@ -5948,7 +5947,7 @@ fn publish_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
 /// (`SessionLinkActions::keeps_chain_for`), read where [`publish_through`] would send to it: through
 /// the hold `tx` has of the face's place, or a try of the link's session otherwise. `false` while
 /// the link is not lent, as a send to it would reach nothing.
-#[cfg(not(any(wz_face_places, wz_send_lock)))]
+#[cfg(not(any(wz_face_places, wz_send_lock, wz_dial_alone)))]
 fn keeps_chain_through<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     wire: &direct::DirectWire<'_, L, C, Abi>,
     tx: LinkTxOf<'_, C, L>,
@@ -5966,7 +5965,7 @@ fn keeps_chain_through<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: En
 /// How many fragments left of the chain the link `wire` holds keeps for `sender`
 /// (`SessionLinkActions::kept_chain_sent`), read as [`keeps_chain_through`] reads whether it keeps
 /// one. `None` where it keeps none, or while the link is not lent.
-#[cfg(not(any(wz_face_places, wz_send_lock)))]
+#[cfg(not(any(wz_face_places, wz_send_lock, wz_dial_alone)))]
 fn kept_chain_through<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     wire: &direct::DirectWire<'_, L, C, Abi>,
     tx: LinkTxOf<'_, C, L>,
@@ -18282,20 +18281,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // which names how the link is asked for room.
         #[cfg(wz_dial_alone)]
         {
+            #[cfg(not(wz_plans))]
             let mut core = core;
             // Marked as the holder for as long as it holds the session: a droppable publish
             // that finds it held between this one's sends tries the session again, where one
             // behind what is not a publish waits for it.
             let publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
             let outcome = match &leg {
-                // A planned put is made only while the session joined no group, so it is its
-                // links'.
-                #[cfg(feature = "group")]
-                Some(leg) if leg.planned => {
-                    self.send_on_links(&core.0, leg, Fan::every(droppable), tx)
-                }
                 Some(leg) => {
-                    self.fan_out_leg(&mut core.0, &publication, leg, Fan::every(droppable), tx)
+                    // What the link is owed of the declarations leaves before the put.
+                    #[cfg(not(wz_plans))]
+                    self.write_told_under(&mut core.0, tx);
+                    self.send_on_dial(&core.0, leg, tx)
                 }
                 None => Err(FanoutError::ExceedsCapacity),
             };
@@ -19483,7 +19480,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`Self::send_on_links`), then to each group beside them, which a pass after a wait for a
     /// face's room sends nothing, its first pass having sent every group.
     // Inlined whole: a put's leg sends through it in its own body, with no call added.
-    #[cfg(not(any(wz_face_places, wz_send_lock)))]
+    #[cfg(not(any(wz_face_places, wz_send_lock, wz_dial_alone)))]
     #[inline(always)]
     fn fan_out_leg(
         &self,
@@ -19861,6 +19858,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         sent.fate
     }
 
+    /// Send `leg` to the dial role's face, the one face of the session, by the caller's own send:
+    /// its caller's pass, which holds the face's place, named how the link is asked for room and
+    /// waits for it (`Self::on_dial_unheld`). The face is marked as the session's holder's send on
+    /// it while it is sent (`SendingOn`). A face whose link still owes its peer a declaration is
+    /// sent nothing, the refusal of that declaration being the pass's want of room.
+    #[cfg(wz_dial_alone)]
+    fn send_on_dial(
+        &self,
+        core: &EngineState<L, C, Abi>,
+        leg: &LinkLeg<'_>,
+        tx: LinkTxOf<'_, C, L>,
+    ) -> Result<usize, FanoutError> {
+        let Some((at, wire)) = core.up_wires_on(leg.put.reach).next() else {
+            return Ok(0);
+        };
+        #[cfg(not(wz_plans))]
+        if self.told_owes(at) {
+            return Ok(0);
+        }
+        let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
+        #[cfg(all(test, feature = "std"))]
+        self.takes.face_marks.fetch_add(1, Ordering::Relaxed);
+        #[cfg(test)]
+        self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
+        let Some(sent) = publish_through(&wire, tx, leg, FaceSend::Send, 0) else {
+            return Ok(0);
+        };
+        #[cfg(test)]
+        if sent.planned {
+            self.takes.planned.fetch_add(1, Ordering::Relaxed);
+        }
+        sent.outcome
+    }
+
     /// Send `leg` to the session's links as `fan` says, each face marked as the session's holder's
     /// send on it while it is sent (`SendingOn`), as every put the session sends to its links is, a
     /// plain one through a write filter among them. A link that does not take the plain form (one
@@ -19868,7 +19899,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// each link answers for itself. A face whose link had no room for a send that waits for none
     /// is put in the pass's set (`Fan::no_room`), and the faces after it are sent the put as ever.
     // Out of line: the publish and the put through a write filter send through this one body.
-    #[cfg(not(any(wz_face_places, wz_send_lock)))]
+    #[cfg(not(any(wz_face_places, wz_send_lock, wz_dial_alone)))]
     #[inline(never)]
     fn send_on_links(
         &self,

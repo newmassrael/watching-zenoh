@@ -96,6 +96,7 @@ impl SendWait {
     /// a link that had no room: a link that took the leg is something of the message leaving, one
     /// with no room is where the chain went on or did not, and one that took nothing, being down
     /// or refusing the send, gives the window nothing back.
+    #[cfg(any(test, not(wz_dial_alone)))]
     pub(super) fn answered(
         &self,
         fate: LegFate,
@@ -460,6 +461,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// What the reader owes a face's link stands first in its line (`Self::owed_first`): a send
     /// that waits takes the room only once those answers left, since the reader asks the link once
     /// a pass and a send that waits beside it would take each room the link makes.
+    #[cfg(not(wz_one_link))]
     #[inline(always)]
     pub(super) fn passes_over(
         &self,
