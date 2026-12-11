@@ -566,6 +566,18 @@ owner = "sessionsback"
 estimate = [150, 250]
 
 [[step]]
+id = "rem-E6"
+title = "a socket's failure read into the link's fault by one body"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+status = "branch"
+branch = "sessionsback-e6-1211"
+families = ["links"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [150, 250]
+
+[[step]]
 id = "rem-U1"
 title = "a listener's row read once as it is undeclared"
 design = "docs/design/sessions-remainder.md"

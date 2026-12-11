@@ -658,6 +658,14 @@ each), and `RawAddr::of` zeroes one more. Each is now one body out of line, and 
 writes its address over the empty room. Same values, same order. Estimate: client -150 to -250,
 every case that reads a datagram near it.
 
+**E6, a socket's failure read by one body (2026-12-11).** The erased socket's calls each map the
+socket's failure into the fault the link acts on (`erased_socket.rs` `datagram_fault`,
+`stream_fault`), and each call carried the reading inlined: on the client's frames 107 B in each
+of the datagram's two receives and 64 B in its send (the cause, and the datagram lost by the
+stack's rows of codes, `LossRows::lost`), and 30 to 36 B in each of the stream's write, read and
+connect. Each reading is now one body per socket type, out of line. Same fault for the same
+failure. Estimate: client -150 to -250, every case with a datagram link near it.
+
 ## 6. What this note does not claim
 
 No range here is a reading. Section 1's split by name is approximate by a few hundred bytes a
