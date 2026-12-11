@@ -1862,9 +1862,8 @@ fn an_operation_on_a_closed_session_runs_nothing_and_holds_nothing() {
 /// reaching its own face alone: the session open on the dial role's face, and joined to no group,
 /// is handed one leg, which reaches that face, in every build; where the faces share the
 /// session's lock as their one send place, that one leg is every face's. Turned red by a walk that
-/// skips the dial role's row (`PumpRows::iter`), a leg that reaches no face
-/// (`FaceTx::reaches`, or where each face's leg is sent apart a take that finds no face up,
-/// `Session::faces_reached`).
+/// skips the dial role's row (`PumpRows::iter`), or a leg that reaches no face (where each face's
+/// leg is sent apart, a take that finds no face up, `Session::faces_reached`).
 #[test]
 fn a_publish_hands_each_face_a_leg_of_its_own() {
     each_seed(|seed| {

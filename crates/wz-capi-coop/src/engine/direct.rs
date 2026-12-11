@@ -3683,18 +3683,6 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
         });
     }
 
-    /// Every leg reaches every face where a publish hands out one leg: the dial role's face, where
-    /// it is the only face and a leg is handed only to a face whose place it holds, and each face,
-    /// where the faces share one send place (`Session::on_faces`).
-    #[cfg(not(wz_face_places))]
-    #[inline(always)]
-    pub(super) fn reaches<L: CoopLinks + 'static, Abi: EngineCallbacks>(
-        &self,
-        _link: &DirectWire<'_, L, C, Abi>,
-    ) -> bool {
-        true
-    }
-
     /// The wire of the face a publish's leg holds alone, while its place holds one: what the
     /// leg's send writes with that face's send place held and nothing of the session. `None`
     /// for a hold that reaches every face, or a place that holds no link.
@@ -3713,7 +3701,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     }
 
     /// None where the faces share one send place: the one leg holds no face's alone.
-    #[cfg(wz_one_send_place)]
+    #[cfg(all(wz_one_send_place, not(wz_send_lock)))]
     pub(super) fn alone_wire(&self) -> Option<&'a LinkSession<C, D>> {
         None
     }
@@ -3738,7 +3726,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     }
 
     /// None where the faces share one send place: the one leg reaches every face.
-    #[cfg(wz_one_send_place)]
+    #[cfg(all(wz_one_send_place, not(wz_send_lock)))]
     pub(super) fn leg_place(&self) -> Option<usize> {
         None
     }
@@ -13988,8 +13976,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The hold of every face a holder of the session's lock sends through outside a publish's
     /// leg, where the faces share one send place: the send of the publishes kept for the session's
-    /// other faces (`Session::send_handed_now`), each face's link lent by a try of its place.
-    #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+    /// other faces (`Session::send_handed_now`), and a put's under the session's send lock
+    /// (`Session::put_on_faces`), each face's link lent by a try of its place.
+    #[cfg(any(
+        all(wz_one_lock, any(feature = "listen", feature = "group")),
+        wz_send_lock
+    ))]
     pub(super) fn every_face(&self) -> LinkTxOf<'_, C, L> {
         FaceTx {
             every: PhantomData,
@@ -13999,15 +13991,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// A publish's one leg where the faces share one send place: `leg` takes the session's lock
-    /// its own way and reaches every face that is up and every group the session joined
-    /// (`FaceTx::reaches`), each face's link lent by a try of its place, as zenoh-pico's put
+    /// its own way and reaches every face that is up and every group the session joined, each
+    /// face's link lent by a try of its place, as zenoh-pico's put
     /// writes every peer's socket under its one transmit lock
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_mutex_lock(`). What the
     /// leg came to. A droppable publish is never held behind another send: on the one thread of
     /// the form nothing else holds the session or a face's place while it is called, so nothing is
     /// dropped at a place and `_dropped` is never asked.
     // Inlined whole: a publish's path is the one a message takes each time.
-    #[cfg(wz_one_send_place)]
+    #[cfg(all(wz_one_send_place, not(wz_send_lock)))]
     #[inline(always)]
     pub(super) fn on_faces(
         &self,
@@ -14473,9 +14465,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         {
                             tx.held_wire(wire).is_some()
                         }
+                        // Every other leg reaches every face.
                         #[cfg(not(wz_face_places))]
                         {
-                            tx.reaches(wire)
+                            let _ = (tx, wire);
+                            true
                         }
                     })
                     .count();
@@ -14489,8 +14483,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.faces_reached_on(wz_session_core::link_restriction::LinkRestriction::Any);
             let _ = self.on_face_legs(false, &faces, None, &mut { leg });
         }
-        #[cfg(all(not(wz_face_places), not(wz_dial_alone)))]
+        #[cfg(all(not(wz_face_places), not(wz_send_lock), not(wz_dial_alone)))]
         let _ = self.on_faces(false, leg, |_| Ok(0));
+        #[cfg(wz_send_lock)]
+        let _ = leg(self.every_face());
         #[cfg(wz_dial_alone)]
         let _ = self.on_dial_unheld(false, |tx: LinkTxOf<'_, C, L>, _| leg(tx), |_| Ok(0));
         (legs.get(), reached.get())

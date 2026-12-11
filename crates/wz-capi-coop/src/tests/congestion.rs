@@ -2047,6 +2047,7 @@ mod stalled_link {
 
     /// The takes of the session's lock, outside its waits for room (`room_wait`), that one
     /// blocking put on `demo/stall` made on `sender`, beside what the put answered.
+    #[cfg(any(wz_face_places, wz_send_lock))]
     fn put_takes(sender: &EngineHold<IpEngine>) -> (usize, Result<usize, FanoutError>) {
         use std::sync::atomic::Ordering::SeqCst;
         sender.takes.live_sites.lock().unwrap().clear();
