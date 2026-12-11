@@ -72,6 +72,9 @@ jobs:
     permissions:
       actions: write
       contents: read
+    outputs:
+      # Whether a run that ran a job has ended since this workflow ran before; the job below reads it.
+      ran: ${{ steps.ended.outputs.ran }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -99,15 +102,28 @@ jobs:
           fi
           python3 scripts/lib/night_dispatch.py "${args[@]}"
 
+      - name: Say whether a run that ran a job has ended
+        id: ended
+        if: ${{ !cancelled() && github.event_name == 'workflow_run' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: python3 scripts/lib/night_dispatch.py --ended "$RUN_ID" --repo "$GITHUB_REPOSITORY" >> "$GITHUB_OUTPUT"
+
   # THE RUN THAT CONFIRMS A REPAY (scripts/lib/red_life.py, "The confirmation run";
   # docs/design/red-lifecycle.md 9). A commit that says `Repays: <unit>` of a row of
   # deploy/red-lanes.json lands, and the unit stays `claimed` until a run judges it at that landing or
   # later. A unit the push run or a change run judges gets that run anyway; a unit only a night judges
   # would wait up to a day, so this asks that night at the newest landing that claims one, once per
   # title, and not while one is asked or in flight there. It reads main's first parents for the
-  # landings and the runs since the oldest one, so it checks out the whole history.
+  # landings and the runs since the oldest one, so it checks out the whole history, without the
+  # files' old versions: those are over nine tenths of a fetch of it, which took 200 to 240 s, and
+  # git asks for one it reads. A run replaced while it waited judged no unit, so nothing is asked when
+  # no run that ran a job has ended since (`--ended`); the net asks every hour.
   confirm:
     name: ask the night that judges a repaid red unit at its landing
+    needs: dispatch
+    if: ${{ !cancelled() && needs.dispatch.outputs.ran != 'false' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     permissions:
@@ -121,6 +137,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          filter: blob:none
 
       - name: Ask the night of each repay no run has judged
         env:

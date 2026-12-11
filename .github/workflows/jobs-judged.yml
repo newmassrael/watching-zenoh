@@ -15,18 +15,22 @@
 # `if` as GitHub does; a run that kept no plan names a job meant on only some of its event's runs
 # as not known.
 #
-# WHEN IT RUNS. When a run of those workflows ends on main, from this repository and by a push or a
-# dispatch, whatever its conclusion. A run replaced while it waited ran no job and meant to run
-# nothing (lane_verdicts.py --unjudged says so and sets no status); a run cancelled after its jobs
-# ran (a job's timeout, a manual cancel) is read as any run, since its jobs that did not end judged
-# nothing (docs/design/commit-verdicts.md, 1).
+# WHEN IT RUNS. When a run of those workflows ends on main, from this repository and by a push, the
+# schedule or a dispatch, whatever its conclusion. A run replaced while it waited ran no job and
+# meant to run nothing (lane_verdicts.py --unjudged says so and sets no status); a run cancelled
+# after its jobs ran (a job's timeout, a manual cancel) is read as any run, since its jobs that did
+# not end judged nothing (docs/design/commit-verdicts.md, 1).
 #
 # WHAT IT HOLDS. `actions: read` (the run, its jobs and its plan), `contents: read` (the checkout and
 # the run's workflow file at its head) and `statuses: write` (the status `jobs judged (<workflow>)`
 # on the commit the run judged); the workflow-level token is empty.
 #
-# NO CONCURRENCY GROUP. Each run reads one run; a group would replace a waiting reading with the
-# next and lose its run.
+# ONE AT A TIME, AND NONE LOST. Runs of main end faster than the account's runners start a reading
+# of each, and a reading queued for a runner holds back the runs' own jobs. The group keeps one
+# reading running and one waiting, which the next replaces, so a reading takes every finished run
+# of the last days it has not read at its attempt (`--pending`): what it has read is an Actions
+# cache entry saved under this run's id, as lane-verdicts.yml keeps its manifest. Losing the entry
+# costs one reading of those days' runs again.
 name: Jobs judged
 
 on:
@@ -37,18 +41,25 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: jobs-judged
+  cancel-in-progress: false
+
 jobs:
   settle:
-    name: name the jobs the run meant to run that judged nothing
+    name: name the jobs each run meant to run that judged nothing
     if: >-
       github.event.workflow_run.head_repository.full_name == github.repository
       && contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event.workflow_run.event)
     runs-on: ubuntu-22.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       actions: read
       contents: read
       statuses: write
+    outputs:
+      # How many runs that ran a job have a plan not yet held to its rule; the job below runs for one.
+      owed: ${{ steps.owed.outputs.owed }}
     steps:
       # The runner is this job's alone, so every pool of the tools takes each of its CPUs
       # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
@@ -65,16 +76,31 @@ jobs:
             scripts/lib/tool_memory.py
           sparse-checkout-cone-mode: false
 
-      - name: Name the jobs the run meant to run that judged nothing
+      - name: Restore the runs already read
+        uses: actions/cache/restore@v4
+        with:
+          path: jobs-judged-store
+          key: read-runs-judged-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            read-runs-judged-
+
+      - name: Restore the runs whose plan was held
+        uses: actions/cache/restore@v4
+        with:
+          path: plan-sound-store
+          key: read-runs-sound-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            read-runs-sound-
+
+      - name: Name the jobs each run meant to run that judged nothing
+        id: read
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
-          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         shell: bash
         run: |
           rc=0
-          python3 scripts/lib/lane_verdicts.py --unjudged --run "$RUN_ID" --attempt "$RUN_ATTEMPT" \
-            --repo "$GITHUB_REPOSITORY" --apply > "$RUNNER_TEMP/unjudged.txt" || rc=$?
+          python3 scripts/lib/lane_verdicts.py --unjudged --pending --repo "$GITHUB_REPOSITORY" \
+            --judged-record jobs-judged-store/read.json --apply > "$RUNNER_TEMP/unjudged.txt" || rc=$?
           cat "$RUNNER_TEMP/unjudged.txt" >> "$GITHUB_STEP_SUMMARY"
           while IFS= read -r line; do
             case "$line" in
@@ -84,6 +110,23 @@ jobs:
           cat "$RUNNER_TEMP/unjudged.txt"
           exit "$rc"
 
+      - name: Save the runs read
+        # A finding fails the reading, and the runs it read are read all the same.
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.read.outcome != 'skipped' && hashFiles('jobs-judged-store/read.json') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: jobs-judged-store
+          key: read-runs-judged-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Count the plans to hold
+        id: owed
+        if: ${{ !cancelled() && steps.read.outcome != 'skipped' }}
+        shell: bash
+        run: |
+          owed="$(python3 scripts/lib/lane_verdicts.py --sound --owed \
+            --judged-record jobs-judged-store/read.json --sound-record plan-sound-store/held.json)"
+          echo "owed=$owed" >> "$GITHUB_OUTPUT"
+
   # THE PLAN HELD TO ITS OWN RULE (scripts/lib/lane_verdicts.py, "--sound"; docs/design/
   # red-lifecycle.md 7). The plan skipped each unit whose key held a pass; this reads the run from
   # outside the plan: each reused pass is followed to the run that judged it (the same key, passed),
@@ -91,11 +134,15 @@ jobs:
   # checkout), and each unit the plan did not reuse gave a step verdict. A violation is the status
   # `plan sound (<workflow>)` of failure naming the run, which commit_verdict.py reads as a plan not
   # made. The plan job failing silently on 2026-12-09 is the case this exists for.
+  #
+  # It starts only when a run that ran a job has a plan not yet held: most runs of main end replaced
+  # while they waited. A run's fingerprints need that run's tree and its passes' trees alone, so the
+  # checkout is one commit deep and --sound fetches each commit it reads: main's whole history
+  # carries every version of the ledger and took 200 to 240 s to fetch, for a reading of seconds.
   sound:
-    name: hold the run's plan to its own rule
-    if: >-
-      github.event.workflow_run.head_repository.full_name == github.repository
-      && contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event.workflow_run.event)
+    name: hold each run's plan to its own rule
+    needs: settle
+    if: ${{ !cancelled() && needs.settle.outputs.owed != '' && needs.settle.outputs.owed != '0' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     permissions:
@@ -106,17 +153,37 @@ jobs:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
-      - name: Checkout main and its history
+      - name: Checkout main
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
-      - name: Hold the run's plan to its own rule
+      - name: Restore the runs the job above read
+        uses: actions/cache/restore@v4
+        with:
+          path: jobs-judged-store
+          key: read-runs-judged-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            read-runs-judged-
+
+      - name: Restore the runs whose plan was held
+        uses: actions/cache/restore@v4
+        with:
+          path: plan-sound-store
+          key: read-runs-sound-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            read-runs-sound-
+
+      - name: Hold each run's plan to its own rule
+        id: hold
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
-          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         shell: bash
         run: |
-          python3 scripts/lib/lane_verdicts.py --sound --run "$RUN_ID" --attempt "$RUN_ATTEMPT" \
-            --repo "$GITHUB_REPOSITORY" --apply
+          python3 scripts/lib/lane_verdicts.py --sound --pending --repo "$GITHUB_REPOSITORY" \
+            --judged-record jobs-judged-store/read.json --sound-record plan-sound-store/held.json --apply
+
+      - name: Save the runs held
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.hold.outcome != 'skipped' && hashFiles('plan-sound-store/held.json') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: plan-sound-store
+          key: read-runs-sound-${{ github.run_id }}-${{ github.run_attempt }}

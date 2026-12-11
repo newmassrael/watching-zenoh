@@ -270,13 +270,21 @@ structure, cost not a reason to defer):
    showed only its `cancelled` run, and a verdict it inherits must be in the record a reader of
    that commit reads (coordinator, 2026-12-09). So when the run ends, `push-range-verdict.yml`
    sets its verdict on every commit of the range as a commit status of one context
-   (`hosted_ranges.py --publish`): the head's as its own run's, every other's naming the run and
-   the head that judged it in its place. The statuses are written from the derivation when the
+   (`hosted_ranges.py --publish-pending`): the head's as its own run's, every other's naming the
+   run and the head that judged it in its place. The statuses are written from the derivation when the
    run ends and say which run they come from; a reader that doubts one derives the range again.
 2. **The push trigger and the group stay.** The group already is greedy batching one deep. A
    dispatcher of push runs, as the nights have, would rebuild that and lose the status a push run
-   sets on its commit. A replaced run costs a run record and one skipped job of each
-   `workflow_run` listener, which is accepted.
+   sets on its commit. A replaced run costs a run record and a run of each `workflow_run`
+   listener. Accepted at first, that cost was found to hold the push tier's own runners back: on
+   2026-12-11, 37 of the 42 push runs of six hours were replaced, their listeners held a runner
+   for 12,800 s in all and 25 of them were queued for one at once. So each listener of the run
+   ends has a group, one running and one waiting, and reads every run that ended and that it has
+   not read (`lane_verdicts.ReadRuns`, kept in an Actions cache entry of the workflow); a job
+   that reads what a run judged starts only when a run that ran a job has ended; and none of them
+   fetches what it does not read: 84 in 100 of those seconds were two jobs that each fetched
+   main's whole history, 200 to 240 s, for a reading of seconds (1.1 GB, of which the commits and
+   trees are 31 MB).
 3. **Every run that starts ends; no forced full run by count.** No started run is cancelled (the
    group never cancels in flight, the stall watch only a run that never got a job), so each
    commit of `main` is in exactly one range once the run after it ends.
@@ -618,7 +626,8 @@ consumer, the Mutation matrix and the two jobs whose `if` fails on an output the
 wrote; it runs in Layer C0 beside the planner's selftest.
 
 **The reading of a run.** `jobs-judged.yml`, when a run of CI, Nightly, Mutation or Platform on
-`main` ends, runs `lane_verdicts.py --unjudged`: it reads the run's workflow file at its head, its
+`main` ends, runs `lane_verdicts.py --unjudged --pending` over every ended run it has not read
+(2.6): of each, it reads the run's workflow file at its head, its
 `lane-plan` artifact and its jobs, evaluates each job's `if` with the plan naming what it named
 (every job, for a plan its planner did not make) and every need passed, and names each job meant to
 run that was skipped or is not listed, and each red after a job whose artifacts it reads did not

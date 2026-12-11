@@ -186,7 +186,8 @@ the run that passes it at the new image's key.
 
 The plan of a run (`lane_verdicts.py --plan`) skips a unit whose key holds a pass. After the run,
 `lane_verdicts.py --sound --run <id>` reads the run's plan and jobs and checks that rule from
-outside the plan. It runs in `jobs-judged.yml`, beside `--unjudged`, and sets the status
+outside the plan. It runs in `jobs-judged.yml`, after `--unjudged` and over each run that one read
+as having run a job (`--sound --pending`), and sets the status
 `plan sound (<workflow>)`:
 
 - **P1, made.** The plan was made (`plan_unmade`, today's `--made`). An unmade plan reused
