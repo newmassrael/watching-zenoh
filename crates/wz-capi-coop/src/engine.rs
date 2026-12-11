@@ -18218,8 +18218,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         told: bool,
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))] faces: DroppedOn,
     ) -> Result<usize, FanoutError> {
+        // A put kept for the faces it was not dropped on is theirs to receive, and its caller is
+        // answered as for a put another face's link took (`SendWait::answer`); one those faces
+        // lose before it is sent is dropped there, as any put a face loses.
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-        {
+        let kept = {
             let plain;
             let opts = match put.by {
                 PutBy::Options(opts) => opts,
@@ -18240,13 +18243,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let handed = !opts.atomic_tx;
             #[cfg(not(wz_atomic_tx))]
             let handed = true;
-            if handed {
-                self.hand_off(Self::handed_key(put), put.payload, opts, faces);
-            }
-        }
+            // A put dropped on every face is kept for none of them.
+            let every = faces.is_every();
+            handed && self.hand_off(Self::handed_key(put), put.payload, opts, faces) && !every
+        };
+        #[cfg(not(all(wz_one_lock, any(feature = "listen", feature = "group"))))]
+        let kept = false;
         self.count_unsent_drop();
         asked.answer_first(Self::dropped_answer(put));
-        if told {
+        if told && !kept {
             Err(FanoutError::HeldConduit)
         } else {
             Ok(0)
@@ -20284,7 +20289,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// whoever next holds the session for a publish or a read, ahead of what that holder sends, and
     /// here at once when the session is free by now. Past the publishes of its priority the session
     /// keeps at most, or with no place for it, it is dropped on the other faces too, as a message
-    /// that finds its queue full is, and counted as the one drop it already is.
+    /// that finds its queue full is, and counted as the one drop it already is. Whether it was
+    /// kept.
     // Out of line: the copy of a dropped publish is taken only when a holder drops it.
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     #[inline(never)]
@@ -20294,13 +20300,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         payload: &[u8],
         opts: &PublishOptions<'_>,
         dropped_on: DroppedOn,
-    ) {
-        {
+    ) -> bool {
+        let kept = {
             let mut handed = self.handed();
-            if handed.keep_within(&self.handed_limits, key, payload, opts, dropped_on) {
+            let kept = handed.keep_within(&self.handed_limits, key, payload, opts, dropped_on);
+            if kept {
                 self.owed.store(true, Ordering::SeqCst);
             }
-        }
+            kept
+        };
         // The holder may have let go of the session since the publish found it held, with
         // nobody left to send what was handed.
         if let Some(mut core) = self.try_lock() {
@@ -20308,6 +20316,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.send_handed(&mut core.0);
             }
         }
+        kept
     }
 
     /// Send what was handed to the session ([`Self::hand_off`]), in the order it was handed, each

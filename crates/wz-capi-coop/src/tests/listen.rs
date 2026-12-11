@@ -1352,14 +1352,15 @@ fn a_droppable_put_behind_a_wait_on_one_of_four_faces_is_answered_sent() {
 }
 
 /// In the one-lock form, a droppable put made on another thread while a send on one client's face
-/// holds the session is dropped on that face alone and its caller told, under the pico profile the
-/// tests' sessions open with, and kept for the other face (`held-publish-drop = held-faces`,
-/// `Session::hand_off`): the listener's next read sends it there, though no publish came since.
-/// The CONTROL opens the listener under `every-face`, where the same put is dropped on both faces
-/// and nothing is kept. Turned red by a held put dropped on every face under `held-faces` (the
-/// `DropSet::Face` arm of `Session::live_to_publish`), by a kept put no read sends
-/// (`Session::send_handed_owed` in the read's pass), or by one kept under `every-face`
-/// (`Session::handed_limits`). Run under each seed of `SEEDS`, every session handed to the
+/// holds the session is dropped on that face alone, under the pico profile the tests' sessions
+/// open with, and kept for the other face (`held-publish-drop = held-faces`,
+/// `Session::hand_off`): the listener's next read sends it there, though no publish came since,
+/// and its caller is answered as sent, the other face being the put's to receive. The CONTROL
+/// opens the listener under `every-face`, where the same put is dropped on both faces, nothing is
+/// kept and its caller is told. Turned red by a held put dropped on every face under `held-faces`
+/// (the `DropSet::Face` arm of `Session::live_to_publish`), by a kept put no read sends
+/// (`Session::send_handed_owed` in the read's pass), by one kept under `every-face`
+/// (`Session::handed_limits`), or by a kept put told as dropped (`Session::dropped_leg`). Run under each seed of `SEEDS`, every session handed to the
 /// world.
 #[cfg(all(feature = "std", wz_one_lock))]
 #[test]
@@ -1425,8 +1426,12 @@ fn a_put_held_behind_a_send_on_one_face_is_kept_for_the_other_face() {
             });
             assert_eq!(
                 dropped,
-                Some(Err(wz_capi_port::FanoutError::HeldConduit)),
-                "{value:?}: dropped on the held face and told"
+                Some(if kept {
+                    Ok(0)
+                } else {
+                    Err(wz_capi_port::FanoutError::HeldConduit)
+                }),
+                "{value:?}: dropped on the held face, and told only where kept for no other face"
             );
             assert_eq!(
                 (listener.handed_owed(), heard_each()),
