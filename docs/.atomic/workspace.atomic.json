@@ -12268,6 +12268,32 @@
       "carry_forward_bullets": [
         "pc3-win measurement of the perf pair and the two aborting controls follows when the host lock is handed over."
       ]
+    },
+    "Round 5415": {
+      "decision_summary": "A multicast group is one face kind: its fragment and lifecycle bodies are one, its endpoint pairs are read by one walk, and its open hands the two halves apart where they are made.",
+      "changes_bullets": [
+        "docs(size): Design a multicast group as a face kind of one L2 and L3.",
+        "docs(size): Split a group's residue above zenoh-pico and register it.",
+        "docs(size): Rebase the group face kind on the explain and honest targets.",
+        "docs(size): Read GKN-2 and GKN-1 against zenoh-pico by line.",
+        "refactor(session-core): One fragment body; members let go as data.",
+        "refactor(session-core): One body for a group's lifecycle duties.",
+        "refactor(session-core): Fragment delivery by dyn only with groups.",
+        "refactor(session-core): Hand a fragment's completed chain to caller.",
+        "refactor(session-core): Walk an endpoint span's pairs by one body.",
+        "docs(size): Read the group endpoint's five readers for one parse.",
+        "refactor(session-core): Hand an empty pair to the reader that judges it.",
+        "docs(size): Record GKN-3's measured bytes and its lowered target."
+      ],
+      "verification_bullets": [
+        "size-verdict vs 40ec2df858 nostd -10, pdef -4,440, api -3,874; MCU text/data/bss and frt2 stack 6,080 equal; pc5 multicast put 3,172.2 to 3,172.8, receive 3,518.2 to 3,516.7 Ir; group tests, clippy and 17 static gates passed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Windows run of windows::group:: waits for bx to declare a windows platform; GK4a, GK3 and GK2 follow."
+      ]
     }
   },
   "inventory_entries": {
