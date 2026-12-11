@@ -1255,12 +1255,6 @@
 "wz-capi-coop:tests::access_rules::refused_asks:::bf7f1ff6 interceptors" = ""
 "wz-capi-coop:tests::access_rules::refused_asks:::bf7f1ff6 listen" = ""
 "wz-capi-coop:tests::access_rules::refused_asks:::bf7f1ff6 liveliness-get" = ""
-
-# The extension listener rows an advanced session holds of its own (`advanced`, which names the
-# port's `ext-listeners`): a fixed table written in place at the open, which grows by no block
-# and is the session's own (`tests::an_advanced_session_holds_a_fixed_table_of_listener_rows_`).
-"wz-capi-coop:tests::an_advanced_session_holds_a_fixed_table_of_listener_rows_of_its_own:8ddc8707" = "wz-capi-coop|hook|tests::an_advanced_session_holds_a_fixed_table_of_listener_rows_of_its_own|"
-"wz-capi-coop:tests::an_advanced_session_holds_a_fixed_table_of_listener_rows_of_its_own:8ddc8707 advanced" = ""
 "wz-capi-coop:tests::an_open_lays_a_table_of_its_own_for_its_caches:8ddc8707" = "wz-capi-coop|hook|tests::an_open_lays_a_table_of_its_own_for_its_caches|"
 "wz-capi-coop:tests::an_open_lays_a_table_of_its_own_for_its_caches:8ddc8707 advanced" = ""
 "wz-capi-coop:tests::an_open_whose_clock_bound_is_refused_opens_nothing:d6a3fc7b" = "wz-capi-coop|hook|tests::an_open_whose_clock_bound_is_refused_opens_nothing|"
@@ -2299,12 +2293,6 @@
 "wz-capi-core:drive::router_node:::3bd2a72b" = "wz-capi-core|hook|drive::router_node::|"
 "wz-capi-core:drive::router_node:::3bd2a72b router-node" = ""
 
-# The extension listener rows the tokio engine's session holds (`advanced`, which names the
-# port's `ext-listeners`): a table that grows by blocks past the rows of its own, since the
-# engine's bound of advanced subscribers is open (`faces::ext_listener_tests::`).
-"wz-capi-core:faces::ext_listener_tests:::8ddc8707" = "wz-capi-core|hook|faces::ext_listener_tests::|"
-"wz-capi-core:faces::ext_listener_tests:::8ddc8707 advanced" = ""
-
 # What an accepted face hears of a node that holds a dictionary, and the subscriptions it is
 # told by their dictionary ids (`faces::face_reception_tests::`, those tests behind
 # `shared-key-ids`), over the build of the row above.
@@ -2423,7 +2411,6 @@
 "wz-capi-pico:*:24b1f6a5 accept-cookie" = ""
 "wz-capi-pico:*:24b1f6a5 accept-pending-close" = ""
 "wz-capi-pico:*:24b1f6a5 advanced" = ""
-"wz-capi-pico:*:24b1f6a5 advanced-miss-self-retract" = ""
 "wz-capi-pico:*:24b1f6a5 advanced-node-clock" = ""
 "wz-capi-pico:*:24b1f6a5 advanced-number-after-time" = ""
 "wz-capi-pico:*:24b1f6a5 advanced-periodic-at-declare" = ""
@@ -2583,7 +2570,6 @@
 "wz-capi-pico:--test-target=it:80ccec16 accept-cookie" = ""
 "wz-capi-pico:--test-target=it:80ccec16 accept-pending-close" = ""
 "wz-capi-pico:--test-target=it:80ccec16 advanced" = ""
-"wz-capi-pico:--test-target=it:80ccec16 advanced-miss-self-retract" = ""
 "wz-capi-pico:--test-target=it:80ccec16 advanced-node-clock" = ""
 "wz-capi-pico:--test-target=it:80ccec16 advanced-number-after-time" = ""
 "wz-capi-pico:--test-target=it:80ccec16 advanced-periodic-at-declare" = ""
@@ -5599,17 +5585,6 @@
 "wz-session-core:ext_admit::tests::the_chain_hook:93a632b5 session-unicast" = ""
 "wz-session-core:ext_admit::tests::the_chain_hook:93a632b5 storage-profile" = ""
 
-# The listener rows a session holds for an extension (`ext-listeners`), which only an engine
-# whose ABI hosts the advanced plane holds: the walk per owner, the bound, the growth, and the
-# walk holding the table's lock across its calls as zenoh-pico's does (`ext_listeners::tests::`).
-"wz-session-core:ext_listeners::tests:::4c587900" = "wz-session-core|hook|ext_listeners::tests::|"
-"wz-session-core:ext_listeners::tests:::4c587900 ext-listeners" = ""
-
-# The same rows with a row's calls counted (`ext-listeners-reentrant`, which the pico ABI's
-# `advanced-miss-self-retract` names): the retraction inside and outside a call.
-"wz-session-core:ext_listeners::tests:::fd3fd8f4" = "wz-session-core|hook|ext_listeners::tests::|"
-"wz-session-core:ext_listeners::tests:::fd3fd8f4 ext-listeners-reentrant" = ""
-
 # Shared memory with puts and none of the registries' test modules that read the receive side's
 # doubles (`extshm::test_support`): the doubles' gate is their readers', and this build compiles
 # them for no one if it is wider. The filter is the module's own tests, which this build runs.
@@ -5931,7 +5906,6 @@
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3" = "wz-session-core|hook|policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it|"
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-accept-pending-close" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-access-acl-multicast" = ""
-"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-advanced-miss-self-retract" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-advanced-node-clock" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-advanced-source-retention" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-advanced-time-grammar" = ""
@@ -7328,6 +7302,12 @@
 "zenoh-ext:members:::2aa40a21 unstable" = ""
 "zenoh-ext:members:::2aa40a21 zenoh/engine-coop" = ""
 "zenoh-ext:members:::2aa40a21 zenoh/transport_tcp" = ""
+
+# zenoh-ext's serializer held to the process's quota (`serialize-quota`, wz's own door beside
+# upstream's `serialize`): a value past it refused whole by `try_serialize`, and `serialize`
+# panicking naming it. The default build runs the module's twin, the serializer with no quota.
+"zenoh-ext:serialization::tests:::7a87c73a" = "zenoh-ext|hook|serialization::tests::|"
+"zenoh-ext:serialization::tests:::7a87c73a serialize-quota" = ""
 
 # ── R3506 — zenoh-keyexpr, the family crate that carries upstream's feature names ──
 #

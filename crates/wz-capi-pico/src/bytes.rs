@@ -402,6 +402,17 @@ impl Block {
         core::ptr::copy_nonoverlapping(bytes.as_ptr(), self.contents().add(at), bytes.len());
     }
 
+    /// A holder of the receive buffer `cell` heads, which a payload lent from it is read in by a
+    /// holder that keeps it rather than copy it; `None` as [`Self::share`] answers it.
+    pub(crate) fn share_of_cell(cell: wz_session_core::byte_cells::PayloadCell) -> Option<Self> {
+        // The cell is named while the read that lent it holds a count of the buffer, so the
+        // borrowed head counts one more holder and is not let go of here.
+        core::mem::ManuallyDrop::new(Self {
+            head: cell.head().cast::<BlockHead>(),
+        })
+        .share()
+    }
+
     /// Another holder of the block; `None` when its holders are past half the address space, a
     /// share leaked in a loop, which `Arc` aborts the process for and a payload is refused for.
     pub(crate) fn share(&self) -> Option<Self> {

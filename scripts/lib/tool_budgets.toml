@@ -1093,6 +1093,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."push_verdict_gate.py"]
+mem_mb = 512
+where = "local"
+
+[tool."push_verdict_gate.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."python_floor_lint.py"]
 mem_mb = 512
 where = "local"

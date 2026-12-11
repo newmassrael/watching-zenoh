@@ -96,7 +96,7 @@ use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxOf};
 use crate::session_drive::{
     Dialled, LinkListener, LinkProto, LinkWait, LinkWaits, Locator, NoWaits, OpenedLink,
-    PendingDial, PortOpen, SessionLinks, StackWake, WaitOn, LONGEST_LOCATOR_LEN,
+    PendingDial, PortOpen, SessionLinks, StackWake, WaitOn, LONGEST_LOCATOR_LEN, LOOK_US,
 };
 use crate::stream_link::{
     stream_ends_fit, StreamDial, StreamEnds, StreamFlow, StreamListen, StreamSocket,
@@ -913,7 +913,7 @@ impl AppWaits {
 impl LinkWaits for AppWaits {
     type Wake = StackWake;
 
-    fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
+    fn wait(&self, on: &[LinkWait], timeout_us: u64) {
         // A wait is made by a step: what a thread that may not call the program left due is made
         // first, on the drive thread.
         self.transport.settle();
@@ -923,12 +923,13 @@ impl LinkWaits for AppWaits {
         let foreign = on
             .iter()
             .any(|wait| matches!(wait.on, WaitOn::Socket(_) | WaitOn::Event(_)));
-        let timeout_ms = if foreign {
-            timeout_ms.min(1)
+        let timeout_us = if foreign {
+            timeout_us.min(LOOK_US)
         } else {
-            timeout_ms
+            timeout_us
         };
-        let timeout_ms = looked(&self.transport, u64::from(timeout_ms));
+        // The transport's wait counts milliseconds: rounded up, so it never ends short of the due.
+        let timeout_ms = looked(&self.transport, timeout_us.div_ceil(1_000));
         // `any` stops at the first that is ready, whose wait then ends: only a wait that goes on
         // needs every waker kept, and it has asked every entry.
         self.wake.wait_while(timeout_ms, |waker| {
@@ -3177,7 +3178,7 @@ mod tests {
             group.input_wait().expect("a wait from outside the loop"),
         )];
         let started = Instant::now();
-        waits.wait(&ready, 50);
+        waits.wait(&ready, 50_000);
         assert!(
             started.elapsed() >= Duration::from_millis(40),
             "nothing queued: the wait is waited out"
@@ -3193,7 +3194,7 @@ mod tests {
             })
         };
         let started = Instant::now();
-        waits.wait(&ready, 10_000);
+        waits.wait(&ready, 10_000_000);
         let waited = started.elapsed();
         handing.join().expect("the program's thread");
         assert!(
@@ -3201,7 +3202,7 @@ mod tests {
             "woken by the datagram, not the end of the wait: {waited:?}"
         );
         let started = Instant::now();
-        waits.wait(&ready, 10_000);
+        waits.wait(&ready, 10_000_000);
         assert!(
             started.elapsed() < Duration::from_secs(5),
             "a datagram is queued"
@@ -3210,7 +3211,7 @@ mod tests {
         group.close();
         assert!(group.input_wait().is_none(), "a group left gives no wait");
         let started = Instant::now();
-        waits.wait(&ready, 10_000);
+        waits.wait(&ready, 10_000_000);
         assert!(
             started.elapsed() < Duration::from_secs(5),
             "a wait made after the leave answers at once"
@@ -3979,7 +3980,7 @@ mod tests {
             stream.input_wait().expect("a wait for the owner"),
         )];
         let started = Instant::now();
-        waits.wait(&ready, 50);
+        waits.wait(&ready, 50_000);
         assert!(
             started.elapsed() >= Duration::from_millis(40),
             "nothing queued: the wait is waited out"
@@ -3993,7 +3994,7 @@ mod tests {
             })
         };
         let started = Instant::now();
-        waits.wait(&ready, 10_000);
+        waits.wait(&ready, 10_000_000);
         let waited = started.elapsed();
         handing.join().expect("the program's thread");
         assert!(
@@ -4001,7 +4002,7 @@ mod tests {
             "woken by the bytes, not the end of the wait: {waited:?}"
         );
         let started = Instant::now();
-        waits.wait(&ready, 10_000);
+        waits.wait(&ready, 10_000_000);
         assert!(
             started.elapsed() < Duration::from_secs(5),
             "bytes are queued"
@@ -4016,14 +4017,14 @@ mod tests {
         assert_eq!(stream.write(b"abcdef"), Ok(6), "held, not failed");
         assert_eq!(held(&transport, handle), b"cdef");
         let started = Instant::now();
-        waits.wait(&ready, 50);
+        waits.wait(&ready, 50_000);
         assert!(
             started.elapsed() >= Duration::from_millis(40),
             "a program that would block is waited on"
         );
         transport.event(handle, ProgramEvent::Writable).unwrap();
         let started = Instant::now();
-        waits.wait(&ready, 10_000);
+        waits.wait(&ready, 10_000_000);
         assert!(
             started.elapsed() < Duration::from_secs(5),
             "writable: the rest is offered"
@@ -4051,7 +4052,7 @@ mod tests {
             listener.input_wait().expect("a wait for the owner"),
         )];
         let started = Instant::now();
-        waits.wait(&ready, 50);
+        waits.wait(&ready, 50_000);
         assert!(
             started.elapsed() >= Duration::from_millis(40),
             "nothing accepted: the wait is waited out"
@@ -4066,7 +4067,7 @@ mod tests {
             })
         };
         let started = Instant::now();
-        waits.wait(&ready, 10_000);
+        waits.wait(&ready, 10_000_000);
         let waited = started.elapsed();
         accepting.join().expect("the program's thread");
         assert!(
@@ -4090,7 +4091,7 @@ mod tests {
             })
         };
         let started = Instant::now();
-        waits.wait(&ready, 10_000);
+        waits.wait(&ready, 10_000_000);
         let waited = started.elapsed();
         handing.join().expect("the program's thread");
         assert!(
@@ -4116,7 +4117,7 @@ mod tests {
             LinkWait::input(second.input_wait().expect("a wait for the owner")),
         ];
         let started = Instant::now();
-        waits.wait(&on, 50);
+        waits.wait(&on, 50_000);
         assert!(
             started.elapsed() >= Duration::from_millis(40),
             "nothing queued on either: the wait is waited out"
@@ -4132,7 +4133,7 @@ mod tests {
             })
         };
         let started = Instant::now();
-        waits.wait(&on, 10_000);
+        waits.wait(&on, 10_000_000);
         let waited = started.elapsed();
         handing.join().expect("the program's thread");
         assert!(
@@ -4165,7 +4166,7 @@ mod tests {
             })
         };
         let started = Instant::now();
-        waits.wait(&on, 10_000);
+        waits.wait(&on, 10_000_000);
         let waited = started.elapsed();
         closing.join().expect("the closing thread");
         assert!(
@@ -4173,7 +4174,7 @@ mod tests {
             "woken by the link's end, not the end of the wait: {waited:?}"
         );
         let started = Instant::now();
-        waits.wait(&on, 10_000);
+        waits.wait(&on, 10_000_000);
         assert!(
             started.elapsed() < Duration::from_secs(5),
             "a wait on a link that has gone answers at once"
@@ -4203,7 +4204,7 @@ mod tests {
             LinkWait::input(wake.on),
         ];
         let started = Instant::now();
-        waits.wait(&set, 50);
+        waits.wait(&set, 50_000);
         assert!(
             started.elapsed() >= Duration::from_millis(40),
             "CONTROL: nothing woke it"
@@ -4214,7 +4215,7 @@ mod tests {
             waker.wake();
         });
         let started = Instant::now();
-        waits.wait(&set, 10_000);
+        waits.wait(&set, 10_000_000);
         let waited = started.elapsed();
         waking.join().expect("the waking thread");
         assert!(
@@ -4222,14 +4223,14 @@ mod tests {
             "the wake ended the wait: {waited:?}"
         );
         let started = Instant::now();
-        waits.wait(&set, 50);
+        waits.wait(&set, 50_000);
         assert!(
             started.elapsed() >= Duration::from_millis(40),
             "the wait that found the wake took it"
         );
         wake.waker.wake_by_ref();
         let started = Instant::now();
-        waits.wait(&set, 10_000);
+        waits.wait(&set, 10_000_000);
         assert!(
             started.elapsed() < Duration::from_secs(5),
             "a wake that came before the wait began ends it"
@@ -4269,7 +4270,7 @@ mod tests {
     impl LinkWaits for Parked {
         type Wake = StackWake;
 
-        fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
+        fn wait(&self, on: &[LinkWait], timeout_us: u64) {
             if !on.contains(&LinkWait::input(PARKED)) {
                 return;
             }
@@ -4279,7 +4280,7 @@ mod tests {
                 .changed
                 .wait_timeout_while(
                     woken,
-                    std::time::Duration::from_millis(timeout_ms.into()),
+                    std::time::Duration::from_micros(timeout_us),
                     |woken| !*woken,
                 )
                 .unwrap();
@@ -4320,7 +4321,7 @@ mod tests {
         let program = LinkWait::input(socket.input_wait().expect("a wait for the owner"));
         let mut set = [LinkWait::input(WaitOn::Socket(7)), program];
         let started = Instant::now();
-        both.wait(&set, 50);
+        both.wait(&set, 50_000);
         assert!(
             started.elapsed() >= Duration::from_millis(40),
             "CONTROL: nothing came for either stack"
@@ -4336,7 +4337,7 @@ mod tests {
             })
         };
         let started = Instant::now();
-        both.wait(&set, 10_000);
+        both.wait(&set, 10_000_000);
         let waited = started.elapsed();
         handing.join().expect("the program's thread");
         assert!(
@@ -4344,7 +4345,7 @@ mod tests {
             "the program's datagram woke the system's wake: {waited:?}"
         );
         let started = Instant::now();
-        let found = both.wait_ready(&mut set, 10_000);
+        let found = both.wait_ready(&mut set, 10_000_000);
         assert!(
             started.elapsed() < Duration::from_secs(5),
             "a link of the program's with input is found without a park"
@@ -4359,7 +4360,7 @@ mod tests {
             waker.wake();
         });
         let started = Instant::now();
-        both.wait(&set, 10_000);
+        both.wait(&set, 10_000_000);
         let waited = started.elapsed();
         waking.join().expect("the waking thread");
         assert!(
@@ -4378,7 +4379,7 @@ mod tests {
         let (_script, transport) = transport();
         let waits = AppWaits::new(Arc::clone(&transport));
         let started = Instant::now();
-        waits.wait(&[LinkWait::input(WaitOn::Socket(3))], 10_000);
+        waits.wait(&[LinkWait::input(WaitOn::Socket(3))], 10_000_000);
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 
@@ -4392,7 +4393,7 @@ mod tests {
         let (_script, transport) = transport();
         let waits = AppWaits::new(Arc::clone(&transport));
         let started = Instant::now();
-        waits.wait(&[LinkWait::input(WaitOn::Event(3))], 10_000);
+        waits.wait(&[LinkWait::input(WaitOn::Event(3))], 10_000_000);
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 

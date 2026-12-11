@@ -442,6 +442,9 @@ pub use engine::drive_read_team;
 pub use engine::name_read_team;
 /// How many threads step the faces of the process's sessions at once.
 pub use engine::read_team_width;
+/// How long those threads look for their faces' input awake before they sleep.
+#[cfg(feature = "read-team")]
+pub use engine::set_read_spin;
 /// Why the share of the rows kept for history caches a session states was refused.
 #[cfg(feature = "queryable")]
 pub use engine::HistoryShareRefused;

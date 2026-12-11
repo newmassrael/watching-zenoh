@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: ce58d1b35516e2edcfa5fa4bf3feb99f8248059de2e25bffc19536a41563a1c0
+// source-hash: 0313eb86a9362a51f7d867ce3dec1e2a8f1277d15f5ee011239afc791cfbe459
 // source: unicast_link.scxml
 
 
@@ -2626,10 +2626,6 @@ compile_error!("feature `egress-qos-overwrite` requires `pubsub-qos`, which this
 compile_error!("feature `egress-qos-overwrite` requires `reply-egress-gate`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "egress-qos-overwrite", not(feature = "storage-profile")))]
 compile_error!("feature `egress-qos-overwrite` requires `storage-profile`, which this build leaves out (feature model `wz-session-core`)");
-#[cfg(all(feature = "ext-listeners", not(feature = "alloc")))]
-compile_error!("feature `ext-listeners` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
-#[cfg(all(feature = "ext-listeners-reentrant", not(feature = "ext-listeners")))]
-compile_error!("feature `ext-listeners-reentrant` requires `ext-listeners`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "ext-pubsub-group-membership", not(feature = "alloc")))]
 compile_error!("feature `ext-pubsub-group-membership` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "ext-pubsub-group-membership", not(feature = "wire-bincode")))]

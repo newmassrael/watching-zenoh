@@ -156,7 +156,7 @@ mod tests {
     /// before the session: a value out of range is `Z_EINVAL` on a null publisher, and a
     /// valid one or none is the null publisher's `Z_ERR_NULL`, which `z_publisher_delete`
     /// answers too (CONTROL). Turned red by a door that looks at the publisher first
-    /// (`publisher_write`'s `stated.err()`), or one that refuses no retry.
+    /// (`write_family`'s refusal of it), or one that refuses no retry.
     #[test]
     fn a_publishers_retry_is_judged_before_the_publisher() {
         // SAFETY: every pointer is null or to a live value of this frame.
@@ -458,7 +458,7 @@ mod tests {
         /// and a retried delete, each answering `Z_OK`, where its engine carries a retry out
         /// (`wz_capi_coop::CARRIES_ADMISSION_RETRY`); an engine that does not answers
         /// `ZEXT_ERR_UNSUPPORTED` once the link is up, and sends nothing. Turned red by a retry
-        /// that does not ride on the publisher's options (`publisher_write`), or a publisher
+        /// that does not ride on the publisher's options (`send_on_publisher`), or a publisher
         /// that keeps its session's policy as off.
         #[test]
         fn a_publishers_retried_put_reaches_the_peer_where_the_engine_carries_it_out() {
@@ -540,7 +540,7 @@ mod tests {
         /// `Z_OK`, where its engine carries a retry out
         /// (`wz_capi_coop::CARRIES_ADMISSION_RETRY`); an engine that does not answers
         /// `ZEXT_ERR_UNSUPPORTED` once the link is up, and sends nothing. Turned red by a retry
-        /// that does not reach the engine (`session_write`'s `opts.admission_retry`), or an
+        /// that does not reach the engine (`send_on_session`'s `opts.admission_retry`), or an
         /// engine that refuses what it carries out (`Session::refuses_retry`).
         #[test]
         fn a_retried_put_reaches_the_peer_where_the_engine_carries_it_out() {

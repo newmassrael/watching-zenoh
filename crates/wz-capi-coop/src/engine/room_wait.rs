@@ -317,7 +317,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // look at a link that has room would find it at once.
             #[cfg(wz_behind_waiters)]
             if behind == no_room.len() {
-                sleep_ms(u32::try_from(ROOM_LOOK_MS).unwrap_or(1));
+                sleep_us(ROOM_LOOK_MS.saturating_mul(1_000));
             } else if left_us > 0 {
                 self.look_for_room(&no_room, &mut owing, left_us);
             }
@@ -556,22 +556,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// does not end it: no read runs beside the send, so input once there would end each wait at
     /// once.
     fn look_for_room(&self, waited: &DroppedOn, owing: &mut OwingWaits, left_us: u64) {
-        let ms = left_us.div_ceil(1_000);
         #[cfg(wz_behind_waiters)]
-        let ms = ms.min(ROOM_LOOK_MS);
-        let ms = u32::try_from(ms).unwrap_or(u32::MAX);
+        let left_us = left_us.min(ROOM_LOOK_MS.saturating_mul(1_000));
         #[cfg(all(test, feature = "listen"))]
         self.takes.slot_wait(
             (0..crate::arena::MAX_FACE_SETS)
                 .filter(|&at| waited.contains(at))
                 .count(),
-            ms,
+            wz_runtime_coop::session_drive::wait_ms(left_us),
         );
         #[cfg(wz_behind_waiters)]
         if let Some(owing) = owing.first() {
-            self.rooms
-                .waits()
-                .wait_room(owing.on, u64::from(ms).saturating_mul(1_000));
+            self.rooms.waits().wait_room(owing.on, left_us);
             return;
         }
         #[cfg(not(wz_behind_waiters))]
@@ -579,19 +575,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             for wait in owing.iter_mut() {
                 *wait = wz_runtime_coop::session_drive::LinkWait::room(wait.on);
             }
-            self.rooms.waits().wait(owing, ms);
+            self.rooms.waits().wait(owing, left_us);
             return;
         }
         #[cfg(any(feature = "tx-held-wait", wz_behind_waiters))]
         if let Some(on) = self.rooms.wait_of_first(waited) {
-            self.rooms
-                .waits()
-                .wait(&[wz_runtime_coop::session_drive::LinkWait::input(on)], ms);
+            self.rooms.waits().wait(
+                &[wz_runtime_coop::session_drive::LinkWait::input(on)],
+                left_us,
+            );
             return;
         }
         #[cfg(not(any(feature = "tx-held-wait", wz_behind_waiters)))]
         let _ = waited;
-        sleep_ms(1);
+        sleep_us(wz_runtime_coop::session_drive::LOOK_US);
     }
 }
 

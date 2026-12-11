@@ -60,6 +60,7 @@ use wz_runtime_coop::ip_stack::{IpLinks, IpSockets};
 use wz_runtime_coop::link_cells::OneTask;
 #[cfg(feature = "session-slot")]
 use wz_runtime_coop::session_drive::DriverPump;
+#[cfg(any(feature = "alloc", feature = "session-slot"))]
 use wz_runtime_coop::stream_link::NoDial;
 #[cfg(all(feature = "session-slot", feature = "session-unicast-accept"))]
 use wz_runtime_coop::udp_lanes::{LaneHold, LaneSocket};
@@ -258,8 +259,9 @@ impl<L: Deref<Target = LwipLink> + Clone + 'static> DatagramSocket for LwipDatag
     type Error = LwipDatagramError;
 
     // The heap profile's links over lwIP name no handle a thread outside them could wait on: lwIP
-    // runs on the thread that drives them (see the module documentation).
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    // runs on the thread that drives them (see the module documentation). Declared where the
+    // runtime asks it (`build.rs`), whichever crate of the graph gave the runtime its heap.
+    #[cfg(wz_runtime_heap_waits)]
     type Waits = wz_runtime_coop::session_drive::NoWaits;
 
     type Net = LwipLinks<L>;

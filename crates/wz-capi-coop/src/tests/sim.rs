@@ -1162,16 +1162,16 @@ impl LinkWaits for SimWaits {
 
     // A wait's work is the world's, the copy of the entries it sorts among it: what it allocates
     // is not the session's.
-    fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
+    fn wait(&self, on: &[LinkWait], timeout_us: u64) {
         uncounted(|| {
             let mut on = on.to_vec();
-            self.ready_after_turn(&mut on, timeout_ms);
+            self.ready_after_turn(&mut on, timeout_us);
         });
     }
 
     // A wait's work is the world's: what it allocates is not the session's.
-    fn wait_ready(&self, on: &mut [LinkWait], timeout_ms: u32) -> usize {
-        uncounted(|| self.ready_after_turn(on, timeout_ms))
+    fn wait_ready(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
+        uncounted(|| self.ready_after_turn(on, timeout_us))
     }
 
     // Room the end has not is a wait that spends its whole bound and finds none; a wait with a
@@ -1228,8 +1228,8 @@ impl Wake for SimWake {
 impl SimWaits {
     /// Turn the world if the schedule says so, then sort the ready waits of `on` to its front:
     /// how many are ready.
-    fn ready_after_turn(&self, on: &mut [LinkWait], timeout_ms: u32) -> usize {
-        WORLD.with(|world| world.asked(timeout_ms, on.len()));
+    fn ready_after_turn(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
+        WORLD.with(|world| world.asked(timeout_us, on.len()));
         let turned = WORLD.with(|world| !world.turning.get() && world.turns_now());
         // A wait spends only on a turn made while the world rested that leaves it resting, the
         // rest `Sim::turns_to_rest` reaches; the facts are read only where a wait spends.
@@ -1240,22 +1240,19 @@ impl SimWaits {
         if ready == 0 && Self::room_alone(on) {
             // Nothing but the test gives room it withheld: the wait is a wait for room, which
             // spends its bound as one finding none does (`LinkWaits::wait_room`).
-            if timeout_ms > 0 {
+            if timeout_us > 0 {
                 run_beside_withheld_room();
                 ready = self.found_ready(on);
             }
-            if ready == 0 && timeout_ms != u32::MAX {
+            if ready == 0 && timeout_us != u64::MAX {
                 let waited: Vec<WaitOn> = uncounted(|| on.iter().map(|wait| wait.on).collect());
-                if self
-                    .net
-                    .spend_waiting(&waited, u64::from(timeout_ms) * 1000)
-                {
+                if self.net.spend_waiting(&waited, timeout_us) {
                     ready = self.found_ready(on);
                 }
                 spent = true;
             }
         } else if rested && ready == 0 && world_rests() {
-            (ready, spent) = self.at_rest(on, timeout_ms);
+            (ready, spent) = self.at_rest(on, timeout_us);
         }
         WORLD.with(|world| world.waited(moved || spent || ready > 0));
         ready
@@ -1293,7 +1290,7 @@ impl SimWaits {
     /// where it brought nothing about, or no hook ran, the wait spends its bound of the clock and
     /// finds nothing, as a host's wait that nothing ends does. A wait with no bound spends
     /// nothing. How many it found ready, and whether it moved anything.
-    fn at_rest(&self, on: &mut [LinkWait], timeout_ms: u32) -> (usize, bool) {
+    fn at_rest(&self, on: &mut [LinkWait], timeout_us: u64) -> (usize, bool) {
         let hook = WORLD.with(|world| {
             let mut held = world.beside_idle.borrow_mut();
             if held.as_ref().is_some_and(|hook| (hook.when)()) {
@@ -1309,10 +1306,10 @@ impl SimWaits {
                 return (ready, true);
             }
         }
-        if timeout_ms == u32::MAX {
+        if timeout_us == u64::MAX {
             return (0, false);
         }
-        self.net.spend_us(u64::from(timeout_ms) * 1000);
+        self.net.spend_us(timeout_us);
         (0, true)
     }
 }
@@ -1836,10 +1833,10 @@ impl World {
             .expect("a socket of the world is bound on the thread of a simulation")
     }
 
-    fn asked(&self, timeout_ms: u32, inputs: usize) {
+    fn asked(&self, timeout_us: u64, inputs: usize) {
         if self.live.get() && !self.turning.get() {
             self.waits.borrow_mut().push(AskedWait {
-                bound_ms: timeout_ms,
+                bound_us: timeout_us,
                 inputs,
             });
         }
@@ -1937,8 +1934,8 @@ fn engine_rests<L: CoopLinks + 'static>(
 /// A wait a session asked of its links, as the world records it (`Sim::take_asked_waits`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct AskedWait {
-    /// The bound it was asked with, in milliseconds.
-    pub(super) bound_ms: u32,
+    /// The bound it was asked with, in microseconds of the session's clock.
+    pub(super) bound_us: u64,
     /// How many inputs the one wait names: each link's, each port's, each group's.
     pub(super) inputs: usize,
 }
@@ -2792,7 +2789,7 @@ impl Sim {
     }
 
     /// Move the clock on by `us`: for a bound finer than a millisecond.
-    #[cfg(feature = "lease-beside-read")]
+    #[cfg(any(feature = "lease-beside-read", feature = "query"))]
     pub(super) fn advance_us(&self, us: u64) {
         self.clock.advance_us(us);
         WORLD.with(World::moved);
@@ -2810,11 +2807,12 @@ impl Sim {
         self.net.waiting_on(SESSION_HOST)
     }
 
-    /// The bounds of the waits the session asked of its links since the last take, in order.
-    pub(super) fn take_waits(&self) -> Vec<u32> {
+    /// The bounds of the waits the session asked of its links since the last take, in order, in
+    /// microseconds.
+    pub(super) fn take_waits(&self) -> Vec<u64> {
         self.take_asked_waits()
             .into_iter()
-            .map(|wait| wait.bound_ms)
+            .map(|wait| wait.bound_us)
             .collect()
     }
 
@@ -3703,7 +3701,7 @@ fn a_world_that_spends_idle_waits_moves_its_clock_by_their_bound() {
     let start = clock.now_us();
     for _ in 0..=MOST_DEFERRED_WAITS {
         assert_eq!(
-            waits.wait_ready(&mut asked, 50),
+            waits.wait_ready(&mut asked, 50_000),
             0,
             "CONTROL: nothing waits"
         );
@@ -3716,7 +3714,7 @@ fn a_world_that_spends_idle_waits_moves_its_clock_by_their_bound() {
     sim.spend_idle_waits();
     // At least one wait in `MOST_DEFERRED_WAITS` + 1 turns the world.
     for _ in 0..=MOST_DEFERRED_WAITS {
-        assert_eq!(waits.wait_ready(&mut asked, 50), 0, "nothing waits");
+        assert_eq!(waits.wait_ready(&mut asked, 50_000), 0, "nothing waits");
     }
     let spent = clock.now_us() - start;
     assert!(
@@ -3725,7 +3723,7 @@ fn a_world_that_spends_idle_waits_moves_its_clock_by_their_bound() {
     );
     let unbounded = clock.now_us();
     for _ in 0..=MOST_DEFERRED_WAITS {
-        assert_eq!(waits.wait_ready(&mut asked, u32::MAX), 0);
+        assert_eq!(waits.wait_ready(&mut asked, u64::MAX), 0);
     }
     assert_eq!(
         clock.now_us(),
@@ -3744,7 +3742,7 @@ fn a_world_that_spends_idle_waits_moves_its_clock_by_their_bound() {
     );
     for _ in 0..=MOST_DEFERRED_WAITS {
         assert_eq!(
-            waits.wait_ready(&mut asked, 50),
+            waits.wait_ready(&mut asked, 50_000),
             0,
             "the hook's moment is not yet"
         );
@@ -3754,7 +3752,7 @@ fn a_world_that_spends_idle_waits_moves_its_clock_by_their_bound() {
     let before = clock.now_us();
     let mut found = 0;
     for _ in 0..=MOST_DEFERRED_WAITS {
-        found = waits.wait_ready(&mut asked, 50);
+        found = waits.wait_ready(&mut asked, 50_000);
         if found != 0 {
             break;
         }
@@ -3785,7 +3783,7 @@ fn a_wake_of_the_world_is_found_once_and_a_hook_that_brings_nothing_spends_its_w
     let before = clock.now_us();
     for _ in 0..=MOST_DEFERRED_WAITS {
         assert_eq!(
-            waits.wait_ready(&mut asked, 50),
+            waits.wait_ready(&mut asked, 50_000),
             0,
             "CONTROL: a wake no one woke"
         );
@@ -3798,7 +3796,11 @@ fn a_wake_of_the_world_is_found_once_and_a_hook_that_brings_nothing_spends_its_w
     let allocations = super::redial_heap::counted(|| wake.waker.wake_by_ref());
     assert_eq!(allocations, 0, "the waking allocated");
     let before = clock.now_us();
-    assert_eq!(waits.wait_ready(&mut asked, 50), 1, "the woken wake found");
+    assert_eq!(
+        waits.wait_ready(&mut asked, 50_000),
+        1,
+        "the woken wake found"
+    );
     assert_eq!(
         clock.now_us(),
         before,
@@ -3812,7 +3814,11 @@ fn a_wake_of_the_world_is_found_once_and_a_hook_that_brings_nothing_spends_its_w
     sim.beside_idle_wait(|| true, move || runs.set(runs.get() + 1));
     let before = clock.now_us();
     for _ in 0..=MOST_DEFERRED_WAITS {
-        assert_eq!(waits.wait_ready(&mut asked, 50), 0, "the hook woke nothing");
+        assert_eq!(
+            waits.wait_ready(&mut asked, 50_000),
+            0,
+            "the hook woke nothing"
+        );
         if ran.get() > 0 {
             break;
         }
@@ -3828,7 +3834,7 @@ fn a_wake_of_the_world_is_found_once_and_a_hook_that_brings_nothing_spends_its_w
     let before = clock.now_us();
     let mut found = 0;
     for _ in 0..=MOST_DEFERRED_WAITS {
-        found = waits.wait_ready(&mut asked, 50);
+        found = waits.wait_ready(&mut asked, 50_000);
         if found != 0 {
             break;
         }
@@ -3875,7 +3881,7 @@ fn a_wait_is_at_rest_only_while_the_world_rests_by_its_facts() {
             if ran.get() == 1 {
                 break;
             }
-            waits.wait_ready(&mut asked, 50);
+            waits.wait_ready(&mut asked, 50_000);
         }
         assert_eq!(ran.get(), 1, "CONTROL: a wait at rest ran the hook");
         drop(beside);
@@ -3900,7 +3906,7 @@ fn a_wait_is_at_rest_only_while_the_world_rests_by_its_facts() {
         let _beside = sim.beside(&engine);
         hook(&ran);
         for _ in 0..WAITS {
-            waits.wait_ready(&mut asked, 50);
+            waits.wait_ready(&mut asked, 50_000);
         }
         assert_eq!(
             ran.get(),
@@ -3917,7 +3923,7 @@ fn a_wait_is_at_rest_only_while_the_world_rests_by_its_facts() {
             if ran.get() == 2 {
                 break;
             }
-            waits.wait_ready(&mut asked, 50);
+            waits.wait_ready(&mut asked, 50_000);
         }
         assert_eq!(ran.get(), 2, "a wait at rest once the put was written out");
         assert!(!engine.owes_write(), "the turns wrote the put out");
@@ -4295,7 +4301,7 @@ fn a_reads_wait_is_recorded_with_its_bound_and_the_inputs_it_names() {
         let _ = SessionDrive::read(&*engine, false);
         let waits = sim.take_asked_waits();
         let lone = AskedWait {
-            bound_ms: 100,
+            bound_us: 100_000,
             inputs: 1 + usize::from(cfg!(feature = "threads")),
         };
         assert!(

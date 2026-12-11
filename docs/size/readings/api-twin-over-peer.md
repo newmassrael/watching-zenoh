@@ -323,6 +323,43 @@ sink that reads a reply's attachment through the record a lent reply and an owne
 it, red while the two projections are two types. The estimate stays -2,000 to -4,000 B, re-read
 at C6a's measured tip; AX-2b starts after C6a and after C8's record walk, whose arms it edits.
 
+**AX-2a' as written, and the bound of the Finals (lane `sizeget2-1210`, 2026-12-11).**
+
+- *AX-2a'-1* (`765b081c5b`): one `DebtLog` in `engine/owed.rs` in place of `OwedAnswers` and
+  `KeptRequests` (`parked.rs` goes). Both kinds share one lock, one entry head (a place, a
+  link's generation, the length of a first part and of a second, flags and a priority: 12 bytes,
+  as a reply's message needs a length past 16 bits), one walk and one move down. Each kind keeps
+  its own part of the bytes, the kept Requests' `KEPT_BYTES` and the replies' bytes of one
+  reply with a head and an address for each of `MAX_PENDING_REPLIES`, so what is held and what
+  is refused is what each store held and refused. A reply's first part is its address (the query
+  it answers and what its writer said of it); a kept Request's, its resolved key. Measured against
+  `a5c9ccfb4d` in the API twin it grew, 643,580 to 644,313 (+733 B), so it is reverted: the store
+  in two parts. `send_first_at`, generic over its sender, put the byte-read walk and the move down
+  in each of its two callers (`send_answers_owed` +632, `send_owed_before` +351), where
+  `Held::release` had been one body of 338 B.
+- *The bound of the Finals* (the coordinator, 2026-12-11). A Final its link had no room for keeps
+  its query's place in `MAX_PENDING_FINALS`: rows and Finals owed together take at most that many,
+  one static bound. Without it a link that stops would hand its rows on: a second link's queries
+  would take them, then stop in turn, and the Finals owed would grow by the rows with each link
+  that stops. Pinned by `a_link_takes_no_row_that_another_links_unsent_finals_hold`
+  (`tests/queryable.rs`).
+- *AX-2a'-2 and -3* (one change): with the log gone, the row itself is the Final's place and its
+  16 bytes of reservation, so the Final stays there and no store counts it a second time. A row
+  past its holds has one stage, `Owed` (`Leaving`, `Unsent` and `Again` go, with the walks
+  `take_unsent`, `unsent_left`, `unsent_walked` and `QueryPlane::send_unsent`), and it goes as its
+  Final leaves. One out-of-line writer, `Session::write_owed`, sends a place's replies and Finals
+  under its send place; the walk, a query's end and a reply behind what is held call it, and
+  `send_unsent_final`, `final_behind_owed` and `send_owed_before` go. The sends of the two callers
+  that each held the byte-read walk of `send_first_at` are one. A refused Request's Final stays in
+  `RowSend::refused`, one a link's place. Not measured yet against `0b871d5867`.
+- *A group's refused Finals* stay in its send place, four a place, as now. `group-final-drop`, a
+  group's Request that takes a place for its Final as it enters or is refused before any callback,
+  is withdrawn: that is what the engine does. One past the four is lost, and its asker waits out its
+  own time: a group's read never stops for room, so its congestion is loss, counted
+  (`docs/design/reader-stops-for-room.md`, "A group's read is not stopped"), as upstream's multicast
+  drops on congestion. The count is pinned by
+  `a_refused_final_the_groups_row_has_no_place_for_is_counted_a_reply_drop` (`tests/group.rs`).
+
 ### 4.3 AX-3: the multicast plane (+46.9 KB): read and owned
 
 `docs/c-abi-migration/arch-api-mcast.md` (2026-12-09) read this plane by body (wz 61,452 against

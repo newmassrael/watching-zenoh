@@ -20,7 +20,6 @@ capabilities! {
     12 "advanced-source-retention"
     13 "advanced-node-clock"
     14 "advanced-time-grammar"
-    15 "advanced-miss-self-retract"
     16 "scout-group-socket"
     17 "scout-rx-verdicts"
     18 "clock-source"
@@ -133,6 +132,7 @@ capabilities! {
 }
 
 retired_capabilities! {
+    15 "advanced-miss-self-retract"
     79 "tx-probe"
     83 "tx-stream-owed"
 }

@@ -393,7 +393,6 @@ crates/wz-runtime-tokio/tests/it/files/transport_mode_pairs_e2e.rs	pending	threa
 crates/wz-runtime-tokio/tests/multicast_host_roundtrip.rs	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-zephyr/src/fd.rs::tests	pending	clock,socket	owed a move to the simulated world (census 2026-12-10): time from the injected clock (the engine's now, a time base the test moves); links from the simulated world's transport, no host socket
 crates/wz-runtime-zephyr/src/stream.rs::tests	pending	socket,thread	owed a move to the simulated world (census 2026-12-10): links from the simulated world's transport, no host socket; interleavings from the world's turns on one thread, or a model checker (loom, shuttle) where the threads are the subject
-crates/wz-session-core/src/ext_listeners/tests.rs	system	clock,thread	a table whose rows are called with its lock held, read from a second thread while a first one's call is held: the order of the two threads at the lock is its subject; the clock is read by the wait that gives the reading thread time to reach the held lock before the test reads that it has not returned
 crates/wz-capture/benches/decode_cost.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capture/benches/fields_row_cost.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capture/benches/row_facts_cost.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate

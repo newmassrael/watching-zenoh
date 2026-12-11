@@ -32,7 +32,7 @@ use wz_session_core::face::{FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapsho
 use wz_session_core::held_slab::HeldSlab;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
-use wz_session_core::query_options::QueryOptionsOf;
+use wz_session_core::query_parts::QueryAsk;
 use wz_session_core::session_tables::KEY_LOAN_WORDS;
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::wire_id::{next_u32_id, u32_id_taken, EntityId};
@@ -781,7 +781,7 @@ impl wz_capi_port::SessionApi for RouterState {
     // A query by one leg of the node's own face, the liveliness tokens by another.
     fn get(
         &self,
-        ask: wz_capi_port::GetAsk<'_, '_>,
+        ask: wz_capi_port::GetAsk<'_>,
         token: Option<TokenRef>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
@@ -796,12 +796,12 @@ impl wz_capi_port::SessionApi for RouterState {
         let token_fan = wz_capi_port::cancellation::fan_on(token, crate::fan_undo::canceller())?;
         let fan = token_fan.as_deref();
         match ask.of {
-            wz_capi_port::GetOf::Query(opts) => {
+            wz_capi_port::GetOf::Query(query) => {
                 // An owner's get is given a fan of its own, which its owner's undeclaration
                 // cancels.
                 let (own, callback) = crate::fan_undo::owned_get(fan, callback);
                 let callback = crate::fan_undo::holding_fan(token_fan.clone(), callback);
-                self.query_get(ask.keyexpr, opts, own.as_deref().or(fan), callback)
+                self.query_get(ask.keyexpr, query, own.as_deref().or(fan), callback)
             }
             #[cfg(feature = "liveliness-get")]
             wz_capi_port::GetOf::Tokens { .. } => {
@@ -823,7 +823,7 @@ impl wz_capi_port::SessionApi for RouterState {
         &self,
         keyexpr: &str,
         _wire: &WireKey,
-        opts: &QueryOptionsOf<'_>,
+        query: &QueryAsk<'_>,
         value: wz_session_core::extshm::ShmSendHandle,
         token: Option<TokenRef>,
         callback: ReplyCallback,
@@ -833,7 +833,7 @@ impl wz_capi_port::SessionApi for RouterState {
         if RouterState::is_closed(self) {
             return Err(Refusal::Closed);
         }
-        StatementNotHonoured::of_query(opts)?;
+        StatementNotHonoured::of_query(query)?;
         // Registered on its token, and given a fan of its own when it is an owner's, as a query's
         // `get` is.
         let token_fan = wz_capi_port::cancellation::fan_on(token, crate::fan_undo::canceller())?;
@@ -841,8 +841,8 @@ impl wz_capi_port::SessionApi for RouterState {
         let (own, callback) = crate::fan_undo::owned_get(fan, callback);
         let callback = crate::fan_undo::holding_fan(token_fan.clone(), callback);
         let fan = own.as_deref().or(fan);
-        // The node keeps the query's options past the call: the slots the caller lent are copied.
-        let opts = &opts.to_owned_options();
+        // The node keeps the query past the call, as options: the slots the caller lent are copied.
+        let opts = &query.to_owned_options();
         // One leg, as a query's `get`'s, holding a count of the get's callback as it does: the
         // node's own face asks, with the chunk as the value, and the router sends its descriptor
         // to a face that negotiated shared memory and its bytes to any other
@@ -1135,15 +1135,15 @@ impl RouterState {
     fn query_get(
         &self,
         keyexpr: &str,
-        opts: &QueryOptionsOf<'_>,
+        query: &QueryAsk<'_>,
         fan: Option<&TokenLink>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         // A get limited to some links or addressed to one node is refused by that statement: the
         // router reads neither, and asking every link would widen it.
-        StatementNotHonoured::of_query(opts)?;
-        // The node keeps the query's options past the call: the slots the caller lent are copied.
-        let opts = &opts.to_owned_options();
+        StatementNotHonoured::of_query(query)?;
+        // The node keeps the query past the call, as options: the slots the caller lent are copied.
+        let opts = &query.to_owned_options();
         // One leg: the node's own face asks, and the router routes the query to the queryables of
         // every face and of the node itself. The leg holds a count of the get's callback, let go
         // when the query ends, and this issue holds one until it returns, so the callback, and

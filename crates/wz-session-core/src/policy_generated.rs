@@ -1763,11 +1763,6 @@ pub struct SessionPolicy {
     /// duration's head (`vendor/zenoh-pico/src/utils/time_range.c` @
     /// `bool _z_time_range_from_str(const char *str, size_t len, _z_time_range_t *range) {`).
     advanced_time_grammar: AdvancedTimeGrammarBound,
-    /// `advanced-miss-self-retract`. Upstream: zenoh-pico calls its sample-miss handlers
-    /// with its subscriber's lock held, and its undeclare of a miss listener takes that
-    /// lock (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
-    /// `_ze_closure_miss_intmap_remove(&state->_miss_handlers, listener->_id);`).
-    advanced_miss_self_retract: AdvancedMissSelfRetractBound,
     /// `scout-group-socket`. Upstream: zenoh-pico's scout opens a link per interface, reads
     /// on those alone and fails with none (`vendor/zenoh-pico/src/session/scout.c` @
     /// `return _z_scout_links_size(&scout->_links) > 0 ? _Z_RES_OK : _Z_ERR_TRANSPORT_OPEN_FAILED;`).
@@ -1966,7 +1961,6 @@ impl SessionPolicy {
             advanced_source_retention: Bound::build_default(),
             advanced_node_clock: Bound::build_default(),
             advanced_time_grammar: Bound::build_default(),
-            advanced_miss_self_retract: Bound::build_default(),
             scout_group_socket: Bound::build_default(),
             scout_wildcard_ask: Bound::build_default(),
             scout_rx_verdicts: Bound::build_default(),
@@ -2636,20 +2630,6 @@ impl SessionPolicy {
         value: AdvancedTimeGrammar,
     ) -> Result<(), OutsideDomain<AdvancedTimeGrammar>> {
         self.advanced_time_grammar = Bound::select(value)?;
-        Ok(())
-    }
-
-    /// `advanced-miss-self-retract` as this snapshot holds it: `true` for `on`.
-    pub const fn advanced_miss_self_retract(&self) -> bool {
-        self.advanced_miss_self_retract.get().is_on()
-    }
-
-    /// Selects `advanced-miss-self-retract`, when the build's domain holds `value`.
-    pub fn select_advanced_miss_self_retract(
-        &mut self,
-        value: AdvancedMissSelfRetract,
-    ) -> Result<(), OutsideDomain<AdvancedMissSelfRetract>> {
-        self.advanced_miss_self_retract = Bound::select(value)?;
         Ok(())
     }
 
@@ -6783,129 +6763,6 @@ impl PolicyField for AdvancedTimeGrammar {
     }
 }
 
-/// `advanced-miss-self-retract` as a value; [`SessionPolicy`] reads it as a `bool`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AdvancedMissSelfRetract {
-    /// `off`, upstream's behaviour.
-    Off,
-    /// `on`.
-    On,
-}
-
-impl AdvancedMissSelfRetract {
-    /// The value as the declaration, the Kconfig and the environment spell it.
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::On => "on",
-        }
-    }
-
-    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
-    pub const fn is_on(self) -> bool {
-        matches!(self, Self::On)
-    }
-
-    const fn from_bool(on: bool) -> Self {
-        if on {
-            Self::On
-        } else {
-            Self::Off
-        }
-    }
-
-    const fn stated() -> Option<bool> {
-        let stated = option_env!("WZ_POLICY_ADVANCED_MISS_SELF_RETRACT");
-        policy_bool(stated)
-    }
-}
-
-impl From<bool> for AdvancedMissSelfRetract {
-    fn from(on: bool) -> Self {
-        Self::from_bool(on)
-    }
-}
-
-impl From<AdvancedMissSelfRetract> for bool {
-    fn from(value: AdvancedMissSelfRetract) -> Self {
-        value.is_on()
-    }
-}
-
-impl Default for AdvancedMissSelfRetract {
-    /// The build default; a machine reads the value of the snapshot it is handed instead.
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
-/// How `advanced-miss-self-retract` is held: in no byte when its domain is one value.
-type AdvancedMissSelfRetractBound =
-    Bound<AdvancedMissSelfRetract, { AdvancedMissSelfRetract::HELD }>;
-
-impl PolicyValue for AdvancedMissSelfRetract {
-    const POLICY: &'static str = "advanced-miss-self-retract";
-    const ALL: &'static [Self] = &[Self::Off, Self::On];
-    const IDS: &'static [&'static str] = &["off", "on"];
-    const NAMES: &'static str = "advanced-miss-self-retract\0off\0on";
-    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
-        &[
-            option_env!("WZ_POLICY_ADVANCED_MISS_SELF_RETRACT_ALLOWS_OFF"),
-            option_env!("WZ_POLICY_ADVANCED_MISS_SELF_RETRACT_ALLOWS_ON"),
-        ],
-        Self::DEFAULT as usize,
-        DEFAULTS_ONLY,
-        cfg!(feature = "carries-advanced-miss-self-retract"),
-    );
-    const DEFAULT: Self = match Self::stated() {
-        Some(on) => Self::from_bool(on),
-        None => Self::Off,
-    };
-    const SCOPE: Scope = Scope::Session;
-    const BINDING: Binding = Binding::Open;
-    const MUTABILITY: Mutability = Mutability::Fixed;
-    const WIRE: Wire = Wire::None;
-    const BOUNDARY: Option<&'static str> = None;
-
-    fn index(self) -> usize {
-        self as usize
-    }
-}
-
-impl AdvancedMissSelfRetract {
-    /// The domain the build states of `advanced-miss-self-retract`, read as though it carried
-    /// `carries-advanced-miss-self-retract`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
-    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
-        &[
-            option_env!("WZ_POLICY_ADVANCED_MISS_SELF_RETRACT_ALLOWS_OFF"),
-            option_env!("WZ_POLICY_ADVANCED_MISS_SELF_RETRACT_ALLOWS_ON"),
-        ],
-        Self::DEFAULT as usize,
-        DEFAULTS_ONLY,
-    );
-}
-
-const _: () = assert!(
-    AdvancedMissSelfRetract::stated().is_some(),
-    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
-);
-
-const _: () = assert!(
-    default_is_allowed::<AdvancedMissSelfRetract>(AdvancedMissSelfRetract::DEFAULT as usize),
-    "the default of advanced-miss-self-retract is outside its WZ_POLICY_*_ALLOWS_*"
-);
-
-impl PolicyField for AdvancedMissSelfRetract {
-    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
-        policy.select_advanced_miss_self_retract(value)
-    }
-
-    fn held_in(policy: &SessionPolicy) -> Self {
-        policy.advanced_miss_self_retract.get()
-    }
-}
-
 /// `scout-group-socket` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScoutGroupSocket {
@@ -10860,14 +10717,13 @@ impl PolicyField for LinkRefusal {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 30] = [
+const CARRIED: [bool; 29] = [
     cfg!(feature = "carries-multicast-declarations"),
     cfg!(feature = "carries-local-subscriber"),
     cfg!(feature = "carries-local-queryable"),
     cfg!(feature = "carries-advanced-source-retention"),
     cfg!(feature = "carries-advanced-node-clock"),
     cfg!(feature = "carries-advanced-time-grammar"),
-    cfg!(feature = "carries-advanced-miss-self-retract"),
     cfg!(feature = "carries-scout-group-socket"),
     cfg!(feature = "carries-scout-wildcard-ask"),
     cfg!(feature = "carries-scout-rx-verdicts"),
@@ -10963,8 +10819,6 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<AdvancedNodeClock>(),
     #[cfg(feature = "carries-advanced-time-grammar")]
     PolicyEntry::of::<AdvancedTimeGrammar>(),
-    #[cfg(feature = "carries-advanced-miss-self-retract")]
-    PolicyEntry::of::<AdvancedMissSelfRetract>(),
     #[cfg(feature = "carries-scout-group-socket")]
     PolicyEntry::of::<ScoutGroupSocket>(),
     #[cfg(feature = "carries-scout-wildcard-ask")]
@@ -11078,8 +10932,6 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("advanced-node-clock", "off"),
         #[cfg(feature = "carries-advanced-time-grammar")]
         Statement::new("advanced-time-grammar", "off"),
-        #[cfg(feature = "carries-advanced-miss-self-retract")]
-        Statement::new("advanced-miss-self-retract", "off"),
         #[cfg(feature = "carries-scout-group-socket")]
         Statement::new("scout-group-socket", "off"),
         #[cfg(feature = "carries-scout-wildcard-ask")]
@@ -11199,8 +11051,6 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("advanced-node-clock", "off"),
         #[cfg(feature = "carries-advanced-time-grammar")]
         Statement::new("advanced-time-grammar", "off"),
-        #[cfg(feature = "carries-advanced-miss-self-retract")]
-        Statement::new("advanced-miss-self-retract", "off"),
         #[cfg(feature = "carries-scout-group-socket")]
         Statement::new("scout-group-socket", "off"),
         #[cfg(feature = "carries-scout-wildcard-ask")]
@@ -11316,8 +11166,6 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("advanced-node-clock", "on"),
         #[cfg(feature = "carries-advanced-time-grammar")]
         Statement::new("advanced-time-grammar", "on"),
-        #[cfg(feature = "carries-advanced-miss-self-retract")]
-        Statement::new("advanced-miss-self-retract", "on"),
         #[cfg(feature = "carries-scout-group-socket")]
         Statement::new("scout-group-socket", "on"),
         #[cfg(feature = "carries-scout-wildcard-ask")]

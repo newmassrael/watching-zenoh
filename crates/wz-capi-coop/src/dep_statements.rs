@@ -12,8 +12,8 @@
 //! this crate needs it, the feature hands the dependency's feature on itself, and a build in which
 //! the feature is on while the dependency states it did not build the item is refused
 //! ([`refusal`]): no build of the engine rests on another crate turning a dependency's feature on.
-//! A statement of the router core or of the open plan with no row here is refused too, so each one
-//! they make is read or declined by name.
+//! A statement of the router core, of the runtime or of the open plan with no row here is refused
+//! too, so each one they make is read or declined by name.
 
 /// The features of this crate that ask a dependency for what a statement states.
 #[derive(Clone, Copy)]
@@ -42,8 +42,11 @@ pub(crate) const ROUTER_CORE: &str = "DEP_WZ_ROUTER_CORE_";
 /// The prefix of every statement of the open plan (`links = "wz_open_plan"`).
 pub(crate) const OPEN_PLAN: &str = "DEP_WZ_OPEN_PLAN_";
 
+/// The prefix of every statement of the runtime (`links = "wz_runtime_coop"`).
+pub(crate) const RUNTIME_COOP: &str = "DEP_WZ_RUNTIME_COOP_";
+
 /// The dependencies each of whose statements has a row.
-const READ_WHOLE: [&str; 2] = [ROUTER_CORE, OPEN_PLAN];
+const READ_WHOLE: [&str; 3] = [ROUTER_CORE, OPEN_PLAN, RUNTIME_COOP];
 
 /// The session core's statement of whether it answers a peer's Interest (`1` it does).
 pub(crate) const INTEREST_ANSWER: &str = "DEP_WZ_SESSION_CORE_INTEREST_ANSWER";
@@ -58,9 +61,37 @@ const ROUTES: Asker = Asker::Feature(&["CARGO_FEATURE_ROUTER"]);
 
 /// Each statement this crate reads: of the router core, which items of the router's face and engine
 /// it declares (`src/engine/router_role.rs`) and which axes of the sessions it routes between it was
-/// built for; of the session core, the Interests it answers and keeps; of the open plan, which
-/// capabilities' keys the reader of a document reads.
-pub(crate) const STATEMENTS: [Statement; 45] = [
+/// built for; of the runtime, which items of a face's session and of the transport's state the
+/// engine implements and writes; of the session core, the Interests it answers and keeps; of the
+/// open plan, which capabilities' keys the reader of a document reads.
+pub(crate) const STATEMENTS: [Statement; 49] = [
+    // A face's session reads what its link counted, and its parts keep that count, where the
+    // runtime asks it of them: another crate of the graph can ask the runtime for it while this
+    // crate's `resource-snapshot` is off (`src/engine/direct.rs`, `KernelCount`).
+    Statement {
+        var: "DEP_WZ_RUNTIME_COOP_RESOURCE_SNAPSHOT",
+        cfg: Some("wz_runtime_resource_snapshot"),
+        asked_by: Asker::Feature(&["CARGO_FEATURE_RESOURCE_SNAPSHOT"]),
+    },
+    // The transport's state holds the session's multilink key and its shared-memory segment where
+    // the runtime builds them; the open writes each, `None` where this crate makes none.
+    Statement {
+        var: "DEP_WZ_RUNTIME_COOP_TRANSPORT_MULTILINK",
+        cfg: Some("wz_runtime_transport_multilink"),
+        asked_by: Asker::Feature(&["CARGO_FEATURE_TRANSPORT_MULTILINK"]),
+    },
+    Statement {
+        var: "DEP_WZ_RUNTIME_COOP_TRANSPORT_SHM",
+        cfg: Some("wz_runtime_transport_shm"),
+        asked_by: Asker::Feature(&["CARGO_FEATURE_TRANSPORT_SHM"]),
+    },
+    // The engine's datagram sockets are its tests' and the scouting socket's, and name the waits
+    // of every form of the runtime they are built over.
+    Statement {
+        var: "DEP_WZ_RUNTIME_COOP_HEAP_WAITS",
+        cfg: None,
+        asked_by: Asker::Nobody,
+    },
     Statement {
         var: "DEP_WZ_ROUTER_CORE_TRANSPORT_STATS",
         cfg: Some("wz_router_transport_stats"),
@@ -311,7 +342,8 @@ pub(crate) enum Refusal<'a> {
         var: &'static str,
         feature: &'static str,
     },
-    /// The router core or the open plan states `var` and no row of [`STATEMENTS`] reads it.
+    /// The router core, the runtime or the open plan states `var` and no row of [`STATEMENTS`]
+    /// reads it.
     Unread { var: &'a str },
 }
 
@@ -439,6 +471,32 @@ mod tests {
     }
 
     #[test]
+    fn a_runtime_statement_with_no_row_is_refused() {
+        let unread = "DEP_WZ_RUNTIME_COOP_AN_ITEM_NOBODY_READS";
+        let refused = refusal(only(&[]), stating(&[]), [unread]);
+        assert_eq!(refused, Some(Refusal::Unread { var: unread }));
+    }
+
+    #[test]
+    fn a_runtime_that_did_not_build_the_counts_refuses_a_build_that_asks_them() {
+        let counts = "DEP_WZ_RUNTIME_COOP_RESOURCE_SNAPSHOT";
+        let feature = "CARGO_FEATURE_RESOURCE_SNAPSHOT";
+        let refused = refusal(only(&[feature]), stating(&[(counts, false)]), [counts]);
+        assert_eq!(
+            refused,
+            Some(Refusal::Unbuilt {
+                var: counts,
+                feature
+            })
+        );
+        // Off here and built there: read, the engine writing what the runtime declares.
+        assert_eq!(
+            refusal(only(&[]), stating(&[(counts, true)]), [counts]),
+            None
+        );
+    }
+
+    #[test]
     fn an_open_plan_statement_with_no_row_is_refused() {
         let unread = "DEP_WZ_OPEN_PLAN_A_KEY_NOBODY_READS";
         let refused = refusal(only(&[]), stating(&[]), [unread]);
@@ -446,7 +504,9 @@ mod tests {
     }
 
     #[test]
-    fn each_statement_has_one_row_and_each_cfg_is_the_routers() {
+    fn each_statement_has_one_row_and_each_cfg_is_named_for_its_dependency() {
+        // The dependencies a row writes a cfg from, and the prefix of each such cfg.
+        let cfg_of = [(ROUTER_CORE, "wz_router_"), (RUNTIME_COOP, "wz_runtime_")];
         for (at, row) in STATEMENTS.iter().enumerate() {
             assert!(
                 STATEMENTS[at + 1..]
@@ -456,8 +516,10 @@ mod tests {
                 row.var
             );
             if let Some(cfg) = row.cfg {
-                assert!(row.var.starts_with(ROUTER_CORE), "{}", row.var);
-                assert!(cfg.starts_with("wz_router_"), "{cfg}");
+                let named = cfg_of
+                    .iter()
+                    .any(|(var, prefix)| row.var.starts_with(var) && cfg.starts_with(prefix));
+                assert!(named, "{} writes {cfg}", row.var);
             }
             if let Asker::Feature(features) = row.asked_by {
                 assert!(!features.is_empty(), "{}", row.var);

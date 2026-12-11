@@ -2693,7 +2693,7 @@ fn a_get_on_a_held_back_key_names_it_whole() {
             wz_capi_port::GetAsk {
                 keyexpr: "demo/asked",
                 wire: &WireKey::aliased(id, None),
-                of: wz_capi_port::GetOf::Query(&get::remote_get()),
+                of: wz_capi_port::GetOf::Query(&get::remote_get().ask()),
             },
             None,
             wz_capi_port::ReplyCallback::shared(|_: &wz_session_core::reply_sink::ReplyRef<'_>| {}),
@@ -4660,23 +4660,23 @@ impl LinkWaits for WatchedWaits {
 
     // The host's plain wait tells nothing of what it found, so the same entries are waited on
     // through the form that does, which makes the same poll.
-    fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
+    fn wait(&self, on: &[LinkWait], timeout_us: u64) {
         let mut entries = [LinkWait::input(WaitOn::Socket(0)); WATCHED_ROOM];
         match entries.get_mut(..on.len()) {
             Some(entries) => {
                 entries.copy_from_slice(on);
-                self.wait_ready(entries, timeout_ms);
+                self.wait_ready(entries, timeout_us);
             }
-            None => self.0.wait(on, timeout_ms),
+            None => self.0.wait(on, timeout_us),
         }
     }
 
-    fn wait_ready(&self, on: &mut [LinkWait], timeout_ms: u32) -> usize {
+    fn wait_ready(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
         if on.is_empty() {
             return 0;
         }
-        WATCHED.begin(on, timeout_ms);
-        let ready = self.0.wait_ready(on, timeout_ms);
+        WATCHED.begin(on, timeout_us);
+        let ready = self.0.wait_ready(on, timeout_us);
         WATCHED.end(&on[..ready.min(on.len())]);
         ready
     }
@@ -4711,8 +4711,8 @@ struct WaitCounts {
     by_input: AtomicUsize,
     /// The waits that came back with nothing found ready: their bound ended them.
     by_bound: AtomicUsize,
-    /// The bound of the last wait begun, in milliseconds.
-    bound_ms: AtomicUsize,
+    /// The bound of the last wait begun, in microseconds.
+    bound_us: std::sync::atomic::AtomicU64,
     /// Whether the last wait begun named a socket.
     on_socket: std::sync::atomic::AtomicBool,
     /// The sockets registered with the waits as their links were placed.
@@ -4727,18 +4727,15 @@ impl WaitCounts {
             ended: AtomicUsize::new(0),
             by_input: AtomicUsize::new(0),
             by_bound: AtomicUsize::new(0),
-            bound_ms: AtomicUsize::new(0),
+            bound_us: std::sync::atomic::AtomicU64::new(0),
             on_socket: std::sync::atomic::AtomicBool::new(false),
             attached: AtomicUsize::new(0),
         }
     }
 
-    /// Note a wait on `on` for at most `timeout_ms` about to be made.
-    fn begin(&self, on: &[LinkWait], timeout_ms: u32) {
-        self.bound_ms.store(
-            usize::try_from(timeout_ms).unwrap_or(usize::MAX),
-            Ordering::Relaxed,
-        );
+    /// Note a wait on `on` for at most `timeout_us` about to be made.
+    fn begin(&self, on: &[LinkWait], timeout_us: u64) {
+        self.bound_us.store(timeout_us, Ordering::Relaxed);
         self.on_socket.store(
             on.iter().any(|wait| matches!(wait.on, WaitOn::Socket(_))),
             Ordering::Relaxed,
@@ -4876,10 +4873,10 @@ fn a_quiet_session_waits_on_its_link_and_wakes_for_a_push() {
         WATCHED.attached.load(Ordering::Relaxed) >= 1,
         "the link's socket was registered with the stack's waits as it was placed"
     );
-    let bound_ms = WATCHED.bound_ms.load(Ordering::Relaxed);
+    let bound_us = WATCHED.bound_us.load(Ordering::Relaxed);
     assert!(
-        bound_ms > 1,
-        "CONTROL: the read task's wait was asked {bound_ms} ms, a look"
+        bound_us > wz_runtime_coop::session_drive::LOOK_US,
+        "CONTROL: the read task's wait was asked {bound_us} us, a look"
     );
     let (by_input, by_bound) = WATCHED.ends();
 
@@ -5387,80 +5384,6 @@ fn an_open_lays_a_table_of_its_own_for_its_caches() {
         Some(count - 1),
         "a session's table is its own and keeps what was taken"
     );
-}
-
-/// A session of the `advanced` build holds the listener rows of its advanced subscribers' miss
-/// listeners in its own place: as many as the subscribers hold listeners, none added past them, and
-/// another session's rows are its own. Turned red by a table made growing, or by an engine that
-/// answers no table.
-#[cfg(feature = "advanced")]
-#[test]
-fn an_advanced_session_holds_a_fixed_table_of_listener_rows_of_its_own() {
-    use core::ffi::c_void;
-    use wz_session_core::ext_listeners::{ExtListener, EXT_LISTENER_ROWS};
-
-    unsafe extern "C" fn ignore(_event: *const c_void, _context: *mut c_void) {}
-    // SAFETY: the function reads neither the event nor the context, and nothing is dropped.
-    let listener = || unsafe { ExtListener::raw(ignore, core::ptr::null_mut(), None) };
-    let (router, other_router) = (Router::start(CatchAll::None), Router::start(CatchAll::None));
-    let (one, other) = (open(&router), open(&other_router));
-    let rows = one
-        .ext_listeners()
-        .expect("an advanced session holds listener rows");
-    for owner in 0..EXT_LISTENER_ROWS {
-        assert!(rows.insert(owner, listener(), 1).is_ok(), "row {owner}");
-    }
-    assert!(
-        rows.insert(EXT_LISTENER_ROWS, listener(), 1).is_err(),
-        "the engine's table adds no row past its own"
-    );
-    assert!(
-        other
-            .ext_listeners()
-            .expect("the other session holds listener rows")
-            .insert(0, listener(), 1)
-            .is_ok(),
-        "another session's rows are its own"
-    );
-}
-
-/// A session's listener rows call a miss listener with their lock released, so it may be retracted
-/// from inside its own call, only where the session's `advanced-miss-self-retract` policy is on
-/// and the build counts calls; off, as by default, they are called with the lock held, as
-/// zenoh-pico calls its miss handlers. Turned red by rows made reentrant by the build alone
-/// (`reentrant_listeners` in `Engine::open`).
-#[cfg(feature = "advanced")]
-#[test]
-fn a_sessions_listener_rows_are_reentrant_only_under_its_policy() {
-    use wz_session_core::ext_listeners::ExtListenerRows;
-    use wz_session_core::policy::AdvancedMissSelfRetract;
-
-    for value in [AdvancedMissSelfRetract::Off, AdvancedMissSelfRetract::On] {
-        let router = Router::start(CatchAll::None);
-        let config = config(&router);
-        let mut policy = crate::engine::resolve_policy(&config);
-        if policy.select_advanced_miss_self_retract(value).is_err() {
-            assert_eq!(value, AdvancedMissSelfRetract::On, "every build admits off");
-            continue;
-        }
-        let engine = Engine::open_with_policy(
-            host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
-            host::Clock,
-            host::Entropy,
-            config,
-            policy,
-        )
-        .expect("the session opens");
-        let rows = engine
-            .ext_listeners()
-            .expect("an advanced session holds listener rows");
-        assert_eq!(
-            rows.is_reentrant(),
-            value == AdvancedMissSelfRetract::On && ExtListenerRows::BUILT_REENTRANT,
-            "{}",
-            value.id()
-        );
-    }
 }
 
 /// The C handle's drive is the engine's own allocation, held by value: the engine it hands out is

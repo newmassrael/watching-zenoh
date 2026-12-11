@@ -989,13 +989,13 @@ mod tests {
                 .collect();
             let mut set: Vec<LinkWait> = sockets.iter().map(|s| quiet_entry(&waits, s)).collect();
             let started = Instant::now();
-            assert_eq!(waits.wait_ready(&mut set, 50), 0, "CONTROL: quiet");
+            assert_eq!(waits.wait_ready(&mut set, 50_000), 0, "CONTROL: quiet");
             assert!(started.elapsed() >= Duration::from_millis(40));
             let last = sockets.last().expect("a socket");
             let last_on = LinkWait::input(last.input_wait().expect("a socket names itself"));
             sender.send_to(last.local(), b"wake").expect("a send");
             let started = Instant::now();
-            assert_eq!(waits.wait_ready(&mut set, 5_000), 1);
+            assert_eq!(waits.wait_ready(&mut set, 5_000_000), 1);
             assert!(started.elapsed() < Duration::from_secs(2));
             assert_eq!(set.first(), Some(&last_on));
         }
@@ -1009,17 +1009,17 @@ mod tests {
             let waits = super::super::WindowsWaits::holding(8);
             let (a, b) = pair();
             let on = quiet_entry(&waits, &b);
-            assert_eq!(waits.wait_ready(&mut [on], 50), 0, "CONTROL: quiet");
+            assert_eq!(waits.wait_ready(&mut [on], 50_000), 0, "CONTROL: quiet");
             a.send_to(b.local(), b"one").expect("a send");
             a.send_to(b.local(), b"two").expect("a send");
-            assert_eq!(waits.wait_ready(&mut [on], 5_000), 1);
+            assert_eq!(waits.wait_ready(&mut [on], 5_000_000), 1);
             let mut buf = [0u8; 16];
             let Received { len, from: src, .. } = b.try_recv(&mut buf).expect("no error").expect("the first");
             assert_eq!((&buf[..len], src), (&b"one"[..], a.local()));
-            assert_eq!(waits.wait_ready(&mut [on], 1_000), 1, "the second keeps it ready");
+            assert_eq!(waits.wait_ready(&mut [on], 1_000_000), 1, "the second keeps it ready");
             let Received { len, .. } = b.try_recv(&mut buf).expect("no error").expect("the second");
             assert_eq!(&buf[..len], b"two");
-            assert_eq!(waits.wait_ready(&mut [on], 50), 0, "nothing is left");
+            assert_eq!(waits.wait_ready(&mut [on], 50_000), 0, "nothing is left");
         }
 
         /// A receive posted into the link's buffer stands until a datagram comes, ends the wait
@@ -1040,7 +1040,7 @@ mod tests {
             assert_eq!(unsafe { b.recv_posted(&mut buf) }, Ok(None), "CONTROL");
             assert_eq!(b.posted_read(), PostedRead::Pending);
             a.send_to(b.local(), b"posted").expect("a send");
-            assert_eq!(waits.wait_ready(&mut [on], 5_000), 1);
+            assert_eq!(waits.wait_ready(&mut [on], 5_000_000), 1);
             assert_eq!(b.posted_read(), PostedRead::Done);
             // SAFETY: as above.
             assert_eq!(
@@ -1052,7 +1052,7 @@ mod tests {
             // SAFETY: as above, for the second buffer.
             assert_eq!(unsafe { b.recv_posted(&mut small) }, Ok(None));
             a.send_to(b.local(), b"0123456789").expect("a send");
-            assert_eq!(waits.wait_ready(&mut [on], 5_000), 1);
+            assert_eq!(waits.wait_ready(&mut [on], 5_000_000), 1);
             // SAFETY: as above.
             assert_eq!(
                 unsafe { b.recv_posted(&mut small) },
@@ -1079,7 +1079,7 @@ mod tests {
             // SAFETY: the same buffer is handed again, untouched, and outlives the socket's read.
             assert_eq!(unsafe { b.recv_posted(&mut buf) }, Ok(None), "CONTROL");
             a.send_to(b.local(), b"one").expect("a send");
-            assert_eq!(waits.wait_ready(&mut [on], 5_000), 1);
+            assert_eq!(waits.wait_ready(&mut [on], 5_000_000), 1);
             // SAFETY: as above.
             assert_eq!(
                 unsafe { b.recv_posted(&mut buf) },
@@ -1088,7 +1088,7 @@ mod tests {
             assert_eq!(waits.wait_ready(&mut [on], 0), 1, "kept ready after the datagram");
             // SAFETY: as above.
             assert_eq!(unsafe { b.recv_posted(&mut buf) }, Ok(None), "posted again");
-            assert_eq!(waits.wait_ready(&mut [on], 50), 0, "quiet with a receive standing");
+            assert_eq!(waits.wait_ready(&mut [on], 50_000), 0, "quiet with a receive standing");
             drop(b);
         }
 
@@ -1128,7 +1128,7 @@ mod tests {
             let other = waits.clone();
             let waiting = std::thread::spawn(move || {
                 let started = Instant::now();
-                let found = other.wait_ready(&mut [kept_on], 10_000);
+                let found = other.wait_ready(&mut [kept_on], 10_000_000);
                 (found, started.elapsed())
             });
             std::thread::sleep(Duration::from_millis(100));
@@ -1161,7 +1161,7 @@ mod tests {
             let elsewhere = LinkWait::input(WaitOn::AppLink(7));
             let mut set = [on, elsewhere];
             let started = Instant::now();
-            assert_eq!(waits.wait_ready(&mut set, 5_000), 1);
+            assert_eq!(waits.wait_ready(&mut set, 5_000_000), 1);
             assert!(started.elapsed() < Duration::from_secs(1));
             assert_eq!(set.first(), Some(&elsewhere));
         }

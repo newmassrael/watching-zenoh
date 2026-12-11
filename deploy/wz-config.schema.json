@@ -551,18 +551,6 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
-            "advanced-miss-self-retract": {
-              "description": "Whether a sample-miss listener may be undeclared from inside a callback of the same session, its own included.",
-              "enum": [
-                "off",
-                "on"
-              ],
-              "default": "off",
-              "x-zext-scope": "session",
-              "x-zext-binding": "open",
-              "x-zext-mutability": "fixed",
-              "x-zext-wire": "none"
-            },
             "scout-group-socket": {
               "description": "Whether a scouting window also reads on a socket joined to the scouting group, and asks on it when no interface can be asked on.",
               "enum": [

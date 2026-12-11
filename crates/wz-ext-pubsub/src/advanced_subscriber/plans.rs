@@ -64,7 +64,7 @@ pub fn recovery_query_timeout_ms(query_timeout: Duration) -> u32 {
 /// the reply's `source_info?`, dropping every reply without one — which is exactly
 /// a timestamped publisher's whole cache. R2553 replaced the tuple with an enum
 /// that named both shapes; R2554 removes the fork from here altogether, because
-/// a reply is just a sample and `State::route_sample` is where a sample's
+/// a reply is just a sample and the state's `ordered_by` is where a sample's
 /// shape is read. Upstream's GET callbacks do the same thing by construction:
 /// they hand the sample straight to `handle_sample`.
 ///

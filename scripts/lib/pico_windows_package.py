@@ -578,7 +578,7 @@ RELEASE_DOORS = (
     "udp-listen",
 )
 RELEASE_BEHAVIOURS = (
-    "accept-cookie", "accept-pending-close", "advanced-miss-self-retract", "advanced-node-clock",
+    "accept-cookie", "accept-pending-close", "advanced-node-clock",
     "advanced-source-retention", "advanced-time-grammar", "concurrent-reads",
     "dial-address-reader", "dial-in-flight", "ext-body-rules", "handshake-regions",
     "interest-answer", "interest-future", "interface-list-no-heap", "link-admission",

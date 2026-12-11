@@ -21,7 +21,6 @@ use core::ptr::NonNull;
 
 use wz_session_core::byte_run::RunRef;
 use wz_session_core::chunks::{ChunkId, ChunkSpan, LINK_BYTES};
-use wz_session_core::sample::TimestampHint;
 
 use super::state::sn_follows;
 use super::walked::WalkedSample;
@@ -312,7 +311,9 @@ impl Held {
         self.give(kept.0);
     }
 
-    /// The record of `chain` at `id`, read where it lies for as long as the chain is borrowed.
+    /// The record of `chain` at `id`, read where it lies for as long as the chain is borrowed: a
+    /// test's look at what a chain holds, as the machine reads a record only as it hands it on.
+    #[cfg(test)]
     pub(crate) fn chained<'c>(&self, _chain: &'c Chain, id: ChunkId) -> Option<HeldRuns<'c>> {
         self.runs(id)
     }
@@ -343,11 +344,6 @@ fn word(n: usize) -> u32 {
 pub(crate) struct HeldRuns<'r>(RecordRuns<'r>);
 
 impl HeldRuns<'_> {
-    /// The record's timestamp, when it carries one.
-    pub(crate) fn timestamp(&self) -> Option<TimestampHint> {
-        self.0.head.timestamp.clone()
-    }
-
     /// The record as a sample a subscriber hands on, each part lent where it lies along its chain.
     // Out of line: the machine's walk of a source's chain and an outlet's pass each read a held
     // record as a sample, and the sample is laid field by field.

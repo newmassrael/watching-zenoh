@@ -39,7 +39,8 @@ the exemption is gone: a derived file of the top crate names `zenoh` as its crat
 ## The resolution arm
 
 `--resolve` reads every `Derived from` statement and holds it to the pinned checkout: the file it
-names must exist upstream, and the `Copyright (c) YYYY ZettaScale Technology` line of that file must
+names must exist upstream, in the directory the pin's workspace manifest gives its crate (the
+lower crates under `commons/`, `zenoh` and `zenoh-ext` at the root), and the `Copyright (c) YYYY ZettaScale Technology` line of that file must
 be the one the family file carries (a file with no such line there must say that it has none).
 It needs a zenoh source tree, so it runs in the lane that provisions one, like the citation gate's
 resolution arm; the default run grades the FORM and prints that it deferred this half.
@@ -48,6 +49,7 @@ resolution arm; the default run grades the FORM and prints that it deferred this
 from __future__ import annotations
 
 import argparse
+import functools
 import pathlib
 import re
 import subprocess
@@ -103,10 +105,45 @@ def family_dirs() -> list[str]:
     return [f"crates/wz-{m.package}" for m in ras.MEMBERS]
 
 
-def upstream_file(pin: pathlib.Path, crate: str, path: str) -> pathlib.Path:
-    """Where upstream keeps `path` of `crate`: the top crate is `zenoh/`, the others are under
-    `commons/`."""
-    return pin / (crate if crate == "zenoh" else f"commons/{crate}") / path
+WORKSPACE_MEMBERS = re.compile(r"^members\s*=\s*\[(?P<list>[^\]]*)\]", re.M)
+#: The `[package]` table up to the next table header; a value inside it may hold brackets
+#: (`authors = [...]`), a table header is a `[` at the start of a line.
+PACKAGE_TABLE = re.compile(r"^\[package\][ \t]*$(?P<body>.*?)(?=^\[|\Z)", re.M | re.S)
+PACKAGE_NAME = re.compile(r"^name\s*=\s*\"(?P<name>[^\"]+)\"", re.M)
+
+
+@functools.lru_cache(maxsize=None)
+def upstream_crate_dirs(pin: pathlib.Path) -> dict[str, pathlib.Path]:
+    """The directory of each package of the pin's workspace, read from its `members`.
+
+    Upstream does not keep its crates in one place: the lower crates sit under `commons/`, the
+    links under `io/`, and `zenoh` and `zenoh-ext` at the root. The workspace manifest is the
+    one statement of where each is, so a crate is found by its package name there and never by a
+    rule about which directory a kind of crate lives in."""
+    manifest = pin / "Cargo.toml"
+    if not manifest.is_file():
+        return {}
+    m = WORKSPACE_MEMBERS.search(manifest.read_text(encoding="utf-8", errors="replace"))
+    if m is None:
+        return {}
+    dirs: dict[str, pathlib.Path] = {}
+    for member in re.findall(r"\"([^\"]+)\"", m["list"]):
+        member_dir = pin / member.rstrip("/")
+        member_manifest = member_dir / "Cargo.toml"
+        if not member_manifest.is_file():
+            continue
+        table = PACKAGE_TABLE.search(member_manifest.read_text(encoding="utf-8", errors="replace"))
+        name = None if table is None else PACKAGE_NAME.search(table["body"])
+        if name is not None:
+            dirs[name["name"]] = member_dir
+    return dirs
+
+
+def upstream_file(pin: pathlib.Path, crate: str, path: str) -> pathlib.Path | None:
+    """Where upstream keeps `path` of `crate`, or None when the pin's workspace has no such
+    package."""
+    crate_dir = upstream_crate_dirs(pin).get(crate)
+    return None if crate_dir is None else crate_dir / path
 
 
 def tracked(root: pathlib.Path, dirs: list[str]) -> dict[str, str]:
@@ -213,6 +250,9 @@ def resolve(files: dict[str, str], pin: pathlib.Path) -> list[str]:
         h = flat(text)
         for path in paths:
             up = upstream_file(pin, crate, path)
+            if up is None:
+                errors.append(f"{rel}: derives from `{crate}`, which is not a package of the pin's workspace")
+                break
             if not up.is_file():
                 errors.append(f"{rel}: derives from `{crate}` file `{path}`, which is not at the pin")
                 continue
@@ -360,6 +400,16 @@ def selftest() -> int:
 
     with tempfile.TemporaryDirectory() as tmp:
         pin = pathlib.Path(tmp)
+        # Upstream keeps the lower crates under `commons/` and the top crate and the ecosystem
+        # crate at the root; the workspace manifest's members say which, and only they do.
+        (pin / "Cargo.toml").write_text(
+            '[workspace]\nmembers = [\n  "commons/zenoh-x",\n  "zenoh",\n  "zenoh-y/",\n]\n'
+        )
+        for member, name in (("commons/zenoh-x", "zenoh-x"), ("zenoh", "zenoh"), ("zenoh-y", "zenoh-y")):
+            (pin / member).mkdir(parents=True)
+            (pin / member / "Cargo.toml").write_text(
+                f'[package]\nauthors = [\n  "a",\n]\nname = "{name}"\n\n[dependencies]\nname = "not-it"\n'
+            )
         (pin / "commons" / "zenoh-x" / "src").mkdir(parents=True)
         (pin / "commons" / "zenoh-x" / "src" / "lib.rs").write_text(NOTICE_BLOCK)
         (pin / "commons" / "zenoh-x" / "src" / "a.rs").write_text("fn a() {}\n")
@@ -371,6 +421,20 @@ def selftest() -> int:
         ok_top = {"crates/wz-zenoh/src/lib.rs": top_block}
         if resolve(ok_top, pin):
             failures.append(f"GREEN resolve case (the top crate) reddened: {resolve(ok_top, pin)}")
+        root_block = NOTICE_BLOCK.replace("zenoh-x", "zenoh-y")
+        (pin / "zenoh-y" / "src").mkdir(parents=True)
+        (pin / "zenoh-y" / "src" / "lib.rs").write_text(root_block)
+        ok_root = {"crates/wz-zenoh-y/src/lib.rs": root_block}
+        if resolve(ok_root, pin):
+            failures.append(f"GREEN resolve case (a crate at the root) reddened: {resolve(ok_root, pin)}")
+        (pin / "commons" / "zenoh-y" / "src").mkdir(parents=True)
+        (pin / "commons" / "zenoh-y" / "src" / "b.rs").write_text(root_block)
+        beside = {"crates/wz-zenoh-y/src/b.rs": root_block.replace("src/lib.rs", "src/b.rs")}
+        if not resolve(beside, pin):
+            failures.append("RED resolve case 'a file beside the member and not in it' passed")
+        stranger = {"crates/wz-zenoh-z/src/lib.rs": NOTICE_BLOCK.replace("zenoh-x", "zenoh-z")}
+        if not resolve(stranger, pin):
+            failures.append("RED resolve case 'a crate that is not a member of the pin' passed")
         top_in_commons = {"crates/wz-zenoh/src/gone.rs": top_block.replace("src/lib.rs", "src/gone.rs")}
         if not resolve(top_in_commons, pin):
             failures.append("RED resolve case 'a top crate file that is not at the pin' passed")
@@ -415,7 +479,7 @@ def selftest() -> int:
         return 1
     print(
         f"family-notice gate selftest: OK ({len(red)} red case(s) red, 2 green cases green, "
-        "8 red and 4 green resolve cases, 2 multi-file statements read)"
+        "10 red and 5 green resolve cases, 2 multi-file statements read)"
     )
     return 0
 
