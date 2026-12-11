@@ -1150,12 +1150,23 @@ owner = "edge"
 id = "ltx-S5"
 title = "the session's contract named for the ring, the slot lend deleted"
 design = "docs/design/link-tx-ring.md"
-section = "4"
+section = "4.1"
 status = "branch"
 branch = "sized-ring-1211"
 families = ["publish-tx", "links"]
 cases = ["*"]
 owner = "sized-gap2-1211"
+
+[[step]]
+id = "ltx-S5r"
+title = "the ring's contract renamed and the slot lend's selector folded"
+design = "docs/design/link-tx-ring.md"
+section = "4.1"
+status = "not-started"
+families = ["publish-tx", "links"]
+cases = ["*"]
+owner = "sized-gap2-1211"
+after = ["tokio-T9", "ltx-S5"]
 
 [[step]]
 id = "tokio-T9"

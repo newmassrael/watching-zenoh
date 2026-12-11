@@ -124,9 +124,11 @@ when the session opens, in the memory the open reserves, so nothing is allocated
 ### 4.1 S5 and the one record (2026-12-11)
 
 The register's `ltx-S5` and `rem-P3` are one lane's, the cooperative side first. The tokio engine's
-deletion (`tokio-T9`) and S5 split the slot contract: T9 deletes `tx_slot_acquire`,
-`tx_slot_storage`, the provided `tx_lend` (`TxLent::of`) and `tx_reserve`, whose only drivers are
-tokio's; nothing below waits for it but the rename of what both engines answer (S5d).
+deletion (`tokio-T9`, a step of the register) and S5 split the slot contract: T9 deletes
+`tx_slot_acquire`, `tx_slot_storage` and the provided `tx_lend` (`TxLent::of`), whose only
+drivers are tokio's. `tx_reserve` is another thing and stays: the slot a link keeps back for the
+frames its peer waits on (`link.rs`), which a session sets around a query's `Final`. S5a to S5c
+wait for nothing; S5d and S5e follow T9 and are the register's `ltx-S5r`, whose `after` names it.
 
 The client's send, read off the symbols of the image without std (2026-12-11, 224,288 B): the send
 place 6,300 B (`TxRoute::write` 2,814, `PlaceState::chain_from` 1,642, `TxRoute::send_lent_on` 602,
