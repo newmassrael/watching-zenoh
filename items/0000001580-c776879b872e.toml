@@ -6,3 +6,15 @@ commit = "b3725824566aea83524114786a717feda98b4030"
 base = "843f42a10019ddfb9cdfe7154c7918f056aacd1b"
 machine = "mf977c53d872e"
 at = 1796947565
+
+[return]
+reason = "refused"
+detail = """
+the target's bx.toml: TOML parse error at line 739, column 1
+    |
+739 | packages = ["pkg-config", "libxml2-dev"]
+    | ^^^^^^^^
+unknown field `packages`, expected one of `run`, `platform`, `inputs`, `outputs`, `deps`, `tools`, `cache`, `authorities`, `image`, `when`, `untracked_inputs`, `memory`, `products`, `reproducible`, `network`, `sources`
+"""
+report = ""
+at = 1796947572
