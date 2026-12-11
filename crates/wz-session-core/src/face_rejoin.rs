@@ -186,18 +186,18 @@ impl<C> RejoinPair<C> {
 
     /// Read `frag` into its channel's buffer, its chain buffer claimed of `staging` at its
     /// message's first fragment ([`FaceRejoin::fragment`]).
-    // One body for a link's face and a group's member where a build has both: the delivery is
-    // called through `dyn`, once a message, so the two callers' closures do not make two bodies.
+    // One body for a link's face and a group's member where a build has both ([`delivery`]).
     #[cfg_attr(feature = "session-multicast", inline(never))]
-    fn fragment<const SLOTS: usize, const CAP: usize, S>(
+    fn fragment<const SLOTS: usize, const CAP: usize, S, D>(
         &mut self,
         staging: &mut S,
         frag: FaceFragment<'_>,
         max_bytes: usize,
-        deliver: &mut dyn FnMut(ChainBytes<'_>),
+        deliver: &mut D,
     ) -> Rejoined
     where
         S: ChainStaging<SLOTS, CAP, Chain = C>,
+        D: FnMut(ChainBytes<'_>) + ?Sized,
     {
         let buf = self.channel_mut(frag.reliable);
         let holds = buf
@@ -325,12 +325,13 @@ impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>> FaceRejo
         deliver: impl FnOnce(ChainBytes<'_>),
     ) -> Rejoined {
         let mut deliver = Some(deliver);
+        let mut once = |bytes: ChainBytes<'_>| {
+            if let Some(deliver) = deliver.take() {
+                deliver(bytes);
+            }
+        };
         self.peer
-            .fragment(&mut self.staging, frag, max_bytes, &mut |bytes| {
-                if let Some(deliver) = deliver.take() {
-                    deliver(bytes);
-                }
-            })
+            .fragment(&mut self.staging, frag, max_bytes, delivery(&mut once))
     }
 }
 
@@ -503,15 +504,30 @@ impl<
             grow_to(grown, past);
         }
         let mut deliver = Some(deliver);
+        let mut once = |bytes: ChainBytes<'_>| {
+            if let Some(deliver) = deliver.take() {
+                deliver(bytes);
+            }
+        };
         match member_row(members, grown, member) {
-            Some(row) => row.fragment(staging, frag, *max_bytes, &mut |bytes| {
-                if let Some(deliver) = deliver.take() {
-                    deliver(bytes);
-                }
-            }),
+            Some(row) => row.fragment(staging, frag, *max_bytes, delivery(&mut once)),
             None => Rejoined::of(Rejoin::Dropped, None),
         }
     }
+}
+
+/// The delivery a fragment hands its message to: through `dyn` where the build has groups, so a
+/// face's read and a member's share [`RejoinPair::fragment`]'s one body, called once a message;
+/// the caller's own closure where it has none, so the one caller inlines it as before.
+#[cfg(feature = "session-multicast")]
+fn delivery<F: FnMut(ChainBytes<'_>)>(once: &mut F) -> &mut dyn FnMut(ChainBytes<'_>) {
+    once
+}
+
+/// [`delivery`] of a build without groups: the closure itself.
+#[cfg(not(feature = "session-multicast"))]
+fn delivery<F: FnMut(ChainBytes<'_>)>(once: &mut F) -> &mut F {
+    once
 }
 
 /// The row of the member at `member`: one of the fixed `members`, or past them one of `grown`.
