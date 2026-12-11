@@ -1138,7 +1138,6 @@ impl LaneTables {
 
 /// `plan(text, None, hosted, ..)` with `tables`, the parts listed from `cwd` (and
 /// `build_checkout`, as [`read_parts`] takes it).
-
 pub fn plan(
     text: &str,
     hosted: &IndexMap<String, Hosted>,
