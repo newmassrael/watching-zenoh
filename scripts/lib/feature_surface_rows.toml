@@ -566,6 +566,11 @@
 # declared in `zext.h`; off by default, as zenoh-pico's config states no protection.
 "off_axis wz-capi-pico config-e2e" = ""
 
+# `config-plan` gates `pub mod config_plan`, wz's own door `zext_config_get_plan`, `#[no_mangle]
+# extern "C"` and declared in `zext.h`, with the two structs and the two numbers it writes by;
+# off by default, as upstream has no such door.
+"off_axis wz-capi-pico config-plan" = ""
+
 # `config-policy` gates wz's own doors `zext_config_set_policy` and `zext_config_set_profile`,
 # declared in `zext.h`; off by default, as upstream has no such doors.
 "off_axis wz-capi-pico config-policy" = ""

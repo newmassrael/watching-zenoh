@@ -2346,6 +2346,20 @@ implies = []
 help = "A scout whose window, its table of Hellos and its read buffer, lies in memory the program lends for the call, and the bytes it takes for a config (zext_scout_in, zext_scout_storage_size, wz-own doors)."
 
 [[capability]]
+id = "config-plan"
+kconfig = "WZ_CAP_CONFIG_PLAN"
+# Off by default, as zenoh-pico has no such door: its session takes its memory from the heap as it
+# runs, where wz's asks for one block at the open, laid out by the config and the build's limits. A
+# program that hands a session's memory over (zext_config_set_session_region), and a step of its
+# build that sizes that memory, ask zext_config_get_plan for the bytes.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "What an open of a config takes of the program's memory, to the byte, and each limit that refuses it, asked before anything is opened (zext_config_get_plan, wz-own door)."
+
+[[capability]]
 id = "shared-key-ids"
 kconfig = "WZ_CAP_SHARED_KEY_IDS"
 # Off by default: a node that names a key by an id it never declared cannot be read by a stock

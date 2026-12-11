@@ -463,6 +463,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/config.rs` | S7 | |
 | `crates/wz-capi-pico/src/config_limits.rs` | S7 | |
 | `crates/wz-capi-pico/src/config_members.rs` | S7 | |
+| `crates/wz-capi-pico/src/config_plan.rs` | S7 | |
 | `crates/wz-capi-pico/src/config_policy.rs` | S7 | |
 | `crates/wz-capi-pico/src/config_e2e.rs` | S12 | |
 | `crates/wz-capi-pico/src/conformance.rs` | S7 | |
@@ -524,6 +525,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/object_pool.rs` | S12 | |
 | `crates/wz-capi-pico/src/object_slot.rs` | S7 | |
 | `crates/wz-capi-pico/src/open_declared.rs` | S7 | |
+| `crates/wz-capi-pico/src/open_purpose.rs` | S7 | |
 | `crates/wz-capi-pico/src/option_defaults.rs` | S7 | |
 | `crates/wz-capi-pico/src/option_fields.rs` | S12 | |
 | `crates/wz-capi-pico/src/os/arith.rs` | S12 | |

@@ -737,6 +737,9 @@ placed-channels = []
 # crate exports or not over its own scouting window, so the feature only carries the capability's
 # name.
 scout-storage = []
+# What an open of a config takes, asked before it (`wz-capi-pico/config-plan`): a door of the pico
+# crate over its own open, so the feature only carries the capability's name.
+config-plan = []
 # wz's own doors of the pico ABI made after the ones above, each a capability off by default
 # (`docs/design/zext-publication-options.md`).
 locality-check = ["unstable-api"]

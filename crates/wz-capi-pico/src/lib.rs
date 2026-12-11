@@ -456,6 +456,10 @@ mod config_members;
 // its tables at a few and a program that holds more names them before the open. The key's number
 // is in every build; only one with `config-limits` reads it, and one without opens at the bound.
 pub mod config_limits;
+// The bytes an open of a config takes and the limits that refuse it, asked without opening: a wz
+// door (`zext.h`) over the open's own path.
+#[cfg(feature = "config-plan")]
+pub mod config_plan;
 #[cfg(feature = "connectivity")]
 pub mod connectivity;
 // The clock a program registers and the standing it reports: wz doors (`zext.h`) of the unstable
@@ -641,6 +645,8 @@ pub mod liveliness;
 pub mod locality;
 pub mod matching;
 mod object;
+// What an open is for: the session it opens, or the plan of one.
+mod open_purpose;
 #[cfg(feature = "peer-slots")]
 pub mod peer_slots;
 // A deployment's message catalog, read from one JSON5 declaration: wz doors (`zext.h`) of the

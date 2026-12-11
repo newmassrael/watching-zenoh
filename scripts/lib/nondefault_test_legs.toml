@@ -2731,6 +2731,33 @@
 "wz-capi-pico:--test=clock_source_stamps:ddcf0fae session-step" = ""
 "wz-capi-pico:--test=clock_source_stamps:ddcf0fae time-base" = ""
 "wz-capi-pico:--test=clock_source_stamps:ddcf0fae unstable-api" = ""
+
+# The same plan where the session's tables lie in the block the open takes, sized by its config, and
+# where the process's runtime limits are stated apart from it.
+"wz-capi-pico:--test=config_plan_door:0417b25a" = "wz-capi-pico|hook|--test=config_plan_door|"
+"wz-capi-pico:--test=config_plan_door:0417b25a -default" = ""
+"wz-capi-pico:--test=config_plan_door:0417b25a app-transport" = ""
+"wz-capi-pico:--test=config_plan_door:0417b25a config-document" = ""
+"wz-capi-pico:--test=config_plan_door:0417b25a config-drive" = ""
+"wz-capi-pico:--test=config_plan_door:0417b25a config-plan" = ""
+"wz-capi-pico:--test=config_plan_door:0417b25a link-tcp" = ""
+"wz-capi-pico:--test=config_plan_door:0417b25a link-udp" = ""
+"wz-capi-pico:--test=config_plan_door:0417b25a multi-thread" = ""
+"wz-capi-pico:--test=config_plan_door:0417b25a object-pool-region" = ""
+"wz-capi-pico:--test=config_plan_door:0417b25a os-host" = ""
+"wz-capi-pico:--test=config_plan_door:0417b25a peer" = ""
+"wz-capi-pico:--test=config_plan_door:0417b25a session-step" = ""
+"wz-capi-pico:--test=config_plan_door:0417b25a time-base" = ""
+
+# The plan of an open held to the open it plans (`tests/config_plan_door.rs`), its sessions in the
+# simulated world over the program's transport: here with the tables taken at their first row.
+"wz-capi-pico:--test=config_plan_door:94cf3325" = "wz-capi-pico|hook|--test=config_plan_door|"
+"wz-capi-pico:--test=config_plan_door:94cf3325 app-transport" = ""
+"wz-capi-pico:--test=config_plan_door:94cf3325 config-drive" = ""
+"wz-capi-pico:--test=config_plan_door:94cf3325 config-plan" = ""
+"wz-capi-pico:--test=config_plan_door:94cf3325 object-pool-region" = ""
+"wz-capi-pico:--test=config_plan_door:94cf3325 session-step" = ""
+"wz-capi-pico:--test=config_plan_door:94cf3325 time-base" = ""
 "wz-capi-pico:--test=e2e_doors:769bb5c5" = "wz-capi-pico|hook|--test=e2e_doors|"
 "wz-capi-pico:--test=e2e_doors:769bb5c5 e2e-receiver" = ""
 "wz-capi-pico:--test=e2e_doors:769bb5c5 e2e-sender" = ""
@@ -3068,6 +3095,12 @@
 # The table of a document's members a pico config's keys take (`config_members`).
 "wz-capi-pico:config_members::tests:::f5c1be69" = "wz-capi-pico|hook|config_members::tests::|"
 "wz-capi-pico:config_members::tests:::f5c1be69 config-document" = ""
+
+# The plan of an open (`config_plan::`): what its door refuses, the violations it writes and the
+# block it states, with the region a program would hand over.
+"wz-capi-pico:config_plan:::1b0df47c" = "wz-capi-pico|hook|config_plan::|"
+"wz-capi-pico:config_plan:::1b0df47c config-plan" = ""
+"wz-capi-pico:config_plan:::1b0df47c object-pool-region" = ""
 
 # The same module in a build with the key ids a config states (`shared-key-ids`): the door's
 # reading of `zext/key-ids` against the tree reader, and the arms that capability turns on in the

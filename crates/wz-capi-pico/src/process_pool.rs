@@ -210,8 +210,9 @@ impl Counts {
 /// value of it, the most a statement may ask, the build reserving memory for no more.
 #[derive(Clone, Copy, Debug)]
 struct HeldRow {
-    /// Read by name only where the limits key states a count (`config-limits`) and by the tests.
-    #[cfg(any(test, feature = "config-limits"))]
+    /// Read by name only where the limits key states a count (`config-limits`), where a plan names
+    /// one past the pools (`config-plan`) and by the tests.
+    #[cfg(any(test, feature = "config-limits", feature = "config-plan"))]
     id: &'static str,
     build: usize,
     /// The pool that holds the value among a plan's, or [`POOLS`] where the build has none.
@@ -227,55 +228,55 @@ pub(crate) const HELD: usize = 9;
 /// first config is made before any open states anything.
 const HELD_ROWS: [HeldRow; HELD] = [
     HeldRow {
-        #[cfg(any(test, feature = "config-limits"))]
+        #[cfg(any(test, feature = "config-limits", feature = "config-plan"))]
         id: "HELD_SAMPLES",
         build: caps::HELD_SAMPLES,
         pool: Kind::Sample as usize,
     },
     HeldRow {
-        #[cfg(any(test, feature = "config-limits"))]
+        #[cfg(any(test, feature = "config-limits", feature = "config-plan"))]
         id: "HELD_REPLIES",
         build: caps::HELD_REPLIES,
         pool: REPLY_POOL,
     },
     HeldRow {
-        #[cfg(any(test, feature = "config-limits"))]
+        #[cfg(any(test, feature = "config-limits", feature = "config-plan"))]
         id: "HELD_QUERIES",
         build: caps::HELD_QUERIES,
         pool: QUERY_POOL,
     },
     HeldRow {
-        #[cfg(any(test, feature = "config-limits"))]
+        #[cfg(any(test, feature = "config-limits", feature = "config-plan"))]
         id: "HELD_ENCODINGS",
         build: caps::HELD_ENCODINGS,
         pool: Kind::Encoding as usize,
     },
     HeldRow {
-        #[cfg(any(test, feature = "config-limits"))]
+        #[cfg(any(test, feature = "config-limits", feature = "config-plan"))]
         id: "HELD_HELLOS",
         build: caps::HELD_HELLOS,
         pool: HELLO_POOL,
     },
     HeldRow {
-        #[cfg(any(test, feature = "config-limits"))]
+        #[cfg(any(test, feature = "config-limits", feature = "config-plan"))]
         id: "HELD_WRITERS",
         build: caps::HELD_WRITERS,
         pool: Kind::Writer as usize,
     },
     HeldRow {
-        #[cfg(any(test, feature = "config-limits"))]
+        #[cfg(any(test, feature = "config-limits", feature = "config-plan"))]
         id: "HELD_SMALL_PAYLOAD_BLOCKS",
         build: caps::HELD_SMALL_PAYLOAD_BLOCKS,
         pool: payload_pool(0),
     },
     HeldRow {
-        #[cfg(any(test, feature = "config-limits"))]
+        #[cfg(any(test, feature = "config-limits", feature = "config-plan"))]
         id: "HELD_MEDIUM_PAYLOAD_BLOCKS",
         build: caps::HELD_MEDIUM_PAYLOAD_BLOCKS,
         pool: payload_pool(1),
     },
     HeldRow {
-        #[cfg(any(test, feature = "config-limits"))]
+        #[cfg(any(test, feature = "config-limits", feature = "config-plan"))]
         id: "HELD_LARGE_PAYLOAD_BLOCKS",
         build: caps::HELD_LARGE_PAYLOAD_BLOCKS,
         pool: payload_pool(2),
@@ -1110,18 +1111,29 @@ impl Pools {
         true
     }
 
+    /// Each held value `asked` states more of than these pools hold, with the count stated and the
+    /// slots of its pool.
+    fn held_past<'p>(
+        &'p self,
+        asked: &'p Held,
+    ) -> impl Iterator<Item = (&'static HeldRow, usize, usize)> + 'p {
+        const ROWS: &[HeldRow; HELD] = &HELD_ROWS;
+        ROWS.iter().zip(asked.0).filter_map(|(row, count)| {
+            let slots = (row.pool < POOLS).then(|| self.table.capacity(row.pool))?;
+            (count > slots).then_some((row, count, slots))
+        })
+    }
+
     /// Admit an open whose config states `asked`: these pools hold at least as many of each held
     /// value, each read in the one pool that holds it, a value the build has no pool of held by
     /// none. One past them is refused ([`OpenRefusal::PastCounts`]) and counted in the class of
     /// the pool that holds too few, as a take that finds it full is ([`Self::counted`]).
     fn admit(&mut self, asked: &Held) -> Result<(), OpenRefusal> {
-        let short = HELD_ROWS.iter().zip(asked.0).find_map(|(row, count)| {
-            (row.pool < POOLS && count > self.table.capacity(row.pool))
-                .then(|| (row.pool, self.table.size(row.pool)))
-        });
-        let Some((pool, size)) = short else {
+        let short = self.held_past(asked).next();
+        let Some((row, ..)) = short else {
             return Ok(());
         };
+        let (pool, size) = (row.pool, self.table.size(row.pool));
         self.counted(Some(pool), size, None);
         Err(OpenRefusal::PastCounts)
     }
@@ -1319,6 +1331,26 @@ fn take_slot(kind: Kind, size: usize) -> Option<NonNull<u8>> {
 /// open makes no allocation for the pools but the region's own when it reserves the first.
 pub(crate) fn admit_open(held: &Held) -> Result<(), OpenRefusal> {
     RESERVED.with(|reserved| reserved.admit_open(held))
+}
+
+/// Hand `past` each held value `held` states more of than the pools hold, by its id, with the count
+/// stated and the slots of its pool: what [`admit_open`] refuses an open for, every one of them.
+/// None where no region can be reserved, which refuses every object.
+#[cfg(feature = "config-plan")]
+pub(crate) fn each_held_past(held: &Held, mut past: impl FnMut(&'static str, usize, usize)) {
+    RESERVED.with(|reserved| {
+        if let Some(pools) = reserved.region() {
+            for (row, stated, slots) in pools.held_past(held) {
+                past(row.id, stated, slots);
+            }
+        }
+    });
+}
+
+/// The bytes of the pools, reserved here when none are; 0 when none can be.
+#[cfg(feature = "config-plan")]
+pub(crate) fn reserved_bytes() -> usize {
+    RESERVED.with(|reserved| reserved.region().map_or(0, |pools| pools.table.bytes()))
 }
 
 /// The counts of the build's pools: [`counts_of`] the limits the library opens a session under

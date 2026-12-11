@@ -1,0 +1,10 @@
+summary = '''
+What an open of a config takes, asked before it (the config-plan capability):
+`zext_config_get_plan` answers the block `z_open` would ask for the config's session, the region of
+the program's memory that would hold it, the bytes of the process's object pools, and each limit
+that refuses the open, with what was stated and what is held (`zext_config_plan_t`,
+`zext_limit_violation_t`). It runs the open's own path as far as the session's memory, so nothing
+is opened, bound, joined or dialled, and the config is left as it was.
+'''
+change = "addition"
+adds = ["config-plan"]

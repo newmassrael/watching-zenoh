@@ -914,6 +914,67 @@ ZEXT_API z_result_t ZEXT_CALL zext_scout_in(z_moved_config_t *config,
                                             void *storage, size_t len);
 #endif /* ZEXT_FEATURE_SCOUT_STORAGE */
 
+/* ================================================ what an open of a config takes
+ *
+ * z_open takes the memory of its session in one block, laid out by its config
+ * and the limits of the build. zext_config_get_plan states that block, and
+ * each limit that refuses the open, before anything is opened: the library
+ * runs the open's own path as far as the block and no further, so the plan is
+ * the open's answer and not a second reckoning of it. Present only in a build
+ * with the config-plan capability.
+ *
+ * In a build whose tables take their memory at their first row (the
+ * tables-on-use form) the block is what the open takes, and the tables take
+ * their own as they are first written. What a program lends apart from a
+ * session is stated by the door of each: zext_object_pool_storage_size,
+ * zext_history_storage_size, zext_scout_storage_size and their like.
+ *
+ * Since revision @abi-revision(config-plan). */
+
+/* The violations a plan holds the words of, and the bytes of a limit's id. */
+#define ZEXT_CONFIG_PLAN_VIOLATIONS ((size_t)10)
+#define ZEXT_LIMIT_ID_BYTES ((size_t)48)
+
+/* A limit that refuses the open of a config. */
+typedef struct zext_limit_violation_t {
+  char limit[ZEXT_LIMIT_ID_BYTES]; /* its id, MAX_FACES or the like, and NUL */
+  size_t stated;                   /* what the config states */
+  size_t bound;                    /* the most that is held */
+} zext_limit_violation_t;
+
+/* What an open of a config takes, written by zext_config_get_plan. */
+typedef struct zext_config_plan_t {
+  size_t struct_size;       /* sizeof this struct, set by the program */
+  size_t session_bytes;     /* the block the open asks for its session; 0 where
+                               a limit refuses it one */
+  size_t session_align;     /* the alignment it asks the block on */
+  size_t region_bytes;      /* the len of a region that holds the session
+                               (zext_config_set_session_region), head
+                               included; 0 in a build without the
+                               object-pool-region capability */
+  size_t region_align;      /* the alignment of the region's base that len is
+                               enough for */
+  size_t object_pool_bytes; /* what the pools of the library's objects take,
+                               as they stand reserved */
+  size_t violations;        /* the limits that refuse the open; the first
+                               ZEXT_CONFIG_PLAN_VIOLATIONS of them below */
+  zext_limit_violation_t violation[ZEXT_CONFIG_PLAN_VIOLATIONS];
+} zext_config_plan_t;
+
+/* What an open of config takes of the program's memory, and each limit that
+ * refuses it, in out. The config is read as z_open reads it, and is neither
+ * consumed nor changed; nothing is opened, bound, joined or dialled, and a
+ * region the config names is left as it is. Z_OK with the plan, also where a
+ * limit refuses the open (violations is then not 0); ZEXT_ERR_NULL for a NULL
+ * argument; Z_EINVAL for a struct_size short of the struct; the code z_open
+ * answers for a config it refuses for anything else. A refusal writes
+ * nothing. Requires: the config-plan capability. Since revision
+ * @abi-revision(config-plan). */
+#if defined(ZEXT_FEATURE_CONFIG_PLAN) && ZEXT_FEATURE_CONFIG_PLAN == 1
+ZEXT_API z_result_t ZEXT_CALL zext_config_get_plan(
+    const z_loaned_config_t *config, zext_config_plan_t *out);
+#endif
+
 /* ================================================ pointer types of the functions */
 
 typedef z_result_t (ZEXT_CALL *zext_pfn_object_pool_storage_size_t)(
@@ -1026,6 +1087,8 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_session_region_t)(
 typedef z_result_t (ZEXT_CALL *zext_pfn_session_region_get_state_t)(
     const void *base, zext_session_region_state_t *out);
 
+typedef z_result_t (ZEXT_CALL *zext_pfn_config_get_plan_t)(
+    const z_loaned_config_t *config, zext_config_plan_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_scout_storage_size_t)(
     const z_loaned_config_t *config, size_t *out);
 
