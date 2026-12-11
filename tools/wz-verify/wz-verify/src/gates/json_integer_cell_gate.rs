@@ -78,6 +78,7 @@ const RULE_REVISION: &[(&str, u32)] = &[
     ("transport_layout", 1),
     ("session_table", 1),
     ("field_values", 2),
+    ("transfers", 1),
 ];
 
 /// One cell a writer sends through the door, and the phrases that must name it.
@@ -133,6 +134,8 @@ const E2E_BLOCK_FACTS_HEADER: &str =
 const SEQUENCE_PARTS_HEADER: &str =
     "the `unfilled`, `pending` and `untracked` of the summary's `sequence` group";
 const SEQUENCE_PARTS_ROW: &str = "`unfilled`, `pending` and `untracked` take the integer rule";
+
+const TRANSFERS_HEADER: &str = "the `id`, `receiver`, `target` and `longest_silence_ns` of a `transfers` row, the `time_ns` of its places and the `value` of its `roles`";
 
 /// (file, enclosing fn) -> the cells that function writes through a door, one per call.
 const CELLS: &[(&str, &str, &[Cell])] = &[
@@ -397,6 +400,29 @@ const CELLS: &[(&str, &str, &[Cell])] = &[
         "push_instant",
         &[
             Cell::new("session_table", "a row's first_seen_ts_ns and last_seen_ts_ns", "the `first_seen_ts_ns` and `last_seen_ts_ns` of a `session_table` row", "`first_seen_ts_ns` and `last_seen_ts_ns` are nanoseconds since 1970"),
+        ],
+    ),
+    (
+        "crates/wz-capture/src/transfers_json.rs",
+        "at",
+        &[
+            Cell::new("transfers", "a place's time_ns", TRANSFERS_HEADER, "`time_ns`"),
+        ],
+    ),
+    (
+        "crates/wz-capture/src/transfers_json.rs",
+        "made",
+        &[
+            Cell::new("transfers", "a joined message's target", TRANSFERS_HEADER, "`target`"),
+        ],
+    ),
+    (
+        "crates/wz-capture/src/transfers_json.rs",
+        "push_row",
+        &[
+            Cell::new("transfers", "a row's id", TRANSFERS_HEADER, "`id`"),
+            Cell::new("transfers", "a receiver's number", TRANSFERS_HEADER, "`receiver`"),
+            Cell::new("transfers", "a row's longest_silence_ns", TRANSFERS_HEADER, "`longest_silence_ns`"),
         ],
     ),
     (
@@ -1139,9 +1165,9 @@ mod tests {
     #[test]
     fn json_integer_cell_table_holds_every_cell_once_per_call() {
         let cells: usize = CELLS.iter().map(|(_, _, c)| c.len()).sum();
-        assert_eq!(CELLS.len(), 35);
-        assert_eq!(cells, 60);
-        assert_eq!(table().len(), 35);
+        assert_eq!(CELLS.len(), 38);
+        assert_eq!(cells, 65);
+        assert_eq!(table().len(), 38);
         for (_, _, group) in CELLS {
             for c in group.iter() {
                 assert!(

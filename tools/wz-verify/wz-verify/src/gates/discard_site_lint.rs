@@ -87,14 +87,34 @@ pub const ALLOWED: &[(&str, &str, &str)] = &[
         "A flow leaving the flow table takes its revision stamps with it (round 4874): the stamps say when that row was born and last changed, and the row itself leaves beside them as the `Exiting` its caller must retire. The stamps are bookkeeping of the row, not evidence read from a capture.",
     ),
     (
-        "wz-capture/session_table_json.rs",
+        "wz-capture/moved_rows.rs",
         "let held = match self.rows.remove(identity) {",
-        "The session-table since-memory moves each row it held into the table of the rows now written (round 4874): a row still written is inserted again under the same name, and a held row no longer written is pushed to `gone` with a change sequence, which the since document reports. Nothing held leaves without one of the two.",
+        "The since-memory of a table (the session table's and the transfers') moves each row it held into the table of the rows now written (round 4874): a row still written is inserted again under the same name, and a held row no longer written is pushed to `gone` with a change sequence, which the since document reports. Nothing held leaves without one of the two.",
     ),
     (
-        "wz-capture/session_table_json.rs",
+        "wz-capture/moved_rows.rs",
         "self.gone.retain(|went| {",
-        "The session-table since-memory lets go of a gone row once a consumer at a cursor past its change sequence has been told of it, or once the whole table is written (round 4874); `horizon` advances to every sequence let go, so a cursor below it is answered with the whole table.",
+        "The since-memory of a table lets go of a gone row once a consumer at a cursor past its change sequence has been told of it, or once the whole table is written (round 4874); `horizon` advances to every sequence let go, so a cursor below it is answered with the whole table.",
+    ),
+    (
+        "wz-capture/transfer_ledger.rs",
+        "let _ = self.kept.remove(&number);",
+        "The transfer ledger keeps a bounded number of transfers and lets go of the one least lately heard of: the next line counts it in `let_go`, which the transfers document states, and the messages themselves stay on their rows.",
+    ),
+    (
+        "wz-capture/transfer_ledger.rs",
+        "let _ = self.current.remove(&key);",
+        "The name of the transfer in the entry above, let go with it so a later message of that id begins another; the pieces it had not joined are ended beside the removal and reported as `ended_transfers`.",
+    ),
+    (
+        "wz-capture/transfer_ledger.rs",
+        "let number = self.current.remove(&key)?;",
+        "A transfer offered anew under its id gives up the name only: the transfer stays in the ledger, marked superseded, and is a row of the transfers document.",
+    ),
+    (
+        "wz-capture/transfer_ledger.rs",
+        "taken.ended.splice(0..0, told.taken.ended.drain(..));",
+        "The transfers a message ended, moved into the list its verdict reports, before the ones joining it ended. Nothing is dropped.",
     ),
     (
         "wz-capture/heads_tests.rs",
@@ -896,7 +916,7 @@ mod tests {
 
     #[test]
     fn discard_site_lint_allowed_list_is_well_formed() {
-        assert_eq!(ALLOWED.len(), 114);
+        assert_eq!(ALLOWED.len(), 118);
         assert!(ALLOWED
             .iter()
             .all(|(f, l, r)| !f.is_empty() && !l.is_empty() && !r.is_empty()));

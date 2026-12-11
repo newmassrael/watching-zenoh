@@ -1364,7 +1364,8 @@
  * `sn_mask` are rings that can pass the line, and one writer serves both
  * entries); to every integer of a `segment` block (keys that exist from field
  * document 59 and take the rule from their first appearance: a header field of
- * a declared segment profile is up to eight bytes wide); to the `expected_sn`
+ * a declared segment profile is up to eight bytes wide) and of a
+ * `transfer_message` block (from field document 100, likewise); to the `expected_sn`
  * and `received_sn` of a row's `chain` (keys that exist from field document 62
  * and take the rule from their first appearance: a sequence number is as wide
  * as the session's ring); to the `first_sn`, `last_sn` and `keyexpr_id` of a
@@ -1389,13 +1390,14 @@
  * value `keyexpr_id` is);
  * to every integer of a
  * record's `segment` in the values document (that document takes the rule from
- * its revision 2, where the key arrives: the same header fields); and to
+ * its revision 2, where the key arrives: the same header fields); to
+ * the `id`, `receiver`, `target` and `longest_silence_ns` of a `transfers`
+ * row, the `time_ns` of its places and the `value` of its `roles`; and to
  * `oldest_ts_ns` in the retention document. It does NOT apply to counts,
  * offsets, sizes and millisecond spans this library measures: those count
  * things the host holds, and stay bare numbers. Revisions: fields 23, census
  * 16, summary 5, retention 2, e2e_wrap 1, e2e_open 1, transport_build 1,
- * transport_layout 1, session_table 1, field_values 2, transfers 1 (its `id`,
- * `receiver`, `target`, `value`, `time_ns` and `longest_silence_ns`).
+ * transport_layout 1, session_table 1, field_values 2, transfers 1.
  * The gap total saturates at the top of `u64` instead of wrapping.
  *
  * @values fields carried_state
