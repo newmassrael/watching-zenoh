@@ -387,12 +387,12 @@ id = "rem-P3"
 title = "the send place the link's ring: one record of the open batch"
 design = "docs/design/sessions-remainder.md"
 section = "4"
-status = "not-started"
+status = "folded"
+into = ["ltx-R2"]
 families = ["publish-tx", "links"]
 cases = ["*"]
 owner = "sized-gap2-1211"
 estimate = [2000, 3000]
-after = ["ltx-S5"]
 
 [[step]]
 id = "rem-P4"
@@ -1207,6 +1207,67 @@ cases = ["*"]
 owner = "sized-gap2-1211"
 
 [[step]]
+id = "ltx-R1"
+title = "the ring's contract on the link driver, its defaults over the slot lend"
+design = "docs/design/link-tx-ring.md"
+section = "4.2"
+status = "branch"
+branch = "sized-ring-1211"
+families = ["publish-tx", "links"]
+cases = ["*"]
+owner = "sized-gap2-1211"
+estimate = [0, 0]
+after = ["ltx-S5"]
+
+[[step]]
+id = "ltx-R2"
+title = "the send place over the link's one record, its lender and lease gone"
+design = "docs/design/link-tx-ring.md"
+section = "4.2"
+status = "not-started"
+families = ["publish-tx", "links"]
+cases = ["*"]
+owner = "sized-gap2-1211"
+estimate = [1000, 2000]
+after = ["ltx-R1"]
+
+[[step]]
+id = "ltx-R3"
+title = "the cooperative links answer the ring's contract from their ring"
+design = "docs/design/link-tx-ring.md"
+section = "4.2"
+status = "not-started"
+families = ["publish-tx", "links"]
+cases = ["*"]
+owner = "sized-gap2-1211"
+estimate = [400, 900]
+after = ["ltx-R2"]
+
+[[step]]
+id = "ltx-R4"
+title = "the lent transport messages written through the ring"
+design = "docs/design/link-tx-ring.md"
+section = "4.2"
+status = "not-started"
+families = ["publish-tx", "links"]
+cases = ["*"]
+owner = "sized-gap2-1211"
+estimate = [300, 600]
+after = ["ltx-R3"]
+
+[[step]]
+id = "ltx-R5"
+title = "one thread on one link waits in place, the kept chain behind a feature"
+design = "docs/design/link-tx-ring.md"
+section = "4.2"
+status = "not-started"
+families = ["publish-tx", "links"]
+cases = ["*"]
+owner = "sized-gap2-1211"
+estimate = [600, 1000]
+after = ["ltx-R4"]
+
+[[step]]
 id = "ltx-S5r"
 title = "the ring's contract renamed and the slot lend's selector folded"
 design = "docs/design/link-tx-ring.md"
@@ -1215,7 +1276,7 @@ status = "not-started"
 families = ["publish-tx", "links"]
 cases = ["*"]
 owner = "sized-gap2-1211"
-after = ["tokio-T9", "ltx-S5"]
+after = ["tokio-T9", "ltx-R5"]
 
 [[step]]
 id = "tokio-T9"

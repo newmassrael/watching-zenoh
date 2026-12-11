@@ -24,6 +24,7 @@ use crate::text_out::FixedText;
 use crate::text_out::TextOut;
 
 use crate::reliability::Reliability;
+use sce_forge_runtime::codec::CodecError;
 
 // The `ActionsHandle` GAT below references `SessionLinkActions`, which lives
 // behind the same gate as the action bundle itself (lib.rs: a heap or a slot
@@ -1664,6 +1665,81 @@ pub trait BoxedLinkDriver {
         let _ = on;
         false
     }
+
+    /// Reserve the link's next record for a batch of up to `want` bytes on `priority`, its room
+    /// waited for as `wait` says: the answer to the room, and the record where that is
+    /// [`LinkRoom::Free`] and the link has one to lend. The record is the send place's until it is
+    /// passed to exactly one of [`Self::ring_commit`] or [`Self::ring_abort`], and its bytes are
+    /// reached through [`Self::ring_write`] under a hold of the link at each write, so the place
+    /// keeps no address of them past a call (`docs/design/link-tx-ring.md` section 4.2).
+    ///
+    /// The default is [`Self::wait_for_room_lent`] and then [`Self::tx_lend`], a slot lent with
+    /// an answer other than `Free` handed back: a driver that lends slots, or forwards them to
+    /// one it wraps, reserves through this unchanged.
+    fn ring_reserve(
+        &self,
+        want: usize,
+        reliability: Reliability,
+        priority: crate::qos::Priority,
+        wait: RoomWait,
+    ) -> (RoomAnswer, Option<RingRecord>) {
+        let (answer, lent) = self.wait_for_room_lent(reliability, priority, wait);
+        if answer.room != LinkRoom::Free {
+            if let Some(lent) = lent {
+                self.tx_slot_abort(lent.grant.slot);
+            }
+            return (answer, None);
+        }
+        let lent = lent.or_else(|| self.tx_lend(want, priority));
+        (answer, lent.map(RingRecord::of))
+    }
+
+    /// Run `write` on the bytes of `record` from `at` to its end, the link's headroom not among
+    /// them, and answer what it wrote; [`CodecError::BufferOverflow`] where `at` lies past the
+    /// record. The bytes are the record's as the link lent it with its room
+    /// ([`Self::ring_reserve`]).
+    ///
+    /// The default writes the memory the record was lent with.
+    fn ring_write(
+        &self,
+        record: &RingRecord,
+        at: usize,
+        write: &mut dyn FnMut(&mut [u8]) -> Result<usize, CodecError>,
+    ) -> Result<usize, CodecError> {
+        let lent = record.lent;
+        let Some(room) = lent.len.checked_sub(lent.grant.headroom) else {
+            return Err(CodecError::BufferOverflow);
+        };
+        // SAFETY: `record` was lent by this driver with its memory and neither committed nor
+        // aborted since (both take it by value), so the memory is the send place's alone, as a
+        // lent slot's is until it is sent or aborted (`Self::tx_lend`); the headroom lies in it,
+        // and the slice ends with this call.
+        let bytes =
+            unsafe { core::slice::from_raw_parts_mut(lent.base.add(lent.grant.headroom), room) };
+        write(bytes.get_mut(at..).ok_or(CodecError::BufferOverflow)?)
+    }
+
+    /// Hand the link the first `len` bytes written in `record` ([`Self::ring_write`]), the
+    /// record the link's from this call on. The outcome is [`Self::tx_slot_send`]'s.
+    ///
+    /// The default sends the slot the record was lent as, from its headroom.
+    fn ring_commit(
+        &self,
+        record: RingRecord,
+        len: usize,
+        reliability: Reliability,
+        priority: crate::qos::Priority,
+    ) -> LinkSendOutcome {
+        let grant = record.lent.grant;
+        self.tx_slot_send(grant.slot, grant.headroom, len, reliability, priority)
+    }
+
+    /// Give `record` back unwritten: the batch was let go, or the session is unwinding.
+    ///
+    /// The default aborts the slot the record was lent as.
+    fn ring_abort(&self, record: RingRecord) {
+        self.tx_slot_abort(record.lent.grant.slot);
+    }
 }
 
 /// The name of one outbound slot a link lent: the `slot_id` of ARCHITECTURE
@@ -1707,6 +1783,32 @@ impl TxLent {
             return None;
         }
         Some(Self { grant, base, len })
+    }
+}
+
+/// The record a link reserved for its session's send place with its room
+/// ([`BoxedLinkDriver::ring_reserve`]): what the place hands back to write in it, commit it or
+/// give it back. It names the slot the link lent the record as; a driver that keeps its one record
+/// itself reads nothing else of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RingRecord {
+    lent: TxLent,
+}
+
+impl RingRecord {
+    /// The record `lent` is, as a driver that lends slots reserves it.
+    pub const fn of(lent: TxLent) -> Self {
+        Self { lent }
+    }
+
+    /// The slot the record was lent as.
+    pub const fn lent(&self) -> TxLent {
+        self.lent
+    }
+
+    /// The bytes a batch may take in the record: its length past the link's headroom.
+    pub const fn room(&self) -> usize {
+        self.lent.len.saturating_sub(self.lent.grant.headroom)
     }
 }
 
@@ -4417,5 +4519,171 @@ mod tests {
             1,
             "given back once, on drop"
         );
+    }
+
+    /// A link that lends one slot of sixteen bytes, two of them its headroom, and answers its
+    /// room as it is told: what the ring contract's defaults are read against.
+    struct OneSlot {
+        memory: core::cell::UnsafeCell<[u8; 16]>,
+        room: core::cell::Cell<LinkRoom>,
+        /// Lend the slot with the room's answer, as a pool's link does.
+        lends_with_room: bool,
+        sent: core::cell::Cell<Option<(u32, usize, usize)>>,
+        aborted: core::cell::Cell<u32>,
+    }
+
+    impl OneSlot {
+        fn new(room: LinkRoom, lends_with_room: bool) -> Self {
+            Self {
+                memory: core::cell::UnsafeCell::new([0; 16]),
+                room: core::cell::Cell::new(room),
+                lends_with_room,
+                sent: core::cell::Cell::new(None),
+                aborted: core::cell::Cell::new(0),
+            }
+        }
+
+        fn slot(&self) -> TxLent {
+            TxLent {
+                grant: TxSlotGrant {
+                    slot: TxSlot(7),
+                    headroom: 2,
+                },
+                base: self.memory.get().cast(),
+                len: 16,
+            }
+        }
+
+        fn bytes(&self) -> [u8; 16] {
+            // SAFETY: read after every write the test made through the record has returned.
+            unsafe { *self.memory.get() }
+        }
+    }
+
+    impl BoxedLinkDriver for OneSlot {
+        fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            LinkSendOutcome::Sent
+        }
+        fn open_blocking(&self) {}
+        fn close_blocking(&self) {}
+        fn wait_for_room_lent(
+            &self,
+            _class: Reliability,
+            _priority: crate::qos::Priority,
+            _wait: RoomWait,
+        ) -> (RoomAnswer, Option<TxLent>) {
+            let lent = self.lends_with_room.then(|| self.slot());
+            (RoomAnswer::at_once(self.room.get()), lent)
+        }
+        fn tx_lend(&self, _want: usize, _priority: crate::qos::Priority) -> Option<TxLent> {
+            Some(self.slot())
+        }
+        fn tx_slot_send(
+            &self,
+            slot: TxSlot,
+            start: usize,
+            len: usize,
+            _reliability: Reliability,
+            _priority: crate::qos::Priority,
+        ) -> LinkSendOutcome {
+            self.sent.set(Some((slot.0, start, len)));
+            LinkSendOutcome::Sent
+        }
+        fn tx_slot_abort(&self, slot: TxSlot) {
+            assert_eq!(slot, TxSlot(7));
+            self.aborted.set(self.aborted.get() + 1);
+        }
+    }
+
+    const NO_WAIT: RoomWait = RoomWait::Block { wait_us: 0 };
+
+    /// A batch's write of `bytes` at the front of what it is given.
+    fn put(bytes: &'static [u8]) -> impl FnMut(&mut [u8]) -> Result<usize, CodecError> {
+        move |room| {
+            room.get_mut(..bytes.len())
+                .ok_or(CodecError::BufferOverflow)?
+                .copy_from_slice(bytes);
+            Ok(bytes.len())
+        }
+    }
+
+    /// A link with room reserves its record, which a batch writes past the link's headroom from
+    /// where the last write ended, and hands over from that headroom the bytes written. Turned red
+    /// by a `ring_write` that writes the headroom, measures `at` from the slot's first byte, or
+    /// lets a write start past the record, and by a `ring_commit` that sends from the slot's
+    /// first byte.
+    #[test]
+    fn a_ring_record_is_written_past_the_links_headroom_and_handed_over_from_it() {
+        let link = OneSlot::new(LinkRoom::Free, false);
+        let (answer, record) = link.ring_reserve(
+            14,
+            Reliability::Reliable,
+            crate::qos::Priority::DEFAULT,
+            NO_WAIT,
+        );
+        assert_eq!(answer.room, LinkRoom::Free);
+        let record = record.expect("a link with room lends its record");
+        assert_eq!(record.room(), 14);
+        assert_eq!(link.ring_write(&record, 0, &mut put(&[1, 2, 3])), Ok(3));
+        assert_eq!(link.ring_write(&record, 3, &mut put(&[4])), Ok(1));
+        let mut seen = 0;
+        assert_eq!(
+            link.ring_write(&record, 14, &mut |room: &mut [u8]| {
+                seen = room.len();
+                Ok(0)
+            }),
+            Ok(0),
+            "the record's end, nothing left of it"
+        );
+        assert_eq!(seen, 0);
+        assert_eq!(
+            link.ring_write(&record, 15, &mut put(&[9])),
+            Err(CodecError::BufferOverflow),
+            "past the record"
+        );
+        assert_eq!(link.bytes()[..7], [0, 0, 1, 2, 3, 4, 0]);
+        let outcome = link.ring_commit(
+            record,
+            4,
+            Reliability::Reliable,
+            crate::qos::Priority::DEFAULT,
+        );
+        assert_eq!(outcome, LinkSendOutcome::Sent);
+        assert_eq!(link.sent.get(), Some((7, 2, 4)));
+        assert_eq!(link.aborted.get(), 0);
+    }
+
+    /// A link with no room reserves nothing, and a slot it lent with that answer goes back to it;
+    /// a record given back is aborted once. Turned red by a `ring_reserve` that keeps the slot a
+    /// congested answer came with, or lends one where the link has no room.
+    #[test]
+    fn a_link_with_no_room_reserves_nothing_and_keeps_no_slot() {
+        for lends_with_room in [false, true] {
+            let link = OneSlot::new(LinkRoom::Congested, lends_with_room);
+            let (answer, record) = link.ring_reserve(
+                14,
+                Reliability::Reliable,
+                crate::qos::Priority::DEFAULT,
+                NO_WAIT,
+            );
+            assert_eq!((answer.room, record), (LinkRoom::Congested, None));
+            assert_eq!(link.aborted.get(), u32::from(lends_with_room));
+        }
+        let link = OneSlot::new(LinkRoom::Free, true);
+        let (_, record) = link.ring_reserve(
+            14,
+            Reliability::Reliable,
+            crate::qos::Priority::DEFAULT,
+            NO_WAIT,
+        );
+        let record = record.expect("lent with the room");
+        assert_eq!(
+            record.lent(),
+            link.slot(),
+            "the slot lent with the room, none other"
+        );
+        link.ring_abort(record);
+        assert_eq!(link.aborted.get(), 1);
+        assert_eq!(link.sent.get(), None);
     }
 }

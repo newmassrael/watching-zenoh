@@ -145,10 +145,43 @@ line for a KeepAlive, and a Close is not written to a stream that takes nothing.
 | sub-step | change | red test first |
 |---|---|---|
 | S5a | the ring of a build whose links hold one batch and whose session sends on one conduit (`wz_one_record`: lend-only, no QoS conduits, no pipeline, no slot) keeps one record and no book: free, the writer's, or the reader's with its part taken | `tx_ring::one`: the record is reserved again only once the reader took the whole of it (red if `place` answers while it is held, or a part taken gives it back) |
-| S5b | the place's batch is the ring's record: `TxLease`, `OpenSlot`, `LinkLend`'s claim and slot, and `transport_tx`'s `LentRecord` by which a lent slot finds its link again go where there is one record; a batch's bytes are reached through the wire at each call (`BatchLend::bytes_on`) | the S2 tests carried to the link place: `next_sn` unchanged by a push the ring had no room for (red if the number is minted before the reservation); a commit never refused after `Pushed` |
-| S5c | where one thread runs one link, the send waits for room in place, so no chain is kept: `KeptChain`, `MessageDigest`, `resume_chain` and the passes' retry go | a chain goes on within its wait once its link has room (`tests::tx_expiry`) |
-| S5d | `tx_lend` / `tx_slot_send` / `tx_slot_abort` named `ring_reserve` / `ring_commit` / `ring_abort` (`tx_reserve` is taken by a slot kept back for a conduit, `link.rs`), after `tokio-T9` | none: a rename |
+| S5b, S5c | replaced by section 4.2: the send place rewritten over the one record, the in-place wait its R5 | |
+| S5d | `tx_lend` / `tx_slot_send` / `tx_slot_abort` and the grants deleted, the ring's contract (`ring_reserve` / `ring_write` / `ring_commit` / `ring_abort`, section 4.2) the one each link answers (`tx_reserve` is another thing, a slot kept back for a conduit, `link.rs`), after `tokio-T9` | none: a deletion; the ring tests carry over |
 | S5e | the `transport-tx-lend` / `tx-lend-only` selector's sites folded into the one ring path, the selector's features deleted, lwIP on the ring, after `tokio-T9` | a build that names the old features is refused by Cargo; the lwIP send over a span (red if the span is copied into a lent slot) |
+
+### 4.2 The send place on the link's one record (2026-12-11)
+
+zenoh-pico's send is one write buffer per transport under one lock (`vendor/zenoh-pico/src/transport/common/tx.c`):
+a message is written behind the open frame, the batch is sent and the message written again where it
+does not fit, and a message past the batch is sent as fragments, each written into the buffer and sent
+before the next. wz's place does the same work over a lender, a wire, a lent slot with its raw lease and
+the records by which a lent slot finds its link again: the 8.3 KB of send bodies read off the client's
+image in section 4.1 against pico's few hundred bytes. The large gap is a structure, so the structure is
+replaced and not dieted (owner, "큰 격차는 구조 교체").
+
+The place of a build of one record (`wz_one_record`, which also leaves out `transport-multilink` from
+R2 on, so a conduit's link is the session's own for the session's life) keeps the open frame's head,
+the batch's length and its message count, and nothing of the bytes: the batch is the link's one record,
+reserved with its room (`ring_reserve`), written through the link under a hold of it at each write
+(`ring_write`), handed over (`ring_commit`) or given back (`ring_abort`). What wz keeps that pico does
+not: no heap (a chain's fragments are encoded again window by window, `FragmentBody::Encoded`, where pico
+copies the message into a growing buffer), each message's deadline (`PushDeadline`: the drop and close
+waits, the no-progress window), no wait inside a callback, no wait under a lock another thread waits on,
+and no copy of a frame between the encoder and the link.
+
+| step | change | crates | red test first |
+|---|---|---|---|
+| R1 | the ring's contract on `BoxedLinkDriver`: `ring_reserve`, `ring_write`, `ring_commit`, `ring_abort`, and `RingRecord`; defaults over the slot lend, so every driver answers it | wz-session-core | a record is written past the link's headroom and handed over from it (red if a write measures from the slot's first byte or starts past the record); a link with no room reserves nothing and keeps no slot |
+| R2 | `RingPlace`: push, join, overflow, chain, window and settle over the contract, the place of `TxRoute::write` in that form; `TxLease`, `OpenSlot`, `LinkLend`'s claim and slot, `LentRecord` and `IoOf` out of it | wz-session-core | `next_sn` unchanged by a push refused for room; a message joins the open frame; a batch that overflows leaves before the message; fragments numbered on; a chain cut for room ends with no stop fragment (pico preset); a droppable message answered `Congested`, a blocking one `ChainExpired` |
+| R3 | the cooperative stream and datagram links answer the contract from their ring (today's `lend_in` and `hand_over` split), their slot lend left out of that form | wz-runtime-coop | a short write keeps one tail, and the next reservation waits behind it |
+| R4 | the lent writes of transport messages (`send_lent_on`: KeepAlive, Close, the handshake) through `ring_write`, `TxLease` and `OpenSlot` gone from that form | wz-session-core | a KeepAlive behind an owed tail is answered as sent and written nowhere |
+| R5 | where one thread runs one link, `ring_reserve` waits in place up to the message's deadline (the link's `write_owed` and `wait_writable`), the engine sends as `RoomAsk::Waits`, and the kept chain (`KeptChain`, `message_digest`) goes behind a session-core feature the engine's `threads`, `listen` and `group` turn on; the lease bound and the callback's no-wait move to the session's deadline and `RoomAsk::Tries` | wz-session-core, wz-runtime-coop, wz-capi-coop | a chain goes on within its wait once its link has room (`tests::tx_expiry`); a send inside a callback waits for nothing |
+
+Estimate, read off the client's image before S5a (2026-12-11): the bodies R2 to R4 replace hold about
+8.3 KB (`TxRoute::write` 3,181, `PlaceState::chain_from` 1,522, `send_lent_on` 602, the place's lender
+and wire 709, `send_batch` and its neighbours 430, the lend path 405, the links' side about 1,300), to
+3.5 to 5 KB after: -2,000 to -3,500 B in the cell without std, R5 -600 to -1,000 more. The register's
+`ltx-R1` to `ltx-R5` hold these steps; `rem-P3` is folded into `ltx-R2`.
 
 ## 5. Open questions
 
