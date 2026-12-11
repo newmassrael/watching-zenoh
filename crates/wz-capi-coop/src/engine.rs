@@ -12703,8 +12703,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             return;
         }
         // Where the tables keep what each face was told, every face is owed the ask from here on.
-        let places = self.faces.places();
-        tables_mut(&mut self.app).tell_again(DeclaredRow::of(handle), places);
+        tables_mut(&mut self.app).tell_again(DeclaredRow::of(handle));
         self.announce(DeclaredRow::of(handle), None, legs);
     }
 

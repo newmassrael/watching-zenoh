@@ -703,7 +703,7 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// The faces [`Self::owes_changes`] holds for, found among the faces the tables mark as owed
     /// (`SessionTables::next_owing_face`) alone: a face is marked as the declarations change, as
     /// its link comes up, and while its replay owes a turn or its end, so no other face can owe.
-    /// The mark of a place that holds no face is taken off on the way.
+    /// The mark of a place that holds no face, or past the face table, is taken off on the way.
     #[cfg(not(wz_told_at_once))]
     fn owing_changes(&mut self) -> super::ToldFaces;
 }
@@ -801,8 +801,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.engine.speaks_on_faces() {
             return;
         }
-        let places = self.faces.places();
-        super::tables_mut(&mut self.app).owe_declared(declared, places);
+        super::tables_mut(&mut self.app).owe_declared(declared);
     }
 
     fn tell_groups_declared(
@@ -846,8 +845,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // Every face is owed it again, written by the one writer of what a face is owed: the faces
         // it will reach are counted.
-        let places = self.faces.places();
-        super::tables_mut(&mut self.app).tell_again(declared, places);
+        super::tables_mut(&mut self.app).tell_again(declared);
         let links = super::tables(&self.app).links_of(declared);
         self.faces
             .placed()
@@ -1194,6 +1192,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut from = 0;
         while let Some(at) = super::tables(&self.app).next_owing_face(from) {
             if at >= places {
+                // Past the face table, as past a place that holds no face, none is owed: the
+                // marks there are taken off at once, so that no face may be owed anything once
+                // the faces there are told everything.
+                super::tables_mut(&mut self.app).owes_nothing_from(at);
                 break;
             }
             from = at.saturating_add(1);

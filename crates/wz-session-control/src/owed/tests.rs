@@ -46,7 +46,7 @@ type Tables = SessionTables<Kept, Static>;
 const LINK: FaceLink = FaceLink::UNNAMED;
 
 /// Tables of the build's bound, with a key expression and a subscriber named by it, each owed to
-/// the faces at places 0 and 1 as the engine marks a declaration it makes.
+/// every face as the engine marks a declaration it makes.
 fn tables() -> (Tables, DeclaredRow) {
     let mut tables = Tables::new();
     tables.limit_to(&TableRows {
@@ -65,12 +65,12 @@ fn tables() -> (Tables, DeclaredRow) {
         held_replies: 0,
     });
     let key = tables.declare_keyexpr("demo/k").expect("a key");
-    tables.owe_declared(DeclaredRow::of(key.handle), 2);
+    tables.owe_declared(DeclaredRow::of(key.handle));
     let sub = tables
         .declare_subscriber("demo/k/a", Locality::Any, KeyForm::default(), Quiet)
         .expect("a subscriber");
     let row = DeclaredRow::of(sub.handle);
-    tables.owe_declared(row, 2);
+    tables.owe_declared(row);
     (tables, row)
 }
 

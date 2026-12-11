@@ -50,13 +50,10 @@ type Tables = SessionTables<Kept, Built>;
 
 const LINK: FaceLink = FaceLink::UNNAMED;
 
-/// The faces the tests tell: the places below this one.
-const FACES: usize = 4;
-
-/// Mark the declaration `row` names owed to every face the tests tell, as the engine marks each
-/// declaration it makes.
+/// Mark the declaration `row` names owed to every face, as the engine marks each declaration it
+/// makes.
 fn owe(tables: &mut Tables, row: DeclaredRow) {
-    tables.owe_declared(row, FACES);
+    tables.owe_declared(row);
 }
 
 fn subscribe(tables: &mut Tables, key: &str) -> Declared<kind::Subscriber> {
@@ -221,7 +218,7 @@ fn the_rows_that_stand_are_walked_by_their_places() {
     ];
     let next = |from: &mut usize, wanted: &dyn Fn(ToldTable) -> bool| {
         tables
-            .next_declared::<Said<'_>>(from, LINK, |at| at, |table, _| wanted(table))
+            .next_declared::<Said<'_>>(from, LINK, |table, _| wanted(table))
             .map(|(row, _)| row)
     };
     let mut from = 0;
@@ -507,7 +504,7 @@ fn a_row_told_again_after_a_forget_is_let_go_by_the_next_forget() {
     let sub = subscribe(&mut tables, "demo/again");
     tell_all(&mut tables, 0);
     tables.forget_told(0);
-    tables.tell_again(sub_row(&sub), FACES);
+    tables.tell_again(sub_row(&sub));
     tell_all(&mut tables, 0);
     retract(&mut tables, &sub);
     assert_eq!(
@@ -951,7 +948,7 @@ fn a_declaration_held_told_is_owed_once_it_is_told_again() {
     tables.tell_faces(row, faces);
     assert_eq!(owed_to(&tables, 0), None);
     assert!(owed_to(&tables, 1).is_some(), "CONTROL");
-    tables.tell_again(row, FACES);
+    tables.tell_again(row);
     assert!(tables.owes_face(0));
     assert!(owed_to(&tables, 0).is_some());
 }
@@ -971,7 +968,7 @@ fn the_faces_marked_owed_are_stepped_through_lowest_first() {
             .handle,
     );
     assert_eq!(tables.next_owing_face(0), None, "a new table marks no face");
-    tables.owe_declared(row, 64);
+    tables.owe_declared(row);
     assert_eq!(tables.next_owing_face(0), Some(0), "CONTROL");
     tables.owes_nothing(0);
     tables.owes_nothing(1);
@@ -991,7 +988,7 @@ fn the_faces_marked_owed_are_stepped_through_lowest_first() {
             .expect("a row")
             .handle,
     );
-    untold.owe_declared(row, 64);
+    untold.owe_declared(row);
     untold.owe_face(1);
     assert_eq!(
         untold.next_owing_face(0),
@@ -1003,7 +1000,7 @@ fn the_faces_marked_owed_are_stepped_through_lowest_first() {
 /// A write of what a face is owed steps to the places marked owed: a row declared with no mark
 /// before the one marked is passed over until a forget of the face marks every place. The
 /// CONTROL is the marked row owed. Turned red by `owe_row` marking nothing, by a walk that does
-/// not step to the marked places (`skip` of `next_declared`), or by `forget` leaving the
+/// not start at the marked places (`owed_from` in `next_owed`), or by `forget` leaving the
 /// places unmarked.
 #[test]
 fn a_face_is_owed_the_rows_marked_owed_alone() {
@@ -1034,16 +1031,17 @@ fn a_face_is_owed_the_rows_marked_owed_alone() {
 }
 
 /// The rows marked owed are let go of once no face may be owed anything, and not before: a face
-/// told everything leaves them marked while another may be owed. The CONTROL is the mark kept
-/// while face 1 may be owed. Turned red by `settled` letting go of the marks while a face may be
-/// owed (face 1 is owed nothing), or keeping them once none may be.
+/// told everything leaves them marked while another may be owed. The places past the faces are
+/// owed nothing at once. The CONTROL is the mark kept while face 1 may be owed. Turned red by
+/// `settled` letting go of the marks while a face may be owed (face 1 is owed nothing), by
+/// `settled_from` clearing a place below the one it names, or by keeping the marks once none
+/// may be.
 #[test]
 fn the_rows_marked_owed_are_let_go_once_no_face_may_be_owed() {
     let mut tables: Tables = of_build();
     let sub = subscribe(&mut tables, "demo/marks");
-    for at in 2..FACES {
-        tables.owes_nothing(at);
-    }
+    tables.owes_nothing_from(2);
+    assert!(tables.owes_face(1) && !tables.owes_face(2) && !tables.owes_face(63));
     tell_all(&mut tables, 0);
     assert_ne!(tables.told.owed, RowPlaces::default(), "CONTROL");
     assert_eq!(owed_to(&tables, 1), Some(Owed::Declared(sub_row(&sub))));
@@ -1059,7 +1057,7 @@ fn the_rows_marked_owed_are_let_go_once_no_face_may_be_owed() {
 /// One write's walk reads on from where it handed the last declaration, and hands each row once;
 /// a retraction is handed to a walk that has handed no declaration. The CONTROL is the first
 /// row handed from the start. Turned red by a walk that starts again from the first row
-/// (`next_untold` not moving its place), or that hands a retraction after a declaration.
+/// (`next_owed` not moving `from`), or that hands a retraction after a declaration.
 #[test]
 fn a_write_reads_on_from_the_last_declaration_it_was_handed() {
     let mut tables: Tables = of_build();
@@ -1094,8 +1092,8 @@ fn a_write_reads_on_from_the_last_declaration_it_was_handed() {
     assert_eq!(next(&tables, &mut from), None);
 }
 
-/// The places below a count are the faces a declaration marks owed, as many as the words name.
-/// The CONTROL is no place below none. Turned red by a word's mask off by one place.
+/// The places below a count are the faces left owed past the face table, as many as the words
+/// name. The CONTROL is no place below none. Turned red by a word's mask off by one place.
 #[test]
 fn the_faces_below_a_count_are_its_places() {
     assert_eq!(FaceBits::<2>::below(0), FaceBits::NONE, "CONTROL");

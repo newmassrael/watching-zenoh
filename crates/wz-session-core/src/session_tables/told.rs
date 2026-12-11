@@ -19,7 +19,7 @@
 //! set of the faces that may be owed anything (`owes`), which a writer clears once it found a face
 //! owed nothing, and one set of the places that may hold a row owed (`owed`): a row's as it is
 //! declared or told again, every place as a face is forgotten, none once no face may be owed
-//! anything. A writer's walk of the rows steps from one of those places to the next.
+//! anything. A writer's walk of the rows starts each step at the next of those places.
 //!
 //! A build that keeps none of this (`Untold`) has a state of no bytes, and every read of it finds
 //! every face told nothing and owed nothing.
@@ -87,6 +87,13 @@ impl<const WORDS: usize> FaceBits<WORDS> {
                 .map_or(u64::MAX, |bit| bit.wrapping_sub(1));
         }
         Self(words)
+    }
+
+    /// Only the places of the set that are in `other` stay in it.
+    pub fn meet(&mut self, other: &Self) {
+        for (held, kept) in self.0.iter_mut().zip(other.0) {
+            *held &= kept;
+        }
     }
 
     /// Whether place `at` is in the set.
@@ -223,18 +230,21 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
     /// The face at `at` may be owed something.
     fn owe(&mut self, at: usize);
 
-    /// The faces at the places below `faces` may be owed something.
-    fn owe_faces(&mut self, faces: usize);
+    /// Every face may be owed something.
+    fn owe_every(&mut self);
 
     /// The row at `place` of `table` may be owed to a face.
     fn owe_row(&mut self, table: ToldTable, place: usize);
 
     /// The first place at or after `from`, in the order a face is told the rows, that may hold a
-    /// row owed to a face ([`Self::owe_row`]); `usize::MAX` past the last.
-    fn owed_from(&self, from: usize) -> usize;
+    /// row owed to a face ([`Self::owe_row`]); `None` past the last.
+    fn owed_from(&self, from: usize) -> Option<usize>;
 
     /// The face at `at` is owed nothing; once no face may be owed anything, no row is.
     fn settled(&mut self, at: usize);
+
+    /// The faces at `at` and past it are owed nothing, as [`Self::settled`] says of one.
+    fn settled_from(&mut self, at: usize);
 
     /// The face at `at` holds nothing from now on: its link ended, or a new one came up, whose
     /// peer was told nothing, so every row may be owed to it. What it answers is the rows it left
@@ -335,15 +345,17 @@ unsafe impl<K> ToldState<K> for Untold<K> {
 
     fn owe(&mut self, _: usize) {}
 
-    fn owe_faces(&mut self, _: usize) {}
+    fn owe_every(&mut self) {}
 
     fn owe_row(&mut self, _: ToldTable, _: usize) {}
 
-    fn owed_from(&self, _: usize) -> usize {
-        usize::MAX
+    fn owed_from(&self, from: usize) -> Option<usize> {
+        Some(from)
     }
 
     fn settled(&mut self, _: usize) {}
+
+    fn settled_from(&mut self, _: usize) {}
 
     fn forget(&mut self, _: usize) -> RowPlaces {
         RowPlaces::default()
@@ -694,6 +706,15 @@ impl<K, const WORDS: usize> ToldRows<K, WORDS> {
             .get(place)
             .filter(|told| told.generation == generation && told.went != 0)
     }
+
+    /// Let go of the rows marked owed once no face may be owed anything.
+    // Out of line: every write that finds a face owed nothing reaches it.
+    #[inline(never)]
+    fn owed_by_none(&mut self) {
+        if self.owes.is_empty() {
+            self.owed = RowPlaces::default();
+        }
+    }
 }
 
 // SAFETY: as `ZeroEmpty`'s, the zero state tells, owes and holds nothing.
@@ -750,23 +771,26 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
         self.owes.set(at);
     }
 
-    fn owe_faces(&mut self, faces: usize) {
-        self.owes.join(&FaceBits::below(faces));
+    fn owe_every(&mut self) {
+        self.owes = FaceBits::EVERY;
     }
 
     fn owe_row(&mut self, table: ToldTable, place: usize) {
         self.owed.mark(table, place, true);
     }
 
-    fn owed_from(&self, from: usize) -> usize {
-        first_bit_from(&self.owed.0, from).unwrap_or(usize::MAX)
+    fn owed_from(&self, from: usize) -> Option<usize> {
+        first_bit_from(&self.owed.0, from)
     }
 
     fn settled(&mut self, at: usize) {
         self.owes.clear(at);
-        if self.owes.is_empty() {
-            self.owed = RowPlaces::default();
-        }
+        self.owed_by_none();
+    }
+
+    fn settled_from(&mut self, at: usize) {
+        self.owes.meet(&FaceBits::below(at));
+        self.owed_by_none();
     }
 
     fn forget(&mut self, at: usize) -> RowPlaces {
@@ -999,21 +1023,27 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.told.owe(at);
     }
 
-    /// The declaration `row` names may be owed to the faces at the places below `faces`, and
-    /// each of them may be owed something: what a declaration marks, so a write of what a face is
-    /// owed steps to its row and not through every slot.
-    // Out of line: every declaration and redeclaration marks by this one body.
+    /// The declaration `row` names may be owed to every face, and every face may be owed
+    /// something: what a declaration marks, so a write of what a face is owed starts at its row
+    /// and not at the first slot.
+    // Out of line: every declaration marks by this one body.
     #[inline(never)]
-    pub fn owe_declared(&mut self, row: DeclaredRow, faces: usize) {
+    pub fn owe_declared(&mut self, row: DeclaredRow) {
         if let Some((table, place, _)) = told_slot(row) {
             self.told.owe_row(table, place);
         }
-        self.told.owe_faces(faces);
+        self.told.owe_every();
     }
 
     /// The face at `at` was found owed nothing ([`Self::next_owed`]).
     pub fn owes_nothing(&mut self, at: usize) {
         self.told.settled(at);
+    }
+
+    /// The places at `at` and past it hold no face, so none is owed anything: a face placed
+    /// there later is owed everything as its link comes up ([`Self::forget_told`]).
+    pub fn owes_nothing_from(&mut self, at: usize) {
+        self.told.settled_from(at);
     }
 
     /// The faces the row `row` names is told to.
@@ -1046,7 +1076,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ///
     /// `from` is where one write of the face reads on from: `0` before it was handed anything
     /// but retractions, moved past each declaration handed. No row goes and none is marked owed
-    /// while a write tells a face what it took, so what the write passed is not owed again.
+    /// while a write tells a face what it took, so what the write passed is not owed again. Each
+    /// step starts at the next place marked owed: a row a face was not told is marked from its
+    /// declaration, or its face's forget, until no face may be owed anything.
     pub fn next_owed<'t, X: OwedAs<'t>>(
         &'t self,
         at: usize,
@@ -1071,13 +1103,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let told = |table: ToldTable, handle: RawHandle| {
             has(&self.told.told(table, handle.place(), handle.generation()))
         };
-        self.next_declared(
-            from,
-            link,
-            |place| self.told.owed_from(place),
-            |table, handle| !told(table, handle),
-        )
-        .map(|(row, what)| (Owed::Declared(row), what))
+        *from = self.told.owed_from(*from)?;
+        self.next_declared(from, link, |table, handle| !told(table, handle))
+            .map(|(row, what)| (Owed::Declared(row), what))
     }
 
     /// The place of the row `row` names in the order a face is told the rows that stand
@@ -1088,8 +1116,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// The first row at or after place `from` that stands, is told to a face whose link is `link`
-    /// and is `wanted`, with what its declaration tells, `from` moved past it; `skip` names the
-    /// place the walk goes on from at or after the one it reached. The places are the
+    /// and is `wanted`, with what its declaration tells, `from` moved past it. The places are the
     /// key expressions' first, since an entity or an Interest may name one, then the entities',
     /// then the write filters': the one walk of what a face is told of the rows that stand,
     /// whether it is told each again or the one that was declared. `None` past the last.
@@ -1097,16 +1124,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &'t self,
         from: &mut usize,
         link: FaceLink,
-        skip: impl Fn(usize) -> usize,
         wanted: impl Fn(ToldTable, RawHandle) -> bool,
     ) -> Option<(DeclaredRow, Option<X>)> {
         const ENTITIES: usize = places_before(ToldTable::Entities);
         const FILTERS: usize = places_before(ToldTable::Filters);
-        loop {
-            *from = skip(*from);
-            if *from >= ENTITIES {
-                break;
-            }
+        while *from < ENTITIES {
             let Some((handle, row)) = self.keyexprs.next_from_in(self.keyexprs_lend(), from) else {
                 *from = ENTITIES;
                 break;
@@ -1117,11 +1139,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 return Some((DeclaredRow::of(handle), Some(what)));
             }
         }
-        loop {
-            *from = skip(*from);
-            if *from >= FILTERS {
-                break;
-            }
+        while *from < FILTERS {
             let mut at = from.saturating_sub(ENTITIES);
             let found = self.next_entity(&mut at);
             *from = found.map_or(FILTERS, |_| ENTITIES.saturating_add(at));
@@ -1143,7 +1161,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         let filters = self.kept_write_filters()?;
         loop {
-            *from = skip(*from);
             let mut at = from.saturating_sub(FILTERS);
             let (handle, row) = filters.next_from(&mut at)?;
             *from = FILTERS.saturating_add(at);
@@ -1239,15 +1256,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.hold_told_slot(table, place, generation);
     }
 
-    /// Every face at the places below `faces` is to be told the declaration `row` names again, as
-    /// a face whose peer holds none of it: what a redeclaration of a row marks.
-    pub fn tell_again(&mut self, row: DeclaredRow, faces: usize) {
+    /// Every face is to be told the declaration `row` names again, as a face whose peer holds
+    /// none of it: what a redeclaration of a row marks.
+    pub fn tell_again(&mut self, row: DeclaredRow) {
         if !Self::TOLD_KEPT {
             return;
         }
         if let Some((table, place, generation)) = told_slot(row) {
             self.told.untell_all(table, place, generation);
-            self.owe_declared(row, faces);
+            self.told.owe_row(table, place);
+            self.told.owe_every();
             self.hold_told_slot(table, place, generation);
         }
     }
