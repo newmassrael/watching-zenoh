@@ -5746,8 +5746,8 @@ layer_c0_test_discipline() {
 # `validate-codegen` was 597s. This lane runs in that job only.
 #
 #   * silent_skip_gate (open-debt item 776) -- a test that runs by default must
-#     not PASS by skipping a fixture its lane owes. `plugin.rs`, `plugin_plane.rs`
-#     and `dynamic_volume.rs` stepped over their subject when the example cdylib
+#     not PASS by skipping a fixture its lane owes. The plugin loader's tests and
+#     `dynamic_volume.rs` stepped over their subject when the example cdylib
 #     was not built and printed only `skip:`; a plain `cargo test` reported them
 #     green in 0.00s, and R2675 read such a pass as "repaired". Every default-run
 #     skip must reach a `<NAME>_REQUIRE` door and some lane or job must arm it.
@@ -19054,14 +19054,14 @@ layer_c1bp_plugin_dynamic_loading() {
     # and the admin space's record of each plugin. Drives the REAL `.so` built
     # above.
     _runci_leg loader --after build-plugin-example -- _runci_guarded_test "C1bp loader" \
-        cargo test -p zenoh --features plugin-dynamic-loading \
+        cargo test -p zenoh --features plugin-dynamic-loading,unstable,internal \
         --lib --quiet api::loader::
     # The open of a node whose section requires a plugin that does not load.
     _runci_leg required-plugin -- _runci_guarded_test "C1bp required plugin" \
-        cargo test -p zenoh --features plugin-dynamic-loading \
+        cargo test -p zenoh --features plugin-dynamic-loading,unstable,internal \
         --lib --quiet a_required_plugin_that_does_not_load_refuses_the_open
-    _runci_leg clippy-zenoh-alltargets.plugin-dynamic-loading -- \
-        _c1bp_cargo clippy -p zenoh --features plugin-dynamic-loading \
+    _runci_leg clippy-zenoh-alltargets.plugin-dynamic-loading.unstable.internal -- \
+        _c1bp_cargo clippy -p zenoh --features plugin-dynamic-loading,unstable,internal \
         --all-targets -- -D warnings
     # The cooperative storage host's node loads the plugins its section names;
     # `zenoh-config` adds the `--config` file the zenohd leg below hands it.

@@ -374,12 +374,10 @@ plugins = [
 # a library its `plugins` section names (by the plugin's `__path__`, or by its name in
 # `plugins_loading/search_dirs` while `plugins_loading/enabled` is on), and brings them to every
 # later change of the section (`api::loader`). A library is a wz plugin (`wz-plugin-abi`), gated
-# before it runs. The reader of the configuration reads `plugins_loading/enabled` with it, and
-# upstream refuses its plugins without `unstable` and `internal`.
+# before it runs. The reader of the configuration reads `plugins_loading/enabled` with it. As
+# upstream's `plugins` is, it is refused without `unstable` and `internal`, which its user names.
 plugin-dynamic-loading = [
     "plugins",
-    "unstable",
-    "internal",
     "dep:wz-plugin-abi",
     "dep:libloading",
     "dep:wz-open-plan",

@@ -1100,7 +1100,7 @@ routing-token-tables = ["routing-router-hat", "wz-runtime-tokio?/routing-token-t
 # has no behaviour of its own — the half-a-pair shape R311y461/y488/y489/y491
 # each had to fix.
 plugin-abi-compat = ["plugin-dynamic-loading"]
-plugin-dynamic-loading = ["zenoh?/plugin-dynamic-loading"]
+plugin-dynamic-loading = ["zenoh-unstable", "zenoh-internal", "zenoh?/plugin-dynamic-loading"]
 plugin-host-trait = ["plugin-dynamic-loading"]
 plugin-lifecycle = ["plugin-dynamic-loading"]
 plugin-manager = ["plugin-dynamic-loading"]
