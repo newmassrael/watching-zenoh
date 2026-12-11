@@ -1557,7 +1557,7 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
             priority: state.limits.conduit_of(priority),
             reliable,
         };
-        io.keeps_open() && matches!(state.append(as_body(&mut io), lane, body), Ok(true))
+        io.keeps_open() && state.append(as_body(&mut io), lane, body)
     }
 
     /// Write `body`, a network message of the lean transport, as a batch of its own and send it,
@@ -1657,14 +1657,20 @@ impl PlaceState {
             return Ok(PushOutcome::Congested);
         }
         let may_wait = deadline.ask().wait_us() > 0;
-        if ride.in_window {
-            match self.append(io, lane, body) {
-                Ok(true) => {
+        if self.joins(lane, ride.in_window) && self.claim_holds(io) {
+            let at = self.len;
+            match self.write_at(io, at, |buf| body.write_body(&mut TxSink::new(buf))) {
+                Ok(((), written)) => {
+                    self.len = at.saturating_add(written);
+                    #[cfg(any(feature = "transport-batching", feature = "link-loss-count"))]
+                    {
+                        self.messages = self.messages.saturating_add(1);
+                    }
                     return Ok(self.written(io, message.express, ride.in_window, may_wait));
                 }
-                // No frame it joins has room for it: one open leaves, and the message opens one
+                // The open frame has no room for it: the frame leaves, and the message opens one
                 // of its own.
-                Ok(false) => {}
+                Err(CodecError::BufferOverflow) => {}
                 Err(error) => return Ok(PushOutcome::Refused(error)),
             }
         }
@@ -1942,39 +1948,29 @@ impl PlaceState {
         self.loss.opened();
     }
 
-    /// Whether a message of `lane` riding a window joins the frame open at the end of the batch.
-    fn joins(&self, lane: Lane) -> bool {
-        self.open && !self.held() && self.head.is_some_and(|head| head.lane == lane)
+    /// Whether a message of `lane` riding a window where `in_window` says so joins the frame open
+    /// at the end of the batch.
+    fn joins(&self, lane: Lane, in_window: bool) -> bool {
+        self.open && !self.held() && in_window && self.head.is_some_and(|head| head.lane == lane)
     }
 
     /// Append `body`, a message of `lane` riding a window, to the frame open at the end of the
-    /// batch: whether it was written, `false` where no frame it joins is open or the frame has no
-    /// room for it.
-    // Inlined: a push joins a frame in its own body, and `SendPlace::join`, which only joins one,
-    // is compiled in a build that calls it alone.
-    #[inline(always)]
-    fn append<I: Io + ?Sized>(
-        &mut self,
-        io: &mut I,
-        lane: Lane,
-        body: &dyn WireWrite,
-    ) -> Result<bool, CodecError> {
-        if !self.joins(lane) || !self.claim_holds(io) {
-            return Ok(false);
+    /// batch: whether it was, `false` with nothing written where no frame it joins is open, where
+    /// the frame has no room for it and where its codec refuses it. A push that joins a frame writes
+    /// in its own body (`Self::push_within`), which goes on where this one answers `false`.
+    #[cfg(feature = "transport-batching")]
+    fn append<I: Io + ?Sized>(&mut self, io: &mut I, lane: Lane, body: &dyn WireWrite) -> bool {
+        if !self.joins(lane, true) || !self.claim_holds(io) {
+            return false;
         }
         let at = self.len;
-        match self.write_at(io, at, |buf| body.write_body(&mut TxSink::new(buf))) {
-            Ok(((), written)) => {
-                self.len = at.saturating_add(written);
-                #[cfg(any(feature = "transport-batching", feature = "link-loss-count"))]
-                {
-                    self.messages = self.messages.saturating_add(1);
-                }
-                Ok(true)
-            }
-            Err(CodecError::BufferOverflow) => Ok(false),
-            Err(error) => Err(error),
-        }
+        let Ok(((), written)) = self.write_at(io, at, |buf| body.write_body(&mut TxSink::new(buf)))
+        else {
+            return false;
+        };
+        self.len = at.saturating_add(written);
+        self.messages = self.messages.saturating_add(1);
+        true
     }
 
     /// A message was written into the batch: the batch leaves now unless the window it rides
