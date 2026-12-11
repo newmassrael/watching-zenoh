@@ -359,7 +359,7 @@ impl NodePlane {
     }
 
     /// The cache's queryable on `keyexpr`, hosted on the node under `id` and answering out of
-    /// `store`.
+    /// `store`, its replies naming the node's zid and `id` as a session's do.
     fn declare_cache_queryable(
         &self,
         id: EntityId,
@@ -368,6 +368,7 @@ impl NodePlane {
     ) -> NodeCacheQueryable {
         // INCOMPLETE, as a session's is: the only honest answer a bounded ring can give.
         let handler = store.query_handler(wz_node_time::timestamp_source::wall_clock_ntp64);
+        let zid = *self.node.zid();
         self.node.forwarder().host_queryable_from(
             id,
             keyexpr,
@@ -376,7 +377,10 @@ impl NodePlane {
             Box::new(
                 move |query: &wz_session_core::query_sink::QueryRef<'_>,
                       out: &mut dyn wz_session_core::query_sink::ReplyOut,
-                      _: EntityId| handler(query, out),
+                      queryable: EntityId| {
+                    out.with_responder(zid.as_slice(), queryable);
+                    handler(query, out);
+                },
             ),
         );
         NodeCacheQueryable {

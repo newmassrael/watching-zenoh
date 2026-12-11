@@ -4588,7 +4588,11 @@ mod tests {
     /// exercises both R311xx fixes together: the responder gates the
     /// replay on the CURRENT bit, and the subscriber completes the
     /// snapshot on the `DeclFinal` (not an `Interest(Final)`).
-    #[cfg(all(feature = "storage-profile", feature = "liveliness-token"))]
+    #[cfg(all(
+        feature = "storage-profile",
+        feature = "liveliness-token",
+        feature = "keyexpr-wildcard-double"
+    ))]
     #[test]
     fn responder_replay_drives_subscriber_put_and_history_complete() {
         use crate::declare::local_token::{answer, LocalTokenRegistry};

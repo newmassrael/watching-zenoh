@@ -182,6 +182,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/session/coop_engine/tests/blocked_callback.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/session/coop_engine/tests/lease_expiry.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/session/coop_engine/tests/one_transport.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-c/src/session/coop_engine/tests/reply_replier.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/session/quiet_peer.rs` | excluded: test | The quiet session the doors' unit tests declare on, reached only by `#[cfg(all(test, feature = "peer"))] mod quiet_peer` (`session.rs:63`). |
 | `crates/wz-capi-c/src/session/tokio_engine.rs` | S8 | |
 | `crates/wz-capi-c/src/session_step.rs` | S8 | |
@@ -1497,6 +1498,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/switchboard.rs` | S3 | |
 | `crates/wz-session-core/src/table_growth.rs` | S1 | |
 | `crates/wz-session-core/src/table_view.rs` | S1 | |
+| `crates/wz-session-core/src/test_axes.rs` | excluded: test | The values a unit test walks of an axis, fewer of them under Miri; compiled only under `#[cfg(all(test, ...))]` (`lib.rs`). |
 | `crates/wz-session-core/src/test_heap.rs` | excluded: test | The allocator of the unit tests, which refuses every allocation of a thread that asks it to; compiled only under `#[cfg(all(test, feature = "alloc"))]` (`lib.rs`). |
 | `crates/wz-session-core/src/text_out.rs` | S3 | |
 | `crates/wz-session-core/src/time_range.rs` | S10 | |

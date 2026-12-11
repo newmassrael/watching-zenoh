@@ -1111,6 +1111,18 @@ mod ext_chain;
 #[cfg(test)]
 mod ext_chains_cfg;
 
+// The axes the writers' exhaustive tests walk, whole natively and one value of each width under
+// Miri.
+#[cfg(all(
+    test,
+    feature = "alloc",
+    any(
+        feature = "codec-push",
+        all(feature = "storage-profile", feature = "codec-request")
+    )
+))]
+mod test_axes;
+
 // Lease-deadline check outcome (R77 helper surface). no_std +
 // no_alloc clean (pure enum); unconditional.
 pub mod lease;

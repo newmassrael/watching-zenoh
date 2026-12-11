@@ -1207,4 +1207,49 @@ mod searches {
             });
         });
     }
+
+    /// A token's cancel racing the get it cancels, each on a thread, returns in every schedule, and
+    /// the get ends with it: refused as cancelled where the cancel came first, or ended at its row
+    /// where the get was registered first. The get takes the token's lock under the session's as
+    /// its link is registered, and the cancel ends the get through the session with no lock of the
+    /// token held, so the two take the locks in one order. CONTROL: the search ran both ways.
+    /// Turned red, as a deadlock, by a cancel that reaches the session under the token's lock, and
+    /// by one that misses a get being issued.
+    #[test]
+    fn a_cancel_racing_its_get_on_another_thread_returns() {
+        let issued_in: Arc<AtomicUsize> = Arc::default();
+        let refused_in: Arc<AtomicUsize> = Arc::default();
+        let (issues, refuses) = (issued_in.clone(), refused_in.clone());
+        every_schedule(move |sim| {
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_delivering();
+            settle(sim, &router, &engine, Command::Silence);
+            let token: Strong<CancellationToken> =
+                CancellationToken::new().expect("a token place is free");
+            let (issued, leg) = scope(|threads| {
+                let cancelling = threads.spawn(|| token.cancel());
+                let asked = ask(
+                    &engine,
+                    "demo/lq/race",
+                    &get_for(Locality::Remote),
+                    Some(TokenRef::shared(token.clone())),
+                );
+                cancelling.join();
+                asked
+            });
+            match issued {
+                Ok(_) => issues.fetch_add(1, Ordering::SeqCst),
+                Err(Refusal::Cancelled) => refuses.fetch_add(1, Ordering::SeqCst),
+                Err(other) => panic!("{other:?}"),
+            };
+            assert!(
+                leg.lock().unwrap().ended,
+                "the get ended with the cancel ({issued:?})"
+            );
+        });
+        assert!(
+            issued_in.load(Ordering::SeqCst) > 0 && refused_in.load(Ordering::SeqCst) > 0,
+            "CONTROL: the get came first in some schedules and the cancel in others"
+        );
+    }
 }

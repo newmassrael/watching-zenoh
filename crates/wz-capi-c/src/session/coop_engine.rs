@@ -1618,6 +1618,17 @@ mod tests {
         feature = "session-step"
     ))]
     mod one_transport;
+    // Who a reply names as its replier, between two sessions of the simulated world.
+    #[cfg(all(
+        feature = "query",
+        feature = "queryable",
+        feature = "peer",
+        not(feature = "zenoh-c-no-unstable-api"),
+        feature = "app-transport",
+        feature = "config-drive",
+        feature = "session-step"
+    ))]
+    mod reply_replier;
     // A peer's lease that expires, against what zenoh-c's session puts on the wire for it: its
     // listener is a peer's.
     #[cfg(feature = "peer")]

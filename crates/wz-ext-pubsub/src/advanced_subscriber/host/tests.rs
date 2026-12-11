@@ -56,6 +56,10 @@ use wz_capi_port::lodge::{Lodging, Strong};
 /// The zid the scripted session has, as the port hands it: padded to 16 bytes.
 pub(crate) const ZID: [u8; 4] = [0xAB, 0xCD, 0xEF, 0x01];
 
+/// Whom a reply named as its responder: a zid and an entity id, or no one.
+#[cfg(feature = "publisher-host")]
+pub(crate) type Replier = Option<(Vec<u8>, u32)>;
+
 /// What a subscription's sink mints.
 type SampleFn = Box<dyn FnMut(&wz_session_core::sink::SampleRef<'_>) + Send>;
 /// A liveliness subscription's callback as a test calls it.
@@ -142,6 +146,12 @@ pub(crate) struct Script {
     /// The id and the keyexpr of each queryable declared.
     #[cfg(feature = "publisher-host")]
     queryables: Mutex<Vec<(SubId, String)>>,
+    /// The id and the callback of each queryable declared, which [`Self::ask`] calls.
+    #[cfg(feature = "publisher-host")]
+    query_sinks: Mutex<Vec<(SubId, Arc<wz_capi_port::QueryableSink>)>>,
+    /// Whom each reply of a queryable named as its responder, in the order they were written.
+    #[cfg(feature = "publisher-host")]
+    repliers: Mutex<Vec<Replier>>,
     gets: Mutex<Vec<GetRecord>>,
     tickers: Mutex<Vec<(TickerId, u64, Tick)>>,
     /// A pause the next reader of the clock meets twice, set by a test that acts between the two.
@@ -159,6 +169,41 @@ pub(crate) struct Script {
     /// How many events were recorded each time the engine's let-goes were joined
     /// ([`wz_capi_port::SessionApi::join_let_gos`]), in order.
     let_gos_joined: Mutex<Vec<usize>>,
+}
+
+/// A responder that records whom each reply written into it named.
+#[cfg(feature = "publisher-host")]
+#[derive(Default)]
+struct NamedReplies {
+    named: Replier,
+    seen: Vec<Replier>,
+}
+
+#[cfg(feature = "publisher-host")]
+impl wz_session_core::query_sink::ReplyOut for NamedReplies {
+    fn send(
+        &mut self,
+        _: wz_session_core::query_sink::AnswerParts<'_>,
+    ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+        self.seen.push(self.named.clone());
+        Ok(())
+    }
+    fn send_err(
+        &mut self,
+        _: wz_session_core::query_sink::ErrParts<'_>,
+    ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+        self.seen.push(self.named.clone());
+        Ok(())
+    }
+    fn with_responder(&mut self, zid: &[u8], eid: u32) {
+        self.named = Some((zid.to_vec(), eid));
+    }
+    fn clear_responder(&mut self) {
+        self.named = None;
+    }
+    fn responder(&self) -> Option<(&[u8], u32)> {
+        self.named.as_ref().map(|(zid, eid)| (zid.as_slice(), *eid))
+    }
 }
 
 /// A column the script holds: the machine, the lock its walks are made under, its turn, and the
@@ -186,6 +231,24 @@ impl Script {
         script.walking.lock().unwrap().reserve(8);
         script.next.store(100, Ordering::SeqCst);
         Arc::new(script)
+    }
+
+    /// Ask the queryable declared at `at` a query on `keyexpr`, whose callback answers within this
+    /// call: its id, and whom each reply named as its responder.
+    #[cfg(feature = "publisher-host")]
+    pub(crate) fn ask(&self, at: usize, keyexpr: &str) -> (SubId, Vec<Replier>) {
+        let (id, sink) = self.query_sinks.lock().unwrap()[at].clone();
+        let query = wz_session_core::query_sink::QueryRef::new(
+            0,
+            keyexpr,
+            wz_session_core::sample::QosLevel::DEFAULT,
+        );
+        let row = wz_capi_port::QueryRow {
+            generation: 1,
+            rid: 0,
+        };
+        sink.call(&query, row, id);
+        (id, core::mem::take(&mut *self.repliers.lock().unwrap()))
     }
 
     /// The next id the script hands out, for every kind it records.
@@ -412,10 +475,12 @@ impl wz_capi_port::SessionApi for Script {
                 ));
                 Ok(wz_capi_port::Declared { id, key: lent }.by_id())
             }
-            // A queryable is recorded and its callback let go of: no test of the script queries.
             #[cfg(feature = "publisher-host")]
             OrderKind::Queryable {
-                history, complete, ..
+                history,
+                complete,
+                sink,
+                ..
             } => {
                 let id = self.next_entity_id().ok_or(Refusal::NoEntityId)?;
                 self.event(format!(
@@ -425,6 +490,7 @@ impl wz_capi_port::SessionApi for Script {
                     .lock()
                     .unwrap()
                     .push((id, keyexpr.to_owned()));
+                self.query_sinks.lock().unwrap().push((id, Arc::new(sink)));
                 Ok(wz_capi_port::Declared {
                     id: EntityRow::by_id(id),
                     key: wz_capi_port::KeyView::ABSENT,
@@ -433,6 +499,19 @@ impl wz_capi_port::SessionApi for Script {
             // The script hosts no other kind, nor any kind another crate of the build adds.
             _ => Err(Refusal::NotBuilt),
         }
+    }
+
+    #[cfg(feature = "publisher-host")]
+    fn answer_query(
+        &self,
+        _row: wz_capi_port::QueryRow,
+        _query_key: &str,
+        write: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut),
+    ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+        let mut out = NamedReplies::default();
+        write(&mut out);
+        self.repliers.lock().unwrap().extend(out.seen);
+        Ok(())
     }
 
     fn declare_matching_listener(

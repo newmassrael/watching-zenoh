@@ -816,7 +816,7 @@ mod tests {
             // SAFETY: a slot of this frame; `calls` is a live table of its `struct_size`.
             unsafe {
                 let mut made: wz_capi_c_owned_transport_t = core::mem::zeroed();
-                made.handle = 1 as *mut c_void;
+                made.handle = std::ptr::dangling_mut::<c_void>();
                 let code = wz_capi_c_transport_new(&mut made, calls);
                 let gravestone = made.handle.is_null();
                 wz_capi_c_transport_drop(wz_capi_c_transport_move(&mut made));

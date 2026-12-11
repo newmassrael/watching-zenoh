@@ -1014,7 +1014,7 @@ mod tests {
             crate::qos::CongestionControl::Block,
             true,
         );
-        let (mut lent, seen) = recording("demo/*");
+        let (mut lent, seen) = recording("demo/a");
         let mut record = InPlaceRecord::of_frame(
             crate::driver_loop::RecordView::Push(&push),
             false,
@@ -1035,7 +1035,7 @@ mod tests {
                 .expect("build");
         let wire = wire_of(&built);
         let push = view_of(&wire);
-        let (lent, owned, fallbacks) = both_ways(&push, "demo/*", |_| {});
+        let (lent, owned, fallbacks) = both_ways(&push, "demo/a", |_| {});
         assert_eq!(owned.len(), 1, "the owned path delivers it");
         assert_eq!(
             lent, owned,
@@ -1065,7 +1065,7 @@ mod tests {
                 .expect("build");
         let wire = wire_of(&built);
         let push = view_of(&wire);
-        let (lent, owned, fallbacks) = both_ways(&push, "demo/*", |_| {});
+        let (lent, owned, fallbacks) = both_ways(&push, "demo/a", |_| {});
         assert_eq!(owned.len(), 1);
         assert_eq!(owned[0].ts_stack.as_ref(), Some(&stack));
         assert!(owned[0].routed, "it came in over a link");
@@ -1082,7 +1082,7 @@ mod tests {
                 .expect("build");
         let wire = wire_of(&built);
         let push = view_of(&wire);
-        let (lent, _, fallbacks) = both_ways(&push, "demo/*", |_| {});
+        let (lent, _, fallbacks) = both_ways(&push, "demo/a", |_| {});
         assert_eq!(lent[0].ts_stack, None);
         assert_eq!(fallbacks.instrumented, 0);
     }
@@ -1105,19 +1105,19 @@ mod tests {
     fn a_closed_key_set_drops_a_key_outside_it_on_the_lent_path_as_on_the_owned_path() {
         use crate::key_catalogue::tests::TABLE;
         use crate::key_gate::KeyGate;
-        // `a/b` is a key of the three-key table and `a/*` covers it; `a/c` is covered and is not one.
+        // `a/b` is a key of the three-key table and `a/c` is not one; each is subscribed to.
         let closed = |r: &mut SubscriberRegistry| r.set_key_gate(KeyGate::closed(&TABLE));
-        let (lent, owned, _) = put_on("a/b", |push| both_ways(push, "a/*", closed));
+        let (lent, owned, _) = put_on("a/b", |push| both_ways(push, "a/b", closed));
         assert_eq!(owned.len(), 1, "a key of the set is delivered");
         assert_eq!(lent, owned);
-        let (lent, owned, _) = put_on("a/c", |push| both_ways(push, "a/*", closed));
+        let (lent, owned, _) = put_on("a/c", |push| both_ways(push, "a/c", closed));
         assert!(
             owned.is_empty(),
             "a key outside the set is dropped on the owned path"
         );
         assert!(lent.is_empty(), "and on the lent path");
         // The same two keys on an open table are both delivered.
-        let (lent, owned, _) = put_on("a/c", |push| both_ways(push, "a/*", |_| {}));
+        let (lent, owned, _) = put_on("a/c", |push| both_ways(push, "a/c", |_| {}));
         assert_eq!((lent.len(), owned.len()), (1, 1));
     }
 
@@ -1137,16 +1137,16 @@ mod tests {
             }
         };
         let declared = ClassId::new(0);
-        let (lent, owned, _) = put_on("a", |push| both_ways(push, "a/**", prepared(declared)));
+        let (lent, owned, _) = put_on("a", |push| both_ways(push, "a", prepared(declared)));
         assert_eq!(owned.len(), 1, "the key its row allows is delivered");
         assert_eq!(lent, owned);
-        let (lent, owned, _) = put_on("a/b", |push| both_ways(push, "a/**", prepared(declared)));
+        let (lent, owned, _) = put_on("a/b", |push| both_ways(push, "a/b", prepared(declared)));
         assert!(
             owned.is_empty() && lent.is_empty(),
             "a key its row does not allow is dropped"
         );
         // A peer with no class, on a key that class 0 may use.
-        let (lent, owned, _) = put_on("a", |push| both_ways(push, "a/**", prepared(None)));
+        let (lent, owned, _) = put_on("a", |push| both_ways(push, "a", prepared(None)));
         assert!(
             owned.is_empty() && lent.is_empty(),
             "a peer not declared is allowed nothing"
@@ -1272,11 +1272,11 @@ mod tests {
             let literal = crate::id_map::key_text("demo/a").expect("fits");
             let _ = crate::id_map::IdMap::bind(&mut r.peer.naming.aliases_mut(&r.keys), 5, literal);
         };
-        for suffix in [None, Some("/b")] {
+        for (suffix, key) in [(None, "demo/a"), (Some("/b"), "demo/a/b")] {
             let built = crate::push_build::build_push_aliased(5, suffix, b"v").expect("build");
             let wire = wire_of(&built);
             let push = view_of(&wire);
-            let (lent, owned, fallbacks) = both_ways(&push, "demo/**", peer);
+            let (lent, owned, fallbacks) = both_ways(&push, key, peer);
             assert_eq!(owned.len(), 1, "suffix {suffix:?}");
             assert_eq!(lent, owned, "suffix {suffix:?}");
             assert_eq!(fallbacks, InPlaceFallbacks::default());
@@ -1298,7 +1298,7 @@ mod tests {
     fn an_own_space_alias_resolves_as_the_owned_path_resolves_it() {
         let wire = own_space_wire();
         let push = own_space_push(&wire);
-        let (lent, owned, _) = both_ways(&push, "mine/*", with_own_space);
+        let (lent, owned, _) = both_ways(&push, "mine/x", with_own_space);
         assert_eq!(owned.len(), 1);
         assert_eq!(lent, owned);
         assert_eq!(lent[0].keyexpr, "mine/x");
@@ -1408,7 +1408,9 @@ mod tests {
 
     /// A keyexpr past the bounded buffer: refused by the fixed backing, which
     /// counts it and delivers it through the owned projection; composed in a
-    /// growable string on the growable backing, which never refuses.
+    /// growable string on the growable backing, which never refuses. Only a wildcard subscribes
+    /// to a key past what a pattern may hold, so the test is built where `**` matches.
+    #[cfg(feature = "keyexpr-wildcard-double")]
     #[test]
     fn a_keyexpr_past_the_bound_is_counted_and_still_delivered() {
         // The alias fits the table's text; the alias and the message's suffix
@@ -1508,14 +1510,17 @@ mod tests {
     fn a_lent_side_composes_a_key_in_the_row_lent_at_open() {
         let mut side = lent_side("mine/", true);
         let wire = own_space_wire();
-        let keys = delivered_from(&mut side, &own_space_push(&wire), "mine/*");
+        let keys = delivered_from(&mut side, &own_space_push(&wire), "mine/x");
         assert_eq!(keys, ["mine/x"]);
         assert_eq!(side.in_place_fallbacks(), InPlaceFallbacks::default());
     }
 
     /// A key one byte past the row the lent policy lends is refused where it lies and counted, on
     /// every backing, the growable one too: the row is fixed whatever the build's profile. A build
-    /// that lends only drops it; one with the copying path delivers it through that path.
+    /// that lends only drops it; one with the copying path delivers it through that path. Only a
+    /// wildcard subscribes to a key past what a pattern may hold, so the test is built where `**`
+    /// matches.
+    #[cfg(feature = "keyexpr-wildcard-double")]
     #[test]
     fn a_key_past_the_lent_row_is_counted_on_every_backing() {
         // The literal with the message's one-byte suffix is one byte past the row.
@@ -1541,10 +1546,11 @@ mod tests {
     #[test]
     fn a_key_of_the_lent_rows_length_is_delivered() {
         let literal = alloc::format!("{}/", "a".repeat(crate::caps::MAX_KEYEXPR_BYTES - 2));
+        let key = alloc::format!("{literal}x");
         let mut side = lent_side(&literal, true);
         let wire = own_space_wire();
-        let keys = delivered_from(&mut side, &own_space_push(&wire), "**");
-        assert_eq!(keys, [alloc::format!("{literal}x")]);
+        let keys = delivered_from(&mut side, &own_space_push(&wire), &key);
+        assert_eq!(keys, [key]);
         assert_eq!(side.in_place_fallbacks(), InPlaceFallbacks::default());
     }
 
@@ -1555,7 +1561,7 @@ mod tests {
     fn a_lent_side_lent_no_row_refuses_only_what_it_would_compose() {
         let mut side = lent_side("mine/", false);
         let wire = own_space_wire();
-        let composed = delivered_from(&mut side, &own_space_push(&wire), "mine/*");
+        let composed = delivered_from(&mut side, &own_space_push(&wire), "mine/x");
         #[cfg(feature = "rx-lent-only")]
         assert!(composed.is_empty(), "refused: {composed:?}");
         #[cfg(not(feature = "rx-lent-only"))]
@@ -1563,7 +1569,7 @@ mod tests {
         let built = crate::push_build::build_push_literal("mine/y", b"v").expect("build");
         let wire = wire_of(&built);
         let literal = view_of(&wire);
-        assert_eq!(delivered_from(&mut side, &literal, "mine/*"), ["mine/y"]);
+        assert_eq!(delivered_from(&mut side, &literal, "mine/y"), ["mine/y"]);
         assert_eq!(
             side.in_place_fallbacks(),
             InPlaceFallbacks {

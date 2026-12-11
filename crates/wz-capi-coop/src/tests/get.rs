@@ -999,6 +999,32 @@ fn a_token_ends_each_get_its_fans_name_and_no_other() {
     });
 }
 
+/// One token reaches the gets of two sessions, each link naming its get by its own session: the
+/// cancel ends both gets, which lie in the same row of their sessions' tables. The CONTROL is a
+/// get of the second session under no token, open after the cancel. Turned red by a link that
+/// names a session other than the one its get was asked of (`Session::hold_leg`), which leaves
+/// one of the two gets open.
+#[test]
+fn a_token_over_two_sessions_ends_the_get_of_each() {
+    each_seed(|seed| {
+        let (here, there) = (Sim::new(seed), Sim::new(seed));
+        let (_router, first) = opened(&here, here.config(), Command::Silence);
+        let (_other_router, second) = opened(&there, there.config(), Command::Silence);
+        let token = CancellationToken::new().expect("a token place is free");
+        let (issued, of_first) = ask(&first, "demo/g/a", &remote_get(), under(&token));
+        assert_eq!(issued, Ok(1));
+        let (issued, of_second) = ask(&second, "demo/g/a", &remote_get(), under(&token));
+        assert_eq!(issued, Ok(1));
+        let (issued, untold) = ask(&second, "demo/g/b", &remote_get(), None);
+        assert_eq!(issued, Ok(1));
+        token.cancel();
+        assert!(ended(&of_first), "the first session's get");
+        assert!(ended(&of_second), "the second session's get");
+        assert!(!ended(&untold), "CONTROL: a get under no token stands");
+        assert_eq!(token.active(), 0);
+    });
+}
+
 /// A get asked under a token cancelled already is refused as cancelled within the call,
 /// its callback dropped once and no query sent, as zenoh-pico's `_z_query` answers
 /// `Z_ERR_CANCELLED` with no Query on the wire. The CONTROL is a get of no token asked after

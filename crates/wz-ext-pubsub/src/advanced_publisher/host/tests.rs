@@ -85,6 +85,34 @@ fn the_entities_go_up_in_the_reference_order_and_down_in_its_retraction_order() 
     );
 }
 
+/// Each reply of the cache, a put's and a delete's, names the session and the cache's queryable by
+/// the id it was declared under. CONTROL: the cache answers both samples. Turned red by a cache
+/// answered without naming the queryable the engine hands the call (`wz_capi_port::answer_as`),
+/// or naming the publisher's entity id.
+#[test]
+fn every_reply_of_the_cache_names_its_queryable() {
+    let script = Script::new(1);
+    let mut options = every_entity();
+    options.cache = Some(CacheConfig {
+        max_samples: 2,
+        ..CacheConfig::default()
+    });
+    let (block, _entities) = declare(&script, plan(options));
+    let hlc = NodeHlc::disabled();
+    block
+        .put_with(hlc.view(), b"v", AdvancedPutOptions::default(), |_, _| {
+            Ok(1)
+        })
+        .expect("the put is sent");
+    block
+        .delete(hlc.view(), |_, _| Ok(1))
+        .expect("the delete is sent");
+    let (queryable, named) = script.ask(0, "demo/data");
+    assert_ne!(queryable, 7, "the queryable is an entity of its own");
+    let replier = Some((ZID.to_vec(), queryable));
+    assert_eq!(named, [replier.clone(), replier]);
+}
+
 /// A token the engine refuses refuses the publisher by the host's words for it, and the queryable
 /// that stood is retracted. Turned red by a refusal that leaves the queryable standing, or names
 /// another entity.

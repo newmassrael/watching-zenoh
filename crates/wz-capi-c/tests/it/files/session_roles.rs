@@ -402,11 +402,6 @@ fn a_node_counts_the_messages_its_faces_received_for_a_snapshot() {
         let (rc, dialler) = open_with(&stated("peer", None, Some(port)));
         assert_eq!(rc, Z_OK, "a peer dials the node");
 
-        assert_eq!(
-            wz_capi_c_snapshot_poll(z_session_loan(&*node)),
-            1,
-            "the first poll of a node takes a snapshot"
-        );
         let read_latest = || {
             let mut bytes = vec![0u8; wz_capi_c_snapshot_size()];
             let mut length = 0usize;
@@ -417,7 +412,26 @@ fn a_node_counts_the_messages_its_faces_received_for_a_snapshot() {
             Snapshot::<SNAPSHOT_HISTOGRAM_BUCKETS>::from_bytes(&bytes[..length])
                 .expect("the record decodes")
         };
-        let snapshot = read_latest();
+        assert_eq!(
+            wz_capi_c_snapshot_poll(z_session_loan(&*node)),
+            1,
+            "the first poll of a node takes a snapshot"
+        );
+        let mut snapshot = read_latest();
+        // The node holds the face only after it has sent its answer, as upstream's acceptor puts
+        // the transport in its table after its OpenAck (`io/zenoh-transport/src/unicast/manager.rs`
+        // @ `guard.insert(config.zid, t.clone());`), so the dialler's open can return while the
+        // node's view holds no face yet: snapshots follow a period apart until it does.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while snapshot.messages < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(SNAPSHOT_PERIOD_MS as u64 + 100));
+            assert_eq!(
+                wz_capi_c_snapshot_poll(z_session_loan(&*node)),
+                1,
+                "a period after the last, a poll takes a snapshot"
+            );
+            snapshot = read_latest();
+        }
         assert!(
             snapshot.messages >= 2,
             "the node's face received the dialler's handshake and the snapshot counted it: \

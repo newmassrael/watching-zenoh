@@ -390,7 +390,7 @@ mod tests {
     fn cloning_a_gravestone_yields_a_gravestone() {
         let grave = z_owned_cancellation_token_t::null_value();
         let mut dst = z_owned_cancellation_token_t {
-            handle: 1 as *mut c_void,
+            handle: std::ptr::dangling_mut::<c_void>(),
             _pad: [0u8; 16],
         };
         unsafe { z_cancellation_token_clone(&mut dst, z_cancellation_token_loan(&grave)) };
@@ -401,7 +401,7 @@ mod tests {
     #[test]
     fn cloning_nothing_yields_a_gravestone() {
         let mut dst = z_owned_cancellation_token_t {
-            handle: 1 as *mut c_void,
+            handle: std::ptr::dangling_mut::<c_void>(),
             _pad: [0u8; 16],
         };
         unsafe { z_cancellation_token_clone(&mut dst, std::ptr::null()) };

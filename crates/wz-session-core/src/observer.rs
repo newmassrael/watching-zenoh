@@ -2755,6 +2755,10 @@ mod queryable_interest_reply_tests {
     use crate::interest_build::{build_interest_kinds_with_aggregate, InterestKinds};
     use crate::locality::Locality;
     use crate::network_message::NetworkMessage;
+    #[cfg(all(
+        feature = "keyexpr-wildcard-single",
+        feature = "keyexpr-wildcard-double"
+    ))]
     use crate::query_sink::BoxedQuerySink;
     use alloc::string::{String, ToString};
     use alloc::vec::Vec;
@@ -2993,6 +2997,10 @@ mod queryable_interest_reply_tests {
     /// A non-aggregate interest gets one reply per queryable that reaches it,
     /// each under its own key, and the completeness of an aggregate reply is
     /// the OR of the matches'.
+    #[cfg(all(
+        feature = "keyexpr-wildcard-single",
+        feature = "keyexpr-wildcard-double"
+    ))]
     #[test]
     fn a_plain_interest_gets_one_reply_per_match_and_an_aggregate_merges_completeness() {
         let mut observer = ApplicationLayerObserver::new();
