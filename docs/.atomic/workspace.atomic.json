@@ -11269,6 +11269,22 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5361": {
+      "decision_summary": "A performance sheriff reads main after each landing on a timer, and both sheriffs land their readings through one function.",
+      "changes_bullets": [
+        "feat(perf): Install the performance sheriff as a systemd user timer.",
+        "refactor(perf): Land both sheriffs' readings through one land_change."
+      ],
+      "verification_bullets": [
+        "bash -n and shellcheck pass on the sheriff scripts and pico-compare.sh; perf_matrix --selftest 264/264; the worker ran red_life and perf_landings selftests and check."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
