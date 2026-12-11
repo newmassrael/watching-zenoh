@@ -12237,6 +12237,18 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     where
         C: Clone;
 
+    /// Give back what a refused key step leaves its caller, as its holder's going does: the
+    /// retraction of `evicted`, the declaration a full table evicted for room on the way, then
+    /// each of `holds`, the holds the step handed back
+    /// (`wz_session_core::session_tables::KeyNamed::holds`), let go of.
+    fn give_back_refused(
+        &mut self,
+        evicted: Option<wz_session_core::session_tables::KeyexprGone>,
+        holds: &[Option<KeyexprHandle>],
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) where
+        C: Clone;
+
     /// Tell the peers the key expression declarations a key step answered (`told`), in order:
     /// the retraction of the one a full table evicted for room, the one held once more that the
     /// session tells again, then each of its rows as every declaration is told
@@ -12638,6 +12650,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         let gone = tables_mut(&mut self.app).let_go_of_keyexpr(row);
         // The row went before the links are told: a send never finds the table borrowed.
         self.retract_keyexpr(gone, legs);
+    }
+
+    // Out of line: a refused declaration and a refused key give back by this one body.
+    #[inline(never)]
+    fn give_back_refused(
+        &mut self,
+        evicted: Option<wz_session_core::session_tables::KeyexprGone>,
+        holds: &[Option<KeyexprHandle>],
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) where
+        C: Clone,
+    {
+        self.retract_keyexpr(evicted, legs);
+        for hold in holds.iter().flatten() {
+            self.let_go_of_keyexpr(*hold, legs);
+        }
     }
 
     fn tell_keys(&mut self, told: &KeyTold, legs: &mut Legs<'_, C, L, Abi>) -> usize
@@ -21318,10 +21346,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // A retired declaration a full table evicted on the way is retracted, and
                     // each hold the give-back handed back let go of, as its holder's going does.
                     Err(at) => {
-                        core.retract_keyexpr(stepped.told.evicted, legs);
-                        for hold in stepped.holds.into_iter().flatten() {
-                            core.let_go_of_keyexpr(hold, legs);
-                        }
+                        core.give_back_refused(stepped.told.evicted, &stepped.holds, legs);
                         return Err(step_refusal(at));
                     }
                 };
@@ -25323,7 +25348,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }) {
                 Ok(declared) => declared,
                 Err(why) => {
-                    core.retract_keyexpr(told.evicted, legs);
+                    core.give_back_refused(told.evicted, &[], legs);
                     return Err(unnamed(why));
                 }
             };
