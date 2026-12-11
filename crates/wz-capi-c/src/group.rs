@@ -52,10 +52,6 @@ use std::ffi::{c_int, c_void};
 use std::sync::Arc;
 use std::time::Duration;
 
-#[cfg(feature = "engine-tokio")]
-use wz_capi_core::faces::SharedSession;
-#[cfg(feature = "engine-tokio")]
-use wz_capi_core::group::{GroupError, GroupId};
 use wz_ext_pubsub::group::GroupAggregate;
 use wz_session_core::group_membership::{Member, MemberLiveliness};
 use wz_session_core::group_view::GroupEvent;
@@ -69,8 +65,6 @@ use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
 use crate::publisher::{priority_from_c, z_priority_t};
 use crate::result::{ZResult, Z_EBUSY_MUTEX, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
-#[cfg(feature = "engine-tokio")]
-use crate::session::not_a_registry;
 use crate::session::{session_handle, SessionHandle};
 use crate::string::{take_moved_string, view_string_over};
 
@@ -927,7 +921,7 @@ fn deliver_event(closure: &CEventClosure, event: &GroupEvent) {
 /// What an owned group points at. Dropping it leaves the group.
 pub(crate) struct GroupHandleState {
     // Read by the registry's leave; a copy over a port is held for its own drop alone.
-    #[cfg_attr(not(feature = "engine-tokio"), allow(dead_code))]
+    #[allow(dead_code)]
     host: GroupHost,
     agg: Arc<GroupAggregate>,
 }
@@ -936,30 +930,9 @@ pub(crate) struct GroupHandleState {
 /// holds, or a node, which holds one copy over its data plane, or the cooperative engine, which is
 /// one data plane and holds one copy over its port. Each leaves the group when it is let go of.
 enum GroupHost {
-    #[cfg(feature = "engine-tokio")]
-    Registry {
-        shared: Arc<SharedSession>,
-        id: GroupId,
-    },
-    #[cfg(wz_tokio_node)]
-    #[allow(dead_code)] // held for its drop, which leaves the group
-    Node(wz_capi_core::group::NodeGroup),
     #[cfg(feature = "os-host")]
     #[allow(dead_code)] // held for its drop, which leaves the group
     Hosted(wz_ext_pubsub::group::HostedGroup<crate::session::EngineHold>),
-}
-
-// A copy over an engine's port (a node's, the cooperative engine's) leaves the group in its own
-// drop, which runs with this state's fields; the registry is told by the group's id.
-#[cfg(feature = "engine-tokio")]
-impl Drop for GroupHandleState {
-    fn drop(&mut self) {
-        match &self.host {
-            GroupHost::Registry { shared, id } => shared.leave_group(*id),
-            #[cfg(wz_tokio_node)]
-            GroupHost::Node(_) => {}
-        }
-    }
 }
 
 /// An owned group.
@@ -1032,9 +1005,6 @@ pub unsafe extern "C" fn wz_capi_c_group_join(
             unsafe { keyexpr_str(group) },
             member,
         ) else {
-            #[cfg(feature = "engine-tokio")]
-            return unsafe { not_a_registry(session) };
-            #[cfg(not(feature = "engine-tokio"))]
             return Z_ENULL;
         };
         let MemberState { member, priority } = *member;
@@ -1045,50 +1015,6 @@ pub unsafe extern "C" fn wz_capi_c_group_join(
         // SAFETY: checked non-null above.
         unsafe { (*this_).handle = Box::into_raw(Box::new(state)) as Handle };
         Z_OK
-    })
-}
-
-/// Join `gid` as `member` on the session `held`, its events at `priority`: on the registry, a
-/// copy for each face and one for its local plane; on a node, one copy over its data plane.
-#[cfg(feature = "engine-tokio")]
-fn join_on(
-    held: &SessionHandle,
-    gid: &str,
-    member: Member,
-    priority: Priority,
-) -> Result<GroupHandleState, ZResult> {
-    // A build without `router-node` holds the registry alone, and the match has the one arm.
-    #[cfg_attr(not(wz_tokio_node), allow(clippy::infallible_destructuring_match))]
-    let state = match held {
-        SessionHandle::Registry(state) => state,
-        // A node holds one copy of the group over its data plane.
-        #[cfg(wz_tokio_node)]
-        SessionHandle::Node(node) => {
-            let joined =
-                wz_capi_core::group::NodeGroup::join(node, gid.to_owned(), member, priority)
-                    .map_err(hosted_refusal)?;
-            return Ok(GroupHandleState {
-                agg: Arc::clone(joined.aggregate()),
-                host: GroupHost::Node(joined),
-            });
-        }
-    };
-    let (id, agg) = state
-        .shared
-        .join_group(gid.to_owned(), member, priority)
-        .map_err(|refused| match refused {
-            GroupError::NonCanonicalGroupId(_)
-            | GroupError::WildcardGroupId(_)
-            | GroupError::NonCanonicalMemberId(_)
-            | GroupError::WildcardMemberId(_) => Z_EINVAL,
-            _ => Z_EGENERIC,
-        })?;
-    Ok(GroupHandleState {
-        host: GroupHost::Registry {
-            shared: state.shared.clone(),
-            id,
-        },
-        agg,
     })
 }
 
@@ -1112,7 +1038,7 @@ fn join_on(
 
 /// What a group joined over an engine's port answers its refusal with: an id upstream refuses as
 /// a key expression is `Z_EINVAL`, a declaration the engine refused `Z_EGENERIC`.
-#[cfg(any(wz_tokio_node, feature = "os-host"))]
+#[cfg(feature = "os-host")]
 fn hosted_refusal(refused: wz_ext_pubsub::group::HostedGroupError) -> ZResult {
     match refused {
         wz_ext_pubsub::group::HostedGroupError::Id(_) => Z_EINVAL,

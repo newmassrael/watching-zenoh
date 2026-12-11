@@ -14,7 +14,7 @@
 #![cfg(all(
     feature = "rx-callback-offload",
     feature = "peer",
-    any(feature = "engine-tokio", feature = "local-subscriber")
+    feature = "local-subscriber"
 ))]
 
 use crate::opened::Opened;

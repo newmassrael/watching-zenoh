@@ -10,11 +10,7 @@
 //! stacks and the anonymous blocks. Built on either engine (`os-host`, `engine-tokio`), as the
 //! parity run's two arms are. Read with `--ignored --nocapture`.
 
-#![cfg(all(
-    any(feature = "os-host", feature = "engine-tokio"),
-    feature = "peer",
-    target_os = "linux"
-))]
+#![cfg(all(feature = "os-host", feature = "peer", target_os = "linux"))]
 
 use std::ffi::CString;
 use std::time::Duration;

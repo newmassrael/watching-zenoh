@@ -303,7 +303,7 @@ fn a_callback_that_stops_the_split_has_used_the_number() {
 #[cfg(all(
     feature = "timestamping",
     feature = "peer",
-    any(feature = "engine-tokio", feature = "local-subscriber")
+    feature = "local-subscriber"
 ))]
 #[test]
 fn the_put_door_puts_every_piece_in_order_with_one_timestamp() {

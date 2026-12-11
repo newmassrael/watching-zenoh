@@ -1954,22 +1954,6 @@ impl Promotion {
     /// What `session` copies a payload by, or `None` for a session opened without a provider.
     pub(crate) fn of(session: &crate::session::SessionHandle) -> Option<Self> {
         let shm = Arc::clone(session.shm()?);
-        #[cfg(feature = "engine-tokio")]
-        let peer_shares_memory: Arc<dyn Fn() -> bool + Send + Sync> = match session {
-            crate::session::SessionHandle::Registry(state) => {
-                let shared = Arc::downgrade(&state.shared);
-                Arc::new(move || shared.upgrade().is_some_and(|shared| shared.has_shm_peer()))
-            }
-            #[cfg(wz_tokio_node)]
-            crate::session::SessionHandle::Node(node) => {
-                let forwarder = node.forwarder().downgrade();
-                Arc::new(move || {
-                    forwarder
-                        .upgrade()
-                        .is_some_and(|forwarder| forwarder.has_shm_peer())
-                })
-            }
-        };
         // A reach of the engine that does not hold it, as the tokio arms reach their state: the
         // session closes and goes while a queryable that copies replies stands.
         #[cfg(feature = "os-host")]
@@ -2238,8 +2222,6 @@ pub unsafe extern "C" fn z_obtain_shm_provider(
         let Some(session) = (unsafe { crate::session::session_handle(this_) }) else {
             // SAFETY: checked non-null above.
             unsafe { *out_state = Z_SHM_PROVIDER_STATE_DISABLED };
-            #[cfg(feature = "engine-tokio")]
-            return unsafe { crate::session::not_a_registry(this_) };
             // The cooperative engine's session has one form, so no session is all this can be.
             #[cfg(feature = "os-host")]
             return Z_ENULL;

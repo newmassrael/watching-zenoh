@@ -262,7 +262,7 @@ mod config_disposition_tests {
         let leaf = "plugins/storage_manager/storages/demo/key_expr";
         // Acted on where the library's sessions host plugins; on the cooperative engine they host
         // none.
-        let hosted = if cfg!(feature = "engine-tokio") {
+        let hosted = if false {
             WZ_CAPI_C_CONFIG_HONOURED
         } else {
             WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED
@@ -519,7 +519,7 @@ mod config_disposition_tests {
         let lease = "transport/link/tx/lease";
         assert_eq!(ask(lease), (Z_OK, WZ_CAPI_C_CONFIG_HONOURED), "CONTROL");
         assert!(listed.contains(&lease), "CONTROL");
-        let tokio = cfg!(feature = "engine-tokio");
+        let tokio = false;
         let dropped_where = |drops: bool| {
             if drops {
                 WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED
@@ -534,10 +534,7 @@ mod config_disposition_tests {
         let leaf = "plugins/storage_manager/storages/demo/key_expr";
         assert_eq!(ask(leaf), (Z_OK, dropped_where(!tokio)), "{leaf}");
         let expiry = "transport/link/tls/close_link_on_expiration";
-        let closes = cfg!(all(
-            not(feature = "engine-tokio"),
-            any(feature = "transport_tls", feature = "transport_quic")
-        ));
+        let closes = cfg!(any(feature = "transport_tls", feature = "transport_quic"));
         if config_key_disposition(expiry) == ConfigKeyDisposition::Honoured {
             assert_eq!(ask(expiry), (Z_OK, dropped_where(!closes)));
             assert_eq!(listed.contains(&expiry), closes);

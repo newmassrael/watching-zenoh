@@ -51,7 +51,7 @@ unsafe fn close_session(mut session: Opened) {
 }
 
 /// A peer that would dial `connect`, listening on nothing and scouting for nothing.
-#[cfg(any(feature = "engine-tokio", feature = "listen-in-background"))]
+#[cfg(feature = "listen-in-background")]
 fn peer_dialling(connect: &str) -> Vec<(&'static str, String)> {
     vec![
         ("mode", "\"peer\"".to_owned()),
@@ -82,7 +82,7 @@ fn unanswered() -> String {
 /// The cooperative engine opens such a peer under its `listen-in-background` policy alone: a
 /// build without it dials an endpoint that does not answer until the endpoint does, as
 /// zenoh-pico's peer does, so the control leg would wait for good.
-#[cfg(any(feature = "engine-tokio", feature = "listen-in-background"))]
+#[cfg(feature = "listen-in-background")]
 #[test]
 fn a_peer_told_to_dial_a_group_fails_its_open() {
     let other = unanswered();

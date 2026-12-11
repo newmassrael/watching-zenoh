@@ -81,15 +81,4 @@ mod tests {
         };
         assert_eq!(rc, Z_ENULL);
     }
-
-    /// The tokio engine's session answers its reassembly Router's chain bound, which is none.
-    #[cfg(feature = "engine-tokio")]
-    #[test]
-    fn the_tokio_engines_bound_is_its_routers_which_is_none() {
-        assert_eq!(
-            wz_runtime_tokio::reassembly::REASSEMBLY_CHAIN_CAP,
-            usize::MAX,
-            "the AP build bounds no message of its own"
-        );
-    }
 }

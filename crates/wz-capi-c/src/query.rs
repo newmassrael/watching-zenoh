@@ -1981,13 +1981,6 @@ pub unsafe extern "C" fn z_query_drop(this_: *mut z_moved_query_t) {
 mod tests {
     use super::*;
 
-    /// The session of a test's escape, which none of them opens: a keep released through it
-    /// finds no session and does nothing.
-    #[cfg(all(feature = "engine-tokio", not(feature = "zenoh-c-no-unstable-api")))]
-    fn detached_engine() -> EngineReach {
-        std::sync::Weak::<wz_capi_core::faces::SharedSession>::new()
-    }
-
     /// See the tokio engine's spelling: a reach of no engine of the cooperative one.
     #[cfg(all(feature = "os-host", not(feature = "zenoh-c-no-unstable-api")))]
     fn detached_engine() -> EngineReach {

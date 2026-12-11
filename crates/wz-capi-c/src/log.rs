@@ -326,10 +326,7 @@ pub extern "C" fn zc_try_init_log_from_env() {
 /// session's close, which upstream's contract has the program make before this call, so there is
 /// nothing left to stop.
 #[no_mangle]
-pub extern "C" fn zc_stop_z_runtime() {
-    #[cfg(feature = "engine-tokio")]
-    guard_val((), wz_runtime_tokio::runtime_pool::WzRuntime::stop_all);
-}
+pub extern "C" fn zc_stop_z_runtime() {}
 
 /// The cooperative engine's log as zenoh-c hands its own on: the session core's diagnostics
 /// (`wz_session_core::diag`), the one sink of the process, which keeps each record where it is

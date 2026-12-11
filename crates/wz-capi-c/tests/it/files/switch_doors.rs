@@ -22,10 +22,8 @@
 #![cfg(all(
     feature = "switch-doors",
     feature = "peer",
-    any(
-        feature = "engine-tokio",
-        all(feature = "local-subscriber", feature = "local-queryable")
-    )
+    feature = "local-subscriber",
+    feature = "local-queryable"
 ))]
 
 use crate::opened::Opened;

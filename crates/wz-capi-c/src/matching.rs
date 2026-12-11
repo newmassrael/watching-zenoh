@@ -326,14 +326,6 @@ impl MatchingHold {
     }
 }
 
-/// The ids the interests of a node's publishers and queriers are held under on its data plane:
-/// one counter for the process, since an id only has to differ from the others of its node.
-#[cfg(wz_tokio_node)]
-pub(crate) fn next_interest_id() -> u64 {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
 /// Construct a matching-status closure from its parts (zenoh-c
 /// `z_closure_matching_status`).
 ///
@@ -600,15 +592,6 @@ pub unsafe extern "C" fn ze_advanced_publisher_declare_matching_listener(
             return Z_ENULL;
         };
         let target = match host {
-            #[cfg(feature = "engine-tokio")]
-            crate::advanced::AdvMatchHost::Registry { shared, keyexpr } => {
-                let id =
-                    shared.declare_matching_listener(keyexpr, shared_sink(matching_sink(closure)));
-                MatchTarget {
-                    engine: shared.as_engine(),
-                    id: MatchRow::Key(id),
-                }
-            }
             // The cooperative engine's session is asked as the plain publisher the advanced one
             // sends through is.
             #[cfg(feature = "os-host")]
@@ -623,20 +606,6 @@ pub unsafe extern "C" fn ze_advanced_publisher_declare_matching_listener(
                     key: &keyexpr,
                     locality: wz_session_core::locality::Locality::Any,
                     filter,
-                };
-                let Ok(target) = subject.listen(matching_sink(closure)) else {
-                    return Z_EGENERIC;
-                };
-                target
-            }
-            // A node's own face is told whether anything of the subscribers matches the key.
-            #[cfg(wz_tokio_node)]
-            crate::advanced::AdvMatchHost::Node { node, keyexpr } => {
-                let subject = MatchSubject {
-                    engine: node.as_engine(),
-                    plane: wz_capi_port::FilterPlane::Subscribers,
-                    key: &keyexpr,
-                    locality: wz_session_core::locality::Locality::Any,
                 };
                 let Ok(target) = subject.listen(matching_sink(closure)) else {
                     return Z_EGENERIC;
@@ -697,10 +666,6 @@ pub unsafe extern "C" fn ze_advanced_publisher_get_matching_status(
             return Z_ENULL;
         };
         let matching = match host {
-            #[cfg(feature = "engine-tokio")]
-            crate::advanced::AdvMatchHost::Registry { shared, keyexpr } => {
-                shared.has_matching(&keyexpr)
-            }
             #[cfg(feature = "os-host")]
             crate::advanced::AdvMatchHost::Session {
                 engine,
@@ -714,12 +679,6 @@ pub unsafe extern "C" fn ze_advanced_publisher_get_matching_status(
                 filter,
             }
             .status(),
-            #[cfg(wz_tokio_node)]
-            crate::advanced::AdvMatchHost::Node { node, keyexpr } => node.matching_status(
-                wz_runtime_tokio::router_forward::MatchPlane::Subscribers,
-                &keyexpr,
-                wz_session_core::locality::Locality::Any,
-            ),
         };
         // SAFETY: as above.
         unsafe { (*matching_status).matching = matching };
