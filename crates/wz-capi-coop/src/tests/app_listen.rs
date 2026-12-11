@@ -605,8 +605,10 @@ mod under_way {
     /// before the first wait is over, which asks the program nothing. Turned red by a refused port
     /// judged at once whatever the retry (`LinkPlan::port_refused_at` letting it go), by a pace counted
     /// anew at each refusal (`LinkSupervisor::port_pace` not kept), whose bound would never pass,
-    /// and by a port listened on again before its time or never (`LinkSupervisor::port_due_again`,
-    /// the port's time left out of the session's dues).
+    /// by a port listened on again before its time or never (`LinkSupervisor::port_due_again`,
+    /// the port's time left out of the session's dues), and by a refused port's listener held
+    /// until the next replaces it (`LinkSupervisor::listen_again_at`), whose row the port's own
+    /// reservation did not count.
     #[test]
     fn a_port_refused_after_the_open_is_listened_on_again_at_the_opens_pace() {
         let sim = Sim::new(SEED);
@@ -617,6 +619,7 @@ mod under_way {
             ..OpenPersistence::default()
         };
         let engine = open_listening(&sim, &transport, vec![late.clone()], retried(1_000));
+        assert_eq!(transport.link_count(), 1, "CONTROL: the port's row");
         transport
             .event(asked.port(&late), ProgramEvent::Closed)
             .unwrap();
@@ -624,6 +627,11 @@ mod under_way {
             SessionDrive::step_once(&*engine, 0),
             Ok(()),
             "a port to listen on again does not end the session"
+        );
+        assert_eq!(
+            transport.link_count(),
+            0,
+            "the refused port gave its row of the program's table back"
         );
         sim.advance_ms(99);
         assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
@@ -635,6 +643,7 @@ mod under_way {
             2,
             "listened on again after the first wait"
         );
+        assert_eq!(transport.link_count(), 1, "listened on again in one row");
         assert!(engine.listening().is_empty(), "under way again");
         transport
             .event(asked.port(&late), ProgramEvent::Connected)
