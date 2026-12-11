@@ -137,6 +137,7 @@ capabilities! {
     132 "key-wire-forms"
     133 "keyexpr-declare-on-use"
     134 "transfer-endpoint"
+    135 "publisher-metadata"
 }
 
 retired_capabilities! {

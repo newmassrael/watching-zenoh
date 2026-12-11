@@ -1,6 +1,0 @@
-summary = '''
-The publisher-metadata capability gets its id, and each header ZEXT_FEATURE_PUBLISHER_METADATA,
-the macro that states whether the library was built with it.
-'''
-change = "addition"
-adds = ["publisher-metadata"]
