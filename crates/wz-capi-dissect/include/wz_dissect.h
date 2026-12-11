@@ -559,9 +559,19 @@
  *                "overlap":false,"ended_transfers":[...],"joined":null}
  *
  * `matched_rule`'s `index` counts the transfer rules. `class` is what the
- * message is, `null` for a payload that is none of the channel's. `roles` is
- * its numbers by what they mean, and `called` the name the protocol gives one
- * (a result, a reason, the key of a target). `fault` is what is wrong with it:
+ * message is, `null` for a payload that is none of the channel's: `offer` (a
+ * sender asks a receiver to take a message), `answer`, `piece`, `end` (every
+ * piece was sent), `end_answer`, `abort` (either side gives up) or
+ * `abort_answer`. `roles` is its numbers by what they mean: `id` (which
+ * transfer), `sender`, `receiver`, `target` (which message), `total` (how many
+ * bytes it has), `piece_bytes` (how many a piece should have), `lease_ms` (how
+ * long the transfer may be silent), `result`, `room` (how many bytes the
+ * receiver has room for), `retry_ms` (when to ask a busy one again), `moved`
+ * (how many bytes were), `initiator` (which side gave up), `reason`, `index`
+ * (which piece, from 0), `offset` (where it starts), `last` (whether it is the
+ * last, any value but 0) and `chunk_bytes` (how many bytes it carries).
+ * `called` is the name the protocol gives a number (a result, a reason, the
+ * key of a target). `fault` is what is wrong with it:
  * it does not read as the channel describes (`short`, `malformed`,
  * `no_class`), states another length than its chunk has (`length_mismatch`),
  * announces or belongs to a message that cannot be (`empty_total`,
