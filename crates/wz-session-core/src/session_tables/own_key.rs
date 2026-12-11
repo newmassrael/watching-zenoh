@@ -87,38 +87,63 @@ impl Default for DeclareRules {
     }
 }
 
+/// How a declaration's key goes on the wire and in its retraction: as its key step names it
+/// (`own`), by the caller's declaration or by the entity's own, as zenoh-pico's declaration of an
+/// entity declares its key first (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `_z_declared_keyexpr_declare_non_wild_prefix(zn, &s._key, keyexpr)`); announced on the key the
+/// caller handed where `announced`, or on the entity's own declaration. The session's key gate
+/// admits the key in the role `gate` names first, `None` for one it does not ask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyNaming<'k> {
+    pub own: OwnKey<'k>,
+    pub announced: bool,
+    pub gate: Option<EntityKind>,
+}
+
+impl KeyNaming<'_> {
+    /// On a key the caller declared itself, its retraction naming `retraction`, `None` for none.
+    pub fn given(retraction: Option<RetractionKey>) -> Self {
+        Self {
+            own: OwnKey::Given { retraction },
+            announced: true,
+            gate: None,
+        }
+    }
+
+    /// Whether the key step declares the entity's own key: a refusal before the entity's row is
+    /// the key's then, and the entity's where the key is the caller's or named already.
+    pub fn declares_key(&self) -> bool {
+        matches!(self.own, OwnKey::Own { named: None, .. })
+    }
+}
+
 /// What a declaration asks of its key step ([`SessionTables::name_key`]).
 #[derive(Clone, Copy, Debug)]
-pub struct NameAsk<'k> {
+pub struct NameAsk<'k, 'n> {
     /// The entity's key.
     pub key: &'k str,
-    /// How the key is named.
-    pub own: OwnKey<'k>,
+    /// How the key is named, lent where the caller keeps it.
+    pub naming: &'n KeyNaming<'k>,
     /// The declaration the key the caller handed names, the id `0` for none.
     pub given: KeyexprRef,
     /// What that key states as the entity's own declaration, and whether it hands the row its
     /// hold: what the row owns of a key the caller named.
     pub given_own: KeyexprRef,
     pub given_hands: bool,
-    /// Whether the entity goes on the wire on the caller's key though its own declaration names
-    /// it: a key the caller announces it on.
-    pub announced: bool,
     /// The links the entity is limited to, which its own declaration is declared on.
     pub links: RowLinks,
     /// Whether the entity is limited to a set at all.
     pub restricted: bool,
-    /// The role the session's key gate admits the key in, `None` for one it does not ask.
-    pub gate: Option<EntityKind>,
     /// Whether the entity takes an id of its own between its key and its row (a write filter's).
     pub numbered: bool,
     /// What its retraction names beside its id.
     pub retract: RetractAs,
 }
 
-impl<'k> NameAsk<'k> {
+impl<'k> NameAsk<'k, '_> {
     /// The retraction of the entity whose own declaration the key step left as `own`.
     fn retraction(&self, own: Option<KeyexprRef>) -> Retraction {
-        let named = match self.own {
+        let named = match self.naming.own {
             OwnKey::Given { retraction } => retraction,
             OwnKey::Own { rest, retracts, .. } => retracts.then(|| match own {
                 Some(own) if own.id != 0 => RetractionKey::declared(own.id, rest),
@@ -136,11 +161,15 @@ impl<'k> NameAsk<'k> {
     /// takes the step's hold of it: the step's own declaration where it names the key, unless the
     /// entity is announced on the caller's key, which it then owns all the same.
     fn row_keys(&self, named: &KeyNamed) -> (KeyexprRef, (KeyexprRef, bool)) {
-        match self.own {
+        match self.naming.own {
             OwnKey::Given { .. } => (self.given, (self.given_own, self.given_hands)),
             OwnKey::Own { .. } => {
                 let own = named.own.unwrap_or_default();
-                let declared = if self.announced { self.given } else { own };
+                let declared = if self.naming.announced {
+                    self.given
+                } else {
+                    own
+                };
                 (declared, (own, named.handed))
             }
         }
@@ -150,8 +179,8 @@ impl<'k> NameAsk<'k> {
     /// names the key on the wire, with the rest past it, the whole key where it covers none;
     /// as `name` says otherwise.
     fn interest_name(&self, named: &KeyNamed, name: InterestName<'k>) -> InterestName<'k> {
-        match self.own {
-            OwnKey::Own { rest, .. } if !self.announced => {
+        match self.naming.own {
+            OwnKey::Own { rest, .. } if !self.naming.announced => {
                 let (mapping_id, suffix) = match named.own {
                     Some(own) if own.id != 0 => (own.id, rest),
                     _ => (0, self.key),
@@ -291,7 +320,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     #[inline(never)]
     pub fn name_key(
         &mut self,
-        ask: &NameAsk<'_>,
+        ask: &NameAsk<'_, '_>,
         named: &mut KeyNamed,
         usable: impl Fn(ExprId) -> bool,
     ) -> Result<(), RefusedAt> {
@@ -299,7 +328,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             prefix,
             named: held,
             ..
-        } = ask.own
+        } = ask.naming.own
         {
             if ask.restricted && !self.declare_rules.honours {
                 return Err(match held {
@@ -307,7 +336,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     Some(_) => RefusedAt::Entity(Unnamed::SetNotHonoured),
                 });
             }
-            if let (true, Some(kind)) = (CLOSED_BUILT, ask.gate) {
+            if let (true, Some(kind)) = (CLOSED_BUILT, ask.naming.gate) {
                 self.admit_declared(ask.key, kind)
                     .map_err(|why| RefusedAt::Entity(Unnamed::Gate(why)))?;
             }
@@ -358,7 +387,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     #[inline(never)]
     pub fn declare<'k, C>(
         &mut self,
-        ask: &NameAsk<'k>,
+        ask: &NameAsk<'k, '_>,
         entity: RowAsk<'k, '_, C>,
         make: impl FnOnce(C) -> ListenerCallback<F>,
         named: &mut KeyNamed,

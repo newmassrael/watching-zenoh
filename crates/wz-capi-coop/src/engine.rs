@@ -97,7 +97,7 @@ use wz_session_core::row_callback::{
 };
 use wz_session_core::session_state::{MatchingRead, SessionParts};
 use wz_session_core::session_tables::own_key::{
-    KeyNamed, NameAsk, OwnKey, RefusedAt, RetractAs, RowAsk, Unnamed,
+    KeyNamed, KeyNaming, NameAsk, OwnKey, RefusedAt, RetractAs, RowAsk, Unnamed,
 };
 #[cfg(feature = "open-plan")]
 use wz_session_core::session_tables::EntityAsk;
@@ -6579,66 +6579,40 @@ enum FilterAsk<'w> {
     Rule(wz_capi_port::InterestRule),
 }
 
-/// How a declaration's key goes on the wire and in its retraction ([`Session::declare_row`]): as
-/// the tables' key step names it (`own`), by the caller's declaration or by the entity's own, as
-/// zenoh-pico's declaration of an entity declares its key first
-/// (`vendor/zenoh-pico/src/net/primitives.c` @
-/// `_z_declared_keyexpr_declare_non_wild_prefix(zn, &s._key, keyexpr)`); announced on the key
-/// the order names where `announced`, or on the entity's own declaration. The session's key gate
-/// admits the key in the role `gate` names first, `None` for one it does not ask.
-#[derive(Clone, Copy)]
-struct Naming<'k> {
-    own: OwnKey<'k>,
+/// On the entity's own declaration of `keyexpr` up to `own`, the caller holding `held`
+/// ([`wz_capi_port::OwnKeyStep::of`]): its retraction naming that key where `retracts`, the
+/// entity announced on the caller's key where `announced`, the key gate asked in the role `gate`
+/// names. A key longer than `longest` is refused at the key, nothing declared.
+fn own_naming(
+    longest: wz_session_core::limit_binding::Quota,
+    keyexpr: &str,
+    own: wz_capi_port::OwnPrefix,
+    held: Option<wz_capi_port::HeldDeclaration>,
+    retracts: bool,
     announced: bool,
     gate: Option<wz_session_core::key_gate::EntityKind>,
+) -> Result<KeyNaming<'_>, DeclareRefusal> {
+    let step =
+        wz_capi_port::OwnKeyStep::of(longest, keyexpr, own, held).map_err(DeclareRefusal::Key)?;
+    Ok(KeyNaming {
+        own: OwnKey::Own {
+            prefix: step.prefix,
+            rest: step.rest,
+            named: step.named,
+            retracts,
+        },
+        announced,
+        gate,
+    })
 }
 
-impl<'k> Naming<'k> {
-    /// On a key the caller declared itself, its retraction naming `retraction`, `None` for none.
-    fn given(retraction: Option<RetractionKey>) -> Self {
-        Self {
-            own: OwnKey::Given { retraction },
-            announced: true,
-            gate: None,
-        }
-    }
-
-    /// On the entity's own declaration of `keyexpr` up to `own`, the caller holding `held`
-    /// ([`wz_capi_port::OwnKeyStep::of`]): its retraction naming that key where `retracts`, the
-    /// entity announced on the caller's key where `announced`, the key gate asked in the role
-    /// `gate` names. A key longer than `longest` is refused at the key, nothing declared.
-    // Out of line: every door that names its entity by its own declaration reads its step here.
-    #[inline(never)]
-    fn own(
-        longest: wz_session_core::limit_binding::Quota,
-        keyexpr: &'k str,
-        own: wz_capi_port::OwnPrefix,
-        held: Option<wz_capi_port::HeldDeclaration>,
-        retracts: bool,
-        announced: bool,
-        gate: Option<wz_session_core::key_gate::EntityKind>,
-    ) -> Result<Self, DeclareRefusal> {
-        let step = wz_capi_port::OwnKeyStep::of(longest, keyexpr, own, held)
-            .map_err(DeclareRefusal::Key)?;
-        Ok(Self {
-            own: OwnKey::Own {
-                prefix: step.prefix,
-                rest: step.rest,
-                named: step.named,
-                retracts,
-            },
-            announced,
-            gate,
-        })
-    }
-
-    /// `why`, a refusal before the entity's row, as the step it is read at: the key's where the
-    /// declaration declares the key, the entity's where its key is the caller's or named already.
-    fn refused(&self, why: Declined) -> DeclareRefusal {
-        match self.own {
-            OwnKey::Own { named: None, .. } => DeclareRefusal::Key(why),
-            _ => DeclareRefusal::Entity(why),
-        }
+/// `why`, a refusal before the entity's row, as the step it is read at
+/// ([`KeyNaming::declares_key`]).
+fn refused_at(naming: &KeyNaming<'_>, why: Declined) -> DeclareRefusal {
+    if naming.declares_key() {
+        DeclareRefusal::Key(why)
+    } else {
+        DeclareRefusal::Entity(why)
     }
 }
 
@@ -21106,7 +21080,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn declare_row<'k>(
         &self,
         keyexpr: &'k str,
-        naming: Naming<'k>,
+        naming: KeyNaming<'k>,
         retract: RetractAs,
         // The links the entity is limited to: its row keeps them, and only the faces they admit
         // are told it, and no group but where they reach the groups (`link_sets`). The key its own
@@ -21121,7 +21095,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A close that has begun takes no new row, though the session is not marked closed until
         // the read task has stopped: the order goes back with the refusal, before anything of the
         // session is taken.
-        let closed = naming.refused(Declined::Closed);
+        let closed = refused_at(&naming, Declined::Closed);
         if self.is_closing() {
             return Err(closed);
         }
@@ -21227,14 +21201,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 let ask = NameAsk {
                     key: keyexpr,
-                    own: naming.own,
+                    naming: &naming,
                     given: wire.declared(),
                     given_own: wire.own_declared(),
                     given_hands: wire.hands_own(),
-                    announced: naming.announced,
                     links: link_sets::of_set(links),
                     restricted: links.is_restricted(),
-                    gate: naming.gate,
                     numbered: matches!(order, RowOrder::WriteFilter { .. }),
                     retract,
                 };
@@ -21544,7 +21516,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let made = self
             .declare_row(
                 keyexpr,
-                Naming::given(None),
+                KeyNaming::given(None),
                 RetractAs::ById,
                 links,
                 Some(RowOrder::WriteFilter {
@@ -24122,7 +24094,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         keyexpr: &'k str,
         wire: WireKey,
-        naming: Naming<'k>,
+        naming: KeyNaming<'k>,
         links: LinkRestriction,
         order: wz_capi_port::EntityOrder<Abi>,
     ) -> Result<Declared<EntityRow>, DeclareRefusal> {
@@ -24319,7 +24291,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } = request;
         // The literal until the key step names the entity's own declaration, unless the entity is
         // announced on the caller's key.
-        let naming = Naming::own(
+        let naming = own_naming(
             self.longest_key,
             keyexpr,
             own,
@@ -24357,7 +24329,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             links,
             node,
         } = request;
-        let naming = Naming::own(
+        let naming = own_naming(
             self.longest_key,
             keyexpr,
             wz_capi_port::OwnPrefix::Whole,
@@ -24413,7 +24385,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.declare_on(
             keyexpr,
             wire,
-            Naming::given(retraction),
+            KeyNaming::given(retraction),
             LinkRestriction::Any,
             order,
         )
@@ -24436,7 +24408,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wz_capi_port::StatementNotHonoured::Links,
             ));
         }
-        self.declare_on(keyexpr, wire, Naming::given(retraction), links, order)
+        self.declare_on(keyexpr, wire, KeyNaming::given(retraction), links, order)
             .map_err(declined)
     }
 

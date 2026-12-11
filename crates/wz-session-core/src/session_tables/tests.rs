@@ -13033,13 +13033,57 @@ struct StepFailed {
     gone: [Option<KeyexprGone>; 4],
 }
 
+/// What a declaration in the tables' tests asks of its key step, its naming among it, which the
+/// helpers lend the tables as a caller does ([`own_key::NameAsk`]).
+#[derive(Clone, Copy)]
+struct Asked<'k> {
+    key: &'k str,
+    own: own_key::OwnKey<'k>,
+    given: KeyexprRef,
+    given_own: KeyexprRef,
+    given_hands: bool,
+    announced: bool,
+    links: RowLinks,
+    restricted: bool,
+    gate: Option<crate::key_gate::EntityKind>,
+    numbered: bool,
+    retract: own_key::RetractAs,
+}
+
+impl<'k> Asked<'k> {
+    /// How the key is named.
+    fn naming(&self) -> own_key::KeyNaming<'k> {
+        own_key::KeyNaming {
+            own: self.own,
+            announced: self.announced,
+            gate: self.gate,
+        }
+    }
+
+    /// The ask lent with `naming`, the naming [`Self::naming`] made.
+    fn lend<'n>(&self, naming: &'n own_key::KeyNaming<'k>) -> own_key::NameAsk<'k, 'n> {
+        own_key::NameAsk {
+            key: self.key,
+            naming,
+            given: self.given,
+            given_own: self.given_own,
+            given_hands: self.given_hands,
+            links: self.links,
+            restricted: self.restricted,
+            numbered: self.numbered,
+            retract: self.retract,
+        }
+    }
+}
+
 /// The key step of `ask` as a declaration takes it, answering what it took.
 fn stepped_by<F: RowCallbacks, P: Storage>(
     tables: &mut SessionTables<F, P>,
-    ask: own_key::NameAsk<'_>,
+    ask: Asked<'_>,
 ) -> Result<own_key::KeyNamed, StepFailed> {
     let mut named = own_key::KeyNamed::default();
-    match tables.name_key(&ask, &mut named, |_| true) {
+    let naming = ask.naming();
+    match tables.name_key(&ask.lend(&naming), &mut named, |_| true) {
         Ok(()) => Ok(named),
         Err(at) => Err(StepFailed {
             at,
@@ -13089,7 +13133,7 @@ enum Entity<'k, 's, F: RowCallbacks> {
 /// of its order as the order states it.
 fn declare_in<'k, F: RowCallbacks, P: Storage>(
     tables: &mut SessionTables<F, P>,
-    ask: own_key::NameAsk<'k>,
+    ask: Asked<'k>,
     entity: Entity<'k, '_, F>,
 ) -> Result<StepMade, StepRefused<F>> {
     let mut named = own_key::KeyNamed::default();
@@ -13107,7 +13151,8 @@ fn declare_in<'k, F: RowCallbacks, P: Storage>(
             .ok()
             .expect("a kind the tables keep")
     };
-    match tables.declare(&ask, entity, make, &mut named, |_| true) {
+    let naming = ask.naming();
+    match tables.declare(&ask.lend(&naming), entity, make, &mut named, |_| true) {
         Ok(row) => Ok(StepMade { row, named }),
         Err(at) => Err(StepRefused {
             at,
@@ -13115,6 +13160,32 @@ fn declare_in<'k, F: RowCallbacks, P: Storage>(
             back,
         }),
     }
+}
+
+/// A naming declares its key only where the step names no declaration of it already: not one the
+/// caller declared itself, nor one a declaration covers already. Turned red by a refusal before the
+/// row read at the key for a key it does not declare (`KeyNaming::declares_key`).
+#[test]
+fn a_naming_declares_its_key_only_where_none_names_it() {
+    use crate::session_tables::own_key::{KeyNaming, OwnKey};
+    let own = |named| KeyNaming {
+        own: OwnKey::Own {
+            prefix: "demo/n",
+            rest: "",
+            named,
+            retracts: false,
+        },
+        announced: false,
+        gate: None,
+    };
+    assert!(own(None).declares_key());
+    assert!(!own(Some(KeyexprRef::by_id(3))).declares_key());
+    let given = KeyNaming::given(None);
+    assert!(!given.declares_key());
+    assert!(
+        given.announced,
+        "a key the caller declared is the one it is announced on"
+    );
 }
 
 /// The key step refuses a set of links the session honours none of, at the key where it would
@@ -13125,9 +13196,9 @@ fn declare_in<'k, F: RowCallbacks, P: Storage>(
 #[test]
 fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
     use crate::link_restriction::RowLinks;
-    use crate::session_tables::own_key::{NameAsk, OwnKey, RefusedAt, RetractAs, Unnamed};
+    use crate::session_tables::own_key::{OwnKey, RefusedAt, RetractAs, Unnamed};
     let mut tables = of_build::<Calls>();
-    let ask = |own, restricted, numbered| NameAsk {
+    let ask = |own, restricted, numbered| Asked {
         key: "demo/a/**",
         own,
         given: KeyexprRef::default(),
@@ -13196,7 +13267,7 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
 fn a_refused_id_retires_a_revived_declaration_again() {
     use crate::link_restriction::RowLinks;
     use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
-    use crate::session_tables::own_key::{NameAsk, OwnKey, RefusedAt, RetractAs};
+    use crate::session_tables::own_key::{OwnKey, RefusedAt, RetractAs};
     let mut tables = of_build::<Calls>();
     tables.rule_keyexprs(
         DeclaredKeyAnnounce::AtDeclare,
@@ -13211,7 +13282,7 @@ fn a_refused_id_retires_a_revived_declaration_again() {
         |tables: &SessionTables<Calls, _>| tables.keyexprs().get(handle).map(|row| row.stage());
     assert_eq!(stage(&tables), Some(KeyexprStage::Retired));
 
-    let ask = |prefix| NameAsk {
+    let ask = |prefix| Asked {
         key: prefix,
         own: OwnKey::Own {
             prefix,
@@ -13258,9 +13329,9 @@ fn a_refused_id_retires_a_revived_declaration_again() {
 #[test]
 fn a_key_step_gives_back_what_no_peer_was_told() {
     use crate::link_restriction::RowLinks;
-    use crate::session_tables::own_key::{NameAsk, OwnKey, RetractAs};
+    use crate::session_tables::own_key::{OwnKey, RetractAs};
     let mut tables = of_build::<Calls>();
-    let ask = NameAsk {
+    let ask = Asked {
         key: "demo/b",
         own: OwnKey::Own {
             prefix: "demo/b",
@@ -13311,9 +13382,9 @@ fn a_key_step_gives_back_what_no_peer_was_told() {
 #[test]
 fn a_declaration_takes_its_key_and_row_in_one_step() {
     use crate::link_restriction::RowLinks;
-    use crate::session_tables::own_key::{NameAsk, OwnKey, RefusedAt, RetractAs, Unnamed};
+    use crate::session_tables::own_key::{OwnKey, RefusedAt, RetractAs, Unnamed};
     let mut tables = of_build::<Calls>();
-    let ask = NameAsk {
+    let ask = Asked {
         key: "demo/c/**",
         own: OwnKey::Own {
             prefix: "demo/c",
@@ -13386,7 +13457,7 @@ fn a_declaration_takes_its_key_and_row_in_one_step() {
 fn a_callers_declaration_goes_to_the_wire_once_its_first_row_stands() {
     use crate::link_restriction::RowLinks;
     use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
-    use crate::session_tables::own_key::{NameAsk, OwnKey, RetractAs};
+    use crate::session_tables::own_key::{OwnKey, RetractAs};
     let mut tables = of_build::<Calls>();
     tables.rule_keyexprs(
         DeclaredKeyAnnounce::AtFirstEntity,
@@ -13402,7 +13473,7 @@ fn a_callers_declaration_goes_to_the_wire_once_its_first_row_stands() {
     let handle = held.handle;
     let stage =
         |tables: &SessionTables<Calls, _>| tables.keyexprs().get(handle).expect("its row").stage();
-    let ask = NameAsk {
+    let ask = Asked {
         key: "demo/g",
         own: OwnKey::Given { retraction: None },
         given: KeyexprRef {
@@ -13451,7 +13522,7 @@ fn a_callers_declaration_goes_to_the_wire_once_its_first_row_stands() {
 #[test]
 fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
     use crate::link_restriction::RowLinks;
-    use crate::session_tables::own_key::{NameAsk, OwnKey, RetractAs};
+    use crate::session_tables::own_key::{OwnKey, RetractAs};
     let mut tables = of_build::<Calls>();
     let filter = |ask| {
         Entity::Filter(own_key::RowAsk::WriteFilter {
@@ -13462,7 +13533,7 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
             schema: None,
         })
     };
-    let ask = |key, own, given| NameAsk {
+    let ask = |key, own, given| Asked {
         key,
         own,
         given,
