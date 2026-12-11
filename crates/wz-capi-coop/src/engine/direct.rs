@@ -13089,6 +13089,47 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         outcome
     }
 
+    /// The first pass of a droppable publish on more than one face under
+    /// `held-publish-drop = every-face` (`Session::legs_unheld`): each face the take that read
+    /// `reached` found up is judged as a droppable leg's first pass judges it
+    /// (`Self::on_face_legs`), behind a blocking send's wait for its room and by a try of its send
+    /// place, and nothing is sent on any. `Some` of whether the caller is told where one face
+    /// drops it, which drops it on every face, counted once; `None` where every face takes it.
+    #[cfg(all(wz_face_places, wz_drops_whole))]
+    pub(super) fn held_anywhere(&self, reached: &DroppedOn) -> Option<bool> {
+        let mut behind = BehindWaiters::new(true, self.wait_before_drop_us);
+        let mut told = None;
+        for (at, face) in self.direct.walked_at() {
+            if !face.reached_by(reached, at) {
+                continue;
+            }
+            if behind.drops(&self.rooms, self.held_drop, at) {
+                break;
+            }
+            #[cfg(test)]
+            self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
+            while let Lend::Held = face.site.try_lend(|_| ()) {
+                match self.behind_held_place(at) {
+                    Behind::TryAgain => wz_host_sync::spin_loop(),
+                    // The place is the session's to wait for: the send that follows waits for it.
+                    Behind::WaitForSession => break,
+                    Behind::Dropped { told: tells, .. } => {
+                        told = Some(tells);
+                        break;
+                    }
+                }
+            }
+            if told.is_some() {
+                break;
+            }
+        }
+        let told = told.or(behind.dropped());
+        if told.is_some() {
+            self.count_unsent_drop();
+        }
+        told
+    }
+
     /// How many of the faces the take that read `reached` found up hold the link it found still,
     /// and up still under the session's record of it, read under a take of the session: what tells
     /// a face a publish's pass passed over at a place another sender held, or found no room on,
