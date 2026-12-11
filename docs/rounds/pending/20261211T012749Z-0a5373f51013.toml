@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Generate four rules the session core asks: the held-back sample, the instance value admission, the publication cache store and the locator hint's end.
+'''
+changes = '''
+- feat(session-core): Place a held-back live sample by a generated rule.
+- feat(app-frame): Admit an instance's last value by a generated rule.
+- refactor(session-core): State the instance value admission once.
+- refactor(session-core): Store a cached publication by one generated rule.
+- feat(session-core): End a locator hint by a generated rule.
+- build(codegen): Generate the four rules the session core now asks.
+- build(c11): Record what the four new rules cost on the target.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
