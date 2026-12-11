@@ -6827,3 +6827,25 @@ mod place_tests {
         );
     }
 }
+
+#[cfg(all(test, wz_on_use))]
+mod on_use_row_tests {
+    use super::*;
+
+    /// Where the tables take their memory on use, a group's row holds none of its members' rows
+    /// before a member comes: the member table and the members' rejoin buffers take their rows
+    /// at the member's first use, as every other on-use table does, so a group of one member holds
+    /// one member's row and not the build's bound of them. Turned red by a member table or a
+    /// rejoin table that lays out every row of the bound inside the group's row.
+    #[test]
+    fn an_on_use_group_row_holds_no_member_row_before_a_member() {
+        let table = core::mem::size_of::<MemberPlace>();
+        let rejoin = core::mem::size_of::<MemberRejoin>();
+        let cells = core::mem::size_of::<RowCells>();
+        assert!(
+            table.saturating_add(rejoin) <= 1024,
+            "member table {table} B, rejoin {rejoin} B, row cells {cells} B, for {GROUP_MEMBERS} \
+             members"
+        );
+    }
+}
