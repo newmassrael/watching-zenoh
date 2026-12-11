@@ -4623,6 +4623,18 @@ mod tests {
         table
     }
 
+    /// A room holds the waits it was reserved for with no growth, and a count no block can hold is
+    /// refused. Turned red by a room reserved for fewer, or a refusal that ends the program.
+    #[test]
+    fn a_room_for_waits_holds_what_it_was_reserved_for() {
+        let room = WaitRoom::reserved(3).expect("the test's heap");
+        let list = room.waits.as_ref().expect("the buffer is in the room");
+        assert_eq!((list.len(), list.capacity()), (0, 3));
+        let none = WaitRoom::reserved(0).expect("no block to ask for");
+        assert!(none.holds_buffer(), "a room for no wait holds its buffer");
+        assert!(WaitRoom::reserved(usize::MAX).is_none());
+    }
+
     /// The faces of these tests over the network `L`: the supervisor and the table it is handed,
     /// each method the supervisor's own over that table, so a test reads as it would of a
     /// supervisor that held its faces.
