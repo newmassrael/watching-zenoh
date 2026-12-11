@@ -94,6 +94,7 @@ fn each_record_writes_the_typed_values_of_the_asked_paths_only() {
         &Numbered,
         ask(&text, "", &any, "1\n3", 0, 2),
         &mut memory,
+        &mut crate::E2eMemory::new(),
         None,
     )
     .expect("a document");
@@ -108,7 +109,7 @@ fn each_record_writes_the_typed_values_of_the_asked_paths_only() {
     assert!(
         doc.contains(
             "{\"seq\":1,\"record\":0,\"time_ns\":0,\"keyexpr\":\"demo/pose\",\
-             \"keyexpr_source\":\"wire\",\"segment\":null,\"state\":\"decoded\",\
+             \"keyexpr_source\":\"wire\",\"segment\":null,\"transfer_message\":null,\"state\":\"decoded\",\
              \"typed\":true,\"schema\":\"pkg.Pose\",\"type_hash\":null,\"values\":[\
              {\"path\":\"1\",\"type\":\"sint32\",\"typed_value\":-3,\"enum_number\":null},\
              {\"path\":\"3\",\"type\":\"pkg.Gear\",\"typed_value\":\"GEAR_DRIVE\",\"enum_number\":2}],\
@@ -138,6 +139,7 @@ fn the_cursor_passes_rows_and_a_step_folds_only_the_step() {
         &Numbered,
         ask(&text, "", &any, "1", 0, 2),
         &mut memory,
+        &mut crate::E2eMemory::new(),
         None,
     )
     .expect("a document");
@@ -150,6 +152,7 @@ fn the_cursor_passes_rows_and_a_step_folds_only_the_step() {
         &Numbered,
         ask(&text, "", &any, "1", 2, 3),
         &mut memory,
+        &mut crate::E2eMemory::new(),
         None,
     )
     .expect("a document");
@@ -167,6 +170,7 @@ fn the_cursor_passes_rows_and_a_step_folds_only_the_step() {
         &Numbered,
         ask(&text, "", &any, "2", 2, 3),
         &mut memory,
+        &mut crate::E2eMemory::new(),
         None,
     )
     .expect("a document");
@@ -183,6 +187,7 @@ fn the_cursor_passes_rows_and_a_step_folds_only_the_step() {
         &Numbered,
         ask(&text, "", &any, "1", 0, 3),
         &mut memory,
+        &mut crate::E2eMemory::new(),
         None,
     )
     .expect("a document");
@@ -210,6 +215,7 @@ fn the_memory_counts_the_held_payloads_and_lets_go_of_the_passed_ones() {
         &Numbered,
         ask(&text, "", &any, "1", 0, 3),
         &mut memory,
+        &mut crate::E2eMemory::new(),
         None,
     )
     .expect("a document");
@@ -225,6 +231,7 @@ fn the_memory_counts_the_held_payloads_and_lets_go_of_the_passed_ones() {
         &Numbered,
         ask(&text, "", &any, "1", 3, 3),
         &mut memory,
+        &mut crate::E2eMemory::new(),
         None,
     )
     .expect("a document");
@@ -250,6 +257,7 @@ fn the_selector_and_the_rules_decide_which_records_are_written() {
         &Numbered,
         ask(&text, "", &any, "1", 0, 3),
         &mut ValuesMemory::new(),
+        &mut crate::E2eMemory::new(),
         None,
     )
     .expect("a document");
@@ -263,6 +271,7 @@ fn the_selector_and_the_rules_decide_which_records_are_written() {
         &Numbered,
         ask(&text, selector, &filter, "1", 0, 3),
         &mut ValuesMemory::new(),
+        &mut crate::E2eMemory::new(),
         None,
     )
     .expect("a document");
@@ -282,6 +291,7 @@ fn bytes_that_are_not_the_message_are_a_refused_record_with_why() {
         &Numbered,
         ask(&text, "", &any, "1", 0, 1),
         &mut ValuesMemory::new(),
+        &mut crate::E2eMemory::new(),
         None,
     )
     .expect("a document");
@@ -303,6 +313,7 @@ fn bytes_that_are_not_the_message_are_a_refused_record_with_why() {
         &Numbered,
         ask(&text, "", &any, "1", 0, 1),
         &mut ValuesMemory::new(),
+        &mut crate::E2eMemory::new(),
         None,
     )
     .expect("a document");
@@ -359,6 +370,7 @@ fn the_values_door_reads_row_and_flow_by_the_documents_numbers() {
             &Spread,
             ask(&text, selector, &filter, "1", 0, 5000),
             &mut ValuesMemory::new(),
+            &mut crate::E2eMemory::new(),
             None,
         )
         .expect("a document")
@@ -390,6 +402,7 @@ fn the_values_walk_begins_again_when_the_rows_a_row_term_picks_move() {
         &Spread,
         ask(&text, "row == 1", &filter, "1", 0, 5000),
         &mut memory,
+        &mut crate::E2eMemory::new(),
         None,
     )
     .expect("a document");
@@ -402,6 +415,7 @@ fn the_values_walk_begins_again_when_the_rows_a_row_term_picks_move() {
         &Spread,
         ask(&text, "row == 1", &filter, "1", 0, 5000),
         &mut memory,
+        &mut crate::E2eMemory::new(),
         None,
     )
     .expect("a document");
@@ -439,6 +453,7 @@ pub(crate) fn documents_for_the_gates() -> Vec<String> {
                 &Numbered,
                 ask(&text, "", &any, "1", 0, 1),
                 &mut ValuesMemory::new(),
+                &mut crate::E2eMemory::new(),
                 None,
             )
             .expect("a document")
@@ -449,6 +464,8 @@ pub(crate) fn documents_for_the_gates() -> Vec<String> {
     // Revision 4 — a record whose format its declared encoding chose, the
     // second word of `chosen_by`.
     docs.push(encoding_chosen_document());
+    // Revision 6 — the pieces of described transfers.
+    docs.push(crate::transfer_row_tests::values_document_for_the_gates());
     docs
 }
 
@@ -473,6 +490,7 @@ fn encoding_chosen_document() -> String {
         &Numbered,
         ask(&text, "", &any, "$.a", 0, 1),
         &mut ValuesMemory::new(),
+        &mut crate::E2eMemory::new(),
         None,
     )
     .expect("a document")
@@ -503,6 +521,7 @@ fn a_record_says_how_its_format_was_chosen_and_the_encodings_schema() {
         &Numbered,
         ask(&text, "", &any, "1", 0, 1),
         &mut ValuesMemory::new(),
+        &mut crate::E2eMemory::new(),
         None,
     )
     .expect("a document");

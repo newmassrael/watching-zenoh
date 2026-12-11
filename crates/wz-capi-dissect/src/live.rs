@@ -1988,6 +1988,7 @@ impl LiveDissection {
                 through_seq,
             },
             &mut self.values_memory,
+            &mut self.e2e_memory,
             progress.as_ref(),
         )
     }

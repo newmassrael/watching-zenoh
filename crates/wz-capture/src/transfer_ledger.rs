@@ -169,6 +169,11 @@ impl TransferMessage {
         self.class == Some(Class::Piece)
     }
 
+    /// Its number in `role`, when it has one.
+    pub fn role(&self, role: Role) -> Option<u64> {
+        role_of(&self.roles, role)
+    }
+
     fn faulty(class: Option<Class>, why: Fault) -> Self {
         Self {
             class,

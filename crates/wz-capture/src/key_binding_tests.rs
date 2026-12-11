@@ -344,6 +344,7 @@ fn values(wire: &mut Wire, text: &str, paths: &str) -> Json5Value {
             through_seq: u64::MAX,
         },
         &mut ValuesMemory::new(),
+        &mut crate::E2eMemory::new(),
         None,
     )
     .expect("a document");
@@ -482,6 +483,7 @@ pub(crate) fn values_documents_for_the_gates() -> Vec<String> {
             through_seq: u64::MAX,
         },
         &mut ValuesMemory::new(),
+        &mut crate::E2eMemory::new(),
         None,
     )
     .expect("a document");

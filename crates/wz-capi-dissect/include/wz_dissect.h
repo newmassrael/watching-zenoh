@@ -1390,7 +1390,8 @@
  * value `keyexpr_id` is);
  * to every integer of a
  * record's `segment` in the values document (that document takes the rule from
- * its revision 2, where the key arrives: the same header fields); to
+ * its revision 2, where the key arrives: the same header fields) and of its
+ * `transfer_message` (from revision 6, likewise); to
  * the `id`, `receiver`, `target` and `longest_silence_ns` of a `transfers`
  * row, the `time_ns` of its places and the `value` of its `roles`; and to
  * `oldest_ts_ns` in the retention document. It does NOT apply to counts,
@@ -9576,10 +9577,11 @@ int wz_dissect_live_fields_since_window(wz_dissect_live *h,
  * writes them (`1`, `4.1`, `$.x`), at most 64. `after_seq` is the cursor, as
  * for wz_dissect_live_fields_since.
  *
- *     {"document":{"name":"field_values","revision":5},
+ *     {"document":{"name":"field_values","revision":6},
  *      "window":{"after_seq":0,"through_seq":2},"paths":["1"],
  *      "records":[{"seq":1,"record":0,"time_ns":1000000,"keyexpr":"demo/pose",
  *                  "keyexpr_source":"wire","segment":null,
+ *                  "transfer_message":null,
  *                  "state":"decoded","typed":true,"schema":"pkg.Pose",
  *                  "type_hash":null,
  *                  "values":[{"path":"1","type":"sint32","typed_value":-3,
@@ -9656,6 +9658,33 @@ int wz_dissect_live_fields_since_window(wz_dissect_live *h,
  * nothing, and one a segment profile recognises is no longer written. Before
  * revision 3 a reply's pieces joined whichever stream shared their key and
  * transfer number.
+ *
+ * A MESSAGE MOVED BY A TRANSFER, at values-document revision 6. On a key bound
+ * to a channel of a described transfer, a record that is a piece says so under
+ * `transfer_message`, `null` on every other record:
+ *
+ *     "transfer_message":{"protocol":"handover-a","id":N,"fault":null,
+ *                         "place":"closing","missing_ranges":[[from,to]],
+ *                         "ended_transfers":[...],
+ *                         "joined":{"target":257,"target_keyexpr":"demo/pose",
+ *                                   "target_cause":null,"whole_bytes":N}}
+ *
+ * in the words of the field document's block of that name. The piece that
+ * completed its message is written with the MESSAGE's reading, by the rules of
+ * `joined.target_keyexpr`, the key it was announced by; `keyexpr` stays the
+ * key the piece came on, and it is that key the selector reads, so a plot of
+ * `demo/pose` that wants its large messages too picks the pieces' key as
+ * well. A completed message whose key is not known is `keyexpr_unresolved`
+ * with its `target_cause`, one whose key no rule covers is not written, and
+ * every other piece is `segment_piece`. The announcement is found wherever it
+ * is in the capture: the selector need not pick it, and a cursor may have
+ * passed it. The other messages of a transfer are read as payloads of their
+ * key. Before revision 6 a piece of a transfer was not written.
+ *
+ * @values field_values fault
+ * @values field_values target_cause
+ * @carries field_values fault passenger
+ * @carries field_values target_cause passenger
  *
  * THE ROW'S NUMBERS, at values-document revision 4. The selector reads the
  * numbers the handle's other documents print: a `flow` term compares the

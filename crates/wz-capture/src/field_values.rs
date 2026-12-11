@@ -49,6 +49,15 @@
 //! again, which costs a first call and is never a wrong answer. The records at
 //! or below the cursor a call is asked at are given up: the caller has moved
 //! past them.
+//!
+//! # A message moved by a transfer
+//!
+//! A transfer ([`crate::transfer_ledger`]) is announced on one key and moved on
+//! another, so the records this fold picks are not all of it. What a record is
+//! of a transfer is read from the handle's one judge of the whole capture
+//! ([`crate::E2eMemory`]), which the field documents read: a piece that
+//! completed its message is read as that message, under the key it was
+//! announced by, whatever the selector picked of the rest.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -56,6 +65,7 @@ use core::fmt::Write as _;
 
 use wz_session_core::json::escape_into;
 
+use crate::e2e_plane::E2eTable;
 use crate::fields_json::RowCoordinates;
 use crate::payload::formats::FormatMap;
 use crate::payload::Encoding;
@@ -396,9 +406,9 @@ enum Outcome {
     NotOnTheWire,
     KeyexprUnresolved,
     /// A piece of a split message that does not complete it: the message is
-    /// not whole here, so it has no value yet, and the record's `segment` says
-    /// why (still missing bytes, a piece that joins nothing, a copy after the
-    /// message was whole).
+    /// not whole here, so it has no value yet, and the record's `segment` or
+    /// `transfer_message` says why (still missing bytes, a piece that joins
+    /// nothing, a copy after the message was whole).
     SegmentPiece,
 }
 
@@ -445,9 +455,55 @@ impl Outcome {
     }
 }
 
+/// A record that is a piece of a transfer: the binding of the channel it came
+/// on, and what the handle's judge made of it.
+struct Moved<'a> {
+    binding: &'a crate::payload::formats::TransferBinding,
+    message: &'a crate::transfer_ledger::TransferMessage,
+}
+
+/// What the record `held` is of a transfer, when it is a piece of one. A
+/// message of a transfer that is no piece is read as any other payload is.
+fn moved<'a>(map: &'a FormatMap<'_>, judged: &'a E2eTable, held: &Held) -> Option<Moved<'a>> {
+    if !map.has_transfer_rules() || held.piece.is_some() {
+        return None;
+    }
+    let matched = map.transfer_for(held.keyexpr.as_deref()?)?;
+    let record = u32::try_from(held.record).ok()?;
+    let message = judged
+        .get(held.list, held.produced, record)?
+        .transfer
+        .as_deref()?;
+    message.is_piece().then_some(Moved {
+        binding: matched.binding,
+        message,
+    })
+}
+
+/// Read one piece of a transfer: the message it completed, under the key that
+/// message was announced by, and otherwise the piece itself, which has no
+/// value. Nothing on the wire declares an encoding for that message.
+fn read_moved(map: &FormatMap<'_>, paths: &[String], moved: &Moved<'_>) -> Option<Outcome> {
+    let Some(whole) = &moved.message.whole else {
+        return Some(Outcome::SegmentPiece);
+    };
+    match &whole.key {
+        Ok(key) => outcome_of(map, paths, key, &whole.bytes, Encoding::Absent),
+        Err(_) => Some(Outcome::KeyexprUnresolved),
+    }
+}
+
 /// Read one held payload by `map`, keeping the fields at `paths`; `None` when
 /// no rule covers its key, which is a record nobody asked about.
-fn read(map: &FormatMap<'_>, paths: &[String], held: &Held) -> Option<Outcome> {
+fn read(
+    map: &FormatMap<'_>,
+    paths: &[String],
+    held: &Held,
+    moved: Option<&Moved<'_>>,
+) -> Option<Outcome> {
+    if let Some(moved) = moved {
+        return read_moved(map, paths, moved);
+    }
     // A final is held for joining and is no record.
     if held.closes.is_some() {
         return None;
@@ -692,7 +748,8 @@ pub enum ValuesError {
 }
 
 /// The values document over `dissection` for one call: the records after the
-/// cursor, each row numbered by `ids`.
+/// cursor, each row numbered by `ids`. `judge` is the handle's judge of what a
+/// record is of a transfer; it is advanced when the declarations describe one.
 ///
 /// # Errors
 ///
@@ -703,6 +760,7 @@ pub fn field_values_since(
     ids: &dyn RowCoordinates,
     ask: ValuesAsk<'_>,
     memory: &mut ValuesMemory,
+    judge: &mut crate::E2eMemory,
     progress: Option<&crate::Progress<'_>>,
 ) -> Result<String, ValuesError> {
     let paths = read_paths(ask.paths).map_err(ValuesError::Paths)?;
@@ -749,13 +807,22 @@ pub fn field_values_since(
     // Joined BEFORE the cursor gives payloads up: a piece at or below the
     // cursor still belongs to a message that may complete after it.
     fold.join(&map);
+    // Asked only for declarations that describe a transfer: the judgement of a
+    // frame is no part of this document.
+    let judged = if map.has_transfer_rules() {
+        judge
+            .advance(dissection, &map, ask.declarations, progress)
+            .ok_or(ValuesError::Cancelled)?
+    } else {
+        E2eTable::default()
+    };
     // The payloads the cursor has passed are the caller's now.
     let after = ask.after_seq;
     fold.held.retain(|h| {
         ids.row_seq(h.list, h.produced)
             .is_none_or(|seq| seq > after)
     });
-    Ok(render(&map, &paths, ids, &ask, &fold.held))
+    Ok(render(&map, &paths, ids, &ask, &fold.held, &judged))
 }
 
 /// The document: the held payloads in the window, read by `map`, in row order
@@ -766,6 +833,7 @@ fn render(
     ids: &dyn RowCoordinates,
     ask: &ValuesAsk<'_>,
     held: &[Held],
+    judged: &E2eTable,
 ) -> String {
     let mut out = String::from("{");
     crate::doc_revision::envelope_into(crate::doc_revision::FIELD_VALUES, &mut out);
@@ -791,20 +859,27 @@ fn render(
     rows.sort_by_key(|(seq, h)| (*seq, h.record));
     let mut written = 0usize;
     for (seq, held) in rows {
-        let Some(outcome) = read(map, paths, held) else {
+        let moved = moved(map, judged, held);
+        let Some(outcome) = read(map, paths, held, moved.as_ref()) else {
             continue;
         };
         if written > 0 {
             out.push(',');
         }
         written += 1;
-        push_record(seq, held, &outcome, &mut out);
+        push_record(seq, held, moved.as_ref(), &outcome, &mut out);
     }
     out.push_str("]}");
     out
 }
 
-fn push_record(seq: u64, held: &Held, outcome: &Outcome, out: &mut String) {
+fn push_record(
+    seq: u64,
+    held: &Held,
+    moved: Option<&Moved<'_>>,
+    outcome: &Outcome,
+    out: &mut String,
+) {
     let _ = write!(
         out,
         "{{\"seq\":{seq},\"record\":{},\"time_ns\":",
@@ -835,6 +910,12 @@ fn push_record(seq: u64, held: &Held, outcome: &Outcome, out: &mut String) {
     out.push_str(",\"segment\":");
     match &held.piece {
         Some(piece) => push_piece(piece, out),
+        None => out.push_str("null"),
+    }
+    // Revision 6: the same of a piece of a transfer.
+    out.push_str(",\"transfer_message\":");
+    match moved {
+        Some(moved) => push_moved(moved, out),
         None => out.push_str("null"),
     }
     out.push_str(",\"state\":\"");
@@ -930,8 +1011,56 @@ fn push_piece(piece: &HeldPiece, out: &mut String) {
         Some(why) => escape_into(why.word(), out),
         None => out.push_str("null"),
     }
+    push_joining(&verdict.missing, &verdict.ended, out);
+    out.push('}');
+}
+
+/// What a piece of a transfer is: the transfer, by its protocol and id, what is
+/// wrong with the piece or where it sits, and the message it completed with
+/// the key that is read under. The words are the field document's
+/// `transfer_message` block's, a subset of it.
+fn push_moved(moved: &Moved<'_>, out: &mut String) {
+    let integer = push_piece_integer;
+    let message = moved.message;
+    out.push_str("{\"protocol\":");
+    escape_into(moved.binding.protocol.name(), out);
+    out.push_str(",\"id\":");
+    match message.role(crate::transfer_protocol::Role::Id) {
+        Some(id) => integer(id, out),
+        None => out.push_str("null"),
+    }
+    out.push_str(",\"fault\":");
+    push_opt_text(message.fault.map(|fault| fault.word()), out);
+    out.push_str(",\"place\":");
+    push_opt_text(message.taken.place.map(|place| place.word()), out);
+    push_joining(&message.taken.missing, &message.taken.ended, out);
+    out.push_str(",\"joined\":");
+    match &message.whole {
+        Some(whole) => {
+            out.push_str("{\"target\":");
+            match whole.target {
+                Some(target) => integer(target, out),
+                None => out.push_str("null"),
+            }
+            out.push_str(",\"target_keyexpr\":");
+            push_opt_text(whole.key.as_deref().ok(), out);
+            out.push_str(",\"target_cause\":");
+            push_opt_text(whole.key.as_ref().err().map(|why| why.word()), out);
+            out.push_str(",\"whole_bytes\":");
+            integer(whole.bytes.len() as u64, out);
+            out.push('}');
+        }
+        None => out.push_str("null"),
+    }
+    out.push('}');
+}
+
+/// What joining has of a message and what it gave up: the ranges still missing
+/// and the transfers ended before they were whole.
+fn push_joining(missing: &[(u64, u64)], ended: &[crate::segment_chain::Ended], out: &mut String) {
+    let integer = push_piece_integer;
     out.push_str(",\"missing_ranges\":[");
-    for (i, (from, to)) in verdict.missing.iter().enumerate() {
+    for (i, (from, to)) in missing.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
@@ -942,7 +1071,7 @@ fn push_piece(piece: &HeldPiece, out: &mut String) {
         out.push(']');
     }
     out.push_str("],\"ended_transfers\":[");
-    for (i, ended) in verdict.ended.iter().enumerate() {
+    for (i, ended) in ended.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
@@ -957,11 +1086,11 @@ fn push_piece(piece: &HeldPiece, out: &mut String) {
         integer(ended.received, out);
         let _ = write!(out, ",\"evicted\":{}}}", ended.evicted());
     }
-    out.push_str("]}");
+    out.push(']');
 }
 
-/// Every integer of a record's `segment`, through the shared integer door:
-/// `transfer`, `whole_bytes`, the bounds of each `missing_ranges` pair and the
+/// Every integer of a record's `segment` and `transfer_message`, through the
+/// shared integer door: `id`, `target`, `transfer`, `whole_bytes`, the bounds of each `missing_ranges` pair and the
 /// `transfer`, `whole_bytes` and `received_bytes` of each `ended_transfers`
 /// entry. One writer, so they are one cell of the integer rule.
 fn push_piece_integer(value: u64, out: &mut String) {
