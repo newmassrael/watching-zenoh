@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The plan record is compiled only for the targets that hold it, so the Windows library builds again.
+'''
+changes = '''
+- fix(capi-pico): Keep the plan record to the targets that hold it.
+'''
+verification = '''
+- hosted pico-dll-windows at 017d5fdedd failed to compile wz-capi-pico on Windows (seven items never used); this commit gates them to the ELF targets that emit the record.
+'''
+carry = '''
+- None.
+'''
