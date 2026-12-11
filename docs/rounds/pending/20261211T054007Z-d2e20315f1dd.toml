@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A query whose key id was retracted ends as it should, and the C twin budgets are stated against zenoh-c.
+'''
+changes = '''
+- fix(session-core): End a query whose key id was refused for room.
+- docs(c-abi): Budget the twin and client against zenoh-pico by structure.
+- docs(c-abi): Fix the owner's ruling on the twin's ultimate structure.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
