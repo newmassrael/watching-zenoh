@@ -6557,11 +6557,14 @@ impl<'k> Naming<'k> {
     }
 }
 
-/// A declaration made ([`Session::declare_row`]): the entity, and what its key step took, the
-/// declaration of its own key and the id a write filter's entity took after it among it.
+/// A declaration made ([`Session::declare_row`]): the entity, and what of its key step a write
+/// filter's caller reads: the declaration of its own key (the default for a key the caller
+/// named), whether the step took a hold of it, and the id the filter's entity took after it.
 struct RowMade {
     declared: Declared<EntityRow>,
-    named: KeyNamed,
+    own: KeyexprRef,
+    handed: bool,
+    entity: EntityId,
 }
 
 /// Run `step` on the session's tables with what a key step of the session's own reads beside them:
@@ -20993,7 +20996,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         Ok(RowMade {
             declared,
-            named: stepped,
+            own: stepped.own.unwrap_or_default(),
+            handed: stepped.handed,
+            entity: stepped.entity,
         })
     }
 
@@ -23864,16 +23869,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         Ok(wz_capi_port::DeclaredFiltered {
             filter,
-            entity: made.named.entity,
+            entity: made.entity,
             key: made.declared.key,
             // Every write names the key as the filter's own declaration does, holding nothing:
             // the filter's row holds the declaration, which covers the whole key.
-            wire: wz_capi_port::OwnDeclaration::named(
-                made.named.own.unwrap_or_default(),
-                "",
-                made.named.handed,
-            )
-            .wire(),
+            wire: wz_capi_port::OwnDeclaration::named(made.own, "", made.handed).wire(),
         })
     }
 
