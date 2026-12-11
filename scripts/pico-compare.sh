@@ -558,9 +558,11 @@ shipped_turn_on_refusal() {
 # (linux-x86_64-glibc when unset): the library `perf` measures as arm X, so a cost that arm's cells show is read
 # down to the functions it is spent in. Its programs are built over the config.h of that profile's build
 # (perf_matrix.py package-include), as arm X's probe is: they allocate the structs the package's library writes.
-# The package is laid out as its entry lays it out, with no trace of its own run: an instruction count does not read
-# the layout. PICO_CMP_STDLIB, PICO_CMP_LEVEL and PICO_CMP_WZ_TURN_ON, which name a form of the shipped arm, are
-# refused beside it; the profile states its own. The shipped arm is read by a run without the variable.
+# The library measured is the package's first link (wz_package.py --first-link), the same compilation with the
+# symbols the shipped file has not, so its functions are read by name; it is not laid out by a list, and an
+# instruction count does not read the layout. PICO_CMP_STDLIB, PICO_CMP_LEVEL and PICO_CMP_WZ_TURN_ON, which name a
+# form of the shipped arm, are refused beside it, and so is PICO_CMP_FIRST_LINK, whose link this arm always reads;
+# the profile states its own. The shipped arm is read by a run without the variable.
 package_profile="${PICO_CMP_PACKAGE_PROFILE:-}"
 package_dir=""
 # package_arm_refusal <profile>: why <profile> cannot name the package arm, or nothing.
@@ -573,8 +575,8 @@ package_arm_refusal() {
         echo "PICO_CMP_FIRST_LINK names a link of the shipped arm, and the profile $1's package is laid out as its entry lays it out"
     fi
 }
-# build_package_arm: the pico library and the package arm in $package_dir: the package in package/, the headers its
-# programs are built over in include-X, what it is in build.txt.
+# build_package_arm: the pico library and the package arm in $package_dir: the package in package/, its first link
+# in first/, the headers its programs are built over in include-X, what it is in build.txt.
 build_package_arm() {
     local platform="${PICO_CMP_PACKAGE_PLATFORM:-linux-x86_64-glibc}"
     bash scripts/provision-kconfiglib.sh >"$out/build-kconfiglib.log" 2>&1 \
@@ -593,9 +595,10 @@ build_package_arm() {
         || { cat "$package_dir/package-include.log"
              echo "pico-compare: NOT-MEASURED, the headers of the profile $package_profile were not had"; exit 2; }
     python3 "$root/scripts/lib/wz_package.py" --platform "$platform" --artifact capi-pico --profile "$package_profile" \
-        --out "$package_dir/package" >"$package_dir/build-package.log" 2>&1 \
+        --first-link "$package_dir/first" --out "$package_dir/package" >"$package_dir/build-package.log" 2>&1 \
         || { echo "pico-compare: NOT-MEASURED, the profile $package_profile's package did not build (see $package_dir/build-package.log)"; exit 2; }
-    echo "package of the profile $package_profile for $platform (scripts/lib/wz_package.py)" >"$package_dir/build.txt"
+    echo "first link of the package of the profile $package_profile for $platform (scripts/lib/wz_package.py)" \
+        >"$package_dir/build.txt"
     stamp_tree "$package_dir/tree-digest"
 }
 case "${1:-}" in
@@ -609,10 +612,10 @@ case "${1:-}" in
             else
                 bench_build "package-$package_profile" build_package_arm
             fi
-            [ -f "$package_dir/package/lib/libwz_capi_pico.so" ] && [ -f "$package_dir/build.txt" ] \
+            [ -f "$package_dir/first/libwz_capi_pico.so" ] && [ -f "$package_dir/build.txt" ] \
                 && [ -f "$package_dir/include-X/zenoh-pico/config.h" ] \
                 || { echo "pico-compare: NOT-MEASURED, no package arm under $package_dir (PICO_CMP_NO_BUILD=1 reads an earlier build)"; exit 2; }
-            wz_bench_lib="$package_dir/package/lib"
+            wz_bench_lib="$package_dir/first"
             wz_include=(-I"$package_dir/include-X")
             wz_engine="$(tr '\n' ' ' <"$package_dir/build.txt")"
         else
