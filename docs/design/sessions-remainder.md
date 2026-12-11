@@ -628,7 +628,18 @@ itself (`BoxedLinkDriver::link_kind`), whose default still reads the subject, so
 names only a subject is unchanged; a cooperative link answers it from its flow, and a datagram
 link's proved key is none without the subject being asked. An image that reads a subject for its
 names (the connectivity plane, the interceptors) keeps them. Estimate: client -900 to -1,050, an
-image that reports its links about 0.
+image that reports its links about 0. Read over both cases: client -1,069, api twin -1,095,
+`pico-default` -1,070.
+
+**E3, a wait told to no link ends where it is made (2026-12-11).** A read's wait is carried out
+of the wait into the pass after it so that the pass's first look tells each link what it found
+(`LinkSupervisor::seen`), and one no look told is told at the pass's end under a take of its own
+(`Session::end_wait`, 94 B on the client, and what carries it there). Where the dial role's face is
+the only face no link is told anything, so there the wait's buffer now goes back to the reader's
+room where the wait ends, and the pass is handed none. Beside it, `PosixTcpSocket::learn_ends` is
+190 B in each of its two inlined copies, most of it the two addresses moved out of `name_of`'s
+answer past its error's two conversions: `name_of` writes the address where the socket keeps it.
+Estimate: client -200 to -400, the socket's share alone in the others.
 
 ## 6. What this note does not claim
 
