@@ -62,7 +62,8 @@
 //! (`src/engine/owed.rs`). Every form waits for a link's room for a blocking
 //! send with nothing held, by the one wait every such send makes (`src/engine/room_wait.rs`); a
 //! build whose only face is the dial role's and whose read steps it under its own place lets go of
-//! that place for it, as the cfg `wz_dial_alone` reads it. Where another thread's droppable send
+//! that place for it, as the cfg `wz_dial_alone` reads it, and one of one thread on that face
+//! waits on its link alone, as the cfg `wz_one_link` reads it. Where another thread's droppable send
 //! could take the room such a wait is for (a read task beside the program's calls), a droppable
 //! send is dropped on a face a blocking send waits on, as the cfg `wz_behind_waiters` reads it.
 //! A build of one face and one thread keeps nothing of what its peer was told of its declarations
@@ -160,6 +161,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_behind_waiters)");
     println!("cargo:rustc-check-cfg=cfg(wz_dial_alone)");
     println!("cargo:rustc-check-cfg=cfg(wz_told_at_once)");
+    println!("cargo:rustc-check-cfg=cfg(wz_one_link)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
     println!("cargo:rustc-check-cfg=cfg(wz_owners)");
     println!("cargo:rustc-check-cfg=cfg(wz_pushes_apart)");
@@ -298,6 +300,11 @@ fn main() {
     // wait for the link's room.
     if !one_lock && !takes_faces {
         println!("cargo:rustc-cfg=wz_dial_alone");
+    }
+    // One thread sends on that one face: nothing runs beside a send that waits for its room, so
+    // the send waits on the face's link and asks it again.
+    if !threads && !takes_faces {
+        println!("cargo:rustc-cfg=wz_one_link");
     }
     // A blocking send that waits for a face's room with nothing held marks the face, and a
     // droppable send that reaches a marked face is dropped there, where another thread's sends

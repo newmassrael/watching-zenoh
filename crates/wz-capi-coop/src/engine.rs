@@ -4258,12 +4258,12 @@ impl<W: LinkWaits> Drop for WaitingOnSet<'_, W> {
 
 /// A blocking send's wait for its faces' room where no other thread sends: what its passes are
 /// handed. No send waits beside it, so it stands in no line.
-#[cfg(not(wz_behind_waiters))]
+#[cfg(not(any(wz_behind_waiters, wz_one_link)))]
 pub(crate) struct WaitingOnSet {
     again: Option<Again>,
 }
 
-#[cfg(not(wz_behind_waiters))]
+#[cfg(not(any(wz_behind_waiters, wz_one_link)))]
 impl WaitingOnSet {
     /// What the next pass is handed of the ones before it.
     pub(crate) const fn again(&self) -> Option<&Again> {
@@ -4497,7 +4497,7 @@ impl<W: LinkWaits> LinkRooms<W> {
     }
 
     /// The wait of a blocking send for its faces' room with nothing of the session held.
-    #[cfg(not(wz_behind_waiters))]
+    #[cfg(not(any(wz_behind_waiters, wz_one_link)))]
     pub(crate) const fn waiting(&self) -> WaitingOnSet {
         WaitingOnSet { again: None }
     }
@@ -4674,9 +4674,9 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// for room within `wait_us`; and a build without the held-conduit wait (`tx-held-wait`)
     /// answers either profile as pico's, with no face asked. Asked where a face's send place is
     /// held apart from the session's lock: a build whose faces share that lock as their one place
-    /// (`wz_one_send_place`) finds none held, and the one-lock form (`wz_one_lock`) sends under
-    /// the session's lock.
-    #[cfg(not(any(wz_one_send_place, wz_one_lock)))]
+    /// (`wz_one_send_place`) finds none held, the one-lock form (`wz_one_lock`) sends under the
+    /// session's lock, and one thread on one link (`wz_one_link`) finds no other send's hold.
+    #[cfg(not(any(wz_one_send_place, wz_one_lock, wz_one_link)))]
     pub(crate) fn for_held_place(&self, held_drop: HeldDrop, at: usize, wait_us: u64) -> Room {
         self.for_held(
             held_drop,

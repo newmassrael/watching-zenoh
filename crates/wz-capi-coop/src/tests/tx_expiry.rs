@@ -385,6 +385,54 @@ fn a_declared_publishers_blocking_put_past_its_deadline_is_refused() {
     });
 }
 
+/// A chain whose link has no room for a fragment past its first goes on from that fragment once
+/// the peer reads again within the message's wait, whichever its congestion control: the peer
+/// rejoins it once, the put is answered as sent and the session stays open. CONTROL: the put
+/// waited for that room. Turned red by a chain cut at its link's first want of room
+/// (`PushDeadline::keeps_chain`), or begun again by the ask after the wait.
+#[test]
+fn a_chain_goes_on_once_its_links_room_is_back_within_its_wait() {
+    // Past a batch, so it leaves as a chain, and past the lane of two batches the link holds.
+    static CHAIN: [u8; 3_500] = [b'c'; 3_500];
+    each_seed(|seed| {
+        for congestion in [CongestionControl::Block, CongestionControl::Drop] {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let lanes = TxQueueConf {
+                sizes: [2; wz_session_core::qos::Priority::NUM],
+                ..keeping(None)
+            };
+            let publisher = publisher(&sim, lanes);
+            sim.rest(&publisher);
+            sim.withhold_room(STAND_IN_AT);
+            let waited = std::rc::Rc::new(core::cell::Cell::new(false));
+            let into = std::rc::Rc::clone(&waited);
+            sim.beside_withheld_room(move || {
+                into.set(true);
+                super::sim::room_again(STAND_IN_AT);
+            });
+            let options = blocking().with_congestion_control(congestion);
+            let sent = publisher
+                .publish_on_wire_all(KEY, &WireKey::literal(), &CHAIN, &options)
+                .map(drop);
+            sim.give_room(STAND_IN_AT);
+            sim.rest(&publisher);
+            let heard = peer.seen(|seen| {
+                seen.samples
+                    .iter()
+                    .filter(|(_, payload)| payload.as_slice() == CHAIN.as_slice())
+                    .count()
+            });
+            assert!(waited.get(), "CONTROL: the put waited for its link's room");
+            assert_eq!(
+                (sent, heard, SessionDrive::is_closed(&*publisher)),
+                (Ok(()), 1, false),
+                "{congestion:?}: sent, rejoined once, the session open"
+            );
+        }
+    });
+}
+
 /// A droppable put made inside a blocking put's wait for room, as a second stream's thread puts
 /// while the first waits, leaves every blocking put answered as sent delivered, under the window
 /// and without it, and is itself delivered exactly when it is answered as sent. Turned red by a

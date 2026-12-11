@@ -1176,7 +1176,6 @@ pub(super) fn room_for_one_write(peer: SocketAddr) {
 /// Give back the room [`Sim::withhold_room`] withheld from the streams to `peer` on this thread's
 /// world, where no borrow of the simulation reaches: inside what a test set beside a wait
 /// (`Sim::beside_withheld_room`), as a peer that starts reading again while a sender waits.
-#[cfg(all(feature = "threads", feature = "tx-held-wait"))]
 pub(super) fn room_again(peer: SocketAddr) {
     WORLD.with(World::net).state().withheld.remove(&peer);
 }
