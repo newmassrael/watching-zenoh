@@ -2249,7 +2249,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
     pub(super) fn resume_link_answer<S: ResponseSink + DeclareReplySink>(
         &mut self,
         face: HeldFace,
-        owed: super::replay::OwedAnswer,
+        mut owed: super::replay::OwedAnswer,
         sink: &S,
     ) -> Option<super::replay::OwedAnswer> {
         let SessionState {
@@ -2286,7 +2286,10 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         if told_kept {
             set.peer.subscribers_mut().hold_link_interest_told(id);
         }
-        stopped.map(|progress| owed.went(progress))
+        stopped.map(|progress| {
+            owed.went(progress);
+            owed
+        })
     }
 
     /// Ask the session's own queryables `query`, a get of the session's own aimed at `target`:

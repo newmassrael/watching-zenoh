@@ -433,10 +433,11 @@ pub(crate) struct FaceRecords<A, Abi: EngineCallbacks> {
     /// The Pushes the read keeps, known again by their bytes and handed as a run (`repeats`).
     #[cfg(wz_push_runs)]
     pub(super) repeats: super::repeats::PushRepeats<Abi>,
-    /// What is left of the answer to a peer's Interest the face had no room for: a link's read goes
-    /// on with it before it reads another record (`DirectSink::resume_answer`), a group's row's
-    /// walk after its step (`Session::answer_owed`). The face's own, made anew with it.
-    #[cfg(any(feature = "interest-answer", feature = "group"))]
+    /// What is left of the answer to a peer's Interest the link had no room for, which the read
+    /// goes on with before it reads another record (`DirectSink::resume_answer`): its link's own,
+    /// made anew with it. A group's is kept beside its records (`group::GroupJoinPart`), so a
+    /// build that answers its members and no linked peer carries none on its links.
+    #[cfg(feature = "interest-answer")]
     pub(super) owed_answer: Option<super::replay::OwedAnswer>,
 }
 
@@ -482,7 +483,7 @@ impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
             apart,
             #[cfg(wz_push_runs)]
             repeats,
-            #[cfg(any(feature = "interest-answer", feature = "group"))]
+            #[cfg(feature = "interest-answer")]
             owed_answer,
         } = self;
         // A build that answers no record lends no answer, and reads the face's actions for none.
@@ -504,7 +505,7 @@ impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
             repeats,
             #[cfg(feature = "queryable")]
             refused: core::cell::Cell::new(None),
-            #[cfg(any(feature = "interest-answer", feature = "group"))]
+            #[cfg(feature = "interest-answer")]
             owed_answer,
             lent: core::marker::PhantomData,
         }
@@ -539,9 +540,9 @@ pub(super) struct RecordsLent<'a, X, Abi: EngineCallbacks> {
     /// (`Session::keep_refused_final`): the send place comes before the session's lock.
     #[cfg(feature = "queryable")]
     pub(super) refused: core::cell::Cell<Option<wz_session_core::query_plane::UnsentFinal>>,
-    /// What is left of the answer to a peer's Interest its face had no room for
+    /// What is left of the answer to a peer's Interest its link had no room for
     /// (`FaceRecords::owed_answer`).
-    #[cfg(any(feature = "interest-answer", feature = "group"))]
+    #[cfg(feature = "interest-answer")]
     owed_answer: &'a mut Option<super::replay::OwedAnswer>,
     /// The step's lend of the face's records and the read's answer type, which a build that
     /// answers no record and lends no query plane holds nothing else of.
@@ -714,10 +715,12 @@ struct DirectSink<
 }
 
 /// What the sink of a group's records holds beside a face's: the group's notes, which each event
-/// is noted against before it is dispatched (its members, the asks of its members).
+/// is noted against before it is dispatched (its members, the asks of its members), and the rest of
+/// a member's answer the group owes (`group::GroupJoinPart`).
 #[cfg(feature = "group")]
 struct GroupHold<'a, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
     notes: super::group::GroupNotes<'a, SinkOf<L>, C, GroupOf<L>, Abi>,
+    owed: &'a mut Option<super::replay::OwedAnswer>,
 }
 
 impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -749,18 +752,20 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// The sink of the records of a group's session, `records`, each event noted against the
-    /// group's `notes` before it is handed out: made where the step of the group's session is made,
-    /// under the session's lock where other threads reach the session, which the sink holds.
+    /// group's `notes` before it is handed out, a member's ask answered after the rest of the
+    /// answer `owed`: made where the step of the group's session is made, under the session's lock
+    /// where other threads reach the session, which the sink holds.
     #[cfg(feature = "group")]
     fn group(
         engine: &'a Session<L, C, Abi>,
         records: &'a mut super::group::GroupRecords<SinkOf<L>, C, GroupOf<L>, Abi>,
         notes: super::group::GroupNotes<'a, SinkOf<L>, C, GroupOf<L>, Abi>,
+        owed: &'a mut Option<super::replay::OwedAnswer>,
     ) -> Self {
         Self {
             engine,
             records: records.lend(FaceSink::Group),
-            group: Some(GroupHold { notes }),
+            group: Some(GroupHold { notes, owed }),
             #[cfg(feature = "threads")]
             held: Some(engine.lock()),
             #[cfg(wz_push_runs)]
@@ -1325,15 +1330,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// owed from there (`group::GroupNotes::answer_member`). A closed session answers nothing.
     #[cfg(feature = "group")]
     fn answer_member(&mut self, record: &InPlaceRecord<'_, '_>) -> AfterRecord {
-        let Some(group) = &self.group else {
+        let Some(group) = &mut self.group else {
             return AfterRecord::NOTHING;
         };
         let notes = &group.notes;
         if !notes.answers_interests() {
             return AfterRecord::NOTHING;
         }
+        let owed = &mut *group.owed;
         let face = self.records.face;
-        let owed = &mut *self.records.owed_answer;
         let mut turn = self.engine.place_turn();
         let (key, mut session) = turn.split();
         notes.hold_row(key, &mut |tx| {
@@ -1723,11 +1728,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // The rest of an Interest's answer its link had no room for goes before the next record,
         // so a face owes one answer at most and nothing it reads after overtakes the answer. A
-        // group's read, which serves every member, reads on: another member's ask is answered with
-        // nothing while one is owed (`group::GroupNotes::answer_member`).
-        #[cfg(all(feature = "interest-answer", feature = "group"))]
-        let owes = self.group.is_none() && self.records.owed_answer.is_some();
-        #[cfg(all(feature = "interest-answer", not(feature = "group")))]
+        // group's records owe none: its read, which serves every member, reads on, and another
+        // member's ask is answered with nothing while one is owed
+        // (`group::GroupNotes::answer_member`).
+        #[cfg(feature = "interest-answer")]
         let owes = self.records.owed_answer.is_some();
         #[cfg(not(feature = "interest-answer"))]
         let owes = false;
@@ -9599,8 +9603,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(ended)
     }
 
-    /// Go on with the rest of the answer a member of the group is owed, `owed`, the group's face's
-    /// records' (`group::GroupNotes::answer_owed`): under the row's place, waited for, and the
+    /// Go on with the rest of the answer a member of the group is owed, `owed`, the group's
+    /// (`group::GroupNotes::answer_owed`): under the row's place, waited for, and the
     /// session's lock, as a send on the row takes them (`PlaceTurn`), with the read's slot held
     /// and nothing else. An answer refused while another thread held the place goes on once that
     /// thread lets go.
@@ -9795,8 +9799,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             step,
             notes,
             records,
+            owed,
         } = pump.lend();
-        let mut hand = DirectSink::group(self, records, notes);
+        let mut hand = DirectSink::group(self, records, notes, owed);
         // SAFETY: in the one-lock form the sink holds the session's lock from its making, and lets
         // it go only while a record the step read is handed out, when the step reaches no place:
         // its own sends are made, and the hold of the place let go of, before that.

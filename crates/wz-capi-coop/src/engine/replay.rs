@@ -1994,8 +1994,9 @@ const TOLD_TOKENS: u8 = 4;
 
 /// An Interest whose answer stopped where its face had no room, a linked peer's or a group
 /// member's, kept past the frame it came in, its key copied, with how far its answer went: what
-/// the face's records owe (`direct::FaceRecords::owed_answer`). One a face at most: a link's read
-/// stops at it, and a group answers another member's Interest with nothing while it is owed.
+/// a link's records owe (`direct::FaceRecords::owed_answer`), or a group's join
+/// (`group::GroupJoinPart`). One a face at most: a link's read stops at it, and a group answers
+/// another member's Interest with nothing while it is owed.
 #[cfg(any(feature = "interest-answer", feature = "group"))]
 pub(super) struct OwedAnswer {
     id: u64,
@@ -2031,19 +2032,17 @@ enum OwedKey {
 
 #[cfg(any(feature = "interest-answer", feature = "group"))]
 impl OwedAnswer {
-    /// `asked`, a group member's Interest whose answer stopped where `progress` says, kept.
-    /// `None` for a key longer than the session composes one, which no row's key is.
+    /// Keep `asked`, a group member's Interest whose answer stopped where `progress` says, in
+    /// `owed`, written where it is kept, as the key's buffer is the row's largest part: whether it
+    /// is kept, which one with a key longer than the session composes one, which no row's key is,
+    /// is not, `owed` left empty.
     #[cfg(feature = "group")]
-    pub(super) fn member(asked: &MemberAsk<'_>, progress: AnswerProgress) -> Option<Self> {
-        let mut key_text = KeyexprBuf::new();
-        let key = match asked.key {
-            None => OwedKey::Every,
-            Some(key) => {
-                key_text.push_str(key).ok()?;
-                OwedKey::Key
-            }
-        };
-        Some(Self {
+    pub(super) fn keep_member(
+        owed: &mut Option<Self>,
+        asked: &MemberAsk<'_>,
+        progress: AnswerProgress,
+    ) -> bool {
+        let kept = owed.insert(Self {
             id: asked.id,
             keyexprs: asked.keyexprs,
             subscribers: asked.subscribers,
@@ -2051,15 +2050,23 @@ impl OwedAnswer {
             tokens: asked.tokens,
             #[cfg(feature = "interest-answer")]
             aggregate: false,
-            key,
-            key_text,
+            key: OwedKey::Every,
+            key_text: KeyexprBuf::new(),
             #[cfg(feature = "interest-answer")]
             kept: None,
             progress,
-        })
+        });
+        if let Some(key) = asked.key {
+            if kept.key_text.push_str(key).is_err() {
+                *owed = None;
+                return false;
+            }
+            kept.key = OwedKey::Key;
+        }
+        true
     }
 
-    /// The member's Interest it keeps, as it was asked ([`Self::member`]).
+    /// The member's Interest it keeps, as it was asked ([`Self::keep_member`]).
     #[cfg(feature = "group")]
     pub(super) fn member_ask(&self) -> MemberAsk<'_> {
         MemberAsk {
@@ -2080,9 +2087,9 @@ impl OwedAnswer {
         self.progress
     }
 
-    /// The same answer, gone as far as `progress` says.
-    pub(super) fn went(self, progress: AnswerProgress) -> Self {
-        Self { progress, ..self }
+    /// Note that its answer went as far as `progress` says, where it is kept.
+    pub(super) fn went(&mut self, progress: AnswerProgress) {
+        self.progress = progress;
     }
 }
 
@@ -3685,7 +3692,7 @@ mod tests {
     }
 
     /// A member's answer the group refuses a reply of stops at that reply with no `DeclareFinal`,
-    /// and the ask kept from it (`OwedAnswer::member`), its key copied, goes on from the refused
+    /// and the ask kept from it (`OwedAnswer::keep_member`), its key copied, goes on from the refused
     /// reply, each declaration told once, the Final last and once; one refused at its Final goes
     /// on with the Final alone. The CONTROL is the same ask answered whole at once. Turned red by
     /// an answer that writes past a refusal or sends its Final after one
@@ -3787,7 +3794,9 @@ mod tests {
                 expected[..1],
                 "the answer stops at the refused reply, with no Final"
             );
-            let owed = OwedAnswer::member(&asked, stopped).expect("the ask's key is kept");
+            let mut owed = None;
+            assert!(OwedAnswer::keep_member(&mut owed, &asked, stopped));
+            let owed = owed.expect("the ask's key is kept");
             drop(key);
             refusing.room.set(usize::MAX);
             assert!(answer_member(
@@ -3810,7 +3819,8 @@ mod tests {
     /// fits it is kept as asked, and one the buffer refuses (past the bound of a build without a
     /// heap, whose buffer is bounded; a heap's buffer refuses none) is not kept at all. The
     /// CONTROL is the buffer's own verdict on the long key. Turned red by a kept ask that keeps
-    /// another key, another kind or a cut one (`OwedAnswer::member`, `OwedAnswer::member_ask`).
+    /// another key, another kind or a cut one, or by one that says it kept an ask it did not
+    /// (`OwedAnswer::keep_member`, `OwedAnswer::member_ask`).
     #[cfg(feature = "group")]
     #[test]
     fn an_ask_is_kept_with_its_key_or_not_at_all() {
@@ -3827,7 +3837,16 @@ mod tests {
                 told: 0,
             },
         };
-        let owed = |asked: &MemberAsk<'_>| OwedAnswer::member(asked, progress);
+        let owed = |asked: &MemberAsk<'_>| {
+            let mut slot = None;
+            let kept = OwedAnswer::keep_member(&mut slot, asked, progress);
+            assert_eq!(
+                kept,
+                slot.is_some(),
+                "what it says it kept is what it holds"
+            );
+            slot
+        };
         let ask = |key| MemberAsk {
             id: 3,
             keyexprs: true,
