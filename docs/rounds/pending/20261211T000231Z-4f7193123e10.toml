@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Look a name up by one walk of its table and read a scouting datagram in place.
+'''
+changes = '''
+- refactor(runtime-coop): Keep the read's wait in a module of its own.
+- fix(size): Count a session's set of links as unicast work.
+- docs(census): Place the read's wait module in the S5 faces row.
+- feat(size): Say which runtime code an area's wz functions inline.
+- feat(size): Mark a line's inlined runtime code in --lines.
+- docs(size): Read the runtime bytes in wz's areas by their pattern.
+- docs(size): Sort the sessions and driver work by what pico does.
+- feat(size): Restate the area rows when a boundary moves.
+- feat(size): Count each work in the area pico counts it in.
+- feat(size): Restate the area rows on the moved boundary.
+- refactor(faces): Keep the ports in rows of the session's storage.
+- refactor(faces): Name the ports' storage beside the face records.
+'''
+verification = '''
+- 20 wz-capi-coop tests pass, wz-capi-pico checks and three clippy forms are clean on the merged tree.
+'''
+carry = '''
+- The size reading of the step is in the queue.
+'''
