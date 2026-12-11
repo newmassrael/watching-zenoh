@@ -61,8 +61,8 @@ waits for the item's end. What was read last is `landings.jsonl` beside the read
 a run says what it would write and keeps nothing. `--at` reads main at COMMIT. The first run reads the
 newest landing against main before it; `--since` reads from the landing that brought COMMIT. A commit is
 measured in `$WZ_PERF_BASE_WT` (made once: `bx-wt new perf-base`), moved to it under a lock, with
-`bx --command`; `$WZ_PERF_HOST` names the machine of the sampled boards (with its reason in
-`$BX_HOST_REASON`), and bx chooses otherwise.
+`bx --command`. A sampled board's command goes to a measurement machine alone (`only_on` in bx.toml);
+`$WZ_PERF_HOST` chooses among them (with its reason in `$BX_HOST_REASON`).
 
 Exit status: 0 read, or nothing to read; 1 the queue returned the item; 2 the checkout or the register
 cannot be used; 3 a board's newest landing could not be measured.
@@ -1244,6 +1244,11 @@ def selftest() -> int:
         end = declared.find("\n[", start + 1)
         return declared[start:end] if start >= 0 else ""
 
+    expect("a sampled board's command runs on a measurement machine alone, a counted one on any machine",
+           all(('only_on = ["measure"]' in block(board.command)) == board.sampled
+               for board in BOARDS.values() if not board.gap and board.name != "mcu"), [
+               board.name for board in BOARDS.values()
+               if not board.gap and ('only_on = ["measure"]' in block(board.command)) != board.sampled])
     expect("what a board asks bx to bring back is what its command declares, and pico-compare.sh leaves its runs there",
            all(f'"{path}"' in block(board.command) for board in BOARDS.values() for path in board.artifacts)
            and "bench_keep_last" in script and all(f"last/{mode}" in declared for mode in ("perf", "opprofile", "fanin")))

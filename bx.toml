@@ -2,8 +2,10 @@ schema = 1
 
 # Keys of this declaration a bx that does not know them would read as something else, so such a bx
 # refuses the whole declaration instead (bx RFC 0100, 4.2a; RFC 0105, 4.15): `[actions.wz-verify]`
-# makes a product, which a bx before RFC 0105 would run as an action that makes nothing.
-critical = ["actions.*.products"]
+# makes a product, which a bx before RFC 0105 would run as an action that makes nothing; `only_on` sends a
+# measurement to a measurement machine alone, which a bx before RFC 0107 would run on any machine and call a
+# measurement.
+critical = ["actions.*.products", "commands.*.only_on"]
 
 # R311y752 — what this repository needs from a build machine, and nothing about
 # WHICH machine. Addresses live in bx's registry (`bx-paths.sh registry`),
@@ -424,13 +426,15 @@ verify = "bash scripts/run-ci.sh"
 # deadline. That leaves 1 h 15 min of a job's default four hours for the run itself, the build of the arms
 # included; a caller expecting a longer run gives `bx --timeout`.
 #
-# THE MEASUREMENT MACHINE (bx RFC 0100): a machine the fleet keeps for measurements is tainted `measure` and
-# takes only a run whose command tolerates it, one at a time in the order they came, without the let-go of the
-# starvation bound above, since no other work can come between. Every command here that holds its machine alone
-# is a measurement and says `tolerates = ["measure"]`; a build, a test, a group or trace lane and the counted
-# instructions of `ap-fanout-callgrind` do not, so none of them takes that machine from a measurement. To
-# tolerate is to be let in and not to ask for it: the run still goes to any machine, and `--host <alias>`
-# chooses the measurement machine. A measurement run through ad hoc words says it with `BX_TOLERATE=measure`.
+# THE MEASUREMENT MACHINE (bx RFC 0100, RFC 0107 4.3): a machine the fleet keeps for measurements is tainted
+# `measure` and takes only a run whose command tolerates it, one at a time in the order they came, without the
+# let-go of the starvation bound above, since no other work can come between. Every command here that holds its
+# machine alone is a measurement and says `only_on = ["measure"]`: it goes to a measurement machine and nowhere
+# else, waits while that machine works, and ends with 2, not measured, when none is active, so no figure of a
+# shared machine is ever read as a measurement. `only_on` implies tolerating the taint. A build, a test, a group
+# or trace lane and the counted instructions of `pico-opcount` and `ap-fanout-callgrind` say neither, so none of
+# them takes that machine from a measurement. `--host <alias>` chooses among measurement machines. A measurement
+# run through ad hoc words says it with `BX_ONLY_ON=measure`.
 #
 # WHAT A MEASUREMENT LEAVES comes back with it (`artifacts`, bx RFC 0008 4.7): each mode of pico-compare.sh copies
 # its run's directory, its tables and callgrind files too, to target/pico-compare/last/<mode>/<host>/ as it ends
@@ -441,7 +445,7 @@ verify = "bash scripts/run-ci.sh"
 run = "bash scripts/pico-compare.sh perf 3 8,64,1024"
 artifacts = ["target/pico-compare/last/perf"]
 alone = true
-tolerates = ["measure"]
+only_on = ["measure"]
 capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
@@ -453,7 +457,7 @@ alone_starve_cycles = 4
 run = "PICO_CMP_PERF_TRANSPORTS=tcp bash scripts/pico-compare.sh perf 3 8,64,1024"
 artifacts = ["target/pico-compare/last/perf"]
 alone = true
-tolerates = ["measure"]
+only_on = ["measure"]
 capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
@@ -465,7 +469,7 @@ alone_starve_cycles = 4
 run = "bash scripts/pico-compare.sh subprofile 8 12000 10000"
 artifacts = ["target/pico-compare/last/subprofile"]
 alone = true
-tolerates = ["measure"]
+only_on = ["measure"]
 capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
@@ -480,7 +484,7 @@ alone_starve_cycles = 4
 run = "bash scripts/pico-compare.sh subprofile-c-engines 8 12000 10000"
 artifacts = ["target/pico-compare/last/subprofile"]
 alone = true
-tolerates = ["measure"]
+only_on = ["measure"]
 capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
@@ -499,7 +503,7 @@ alone_starve_cycles = 4
 run = "bash scripts/pico-compare.sh opprofile"
 artifacts = ["target/pico-compare/last/opprofile"]
 alone = true
-tolerates = ["measure"]
+only_on = ["measure"]
 capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
@@ -526,7 +530,7 @@ artifacts = ["target/pico-compare/opcount-last", "target/pico-compare/last/oppro
 [commands.pico-parity-pico]
 run = "bash scripts/pico-compare.sh parity pico 24"
 alone = true
-tolerates = ["measure"]
+only_on = ["measure"]
 capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
@@ -537,7 +541,7 @@ alone_starve_cycles = 4
 [commands.pico-parity-c]
 run = "bash scripts/pico-compare.sh parity c 24"
 alone = true
-tolerates = ["measure"]
+only_on = ["measure"]
 capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
@@ -548,7 +552,7 @@ alone_starve_cycles = 4
 [commands.pico-parity-c-engines]
 run = "bash scripts/pico-compare.sh parity c-engines 24"
 alone = true
-tolerates = ["measure"]
+only_on = ["measure"]
 capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
@@ -568,7 +572,7 @@ alone_starve_cycles = 4
 [commands.ap-router-engines]
 run = "R=target/ap-matrix/router-engines/$(date -u +%Y%m%dT%H%M%SZ) && python3 -I scripts/host-bench/ap_matrix.py run --router-engines --cells 'router/fanout/r1/1,router/fanout/r1/16,router/thr/r1/8,router/multihop/r2/8,router/scaling/r1/*,router/heap/r1/1024' --run $R; rc=$? && cat $R/engine_swap.json && exit $rc"
 alone = true
-tolerates = ["measure"]
+only_on = ["measure"]
 capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
@@ -582,7 +586,7 @@ alone_starve_cycles = 4
 [commands.ap-matrix]
 run = "R=target/ap-matrix/all/$(date -u +%Y%m%dT%H%M%SZ) && python3 -I scripts/host-bench/ap_matrix.py run --cells all --run $R; rc=$? && cat $R/reading.json && exit $rc"
 alone = true
-tolerates = ["measure"]
+only_on = ["measure"]
 capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
@@ -602,7 +606,7 @@ alone_starve_cycles = 4
 [commands.ap-fanout-m1]
 run = "python3 -I scripts/host-bench/ap_matrix.py plan --cells 'router/fanout/r1/16' && R=target/ap-matrix/fanout-m1/$(date -u +%Y%m%dT%H%M%SZ) && python3 -I scripts/host-bench/ap_matrix.py run --cells 'router/fanout/r1/*,router/thr/r1/8,api/thr/p2p/8,api/thr/r1/8' --reps 5 --run $R; rc=$? && cat $R/reading.json && exit $rc"
 alone = true
-tolerates = ["measure"]
+only_on = ["measure"]
 capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
@@ -619,7 +623,7 @@ alone_starve_cycles = 4
 [commands.ap-fanout-m2]
 run = "python3 -I scripts/host-bench/ap_matrix.py plan --cells 'router/fanout/r1/16' && R=target/ap-matrix/fanout-m2/$(date -u +%Y%m%dT%H%M%SZ) && python3 -I scripts/host-bench/ap_matrix.py run --cells 'router/fanout/r1/1' --reps 3 --run $R/build && perf record -g -a -o $R/fanout16.data -- python3 -I scripts/host-bench/ap_matrix.py run --cells 'router/fanout/r1/16' --reps 3 --bin-dir $R/build/bin --run $R/prof && perf report --no-children --sort comm,dso,sym --percent-limit 0.2 --stdio -i $R/fanout16.data"
 alone = true
-tolerates = ["measure"]
+only_on = ["measure"]
 capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
@@ -661,7 +665,7 @@ memory = { floor_mb = 6144, want_mb = 8192 }
 [commands.pico-parity-rust]
 run = "bash scripts/pico-compare.sh parity rust 24"
 alone = true
-tolerates = ["measure"]
+only_on = ["measure"]
 capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
@@ -682,7 +686,7 @@ run = "bash scripts/pico-compare.sh fanin 24 3 4000000 20 10 block WW,CC"
 artifacts = ["target/pico-compare/last/fanin"]
 memory = { floor_mb = 6144, want_mb = 8192 }
 alone = true
-tolerates = ["measure"]
+only_on = ["measure"]
 capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
