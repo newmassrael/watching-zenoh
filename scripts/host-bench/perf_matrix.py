@@ -51,6 +51,10 @@ committed rows.
         run of arm X's probe over tcp, udp and multicast, copied to DIR/run-text-X.ld and what laid it out to
         DIR/run-text-X.json; the library is linked again by the deployment's build (`wz_package.py --run-text`);
         exit 2 when a list was not had
+    perf_matrix.py package-include --out DIR --profile ID
+        arm X's headers when arm X is a package of wz's built by the registered profile ID
+        (`wz_package.py --profile`): the reference export's in DIR/include-X with the config.h of that profile's
+        build of the pico ABI (`wz_config.build_of`, its limits and policies with it) in place of the reference's
     perf_matrix.py pair-layout HEAD BASE OUT
         the one layout a pair (`scripts/pico-compare.sh perf-pair`) reads both sides by, from the records of the two
         sides' builds (HEAD and BASE, the run-text.json `perf-arms` writes): own when both were laid out by their own
@@ -2198,6 +2202,59 @@ def cmd_lay_out_external(out: pathlib.Path, store: pathlib.Path, client_cpus: st
         return 2
     said = {"layout": "own", "arms": arms}
     (out / "run-text-X.json").write_text(json.dumps(said, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    return 0
+
+
+#: The registered profiles a package of wz's is built by (`scripts/lib/wz_package.py --profile`).
+PROFILES_DIR = ROOT / "configs" / "profiles"
+
+
+def cargo_named_features(cargo_args: list[str]) -> list[str]:
+    """The features a build's cargo arguments name (`wz_config.cargo_args_of`), none where they name none."""
+    if "--features" not in cargo_args:
+        return []
+    return [f for f in cargo_args[cargo_args.index("--features") + 1].split(",") if f]
+
+
+def cmd_package_include(out: pathlib.Path, profile: str) -> int:
+    """The headers arm X's probe compiles against when arm X is a package of wz's built by the registered profile
+    `profile` (`scripts/lib/wz_package.py --profile`): the reference export's (`reference` first) in OUT/include-X,
+    with the config.h of that profile's build of the pico ABI in place of the reference's, rendered from the
+    build the package's own resolver names (`wz_config.build_of` of the profile), its limits and policies with
+    it, so the probe allocates the structs the package's library writes. Exit 0 written, 2 not."""
+    import wz_config
+
+    conf = PROFILES_DIR / f"{profile}.conf"
+    if not wz_config.PLATFORM_ID_RE.match(profile) or not conf.is_file():
+        print(f"perf-matrix: NOT-MEASURED, `{profile}` is no registered profile ({PROFILES_DIR})", flush=True)
+        return 2
+    reference_include = out / "include-P"
+    if not (reference_include / "zenoh-pico" / "config.h").is_file():
+        print(f"perf-matrix: NOT-MEASURED, {reference_include} holds no headers of the reference: run "
+              "`reference` first", flush=True)
+        return 2
+    try:
+        decl = wz_config.load_decl()
+        table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
+        cargo, env = wz_config.build_of(decl, "pico", [conf])
+        built_env = {**os.environ, **dict(line.partition("=")[::2] for line in env)}
+        header = wz_config.pico_config_header(decl, wz_config.enabled_features(table, cargo_named_features(cargo)),
+                                              built_env)
+    except (wz_config.PresetError, KeyError, ValueError, OSError) as error:
+        print(f"perf-matrix: NOT-MEASURED, the build of profile {profile}: {error}", flush=True)
+        return 2
+    conflicts = wz_config.pico_header_conflicts(decl, "pico", header)
+    if conflicts:
+        print(f"perf-matrix: NOT-MEASURED, the config.h of profile {profile} reads back as another build: "
+              f"{'; '.join(conflicts)}", flush=True)
+        return 2
+    inc = out / "include-X"
+    if inc.exists():
+        shutil.rmtree(inc)
+    shutil.copytree(reference_include, inc, symlinks=True)
+    (inc / "zenoh-pico" / "config.h").write_text(header, encoding="utf-8")
+    print(f"perf-matrix: arm X's headers: profile {profile}'s build, {len(cargo_named_features(cargo))} feature(s) "
+          f"named, {len(env)} limit and policy value(s)", flush=True)
     return 0
 
 
@@ -4606,6 +4663,15 @@ def cmd_selftest() -> int:
                and external_trace_words(built, b"probe") != external_trace_words(built, b"probe, changed")
                and all(external_trace_words(built, b"probe") != trace_words(arm, b"probe") for arm in LAID_ARMS)
                and all(binary_name("X", transport, {}) == "perf_probe_X" for transport in EXTERNAL_LAID_TRANSPORTS))
+        with contextlib.redirect_stdout(io.StringIO()):
+            unregistered = [cmd_package_include(out, name) for name in ("no-such-profile", "../host-peer", "")]
+            no_reference = cmd_package_include(out, "host-peer")
+        expect("arm X's headers are a registered profile's alone, and over the reference's headers",
+               unregistered == [2, 2, 2] and no_reference == 2 and not (out / "include-X").exists()
+               and (PROFILES_DIR / "host-peer.conf").is_file())
+        expect("a build's features are read off its cargo arguments, none where they name none",
+               cargo_named_features(["--no-default-features", "--features", "os-host,query"]) == ["os-host", "query"]
+               and cargo_named_features(["--no-default-features"]) == [])
         (out / "sideways.json").write_text('{"layout": "sideways"}', encoding="utf-8")
         expect("a side that wrote no record of its layout, or one of no layout this tree knows, was laid out by the "
                "committed list, and a side laid out by its own trace says so",
@@ -5656,6 +5722,8 @@ def main(argv: list[str]) -> int:
         return cmd_wz_arm(pathlib.Path(asked.out), asked.arm, asked.engine, asked.stdlib,
                           [f for f in asked.features.split(",") if f], first=asked.first_link,
                           run_text_list=pathlib.Path(asked.run_text) if asked.run_text else None)
+    if len(argv) == 6 and argv[1] == "package-include" and argv[2] == "--out" and argv[4] == "--profile":
+        return cmd_package_include(pathlib.Path(argv[3]), argv[5])
     if len(argv) == 5 and argv[1] == "pair-layout":
         return cmd_pair_layout(pathlib.Path(argv[2]), pathlib.Path(argv[3]), pathlib.Path(argv[4]))
     if len(argv) >= 2 and argv[1] in ("lay-out", "lay-out-external"):
