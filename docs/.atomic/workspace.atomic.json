@@ -12413,6 +12413,29 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5422": {
+      "decision_summary": "A publish under the every-face drop policy is judged once outside the send walk, and builds whose domain leaves that policy out carry no judge.",
+      "changes_bullets": [
+        "feat(coop): Drop a held put on every face under every-face.",
+        "docs(c-abi): Say what every-face judges and the room it leaves alone.",
+        "fix(coop): Hand the every-face listener of the tests to the world.",
+        "refactor(coop): Judge a face behind a waiting send out of line.",
+        "refactor(coop): Judge a put's every face once, out of its walk.",
+        "refactor(coop): Keep every-face's judgement out of a put's walk.",
+        "refactor(coop): Judge a face behind a waiting send in one body again.",
+        "refactor(coop): Keep a session's every-face answer in no byte unasked.",
+        "test(coop): Hold a face's place until a put's walk reaches it."
+      ],
+      "verification_bullets": [
+        "under_every_face 4/4 in the FP form with the holder released by the walk reaching it, no clock; earlier: congestion three forms, clippy four forms, 14 static gates; size vs 96f8970715 0/0/0; pc5 put 2,835.2 and receive 4,034.0 Ir equal to main"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "presetpolicy follows with its own size reading; the put lane steps 1a onward are measured on pc5 each."
+      ]
     }
   },
   "inventory_entries": {
