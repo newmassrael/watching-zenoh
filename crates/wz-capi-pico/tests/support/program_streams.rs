@@ -82,9 +82,11 @@ struct Side {
 
 impl Streams {
     /// The locator the listening session listens on and every other session dials: synthetic.
+    #[cfg(feature = "link-tcp")]
     pub(crate) const LOCATOR: &'static CStr = c"tcp/192.0.2.1:7447";
 
     /// A locator of the streams at `port`, for a world whose sessions listen on more than one.
+    #[cfg(feature = "link-tcp")]
     pub(crate) fn at(port: u16) -> CString {
         CString::new(format!("tcp/192.0.2.1:{port}")).expect("a locator")
     }
@@ -139,6 +141,7 @@ impl Streams {
     ///
     /// # Safety
     /// `config` is an owned config, which the open consumes.
+    #[cfg(feature = "link-tcp")]
     pub(crate) unsafe fn open_listening(
         self: &Arc<Self>,
         world: &World,
@@ -154,6 +157,7 @@ impl Streams {
     ///
     /// # Safety
     /// `config` is an owned config, which the open consumes.
+    #[cfg(feature = "link-tcp")]
     pub(crate) unsafe fn open_dialling(
         self: &Arc<Self>,
         world: &World,
@@ -168,6 +172,7 @@ impl Streams {
     ///
     /// # Safety
     /// `config` is an owned config, which the open consumes.
+    #[cfg(feature = "link-tcp")]
     unsafe fn open_on(
         self: &Arc<Self>,
         world: &World,
@@ -211,6 +216,7 @@ impl Streams {
     }
 
     /// The listener on `locator` takes a stream for `dial`, which is up at once.
+    #[cfg(feature = "link-tcp")]
     fn dial(&self, dial: End, locator: &CStr) -> zext_link_result_t {
         let (listener, accepted) = {
             let mut carried = self.carried();
@@ -361,6 +367,7 @@ unsafe fn side_of(context: *mut c_void, link: zext_link_t) -> Option<(Arc<Stream
     ))
 }
 
+#[cfg(feature = "link-tcp")]
 unsafe extern "C" fn opened(
     context: *mut c_void,
     link: zext_link_t,

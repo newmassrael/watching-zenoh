@@ -225,6 +225,7 @@ fn end_at_once_on_abort() {}
 /// One run of `call` whose `point`-th allocation fails (none for 0), in this process: the
 /// sessions the call needs, the call in the window, what it made undone, everything closed, and
 /// the verdict printed for the process that started this one.
+#[cfg(feature = "link-tcp")]
 fn run_once(call: Call, point: u64) {
     count_panics();
     end_at_once_on_abort();
@@ -674,6 +675,7 @@ fn fewest_left(call: Call, point: u64, outcome: Outcome) -> Outcome {
 }
 
 /// The test of `call`: a run of this process started by the sweep, or the sweep.
+#[cfg(feature = "link-tcp")]
 fn sweep(call: Call) {
     if let Ok(request) = std::env::var(RUN_VARIABLE) {
         let (name, point) = request
@@ -993,36 +995,42 @@ fn count_traffic(traffic: Traffic) {
 
 #[test]
 #[ignore = "a run of a process per failing allocation; Layer S runs via --ignored"]
+#[cfg(feature = "link-tcp")]
 fn z_open_meets_a_failed_allocation_at_every_point_of_its_call() {
     sweep(Call::Open);
 }
 
 #[test]
 #[ignore = "a run of a process per failing allocation; Layer S runs via --ignored"]
+#[cfg(feature = "link-tcp")]
 fn z_declare_subscriber_meets_a_failed_allocation_at_every_point_of_its_call() {
     sweep(Call::DeclareSubscriber);
 }
 
 #[test]
 #[ignore = "a run of a process per failing allocation; Layer S runs via --ignored"]
+#[cfg(feature = "link-tcp")]
 fn z_declare_queryable_meets_a_failed_allocation_at_every_point_of_its_call() {
     sweep(Call::DeclareQueryable);
 }
 
 #[test]
 #[ignore = "a run of a process per failing allocation; Layer S runs via --ignored"]
+#[cfg(feature = "link-tcp")]
 fn z_declare_publisher_meets_a_failed_allocation_at_every_point_of_its_call() {
     sweep(Call::DeclarePublisher);
 }
 
 #[test]
 #[ignore = "a run of a process per failing allocation; Layer S runs via --ignored"]
+#[cfg(feature = "link-tcp")]
 fn z_put_meets_a_failed_allocation_at_every_point_of_its_call() {
     sweep(Call::Put);
 }
 
 #[test]
 #[ignore = "a run of a process per failing allocation; Layer S runs via --ignored"]
+#[cfg(feature = "link-tcp")]
 fn z_get_meets_a_failed_allocation_at_every_point_of_its_call() {
     sweep(Call::Get);
 }

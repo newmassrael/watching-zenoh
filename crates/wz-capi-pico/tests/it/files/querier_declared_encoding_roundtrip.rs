@@ -32,6 +32,7 @@
 
 // These ask with a get or a querier and answer with a queryable, so they need both ends; the
 // sessions are driven by the program on its own time over the program's transport.
+#![cfg(feature = "link-tcp")]
 #![cfg(all(
     feature = "peer",
     feature = "query",

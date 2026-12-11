@@ -1683,6 +1683,61 @@ struct CrateReach {
     facts: BTreeMap<String, doc_part_sources::Facts>,
 }
 
+/// `_LegReach`: what the build of a leg's package reads, the package's own tests run: the files
+/// it compiles and the ones those name, what it lists a dependency's source with in place of its
+/// blob ([`lane_graph::test_free`]), its gitlinks and its lock entries. `sources` are the Rust
+/// sources among them of each package the form compiles, by its key, and `named` those a source
+/// names ([`lane_graph::named_sources`]): what [`lane_graph::gated_off`] narrows by the features.
+struct LegReach {
+    files: BTreeSet<String>,
+    views: BTreeMap<String, String>,
+    links: BTreeSet<String>,
+    lock: Vec<String>,
+    sources: BTreeMap<String, Vec<String>>,
+    named: BTreeSet<String>,
+}
+
+/// `_GATED_OFF`'s key: a [`LegReach`]'s, a package of it and those of its features on that some
+/// source of it asks for.
+type GatedKey = (LegReachKey, String, BTreeSet<String>);
+
+type LegReachKey = (String, String, String, BTreeSet<String>);
+
+/// `_leg_ask`: what a leg asks of its package: every feature token of its row, and the default
+/// set unless the token `-default` leaves it out. A token `@env:` is no feature.
+fn leg_ask(leg: &row_table::Leg) -> lane_graph::Ask {
+    let features = leg
+        .tokens
+        .iter()
+        .filter(|t| *t != "-default" && !t.starts_with("@env:"))
+        .cloned()
+        .collect();
+    lane_graph::Ask {
+        features: Some(features),
+        default: !leg.tokens.iter().any(|t| t == "-default"),
+        targets: None,
+        dev: true,
+    }
+}
+
+/// The directories of the local packages of a tree's workspaces.
+fn local_dirs(b: &Base) -> HashSet<&str> {
+    b.spaces
+        .values()
+        .flat_map(|space| space.packages.values())
+        .filter(|p| p.source.is_empty())
+        .flat_map(|p| p.dirs.iter().map(String::as_str))
+        .collect()
+}
+
+/// `_locally`: whether a path is a local package's, one of `dirs` or below one.
+fn locally(dirs: &HashSet<&str>, path: &str) -> bool {
+    dirs.contains(path)
+        || path
+            .match_indices('/')
+            .any(|(at, _)| at > 0 && dirs.contains(&path[..at]))
+}
+
 type RefsKey = (String, Option<Vec<String>>, Option<Vec<String>>);
 
 /// Where a digester's time goes: for each step, how many times it ran and its time, each time
@@ -1724,6 +1779,11 @@ pub struct Digester {
     narrowed: HashMap<(String, String, String, String), Rc<Analysis>>,
     /// `_CRATE_REACH`: what every part of one crate reads alike, by (commit, lane, entry, crate)
     crate_reach: HashMap<(String, String, String, String), Rc<CrateReach>>,
+    /// `_LEG_REACH`: what the build of a leg reads, by (commit, workspace root, package, the
+    /// packages the leg's form compiles)
+    leg_reach: HashMap<LegReachKey, Rc<LegReach>>,
+    /// `_GATED_OFF`: what [`lane_graph::gated_off`] leaves out of a package of a [`LegReach`]
+    gated_off: HashMap<GatedKey, BTreeSet<String>>,
     asks: HashMap<String, IndexMap<String, Asks>>,
     machine: HashMap<Option<String>, Machine>,
     refs: HashMap<RefsKey, Option<Rc<PyRefs>>>,
@@ -1757,6 +1817,8 @@ impl Digester {
             analyses: HashMap::new(),
             narrowed: HashMap::new(),
             crate_reach: HashMap::new(),
+            leg_reach: HashMap::new(),
+            gated_off: HashMap::new(),
             asks: HashMap::new(),
             machine: HashMap::new(),
             refs: HashMap::new(),
@@ -2191,19 +2253,13 @@ impl Digester {
         entry: &str,
         part: &'p str,
         whole: &Analysis,
-        member: Option<&'p str>,
     ) -> Result<(Rc<CrateReach>, &'p str), Error> {
         let b = &ctx.base;
         let tree = &b.tree;
-        let by_member = member.is_some() || runci_plan::CRATE_PARTED.contains(&lane);
+        let by_member = runci_plan::CRATE_PARTED.contains(&lane);
         let sep = runci_plan::FEATURE_PART_SEP;
-        let (krate, feature) = match member {
-            Some(package) => (package, ""),
-            None => part.split_once(sep).unwrap_or((part, "")),
-        };
-        let shaped = if member.is_some() {
-            true
-        } else if by_member {
+        let (krate, feature) = part.split_once(sep).unwrap_or((part, ""));
+        let shaped = if by_member {
             !part.contains(sep)
         } else {
             !feature.is_empty()
@@ -2238,20 +2294,7 @@ impl Digester {
         let ws = &b.spaces[root];
         let (reach, reach_links, reach_lock) =
             lane_graph::inputs(tree, ws, &BTreeSet::from([key.clone()]), None)?;
-        let owned: HashSet<&str> = b
-            .spaces
-            .values()
-            .flat_map(|space| space.packages.values())
-            .filter(|p| p.source.is_empty())
-            .flat_map(|p| p.dirs.iter().map(String::as_str))
-            .collect();
-        // A path is a local package's when it or a directory above it is one's directory.
-        let local = |path: &str| {
-            owned.contains(path)
-                || path
-                    .match_indices('/')
-                    .any(|(at, _)| at > 0 && owned.contains(&path[..at]))
-        };
+        let owned = local_dirs(b);
         let dirs = &ws.packages[key].dirs;
         let sources: BTreeSet<String> = reach
             .iter()
@@ -2275,7 +2318,7 @@ impl Digester {
             files: whole
                 .files
                 .iter()
-                .filter(|p| reach.contains(*p) || !local(p.as_str()))
+                .filter(|p| reach.contains(*p) || !locally(&owned, p))
                 .cloned()
                 .collect(),
             links: whole
@@ -2307,9 +2350,9 @@ impl Digester {
         whole: &Analysis,
     ) -> Result<Analysis, Error> {
         if runci_plan::LEG_TABLE_PARTED.contains(&lane) {
-            return self.leg_narrow(ctx, lane, entry, part, whole);
+            return self.leg_narrow(ctx, lane, part, whole);
         }
-        let (krate, feature) = self.crate_reach(ctx, lane, entry, part, whole, None)?;
+        let (krate, feature) = self.crate_reach(ctx, lane, entry, part, whole)?;
         let by_member = runci_plan::CRATE_PARTED.contains(&lane);
         let kept = if by_member {
             krate.sources.clone()
@@ -2340,17 +2383,103 @@ impl Digester {
         })
     }
 
+    /// `_leg_reach`: (the [`LegReach`] of a test of the package `key` in the form `ask`: the
+    /// packages that form compiles ([`lane_graph::feature_sets`]), a dependency without its tests,
+    /// and what they name outside themselves, a run-time read a test declares among it; the
+    /// sources of those packages the form's features leave out, [`lane_graph::gated_off`]).
+    fn leg_reach(
+        &mut self,
+        b: &Base,
+        root: &str,
+        key: &str,
+        ask: lane_graph::Ask,
+    ) -> Result<(Rc<LegReach>, BTreeSet<String>), Error> {
+        let tree = &b.tree;
+        let asks = BTreeMap::from([(key.to_string(), ask)]);
+        let sets = lane_graph::feature_sets(tree, &b.spaces[root], &asks)?;
+        let memo: LegReachKey = (
+            commit_of(tree).to_string(),
+            root.to_string(),
+            key.to_string(),
+            sets.keys().cloned().collect(),
+        );
+        let reach = match self.leg_reach.get(&memo) {
+            Some(found) => found.clone(),
+            None => {
+                let made = Rc::new(self.leg_reach_of(b, root, key, asks, &memo.3)?);
+                self.leg_reach.insert(memo.clone(), made.clone());
+                made
+            }
+        };
+        let mut left_out = BTreeSet::new();
+        for (k, files) in &reach.sources {
+            let Some(features) = &sets[k] else {
+                continue;
+            };
+            let asked = lane_graph::cfg_features(tree, files, &mut self.scans)?;
+            let on: BTreeSet<String> = features.intersection(&asked).cloned().collect();
+            let held: GatedKey = (memo.clone(), k.clone(), on);
+            if !self.gated_off.contains_key(&held) {
+                let off =
+                    lane_graph::gated_off(tree, files, &held.2, &reach.named, &mut self.scans)?;
+                self.gated_off.insert(held.clone(), off);
+            }
+            left_out.extend(self.gated_off[&held].iter().cloned());
+        }
+        Ok((reach, left_out))
+    }
+
+    /// The [`LegReach`] of [`Digester::leg_reach`], whose form compiles the packages `compiled`.
+    fn leg_reach_of(
+        &mut self,
+        b: &Base,
+        root: &str,
+        key: &str,
+        asks: BTreeMap<String, lane_graph::Ask>,
+        compiled: &BTreeSet<String>,
+    ) -> Result<LegReach, Error> {
+        let tree = &b.tree;
+        let builds = IndexMap::from([(root.to_string(), BTreeSet::from([key.to_string()]))]);
+        let got = self.built(b, &builds, &IndexMap::from([(root.to_string(), asks)]))?;
+        let mut files: BTreeSet<String> = got.files.difference(&got.dropped).cloned().collect();
+        let (named, named_links) = lane_graph::named_reach(
+            tree,
+            &b.spaces,
+            &files,
+            &got.views,
+            &mut self.scans,
+            &mut self.places,
+        )?;
+        let sources = lane_graph::package_sources(&b.spaces, root, compiled.iter(), &files);
+        files.extend(named);
+        let named =
+            lane_graph::named_sources(tree, &b.spaces, &files, &got.views, &mut self.scans)?;
+        Ok(LegReach {
+            files,
+            sources,
+            named,
+            views: got.views.clone(),
+            links: got
+                .links
+                .keys()
+                .cloned()
+                .chain(named_links.into_keys())
+                .collect(),
+            lock: got.lock.iter().cloned().collect(),
+        })
+    }
+
     /// `_leg_narrow`: the analysis of a part of a lane of [`runci_plan::LEG_TABLE_PARTED`], one leg
     /// of the table of legs its entry declares, the leg whose part [`row_table::leg_part`] names.
-    /// Of the files of local packages it keeps the leg's package's closure, as a member's part does,
-    /// and it lists the table with that leg's rows alone ([`LEG_ROWS`]), so a row another leg owns
+    /// Of the files of local packages it keeps what the leg's build reads ([`Digester::leg_reach`]:
+    /// no module a `cfg` of a feature the form leaves off gates, which is a selection the night's
+    /// whole run of the lane holds), and it lists the table with that leg's rows alone ([`LEG_ROWS`]), so a row another leg owns
     /// moves no other part; the rest of the key is the whole lane's. An error for a part no leg of
-    /// the table is.
+    /// the table is, or of a package that is no one member of `crates/`.
     fn leg_narrow(
         &mut self,
         ctx: &Ctx,
         lane: &str,
-        entry: &str,
         part: &str,
         whole: &Analysis,
     ) -> Result<Analysis, Error> {
@@ -2384,9 +2513,22 @@ impl Digester {
                 short(commit_of(tree))
             )));
         };
-        let (krate, _) =
-            self.crate_reach(ctx, lane, entry, part, whole, Some(leg.package.as_str()))?;
-        let mut files = krate.files.clone();
+        let found = lane_graph::resolve(&ctx.base.spaces, &format!("crates:{}", leg.package));
+        let [(root, key)] = found.as_slice() else {
+            return Err(digest_error(format!(
+                "lane {lane} at {}: part {part} is a leg of {}, which is no one member of crates/",
+                short(commit_of(tree)),
+                leg.package
+            )));
+        };
+        let (reach, left_out) = self.leg_reach(&ctx.base, root, key, leg_ask(leg))?;
+        let owned = local_dirs(&ctx.base);
+        let mut files: BTreeSet<String> = whole
+            .files
+            .iter()
+            .filter(|p| (reach.files.contains(*p) && !left_out.contains(*p)) || !locally(&owned, p))
+            .cloned()
+            .collect();
         files.remove(&table);
         let mut scripts = whole.scripts.clone();
         let rows = format!("{}\0{}", leg.name, leg.row());
@@ -2394,12 +2536,18 @@ impl Digester {
         Ok(Analysis {
             runci: whole.runci.clone(),
             scripts,
-            links: krate.links.clone(),
-            lock: krate.lock.clone(),
+            links: whole
+                .links
+                .iter()
+                .filter(|(p, _)| reach.links.contains(*p))
+                .map(|(p, c)| (p.clone(), c.clone()))
+                .collect(),
+            lock: reach.lock.clone(),
             opaque: whole.opaque.clone(),
             views: whole
                 .views
                 .iter()
+                .chain(&reach.views)
                 .filter(|(p, _)| files.contains(*p))
                 .map(|(p, v)| (p.clone(), v.clone()))
                 .collect(),

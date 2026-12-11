@@ -4876,6 +4876,7 @@ dependencies = [
  "wz-codegen-build",
  "wz-command-seal",
  "wz-heap",
+ "wz-host-sync",
  "wz-keyexpr-match",
  "wz-link-cause",
  "wz-platform",

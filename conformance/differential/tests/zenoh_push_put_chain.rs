@@ -153,7 +153,7 @@ fn upstream_identity(bytes: &[u8]) -> Result<Vec<u8>, String> {
 fn wz_identity(bytes: &[u8]) -> Result<Vec<u8>, String> {
     wz_put(bytes, |put| {
         put.timestamp
-            .as_ref()
+            .as_option()
             .expect("wz reads the timestamp")
             .zid
             .as_bytes()

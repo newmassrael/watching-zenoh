@@ -13,6 +13,7 @@
     feature = "queryable",
     feature = "peer",
     feature = "app-transport",
+    feature = "link-tcp",
     feature = "time-base",
     feature = "session-step",
     feature = "config-drive"

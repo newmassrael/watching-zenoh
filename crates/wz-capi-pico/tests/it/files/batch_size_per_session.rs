@@ -381,6 +381,7 @@ struct Pair {
 }
 
 impl Pair {
+    #[cfg(feature = "link-tcp")]
     unsafe fn open(stated: Option<usize>) -> Self {
         let port = free_port();
         let endpoint = format!("tcp/127.0.0.1:{port}");
@@ -568,6 +569,7 @@ fn each_session_frames_its_link_to_the_batch_its_document_states() {
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_document_stating_a_batch_past_the_builds_ceiling_is_refused_by_name() {
     let _program = crate::programs::admit();
     let ceiling = ceiling();
@@ -649,6 +651,7 @@ fn a_document_stating_a_batch_past_the_builds_ceiling_is_refused_by_name() {
 /// thread of its own. A refusal that left a lock or a reservation behind for the open to wait on
 /// turns this red by the clock, not by a run that never ends.
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_refused_document_and_an_open_nobody_answers_return_within_the_bound() {
     let _program = crate::programs::admit();
     let text = document(ceiling() + 1);

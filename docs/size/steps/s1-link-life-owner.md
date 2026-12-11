@@ -167,3 +167,36 @@ and not their sum, as zenoh's close does (`io/zenoh-transport/src/unicast/univer
 and its close writes one Close and frees it. That is wz's extension past the preset, and it stays.
 
 S1 is then S1-4 alone (the dues, 300 to 600 B), which follows the opcost lane.
+
+## 7. S1-4 read on main `66025eb6bf` (lane sz-dleft-1210, 2026-12-10)
+
+Read by the source at that commit, not by a build. The read's pass keeps three bounds of what it
+waits for, each written and walked apart (`crates/wz-capi-coop/src/engine/direct.rs`):
+
+- `RowsTimers`, a `SessionTimers<ReadWord>` over the rows' entries (a face's life and pump);
+- `LinkTimers`, a `SessionTimers<LinkWord>` over the rows' link due words (the lease and the
+  keep-alive), lowered by each write of a word through its lend (`wz_session_core::due_word`);
+- `SessionDue`, the session's own due word, in milliseconds, written by every hold as it lets go,
+  beside the lock where a read task reads.
+
+`walk_dues(links)` walks the rows for the first two; `settle_timers` and `timers_due_us` read
+both bounds and the session's word apart; `kept_wait_ms` converts the session's due to milliseconds
+for the kept wait. 8.2 of `docs/design/receive-one-reader.md` kept the words' own bound because
+their word kind is the link's (a cell under the session's lock in the confined form) and the rows'
+the read half's.
+
+**The structure.** One bound per session, `wz_session_core::session_timers`'s, over every due the
+read waits for: the rows' entries, the link due words and the session's own due as one more entry
+(8.2's `Session` entry), each lowering the one bound as it is written. A word of the link's kind
+lowers a bound of the read half's kind through `WordCell`'s compare-exchange, which both kinds
+implement, so the kinds stay as they are and only the bound is one. The engine keeps no bound of
+its own.
+
+| step | change | deletes | test, red when | estimate (api) |
+|---|---|---|---|---|
+| S1-4a | the link due words lower the rows' bound (`RowsTimers`), lent with each word in place of `LinkTimers`; one walk reads entries and words | `LinkTimers`, `walk_dues`'s `links` arm, the second bound's reads in `settle_timers` and `timers_due_us` | a link word written on another thread during a wait lowers the one bound, and the next wait ends at it (red when the word lowers a bound the wait does not read); `due_word`'s and `session_timers`' tests restated over the one bound | 150 to 300 |
+| S1-4b | the session's own due an entry of the same bound, on the session's clock in microseconds | `SessionDue`'s word in milliseconds and its conversion (`due_ms`, `due_us`, `kept_wait_ms`'s division) | a hold that leaves the session due sooner than every row ends a wait on the kept set at that due (red when the session's due is read apart from the bound) | 150 to 300 |
+
+Order: S1-4a, then S1-4b; R1 of `docs/size/readings/inlined-runtime-bytes.md` after both. The
+read turn's own rows (`session_turn`, `pump`) are the sessions lane's step rem-P7, which these
+steps do not write.

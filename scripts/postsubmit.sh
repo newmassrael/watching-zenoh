@@ -110,9 +110,13 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+# Into FETCH_HEAD alone: a remote-tracking ref is every worktree's, and two fetches that move it race.
 if [[ "$tip_ref" == origin/* ]]; then
-    git fetch -q origin "${tip_ref#origin/}" 2>/dev/null \
-        || echo "postsubmit: could not fetch $tip_ref; it is judged as it is here" >&2
+    if git fetch -q --refmap= origin "${tip_ref#origin/}" 2>/dev/null; then
+        tip_ref="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
+    else
+        echo "postsubmit: could not fetch $tip_ref; it is judged as it is here" >&2
+    fi
 fi
 if ! tip="$(git rev-parse --verify --quiet "$tip_ref^{commit}")"; then
     echo "postsubmit: $tip_ref names no commit" >&2

@@ -2316,7 +2316,7 @@ mod tests {
                 .wrapping_mul(6_364_136_223_846_793_005)
                 .wrapping_add(1_442_695_040_888_963_407);
             let pick = (rng >> 33) as usize;
-            if held.is_empty() || pick % 3 != 0 {
+            if held.is_empty() || !pick.is_multiple_of(3) {
                 let a = pick % 5;
                 let b = (pick / 5) % 5;
                 if a != b {

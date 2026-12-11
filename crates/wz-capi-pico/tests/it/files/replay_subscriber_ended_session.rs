@@ -6,6 +6,7 @@
 //! transport the program supplies whose one dial is up and never answered, so the program's time
 //! moved past the handshake's deadline ends the session at the next step.
 
+#![cfg(feature = "link-tcp")]
 #![cfg(all(
     feature = "replay-cache",
     feature = "e2e-receiver",

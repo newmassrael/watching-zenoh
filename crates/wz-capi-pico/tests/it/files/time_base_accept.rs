@@ -12,6 +12,7 @@
 //! (`CoopConfig::timeouts`, on the engine's clock), and the tokio engine's accept loop bounds the
 //! link's own handshake and the session's on the session's clock.
 
+#![cfg(feature = "link-tcp")]
 #![cfg(all(feature = "time-base", feature = "peer"))]
 
 use std::ffi::{c_void, CString};

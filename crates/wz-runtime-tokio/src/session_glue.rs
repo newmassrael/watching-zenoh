@@ -1093,13 +1093,8 @@ fn input_waiting<D: LinkDriver>(driver: &mut D, now: impl Fn() -> u64) -> Option
 /// right because the loop polls the link again at once with its own, and a read registers the
 /// latest waker it is polled with.
 fn now_or_never<F: core::future::Future>(future: F) -> Option<F::Output> {
-    struct NoWake;
-    impl std::task::Wake for NoWake {
-        fn wake(self: Arc<Self>) {}
-    }
     let mut future = core::pin::pin!(future);
-    let waker = std::task::Waker::from(Arc::new(NoWake));
-    let mut cx = std::task::Context::from_waker(&waker);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     match future.as_mut().poll(&mut cx) {
         std::task::Poll::Ready(output) => Some(output),
         std::task::Poll::Pending => None,
@@ -2310,7 +2305,6 @@ impl Turn {
 mod turn_tests {
     use super::{Turn, TURN_UNIT_BUDGET};
     use core::future::Future;
-    use std::sync::Arc;
     // What the charging tests read, each a Push's frame.
     #[cfg(feature = "codec-push")]
     use {
@@ -2324,12 +2318,7 @@ mod turn_tests {
     /// How many times charging `units` to `turn` suspends the task before it returns, which
     /// is how many rounds the other tasks of the thread get.
     fn yields(turn: &mut Turn, units: u32) -> usize {
-        struct NoWake;
-        impl std::task::Wake for NoWake {
-            fn wake(self: Arc<Self>) {}
-        }
-        let waker = std::task::Waker::from(Arc::new(NoWake));
-        let mut cx = std::task::Context::from_waker(&waker);
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         let mut charged = core::pin::pin!(turn.after_event(units));
         let mut suspended = 0;
         while charged.as_mut().poll(&mut cx).is_pending() {

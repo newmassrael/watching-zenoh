@@ -504,6 +504,7 @@
         "wz-capi-pico::string_array",
         "wz-capi-pico::transfer_receiver",
         "wz-capi-pico::log_sink",
+        "wz-capi-pico::session_places",
         "wz-capi-c::string_array",
         "wz-capi-c::shm",
         "wz-capi-c::handlers",
@@ -598,19 +599,6 @@
       "sites": [
         "Advertised.local",
         "Advertised.remote"
-      ]
-    },
-    {
-      "module": "wz-capi-coop::arena",
-      "fact": "abi-places",
-      "to": "docs/c-abi-architecture.md section 5 step 6a",
-      "sites": [
-        "EntityPlaces.cells",
-        "EntityPlaces.kinds",
-        "HeldPlaces.entities",
-        "PlaceTables.abi_value",
-        "PlaceTables.handle",
-        "PlaceTables.lookup"
       ]
     },
     {
@@ -1187,6 +1175,12 @@
     "wz-capi-coop::admin_space::Read.multicast_peers",
     "wz-capi-coop::admin_space::Read.sessions",
     "wz-capi-coop::admin_space::Read.successors",
+    "wz-capi-coop::arena::EntityPlaces.cells",
+    "wz-capi-coop::arena::EntityPlaces.kinds",
+    "wz-capi-coop::arena::HeldPlaces.entities",
+    "wz-capi-coop::arena::PlaceTables.abi_value",
+    "wz-capi-coop::arena::PlaceTables.handle",
+    "wz-capi-coop::arena::PlaceTables.lookup",
     "wz-capi-coop::engine::router_role::HostAs::Liveliness.heard",
     "wz-capi-coop::engine::router_role::LocalFace.answering",
     "wz-capi-coop::engine::router_role::LocalFace.hosted",

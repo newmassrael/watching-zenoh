@@ -6181,7 +6181,7 @@ mod gap_return {
     use wz_session_core::push_build::build_push_literal;
 
     use super::in_place::{beacon, hand_in};
-    use super::{eventually, member_config, Engine, EngineHold, Network, GROUP};
+    use super::{eventually, member_config, subscribe, Engine, EngineHold, Network, GROUP};
     use crate::tests::group_stack::open_member_under;
 
     /// The key the session's write filter asks the group for.
@@ -6337,6 +6337,46 @@ mod gap_return {
         come_back(&network, &session);
         settle();
         assert_eq!(asked(&network), 0, "nothing asked under off");
+        SessionDrive::close(&*session);
+    }
+
+    /// A member let go of for a gap is heard again from its return: its puts from the sequence
+    /// number its JOIN states reach the session's subscriber, as its put before the jump did, and
+    /// neither the frame that jumped nor what it sent before its JOIN does. This is what a group
+    /// under `always` delivers of a member whose frames jump, so a member silent for a while after
+    /// a jump is the policy's wait for that JOIN and not a member lost for good. Turned red by a
+    /// return whose row still refuses the member's frames, or by a walk that hands on a frame of a
+    /// member it let go (`let_go_of_member` in `wz_session_core::multicast_rx`).
+    #[test]
+    fn a_member_let_go_for_a_gap_is_heard_again_from_its_return() {
+        let network = Arc::new(Network::default());
+        let session = open_member_under(
+            &network,
+            1,
+            member_config(1, GROUP),
+            under(WriteFilterScope::Off),
+        )
+        .expect("the member joins");
+        SessionDrive::start_read_task(&*session).expect("the read task starts");
+        let heard = subscribe(&session, "demo/gap/**");
+        arrive(&network, &session);
+        eventually("CONTROL: the member's put before the jump", || {
+            heard.lock().unwrap().len() == 1
+        });
+        jump(&network, &session);
+        hand_in(&network, 1, MEMBER, &numbered(6));
+        come_back(&network, &session);
+        hand_in(&network, 1, MEMBER, &numbered(0));
+        hand_in(&network, 1, MEMBER, &numbered(1));
+        eventually("the member's puts from its return", || {
+            heard.lock().unwrap().len() >= 3
+        });
+        settle();
+        assert_eq!(
+            heard.lock().unwrap().len(),
+            3,
+            "nothing the member sent between the jump and its JOIN"
+        );
         SessionDrive::close(&*session);
     }
 }

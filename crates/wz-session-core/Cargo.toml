@@ -440,6 +440,13 @@ bounded-heapless = ["wz-keyexpr-match/bounded-heapless"]
 # Additive; named by the runtimes and the test builds that read the counters.
 action-trace = []
 
+# `model`: the atomics threads share with no lock held (`src/atomic.rs`: the write filters' verdicts
+# and prepared puts, a row's call latch) are the model checker's (`wz-host-sync`'s `model`), so a
+# test that runs this crate's code on threads under the checker has every access of them searched
+# under the orders it names. Outside a model's run each access is `core`'s. A crate's tests turn it
+# on; no library a program links carries it.
+model = ["dep:wz-host-sync", "wz-host-sync/model"]
+
 # `reply-egress-gate` compiles in the egress admission of the replies a session sends
 # (`SessionLinkActions::set_egress_reply_gate`): the access policy's verdict, asked of every
 # `Response` and of every `Declare` that answers a peer's Interest, over the owned message it
@@ -1897,6 +1904,8 @@ wz-link-cause = { path = "../wz-link-cause" }
 # The lock the process's snapshot of its runtime limits is held under (`process-runtime`): the host's,
 # or the critical section an image links. Without its default `std`: a host build's C ABI names it.
 wz-platform = { path = "../wz-platform", default-features = false, optional = true }
+# The model checker's atomics, threads and locks (`model`), for the tests alone.
+wz-host-sync = { path = "../wz-host-sync", optional = true }
 wz-runtime-core = { path = "../wz-runtime-core" }
 # The heap's one body (`on_use::take_block` / `give_block` re-export it), under `alloc`.
 wz-heap = { path = "../wz-heap", optional = true }

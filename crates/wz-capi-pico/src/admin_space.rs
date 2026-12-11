@@ -713,11 +713,12 @@ mod tests {
     fn replies(identity: &Identity, faces: &[FaceLinkRow], query: &str) -> Vec<(String, String)> {
         let mut records = String::new();
         write_replies(&mut records, identity, &faces, query);
-        records
-            .split('\0')
-            .collect::<Vec<_>>()
-            .chunks_exact(2)
-            .map(|record| (record[0].to_owned(), record[1].to_owned()))
+        let fields: Vec<&str> = records.split_terminator('\0').collect();
+        let (pairs, rest) = fields.as_chunks::<2>();
+        assert!(rest.is_empty(), "a record without its document: {rest:?}");
+        pairs
+            .iter()
+            .map(|[key, document]| ((*key).to_owned(), (*document).to_owned()))
             .collect()
     }
 

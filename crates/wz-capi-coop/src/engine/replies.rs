@@ -74,7 +74,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn hand_admitted(
         &self,
         held: LiveCore<'_, L, C, Abi>,
-        call: Option<GetCall<Abi::Reply>>,
+        call: Option<GetCall<Abi>>,
         reply: &ReplyRef<'_>,
     ) {
         drop(held);

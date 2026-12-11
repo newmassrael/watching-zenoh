@@ -7,7 +7,8 @@
 //! (`reply-egress-gate`), and what a peer's handshake records with the accepting role
 //! (`session-unicast-accept`) and without it.
 //!
-//! The runtime holds its state behind std locks and spawns nothing; the link counts what the
+//! The runtime holds its state behind std's locks (the model checker's in a build with `model`)
+//! and spawns nothing; the link counts what the
 //! session hands it and writes nowhere; the clock never moves. Nothing here opens a session, so
 //! what a test reads is what one call into the bundle did.
 
@@ -34,8 +35,44 @@ use crate::session_init_params::{
     cookie_bytes, KeepAliveConf, LinkRxConf, SessionInitParams, TxQueueConf,
 };
 
-/// A runtime whose locks are std's and that runs no task: the bundle's tests call it from the
-/// test's own thread and spawn nothing.
+/// The locks of the test runtime: std's, whose value a test that panicked under one leaves as the
+/// panic left it, as the runtimes' own locks do.
+#[cfg(not(feature = "model"))]
+mod locks {
+    pub(super) use std::sync::{Mutex, RwLock};
+    use std::sync::{MutexGuard, PoisonError, TryLockError};
+
+    pub(super) fn take<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+        mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn try_take<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+        match mutex.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+}
+
+/// The locks of the test runtime in a build with the model checker: its own, so a search runs
+/// another thread at each take and each release of one, and the host's outside a search.
+#[cfg(feature = "model")]
+mod locks {
+    use wz_host_sync::MutexGuard;
+    pub(super) use wz_host_sync::{Mutex, RwLock};
+
+    pub(super) fn take<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+        mutex.lock()
+    }
+
+    pub(super) fn try_take<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+        mutex.try_lock()
+    }
+}
+
+/// A runtime of the test build's locks ([`locks`]) that runs no task: the bundle's tests call it
+/// from the test's own thread, or from the threads of a model checker's run.
 struct PlainRuntime;
 
 impl Runtime for PlainRuntime {
@@ -44,11 +81,11 @@ impl Runtime for PlainRuntime {
     where
         T: Send + 'static;
     type Mutex<T>
-        = std::sync::Mutex<T>
+        = locks::Mutex<T>
     where
         T: Send + 'static;
     type RwLock<T>
-        = std::sync::RwLock<T>
+        = locks::RwLock<T>
     where
         T: Send + Sync + 'static;
 
@@ -65,11 +102,7 @@ impl Runtime for PlainRuntime {
         T: Send + 'static,
     {
         HOLDS.with(|holds| holds.set(holds.get().wrapping_add(1)));
-        // A test that panicked under the lock leaves its value as the panic left it, as the
-        // runtimes' own locks do.
-        f(&mut *mutex
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner))
+        f(&mut *locks::take(mutex))
     }
 
     // Tried, not waited for: a lock this thread holds already is refused as one another sender
@@ -78,11 +111,7 @@ impl Runtime for PlainRuntime {
     where
         T: Send + 'static,
     {
-        let mut guard = match mutex.try_lock() {
-            Ok(guard) => guard,
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => return None,
-        };
+        let mut guard = locks::try_take(mutex)?;
         HOLDS.with(|holds| holds.set(holds.get().wrapping_add(1)));
         Some(f(&mut *guard))
     }
@@ -91,14 +120,14 @@ impl Runtime for PlainRuntime {
     where
         T: Send + 'static,
     {
-        std::sync::Mutex::new(value)
+        locks::Mutex::new(value)
     }
 
     fn new_rwlock<T>(value: T) -> Self::RwLock<T>
     where
         T: Send + Sync + 'static,
     {
-        std::sync::RwLock::new(value)
+        locks::RwLock::new(value)
     }
 }
 
@@ -171,7 +200,7 @@ impl SessionRuntime for PlainRuntime {
     type Word = core::sync::atomic::AtomicU64;
     type Count = core::sync::atomic::AtomicU32;
     type Local<T>
-        = std::sync::Mutex<T>
+        = locks::Mutex<T>
     where
         T: Send + 'static;
 
@@ -1243,62 +1272,59 @@ fn a_queue_that_holds_no_replies_raises_no_hold() {
     }
 }
 
-/// A query's `Final` written with the default QoS, the one zenoh-pico's carries, while another
-/// sender holds its conduit, under a queue that drops a message that may be dropped at once behind
-/// a sender (`HeldDrop::DropAtOnce`): a queue that sends every Final as one that may not be dropped
-/// (`TxQueueConf::finals_block`, pico's) has it wait for the holder and reach the link once the
-/// holder lets go; one that sends it by the QoS it carries (zenoh's) drops it at once, which is the
-/// CONTROL that the conduit was held. The holder is a blocking Final whose body waits for the test
-/// to let it go. Turned red by a Final routed by its written QoS alone
-/// (`SessionLinkActions::send_response_final`).
-#[cfg(feature = "codec-response-final")]
+/// A query's `Final` written with the default QoS, the one zenoh-pico's carries, beside another
+/// sender on the same conduit, under a queue that drops a message that may be dropped at once
+/// behind a sender (`HeldDrop::DropAtOnce`), in every schedule of the two senders: a queue that
+/// sends every Final as one that may not be dropped (`TxQueueConf::finals_block`, pico's) has it
+/// wait for a holder it meets, so both reach the link in each of them; one that sends it by the
+/// QoS it carries (zenoh's) drops it where it meets the holder, which some schedule does: the
+/// CONTROL that the search holds the conduit in front of it. The other sender's Final blocks, and
+/// its body is a point where the search may run the first. Turned red by a Final routed by its
+/// written QoS alone (`SessionLinkActions::send_response_final`).
+#[cfg(all(feature = "codec-response-final", feature = "model"))]
 #[test]
 fn a_final_sent_blocking_waits_for_its_held_conduit_where_one_that_drops_is_dropped() {
-    use std::sync::mpsc::channel;
-    use std::time::{Duration, Instant};
-
     use crate::qos::CongestionControl;
     use crate::sample::QosLevel;
     use crate::session_init_params::HeldDrop;
+    use wz_host_sync::model::{check, switch_point};
+    use wz_host_sync::spawn_fn;
 
     for blocks in [false, true] {
-        let link = Arc::new(CountingLink::default());
-        let mut params = params();
-        params.tx_queue.held_drop = HeldDrop::DropAtOnce;
-        params.tx_queue.finals_block = blocks;
-        let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
-            sink_of(&link),
-            params,
-            StillClock,
-        )
-        .expect("the heap has room");
-        actions.enter_established();
-        let before = link.written.load(Ordering::SeqCst);
-        let (held_tx, held_rx) = channel();
-        let (go_tx, go_rx) = channel::<()>();
-        let holder = {
-            let actions = Arc::clone(&actions);
-            std::thread::spawn(move || {
-                let blocking = QosLevel::DEFAULT.with_congestion(CongestionControl::Block);
-                let first = AtomicBool::new(true);
-                let holding = |sink: &mut crate::tx_buf::TxSink<'_>| {
-                    if first.swap(false, Ordering::SeqCst) {
-                        held_tx.send(()).expect("the test waits for the hold");
-                        go_rx.recv().expect("the test lets the holder go");
-                    }
-                    crate::tx_buf::WireWrite::write_wire(
-                        &crate::lent_control::ResponseFinalOf {
-                            request_id: 9,
-                            qos: blocking,
-                        },
-                        sink,
-                    )
-                };
-                let len = crate::transport_tx::size_hint(|| {
-                    crate::lent_control::response_final_len(9, blocking)
-                });
-                actions
-                    .dispatch_network_message_at(
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&dropped);
+        check(move || {
+            let link = Arc::new(CountingLink::default());
+            let mut params = params();
+            params.tx_queue.held_drop = HeldDrop::DropAtOnce;
+            params.tx_queue.finals_block = blocks;
+            let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+                sink_of(&link),
+                params,
+                StillClock,
+            )
+            .expect("the heap has room");
+            actions.enter_established();
+            let before = link.written.load(Ordering::SeqCst);
+            let sent = Arc::new(AtomicBool::new(false));
+            let holder = {
+                let (actions, sent) = (Arc::clone(&actions), Arc::clone(&sent));
+                spawn_fn(move || {
+                    let blocking = QosLevel::DEFAULT.with_congestion(CongestionControl::Block);
+                    let holding = |sink: &mut crate::tx_buf::TxSink<'_>| {
+                        switch_point();
+                        crate::tx_buf::WireWrite::write_wire(
+                            &crate::lent_control::ResponseFinalOf {
+                                request_id: 9,
+                                qos: blocking,
+                            },
+                            sink,
+                        )
+                    };
+                    let len = crate::transport_tx::size_hint(|| {
+                        crate::lent_control::response_final_len(9, blocking)
+                    });
+                    let dispatched = actions.dispatch_network_message_at(
                         super::DispatchStage::Fresh,
                         crate::transport_tx::OutboundMessage::response_final(
                             blocking,
@@ -1306,31 +1332,29 @@ fn a_final_sent_blocking_waits_for_its_held_conduit_where_one_that_drops_is_drop
                             len,
                             super::as_encoder(&holding),
                         ),
-                    )
-                    .is_ok()
-            })
-        };
-        held_rx.recv().expect("the holder took the conduit");
-        let sender = {
-            let actions = Arc::clone(&actions);
-            std::thread::spawn(move || actions.send_response_final(7, QosLevel::DEFAULT))
-        };
-        let deadline = Instant::now() + Duration::from_millis(200);
-        while !sender.is_finished() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        let ended_while_held = sender.is_finished();
-        go_tx.send(()).expect("the holder waits to be let go");
-        assert!(
-            holder.join().expect("the holder let go"),
-            "CONTROL: the holder was sent"
-        );
-        sender.join().expect("the Final's sender ended");
-        let written = link.written.load(Ordering::SeqCst) - before;
+                    );
+                    sent.store(dispatched.is_ok(), Ordering::SeqCst);
+                })
+                .expect("a thread of the model")
+            };
+            actions.send_response_final(7, QosLevel::DEFAULT);
+            holder.join();
+            assert!(
+                sent.load(Ordering::SeqCst),
+                "CONTROL: the other sender's Final was sent"
+            );
+            let written = link.written.load(Ordering::SeqCst) - before;
+            if blocks {
+                assert_eq!(written, 2, "a Final that may not be dropped was");
+            } else {
+                assert!((1..=2).contains(&written), "{written} frames of two Finals");
+                counted.fetch_add(2 - written, Ordering::SeqCst);
+            }
+        });
         assert_eq!(
-            (ended_while_held, written),
-            (!blocks, 1 + usize::from(blocks)),
-            "a queue whose finals_block is {blocks}: (ended behind the holder, frames written)"
+            dropped.load(Ordering::SeqCst) > 0,
+            !blocks,
+            "a queue whose finals_block is {blocks}: whether a schedule dropped the Final"
         );
     }
 }

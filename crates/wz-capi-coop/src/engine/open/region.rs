@@ -161,13 +161,12 @@ pub(in crate::engine) fn lend_session<
         #[cfg(wz_gossip_rows)]
         gossip,
     } = plan.session().lent_from(&mut lend);
-    let PlaceTables {
-        handle,
-        entities: places,
-        abi_value,
-        #[cfg(feature = "lookup-walk")]
-        lookup,
-    } = plan.places().lent_from(&mut lend, plan.entities());
+    let abi_places = <Abi::Places as wz_capi_port::AbiPlaces>::lent_from(
+        &mut lend,
+        &plan.entities().kind_rows(),
+    );
+    #[cfg(feature = "lookup-walk")]
+    let lookup = plan.places().lookup_from(&mut lend);
     lend.finish().map_err(ArenaRefused::Lend)?;
     // SAFETY: the block is a zeroed state (`StateLayout`) this open alone reaches; it neither moves
     // nor goes back before the registry and every key of it are let go of, being held after them
@@ -187,25 +186,14 @@ pub(in crate::engine) fn lend_session<
     // SAFETY: as above, for the rooms' places: the table is held by the rooms, which the session's
     // state drops before the block.
     let room_places = unsafe { StatePlaces::rooms(region_places, plan.peers().sets()) };
-    let claimed = plan.claim_handle(
-        handle,
-        abi_value,
-        #[cfg(feature = "lookup-walk")]
-        lookup,
-    )?;
+    #[cfg(feature = "lookup-walk")]
+    let lookup = plan.claim_lookup(lookup)?;
     #[cfg(feature = "advanced-cache")]
     let cache = SessionCacheTable::claimed(
         cache
             .map(|cells| CacheChunkSpan::claimed(cells, plan.session().cache_bytes()))
             .transpose()?,
     );
-    let ClaimedPlaces {
-        handle: handle_place,
-        abi_value,
-        #[cfg(feature = "lookup-walk")]
-        lookup,
-    } = claimed;
-    let abi_value = AbiValue::at(abi_value);
     // The lookup's sockets lie in the place the plan laid out for them.
     #[cfg(feature = "lookup-walk")]
     let lookup = look_up(config, lookup)?;
@@ -339,9 +327,6 @@ pub(in crate::engine) fn lend_session<
         addr_of_mut!((*core).gets).write(GetsStore::default());
         #[cfg(feature = "queryable")]
         addr_of_mut!((*core).plane).write(plane);
-        addr_of_mut!((*engine_at).handle_place).write(handle_place);
-        addr_of_mut!((*core).engine.places).write(places);
-        addr_of_mut!((*engine_at).abi_value).write(abi_value);
         #[cfg(feature = "lookup-walk")]
         addr_of_mut!((*core).engine.lookup).write(lookup);
         // As the handed table's: a lock made where it stays around the ring.
@@ -350,6 +335,7 @@ pub(in crate::engine) fn lend_session<
             NonNull::new_unchecked(addr_of_mut!((*engine_at).cache)),
             |held| held.write(cache),
         );
+        addr_of_mut!((*core).holds.places).write(abi_places);
         addr_of_mut!((*core).holds._state).write(state);
         addr_of_mut!((*core).holds.arena).write(arena);
     }

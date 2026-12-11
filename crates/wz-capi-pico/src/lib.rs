@@ -728,6 +728,8 @@ mod session_ext;
 pub mod session_groups;
 // The place a session's handle lies in, and what stays in it once the handle is let go of.
 mod session_place;
+// The places this ABI keeps in each session's region: its handle's, its hub's and its objects'.
+mod session_places;
 // The most memory a session holds, computed from the limits it opened under: wz doors
 // (`zext.h`) of the unstable surface, over the session core's rows.
 #[cfg(feature = "session-memory")]

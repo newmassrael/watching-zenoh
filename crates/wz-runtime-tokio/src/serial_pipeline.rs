@@ -103,7 +103,7 @@ use std::io;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::Arc;
-use std::task::{Context, Poll, Wake, Waker};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use tokio::io::{
@@ -188,14 +188,6 @@ fn append_flushed(taken: &mut Vec<u8>, chunk: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// A waker that does nothing: the flush polls a read once and moves on, so there is
-/// nothing to wake.
-struct NoWake;
-
-impl Wake for NoWake {
-    fn wake(self: Arc<Self>) {}
-}
-
 /// [`SerialByteStream::take_received`] for a stream whose readiness is decided in
 /// memory, by one poll of its read side.
 ///
@@ -208,8 +200,9 @@ impl Wake for NoWake {
 /// (128 reads), even with bytes queued, and a flush that took that for "the line is
 /// quiet" would keep a stale tail.
 fn take_received_by_polling<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<Vec<u8>> {
-    let waker = Waker::from(Arc::new(NoWake));
-    let mut cx = Context::from_waker(&waker);
+    // A waker that does nothing: the flush polls a read once and moves on, so there is
+    // nothing to wake.
+    let mut cx = Context::from_waker(Waker::noop());
     let mut chunk = [0u8; 512];
     let mut taken = Vec::new();
     let mut take = tokio::task::unconstrained(std::future::poll_fn(|cx| loop {

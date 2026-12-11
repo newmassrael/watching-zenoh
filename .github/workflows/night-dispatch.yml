@@ -83,6 +83,8 @@ jobs:
           sparse-checkout: |
             scripts/lib/night_dispatch.py
             scripts/lib/nights.json
+            scripts/lib/tool_budgets.toml
+            scripts/lib/tool_memory.py
           sparse-checkout-cone-mode: false
 
       - name: Dispatch

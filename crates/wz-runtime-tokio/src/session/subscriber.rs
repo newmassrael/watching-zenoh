@@ -8,8 +8,6 @@
 //! `wz_runtime_tokio::session::Subscriber` is unchanged.
 
 use super::*;
-#[cfg(feature = "transport-unicast")]
-use wz_session_core::row_callback::RowCallback as _;
 
 /// R245 — options bundle for [`Session::declare_subscriber`].
 /// Mirrors zenoh-pico's `z_subscriber_options_t`
