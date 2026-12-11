@@ -2727,6 +2727,10 @@ pub(crate) struct Takes {
     pub(crate) group_end_waits: core::sync::atomic::AtomicUsize,
     /// The sends on a face of a plain put written from the head its publisher's plain way made.
     pub(crate) planned: core::sync::atomic::AtomicUsize,
+    /// Of those, the sends appended to the frame a link held open in the program's batch window
+    /// (`LinkLeg::joins`).
+    #[cfg(wz_face_places)]
+    pub(crate) joined: core::sync::atomic::AtomicUsize,
     /// The plain puts of a write filter's own way written from its plan, with nothing asked again.
     pub(crate) plans: core::sync::atomic::AtomicUsize,
     /// Of those, the puts sent from the put their plan prepared, with nothing of the session taken
@@ -5437,6 +5441,22 @@ impl LinkLeg<'_> {
             head: self.put.head,
         };
         (key, parts)
+    }
+
+    /// Append the put to the frame the link of `actions` holds open in the program's batch window
+    /// (`SessionLinkActions::join_push_qos`): whether it was, with nothing asked of the link and
+    /// nothing written to it. A put the link is not handed the bytes of is the send's after this.
+    #[cfg(wz_face_places)]
+    fn joins<C: ClockSource + 'static, D: ?Sized + DynSink>(
+        &self,
+        actions: &LinkActions<C, D>,
+    ) -> bool {
+        #[cfg(feature = "transport-shm")]
+        if self.put.shm.is_some() {
+            return false;
+        }
+        let (key, parts) = self.push_on(actions);
+        actions.join_push_qos(key, parts, self.put.send)
     }
 
     /// Offer the put to the link of `actions` without waiting for room of any kind
@@ -18932,6 +18952,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut outcome = Ok(0);
         let sender = self.chain_sender();
         let wait = SendWait::of(droppable);
+        let windowed = self.batching.load(Ordering::Relaxed);
         self.until_room(
             reached.as_of(),
             &wait,
@@ -18946,6 +18967,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let Some(alone) = tx.alone_wire() else {
                         return Ok(0);
                     };
+                    // A frame the face's link holds open in the program's batch window takes the
+                    // leg with nothing asked of the link, so with none of what a pass asks it.
+                    if windowed && leg.joins(&alone.actions) {
+                        #[cfg(test)]
+                        {
+                            self.takes.planned.fetch_add(1, Ordering::Relaxed);
+                            self.takes.joined.fetch_add(1, Ordering::Relaxed);
+                        }
+                        return Ok(0);
+                    }
                     let at = tx.leg_place().unwrap_or(0);
                     if self.passes_over(at, again, || alone.actions.keeps_chain_for(sender)) {
                         no_room.insert(at);

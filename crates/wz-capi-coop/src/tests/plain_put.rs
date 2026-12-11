@@ -8,6 +8,8 @@
 
 use std::sync::atomic::Ordering;
 
+#[cfg(all(wz_prepared_puts, wz_face_places))]
+use wz_capi_port::BatchStep;
 use wz_capi_port::{
     FilterId, FilterPlane, FilteredPut, KeyHold, PeerLists, SessionApi, SessionDrive, WireKey,
 };
@@ -855,6 +857,49 @@ fn a_lifted_filters_bare_puts_are_prepared_with_no_subscriber_declared() {
         sim.reads_until(&engine, "the router to receive the puts", || {
             router.seen(|s| s.pushes) == 5
         });
+    });
+}
+
+/// How many puts were appended to the frame a link held open in the program's batch window.
+#[cfg(all(wz_prepared_puts, wz_face_places))]
+fn joined(engine: &Engine) -> usize {
+    engine.takes.joined.load(Ordering::SeqCst)
+}
+
+/// A publisher's bare puts sent as prepared, while the program's batch window is open, are
+/// appended to the frame the first of them opened, and every put of the window reaches the router
+/// once the window stops. CONTROL: the puts before the window and after it join none. Turned red
+/// by a put that asks the link as any send does while a frame is open (`LinkLeg::joins`), or by
+/// one that joins a frame outside a window.
+#[cfg(all(wz_prepared_puts, wz_face_places))]
+#[test]
+fn a_prepared_put_joins_the_frame_a_window_holds_open() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let (_hold, filter) = way_on(&engine, &router, "demo/x");
+    let bare_puts = |count: usize| {
+        for _ in 0..count {
+            assert_eq!(
+                engine.publish_filtered(filter, b"v", super::bare()),
+                FilteredPut::Sent(Ok(0))
+            );
+        }
+    };
+    bare_puts(3);
+    assert_eq!(joined(&engine), 0, "CONTROL: no window is open");
+    let ready = prepared(&engine);
+    assert_eq!(engine.batch_all(BatchStep::Start), 1, "the link's window");
+    bare_puts(6);
+    assert_eq!(prepared(&engine) - ready, 6, "each is sent as prepared");
+    assert_eq!(joined(&engine), 5, "the first opens the frame");
+    assert_eq!(engine.batch_all(BatchStep::Stop), 1);
+    until(&engine, "the router to receive the window's puts", || {
+        router.seen(|s| s.pushes) == 9
+    });
+    bare_puts(2);
+    assert_eq!(joined(&engine), 5, "CONTROL: the window is closed");
+    until(&engine, "the router to receive every put", || {
+        router.seen(|s| s.pushes) == 11
     });
 }
 

@@ -1774,6 +1774,41 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         }
     }
 
+    /// Append `body`, a message of `priority` and `reliable`'s lane, to the frame its conduit holds
+    /// open in the window its caller opened (`SendPlace::join`): whether it was. The conduit is
+    /// tried and not waited for, and nothing is asked of the link, so this answers at once; where
+    /// it answers `false` nothing was written and the message is sent as any ([`Self::push`]).
+    /// Control messages left open leave ahead of data (`SessionLinkActions`' barrier), so data
+    /// joins nothing while one is.
+    #[cfg(all(
+        feature = "transport-batching",
+        feature = "session-unicast",
+        wz_data_send
+    ))]
+    pub(crate) fn join(
+        &self,
+        priority: Priority,
+        reliable: bool,
+        body: &dyn crate::tx_buf::WireWrite,
+    ) -> bool {
+        let conduits = &self.tx.conduits;
+        if !conduits.caller_window_open() {
+            return false;
+        }
+        #[cfg(feature = "transport-qos")]
+        if conduits.control_left_open() {
+            return false;
+        }
+        conduits
+            .try_with_conduit(priority, |batch| {
+                let _sender = SenderInside::mark(conduits.sender_flag(priority));
+                batch
+                    .place
+                    .join(&LinkWire::new(self), priority, reliable, body)
+            })
+            .unwrap_or(false)
+    }
+
     /// One message on the conduit its sender holds (`batch`), from the lock on, written by the
     /// conduit's send place over the wire of this route ([`LinkWire`]). The sender is marked
     /// inside the conduit for the whole of it, a wait for room included. One load of the windows

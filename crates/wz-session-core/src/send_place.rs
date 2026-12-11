@@ -1534,6 +1534,32 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         )
     }
 
+    /// Append `body`, a network message of `priority` and `reliable`'s lane, to the frame open at
+    /// the end of the batch: whether it was. A message so appended rides its sender's window and
+    /// asks nothing of the link, since the frame's own opening asked it all. `false`, with nothing
+    /// written, where no frame of its lane is open, where the frame has no room for it, where its
+    /// codec refuses it and where the batch is to leave with the message: [`Self::push_riding`]
+    /// answers each.
+    #[cfg(feature = "transport-batching")]
+    pub fn join<W: PlaceWire + ?Sized>(
+        &mut self,
+        wire: &W,
+        priority: Priority,
+        reliable: bool,
+        body: &dyn WireWrite,
+    ) -> bool
+    where
+        L: BatchLend<W>,
+    {
+        let Self { lend, state, .. } = self;
+        let mut io = IoOf { lend, wire };
+        let lane = Lane {
+            priority: state.limits.conduit_of(priority),
+            reliable,
+        };
+        io.keeps_open() && matches!(state.append(as_body(&mut io), lane, body), Ok(true))
+    }
+
     /// Write `body`, a network message of the lean transport, as a batch of its own and send it,
     /// within `deadline`: no frame carries it and no message joins it, as upstream's lean link
     /// writes each message as one unit (`io/zenoh-transport/src/unicast/lowlatency/link.rs` @
@@ -1631,20 +1657,14 @@ impl PlaceState {
             return Ok(PushOutcome::Congested);
         }
         let may_wait = deadline.ask().wait_us() > 0;
-        if self.joins(lane, ride.in_window) && self.claim_holds(io) {
-            let at = self.len;
-            match self.write_at(io, at, |buf| body.write_body(&mut TxSink::new(buf))) {
-                Ok(((), written)) => {
-                    self.len = at.saturating_add(written);
-                    #[cfg(any(feature = "transport-batching", feature = "link-loss-count"))]
-                    {
-                        self.messages = self.messages.saturating_add(1);
-                    }
+        if ride.in_window {
+            match self.append(io, lane, body) {
+                Ok(true) => {
                     return Ok(self.written(io, message.express, ride.in_window, may_wait));
                 }
-                // The open frame has no room for it: the frame leaves, and the message opens one
+                // No frame it joins has room for it: one open leaves, and the message opens one
                 // of its own.
-                Err(CodecError::BufferOverflow) => {}
+                Ok(false) => {}
                 Err(error) => return Ok(PushOutcome::Refused(error)),
             }
         }
@@ -1922,10 +1942,39 @@ impl PlaceState {
         self.loss.opened();
     }
 
-    /// Whether a message of `lane` riding a window where `in_window` says so joins the frame open
-    /// at the end of the batch.
-    fn joins(&self, lane: Lane, in_window: bool) -> bool {
-        self.open && !self.held() && in_window && self.head.is_some_and(|head| head.lane == lane)
+    /// Whether a message of `lane` riding a window joins the frame open at the end of the batch.
+    fn joins(&self, lane: Lane) -> bool {
+        self.open && !self.held() && self.head.is_some_and(|head| head.lane == lane)
+    }
+
+    /// Append `body`, a message of `lane` riding a window, to the frame open at the end of the
+    /// batch: whether it was written, `false` where no frame it joins is open or the frame has no
+    /// room for it.
+    // Inlined: a push joins a frame in its own body, and `SendPlace::join`, which only joins one,
+    // is compiled in a build that calls it alone.
+    #[inline(always)]
+    fn append<I: Io + ?Sized>(
+        &mut self,
+        io: &mut I,
+        lane: Lane,
+        body: &dyn WireWrite,
+    ) -> Result<bool, CodecError> {
+        if !self.joins(lane) || !self.claim_holds(io) {
+            return Ok(false);
+        }
+        let at = self.len;
+        match self.write_at(io, at, |buf| body.write_body(&mut TxSink::new(buf))) {
+            Ok(((), written)) => {
+                self.len = at.saturating_add(written);
+                #[cfg(any(feature = "transport-batching", feature = "link-loss-count"))]
+                {
+                    self.messages = self.messages.saturating_add(1);
+                }
+                Ok(true)
+            }
+            Err(CodecError::BufferOverflow) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     /// A message was written into the batch: the batch leaves now unless the window it rides
@@ -4616,6 +4665,47 @@ mod tests {
         }
         place.flush(&socket);
         assert_eq!(place.open_messages(), 0, "the frame left");
+    }
+
+    /// A join appends to the open frame of its lane alone: it opens none, joins none of another
+    /// channel, leaves one it does not fit as it was, and asks the link nothing. Turned red by a
+    /// join that writes a batch of its own, or one that counts bytes it did not write.
+    #[cfg(feature = "transport-batching")]
+    #[test]
+    fn a_join_appends_to_the_open_frame_of_its_lane_alone() {
+        let socket = Socket::with_room(8);
+        let mut place = place(64, false);
+        let join = |place: &mut Place, reliable: bool, bytes: &'static [u8]| {
+            let body = body(bytes);
+            place.join(
+                &socket,
+                Priority::DEFAULT,
+                reliable,
+                &body as &dyn WireWrite,
+            )
+        };
+        assert!(!join(&mut place, true, b"x"), "no frame is open");
+        let windowed = PlaceRide {
+            in_window: true,
+            ..ALONE
+        };
+        assert_eq!(
+            ride(&mut place, &socket, message(true, false), b"a", windowed),
+            Ok(PushOutcome::Pushed)
+        );
+        assert!(!join(&mut place, false, b"x"), "the other channel's");
+        assert!(!join(&mut place, true, &[b'x'; 64]), "past the batch");
+        assert!(join(&mut place, true, b"b"));
+        assert_eq!(socket.room_asks.get(), 1, "the frame's own opening asked");
+        assert_eq!(
+            ride(&mut place, &socket, message(true, false), b"c", ALONE),
+            Ok(PushOutcome::Pushed)
+        );
+        assert_eq!(
+            socket.seen(),
+            [frame(true, 0, &[b"a", b"b"]), frame(true, 1, &[b"c"])]
+        );
+        assert!(!join(&mut place, true, b"x"), "the frame left");
     }
 
     /// Each fragment after a chain's first asks its link for room: one with none cuts the chain

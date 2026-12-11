@@ -10827,12 +10827,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     _count.class(),
                 );
             }
-            // A message with room ends a run of expiries (`TX_EXPIRY_CLOSE_AFTER`); with no
-            // bound there is no run to end.
             #[cfg(feature = "tx-expiry-run")]
-            if !self.params.limits.tx_expiry_close_after().is_unbounded() {
-                self.core.out_of_band.take(|s| s.expiry_run.pushed());
-            }
+            self.expiry_run_ends();
             #[cfg(feature = "transport-stats")]
             self.tx.stats.inc_tx_network(_count.class());
             #[cfg(feature = "transport-stats")]
@@ -13693,6 +13689,69 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         send: SendAs,
     ) -> Option<Result<Probed, SendWireError>> {
         self.push_as(key, parts, send, PushAsk::Try)
+    }
+
+    /// The Put `parts` hold, on `key`, appended to the frame its conduit holds open in the window
+    /// its caller opened: whether it was. An open frame is what a send of its lane came to before:
+    /// the link's room, the frame's limits and its number were asked for then, so this put is
+    /// written behind it with none of them asked again. `false`, with nothing written, for every
+    /// put that is more than that, which [`Self::send_push_qos`] or [`Self::probe_push_qos`] then
+    /// sends as any: one outside a window, one no open frame has room for, one that is not written
+    /// from its publisher's head, an express one, one its link's gate, key rewriting or counters
+    /// read, one whose sends are deferred, and one its link is not up for.
+    #[cfg(all(
+        feature = "codec-push",
+        feature = "alloc",
+        feature = "transport-batching"
+    ))]
+    pub fn join_push_qos(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        parts: PushParts<'_>,
+        send: SendAs,
+    ) -> bool {
+        // The network counters read the class of each message where it is sent.
+        if cfg!(feature = "transport-stats") || send.express || !self.sends_open() {
+            return false;
+        }
+        let Some(PushForm::Head(head)) = parts.form(key) else {
+            return false;
+        };
+        #[cfg(wz_egress_gate)]
+        if self.judges_egress() {
+            return false;
+        }
+        if self.rewrites_originated_keys() {
+            return false;
+        }
+        // A send its owner defers and a block-first message are queued by the session
+        // (`Self::dispatch_network_message_in`).
+        #[cfg(not(feature = "tx-lend-only"))]
+        if self.deferred_sends.engaged()
+            || head.qos().congestion() == crate::qos::CongestionControl::BlockFirst
+        {
+            return false;
+        }
+        let write = |sink: &mut crate::tx_buf::TxSink<'_>| head.write(sink, parts.value);
+        let joined = self.route().join(
+            self.conduit_priority(send.priority),
+            send.reliable,
+            as_encoder(&write),
+        );
+        #[cfg(feature = "tx-expiry-run")]
+        if joined {
+            self.expiry_run_ends();
+        }
+        joined
+    }
+
+    /// A message with room ends a run of expiries (`TX_EXPIRY_CLOSE_AFTER`); with no bound there
+    /// is no run to end.
+    #[cfg(all(feature = "tx-expiry-run", wz_data_send))]
+    fn expiry_run_ends(&self) {
+        if !self.params.limits.tx_expiry_close_after().is_unbounded() {
+            self.core.out_of_band.take(|s| s.expiry_run.pushed());
+        }
     }
 
     /// [`Self::send_push_qos`] that waits for nothing: a link with no room for it now, whether its

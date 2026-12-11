@@ -3912,6 +3912,105 @@ mod lent_frame_refusal {
         }
     }
 
+    /// A put appended to the frame a window holds open makes the frame a send of it makes, byte for
+    /// byte; a put that is more than that is not appended and writes nothing, so the frame after
+    /// each refusal is still the one the sends make. Turned red by a join that writes another
+    /// byte than the send's, that opens a frame, that joins a frame of another channel, or that
+    /// leaves part of a put the frame has no room for.
+    #[cfg(all(feature = "transport-batching", not(feature = "transport-stats")))]
+    #[test]
+    fn a_put_that_joins_an_open_frame_makes_the_frame_its_send_makes() {
+        let reliable = super::super::SendAs {
+            reliable: true,
+            express: false,
+            priority: Priority::DEFAULT,
+        };
+        let id = crate::wire_key::MappedId::new(7).expect("not zero");
+        let key = crate::named_key::NamedKey::under(
+            "home/head",
+            crate::named_key::Prefix::of(id, "home/head"),
+        )
+        .expect("a key under its declaration");
+        let meta = crate::metadata::PushMetadata::default();
+        let head = crate::lent_push::PutHead::new(7, crate::sample::QosLevel::DEFAULT);
+        assert!(head.is_some(), "a declared id");
+        type Actions = SessionLinkActions<PlainRuntime, StillClock>;
+        const LONG: &[u8] = &[0x5a; 70_000];
+        let parts = |value: &'static [u8]| super::super::PushParts {
+            kind: crate::sample::SampleKind::Put,
+            value,
+            meta: &meta,
+            head,
+        };
+        let sends = |actions: &Actions, value: &'static [u8]| {
+            assert_eq!(
+                actions.send_push_qos(
+                    key,
+                    parts(value),
+                    reliable,
+                    crate::session_actions::EgressAsk::Admission
+                ),
+                Some(Ok(()))
+            );
+        };
+        let joins = |actions: &Actions, value: &'static [u8]| {
+            actions.join_push_qos(key, parts(value), reliable)
+        };
+        // The frames a window of `in_window` leaves.
+        let frames = |in_window: &dyn Fn(&Actions)| {
+            let link = DryLink::of_width(4096, true);
+            let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+            let actions =
+                Actions::new_generic(sink, params(), StillClock).expect("the heap has room");
+            assert!(!joins(&actions, b"v"), "a link that is not up");
+            actions.enter_established();
+            assert!(!joins(&actions, b"v"), "outside a window");
+            actions.batch_start().expect("a window");
+            assert!(!joins(&actions, b"v"), "a window that holds no frame");
+            in_window(&actions);
+            actions.batch_stop().expect("the window's end");
+            let sent = link.sent.lock().expect("the sends");
+            sent.clone()
+        };
+        let sent = frames(&|actions| {
+            for value in [b"a", b"b", b"c"] {
+                sends(actions, value);
+            }
+        });
+        assert_eq!(sent.len(), 1, "CONTROL: the window's puts share a frame");
+        let joined = frames(&|actions| {
+            sends(actions, b"a");
+            assert!(joins(actions, b"b"), "a frame of its lane is open");
+            assert!(!joins(actions, LONG), "a put the frame has no room for");
+            let express = super::super::SendAs {
+                express: true,
+                ..reliable
+            };
+            assert!(
+                !actions.join_push_qos(key, parts(b"v"), express),
+                "an express put"
+            );
+            let best_effort = super::super::SendAs {
+                reliable: false,
+                ..reliable
+            };
+            assert!(
+                !actions.join_push_qos(key, parts(b"v"), best_effort),
+                "a put of the other channel"
+            );
+            let no_head = super::super::PushParts {
+                head: None,
+                ..parts(b"v")
+            };
+            assert!(
+                !actions.join_push_qos(key, no_head, reliable),
+                "a put with no head"
+            );
+            assert!(joins(actions, b"c"), "the frame stands");
+        });
+        assert_eq!(joined, sent);
+    }
+
     /// A head whose QoS byte is not the put's is not written: the put leaves with its own QoS, as
     /// its parts make it. Turned red by a send that writes the head of the key whatever QoS the
     /// put carries.
