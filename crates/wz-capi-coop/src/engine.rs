@@ -14913,7 +14913,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The dial role's place, which the open fills below where nothing may refuse, made here
         // where the table makes its places at their first face.
         #[cfg(wz_on_use)]
-        held.dial_place()?;
+        let dial_place = held.dial_place()?;
         // The read slots and send places of the faces, the dial role's first, each with a Router
         // of its own over the session's chain buffers, lent to its pump in a cell of its own.
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -15127,25 +15127,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The dial role's row at the first place of the session's table of faces, its set made
             // where it lies: lent its rows from the first place's span, counted, or placed over the
             // rows the region keeps for the place.
-            let made = (*addr_of_mut!((*at).faces)).take(0, FaceKind::Dial, |place, sets| {
-                registry::make_place(
-                    place,
-                    DIAL_FACE,
-                    dial_life,
-                    link_sets::dialled(),
-                    |row| sets.make_set(0, row),
-                    // The dial role's record, built where its place lies: no link yet.
-                    |record| {
-                        wz_runtime_coop::faces::TablePlace::write_holding(
-                            record.as_mut_ptr(),
-                            |dial| {
-                                Face::build_in(dial, Link::Idle);
-                            },
-                        );
-                    },
-                );
-            });
-            debug_assert!(made.is_some(), "the dial role's place is free at the open");
+            let make_dial =
+                |place: &mut core::mem::MaybeUninit<registry::FacePlace<FaceRec<C, L, Abi>>>,
+                 sets: &mut registry::Sets| {
+                    registry::make_place(
+                        place,
+                        DIAL_FACE,
+                        dial_life,
+                        link_sets::dialled(),
+                        |row| sets.make_set(0, row),
+                        // The dial role's record, built where its place lies: no link yet.
+                        |record| {
+                            wz_runtime_coop::faces::TablePlace::write_holding(
+                                record.as_mut_ptr(),
+                                |dial| {
+                                    Face::build_in(dial, Link::Idle);
+                                },
+                            );
+                        },
+                    );
+                };
+            // Where the table makes its places at their first face, the place was made before
+            // anything was written (`OpenHold::dial_place`), so its fill asks for no memory.
+            #[cfg(wz_on_use)]
+            (*addr_of_mut!((*at).faces)).fill(dial_place, FaceKind::Dial, make_dial);
+            #[cfg(not(wz_on_use))]
+            {
+                let made = (*addr_of_mut!((*at).faces)).take(0, FaceKind::Dial, make_dial);
+                debug_assert!(made.is_some(), "the dial role's place is free at the open");
+            }
             // A walk that does not look its node up again after a loss goes on without the node,
             // as zenoh's client does where it scouted it (`LinkLife::rest_when_lost`).
             #[cfg(feature = "lookup-walk")]
