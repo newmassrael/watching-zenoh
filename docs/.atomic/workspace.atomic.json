@@ -11540,6 +11540,22 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5377": {
+      "decision_summary": "The package profile library can be counted as the wz arm by subprofile and opprofile, and each throughput cell holds the receiving side CPU per message.",
+      "changes_bullets": [
+        "feat(pico-compare): Count the package profile's library as the wz arm.",
+        "feat(perf-matrix): Hold the receiving side's CPU a message per thr cell."
+      ],
+      "verification_bullets": [
+        "pico-compare selftest pass, bash -n 0; perf_matrix selftest 275/275 at the board commit; worker ran 16 static gates. Scripts and committed tables only, no crate, so no image moves."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
