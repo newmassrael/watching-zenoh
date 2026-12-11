@@ -11,6 +11,7 @@ use std::sync::OnceLock;
 
 use indexmap::IndexMap;
 
+use crate::bounded::Bounded;
 use crate::error::Error;
 use crate::rust_items::{rust_scan, string_end, Needs, RustScan};
 use wz_corpus::py;
@@ -1296,12 +1297,12 @@ impl Asked {
 }
 
 /// Manifests' models, by each one's blob and the workspace manifest's.
-type Models = HashMap<(String, String), Option<Rc<FeatureModel>>>;
+type Models = Bounded<(String, String), Option<Rc<FeatureModel>>>;
 
 thread_local! {
     /// What [`feature_model`] reads of a manifest: each leg of Layer C1bnl asks the manifests of
-    /// its package's closure.
-    static MODELS: RefCell<Models> = RefCell::new(HashMap::new());
+    /// its package's closure. As many as 8 MB of manifests hold.
+    static MODELS: RefCell<Models> = RefCell::new(Bounded::new(8 << 20));
 }
 
 /// `feature_model` of the manifest `path` of a tree, read once a blob ([`MODELS`]).
@@ -1318,11 +1319,11 @@ fn model_of(
         tree.oid(path)?.unwrap_or_default(),
         tree.oid(root_manifest)?.unwrap_or_default(),
     );
-    if let Some(found) = MODELS.with(|m| m.borrow().get(&key).cloned()) {
+    if let Some(found) = MODELS.with(|m| m.borrow_mut().get(&key)) {
         return Ok(found);
     }
     let model = feature_model(text, workspace_text).map(Rc::new);
-    MODELS.with(|m| m.borrow_mut().insert(key, model.clone()));
+    MODELS.with(|m| m.borrow_mut().keep(key, model.clone(), text.len()));
     Ok(model)
 }
 
@@ -1841,8 +1842,42 @@ fn places(
         for s in manifest_strings(tree.text(path)?.unwrap_or_default()) {
             string_places(path, &owner, s, out);
         }
+    } else if path.ends_with(".py") {
+        let dir = py::dirname(path);
+        for name in python_imports(tree.text(path)?.unwrap_or_default()) {
+            out.insert(join(&dir, &format!("{name}.py")));
+        }
     }
     Ok(())
+}
+
+/// `_python_imports`: the top-level modules the lines of a Python text import, at any depth of
+/// it. A line of a string that reads as an import is taken as one.
+fn python_imports(text: &str) -> Vec<&str> {
+    const SPACE: [char; 2] = [' ', '\t'];
+    let mut out = vec![];
+    for line in text.split('\n') {
+        let line = line.trim_start_matches(SPACE);
+        let rest = |word: &str| {
+            line.strip_prefix(word)
+                .filter(|rest| rest.starts_with(SPACE))
+        };
+        let parts: Vec<&str> = match (rest("from"), rest("import")) {
+            (Some(rest), _) if rest.contains(" import") => vec![rest],
+            (None, Some(rest)) => rest.split(',').collect(),
+            _ => continue,
+        };
+        for part in parts {
+            let part = part.trim_start_matches(SPACE);
+            let end = part
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .unwrap_or(part.len());
+            if part.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+                out.push(&part[..end]);
+            }
+        }
+    }
+    out
 }
 
 /// `TARGET_TABLES`: each kind of target a package keeps in a directory of that name, the
@@ -2509,8 +2544,9 @@ pub fn named_sources(
 pub type PlaceCache = HashMap<(String, String, Option<String>, bool), Rc<Vec<String>>>;
 
 /// What the inputs `paths` of a build name outside themselves: every tracked file below a place
-/// a Rust source's string literal or a manifest's string may name ([`places`]), and what those
-/// files name in turn, until nothing new is named. A source `views` lists without its test-only
+/// a Rust source's string literal or a manifest's string may name, or a module a Python script
+/// imports from its own directory ([`places`]), and what those files name in turn, until nothing
+/// new is named. A source `views` lists without its test-only
 /// items is a dependency's, read for its kept literals and `mod`s; any other source is read for
 /// every literal, as a build of its tests compiles them. A manifest's string that names a package
 /// directory is an edge of the graph, not a read. A place inside a submodule is its gitlink.
@@ -2549,7 +2585,7 @@ pub fn named_reach(
     let mut queue: Vec<String> = paths.iter().rev().cloned().collect();
     while let Some(path) = queue.pop() {
         let manifest = py::basename(&path) == "Cargo.toml";
-        if !(manifest || path.ends_with(".rs")) {
+        if !(manifest || path.ends_with(".rs") || path.ends_with(".py")) {
             continue;
         }
         let narrowed = manifest || views.contains_key(&path);
@@ -3360,9 +3396,24 @@ mod tests {
                     "include!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../../out/gen/\", \"table.rs\"));\n",
                     "const S: &str = include_str!(\"../../../share/data.txt\");\n",
                     "fn d(x: X) { wz_codegen_build::data(\"share/declared.txt\"); ",
-                    "x.data(\"share/method.txt\"); }\n"
+                    "x.data(\"share/method.txt\"); }\n",
+                    "fn s() { wz_codegen_build::data(\"tool/run.py\"); }\n"
                 )),
             ),
+            (
+                "tool/run.py",
+                Some(concat!(
+                    "import json, one as o\nfrom two import f\nfrom . import five\n",
+                    "def g():\n    import three.sub\n# import four\n"
+                )),
+            ),
+            ("tool/one.py", Some("import deep\n")),
+            ("tool/two.py", Some("")),
+            ("tool/three.py", Some("")),
+            ("tool/four.py", Some("")),
+            ("tool/five.py", Some("")),
+            ("tool/deep.py", Some("")),
+            ("other/one.py", Some("")),
             (
                 "w/dep/Cargo.toml",
                 Some("[package]\nname = \"dep\"\nversion = \"0.1.0\"\nbuild = \"../../build/dep.rs\"\n"),
@@ -3439,6 +3490,23 @@ mod tests {
         assert!(
             files.contains("share/declared.txt") && !files.contains("share/method.txt"),
             "{files:?}"
+        );
+        // Red if a declared script's imports are not followed (a module it runs could change and the
+        // test stay judged), or a module it does not import, or one of another directory, is read.
+        let scripts: Vec<&str> = files
+            .iter()
+            .map(String::as_str)
+            .filter(|p| p.ends_with(".py"))
+            .collect();
+        assert_eq!(
+            scripts,
+            [
+                "tool/deep.py",
+                "tool/one.py",
+                "tool/run.py",
+                "tool/three.py",
+                "tool/two.py"
+            ]
         );
         // Red if a dependency's test-only declaration is followed when its tests are not built.
         assert!(!files.contains("share/dep-tests/one.txt"), "{files:?}");

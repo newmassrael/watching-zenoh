@@ -789,11 +789,20 @@ def _flag(value, default: bool) -> bool:
     return value
 
 
-@functools.lru_cache(maxsize=None)
+#: `feature_model` of the manifests read last, up to 64 MB of them and their models: a build of
+#: every workspace reads them all (709 of them, 21 MB), in one order, so a cache that held fewer
+#: would hold none of those it is asked next.
+_MODELS = git_tree.Bounded(64 << 20, lambda key, model: git_tree.held_bytes((key[0], model)))
+
+
 def feature_model(text: str, workspace_text: str) -> FeatureModel | None:
     """The features and dependencies of a package's manifest, the workspace's `[workspace.
-    dependencies]` filled in; None for a manifest this reader does not read. A text is read once:
+    dependencies]` filled in; None for a manifest this reader does not read. A text is kept read:
     each leg of Layer C1bnl asks the manifests of its package's closure (`feature_closure`)."""
+    return _MODELS.take((text, workspace_text), lambda: _read_feature_model(text, workspace_text))
+
+
+def _read_feature_model(text: str, workspace_text: str) -> FeatureModel | None:
     try:
         doc = read_toml(text)
         inherited = (read_toml(workspace_text).get("workspace") or {}).get("dependencies") or {}
@@ -1726,6 +1735,8 @@ _SCANS: dict[str, RustScan] = {}
 #: are no more kept than said.
 _PLACES: dict[tuple, tuple[frozenset[str], tuple]] = {}
 _NAMED: dict[tuple, tuple[tuple[tuple[str, str | None], ...], tuple]] = {}
+#: The directories `named_reach` takes for edges of the graph, each set as one object.
+_GRAPH_DIRS = git_tree.Bounded(4 << 20, lambda _key, dirs: git_tree.held_bytes(dirs))
 _DIRS: dict[str, frozenset[str]] = {}
 _SHAPES: dict[str, str] = {}
 
@@ -1863,7 +1874,7 @@ def _places(tree, path: str, owner: str | None, narrowed: bool) -> frozenset[str
 
 
 def _named_files(tree, path: str, owner: str | None, narrowed: bool, links: tuple[str, ...],
-                 without: frozenset[str] | set[str] = frozenset()) -> tuple[tuple[str, str | None], ...]:
+                 without: frozenset[str] = frozenset()) -> tuple[tuple[str, str | None], ...]:
     """Each place of a file (`_raw_places`) not in `without` that names something of the tree, a
     tracked path at or below it or a gitlink of `links` it is or is inside of, sorted: (the
     place, that gitlink or None)."""
@@ -1878,9 +1889,9 @@ def _named_files(tree, path: str, owner: str | None, narrowed: bool, links: tupl
         return tuple(out)
 
     entry = tree.entries.get(path)
-    if getattr(tree, "commit", None) is None or entry is None or without:
+    if getattr(tree, "commit", None) is None or entry is None:
         return make()
-    return git_tree.kept(_NAMED, (shape(tree), links, entry.oid, path, owner, narrowed), make)
+    return git_tree.kept(_NAMED, (shape(tree), links, entry.oid, path, owner, narrowed, without), make)
 
 
 def _raw_places(tree, path: str, owner: str | None, narrowed: bool) -> set[str]:
@@ -1901,6 +1912,27 @@ def _raw_places(tree, path: str, owner: str | None, narrowed: bool) -> set[str]:
     elif narrowed and posixpath.basename(path) == "Cargo.toml":
         for s in _manifest_strings(tree.text(path) or ""):
             _string_places(path, base, s, out)
+    elif path.endswith(".py"):
+        out.update(_join(posixpath.dirname(path), f"{name}.py") for name in _python_imports(tree.text(path) or ""))
+    return out
+
+
+_PYTHON_IMPORT = re.compile(r"[ \t]*(from|import)[ \t]+(.*)")
+_PYTHON_NAME = re.compile(r"[ \t]*([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def _python_imports(text: str) -> list[str]:
+    """The top-level modules the lines of a Python text import, at any depth of it. A line of a
+    string that reads as an import is taken as one."""
+    out: list[str] = []
+    for line in text.split("\n"):
+        m = _PYTHON_IMPORT.match(line)
+        if m is None or (m.group(1) == "from" and " import" not in m.group(2)):
+            continue
+        for part in [m.group(2)] if m.group(1) == "from" else m.group(2).split(","):
+            name = _PYTHON_NAME.match(part)
+            if name is not None:
+                out.append(name.group(1))
     return out
 
 
@@ -2165,8 +2197,9 @@ def test_free(tree, spaces: dict[str, Workspace], builds: dict[str, set[str]],
 def named_reach(tree, spaces: dict[str, Workspace], paths: set[str], views: dict[str, str]
                 ) -> tuple[set[str], dict[str, str]]:
     """What the inputs `paths` of a build name outside themselves: every tracked file below a
-    place a Rust source's string literal or a manifest's string may name (`_raw_places`), and
-    what those files name in turn, until nothing new is named. A source `views` lists without its
+    place a Rust source's string literal or a manifest's string may name, or a module a Python
+    script imports from its own directory (`_raw_places`), and what those files name in turn,
+    until nothing new is named. A source `views` lists without its
     test-only items is a dependency's, read for its kept literals and `mod`s; any other source is
     read for every literal, as a build of its tests compiles them. This is how
     `include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../x/", ..))`, an `include_str!` and a
@@ -2176,7 +2209,9 @@ def named_reach(tree, spaces: dict[str, Workspace], paths: set[str], views: dict
     level = {d: 0 for ws in spaces.values() for p in ws.packages.values() for d in p.dirs}
     # A manifest's string that names a package's directory, or one holding packages, is a member or
     # a path dependency: an edge of the graph the lock holds, not a file the build reads.
-    graph_dirs = {"/".join(d.split("/")[:i]) for d in level for i in range(1, d.count("/") + 2)}
+    graph_dirs = frozenset("/".join(d.split("/")[:i]) for d in level for i in range(1, d.count("/") + 2))
+    # One object for the directories every build of a tree asks about: `_named_files` keys by them.
+    graph_dirs = _GRAPH_DIRS.take(graph_dirs, lambda: graph_dirs)
     gitlinks = tree.gitlinks()
     submodules = tuple(gitlinks)
     held = set(paths)
@@ -2187,7 +2222,7 @@ def named_reach(tree, spaces: dict[str, Workspace], paths: set[str], views: dict
     while queue:
         path = queue.pop()
         manifest = posixpath.basename(path) == "Cargo.toml"
-        if not (manifest or path.endswith(".rs")):
+        if not (manifest or path.endswith((".rs", ".py"))):
             continue
         for place, link in _named_files(tree, path, _owner(path, level), manifest or path in views, submodules,
                                         graph_dirs if manifest else frozenset()):
@@ -2556,6 +2591,25 @@ def selftest() -> int:
     expect("nor has one whose features this reader does not read", turned_on(frozenset({"nope"}))["top"] is None,
            turned_on(frozenset({"nope"})))
     model = feature_model(FEATURE_FIXTURE["feat/mid/Cargo.toml"], FEATURE_FIXTURE["feat/Cargo.toml"])
+    read_models = [0]
+
+    def counted_model(text: str, workspace_text: str) -> FeatureModel | None:
+        read_models[0] += 1
+        return unread_model(text, workspace_text)
+
+    unread_model, globals()["_read_feature_model"] = _read_feature_model, counted_model
+    try:
+        _MODELS.clear()
+        many_models = [f'[package]\nname = "p{i}"\n[features]\n' + "".join(f"f{j} = []\n" for j in range(150))
+                       for i in range(700)]
+        for text in many_models * 2:
+            feature_model(text, "")
+    finally:
+        globals()["_read_feature_model"] = unread_model
+        _MODELS.clear()
+    # Red if the manifests of a build of every workspace (700 here, 20 MB of models) push each other
+    # out: each leg of the next one reads them all again.
+    expect("the manifests of a build of every workspace are read once", read_models == [700], read_models)
     deep_dep = next(d for d in model.deps if d.name == "deep")
     expect("a dependency the workspace declares takes its default-features from there",
            deep_dep.optional and not deep_dep.default, deep_dep)
@@ -2828,7 +2882,12 @@ def selftest() -> int:
         "w/gen/Cargo.toml": '[package]\nname = "gen"\nversion = "0.1.0"\n\n[dependencies]\ndep = { path = "../dep" }\n',
         "w/gen/src/lib.rs": ('include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../out/gen/", "table.rs"));\n'
                              'const S: &str = include_str!("../../../share/data.txt");\n'
-                             'fn d(x: X) { wz_codegen_build::data("share/declared.txt"); x.data("share/method.txt"); }\n'),
+                             'fn d(x: X) { wz_codegen_build::data("share/declared.txt"); x.data("share/method.txt"); }\n'
+                             'fn s() { wz_codegen_build::data("tool/run.py"); }\n'),
+        "tool/run.py": ("import json, one as o\nfrom two import f\nfrom . import five\n"
+                        "def g():\n    import three.sub\n# import four\n"),
+        "tool/one.py": "import deep\n", "tool/two.py": "", "tool/three.py": "", "tool/four.py": "",
+        "tool/five.py": "", "tool/deep.py": "", "other/one.py": "",
         "w/dep/Cargo.toml": '[package]\nname = "dep"\nversion = "0.1.0"\nbuild = "../../build/dep.rs"\n',
         "w/dep/src/lib.rs": ('pub fn f() {}\nconst V: &str = include_str!("../../../vendor/sub/v.txt");\n'
                              '#[cfg(test)]\nmod t {\n    const T: &str = include_str!("../../../share/test-only.txt");\n'
@@ -2867,6 +2926,11 @@ def selftest() -> int:
     # method of the same name is read as a declaration.
     expect("a declared run-time read is reached from the tree's root, a method's literal is not",
            "share/declared.txt" in files and "share/method.txt" not in files, sorted(files))
+    # Red if a declared script's imports are not followed (a module it runs could change and the
+    # test stay judged), or a module it does not import, or one of another directory, is read.
+    expect("a declared script's imports are reached, transitively",
+           {p for p in files if p.endswith(".py")} == {f"tool/{n}.py" for n in ("run", "one", "two", "three", "deep")},
+           sorted(files))
     # Red if a dependency's test-only declaration is followed when its tests are not built.
     expect("a dependency's test-only declaration is not reached",
            "share/dep-tests/one.txt" not in files, sorted(files))

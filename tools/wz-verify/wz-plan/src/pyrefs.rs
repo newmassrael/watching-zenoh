@@ -51,12 +51,14 @@ pub fn glob_word_re() -> &'static Re {
     )
 }
 
-/// `_globs`: the paths of `text` with a wildcard ([`glob_word_re`]).
+/// `_globs`: the paths of `text` with a wildcard ([`glob_word_re`]). One of wildcards alone names
+/// nothing: it is a regex's, a comment's bounds or a shell's `${path##*/}`, and as a glob it would
+/// be every file of the tree.
 pub fn globs(text: &str) -> Vec<pyre::Caps<'_>> {
     glob_word_re()
         .finditer(text)
         .into_iter()
-        .filter(|m| m.g(1).contains(['*', '?']))
+        .filter(|m| m.g(1).contains(['*', '?']) && m.g(1).chars().any(py::is_alnum))
         .collect()
 }
 
@@ -5507,6 +5509,15 @@ pub(crate) mod tests {
             &found_by(&computed, None, Some(&["selftest"])),
             "crates"
         ));
+    }
+
+    #[test]
+    fn pyrefs_a_word_of_wildcards_alone_is_no_glob() {
+        let text = "${f##*/} .*/ **/ */** /* deploy/*.json $ROOT/*/x docs/**/x";
+        let words: Vec<&str> = globs(text).iter().map(|m| m.g(1)).collect();
+        // Red if a word that names nothing is read as a glob, which every file of a tree would
+        // match, or one that names a part of a path, or a variable that may, is not.
+        assert_eq!(words, vec!["deploy/*.json", "$ROOT/*/x", "docs/**/x"]);
     }
 
     #[test]

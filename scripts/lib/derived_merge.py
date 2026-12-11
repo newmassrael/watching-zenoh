@@ -1544,7 +1544,7 @@ def selftest() -> int:
     for what, bx_text in {
             "an action [land] does not name": landed(derive='["other"]'),
             "an action held by a `when`": landed(rest='when = ["docs/pending/*.toml"]\n'),
-            "an action that reads its output": landed(inputs=f'["deploy/**", "{view}"]'),
+            "an action that reads its output": landed(inputs=f'["conf/**", "{view}"]'),
             "an action that reads a directory over its output": landed(inputs='["docs"]'),
             "an action that reads a pattern over its output": landed(inputs='["**/*.md"]'),
             "an action that declares no input": landed(inputs="[]"),
@@ -1562,7 +1562,7 @@ def selftest() -> int:
     here = landing_derived((ROOT / BX_TOML).read_text(encoding="utf-8"))
     # Red if a file another lane's content accumulates in is left to the landing.
     expect("this repository's landing derives the size view, and no store, record or register",
-           "docs/size/README.md" in here and not any(p.startswith(("docs/.atomic/", "deploy/", "docs/abi/")) for p in here),
+           "docs/size/README.md" in here and not any(p.startswith(("docs/.atomic/", "docs/abi/")) or p.split("/")[0] == "deploy" for p in here),
            sorted(here))
 
     # git's own merge, with the driver registered: two branches whose copies of the view differ.

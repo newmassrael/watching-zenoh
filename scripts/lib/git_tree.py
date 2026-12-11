@@ -484,11 +484,19 @@ def asks(name: str, question: tuple) -> bool:
 def kept(cache: dict, key: object, make: Callable[[], object]) -> object:
     """`cache[key]`, made by `make` the first time: a cache of a reading of a tree keeps what the
     reading asked beside its value, gathered (`gather`), and asks it again for every reading that
-    takes the value."""
-    if key in cache:
+    takes the value. A `Bounded` cache weighs the pair of both."""
+    if isinstance(cache, Bounded):
+        value, asked = cache.take(key, lambda: _recorded(make))
+    else:
+        if key not in cache:
+            cache[key] = _recorded(make)
         value, asked = cache[key]
-        probe(*asked)
-        return value
+    probe(*asked)
+    return value
+
+
+def _recorded(make: Callable[[], object]) -> tuple[object, tuple[tuple, ...]]:
+    """What `make` gives, and what it asked of a tree, which no other reading is told of."""
     got: set[tuple] = set()
     _RECORDING.append(got)
     try:
@@ -498,10 +506,7 @@ def kept(cache: dict, key: object, make: Callable[[], object]) -> object:
         probe(*got)
         raise
     _RECORDING.pop()
-    asked = tuple(got) if len(got) <= _FEW else (("of", gather(got)),)
-    cache[key] = (value, asked)
-    probe(*asked)
-    return value
+    return value, tuple(got) if len(got) <= _FEW else (("of", gather(got)),)
 
 
 class Entries(dict):
@@ -760,9 +765,26 @@ class Bounded(dict):
             self.held -= self.weigh(first, self.pop(first))
         return value
 
+    def put(self, key, value) -> None:
+        """Holds `value` for `key`, in place of what it held."""
+        if key in self:
+            self.held -= self.weigh(key, self.pop(key))
+        self.take(key, lambda: value)
+
     def clear(self) -> None:
         super().clear()
         self.held = 0
+
+
+def held_bytes(value) -> int:
+    """The bytes a value's containers and what they hold take, an object held twice counted
+    twice: the weight of a `Bounded` whose values are containers."""
+    took = sys.getsizeof(value)
+    if isinstance(value, dict):
+        return took + sum(held_bytes(k) + held_bytes(v) for k, v in value.items())
+    if isinstance(value, (tuple, list, set, frozenset)):
+        return took + sum(map(held_bytes, value))
+    return took
 
 
 #: Blobs by object id. An id names its content, so two trees, or two repositories, that hold one
@@ -994,6 +1016,18 @@ def selftest() -> int:
     few.take("e", lambda: "e")
     expect("a value larger than the cache is held alone, until another is taken", list(few) == ["e"] and few.held == 1,
            list(few))
+    few.put("e", "eeee")
+    few.put("f", "ff")
+    # Red if a value put in another's place is not the one held, or both are counted.
+    expect("a value put in another's place is held and counted in its place", list(few.items()) == [("e", "eeee"), ("f", "ff")]
+           and few.held == 6, (dict(few), few.held))
+    # Red if what a container holds at any depth is not counted in its weight.
+    one_name = "x" * 1000
+    expect("the weight of a container holds what it holds",
+           1000 < held_bytes(one_name) < 2000
+           and all(3000 < held_bytes(v) < 4500 for v in ([one_name] * 3, ((one_name,), {one_name: [one_name]}),
+                                                         {"k": (one_name, one_name), one_name: None})),
+           held_bytes([one_name] * 3))
     # A reading of many names of no path, as a Rust source's strings are, taken by two readings.
     many: dict = {}
 
@@ -1010,6 +1044,15 @@ def selftest() -> int:
     expect("a reading holds one name for what a kept reading asked", len(first_took) == 1 and first_took == then_took
            and asks(one, ("at", "crates/x/no such file 4999")) and not asks(one, ("at", "crates/x/no such file")),
            len(first_took))
+    bounded = Bounded(1, lambda _key, pair: 1)
+    with recording() as took_bounded:
+        kept(bounded, "src", names)
+    with recording() as took_again:
+        kept(bounded, "src", lambda: None)
+        kept(bounded, "other", lambda: None)
+    # Red if a reading kept in a bounded cache is not asked again, or is never let go.
+    expect("a reading kept in a bounded cache asks again what making it asked, until it is let go",
+           first_took == took_bounded == took_again and list(bounded) == ["other"], (took_again, list(bounded)))
     expect("questions are kept in 8 bytes each", len(gathered(next(iter(first_took))[1]).marks) == 5000)
     came = _Tree()
     came.entries = {**dict(dict.items(table.entries)), "crates/x/no such file 7": Entry("100644", "blob", "4" * 40)}
