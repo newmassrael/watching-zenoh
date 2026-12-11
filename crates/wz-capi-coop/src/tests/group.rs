@@ -3946,7 +3946,7 @@ mod cut {
     /// row's due, offers the frame again on the group's tick and not at the next beacon a minute
     /// away. CONTROL: before the put the row is due at that beacon, and the put's frame is held,
     /// not sent nor dropped. Turned red by a put that leaves its group's row due as it was
-    /// (`Session::group_sent`).
+    /// (`GroupTx::left`).
     #[test]
     fn a_put_whose_frame_the_socket_refused_marks_its_groups_row_due_at_once() {
         let network = Arc::new(Network::default());

@@ -2389,9 +2389,9 @@ pub struct Session<
     #[cfg(any(wz_face_places, wz_send_lock))]
     put_takes: AtomicU64,
     /// The session's one wake (`EngineHalf::wake`), the one its reader's seat waits on, held here
-    /// off the session's lock: a thread that causes the session work off that lock (a group's send
-    /// that left the group due, `Session::group_sent`) rings it once it wrote the due, and so
-    /// does the stop of the read task. Let go of by the session's drop before `state`, which owns
+    /// off the session's lock: a thread that causes the session work off that lock rings it once
+    /// it wrote the due, and so does the stop of the read task; a group's send part holds a clone
+    /// to ring as its send leaves the group work (`direct::RowWake`). Let go of by the session's drop before `state`, which owns
     /// the wake's handles (`SessionWake::waker`).
     #[cfg(feature = "threads")]
     reader_wake: Option<core::task::Waker>,
@@ -2549,15 +2549,6 @@ pub struct Session<
     /// never interleave.
     #[cfg(wz_transmit_hold)]
     transmit_holder: crate::atomic::AtomicUsize,
-    /// How many times a send reached a group's send part through its row's send place
-    /// (`direct`'s `FaceTx::tell_group`), which the tests count.
-    #[cfg(all(
-        test,
-        feature = "group",
-        feature = "app-transport",
-        feature = "threads"
-    ))]
-    groups_told: core::sync::atomic::AtomicUsize,
     /// The waits for room of the faces that are up, asked by a publish that may be dropped while
     /// another holds the session ([`Self::live_to_publish`]), how long it waits
     /// (`congestion_control/drop/wait_before_drop`), and whether the queue profile has it ask at
@@ -8543,17 +8534,23 @@ type LinkSessionOf<C, L> = LinkSession<C, SinkOf<L>>;
 /// [`LinkTx`] of the links of the stack `L`.
 type LinkTxOf<'a, C, L> = LinkTx<'a, C, SinkOf<L>>;
 
-/// Hand `tell` the send part of `group` as `tx`, what an operation holds of the faces' places,
-/// reaches it where the read steps each face itself: through the group's row's send place
-/// (`direct::FaceTx::tell_group`), behind the hold's table of the faces it keeps, which names no
-/// stack's type.
+/// Hand `tell` the send part of `group` where `tx`, what an operation holds of the faces'
+/// places, tells a group now (`direct::FaceTx::tells_groups`): through a try of the group's row's
+/// send place (`group::GroupFace::tell_now`), which ends the send as every holder of the place
+/// does. Nothing where the operation tells its groups through a plan.
 #[cfg(feature = "group")]
 fn through_group<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     group: &GroupFace<SinkOf<L>, C, GroupOf<L>, Abi>,
     tx: LinkTxOf<'_, C, L>,
     tell: impl FnOnce(&dyn group::GroupPush),
 ) {
-    tx.tell_group(group.at(), tell);
+    if tx.tells_groups() {
+        // SAFETY: a hold that tells a group now is an operation's, made under the session's lock,
+        // which it holds past this try: on the one thread of a build of one thread no other holder
+        // has a row's place while it does, and in the one-lock form that lock keeps every row's
+        // place.
+        group.tell_now(unsafe { direct::PlaceKey::held() }, tell);
+    }
 }
 
 /// What an operation that holds a face's send place sends through under the session's lock,
@@ -15626,13 +15623,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).put_takes).write(AtomicU64::new(0));
             #[cfg(wz_transmit_hold)]
             addr_of_mut!((*at).transmit_holder).write(crate::atomic::AtomicUsize::new(0));
-            #[cfg(all(
-                test,
-                feature = "group",
-                feature = "app-transport",
-                feature = "threads"
-            ))]
-            addr_of_mut!((*at).groups_told).write(core::sync::atomic::AtomicUsize::new(0));
             #[cfg(feature = "group")]
             addr_of_mut!((*at).joins_groups).write(joins_groups);
             #[cfg(feature = "group")]
@@ -15762,13 +15752,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     put_takes: _,
                 #[cfg(wz_transmit_hold)]
                     transmit_holder: _,
-                #[cfg(all(
-                    test,
-                    feature = "group",
-                    feature = "app-transport",
-                    feature = "threads"
-                ))]
-                    groups_told: _,
                 #[cfg(feature = "group")]
                     joins_groups: _,
                 #[cfg(feature = "group")]

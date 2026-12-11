@@ -699,6 +699,10 @@ pub(super) struct RowCells {
     /// lies. Reached only by the group's notes, which the pump in the row's read slot lends, with
     /// that slot held, and by one of their bodies at a time (`GroupNotes::owed`).
     owed: core::cell::UnsafeCell<Option<OwedAnswer>>,
+    /// How many times an operation's send reached the group's send part through its row's send
+    /// place (`GroupTx::count_told`), which the tests count across the row's joins.
+    #[cfg(all(test, feature = "app-transport", feature = "threads"))]
+    told: core::sync::atomic::AtomicUsize,
 }
 
 impl RowCells {
@@ -721,6 +725,8 @@ impl RowCells {
             #[cfg(feature = "access-acl-multicast")]
             governed: core::cell::OnceCell::new(),
             owed: core::cell::UnsafeCell::new(None),
+            #[cfg(all(test, feature = "app-transport", feature = "threads"))]
+            told: core::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -1694,6 +1700,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             declarations,
             link: Some(link),
             cells: shared,
+            wake: None,
             #[cfg(feature = "transport-shm")]
             shm: self.engine.group_shm(row).is_some(),
         };
@@ -1779,6 +1786,34 @@ impl<
     /// The cells of this join, which the group's row holds: its session's and the face's own.
     fn cells(&self) -> &RowCells {
         self.slot.row().cells()
+    }
+
+    /// Hand `tell` the group's send part by a try of its row's send place under `key`, and end
+    /// the send as every holder of the place ends one (`GroupTx::left`): what an operation that
+    /// writes no plan tells the group through (`super::through_group`). Nothing while another
+    /// holder has the place, or the place holds no group's.
+    pub(super) fn tell_now(&self, key: PlaceKey<'_>, tell: impl FnOnce(&dyn GroupPush)) {
+        let Some(row) = self.slot.row_place() else {
+            return;
+        };
+        let mut tell = Some(tell);
+        row.try_tx(key, &mut |group| {
+            if let Some(tell) = tell.take() {
+                #[cfg(all(test, feature = "app-transport", feature = "threads"))]
+                group.count_told();
+                tell(group);
+                group.left();
+            }
+        });
+    }
+
+    /// How many times an operation's send reached the group's send part through its row's send
+    /// place (`GroupTx::count_told`).
+    #[cfg(all(test, feature = "std", feature = "app-transport", feature = "threads"))]
+    pub(super) fn told(&self) -> usize {
+        self.cells()
+            .told
+            .load(core::sync::atomic::Ordering::Relaxed)
     }
 
     /// How many messages of `priority` the session put on the group were dropped for want of room.
@@ -2445,6 +2480,11 @@ pub(super) struct GroupTx<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
     /// The cells of the join, where a JOIN the socket had no room for is asked of the session's
     /// next step (`Self::join_or_owe`).
     cells: JoinShared,
+    /// What the part holds of its row to leave the row due where a send through it leaves the
+    /// group work (`Self::left`), given as the part is placed in the row's send place
+    /// (`Self::wake_row`), as a link's parts are lent their row's due word, the rows' bound and
+    /// the reader's waker as they are placed; `None` before.
+    wake: Option<super::direct::RowWake>,
     /// Whether the group is one of shared memory (`EngineHalf::group_shm`), which a put of a
     /// buffer of shared memory is sent the descriptor of.
     #[cfg(feature = "transport-shm")]
@@ -2456,6 +2496,50 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// offers again: what makes the group due on its tick (`GroupFace::due_us`).
     pub(super) fn holds_frame(&self) -> bool {
         self.stage.holds()
+    }
+
+    /// Give the part what it holds of its row (`direct::RowWake`), as it is placed in the row's
+    /// send place.
+    pub(super) fn wake_row(&mut self, wake: super::direct::RowWake) {
+        self.wake = Some(wake);
+    }
+
+    /// End a send through the part, made with the row's send place held: where the group's driver
+    /// holds a frame its socket refused, the row is due at once and the session's reader woken
+    /// (`direct::RowWake::arm`), so the read offers the frame again on the group's tick rather
+    /// than at its next beacon. Every holder of the place that sends through the part ends its
+    /// send with this, as a link's holder tells what its writes left (`FaceSite::tell_written`).
+    #[inline]
+    pub(super) fn left(&self) {
+        if self.holds_frame() {
+            self.arm_row();
+        }
+    }
+
+    /// Send the group its JOIN now (`Self::join_or_owe`) where no step of the group is under
+    /// way: one the socket had no room for leaves the row due at once, as a frame held does
+    /// (`Self::left`), so the session's next step sends it.
+    pub(super) fn join_now(&self) {
+        if self.join_or_owe() {
+            self.left();
+        } else {
+            self.arm_row();
+        }
+    }
+
+    /// The row due at once and the session's reader woken, once the part was placed.
+    fn arm_row(&self) {
+        if let Some(wake) = &self.wake {
+            wake.arm();
+        }
+    }
+
+    /// Count one send of an operation that reached the part through the row's send place.
+    #[cfg(all(test, feature = "app-transport", feature = "threads"))]
+    pub(super) fn count_told(&self) {
+        self.cells
+            .told
+            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     }
 
     /// Whether the session governs the group and some egress rule judges what it sends, so a
