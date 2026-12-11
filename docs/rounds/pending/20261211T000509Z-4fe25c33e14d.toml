@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Repair the zenoh-ext door and the upstream crate lookup that were red on main.
+'''
+changes = '''
+- fix(ci): Find an upstream crate where the pin's workspace puts it.
+- fix(zenoh): Hide FEATURES from the documentation as upstream does.
+- fix(zenoh-ext): Keep the serializer's quota door behind its feature.
+'''
+verification = '''
+- 15 and 16 named tests passed on the same files.
+'''
+carry = '''
+- None.
+'''
