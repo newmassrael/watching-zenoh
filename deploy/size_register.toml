@@ -856,6 +856,7 @@ branch = "sizes-1211"
 families = ["publish-tx", "links"]
 cases = ["*"]
 owner = "sizes"
+measured = ["pico-api-coop-nostd=-690", "pico-client-coop-nostd=-505"]
 
 [[step]]
 id = "S3-1a"
@@ -888,6 +889,7 @@ branch = "sizes-1211"
 families = ["publish-tx", "transport"]
 cases = ["*"]
 owner = "sizes"
+measured = ["pico-api-coop-nostd=-842", "pico-client-coop-nostd=-380"]
 after = ["S3-1b"]
 
 [[step]]
