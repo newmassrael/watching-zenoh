@@ -12,7 +12,6 @@
 //! no admission.
 
 use super::{ChainRules, ExtAdmission, ExtCarrier, ScoutingExtRule};
-use crate::ext_header::ext_eid;
 use crate::parse_error::InboundParseError;
 use sce_forge_runtime::codec::{
     AdmissionSet, ChainHook, ChainSite, CodecError, EntryRefused, Refusal, RefusedEntry,
@@ -392,7 +391,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             return super::judge_entry(self.rules, carrier_of(site)?, judged);
         }
         #[cfg(feature = "codec-request")]
-        if ext_eid(entry.header) == super::TARGET_EID
+        if crate::ext_header::ext_eid(entry.header) == super::TARGET_EID
             && crate::ext_view::ExtEntryView::zint(entry).is_some_and(|target| target > 2)
         {
             return Some(ExtAdmission::MalformedExt {
@@ -443,7 +442,9 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             feature = "codec-init-body",
             feature = "handshake-regions"
         ))]
-        if ext_eid(entry.header) == ext_eid(crate::extregion::REGION_NAME_EXT_HEADER) {
+        if crate::ext_header::ext_eid(entry.header)
+            == crate::ext_header::ext_eid(crate::extregion::REGION_NAME_EXT_HEADER)
+        {
             self.region = true;
         }
         #[cfg(all(
@@ -615,7 +616,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
     ) -> Result<crate::inbound::ChainAnswers<'a>, InboundParseError> {
         let mut answers = self.finish()?;
         if self.region {
-            let eid = ext_eid(crate::extregion::REGION_NAME_EXT_HEADER);
+            let eid = crate::ext_header::ext_eid(crate::extregion::REGION_NAME_EXT_HEADER);
             if let Some(region) = crate::ext_view::last_by_eid_in(walk, eid) {
                 answers.note_region(&region);
             }
@@ -718,7 +719,7 @@ fn query_refuses(
         return super::judge_entry(rules, query, super::JudgedEntry::of(entry));
     }
     let _ = rules;
-    let eid = ext_eid(entry.header);
+    let eid = crate::ext_header::ext_eid(entry.header);
     if eid & crate::ext_header::EXT_FLAG_M != 0 {
         return Some(ExtAdmission::UnknownMandatory { eid });
     }
