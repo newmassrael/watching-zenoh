@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Retire the miss listener self-retract switch, admit every advanced source through one row, and hand the core a get as one borrowed value.
+'''
+changes = '''
+- docs(size): Read the edge steps again on today's bodies.
+- test(capi-pico): Hold a hello's clone and take to the shared keep.
+- refactor(capi-pico): Keep a hello through the one element keep.
+- docs(size): Mark the hello doors step on its branch.
+- test(capi-pico): Hold a kept sample to a share of its counted payload.
+- refactor(capi-pico): Keep a sample's counted payload by a share.
+- test(capi-pico): Drop no marshal that holds nothing to drop.
+- docs(size): Mark the kept sample step on its branch.
+- test(capi-pico): Hold a refused publisher put to spend its attachment.
+- refactor(capi-pico): Write a put or a delete through one family body.
+- docs(size): Mark the write family step on its branch.
+- test(capi-pico): Hold each filtered entity to a filter of its own.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
