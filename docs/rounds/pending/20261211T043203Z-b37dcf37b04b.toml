@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A test of a write that states its reach says what the product answers in a build without the local halves.
+'''
+changes = '''
+- fix(session-core): Expect a write to the peers held back by their half.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
