@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A declaration line states a described transfer, a key table and the channel a key travels on.
+'''
+changes = '''
+- feat(frame): Read and write a message by one table of places.
+- docs(census): Place the message layout's files.
+- feat(frame): Describe a large transfer as a transfer protocol.
+- refactor(frame): Join placed parts apart from segment profiles.
+- feat(capture): Declare a described transfer and its channels.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- The declared transfer is not joined yet; the ledger of open transfers lands next.
+'''
