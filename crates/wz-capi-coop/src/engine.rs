@@ -4455,6 +4455,18 @@ impl BehindWaiters {
         if !self.droppable || !rooms.behind(at, None) {
             return false;
         }
+        self.drops_behind(rooms, held_drop, at)
+    }
+
+    /// [`Self::drops`] of a send that may be dropped, on a face a blocking send waits on.
+    // Out of line: a face is seldom waited on, and a walk judges its faces at more than one place.
+    #[inline(never)]
+    fn drops_behind<W: LinkWaits>(
+        &mut self,
+        rooms: &LinkRooms<W>,
+        held_drop: HeldDrop,
+        at: usize,
+    ) -> bool {
         let holder = Holder::Sending(mark_of_place(at));
         let dropped = match rooms.for_held(held_drop, holder, self.left_us, Some(at)) {
             Room::Held(_) => {
