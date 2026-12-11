@@ -1545,7 +1545,7 @@ estimate = [1100, 2500]
 
 [[step]]
 id = "GK4"
-title = "a member's owed answer an OwedAnswer as a link's, beside the group's records"
+title = "a member's owed answer an OwedAnswer as a link's, in the row's cells"
 design = "docs/size/steps/group-face-kind.md"
 section = "7"
 status = "branch"
@@ -1555,7 +1555,7 @@ cases = ["pico-api-coop-nostd"]
 owner = "group1-1212"
 estimate = [400, 800]
 after = ["GKN-1"]
-deletes = ["OwedAsk", "MemberAsk::owed", "RowCells::owe_answer", "GroupNotes::owes_answer"]
+deletes = ["OwedAsk", "MemberAsk::owed", "RowCells::owe_answer", "RowCells::take_owed"]
 
 [[step]]
 id = "GK2"

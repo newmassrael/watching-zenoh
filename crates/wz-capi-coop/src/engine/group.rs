@@ -672,6 +672,11 @@ pub(super) struct RowCells {
     /// (`GroupFaces::join_group`), and empty otherwise.
     #[cfg(feature = "access-acl-multicast")]
     governed: core::cell::OnceCell<super::ingress::GroupPeer>,
+    /// The rest of the answer to a member's Interest the group had no room for, gone on with by
+    /// the row's walk (`GroupNotes::answer_owed`): one at most, kept and gone on with where it
+    /// lies. Reached only by the group's notes, which the pump in the row's read slot lends, with
+    /// that slot held, and by one of their bodies at a time (`GroupNotes::owed`).
+    owed: core::cell::UnsafeCell<Option<OwedAnswer>>,
 }
 
 impl RowCells {
@@ -693,6 +698,7 @@ impl RowCells {
             meter: wz_session_core::interval_meter::BuildIntervalMeter::new(),
             #[cfg(feature = "access-acl-multicast")]
             governed: core::cell::OnceCell::new(),
+            owed: core::cell::UnsafeCell::new(None),
         }
     }
 
@@ -715,6 +721,7 @@ impl RowCells {
         {
             self.governed = core::cell::OnceCell::new();
         }
+        *self.owed.get_mut() = None;
     }
 
     /// Ask the session for its JOIN at its next step, beside its cadence, as zenoh-pico's
@@ -1652,11 +1659,11 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 apart: super::pinned::PushApart::new(),
                 #[cfg(wz_push_runs)]
                 repeats: super::repeats::PushRepeats::new(),
-                // A link's, which a group's records never owe: the group's is `owed`.
+                // A link's, which a group's records never owe: the group's is in its row's
+                // cells (`RowCells::owed`).
                 #[cfg(feature = "interest-answer")]
                 owed_answer: None,
             },
-            owed: None,
         };
         let send = GroupTx {
             stage: tx,
@@ -2321,7 +2328,7 @@ impl<
     /// it has not stepped yet, or when it ended and its end is still to be read; no later than its
     /// tick while its driver holds a frame the socket refused, as the task's own sweep tick offers
     /// it again, or, where `owes_answer`, while the group owes a member the rest of an answer
-    /// (`GroupJoinPart::owed`), which the row's next walk goes on with; once its end
+    /// (`RowCells::owed`), which the row's next walk goes on with; once its end
     /// was read, when it is joined again. `None`: nothing is due, as while the stack has not said
     /// whether it joined (`Self::join_under_way`): what it says reaches the session with the step
     /// that follows it.
@@ -3554,11 +3561,10 @@ impl<
     /// Answer `ask`, a member's Interest the group's read hands out, from `tables` through `tx`,
     /// the group's send part as a hold of its row's send place lends it, under the session's lock
     /// taken after that place, as every send on the row takes them: the group's JOIN ahead of it,
-    /// then the rest of the answer `owed` before, then this one. Each answer is written whole, its
+    /// then the rest of the answer owed before, then this one. Each answer is written whole, its
     /// `DeclareFinal` last, or stops at the reply the socket refused with no Final sent, as a
     /// member told the Final of an answer that misses a row believes it holds the whole set. What
-    /// is left is then owed in `owed`, the group's (`GroupJoinPart::owed`), and
-    /// gone on with from the refused reply by the row's next walk (`Self::answer_owed`), as a
+    /// is left is then owed in the row's cells (`RowCells::owed`), and gone on with from the refused reply by the row's next walk (`Self::answer_owed`), as a
     /// link's is, which waits for the place too: a read waits behind a sender held on a full
     /// socket, as a link's does. One answer is owed at most: a new ask that finds the owed one
     /// still refused is answered with nothing, no Final, and counted as a dropped reply, so its
@@ -3569,60 +3575,77 @@ impl<
         tx: &GroupTx<K, C, G>,
         tables: &super::CoopTables<Abi>,
         ask: &MemberAsk<'_>,
-        owed: &mut Option<OwedAnswer>,
     ) {
         tx.join_ahead();
-        if !self.answer_owed(tx, tables, owed) {
+        if !self.answer_owed(tx, tables) {
             tx.count_reply_drop();
             return;
         }
-        let Some(stopped) = self.write_answer(tx, tables, ask, AnswerProgress::start(tables))
-        else {
+        let mut progress = AnswerProgress::start(tables);
+        if self.write_answer(tx, tables, ask, &mut progress) {
             return;
-        };
-        if !OwedAnswer::keep_member(owed, ask, stopped) {
+        }
+        // SAFETY: as `Self::owed`'s; the reach `Self::answer_owed` made of it has ended.
+        let owed = unsafe { self.owed() };
+        if !OwedAnswer::keep_member(owed, ask, progress) {
             tx.count_reply_drop();
         }
     }
 
-    /// Go on with the rest of the answer `owed`, if one is owed, from `tables` through `tx`,
-    /// held as [`Self::answer_member`] holds them, from where it stopped: whether none is owed
-    /// after it. Out of line: the walk of the row and each new ask go on with it by this one body.
+    /// Whether the group owes a member the rest of an answer (`RowCells::owed`), which makes the
+    /// group's row due on its tick (`GroupFace::due_us`).
+    pub(super) fn owes_answer(&self) -> bool {
+        // SAFETY: as `Self::owed`'s: no body of the notes that reaches it runs meanwhile.
+        unsafe { &*self.reads.cells().owed.get() }.is_some()
+    }
+
+    /// The rest of the answer the group owes a member, where the row's cells keep it.
+    ///
+    /// # Safety
+    ///
+    /// No other reference to it is live: it is reached only by the group's notes, which the pump
+    /// lends with the row's read slot held, so by one thread at a time, and by one of their bodies
+    /// at a time, none of which reaches it again while it holds it.
+    #[allow(clippy::mut_from_ref)]
+    unsafe fn owed(&self) -> &mut Option<OwedAnswer> {
+        // SAFETY: by the caller.
+        unsafe { &mut *self.reads.cells().owed.get() }
+    }
+
+    /// Go on with the rest of the answer owed, if one is owed, from `tables` through `tx`, held
+    /// as [`Self::answer_member`] holds them, from where it stopped: whether none is owed after
+    /// it. Out of line: the walk of the row and each new ask go on with it by this one body.
     #[inline(never)]
     pub(super) fn answer_owed(
         &self,
         tx: &GroupTx<K, C, G>,
         tables: &super::CoopTables<Abi>,
-        owed: &mut Option<OwedAnswer>,
     ) -> bool {
+        // SAFETY: as `Self::owed`'s; `Self::write_answer` reaches nothing of the notes.
+        let owed = unsafe { self.owed() };
         // Gone on with where it is kept: the key's buffer is its largest part.
         let Some(kept) = owed.as_mut() else {
             return true;
         };
-        let stopped = self.write_answer(tx, tables, &kept.member_ask(), kept.progress());
-        match stopped {
-            Some(progress) => {
-                kept.went(progress);
-                false
-            }
-            None => {
-                *owed = None;
-                true
-            }
+        let (ask, progress) = kept.member_answer();
+        if !self.write_answer(tx, tables, &ask, progress) {
+            return false;
         }
+        *owed = None;
+        true
     }
 
-    /// Write the answer to `ask` from `tables` through `tx` from where `progress` says
-    /// (`replay::answer_member`): where it stopped, `None` once written whole. Out of line: a new
-    /// ask and an owed one are written by this one body.
+    /// Write the answer to `ask` from `tables` through `tx` from where `progress` says, which it
+    /// moves to where the answer stopped (`replay::answer_member`): whether it is written whole.
+    /// Out of line: a new ask and an owed one are written by this one body.
     #[inline(never)]
     fn write_answer(
         &self,
         tx: &GroupTx<K, C, G>,
         tables: &super::CoopTables<Abi>,
         ask: &MemberAsk<'_>,
-        progress: AnswerProgress,
-    ) -> Option<AnswerProgress> {
+        progress: &mut AnswerProgress,
+    ) -> bool {
         super::replay::answer_member(
             tables,
             ask,
@@ -3646,8 +3669,6 @@ pub(super) struct GroupLent<
     pub(super) step: GroupStep<'a, K, C, G, Abi>,
     pub(super) notes: GroupNotes<'a, K, C, G, Abi>,
     pub(super) records: &'a mut GroupRecords<K, C, G, Abi>,
-    /// The rest of a member's answer the group owes (`GroupJoinPart::owed`).
-    pub(super) owed: &'a mut Option<OwedAnswer>,
 }
 
 /// One step of a group's session, lent apart from what its read hands the step's records out
@@ -3816,11 +3837,6 @@ struct GroupJoinPart<
 > {
     reads: GroupReads<K, C, G, Abi>,
     records: GroupRecords<K, C, G, Abi>,
-    /// The rest of the answer to a member's Interest the group had no room for, gone on with by
-    /// the row's walk (`GroupNotes::answer_owed`): the group's, beside its records, as a link's
-    /// records owe theirs (`direct::FaceRecords::owed_answer`) only in a build that answers a
-    /// linked peer.
-    owed: Option<OwedAnswer>,
 }
 
 impl<
@@ -3985,20 +4001,19 @@ impl<
         self.row.runtime.clock().now_us()
     }
 
-    /// What the group's events are noted against, and the rest of a member's answer the face's
-    /// records owe, lent apart from a step: what the read's turn goes on with that answer through
-    /// once a step is made (`Session::group_step`).
-    pub(super) fn owed_answer(
-        &mut self,
-    ) -> (GroupNotes<'_, K, C, G, Abi>, &mut Option<OwedAnswer>) {
-        let GroupJoinPart { reads, owed, .. } = &mut self.join;
-        (GroupNotes { reads }, owed)
+    /// What the group's events are noted against, borrowed apart from a step: what the read's turn
+    /// goes on with the rest of a member's answer through once a step is made
+    /// (`Session::group_step`).
+    pub(super) fn notes(&self) -> GroupNotes<'_, K, C, G, Abi> {
+        GroupNotes {
+            reads: &self.join.reads,
+        }
     }
 
-    /// Whether the group owes a member the rest of an answer (`Self::owed_answer`), which makes
-    /// the group's row due on its tick (`GroupFace::due_us`).
+    /// Whether the group owes a member the rest of an answer (`GroupNotes::owes_answer`), which
+    /// makes the group's row due on its tick (`GroupFace::due_us`).
     pub(super) fn owes_answer(&self) -> bool {
-        self.join.owed.is_some()
+        self.notes().owes_answer()
     }
 
     /// The step of the group's session, the notes its events are noted against, and the records
@@ -4007,12 +4022,7 @@ impl<
     pub(super) fn lend(&mut self) -> GroupLent<'_, K, C, G, Abi> {
         let Self {
             row: GroupRowPart { clock, place, .. },
-            join:
-                GroupJoinPart {
-                    reads,
-                    records,
-                    owed,
-                },
+            join: GroupJoinPart { reads, records },
             pending: _,
         } = self;
         let reads = &*reads;
@@ -4025,7 +4035,6 @@ impl<
             },
             notes: GroupNotes { reads },
             records,
-            owed,
         }
     }
 

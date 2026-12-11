@@ -1719,24 +1719,29 @@ fn answer_interest<Abi: EngineCallbacks>(
 /// so a row that came after the Interest was read is told once, by that declaration, wherever
 /// its slot lies; a row that went before the answer reached it is not told. One the group refused a
 /// reply of stops at that reply and sends no `DeclareFinal`, as a member told the Final of an
-/// answer missing a row would hold a set it believes whole: where it goes on, the refused
-/// reply offered again, or the Final alone; `None` once it is written whole.
+/// answer missing a row would hold a set it believes whole: `progress` then says where it goes
+/// on, the refused reply offered again, or the Final alone. Whether it is written whole.
 #[cfg(feature = "group")]
 pub(super) fn answer_member<Abi: EngineCallbacks>(
     tables: &super::CoopTables<Abi>,
     asked: &MemberAsk<'_>,
-    progress: AnswerProgress,
+    progress: &mut AnswerProgress,
     answering: super::group::Answering,
     replies: &dyn MemberReplies,
-) -> Option<AnswerProgress> {
+) -> bool {
     let mut answer = MemberAnswer {
         asked,
         answering,
         replies,
         refused: false,
     };
-    answer_interest(tables, &mut answer, progress.from, progress.made_from)
-        .map(|from| AnswerProgress { from, ..progress })
+    match answer_interest(tables, &mut answer, progress.from, progress.made_from) {
+        Some(from) => {
+            progress.from = from;
+            false
+        }
+        None => true,
+    }
 }
 
 /// Where a group member's answer is written (`answer_member`): each reply offered to the group at
@@ -2066,9 +2071,40 @@ impl OwedAnswer {
         true
     }
 
-    /// The member's Interest it keeps, as it was asked ([`Self::keep_member`]).
+    /// The member's Interest it keeps, as it was asked ([`Self::keep_member`]), and how far its
+    /// answer went, which the answer goes on from and moves where it is kept
+    /// ([`answer_member`]).
     #[cfg(feature = "group")]
-    pub(super) fn member_ask(&self) -> MemberAsk<'_> {
+    pub(super) fn member_answer(&mut self) -> (MemberAsk<'_>, &mut AnswerProgress) {
+        let Self {
+            id,
+            keyexprs,
+            subscribers,
+            queryables,
+            tokens,
+            key,
+            key_text,
+            progress,
+            ..
+        } = self;
+        let key_text: &KeyexprBuf = key_text;
+        let asked = MemberAsk {
+            id: *id,
+            keyexprs: *keyexprs,
+            subscribers: *subscribers,
+            queryables: *queryables,
+            tokens: *tokens,
+            key: match key {
+                OwedKey::Key => Some(key_text.as_str()),
+                _ => None,
+            },
+        };
+        (asked, progress)
+    }
+
+    /// The member's Interest it keeps, as it was asked ([`Self::keep_member`]), read alone.
+    #[cfg(all(test, feature = "group"))]
+    fn member_ask(&self) -> MemberAsk<'_> {
         MemberAsk {
             id: self.id,
             keyexprs: self.keyexprs,
@@ -2081,20 +2117,20 @@ impl OwedAnswer {
             },
         }
     }
+}
 
+#[cfg(feature = "interest-answer")]
+impl OwedAnswer {
     /// How far its answer went.
     pub(super) fn progress(&self) -> AnswerProgress {
         self.progress
     }
 
-    /// Note that its answer went as far as `progress` says, where it is kept.
-    pub(super) fn went(&mut self, progress: AnswerProgress) {
-        self.progress = progress;
+    /// The same answer, gone as far as `progress` says.
+    pub(super) fn went(self, progress: AnswerProgress) -> Self {
+        Self { progress, ..self }
     }
-}
 
-#[cfg(feature = "interest-answer")]
-impl OwedAnswer {
     /// `asked`, whose answer stopped where `progress` says, kept. `None` for a key longer than
     /// the session composes one, which no Interest's resolved key is.
     pub(super) fn of(asked: &LinkInterest<'_>, progress: AnswerProgress) -> Option<Self> {
@@ -3306,7 +3342,7 @@ mod tests {
             assert!(answer_member(
                 tables,
                 &asked,
-                AnswerProgress::start(tables),
+                &mut AnswerProgress::start(tables),
                 super::super::group::Answering {
                     row: 0,
                     told: GroupDeclarations::Entities,
@@ -3315,8 +3351,7 @@ mod tests {
                     ),
                 },
                 &member_written,
-            )
-            .is_none());
+            ));
             assert_eq!(
                 link_written.0.take(),
                 expected,
@@ -3469,8 +3504,11 @@ mod tests {
             let link_stop = link_stop.expect("the link's answer stops for room");
             let group = Room::default();
             group.room.set(2);
-            let group_stop = answer_member(tables, &member, start, answering, &group)
-                .expect("the member's answer stops for room");
+            let mut group_stop = start;
+            assert!(
+                !answer_member(tables, &member, &mut group_stop, answering, &group),
+                "the member's answer stops for room"
+            );
             let before = [line(0, "demo/a"), line(1, "demo/b")];
             assert_eq!(*link.lines.borrow(), before, "CONTROL: the link's two rows");
             assert_eq!(
@@ -3489,7 +3527,7 @@ mod tests {
             assert!(again.is_none(), "the link's answer ends");
             group.room.set(usize::MAX);
             assert!(
-                answer_member(tables, &member, group_stop, answering, &group).is_none(),
+                answer_member(tables, &member, &mut group_stop, answering, &group),
                 "the member's answer ends"
             );
             let whole = alloc::vec![
@@ -3772,22 +3810,41 @@ mod tests {
                 room: Cell::new(room),
             };
             let whole = offered(usize::MAX);
-            assert!(answer_member(tables, &asked, start, answering, &whole).is_none());
+            let mut whole_at = start;
+            assert!(answer_member(
+                tables,
+                &asked,
+                &mut whole_at,
+                answering,
+                &whole
+            ));
             assert_eq!(whole.lines.take(), expected, "CONTROL: the whole answer");
 
             let short = offered(expected.len() - 1);
-            let at_final = answer_member(tables, &asked, start, answering, &short)
-                .expect("the answer stops at its refused Final");
+            let mut at_final = start;
+            assert!(
+                !answer_member(tables, &asked, &mut at_final, answering, &short),
+                "the answer stops at its refused Final"
+            );
             let mut written = short.lines.take();
             assert_eq!(written, expected[..expected.len() - 1], "no Final yet");
             short.room.set(usize::MAX);
-            assert!(answer_member(tables, &asked, at_final, answering, &short).is_none());
+            assert!(answer_member(
+                tables,
+                &asked,
+                &mut at_final,
+                answering,
+                &short
+            ));
             written.extend(short.lines.take());
             assert_eq!(written, expected, "the Final alone after");
 
             let refusing = offered(1);
-            let stopped = answer_member(tables, &asked, start, answering, &refusing)
-                .expect("the answer stops at the refused reply");
+            let mut stopped = start;
+            assert!(
+                !answer_member(tables, &asked, &mut stopped, answering, &refusing),
+                "the answer stops at the refused reply"
+            );
             let mut written = refusing.lines.take();
             assert_eq!(
                 written,
@@ -3796,17 +3853,11 @@ mod tests {
             );
             let mut owed = None;
             assert!(OwedAnswer::keep_member(&mut owed, &asked, stopped));
-            let owed = owed.expect("the ask's key is kept");
+            let mut owed = owed.expect("the ask's key is kept");
             drop(key);
             refusing.room.set(usize::MAX);
-            assert!(answer_member(
-                tables,
-                &owed.member_ask(),
-                owed.progress(),
-                answering,
-                &refusing
-            )
-            .is_none());
+            let (kept, progress) = owed.member_answer();
+            assert!(answer_member(tables, &kept, progress, answering, &refusing));
             written.extend(refusing.lines.take());
             assert_eq!(
                 written, expected,
