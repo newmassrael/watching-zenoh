@@ -1356,10 +1356,23 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for ControlMsg<
             Delta::KeyexprGone(id) => actions.send_undeclare_kexpr(id).is_ok(),
             Delta::InterestEnds { id, .. } => actions.send_interest_final(id).is_ok(),
             Delta::EntityGone {
-                kind, id, names, ..
-            } => actions
-                .send_undeclare_entity(kind, u64::from(id), names)
-                .is_ok(),
+                kind,
+                id,
+                names,
+                #[cfg(feature = "key-wire-forms")]
+                whole,
+                ..
+            } => {
+                // Named as the link named the declaration, which may be other than the session's.
+                #[cfg(feature = "key-wire-forms")]
+                let names = match (names, whole) {
+                    (Some(named), Some(whole)) => Some(actions.retraction_on_link(named, whole)),
+                    _ => names,
+                };
+                actions
+                    .send_undeclare_entity(kind, u64::from(id), names)
+                    .is_ok()
+            }
         }
     }
 }
@@ -2271,6 +2284,8 @@ fn tell_face_by<Abi: EngineCallbacks>(
                 #[cfg(feature = "group")]
                 groups: None,
                 key: None,
+                #[cfg(feature = "key-wire-forms")]
+                whole: None,
             };
             tell_aggregate(&mut *tell, &gone)
         }),
@@ -2990,6 +3005,8 @@ mod tests {
                 groups: Some(gone),
                 #[cfg(feature = "interest-answer")]
                 key: None,
+                #[cfg(feature = "key-wire-forms")]
+                whole: None,
             },
         )
         .expect("room for the retraction");

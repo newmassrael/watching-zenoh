@@ -599,6 +599,16 @@ struct Seen {
         feature = "queryable"
     ))]
     interest_keys: Vec<(wz_session_core::wire_id::ExprId, Option<String>)>,
+    /// How each subscriber's declaration (`true`) and retraction (`false`) named its key on the
+    /// wire, in the order they arrived: its id and the rest after it, `None` for no rest. A
+    /// retraction that names no key is not recorded (the key tests' module reads it).
+    #[cfg(all(
+        feature = "shared-key-ids",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable"
+    ))]
+    subscriber_wire: Vec<(bool, wz_session_core::wire_id::ExprId, Option<String>)>,
     /// The queries the session asked.
     #[cfg(feature = "query")]
     queries: usize,
@@ -1079,6 +1089,20 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 seen.subscribers.push(subscriber.id);
                                 seen.subscriber_changes.push((true, subscriber.id));
                                 seen.declared_kinds.push("subscriber");
+                                #[cfg(all(
+                                    feature = "shared-key-ids",
+                                    feature = "listen",
+                                    feature = "query",
+                                    feature = "queryable"
+                                ))]
+                                {
+                                    let (id, rest, _) =
+                                        wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
+                                            &subscriber.keyexpr.body,
+                                        );
+                                    seen.subscriber_wire
+                                        .push((true, id, rest.map(str::to_owned)));
+                                }
                                 #[cfg(any(feature = "routing-namespace", feature = "open-plan"))]
                                 if let (0, Some(whole), _) =
                                     wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
@@ -1110,6 +1134,26 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             ) => {
                                 seen.undeclared_subscribers.push(gone.id);
                                 seen.subscriber_changes.push((false, gone.id));
+                                #[cfg(all(
+                                    feature = "shared-key-ids",
+                                    feature = "listen",
+                                    feature = "query",
+                                    feature = "queryable"
+                                ))]
+                                if let Some((id, rest)) =
+                                    wz_session_core::declare_ext_keyexpr::keyexpr_ext_walked(
+                                        gone.extensions.as_option(),
+                                    )
+                                    .as_ref()
+                                    .and_then(wz_session_core::ext_view::ExtEntryView::plain_zbuf)
+                                    .and_then(
+                                        wz_session_core::declare_ext_keyexpr::ext_keyexpr_parts,
+                                    )
+                                {
+                                    let rest = Some(rest).filter(|rest| !rest.is_empty());
+                                    seen.subscriber_wire
+                                        .push((false, id, rest.map(str::to_owned)));
+                                }
                             }
                             #[cfg(feature = "queryable")]
                             wz_codecs::declare::DeclareViewVariant::CodecZenohDeclQueryable(
