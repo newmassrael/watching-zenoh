@@ -2012,6 +2012,30 @@ fn a_read_turns_every_face_once() {
     });
 }
 
+/// The walk reads what a face owes off the face it steps as a look by the face's place reads it,
+/// with nothing owed and with the face's marks set as owing, and a place past the table's rows,
+/// which holds no face, owes nothing. CONTROL: a face marked as owing is read so, so the reads that
+/// agree are not two that answer nothing. Turned red by a read off the face that asks another mark
+/// than the look by its place (`Session::owes_of`, `DirectFace::owes_told`), or one that misses
+/// the Finals the queries' rows keep.
+#[cfg(any(feature = "queryable", not(wz_told_at_once)))]
+#[test]
+fn the_walk_reads_what_a_face_owes_as_a_look_by_its_place_does() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        sim.rest(&engine);
+        let (asked, agreed, past_owes) = engine.face_reads_agree();
+        assert!(asked >= 4, "CONTROL: each read was asked (seed {seed:#x})");
+        assert_eq!(agreed, asked, "every read agreed (seed {seed:#x})");
+        assert!(
+            !past_owes,
+            "a place past the rows owes nothing (seed {seed:#x})"
+        );
+    });
+}
+
 /// A client reads its one face through a table of one row: the read slots' table holds the dial
 /// role's row alone, and each read turns that row once, through the one turn body every build
 /// turns a face through. Turned red by a client read that turns its face in a body of its own
@@ -2134,7 +2158,7 @@ fn kept_turns(takes: &crate::engine::Takes) -> usize {
 /// found the face ready: none here, where nothing arrives. Turned red by a read that takes the
 /// slot before its wait and again for its turn (two takes a read), as a read did while another
 /// could read beside it, or by a read on the kept set that reaches a face nothing made ready
-/// (`Session::kept_turn`).
+/// (`Session::turn_rows`).
 #[test]
 fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
     each_seed(|seed| {

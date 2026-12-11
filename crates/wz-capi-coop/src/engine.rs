@@ -711,6 +711,27 @@ impl Default for OpenPersistence {
     }
 }
 
+impl OpenPersistence {
+    /// The next try of a listen locator, a port or a group, the network refused at `now_us` on
+    /// the session's clock after the open returned, at the pace of [`Self::listen`]: the pace as
+    /// the locator's last refusal left it (`kept`), or counted from now for its first, moved on,
+    /// and when the try is made; `None` once the retry is over, at once where the open tries
+    /// nothing again.
+    // Out of line: a port's retry and a group's read the one pace.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(never)]
+    pub(crate) fn listen_next(
+        &self,
+        kept: Option<RetryPace>,
+        now_us: u64,
+    ) -> Option<(RetryPace, u64)> {
+        let mut pace =
+            kept.unwrap_or_else(|| RetryPace::from(self.listen, self.listen_pace, now_us));
+        let wait_us = pace.next_wait_us(now_us)?;
+        Some((pace, now_us.saturating_add(wait_us)))
+    }
+}
+
 /// How a session is opened: what the ABI's config says, which the engine turns into the
 /// session's parameters. Its lists of endpoints (`E`) hold their texts in the host's form, or only
 /// how many there are in a source's ([`crate::open_source::Counted`]), which writes the texts into
@@ -3062,10 +3083,10 @@ pub(crate) struct Takes {
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     pub(crate) quiet_steps: core::sync::atomic::AtomicUsize,
     /// The passes of the read task the kept set served with no walk of the rows (`direct`,
-    /// `Session::kept_turn`).
+    /// `Session::turn_rows`).
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     pub(crate) kept_turns: core::sync::atomic::AtomicUsize,
-    /// The rows a pass of the pump walked to turn (`direct`, `Session::face_pass`).
+    /// The rows a pass of the pump walked to turn (`direct`, `Session::turn_rows`).
     #[cfg(any(not(wz_leaders), feature = "listen", feature = "group"))]
     pub(crate) face_passes: core::sync::atomic::AtomicUsize,
     /// The waits the read task made on its kept set, with nothing gathered under the session's
@@ -10786,7 +10807,7 @@ trait LinkPlan<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
     /// adds a listener its open does not wait for (`zenoh/src/net/runtime/orchestrator.rs` @
     /// `self.spawn_add_listener(endpoint, retry_config).await`): a port the network refuses is
     /// listened on again behind the open at the pace of its persistence
-    /// (`Self::listen_again_pace`), and one whose retry is none, or that no retry mends (an
+    /// (`OpenPersistence::listen_next`), and one whose retry is none, or that no retry mends (an
     /// endpoint that does not parse), is passed over, as zenoh's open steps past a listener it
     /// could not add (`zenoh/src/net/runtime/orchestrator.rs` @
     /// `// try to add listener and exit immediately without retry`).
@@ -10845,32 +10866,21 @@ trait LinkPlan<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
 
     /// Listen again, at `now_us` on the session's clock, on each port whose time came
     /// (`LinkSupervisor::port_due_again`), each refusal judged as a port refused after the open
-    /// returned is (`Self::port_refused_at`): `Err` when that ends the session.
+    /// returned is (`Self::port_refused`): `Err` when that ends the session.
     #[cfg(feature = "listen")]
     fn listen_again(&mut self, now_us: u64) -> Result<(), TransportRefusal>;
 
-    /// Judge a port whose open the network refused once the session's open had returned with it
-    /// under way (`refused`), at `now_us` on the session's clock, as the open judges a port it
-    /// could not listen on (`Self::open_ports`): by the row the refusal names
-    /// (`Self::port_refused_at`), and a refusal that names none as one whose port is gone.
+    /// Judge a port refused with `refused` at `now_us` after the session's open returned, its
+    /// open under way then or a listen again's, as the open retries a port it could not listen on
+    /// (`Self::listen_retrying`): a refusal of the network of the port in the row it names is the
+    /// port's to pace (`LinkSupervisor::port_refused`, at `OpenPersistence::listen_next`),
+    /// counted from its first such refusal, the port listened on again when the wait is over
+    /// (`Self::listen_again`); once the retry is over, and for a refusal no retry mends (an
+    /// endpoint that does not parse), the port is let go of and the session judged without it
+    /// (`Self::judge_ports`), as it is for a refusal that names no port.
     #[cfg(feature = "listen")]
     fn port_refused(
         &mut self,
-        refused: TransportRefusal,
-        now_us: u64,
-    ) -> Result<(), TransportRefusal>;
-
-    /// Judge the port in `row`, refused with `refused` at `now_us` after the session's open
-    /// returned, as the open retries a port it could not listen on (`Self::listen_retrying`): a
-    /// refusal of the network is tried again at the pace of the open's persistence
-    /// (`OpenPersistence::listen`), counted from the port's first such refusal, the port
-    /// listened on again when the wait is over (`Self::listen_again`); once the retry is over,
-    /// and for a refusal no retry mends (an endpoint that does not parse), the port is let go of
-    /// and the session judged without it (`Self::judge_ports`).
-    #[cfg(feature = "listen")]
-    fn port_refused_at(
-        &mut self,
-        row: usize,
         refused: TransportRefusal,
         now_us: u64,
     ) -> Result<(), TransportRefusal>;
@@ -10889,14 +10899,6 @@ trait LinkPlan<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
     /// judged again on what is left (`Self::rest_dial`). `false` when the session ends.
     #[cfg(any(feature = "listen", feature = "group"))]
     fn rest_or_end(&mut self, without: Without) -> bool;
-
-    /// The next try of a listen locator, a port or a group, the network refused at `now_us` on
-    /// the session's clock after the open returned, at the pace of the open's persistence
-    /// (`OpenPersistence::listen`): the pace as the locator's last refusal left it (`kept`), or
-    /// counted from now for its first, moved on, and when the try is made; `None` once the retry
-    /// is over, at once where the open tries nothing again.
-    #[cfg(any(feature = "listen", feature = "group"))]
-    fn listen_again_pace(&self, kept: Option<RetryPace>, now_us: u64) -> Option<(RetryPace, u64)>;
 
     /// Whether the session goes on without what `without` names, a listen locator (a port or a
     /// group) or the endpoints to dial, which it could not open or let go of: the one judgment of
@@ -10983,12 +10985,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         let now_us = self.now_us();
-        if let Some((pace, again_us)) = self.listen_again_pace(None, now_us) {
-            self.engine
-                .transport
-                .links
-                .listen_again_at(row, pace, again_us);
-        }
+        let persistence = self.engine.config.persistence;
+        self.engine
+            .transport
+            .links
+            .port_refused(row, |kept| persistence.listen_next(kept, now_us));
     }
 
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -11073,7 +11074,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn listen_again(&mut self, now_us: u64) -> Result<(), TransportRefusal> {
         while let Some(row) = self.engine.transport.links.port_due_again(now_us) {
             if let Err(refused) = self.engine.transport.listen_row(row) {
-                self.port_refused_at(row, refused, now_us)?;
+                self.port_refused(refused, now_us)?;
             }
         }
         Ok(())
@@ -11085,34 +11086,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         refused: TransportRefusal,
         now_us: u64,
     ) -> Result<(), TransportRefusal> {
-        match &refused {
-            TransportRefusal::Listen(EndpointRefusal {
-                endpoint: EndpointAt::Listen(row),
-                ..
-            }) => self.port_refused_at(*row, refused, now_us),
-            _ => self.judge_ports(refused),
-        }
-    }
-
-    #[cfg(feature = "listen")]
-    fn port_refused_at(
-        &mut self,
-        row: usize,
-        refused: TransportRefusal,
-        now_us: u64,
-    ) -> Result<(), TransportRefusal> {
-        if matches!(&refused, TransportRefusal::Listen(why) if matches!(why.why, Refusal::Link(_)))
-        {
-            let kept = self.engine.transport.links.port_pace(row);
-            if let Some((pace, again_us)) = self.listen_again_pace(kept, now_us) {
-                self.engine
-                    .transport
-                    .links
-                    .listen_again_at(row, pace, again_us);
+        let TransportRefusal::Listen(EndpointRefusal {
+            endpoint: EndpointAt::Listen(row),
+            why,
+        }) = &refused
+        else {
+            return self.judge_ports(refused);
+        };
+        let row = *row;
+        let links = &mut self.engine.transport.links;
+        if matches!(why, Refusal::Link(_)) {
+            let persistence = self.engine.config.persistence;
+            if links.port_refused(row, |kept| persistence.listen_next(kept, now_us)) {
                 return Ok(());
             }
+        } else {
+            links.let_go_port(row);
         }
-        self.engine.transport.links.let_go_port(row);
         self.judge_ports(refused)
     }
 
@@ -11139,18 +11129,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         self.rest_dial();
         true
-    }
-
-    // Out of line: a port's retry and a group's read the one pace.
-    #[cfg(any(feature = "listen", feature = "group"))]
-    #[inline(never)]
-    fn listen_again_pace(&self, kept: Option<RetryPace>, now_us: u64) -> Option<(RetryPace, u64)> {
-        let persistence = &self.engine.config.persistence;
-        let mut pace = kept.unwrap_or_else(|| {
-            RetryPace::from(persistence.listen, persistence.listen_pace, now_us)
-        });
-        let wait_us = pace.next_wait_us(now_us)?;
-        Some((pace, now_us.saturating_add(wait_us)))
     }
 
     // Out of line: every locator's judgment, at the open and after it, is this one call.
@@ -11388,8 +11366,8 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
 
     /// Judge, at `now_us` on the session's clock, the group at place `at` the session held
     /// when no join of it was joined yet and the stack refused one, or its link did not open, as a
-    /// port refused after the open returned is judged (`Self::port_refused_at`): the group is
-    /// joined again at the pace of the open's persistence (`Self::listen_again_pace`), counted
+    /// port refused after the open returned is judged (`Self::port_refused`): the group is
+    /// joined again at the pace of the open's persistence (`OpenPersistence::listen_next`), counted
     /// from its first refusal; once the retry is over, and at once where the open tries nothing
     /// again, the session goes on without it (`Self::goes_on_without`), which passes it over
     /// (`GroupFace::pass_over`) and judges the dial role's face again on what is left
@@ -11831,7 +11809,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         C: Clone,
     {
         let kept = group_at(&self.faces, &self.engine.groups, at).and_then(GroupFace::open_pace);
-        if let Some((pace, again_us)) = self.listen_again_pace(kept, now_us) {
+        if let Some((pace, again_us)) = self.engine.config.persistence.listen_next(kept, now_us) {
             if let Some(group) = group_at_mut(&self.faces, &mut self.engine.groups, at) {
                 group.retry_open(pace, again_us);
             }
@@ -13080,17 +13058,6 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
         lent: impl RowsLent,
     ) -> Option<u64>;
 
-    /// The rest of [`Self::idle_wait`], its bound `most_us` read off the session's dues, the
-    /// clock as `clock_now` read it if it did, a face whose row is `lent` passed over.
-    fn idle_wait_after(
-        &mut self,
-        room: &mut WaitRoom,
-        most_us: u64,
-        clock_now: Option<u64>,
-        #[cfg(feature = "group")] group_took: bool,
-        lent: impl RowsLent,
-    ) -> IdleWait;
-
     /// Answer the Scouts `wait` found on the scouting group the session answers on
     /// (`scout-answer`), as the session stands now: its role, its zid and the ports it listens on.
     #[cfg(feature = "scout-answer")]
@@ -13145,7 +13112,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .engine
             .transport
             .links
-            .ports_again_us()
+            .ports_again_at()
             .map_or(timers_us, |at_us| timers_us.min(at_us));
         // The router's tick, taken where the session's own entry is served.
         #[cfg(feature = "router")]
@@ -13247,27 +13214,88 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "group")]
             lent,
         );
-        // The clock is read when something is due, and that reading serves every bound after it:
-        // a wait with nothing due reads it not at all.
-        let mut clock_now: Option<u64> = None;
+        // A group's burst waits for nothing: the move that ends it has each link read again
+        // (`LinkSupervisor::links_moved`).
+        #[cfg(feature = "group")]
+        if group_took {
+            return IdleWait::None;
+        }
+        // The clock is read only where something is due: a face's next look among it, armed in
+        // its row by the look that answered it, so the wait reads no face's life.
         let bound = u64::from(self.engine.config.idle_wait_ms)
             .saturating_mul(1_000)
             .min(most_us);
         let most_us = match due_us {
-            Some(due_us) => wait_until(
-                bound,
-                due_us,
-                *clock_now.get_or_insert_with(|| self.now_us()),
-            ),
+            Some(due_us) => wait_until(bound, due_us, self.now_us()),
             None => bound,
         };
-        self.idle_wait_after(
-            room,
+        // A group whose stack gives no wait for its input is looked at on its tick.
+        #[cfg(feature = "group")]
+        let most_us = if TransportState::<L, C, Abi>::group_unwaited(self.engine.groups.joins()) {
+            most_us.min(u64::from(group::GROUP_TICK_MS).saturating_mul(1_000))
+        } else {
+            most_us
+        };
+        // Bounded at nothing, the wait is still made where a step reads only what a wait found
+        // ready, as a look of no time: a port is asked for a connection once a wait found it ready,
+        // so steps that made no wait would ask it no more. Elsewhere a step reads every link and
+        // group as it is.
+        #[cfg(not(feature = "listen"))]
+        if most_us == 0 {
+            return IdleWait::None;
+        }
+        // The bounds above are the clock's time read as the wall's, which a clock the program
+        // moves is not: its word that the time moved on ends the wait as well.
+        #[cfg(feature = "time-base")]
+        let moves = self.engine.config.clock_moves.is_some();
+        #[cfg(all(not(feature = "time-base"), feature = "threads"))]
+        let moves = false;
+        #[cfg(any(feature = "time-base", feature = "threads"))]
+        let (most_us, beside) = wake_beside(
             most_us,
-            clock_now,
-            #[cfg(feature = "group")]
-            group_took,
-            lent,
+            moves,
+            self.engine.wake.as_ref().map(SessionWake::on),
+        );
+        #[cfg(not(any(feature = "time-base", feature = "threads")))]
+        let beside = None;
+        // A group's row a thread of the read team holds is waited on in that thread's set.
+        #[cfg(feature = "group")]
+        let groups = TransportState::<L, C, Abi>::group_inputs(
+            self.engine
+                .groups
+                .joins()
+                .filter(move |group| !lent.holds(group.at())),
+        );
+        #[cfg(not(feature = "group"))]
+        let groups = core::iter::empty();
+        // The scouting group the session answers on, after its links and groups.
+        #[cfg(feature = "scout-answer")]
+        let groups = groups.chain(
+            self.engine
+                .scout_answer
+                .as_ref()
+                .and_then(crate::scout_answer::ScoutAnswer::input),
+        );
+        // Where rows are lent, the read in the seat of a team waits on the session's wake even
+        // where the links give nothing to wait on (every face stepped or owned by another
+        // thread, no port): a give-back, the stop and a due the bookkeeping lowered end that wait,
+        // which would otherwise be none, and the read would look again at once until the rows
+        // came back.
+        #[cfg(wz_owners)]
+        let (groups, beside) = if lent.none() {
+            (groups.chain(None), beside)
+        } else {
+            (groups.chain(beside), None)
+        };
+        // What the read waits on is the driver's to make (`LinkSupervisor::idle_wait`): the input
+        // of every link and port, and each group's after them, since a wait over several is made
+        // by the first and a link's names a group's socket to the platform beside its own.
+        self.engine.transport.links.idle_wait(
+            room,
+            WaitedFaces::beside(&self.faces, lent),
+            most_us,
+            groups,
+            beside,
         )
     }
 
@@ -13325,7 +13353,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             (faces_due_us != u64::MAX).then_some(faces_due_us),
             // A port refused after the open is listened on again at its time.
             #[cfg(all(feature = "listen", not(feature = "threads")))]
-            self.engine.transport.links.ports_again_us(),
+            self.engine.transport.links.ports_again_at(),
             #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
             (timers_us != u64::MAX).then_some(timers_us),
         ]
@@ -13401,101 +13429,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(due_us) => wait_until(bound, due_us, self.now_us()),
             None => bound,
         })
-    }
-
-    fn idle_wait_after(
-        &mut self,
-        room: &mut WaitRoom,
-        most_us: u64,
-        mut clock_now: Option<u64>,
-        #[cfg(feature = "group")] group_took: bool,
-        lent: impl RowsLent,
-    ) -> IdleWait {
-        // A group's burst waits for nothing: the move that ends it has each link read again
-        // (`LinkSupervisor::links_moved`).
-        #[cfg(feature = "group")]
-        if group_took {
-            return IdleWait::None;
-        }
-        // A group whose stack gives no wait for its input is looked at on its tick.
-        #[cfg(feature = "group")]
-        let most_us = if TransportState::<L, C, Abi>::group_unwaited(self.engine.groups.joins()) {
-            most_us.min(u64::from(group::GROUP_TICK_MS).saturating_mul(1_000))
-        } else {
-            most_us
-        };
-        // Bounded at nothing, the wait is still made where a step reads only what a wait found
-        // ready, as a look of no time: a port is asked for a connection once a wait found it ready,
-        // so steps that made no wait would ask it no more. Elsewhere a step reads every link and
-        // group as it is.
-        #[cfg(not(feature = "listen"))]
-        if most_us == 0 {
-            return IdleWait::None;
-        }
-        // What the read waits on is the driver's to make (`LinkSupervisor::idle_wait`): the input
-        // of every link and port, and each group's after them, since a wait over several is made
-        // by the first and a link's names a group's socket to the platform beside its own.
-        let clock = &self.engine.clock;
-        #[cfg(test)]
-        let clock_reads = &self.engine.clock_reads;
-        let mut now_us = || {
-            *clock_now.get_or_insert_with(|| {
-                #[cfg(test)]
-                clock_reads.set(clock_reads.get() + 1);
-                clock.now_us()
-            })
-        };
-        // The bounds above are the clock's time read as the wall's, which a clock the program
-        // moves is not: its word that the time moved on ends the wait as well.
-        #[cfg(feature = "time-base")]
-        let moves = self.engine.config.clock_moves.is_some();
-        #[cfg(all(not(feature = "time-base"), feature = "threads"))]
-        let moves = false;
-        #[cfg(any(feature = "time-base", feature = "threads"))]
-        let (most_us, beside) = wake_beside(
-            most_us,
-            moves,
-            self.engine.wake.as_ref().map(SessionWake::on),
-        );
-        #[cfg(not(any(feature = "time-base", feature = "threads")))]
-        let beside = None;
-        // A group's row a thread of the read team holds is waited on in that thread's set.
-        #[cfg(feature = "group")]
-        let groups = TransportState::<L, C, Abi>::group_inputs(
-            self.engine
-                .groups
-                .joins()
-                .filter(move |group| !lent.holds(group.at())),
-        );
-        #[cfg(not(feature = "group"))]
-        let groups = core::iter::empty();
-        // The scouting group the session answers on, after its links and groups.
-        #[cfg(feature = "scout-answer")]
-        let groups = groups.chain(
-            self.engine
-                .scout_answer
-                .as_ref()
-                .and_then(crate::scout_answer::ScoutAnswer::input),
-        );
-        // Where rows are lent, the read in the seat of a team waits on the session's wake even
-        // where the links give nothing to wait on (every face stepped or owned by another
-        // thread, no port): a give-back, the stop and a due the bookkeeping lowered end that wait,
-        // which would otherwise be none, and the read would look again at once until the rows
-        // came back.
-        #[cfg(wz_owners)]
-        let (groups, beside) = if lent.none() {
-            (groups.chain(None), beside)
-        } else {
-            (groups.chain(beside), None)
-        };
-        self.engine.transport.links.idle_wait(
-            room,
-            WaitedFaces::beside(&self.faces, lent),
-            most_us,
-            &mut now_us,
-            groups,
-            beside,
-        )
     }
 
     #[cfg(feature = "scout-answer")]

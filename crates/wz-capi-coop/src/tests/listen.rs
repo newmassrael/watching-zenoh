@@ -929,7 +929,7 @@ fn a_read_goes_on_with_the_input_its_step_left_held() {
 /// not a face's look. With no client, the read turns no face at all. The listener is read on the
 /// test's thread, the client handed to the world. CONTROL: the read's walk reached the dial role's
 /// row. Turned red by a read that turns a face at rest (`FaceMarks::rests` in
-/// `Session::face_pass`, or a dial role that dials nothing not noted at rest by the open). Run
+/// `Session::turn_rows`, or a dial role that dials nothing not noted at rest by the open). Run
 /// under each seed of `SEEDS`.
 #[test]
 fn a_listeners_read_passes_over_its_resting_dial_face() {

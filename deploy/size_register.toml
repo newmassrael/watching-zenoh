@@ -912,42 +912,47 @@ deletes = ["LinkIo", "StateLook", "link_life::look", "link_life::carry", "Sessio
 
 [[step]]
 id = "S1R-4"
-title = "one walk of the faces per turn, each place reached once"
+title = "one look at a face's life, its place reached once after it"
 design = "docs/size/steps/s1-link-life-owner.md"
 section = "8.9"
-status = "not-started"
+status = "branch"
+branch = "s1turn-1212"
 families = ["read-turn", "peers"]
 cases = ["*"]
 owner = "s1life-1212"
-estimate = [1500, 3000]
+estimate = [300, 800]
+measured = ["pico-client-coop-nostd=-48", "pico-default=-340", "pico-api-coop-nostd=-235"]
 after = ["S1R-3"]
-deletes = ["open_links", "turn_rows", "session_turn", "end_pass", "face_pass"]
+deletes = ["LinkSupervisor::dial_answered_between_steps", "Session::face_pass", "FacePass"]
 
 [[step]]
 id = "S1R-5"
-title = "one wait read off the one due word and the faces' sockets"
+title = "one wait, a face's next look read once as its row's due"
 design = "docs/size/steps/s1-link-life-owner.md"
 section = "8.9"
-status = "not-started"
+status = "branch"
+branch = "s1kept-1212"
 families = ["read-turn"]
 cases = ["*"]
 owner = "s1life-1212"
-estimate = [800, 1500]
+estimate = [300, 900]
+measured = ["pico-client-coop-nostd=-399", "pico-default=-722", "pico-api-coop-nostd=-961"]
 after = ["S1R-4"]
-deletes = ["idle_wait", "put_back", "put_wait", "link_wait", "pump_wait", "end_wait"]
+deletes = ["Timing::idle_wait_after", "Session::kept_turn"]
 
 [[step]]
 id = "S1R-6"
-title = "a port is a place of the face table whose life listens"
+title = "one owner of a port's life, the supervisor"
 design = "docs/size/steps/s1-link-life-owner.md"
-section = "8.9"
-status = "not-started"
+section = "8.12"
+status = "branch"
+branch = "s1port-1212"
 families = ["peers"]
 cases = ["*"]
 owner = "s1life-1212"
-estimate = [1000, 2000]
+estimate = [300, 700]
 after = ["S1R-3"]
-deletes = ["PortRow", "keep_listener", "accept_at", "ports_again_us", "port_due_again", "port_pace", "listen_again_at", "open_ports", "listen_retrying", "listen_again", "listen_again_pace", "port_refused_at", "listen_row"]
+deletes = ["SessionState::port_refused_at", "LinkSupervisor::port_pace", "LinkSupervisor::listen_again_at", "LinkSupervisor::ports_again_us", "LinkSupervisor::again_us"]
 
 [[step]]
 id = "S1R-7"
