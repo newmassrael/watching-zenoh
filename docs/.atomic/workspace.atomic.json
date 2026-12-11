@@ -12030,6 +12030,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5402": {
+      "decision_summary": "Release the owed span when a quiet spell ends; pc5 Ir per declare -174/-170/-170 over the span form (pub/sub/qbl), images 0/-1451/-54 against 9b538bb6a9.",
+      "changes_bullets": [
+        "fix(session-core): Let go of the owed span as a quiet spell ends."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
