@@ -633,6 +633,7 @@
 # doors inside it. Off by default, as upstream has no such doors.
 "off_axis wz-capi-pico instance-key" = ""
 "off_axis wz-capi-pico key-set-closed" = ""
+"off_axis wz-capi-pico key-wire-forms" = ""
 "off_axis wz-capi-pico keyexpr-on-links" = ""
 
 # `link-event-cause` gates, beside `app-transport`, `pub mod link_cause`, and inside it
@@ -780,7 +781,6 @@
 # `shared-key-ids` gates the door `zext_config_set_key_ids` and `key-wire-forms` the door
 # `zext_config_set_key_wire_form` of `pub mod key_ids`, declared in `zext.h`; off by
 # default, as upstream has no such doors.
-"off_axis wz-capi-pico key-wire-forms" = ""
 "off_axis wz-capi-pico shared-key-ids" = ""
 
 # `supervision` gates `pub mod supervision`, whose public items are wz's own doors
