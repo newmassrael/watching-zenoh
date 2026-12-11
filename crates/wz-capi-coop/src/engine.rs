@@ -603,18 +603,21 @@ pub enum DialSet {
 /// where the session and its remote meet as the peer hat's two north-bound peers
 /// (`wz_session_core::extbound::sends_initial_interest_final`), and only by a build that listens,
 /// joins groups or answers Interests (`wz_initial_final`, build.rs).
-// Ranked by the places a rule spares, so the link-up reads a link's due in one comparison
-// (`Self::owes`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[repr(u8)]
-pub enum InitialFinal {
+///
+/// Held as the places it tells, so the open settles it in one write and a link coming up reads it
+/// in one comparison.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InitialFinal(u8);
+
+impl InitialFinal {
     /// No link is told it.
-    #[default]
-    NoLink = 0,
+    pub const NO_LINK: Self = Self(Self::FIRST_PLACE | Self::NO_PLACE);
+
     /// Every peer link, dialled or taken off a port, as zenoh's peer tells every new face
     /// (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let do_initial_interest =`): what a zenoh
     /// peer's open waits for before it returns.
-    EveryPeerLink = 2,
+    pub const EVERY_PEER_LINK: Self = Self(Self::FIRST_PLACE);
+
     /// Every peer link but the session's first transport, as zenoh-pico's peer: it opens a
     /// listener it is given first (`vendor/zenoh-pico/src/net/session.c` @
     /// `// First, try to open the optional listen locator.`), its first transport with no push
@@ -627,26 +630,33 @@ pub enum InitialFinal {
     /// The open settles which link that is, once, as zenoh-pico's does: a port it listened on is
     /// the first transport, and every peer link is told the Final; with none, the dial role's link
     /// is, and it alone is told none.
-    BesideTheFirstTransport = 1,
-}
+    pub const BESIDE_THE_FIRST_TRANSPORT: Self = Self(0);
 
-impl InitialFinal {
-    /// The rule once the open has listened on a port: the port is the first transport, so every
-    /// peer link is told the Final.
+    /// The dial role's link, the first place, is told it.
+    const FIRST_PLACE: u8 = 1;
+
+    /// No place is told it, whatever else the rule holds.
+    const NO_PLACE: u8 = 2;
+
+    /// Settle the rule by whether the open `listened` on a port before its first dial: the port
+    /// is then the first transport, so the dial role's link is told the Final as every other peer
+    /// link is.
     #[cfg(feature = "listen")]
-    pub(crate) const fn past_a_listener(self) -> Self {
-        match self {
-            Self::BesideTheFirstTransport => Self::EveryPeerLink,
-            other => other,
-        }
+    pub(crate) fn past_a_listener(&mut self, listened: bool) {
+        self.0 |= u8::from(listened);
     }
 
     /// Whether the peer link of the face at place `at` is told the Final: the dial role's face is
-    /// the first place, its link the first transport while the rule is still
-    /// [`Self::BesideTheFirstTransport`] after the open.
+    /// the first place, its link the first transport while the open settled no port before it.
     #[cfg(wz_initial_final)]
     pub(crate) const fn owes(self, at: usize) -> bool {
-        self as u8 > (at == 0) as u8
+        (self.0 | (at != 0) as u8) == Self::FIRST_PLACE
+    }
+}
+
+impl Default for InitialFinal {
+    fn default() -> Self {
+        Self::NO_LINK
     }
 }
 
@@ -10930,10 +10940,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The first transport is settled here, before the first dial, as zenoh-pico opens a
             // listener it is given before its connect locators.
             let listening = self.engine.transport.links.ports_listening();
-            if listening {
-                self.engine.config.initial_final =
-                    self.engine.config.initial_final.past_a_listener();
-            }
+            self.engine.config.initial_final.past_a_listener(listening);
             self.engine.config.persistence.connect_required && listening
         }
         #[cfg(not(feature = "listen"))]

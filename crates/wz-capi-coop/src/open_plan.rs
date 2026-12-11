@@ -761,7 +761,7 @@ mod tests {
                 &wz_session_core::limits::SessionLimits::defaults(),
             ),
             idle_wait_ms: 7,
-            initial_final: InitialFinal::EveryPeerLink,
+            initial_final: InitialFinal::EVERY_PEER_LINK,
             reply_keys: ReplyKeyDialect::Zenoh,
             wire_dialect: WireDialect::Zenoh,
             #[cfg(feature = "liveliness-to-self")]
@@ -1160,7 +1160,7 @@ mod tests {
         assert_eq!(config.idle_wait_ms, 7, "the ABI's choice");
         assert_eq!(
             config.initial_final,
-            InitialFinal::EveryPeerLink,
+            InitialFinal::EVERY_PEER_LINK,
             "the ABI's choice"
         );
         assert_eq!(

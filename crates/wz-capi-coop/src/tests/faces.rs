@@ -226,7 +226,7 @@ fn a_face_change_is_told_before_the_records_that_follow_it() {
                 whatami: WhatAmI::Peer,
                 zid: super::config_zid(0xa1),
                 listen: vec![format!("tcp/{LISTENER_AT}")],
-                initial_final: crate::InitialFinal::EveryPeerLink,
+                initial_final: crate::InitialFinal::EVERY_PEER_LINK,
                 ..super::client_config()
             },
         );

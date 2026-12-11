@@ -48,7 +48,7 @@
 //! `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`): a build that does neither,
 //! a client that only dials, owes no face the Final, whatever its config says. Under zenoh-pico's
 //! rule the session's first transport, to which zenoh-pico pushes nothing, is owed none
-//! (`InitialFinal::BesideTheFirstTransport`).
+//! (`InitialFinal::BESIDE_THE_FIRST_TRANSPORT`).
 
 use wz_capi_port::EngineCallbacks;
 

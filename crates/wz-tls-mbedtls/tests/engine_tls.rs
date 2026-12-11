@@ -94,7 +94,7 @@ fn base_config() -> CoopConfig {
         node_clock: None,
         limits: wz_session_core::limits::SessionLimits::defaults(),
         process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
-        initial_final: wz_capi_coop::InitialFinal::NoLink,
+        initial_final: wz_capi_coop::InitialFinal::NO_LINK,
         reply_keys: Default::default(),
         wire_dialect: Default::default(),
         liveliness_to_self: None,

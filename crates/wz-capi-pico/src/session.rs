@@ -3051,7 +3051,7 @@ pub(crate) struct OpenRequest {
 /// `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`), pushes nothing to its
 /// first transport, and sends none in client mode, which the rule does not either.
 const INITIAL_FINAL: wz_capi_coop::InitialFinal =
-    wz_capi_coop::InitialFinal::BesideTheFirstTransport;
+    wz_capi_coop::InitialFinal::BESIDE_THE_FIRST_TRANSPORT;
 
 /// `links` whose opens wait on the clock of the session they are for: its time base's, for a
 /// session on one (`time_base`), so an open the program has not reported up is given up when the

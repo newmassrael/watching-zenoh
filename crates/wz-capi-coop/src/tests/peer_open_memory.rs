@@ -44,7 +44,7 @@ fn planned(connect: &[&str], listen: &[&str]) -> PlannedOpen {
     let choices = CoopChoices {
         tx_queue: TxQueueConf::of_snapshot(&plan.session_policy, &plan.session_limits),
         idle_wait_ms: 100,
-        initial_final: crate::InitialFinal::EveryPeerLink,
+        initial_final: crate::InitialFinal::EVERY_PEER_LINK,
         reply_keys: ReplyKeyDialect::Zenoh,
         wire_dialect: wz_session_core::wire_dialect::WireDialect::Zenoh,
         liveliness_to_self: None,

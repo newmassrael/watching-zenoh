@@ -477,9 +477,9 @@ fn peer_config(router: &Router, ends_with_final: bool) -> CoopConfig {
     CoopConfig {
         whatami: WhatAmI::Peer,
         initial_final: if ends_with_final {
-            crate::InitialFinal::EveryPeerLink
+            crate::InitialFinal::EVERY_PEER_LINK
         } else {
-            crate::InitialFinal::NoLink
+            crate::InitialFinal::NO_LINK
         },
         ..config(router)
     }
@@ -654,35 +654,35 @@ fn no_initial_final_goes_to_a_face_that_is_not_a_peer_or_when_the_switch_is_off(
             "a client meeting a peer",
             WhatAmI::Client,
             WhatAmI::Peer,
-            InitialFinal::EveryPeerLink,
+            InitialFinal::EVERY_PEER_LINK,
             WireDialect::Zenoh,
         ),
         (
             "a peer meeting a router",
             WhatAmI::Peer,
             WhatAmI::Router,
-            InitialFinal::EveryPeerLink,
+            InitialFinal::EVERY_PEER_LINK,
             WireDialect::Zenoh,
         ),
         (
             "a peer whose rule tells no link",
             WhatAmI::Peer,
             WhatAmI::Peer,
-            InitialFinal::NoLink,
+            InitialFinal::NO_LINK,
             WireDialect::Zenoh,
         ),
         (
             "a pico peer over its first transport",
             WhatAmI::Peer,
             WhatAmI::Peer,
-            InitialFinal::BesideTheFirstTransport,
+            InitialFinal::BESIDE_THE_FIRST_TRANSPORT,
             WireDialect::Pico,
         ),
         (
             "CONTROL: a peer meeting a peer",
             WhatAmI::Peer,
             WhatAmI::Peer,
-            InitialFinal::EveryPeerLink,
+            InitialFinal::EVERY_PEER_LINK,
             WireDialect::Zenoh,
         ),
     ];
@@ -699,8 +699,9 @@ fn no_initial_final_goes_to_a_face_that_is_not_a_peer_or_when_the_switch_is_off(
         subscribe(&engine, "i/1");
         until(&engine, "the subscriber", || told(&router) >= 1);
         step_for(&engine, Duration::from_millis(100));
-        let owed =
-            role == WhatAmI::Peer && remote == WhatAmI::Peer && rule == InitialFinal::EveryPeerLink;
+        let owed = role == WhatAmI::Peer
+            && remote == WhatAmI::Peer
+            && rule == InitialFinal::EVERY_PEER_LINK;
         assert_eq!(
             initial_finals(&router).len(),
             usize::from(owed),
@@ -772,19 +773,19 @@ fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
         (
             "a client that dials the listener",
             WhatAmI::Client,
-            InitialFinal::EveryPeerLink,
+            InitialFinal::EVERY_PEER_LINK,
             WireDialect::Zenoh,
         ),
         (
             "a peer that dials a pico listener",
             WhatAmI::Peer,
-            InitialFinal::BesideTheFirstTransport,
+            InitialFinal::BESIDE_THE_FIRST_TRANSPORT,
             WireDialect::Pico,
         ),
         (
             "CONTROL: a peer that dials the listener",
             WhatAmI::Peer,
-            InitialFinal::EveryPeerLink,
+            InitialFinal::EVERY_PEER_LINK,
             WireDialect::Zenoh,
         ),
     ];
@@ -837,17 +838,18 @@ fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
 /// once the open has listened on a port, and tells every other peer link as the rule says: a rule
 /// that tells no link tells none even past a listener, zenoh's tells every link before and after,
 /// and zenoh-pico's tells all but the first place until a port was listened on, then every link.
-/// The default is the rule that tells none. Turned red by `owes` reading the place under another
-/// rule than zenoh-pico's, or by `past_a_listener` moving a rule that is not zenoh-pico's.
+/// An open that listened on no port leaves each rule as it was, and the default is the rule that
+/// tells none. Turned red by `owes` reading the place under another rule than zenoh-pico's, or
+/// by `past_a_listener` moving a rule that tells no link or one past no listener.
 #[cfg(feature = "listen")]
 #[test]
 fn the_initial_final_rule_spares_the_first_place_only_until_a_port_was_listened_on() {
     use crate::InitialFinal;
     let cases = [
-        (InitialFinal::NoLink, [false, false], [false, false]),
-        (InitialFinal::EveryPeerLink, [true, true], [true, true]),
+        (InitialFinal::NO_LINK, [false, false], [false, false]),
+        (InitialFinal::EVERY_PEER_LINK, [true, true], [true, true]),
         (
-            InitialFinal::BesideTheFirstTransport,
+            InitialFinal::BESIDE_THE_FIRST_TRANSPORT,
             [false, true],
             [true, true],
         ),
@@ -858,16 +860,30 @@ fn the_initial_final_rule_spares_the_first_place_only_until_a_port_was_listened_
             before,
             "{rule:?}: the first place and the next, no port listened on"
         );
-        let settled = rule.past_a_listener();
+        let mut unsettled = rule;
+        unsettled.past_a_listener(false);
+        assert_eq!(
+            unsettled, rule,
+            "{rule:?}: an open that listened on no port"
+        );
+        let mut settled = rule;
+        settled.past_a_listener(true);
         assert_eq!(
             [settled.owes(0), settled.owes(1)],
             past,
             "{rule:?}: the first place and the next, past a port listened on"
         );
     }
+    let mut none = InitialFinal::NO_LINK;
+    none.past_a_listener(true);
+    assert_eq!(
+        none,
+        InitialFinal::NO_LINK,
+        "a rule that tells no link past a port listened on"
+    );
     assert_eq!(
         InitialFinal::default(),
-        InitialFinal::NoLink,
+        InitialFinal::NO_LINK,
         "a config that states no rule tells no link"
     );
 }
@@ -931,13 +947,13 @@ fn a_pico_peer_tells_its_first_transport_no_initial_final() {
     let cases = [
         (
             "a pico peer over the link it dialled with no port to listen on",
-            InitialFinal::BesideTheFirstTransport,
+            InitialFinal::BESIDE_THE_FIRST_TRANSPORT,
             WireDialect::Pico,
             false,
         ),
         (
             "CONTROL: a zenoh peer over the link it dialled with no port to listen on",
-            InitialFinal::EveryPeerLink,
+            InitialFinal::EVERY_PEER_LINK,
             WireDialect::Zenoh,
             true,
         ),
@@ -1001,7 +1017,7 @@ fn a_pico_peer_settles_its_first_transport_by_the_ports_its_open_listened_on() {
         for (what, refused, owed) in cases {
             let (finals, declares) = finals_over_a_dialled_link(
                 seed,
-                InitialFinal::BesideTheFirstTransport,
+                InitialFinal::BESIDE_THE_FIRST_TRANSPORT,
                 WireDialect::Pico,
                 |sim, config| {
                     config.listen = vec![format!("tcp/{PORT_AT}")];
