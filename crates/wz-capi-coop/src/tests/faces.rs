@@ -434,24 +434,43 @@ fn a_face_whose_lease_runs_out_departs_lost_with_its_link() {
     });
 }
 
-/// The session's own close of two faces up tells a watcher of the faces the same events in the
-/// same order however the end lets go of the faces' links: none, since the watch ends with the
-/// session and the close tells the faces' departures to no watcher. CONTROL: each face stood
-/// and the watcher was told of none before the close. Turned red by a close that tells a
-/// departure of a face it let go of, or tells them in another order.
+/// The session's own close of two faces up tells a watcher of the faces nothing, as upstream's
+/// closes do: zenoh's takes its listeners of transports and links out before it closes a
+/// transport (`zenoh/src/api/session.rs` @
+/// `std::mem::take(&mut state.transport_events_listeners)`), and zenoh-pico's clears them before
+/// its transport goes (`vendor/zenoh-pico/src/session/utils.c` @
+/// `_z_connectivity_transport_listener_intmap_clear(&zn->_connectivity_transport_event_listeners);`).
+/// Each face is lost and let go of after its link's close is drained, so the end writes nothing
+/// on any link past what the close told, and no place of the table holds a link after. CONTROL:
+/// each face stood with its link, and the watcher was told of none before the close. Turned red
+/// by a close that tells a departure of a face it let go of (`FacePlane::close` after the
+/// links), that writes on a link as it loses its face, or that leaves a link held.
 #[cfg(feature = "listen")]
 #[test]
-fn the_close_of_two_faces_tells_a_watcher_the_same_events_in_order() {
+fn the_close_of_two_faces_tells_no_watcher_writes_nothing_after_and_holds_no_link() {
     /// Where the second stand-in accepts, and the node it answers as.
     const SECOND_AT: std::net::SocketAddr = std::net::SocketAddr::new(
         std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3)),
         7447,
     );
     const SECOND_ZID: u8 = 0xc5;
+    /// What a stand-in was sent that the session's close could add to: every count it keeps.
+    fn sent(stand_in: &super::sim::StandIn) -> [usize; 6] {
+        stand_in.seen(|seen| {
+            [
+                seen.declares,
+                seen.interests,
+                seen.pushes,
+                seen.undeclared_subscribers.len(),
+                seen.undeclared_keyexprs.len(),
+                seen.subscriber_changes.len(),
+            ]
+        })
+    }
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let _first = sim.stand_in(CatchAll::None);
-        let _second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let first = sim.stand_in(CatchAll::None);
+        let second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
         let engine = sim.open(CoopConfig {
             endpoints: vec![format!("udp/{STAND_IN_AT}"), format!("udp/{SECOND_AT}")],
             dial_set: crate::DialSet::Every,
@@ -462,6 +481,11 @@ fn the_close_of_two_faces_tells_a_watcher_the_same_events_in_order() {
             engine.faces_up(),
             2,
             "CONTROL: seed {seed:#x}: a face up to each"
+        );
+        assert_eq!(
+            engine.links_held(),
+            2,
+            "CONTROL: seed {seed:#x}: each face holds its link"
         );
         let told: Arc<Mutex<Vec<(FaceEventKind, u8)>>> = Arc::default();
         let into = told.clone();
@@ -476,7 +500,16 @@ fn the_close_of_two_faces_tells_a_watcher_the_same_events_in_order() {
             told.lock().unwrap().is_empty(),
             "CONTROL: seed {seed:#x}: no event before the close"
         );
+        sim.turns_to_rest();
+        let before = (sent(&first), sent(&second));
         wz_capi_port::SessionDrive::close(&*engine);
+        sim.turns_to_rest();
         assert_eq!(*told.lock().unwrap(), Vec::new(), "seed {seed:#x}");
+        assert_eq!(
+            (sent(&first), sent(&second)),
+            before,
+            "seed {seed:#x}: nothing written past the close"
+        );
+        assert_eq!(engine.links_held(), 0, "seed {seed:#x}");
     });
 }
