@@ -184,15 +184,6 @@ const _: () = assert!(
         && ALIAS != RECEIVE
 );
 
-/// The head every payload over bytes that no deleter releases holds ([`ByteBuf::standing`]): it
-/// heads no memory of a pool, and none of its holders counts itself in it, since nothing is owed
-/// when the last of them goes. A program's threads put such payloads side by side, and a count
-/// would be the one word they all write.
-static STANDING: BlockHead = BlockHead {
-    refs: AtomicUsize::new(0),
-    room: 0,
-};
-
 /// The CALLER'S bytes, described and not copied, with the caller's promise to
 /// release them (or not to, for a static buffer) through `_release`.
 struct Alias {
@@ -345,18 +336,6 @@ impl Block {
         Ok(block)
     }
 
-    /// A holder of [`STANDING`].
-    fn standing() -> Self {
-        Self {
-            head: NonNull::from(&STANDING),
-        }
-    }
-
-    /// Whether the block is [`STANDING`], which counts no holder.
-    fn is_standing(&self) -> bool {
-        self.head == NonNull::from(&STANDING)
-    }
-
     fn head(&self) -> &BlockHead {
         // SAFETY: the head lives as long as a holder does.
         unsafe { self.head.as_ref() }
@@ -442,9 +421,6 @@ impl Block {
     /// Another holder of the block; `None` when its holders are past half the address space, a
     /// share leaked in a loop, which `Arc` aborts the process for and a payload is refused for.
     pub(crate) fn share(&self) -> Option<Self> {
-        if self.is_standing() {
-            return Some(Self::standing());
-        }
         let before = self.head().refs.fetch_add(1, Ordering::Relaxed);
         if before > isize::MAX as usize {
             self.head().refs.fetch_sub(1, Ordering::Relaxed);
@@ -467,7 +443,7 @@ impl Drop for Block {
         // Read while this holder stands: a receive buffer is its pool's again once its count is 0,
         // and the claim that takes it there writes its head.
         let receive = self.is_receive();
-        if self.is_standing() || self.head().refs.fetch_sub(1, Ordering::Release) != 1 || receive {
+        if self.head().refs.fetch_sub(1, Ordering::Release) != 1 || receive {
             return;
         }
         fence(Ordering::Acquire);
@@ -525,8 +501,8 @@ unsafe fn lent_bytes<'a>(start: *const u8, len: usize) -> &'a [u8] {
 /// does, and with it the ends; a copy is asked for by name ([`ByteBuf::copied`]), and a
 /// writer that needs to change shared or aliased bytes copies them first. A LENT payload
 /// ([`ByteBuf::lent`]) has no block to share, so its clone is a copy; one over bytes that no
-/// deleter releases ([`ByteBuf::standing`]) shares the block that is no pool's. Every one that
-/// takes a block can be refused one ([`NoRoom`]).
+/// deleter releases ([`ByteBuf::standing`]) reads on where they lie. Every one that takes a block
+/// can be refused one ([`NoRoom`]).
 #[repr(C)]
 pub(crate) struct ByteBuf {
     /// Where the payload's bytes start: in the block it holds a share of, in its lender's bytes
@@ -534,8 +510,9 @@ pub(crate) struct ByteBuf {
     /// nothing else, so reading a payload has no branch on where it is held.
     start: NonNull<u8>,
     /// How many bytes of the block this payload is, with [`SEGMENTED`] set when it keeps segment
-    /// ends: shorter than the block's room for a payload made over a string, whose terminator it
-    /// does not carry, and for a writer's, which grows into it.
+    /// ends, or [`STANDING`] where it holds no block and its bytes stand: shorter than the
+    /// block's room for a payload made over a string, whose terminator it does not carry, and for
+    /// a writer's, which grows into it.
     extent: usize,
     /// The block the payload holds a share of, let go with it; none for an empty payload and for
     /// one whose bytes are its lender's.
@@ -548,6 +525,12 @@ pub(crate) struct ByteBuf {
 /// ([`ByteBuf::append_segments`]), so they lie in a block of the payload's own, which a share of
 /// it reads unchanged: a write to a shared block copies the block first ([`ByteBuf::reserve`]).
 const SEGMENTED: usize = 1 << (usize::BITS - 1);
+
+/// Set in [`ByteBuf::extent`] of a payload that holds no block when its bytes stand for as long as
+/// any holder reads them ([`ByteBuf::standing`]), where a lent one's stand until it is let go of.
+/// The bit of [`SEGMENTED`], which a payload sets only with a block of its own: which of the two
+/// it says is said by whether the payload holds a block.
+const STANDING: usize = SEGMENTED;
 
 /// The bytes of one word of a payload's segment ends.
 const WORD: usize = core::mem::size_of::<usize>();
@@ -667,7 +650,7 @@ impl ByteBuf {
     /// this one body.
     ///
     /// # Safety
-    /// `start` must be null with `len == 0`, or point at `len` readable bytes
+    /// `start` must be null or dangling with `len == 0`, or point at `len` readable bytes
     /// that stay valid and unchanged until `release` has run.
     #[inline(never)]
     pub(crate) unsafe fn aliased(
@@ -691,8 +674,8 @@ impl ByteBuf {
     unsafe fn standing(start: NonNull<u8>, len: usize) -> Self {
         Self {
             start,
-            extent: len,
-            block: Some(Block::standing()),
+            extent: len | STANDING,
+            block: None,
         }
     }
 
@@ -762,7 +745,13 @@ impl ByteBuf {
 
     /// Whether the payload keeps segment ends in its block ([`SEGMENTED`]).
     fn is_segmented(&self) -> bool {
-        self.extent & SEGMENTED != 0
+        self.block.is_some() && self.extent & SEGMENTED != 0
+    }
+
+    /// Whether the payload's bytes stand for as long as any holder reads them, with no block to
+    /// share ([`STANDING`]).
+    fn stands(&self) -> bool {
+        self.block.is_none() && self.extent & STANDING != 0
     }
 
     /// The payload's bytes.
@@ -786,10 +775,10 @@ impl ByteBuf {
     /// How many segments the payload has: one for each end it keeps, else one of all its bytes,
     /// or none when it has none.
     fn segments(&self) -> usize {
-        if self.is_segmented() {
-            self.ends()
-        } else {
-            usize::from(self.size() != 0)
+        match self.end_table() {
+            // SAFETY: the table's top word is the count of the ends it holds.
+            Some(top) => unsafe { top.read() },
+            None => usize::from(self.size() != 0),
         }
     }
 
@@ -806,17 +795,26 @@ impl ByteBuf {
 
     /// Another holder of the payload: one that SHARES its block, and the segment ends it keeps
     /// there, as pico's `z_bytes_clone` shares the storage, the receive buffer of a lent payload
-    /// read where a link lent it among them ([`Self::lent_in`]), or for any other lent payload,
-    /// whose lender's bytes a clone may outlive, a copy.
+    /// read where a link lent it among them ([`Self::lent_in`]), one that reads the bytes of a
+    /// standing payload where they lie ([`Self::standing`]), or for any other lent payload, whose
+    /// lender's bytes a clone may outlive, a copy.
+    // Out of line where more than one door clones: the door that clones a payload, and each that
+    // keeps a moved value that only borrows one (`MovedBytes::kept`).
+    #[cfg_attr(
+        any(feature = "advanced", feature = "query", feature = "queryable"),
+        inline(never)
+    )]
     pub(crate) fn try_clone(&self) -> Result<Self, NoRoom> {
-        match &self.block {
-            Some(block) => Ok(Self {
-                start: self.start,
-                extent: self.extent,
-                block: Some(block.share().ok_or(NoRoom)?),
-            }),
-            None => Self::copy_of(self.as_slice()),
-        }
+        let block = match &self.block {
+            Some(block) => Some(block.share().ok_or(NoRoom)?),
+            None if self.stands() => None,
+            None => return Self::copy_of(self.as_slice()),
+        };
+        Ok(Self {
+            start: self.start,
+            extent: self.extent,
+            block,
+        })
     }
 
     /// The block, for a holder that keeps it: a lent payload's bytes, and those of a part of a
@@ -876,7 +874,7 @@ impl ByteBuf {
         // SAFETY: a new block, of one holder, with room for the payload's bytes below the words of
         // its ends.
         unsafe { block.write(0, self.as_slice()) };
-        if let Some(old) = self.block.as_ref().filter(|_| self.is_segmented()) {
+        if let Some(old) = self.block.as_ref().filter(|_| ends != 0) {
             // SAFETY: the old block holds the count of the payload's ends and each of them in the
             // `ends + 1` words at its top, and the new one, apart from it, has room for as many at
             // its top, above the bytes.
@@ -890,6 +888,10 @@ impl ByteBuf {
         }
         self.start = block_start(&block);
         self.block = Some(block);
+        // Bytes that stood where they lay are the block's now ([`STANDING`]).
+        if ends == 0 {
+            self.extent = self.size();
+        }
         Ok(())
     }
 
@@ -976,7 +978,7 @@ impl ByteBuf {
         }
         let brought = segments.map_or(0, ByteBuf::segments);
         let had = self.ends();
-        let close = segments.is_some() && !self.is_segmented() && self.size() != 0;
+        let close = segments.is_some() && had == 0 && self.size() != 0;
         self.reserve(bytes.len(), brought.saturating_add(usize::from(close)))?;
         let before = self.size();
         self.put_after(bytes);
@@ -1784,14 +1786,14 @@ pub(crate) unsafe fn store_aliased_payload(
     if bytes.is_null() {
         return Z_ERR_NULL;
     }
-    let (data, len) = if data.is_null() {
-        (core::ptr::null(), 0)
-    } else {
-        (data, len)
+    let (start, len) = match NonNull::new(data.cast_mut()) {
+        Some(start) => (start, len),
+        None => (NonNull::dangling(), 0),
     };
-    let made = match NonNull::new(data.cast_mut()) {
-        Some(start) if release.owes_nothing() => Ok(ByteBuf::standing(start, len)),
-        _ => ByteBuf::aliased(data, len, release),
+    let made = if release.owes_nothing() {
+        Ok(ByteBuf::standing(start, len))
+    } else {
+        ByteBuf::aliased(start.as_ptr(), len, release)
     };
     store_bytes(bytes, made)
 }
@@ -2830,8 +2832,8 @@ mod block_tests {
     /// and neither does its clone, and neither counts itself: both read the caller's bytes where
     /// they lie, and a write copies them first, the clone reading on where it did. CONTROL: the
     /// same bytes with a deleter are a block's. Turned red by `store_aliased_payload` taking a
-    /// block for them, by a clone that copies them, or by a holder that counts itself in
-    /// `STANDING` or lets it go.
+    /// block for them, by a clone that copies them, or by a write that leaves the payload it
+    /// copied standing.
     #[test]
     fn a_payload_no_deleter_releases_holds_no_block_of_a_pool() {
         let text = c"standing";
@@ -2854,8 +2856,7 @@ mod block_tests {
             );
             for owned in [&mut buf, &mut of_text, &mut given] {
                 let payload = bytes_ref(z_bytes_loan(owned)).expect("a payload");
-                let stands = |held: &ByteBuf| held.block.as_ref().is_some_and(Block::is_standing);
-                assert!(stands(payload), "no block is taken");
+                assert!(payload.stands(), "no block is taken");
                 assert_eq!(
                     (start_of(payload), payload.as_slice()),
                     (at, &b"standing"[..])
@@ -2865,8 +2866,7 @@ mod block_tests {
                 let mut clone = z_owned_bytes_t::null_value();
                 assert_eq!(z_bytes_clone(&mut clone, z_bytes_loan(owned)), Z_OK);
                 let shared = bytes_ref(z_bytes_loan(&clone)).expect("a clone");
-                assert!(stands(shared), "and none by its clone");
-                assert_eq!(shared.holders(), 0, "which counts no holder");
+                assert!(shared.stands(), "and none by its clone");
                 assert_eq!((start_of(shared), shared.size()), (at, len));
                 z_bytes_drop(z_bytes_move(owned));
                 assert_eq!(shared.as_slice(), b"standing");
@@ -2875,6 +2875,16 @@ mod block_tests {
                 written.write_all(b" on").expect("room to copy it");
                 assert_eq!(written.as_slice(), b"standing on");
                 assert_eq!(written.holders(), 1, "a block of its own");
+                assert_eq!(written.segments(), 1, "which keeps no end");
+                assert!(!written.stands());
+                let mut appended = shared.try_clone().expect("no room is asked for");
+                appended.append_segments(shared).expect("room to copy it");
+                let ends = [
+                    appended.segment(0),
+                    appended.segment(1),
+                    appended.segment(2),
+                ];
+                assert_eq!(ends, [Some(&b"standing"[..]), Some(&b"standing"[..]), None]);
                 let again = written.try_clone().expect("a share takes no room");
                 assert_eq!(start_of(&again), start_of(&written));
                 assert_eq!(again.holders(), 2);
