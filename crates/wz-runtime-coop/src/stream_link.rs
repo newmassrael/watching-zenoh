@@ -1679,6 +1679,10 @@ const SERVICE_WAIT_US: u64 = SERVICE_WAIT_MS as u64 * 1_000;
 /// (`StreamFlow::read_to_peer_end`).
 const CLOSE_READS_PER_TURN: usize = 64;
 
+/// The scratch of the stack what its peer still sends is read into at a link's close, and let go
+/// of (`StreamFlow::read_to_peer_end`).
+const CLOSE_SCRATCH_BYTES: usize = 64;
+
 /// What a write of what a link owes its stream came to (`StreamFlow::write_owed`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Wrote {
@@ -3307,17 +3311,17 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
         let mut now_us = 0u64;
         loop {
-            match self.close_turn(now_us) {
+            let waited_us = match self.close_turn(now_us) {
                 CloseTurn::Owes { due_us } => {
-                    let (_, waited_us) = self.socket.wait_writable(due_us.saturating_sub(now_us));
-                    now_us = now_us.saturating_add(waited_us.max(SERVICE_WAIT_US));
+                    self.socket.wait_writable(due_us.saturating_sub(now_us)).1
                 }
                 CloseTurn::Reads { .. } => {
                     self.socket.wait_readable(SERVICE_WAIT_MS);
-                    now_us = now_us.saturating_add(SERVICE_WAIT_US);
+                    0
                 }
                 CloseTurn::Ended | CloseTurn::Held => return,
-            }
+            };
+            now_us = now_us.saturating_add(waited_us.max(SERVICE_WAIT_US));
         }
     }
 
@@ -3377,59 +3381,16 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     // Read and let go of what the peer still sends once the link's sending half has ended, as far
     // as the stream holds it now: `true` once the peer's end of the stream was read, or the stream
-    // failed and holds nothing more to read; `false` while the peer may send more. Nothing reads
-    // the link any more, so the bytes land behind what the receive holds, where no batch lent or
-    // payload shared lies, and are never handed over. A read posted into the buffer is taken as
-    // the receive takes it. A turn reads at most `CLOSE_READS_PER_TURN` times, so a peer that
-    // sends without pause still leaves the close its clock.
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    // failed; `false` while the peer may send more. What is read lands in a scratch of the stack and
+    // is never handed over, so the receive's buffer, what it holds and a read posted into it are
+    // left as they are. A stream whose reads complete into the buffer reads in the call as well
+    // (`Self::read_room` of a pooled buffer), and its peer's end is read by either. A turn reads
+    // at most `CLOSE_READS_PER_TURN` times, so a peer that sends without pause still leaves the
+    // close its clock.
     fn read_to_peer_end(&self) -> bool {
-        if self.lost.gone() {
-            return true;
-        }
-        if self.socket.completes_into_buffer() {
-            for _ in 0..CLOSE_READS_PER_TURN {
-                if !self.receive(&mut |_: &[u8]| {}) {
-                    break;
-                }
-            }
-            return self.lost.gone();
-        }
-        let Ok(mut buf) = self.rx.buf.try_borrow_mut() else {
-            return false;
-        };
-        let held = self.rx.held.get();
-        let ended = {
-            let Some((bytes, holders)) = buf.bytes_watched() else {
-                return false;
-            };
-            let shared =
-                holders.is_some_and(|count| count.get(core::sync::atomic::Ordering::Acquire) > 1);
-            // A buffer full of the part of a batch no payload shares is read over from its front:
-            // the part is the peer's, and nothing will read it.
-            let from = if held < bytes.len() || shared {
-                held
-            } else {
-                0
-            };
-            self.read_away(bytes.get_mut(from..).unwrap_or_default())
-        };
-        // A pool's buffer the link held nothing in was claimed for these reads alone.
-        if buf.is_pooled() && self.rx.spent.get() == held {
-            buf.idle();
-        }
-        ended
-    }
-
-    // Read the stream into `room` over and over, what was read let go of: `true` once the peer's
-    // end was read or the stream failed, `false` once it holds nothing more now, after
-    // `CLOSE_READS_PER_TURN` reads, or with no room to read into.
-    fn read_away(&self, room: &mut [u8]) -> bool {
-        if room.is_empty() {
-            return false;
-        }
+        let mut scratch = [0u8; CLOSE_SCRATCH_BYTES];
         for _ in 0..CLOSE_READS_PER_TURN {
-            match self.socket.try_read(room) {
+            match self.socket.try_read(&mut scratch) {
                 Ok(Some(0)) | Err(_) => return true,
                 Ok(Some(_)) => {}
                 Ok(None) => return false,
@@ -5190,87 +5151,59 @@ mod tests {
         }
     }
 
-    /// A closing link reads what its peer still sends to the peer's end wherever its buffer
-    /// stands: behind the part of a batch it holds, and over the front of a buffer a whole batch
-    /// filled, which nothing reads again; a peer that has not ended leaves it reading. Turned red
-    /// by a read only behind what the buffer holds (the full buffer reads nothing), or by one that
-    /// takes its peer's quiet for its end (`StreamFlow::read_to_peer_end`).
+    /// A closing link reads what its peer still sends to the peer's end into a scratch of its own,
+    /// in as many reads as that takes, and leaves its receive's buffer as it stands: the part of a
+    /// batch it holds stays held. A peer that has not ended leaves it reading. Turned red by a
+    /// read that takes its peer's quiet for its end, or one that reads into the receive's buffer
+    /// (`StreamFlow::read_to_peer_end`).
     #[test]
-    fn a_closing_link_reads_its_peer_to_its_end_wherever_its_buffer_stands() {
-        let part = link();
-        queue(&part, &batch(b"part")[..3]);
+    fn a_closing_link_reads_its_peer_to_its_end_apart_from_its_buffer() {
+        let link = link();
+        queue(&link, &batch(b"part")[..3]);
         assert_eq!(
-            received(&part),
+            received(&link),
             None,
             "CONTROL: the part of a batch is held"
         );
-        queue(&part, &[1; 50]);
-        assert!(!part.read_to_peer_end(), "the peer has not ended");
+        let held = link.rx.held.get();
+        queue(&link, &[1; 150]);
+        assert!(!link.read_to_peer_end(), "the peer has not ended");
         assert!(
-            part.pipe().pieces.borrow().is_empty(),
+            link.pipe().pieces.borrow().is_empty(),
             "all the peer sent was read"
         );
-        queue(&part, &[2; 10]);
-        part.pipe().ends.set(true);
-        assert!(part.read_to_peer_end(), "read to the peer's end");
-        assert!(part.pipe().pieces.borrow().is_empty());
-
-        let full = link();
-        queue(&full, &batch(&[5; 32]));
-        assert_eq!(
-            received(&full).as_deref(),
-            Some(&[5u8; 32][..]),
-            "CONTROL: a batch fills the buffer"
-        );
-        queue(&full, &[3; 40]);
-        full.pipe().ends.set(true);
-        assert!(
-            full.read_to_peer_end(),
-            "read over the buffer's front to the peer's end"
-        );
-        assert!(full.pipe().pieces.borrow().is_empty());
+        queue(&link, &[2; 10]);
+        link.pipe().ends.set(true);
+        assert!(link.read_to_peer_end(), "read to the peer's end");
+        assert!(link.pipe().pieces.borrow().is_empty());
+        assert_eq!(link.rx.held.get(), held, "the part held stays as it was");
     }
 
-    /// A closing link of a pool that holds nothing in a buffer claims one to read its peer to the
-    /// peer's end and gives it back; one that holds part of a batch keeps its buffer. Turned red
-    /// by a read that keeps the buffer it claimed (`RxRegion::idle` not asked), which no other
-    /// link of the pool can then read into, or by one that gives back a buffer holding a part.
-    #[cfg(feature = "session-unicast-accept")]
+    /// One turn reads its peer at most `CLOSE_READS_PER_TURN` times, so a peer that sends without
+    /// pause leaves the close its clock; the next turn reads on to the peer's end. Turned red by a
+    /// turn that reads until its peer pauses.
     #[test]
-    fn a_closing_pooled_link_gives_back_the_buffer_it_read_its_peer_into() {
-        let pool = pool(2);
-        let idle = pooled(pool);
-        queue(&idle, &[1; 50]);
-        idle.pipe().ends.set(true);
-        assert!(idle.read_to_peer_end(), "read to the peer's end");
-        assert!(idle.pipe().pieces.borrow().is_empty());
-        assert_eq!(pool.in_use(), 0, "the buffer went back to the pool");
-
-        let holding = pooled(pool);
-        queue(&holding, &batch(b"part")[..3]);
-        assert_eq!(
-            received(&holding),
-            None,
-            "CONTROL: the part of a batch is held"
-        );
-        queue(&holding, &[2; 10]);
-        holding.pipe().ends.set(true);
-        assert!(holding.read_to_peer_end(), "read to the peer's end");
-        assert_eq!(
-            pool.in_use(),
-            1,
-            "the buffer that holds the part stays the link's"
-        );
+    fn a_closing_link_reads_its_peer_a_bounded_number_of_times_a_turn() {
+        let link = link();
+        for _ in 0..=CLOSE_READS_PER_TURN {
+            queue(&link, &[4]);
+        }
+        link.pipe().ends.set(true);
+        assert!(!link.read_to_peer_end(), "the turn's reads ran out");
+        assert_eq!(link.pipe().pieces.borrow().len(), 1, "one piece left");
+        assert!(link.read_to_peer_end(), "the next turn reads to the end");
     }
 
-    /// A closing link whose reads are posted into its buffer reads its peer through its receive,
-    /// which takes what completed and posts the next read, never a read in the call under a posted
-    /// one. Turned red by a close that reads such a stream in the call
-    /// (`StreamFlow::read_to_peer_end`), into a room other than the one its read is posted into.
+    /// A closing link whose reads are posted into its buffer reads its peer in the call, as it
+    /// reads such a stream into a pool's buffer, and the read posted into its buffer stands as it
+    /// was. Turned red by a close that takes or posts a read into the buffer
+    /// (`StreamFlow::read_to_peer_end`).
     #[cfg(feature = "posted-reads")]
     #[test]
-    fn a_closing_link_whose_reads_are_posted_reads_its_peer_through_its_receive() {
+    fn a_closing_link_whose_reads_are_posted_reads_its_peer_in_the_call() {
         let link = posting();
+        assert_eq!(posting_received(&link), None, "CONTROL: nothing arrived");
+        assert_eq!(link.held::<Posting>().posted_read(), PostedRead::Pending);
         link.held::<Posting>()
             .arriving
             .borrow_mut()
@@ -5280,16 +5213,13 @@ mod tests {
             link.held::<Posting>().arriving.borrow().is_empty(),
             "all the peer sent was read"
         );
+        assert!(link.held::<Posting>().in_call.get() > 0, "read in the call");
         assert_eq!(
-            link.held::<Posting>().posted_read(),
-            PostedRead::Pending,
-            "the next read posted"
+            link.held::<Posting>().posts.get(),
+            1,
+            "no read posted beside the one that stands"
         );
-        assert_eq!(
-            link.held::<Posting>().in_call.get(),
-            0,
-            "no read in the call"
-        );
+        assert_eq!(link.held::<Posting>().posted_read(), PostedRead::Pending);
     }
 
     /// A link that reads into a pool of receive buffers its session's links share.
