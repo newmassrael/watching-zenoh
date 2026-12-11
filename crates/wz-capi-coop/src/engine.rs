@@ -20608,8 +20608,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What a refused declaration hands back, the program's callback among it, and the row of
         // one that failed whole once made: let go of after the lock.
         let mut refused = None;
-        // An entity's order the tables refused, as the door made it: let go of after the lock.
-        let mut returned = None;
+        // An entity's order, in the place the tables take it from for its row's write alone: one
+        // they refused is left there as the door made it, let go of after the lock.
+        let mut order_place = None;
         // A token's key the ABI named it by, which the token's row does not keep: held to the end
         // of the call, past the lock, as what a key keeps may re-enter the session as it goes.
         #[cfg(feature = "liveliness")]
@@ -20725,7 +20726,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 );
                 // What the tables write as the row beside its key. An entity's order goes as the door
                 // made it: its row's callback is made of it by `make` where the tables write the row,
-                // and a refusal puts it back in `returned` whole, nothing made.
+                // and a refusal leaves it in `order_place` whole, nothing made.
                 let entity = match order {
                     RowOrder::Entity { ask } => {
                         // One an aggregate includes is told to no peer: the aggregate's row is.
@@ -20737,7 +20738,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             }
                             _ => ask,
                         };
-                        RowAsk::Listener(ask)
+                        order_place = Some(ask);
+                        RowAsk::Listener(&mut order_place)
                     }
                     // A full table, a plane at its own bound (a publisher's MAX_PUBLISHERS, a
                     // querier's MAX_QUERIERS, in the one table lent for both), a key the session
@@ -20822,7 +20824,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // tables' one declaration. Refused at either, what the step took is given back
                 // there and what the order handed is let go of after the lock.
                 let declared = match key_step(core, |tables, usable| {
-                    tables.declare(&ask, entity, make, &mut stepped, &mut returned, usable)
+                    tables.declare(&ask, entity, make, &mut stepped, usable)
                 }) {
                     Ok(declared) => declared,
                     // What the give-back let go of last, and a retired declaration a full table
@@ -20943,7 +20945,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
         );
         drop(unmade);
-        drop(returned);
+        drop(order_place);
         drop(refused);
         let (declared, refused_at_write) = match declared {
             Some((Ok(declared), refused_at_write)) => (declared, refused_at_write),

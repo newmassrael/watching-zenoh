@@ -13056,7 +13056,7 @@ type OrderOf<F> = EntityCallback<
     <F as RowCallbacks>::Queryable,
 >;
 
-/// A declaration refused: why, the retractions it answers, and the order it handed back.
+/// A declaration refused: why, the retractions it answers, and the order left in its place.
 struct StepRefused<F: RowCallbacks> {
     at: own_key::RefusedAt,
     gone: [Option<KeyexprGone>; 4],
@@ -13072,22 +13072,36 @@ impl<F: RowCallbacks> fmt::Debug for StepRefused<F> {
     }
 }
 
+/// What a declaration in the tables' tests writes beside its key: an entity's order, which the
+/// helper keeps in its own place, or a write filter.
+enum Entity<'k, 's, F: RowCallbacks> {
+    Listener(ListenerAsk<OrderOf<F>>),
+    Filter(own_key::RowAsk<'k, 's, OrderOf<F>>),
+}
+
 /// The one declaration of `entity` as `ask` names it, under every id, its row's callback made
 /// of its order as the order states it.
 fn declare_in<'k, F: RowCallbacks, P: Storage>(
     tables: &mut SessionTables<F, P>,
     ask: own_key::NameAsk<'k>,
-    entity: own_key::RowAsk<'k, OrderOf<F>>,
+    entity: Entity<'k, '_, F>,
 ) -> Result<StepMade, StepRefused<F>> {
     let mut named = own_key::KeyNamed::default();
     let mut back = None;
+    let entity = match entity {
+        Entity::Listener(order) => {
+            back = Some(order);
+            own_key::RowAsk::Listener(&mut back)
+        }
+        Entity::Filter(filter) => filter,
+    };
     let make = |order: OrderOf<F>| {
         order
             .into_listener(|()| <F::LivelinessPresence as Presence>::uncalled().ok_or(()))
             .ok()
             .expect("a kind the tables keep")
     };
-    match tables.declare(&ask, entity, make, &mut named, &mut back, |_| true) {
+    match tables.declare(&ask, entity, make, &mut named, |_| true) {
         Ok(row) => Ok(StepMade { row, named }),
         Err(refused) => Err(StepRefused {
             at: refused.at,
@@ -13244,8 +13258,7 @@ fn a_declaration_takes_its_key_and_row_in_one_step() {
         numbered: false,
         retract: RetractAs::Named,
     };
-    let subscriber =
-        |callback| own_key::RowAsk::Listener(ListenerAsk::subscriber(Locality::Any, callback));
+    let subscriber = |callback| Entity::Listener(ListenerAsk::subscriber(Locality::Any, callback));
     tables.limit_to(&TableRows {
         subscribers: 0,
         ..rows()
@@ -13292,6 +13305,70 @@ fn a_declaration_takes_its_key_and_row_in_one_step() {
     assert!(made.named.handed && made.named.made);
 }
 
+/// A declaration on a key the caller named moves the caller's declaration to the wire with its
+/// first entity once the entity's row stands, and a refused row leaves it `Local`, untold.
+/// Turned red by a declaration told before its row's write and left told by a refusal, or one
+/// the first entity on it does not tell (`SessionTables::declare`).
+#[test]
+fn a_callers_declaration_goes_to_the_wire_once_its_first_row_stands() {
+    use crate::link_restriction::RowLinks;
+    use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
+    use crate::session_tables::own_key::{NameAsk, OwnKey, RetractAs};
+    let mut tables = of_build::<Calls>();
+    tables.rule_keyexprs(
+        DeclaredKeyAnnounce::AtFirstEntity,
+        DeclaredKeyRetire::AtUndeclare,
+        RedeclaredKeyAnnounce::Once,
+    );
+    let held = tables
+        .declare_own("demo/g", RowLinks::ANY, |_| true)
+        .expect("a key with room");
+    assert_eq!(
+        held.tell, None,
+        "CONTROL: held local until its first entity"
+    );
+    let handle = held.declared.handle;
+    let stage =
+        |tables: &SessionTables<Calls, _>| tables.keyexprs().get(handle).expect("its row").stage();
+    let ask = NameAsk {
+        key: "demo/g",
+        own: OwnKey::Given { retraction: None },
+        given: KeyexprRef {
+            id: held.declared.id,
+            row: Some(handle),
+        },
+        given_own: KeyexprRef::default(),
+        given_hands: false,
+        announced: false,
+        links: RowLinks::ANY,
+        restricted: false,
+        gate: None,
+        numbered: false,
+        retract: RetractAs::Named,
+    };
+    let subscriber = |callback| Entity::Listener(ListenerAsk::subscriber(Locality::Any, callback));
+    tables.limit_to(&TableRows {
+        subscribers: 0,
+        ..rows()
+    });
+    declare_in(&mut tables, ask, subscriber(5))
+        .map(|_| ())
+        .expect_err("the row refused");
+    assert_eq!(
+        stage(&tables),
+        KeyexprStage::Local,
+        "a refused row tells nothing"
+    );
+
+    tables.limit_to(&TableRows {
+        subscribers: 1,
+        ..rows()
+    });
+    let made = declare_in(&mut tables, ask, subscriber(6)).expect("a row with room");
+    assert_eq!(made.named.tell, [None, Some(handle), None]);
+    assert_eq!(stage(&tables), KeyexprStage::OnWire);
+}
+
 /// A write filter whose own declaration names its key asks its Interest by that declaration,
 /// the rest of its key past it; one on a key the caller named asks as it was asked, its row
 /// named by the caller's declaration. The session's rules say whether it asks at all and whether
@@ -13304,12 +13381,14 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
     use crate::link_restriction::RowLinks;
     use crate::session_tables::own_key::{NameAsk, OwnKey, RetractAs};
     let mut tables = of_build::<Calls>();
-    let filter = |ask| own_key::RowAsk::WriteFilter {
-        plane: Plane::Subscribers,
-        count_local: false,
-        count_peers: true,
-        ask,
-        schema: None,
+    let filter = |ask| {
+        Entity::Filter(own_key::RowAsk::WriteFilter {
+            plane: Plane::Subscribers,
+            count_local: false,
+            count_peers: true,
+            ask,
+            schema: None,
+        })
     };
     let ask = |key, own, given| NameAsk {
         key,
@@ -13380,12 +13459,14 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
         own_subscribers: true,
         ..DeclareRules::default()
     });
-    let counting = |count_local| own_key::RowAsk::WriteFilter {
-        plane: Plane::Subscribers,
-        count_local,
-        count_peers: true,
-        ask: Some(InterestName::whole("demo/f/c")),
-        schema: None,
+    let counting = |count_local| {
+        Entity::Filter(own_key::RowAsk::WriteFilter {
+            plane: Plane::Subscribers,
+            count_local,
+            count_peers: true,
+            ask: Some(InterestName::whole("demo/f/c")),
+            schema: None,
+        })
     };
     let given = || ask("demo/f/c", OwnKey::Given { retraction: None }, given);
     let made = declare_in(&mut tables, given(), counting(true)).expect("a third filter with room");
