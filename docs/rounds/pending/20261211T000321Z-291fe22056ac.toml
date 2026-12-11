@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Give a stream link's read and write one poll each.
+'''
+changes = '''
+- docs(size): Take the open from its plan on the sizeedge2 lane.
+- refactor(runtime-coop): Begin a dial in one body over its plan.
+- refactor(runtime-coop): Hand an opening link its buffers whole.
+'''
+verification = '''
+- 57 wz-runtime-coop tests pass and clippy of both runtimes is clean.
+'''
+carry = '''
+- The size reading of the step is in the queue.
+'''
