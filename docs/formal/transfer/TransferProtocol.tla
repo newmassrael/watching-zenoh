@@ -303,7 +303,8 @@ HearPiece(w) ==
             arr1 == arr0 \cup {w.i}
             from1 == from0 \cup {w.m}
             whole == arr1 = Idx
-        IN  /\ again' = again1
+        IN  \* an offer heard before the message was whole was of it; one after is another's
+            /\ again' = IF joins /\ whole THEN FALSE ELSE again1
             /\ renamed' = ren1
             /\ net' = net \ {w}
             /\ UNCHANGED <<pid, named, failed>>
@@ -331,13 +332,18 @@ HearEnd(w) ==
               /\ failed' = failed \cup {named}
               /\ net' = (net \ {w}) \cup {Reply(w, "end_answer", "notheld")}
               /\ UNCHANGED <<pid, named, arrived, again, renamed, from, endAsked, deliveries, mixed>>
-         [] Names(w) /\ pst = "Judging" ->
+         \* offered again since the message was whole: the end may be another message's under
+         \* the id, overtaking its first piece; asked again, a piece has said which by then
+         [] Names(w) /\ again /\ pst \in {"Judging", "Kept", "Returned"} ->
+              /\ net' = net \ {w}
+              /\ UNCHANGED receiver
+         [] Names(w) /\ ~again /\ pst = "Judging" ->
               \* answered once the program takes the message
               /\ endAsked' = TRUE
               /\ net' = net \ {w}
               /\ UNCHANGED <<pst, pid, named, arrived, again, renamed, from, deliveries, failed,
                              mixed>>
-         [] Names(w) /\ pst \in {"Kept", "Returned"} ->
+         [] Names(w) /\ ~again /\ pst \in {"Kept", "Returned"} ->
               /\ net' = (net \ {w}) \cup {Reply(w, "end_answer", "accepted")}
               /\ UNCHANGED receiver
          [] (Names(w) /\ pst \in {"Failed", "Lost"}) \/ RenamedOf(w) ->

@@ -8,8 +8,8 @@ place, as the machine `sources/session/transfer_receiving.scxml` and the host
 `transfer_endpoint/receiving.rs` keep it, and one receiver's part of a message being sent
 (`sources/session/transfer_peer.scxml`, the host `transfer_endpoint/sending.rs`).
 
-Status, 2026-12-11: the first run found `NotHeldIsNot` broken (below, Found); fixed, and to be
-run again. The states of the holding runs are recorded in `models.json` once the judge has run
+Status, 2026-12-11: the first two runs found `NotHeldIsNot` and `ReleasedIsHeld` broken (below,
+Found); fixed, and to be run again. The states of the holding runs are recorded in `models.json` once the judge has run
 them.
 
 ## Files
@@ -51,6 +51,11 @@ counting its own; and a receiver whose `linger_ms` is longer than twice the leas
 a failed transfer outlasts the quiet time of a sender made again, that sender's offers under the id
 going unanswered meanwhile as late ones.
 
+What it costs, and the model shows: an offer of a message that comes after all its pieces, at a
+place that holds the message, cannot be told from a sender made again offering another under the
+id. The place answers the message's end no more while it holds it, and its sender is told the
+end is unconfirmed.
+
 ## Each part has a configuration that fails without it
 
 | Part (constant) | What it keeps | Without it TLC is to find | Promise |
@@ -68,6 +73,7 @@ A counterexample the model finds is first written as a deterministic test of the
 | Property | What the model found | Test | Fix |
 |---|---|---|---|
 | `NotHeldIsNot` | an offer made again, its answer late; the end overtakes the pieces and finds one missing, the place fails and its sender is told `not_held`; the first piece then takes the failed transfer up again and the message is handed over | `a_piece_after_its_transfer_failed_takes_nothing_up_again`, `a_late_offer_of_a_failed_transfer_starts_nothing` | a place that remembers a failure takes nothing up again for a first piece or an offer under its id; a sender made again finds it free by its quiet time, a lingering place counting from its last word heard |
+| `ReleasedIsHeld` | a sender made again offers under the id while the program still holds the former's message, its quiet time being over; the place answers the offer taken, the end overtakes the first piece and is answered as the message held | `an_end_after_an_offer_again_of_a_message_held_waits_for_a_piece` | a place offered again since its message was whole answers no end until a piece says which message it is of; an offer heard before it was whole is of it |
 
 Not modelled: a sender that gives a transfer up of its own, several receivers of one message, a
 receiver with several places, a protocol with no offer, and the busy answer, which here is no
