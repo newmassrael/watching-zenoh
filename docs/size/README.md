@@ -12,7 +12,7 @@ Read at `f4a5cf0e13` on 2026-12-10, zenoh-pico `6a881c21dad1`.
 
 The image: wz 579,008 B against zenoh-pico 302,040 B (1.92); at 1.0 wz is 302,040 B, 276,968 B less.
 
-Over zenoh-pico in its losing cells: 335,743 B. The steps still to land that name this case estimate 26,120 to 63,800 B.
+Over zenoh-pico in its losing cells: 335,743 B. The steps still to land that name this case estimate 25,520 to 63,100 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -86,7 +86,7 @@ Over zenoh-pico in its losing cells: 335,743 B. The steps still to land that nam
 | transport | multicast | W | 5,580 | 7,378 | 0.76 | -1,798 | D2-left (branch), img-S2 (folded), group-final-drop (withdrawn), AX-3 (folded) |
 | driver | text | P | 1,555 | 3,751 | 0.41 | -2,196 | rem-P5 (branch), rem-E4 (branch), img-S10 (folded) |
 | sessions | liveliness | P | 2,142 | 4,400 | 0.49 | -2,258 | irb-R1 (branch), D3-left (folded) |
-| keyexpr | keyexpr | P | 9,722 | 14,439 | 0.67 | -4,717 | kx-C1 (branch), kx-M1 (not-started) |
+| keyexpr | keyexpr | P | 9,722 | 14,439 | 0.67 | -4,717 | kx-C1 (branch), kx-M1 (branch), kx-M2 (not-started) |
 | language | language | P | 23,841 | 64,770 | 0.37 | -40,929 | - |
 
 ## pico-client-coop-nostd
@@ -95,7 +95,7 @@ Read at `f4a5cf0e13` on 2026-12-10, zenoh-pico `6a881c21dad1`.
 
 The image: wz 206,611 B against zenoh-pico 172,021 B (1.20); at 1.0 wz is 172,021 B, 34,590 B less.
 
-Over zenoh-pico in its losing cells: 91,698 B. The steps still to land that name this case estimate 21,340 to 53,340 B.
+Over zenoh-pico in its losing cells: 91,698 B. The steps still to land that name this case estimate 20,740 to 52,640 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -158,7 +158,7 @@ Over zenoh-pico in its losing cells: 91,698 B. The steps still to land that name
 | driver | platform | P | 2,048 | 3,530 | 0.58 | -1,482 | drv-F2 (withdrawn), irb-R1 (branch), D6-left (not-started), img-S6 (folded) |
 | driver | text | P | 1,230 | 3,751 | 0.33 | -2,521 | rem-P5 (branch), rem-E4 (branch), img-S10 (folded) |
 | sessions | interest-replay | P | 2,860 | 5,824 | 0.49 | -2,964 | rem-P6 (not-started), S2-0 (branch), S2-2 (branch), S2-4 (branch), D4-left (not-started), img-S4 (folded) |
-| keyexpr | keyexpr | P | 9,149 | 13,490 | 0.68 | -4,341 | kx-C1 (branch), kx-M1 (not-started) |
+| keyexpr | keyexpr | P | 9,149 | 13,490 | 0.68 | -4,341 | kx-C1 (branch), kx-M1 (branch), kx-M2 (not-started) |
 | codec | codec | P | 31,029 | 35,440 | 0.88 | -4,411 | D7-G1a (landed), D7-G1c (landed), D7-G1b (landed), D7-R1 (landed), codec-C6 (branch), D7-G2 (withdrawn), D7-G3 (landed), D7-R2 (folded), img-S8 (folded) |
 | language | language | P | 8,903 | 45,028 | 0.20 | -36,125 | - |
 
@@ -168,7 +168,7 @@ Read at `f4a5cf0e13` on 2026-12-10, zenoh-pico `6a881c21dad1`.
 
 The image: wz 211,323 B against zenoh-pico 172,021 B (1.23); at 1.0 wz is 172,021 B, 39,302 B less.
 
-Over zenoh-pico in its losing cells: 98,226 B. The steps still to land that name this case estimate 18,350 to 46,810 B.
+Over zenoh-pico in its losing cells: 98,226 B. The steps still to land that name this case estimate 17,750 to 46,110 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -231,7 +231,7 @@ Over zenoh-pico in its losing cells: 98,226 B. The steps still to land that name
 | driver | platform | P | 2,126 | 3,530 | 0.60 | -1,404 | drv-F2 (withdrawn), irb-R1 (branch), D6-left (not-started), img-S6 (folded) |
 | driver | text | P | 1,222 | 3,751 | 0.33 | -2,529 | rem-P5 (branch), rem-E4 (branch), img-S10 (folded) |
 | sessions | interest-replay | P | 2,629 | 5,824 | 0.45 | -3,195 | rem-P6 (not-started), S2-0 (branch), S2-2 (branch), S2-4 (branch), D4-left (not-started), img-S4 (folded) |
-| keyexpr | keyexpr | P | 9,139 | 13,490 | 0.68 | -4,351 | kx-C1 (branch), kx-M1 (not-started) |
+| keyexpr | keyexpr | P | 9,139 | 13,490 | 0.68 | -4,351 | kx-C1 (branch), kx-M1 (branch), kx-M2 (not-started) |
 | codec | codec | P | 31,025 | 35,440 | 0.88 | -4,415 | img-S8 (folded) |
 | language | language | P | 7,156 | 45,028 | 0.16 | -37,872 | - |
 
@@ -241,7 +241,7 @@ Read at `f4a5cf0e13` on 2026-12-10, zenoh-pico `6a881c21dad1`.
 
 The image: wz 260,364 B against zenoh-pico 180,663 B (1.44); at 1.0 wz is 180,663 B, 79,701 B less.
 
-Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that name this case estimate 18,650 to 50,560 B.
+Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that name this case estimate 18,050 to 49,860 B.
 
 | area | family | kind | wz | pico | ratio | over | steps |
 |---|---|---|---:|---:|---:|---:|---|
@@ -307,7 +307,7 @@ Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that nam
 | driver | text | P | 1,434 | 3,751 | 0.38 | -2,317 | rem-P5 (branch), rem-E4 (branch), img-S10 (folded) |
 | codec | codec | P | 33,174 | 35,547 | 0.93 | -2,373 | img-S8 (folded) |
 | sessions | interest-replay | P | 3,004 | 5,824 | 0.52 | -2,820 | rem-P6 (not-started), S2-0 (branch), S2-2 (branch), S2-4 (branch), D4-left (not-started), img-S4 (folded) |
-| keyexpr | keyexpr | P | 9,149 | 13,490 | 0.68 | -4,341 | kx-C1 (branch), kx-M1 (not-started) |
+| keyexpr | keyexpr | P | 9,149 | 13,490 | 0.68 | -4,341 | kx-C1 (branch), kx-M1 (branch), kx-M2 (not-started) |
 | language | language | P | 11,797 | 46,674 | 0.25 | -34,877 | - |
 
 ## Steps
@@ -375,6 +375,7 @@ Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that nam
 | img-S12: build policy: a level for each image in one table, both sides built at it | branch `s12-level-1211` |  | * | - | pico-client-coop-nostd=-9452, pico-api-coop-nostd=-64572 | [readings/whole-image-2026-12-02.md 6](readings/whole-image-2026-12-02.md) | s12-level |
 | irb-R1: one unit for the driver's waits, the one conversion at the call that waits | branch `sz-dleft-1210` | tasks, read-turn, platform, liveliness, query | * | 0 to 1,682 | - | [readings/inlined-runtime-bytes.md 6](readings/inlined-runtime-bytes.md) | sz-dleft-1210 |
 | kx-C1: a key's canonical form judged and written in one pass over its bytes | branch `kxsize-1210` | keyexpr | pico-api-coop-nostd, pico-client-coop-nostd, pico-client-coop-nostd-on-use, pico-peer-coop | 900 to 1,600 | - | [steps/keyexpr-one-pass.md 3](steps/keyexpr-one-pass.md) | kxsize |
+| kx-M1: the three relations over one chunk programme and one chunk comparator | branch `kxsize-1210` | keyexpr | pico-api-coop-nostd, pico-client-coop-nostd, pico-client-coop-nostd-on-use, pico-peer-coop | 300 to 900 | - | [steps/keyexpr-one-pass.md 4](steps/keyexpr-one-pass.md) | kxsize |
 | ltx-S5: the session's contract named for the ring, the slot lend deleted | branch `sized-ring-1211` | publish-tx, links | * | - | - | [docs/design/link-tx-ring.md 4.1](../design/link-tx-ring.md) | sized-gap2-1211 |
 | rem-E1: an established link's limits and shapes settled from one batch | branch `sessionsback-est-1211` | open-close | * | 250 to 350 | - | [docs/design/sessions-remainder.md 5](../design/sessions-remainder.md) | sessionsback |
 | rem-E2: a link's kind asked of it alone, not read out of its whole subject | branch `sessionsback-kind-1211` | open-close | * | 900 to 1,050 | pico-client-coop-nostd=-1069, pico-api-coop-nostd=-1095 | [docs/design/sessions-remainder.md 5](../design/sessions-remainder.md) | sessionsback |
@@ -401,7 +402,7 @@ Over zenoh-pico in its losing cells: 132,707 B. The steps still to land that nam
 | codec-C8: the network message a peek-byte variant of the record's bodies | not-started | codec | pico-api-coop-nostd | 0 to 700 | - | [steps/codec-parity.md 11.4](steps/codec-parity.md) | sz-codec-1210 |
 | heap-T5: the static block of the sessions the program opens (RAM) | not-started |  | * | - | - | [steps/mcu-heap-over-pico.md 4](steps/mcu-heap-over-pico.md) | mcuram |
 | irb-R2: a refusal crosses a layer as the code the door answers | not-started | open-close, declare, residue, payload, admin | * | 0 to 3,815 | - | [readings/inlined-runtime-bytes.md 6](readings/inlined-runtime-bytes.md) | sz-dleft-1210 |
-| kx-M1: the three relations over one chunk programme and one chunk comparator | not-started | keyexpr | pico-api-coop-nostd, pico-client-coop-nostd, pico-client-coop-nostd-on-use, pico-peer-coop | 900 to 1,600 | - | [steps/keyexpr-one-pass.md 4](steps/keyexpr-one-pass.md) | kxsize |
+| kx-M2: one linear matcher without a chunk bound in place of the walk and the programme | not-started | keyexpr | pico-api-coop-nostd, pico-client-coop-nostd, pico-client-coop-nostd-on-use, pico-peer-coop | - | - | [steps/keyexpr-one-pass.md 4.6](steps/keyexpr-one-pass.md) | kxsize |
 | ltx-S5r: the ring's contract renamed and the slot lend's selector folded | not-started | publish-tx, links | * | - | - | [docs/design/link-tx-ring.md 4.1](../design/link-tx-ring.md) | sized-gap2-1211 |
 | pp-F5: the look and the wait of many faces | not-started | read-turn | pico-peer-coop | 0 to 3,000 | - | [steps/peer-proportion.md 9.8](steps/peer-proportion.md) | sz-get |
 | rem-P3: the send place the link's ring: one record of the open batch | not-started | publish-tx, links | * | 2,000 to 3,000 | - | [docs/design/sessions-remainder.md 4](../design/sessions-remainder.md) | sized-gap2-1211 |
