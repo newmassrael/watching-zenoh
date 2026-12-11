@@ -211,6 +211,16 @@ def rates(lines: list[str]) -> list[float]:
     return [r for r in found if r > 0]
 
 
+def rtt_median(rtts: list[float]) -> float:
+    """The median round trip of a run in microseconds. The examples print whole microseconds, and two
+    engines whose round trips are a few percent apart then print the same one, so the median of whole
+    numbers is read inside the microsecond it falls in: as far through it as the runs that printed it
+    are, taken as spread evenly over it (`statistics.median_grouped`)."""
+    if all(rtt.is_integer() for rtt in rtts):
+        return statistics.median_grouped(rtts, interval=1)
+    return statistics.median(rtts)
+
+
 def shortfall(before: list[float], window: list[float], published: list[float]) -> str:
     """Why a throughput window holds fewer than MIN_REPORTS rates of the subscriber, from its rates
     before the window and in it and the publisher's own rates in it. zenoh-pico's z_pub_thr prints its
@@ -469,7 +479,7 @@ class Boot:
             rtts = [float(m.group(1)) for m in map(reader, ping.text().splitlines()) if m]
             if len(rtts) != args.pings:
                 raise Lost(f"z_ping printed {len(rtts)} round trips of {args.pings}")
-            return {"rtt_us": statistics.median(rtts), "rss_kib_rtt": ping.rss_kib() + pong.rss_kib()}, [ping, pong]
+            return {"rtt_us": rtt_median(rtts), "rss_kib_rtt": ping.rss_kib() + pong.rss_kib()}, [ping, pong]
 
         return self.timed(body)
 
@@ -862,6 +872,12 @@ def cmd_selftest() -> int:
                or n in ("rtt", "pubsub", "heap_pubsub", "query", "heap_query") for n, _ in full + engines))
     expect("a throughput program's rates are its positive bare numbers, with or without msg/s",
            rates(["3965575.130", "0.000", "Received 5 msg/s", "12 msg/s", "Stats being dropped"]) == [3965575.13, 12.0])
+    expect("two runs of whole microseconds that share a median are told apart inside it",
+           round(rtt_median([26.0, 26.0, 26.0, 27.0]), 3) == 26.167
+           and round(rtt_median([26.0, 27.0, 27.0, 27.0]), 3) == 26.833
+           and statistics.median([25.0, 26.0, 26.0, 26.0]) == statistics.median([26.0, 26.0, 26.0, 27.0])
+           and rtt_median([25.0, 26.0, 26.0, 26.0]) < rtt_median([26.0, 26.0, 26.0, 27.0]))
+    expect("round trips printed in fractions are read as they are", rtt_median([26.25, 26.5, 27.75]) == 26.5)
     flood = [1.5e7] * 100
     expect("a subscriber that reported and went silent while its publisher reported is a link that stopped",
            "stopped receiving while the publisher went on putting" in shortfall([3.9e6] * 4, [], flood))
