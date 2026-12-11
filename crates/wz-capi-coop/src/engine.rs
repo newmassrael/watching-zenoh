@@ -21350,18 +21350,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         return Err(step_refusal(at));
                     }
                 };
-                // Each group a write filter asks names its key as its own declaration does.
-                #[cfg(feature = "group")]
-                if let (OwnKey::Own { rest, .. }, false, Some(LinkKey::Made(wire))) =
-                    (naming.own, naming.announced, filter_wire.as_mut())
-                {
-                    *wire = wz_capi_port::OwnDeclaration::named(
-                        stepped.own.unwrap_or_default(),
-                        rest,
-                        stepped.handed,
-                    )
-                    .wire();
-                }
                 let row = declared.row;
                 // The key as the tables read it off the row they put it in: its text is the row's own,
                 // which does not move while the row stands.
@@ -21376,14 +21364,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // that asks right after it hears the announcement finds it held.
                 // A write filter asks each group for its members' declarations by the id it spent,
                 // as the tokio engine's group is asked (`asks_for_filters`).
+                // Each names the key as the filter's Interest does, by its own declaration where
+                // the step made one ([`NameAsk::interest_name`]).
                 #[cfg(feature = "group")]
                 let ask = filter_plane
                     .zip(filter_wire.as_deref())
-                    .map(|(plane, wire)| group::FilterAsk {
-                        id: u64::from(declared.id),
-                        plane: plane_of(plane),
-                        keyexpr,
-                        names: wire.names_in(keyexpr),
+                    .map(|(plane, wire)| {
+                        let (mapping_id, suffix) = wire.names_in(keyexpr);
+                        let name = ask.interest_name(
+                            &stepped,
+                            InterestName {
+                                mapping_id,
+                                suffix,
+                                aggregate: false,
+                            },
+                        );
+                        group::FilterAsk {
+                            id: u64::from(declared.id),
+                            plane: plane_of(plane),
+                            keyexpr,
+                            names: (name.mapping_id, name.suffix),
+                        }
                     });
                 #[cfg(not(feature = "group"))]
                 let ask = None;

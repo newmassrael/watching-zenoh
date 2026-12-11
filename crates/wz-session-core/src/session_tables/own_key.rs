@@ -178,7 +178,7 @@ impl<'k> NameAsk<'k> {
     /// How a write filter's Interest names its key: by the entity's own declaration where that
     /// names the key on the wire, with the rest past it, the whole key where it covers none;
     /// as `name` says otherwise.
-    fn interest_name(&self, named: &KeyNamed, name: InterestName<'k>) -> InterestName<'k> {
+    pub fn interest_name(&self, named: &KeyNamed, name: InterestName<'k>) -> InterestName<'k> {
         match self.naming.own {
             OwnKey::Own { rest, .. } if !self.naming.announced => {
                 let (mapping_id, suffix) = match named.own {
