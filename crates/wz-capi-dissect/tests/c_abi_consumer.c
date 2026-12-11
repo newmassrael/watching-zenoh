@@ -66,6 +66,28 @@ static unsigned short fold(unsigned long sum) {
     return (unsigned short)((~sum) & 0xFFFF);
 }
 
+/* The bytes of the CBOR unsigned integer whose first byte is `head`, that byte
+ * included, or 0 for a first byte that does not open one. */
+static size_t cbor_uint_width(unsigned char head) {
+    unsigned char info = (unsigned char)(head & 0x1f);
+    if ((head >> 5) != 0) {
+        return 0;
+    }
+    if (info < 24) {
+        return 1;
+    }
+    if (info == 24) {
+        return 2;
+    }
+    if (info == 25) {
+        return 3;
+    }
+    if (info == 26) {
+        return 5;
+    }
+    return info == 27 ? 9 : 0;
+}
+
 /* The Ethernet + IPv4 head both builders share. `proto` is 17 or 6, `paylen`
  * is what follows the IP header. Returns the offset of the transport header. */
 static size_t ipv4_head(unsigned char *out, unsigned char proto, size_t paylen) {
@@ -2117,8 +2139,10 @@ static int check_follow_door(void) {
             rc = wz_dissect_live_row_facts_since_flagged(NULL, NULL, 0, "", 0, 0, 0, NULL, 0,
                                                          &flagged_needed);
             CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null handle flagged rc=%d", rc);
-            /* (ABI 70) Numbered keys: the document at row-facts revision 40,
-             * named in text, whose last member is the key table. */
+            /* (ABI 70) Numbered keys: the document named in text, at the
+             * revision the text-key document in `big` states, whose last member
+             * is the key table. The header promises only that the two
+             * revisions agree, so the number is read, not written here. */
             rc = wz_dissect_live_row_facts_since_flagged(
                 h, NULL, 0, "", 0, 0,
                 WZ_DISSECT_ROW_FACTS_CHANGED_HEADS | WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS,
@@ -2127,13 +2151,26 @@ static int check_follow_door(void) {
                   "row_facts_since_flagged with numbered keys rc=%d needed=%zu", rc,
                   flagged_needed);
             {
-                static const unsigned char revision[] = {0x68, 'r', 'e', 'v', 'i', 's',
-                                                         'i',  'o', 'n', 0x18, 40};
+                static const unsigned char revision[] = {0x68, 'r', 'e', 'v', 'i',
+                                                         's',  'i', 'o', 'n'};
                 static const unsigned char table[] = {0x64, 'k', 'e', 'y', 's'};
-                int at_40 = 0, keyed = 0;
-                for (size_t i = 0; i + sizeof revision <= flagged_needed; i++) {
-                    if (memcmp(flagged + i, revision, sizeof revision) == 0) {
-                        at_40 = 1;
+                unsigned char stated[sizeof revision + 9];
+                size_t stated_len = 0;
+                int same_revision = 0, keyed = 0;
+                for (size_t i = 0; i + sizeof revision < needed; i++) {
+                    if (memcmp(big + i, revision, sizeof revision) == 0) {
+                        size_t width = cbor_uint_width(big[i + sizeof revision]);
+                        if (width != 0 && i + sizeof revision + width <= needed) {
+                            stated_len = sizeof revision + width;
+                            memcpy(stated, big + i, stated_len);
+                        }
+                        break;
+                    }
+                }
+                CHECK(stated_len != 0, "the text-key document states no revision");
+                for (size_t i = 0; i + stated_len <= flagged_needed; i++) {
+                    if (memcmp(flagged + i, stated, stated_len) == 0) {
+                        same_revision = 1;
                         break;
                     }
                 }
@@ -2143,8 +2180,9 @@ static int check_follow_door(void) {
                         break;
                     }
                 }
-                CHECK(at_40 && keyed, "numbered keys: revision 40 %d, a key table %d", at_40,
-                      keyed);
+                CHECK(same_revision && keyed,
+                      "numbered keys: the text-key document's revision %d, a key table %d",
+                      same_revision, keyed);
             }
         }
     }
