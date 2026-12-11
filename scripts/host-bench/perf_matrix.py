@@ -1779,7 +1779,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             log.flush()
             shown = cell.get("why") or ", ".join(
                 f"{k} {v:.4g}" for k, v in sorted(numbers(cell["figures"]).items())
-                if k in ("rtt_p50_us", "rtt_p99_us", "msgs_per_s", "cpu_ns_per_msg"))
+                if k in ("rtt_p50_us", "rtt_p99_us", "msgs_per_s", "cpu_ns_per_msg", "cpu_ns_per_msg_sub"))
             print(f"  {'again ' if again else ''}r{rep} {arm} {transport} batching={batching} {workload} {size} B: "
                   f"{cell['status']}: {shown}", flush=True)
             return cell
@@ -2486,11 +2486,12 @@ UNSTATED_STDLIB = "std"
 PRESETS = ("zenoh-pico",)
 PAIR_NAMES = {"P": "W/P", "X": "W/X"}
 #: The figures the gate holds, per workload: the round trip at its middle and its tail, the CPU the
-#: answering side spent per answer, the delivered rate and the CPU a delivered message cost both sides, and
-#: the peak resident set. ping's CPU is not held: it holds the probe's own spin while it waits, so it is the
-#: round trip again. The two sides of cpu_ns_per_msg are held as their sum.
+#: answering side spent per answer, the delivered rate, the CPU a delivered message cost both sides and the
+#: receiving side alone, and the peak resident set. ping's CPU is not held: it holds the probe's own spin while
+#: it waits, so it is the round trip again. The receiving side is held beside the sum because the sum lets a
+#: sender's lead hide a receive that costs several times the reference's.
 GATED = {"rtt": ("rtt_p50_us", "rtt_p99_us", "pong_cpu_ns_per_rtt", "rss_kib"),
-         "thr": ("msgs_per_s", "cpu_ns_per_msg", "rss_kib")}
+         "thr": ("msgs_per_s", "cpu_ns_per_msg", "cpu_ns_per_msg_sub", "rss_kib")}
 #: The measured repetitions each arm needs before a cell has an interval.
 MIN_REPS = 3
 #: The tolerance a new table of W over X is written with; a table states its own.
@@ -4872,19 +4873,19 @@ def cmd_selftest() -> int:
            and parse_table(table(good), "W/P")[0] == good)
     expect("the default population of W over P holds tcp and multicast whatever arm W's build, of W over X udp "
            "too when arm W listens on udp/",
-           len(population("P", preset_absent)) == 2 * 2 * 3 * 7
+           len(population("P", preset_absent)) == 2 * 2 * 3 * 8
            and population("P", listening_absent) == population("P", preset_absent)
            == population("P", NOT_APPLICABLE)
-           and len(population("X", listening_absent)) == 3 * 2 * 3 * 7
-           and len(population("X", preset_absent)) == 2 * 2 * 3 * 7
+           and len(population("X", listening_absent)) == 3 * 2 * 3 * 8
+           and len(population("X", preset_absent)) == 2 * 2 * 3 * 8
            and all(key.split("/")[0] in ("tcp", "multicast") for key in population("P", preset_absent))
            and population("P", preset_absent) == sorted(population("P", preset_absent), key=key_order))
     expect("a path in a checkout is inside it, a path beside it is not",
            inside(ROOT / "deploy" / "x.json", [ROOT.resolve()])
            and not inside(ROOT.parent / "elsewhere.json", [ROOT.resolve()]))
 
-    thr = {"msgs_per_s": 200.0, "cpu_ns_per_msg": 1000.0, "rss_kib": 4000}
-    slow = {"msgs_per_s": 100.0, "cpu_ns_per_msg": 3000.0, "rss_kib": 8000}
+    thr = {"msgs_per_s": 200.0, "cpu_ns_per_msg": 1000.0, "cpu_ns_per_msg_sub": 500.0, "rss_kib": 4000}
+    slow = {"msgs_per_s": 100.0, "cpu_ns_per_msg": 3000.0, "cpu_ns_per_msg_sub": 1500.0, "rss_kib": 8000}
     run_cells = ([gcell("W", r, dict(thr, msgs_per_s=thr["msgs_per_s"] + r), workload="thr") for r in (1, 2, 3)]
                  + [gcell("P", r, dict(slow, msgs_per_s=slow["msgs_per_s"] + r), workload="thr") for r in (1, 2, 3)])
     keys = [row_key("tcp", False, "thr", 8, m) for m in GATED["thr"]]
@@ -4965,7 +4966,7 @@ def cmd_selftest() -> int:
     no_reference = ([dict(c, transport="udp") for c in run_cells if c["arm"] == "W"]
                     + [dict(c, transport="udp", status="not-applicable", figures={}) for c in run_cells
                        if c["arm"] == "P"])
-    better = {"msgs_per_s": 400.0, "cpu_ns_per_msg": 500.0, "rss_kib": 2000}
+    better = {"msgs_per_s": 400.0, "cpu_ns_per_msg": 500.0, "cpu_ns_per_msg_sub": 250.0, "rss_kib": 2000}
     only_x = ([dict(c, transport="multicast") for c in run_cells]
               + [dict(gcell("X", r, dict(better, msgs_per_s=better["msgs_per_s"] + r), workload="thr"),
                       transport="multicast") for r in (1, 2, 3)])
