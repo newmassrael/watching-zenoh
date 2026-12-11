@@ -1,0 +1,952 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+use alloc::boxed::Box;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use super::*;
+use crate::transfer_protocol::TransferProtocol;
+
+/// Control messages on a key, pieces to each receiver in their turn, and a count of 16 ids.
+const ASKED: &str = r#"{"name":"asked","transfer":{
+    "layouts":{
+        "control":{"record":[
+            {"name":"op","bytes":1},{"name":"id","bytes":2},{"name":"by","bytes":2},
+            {"name":"for","bytes":2},{"name":"about","bytes":2},{"name":"bytes","bytes":4},
+            {"name":"word","bytes":1},{"name":"ms","bytes":2}]},
+        "chunk":{"record":[
+            {"name":"id","bytes":2},{"name":"at","bytes":2},{"name":"end","bytes":1}]}},
+    "channels":{
+        "control":{"layout":"control","classes":{
+            "offer":{"when":{"op":1},"roles":{"id":"id","sender":"by","receiver":"for",
+                "target":"about","total":"bytes","lease_ms":"ms"}},
+            "answer":{"when":{"op":2},"roles":{"id":"id","sender":"by","receiver":"for",
+                "result":"word","retry_ms":"ms"}},
+            "end":{"when":{"op":3},"roles":{"id":"id","sender":"by","receiver":"for",
+                "moved":"bytes"}},
+            "end_answer":{"when":{"op":4},"roles":{"id":"id","sender":"by","receiver":"for",
+                "result":"word","moved":"bytes"}},
+            "abort":{"when":{"op":5},"roles":{"id":"id","sender":"by","receiver":"for",
+                "reason":"word"}},
+            "abort_answer":{"when":{"op":6},"roles":{"id":"id","sender":"by",
+                "receiver":"for"}}}},
+        "pieces":{"layout":"chunk","to":"node","classes":{
+            "piece":{"roles":{"id":"id","index":"at","last":"end"}}}}},
+    "pieces":{"size":"first","order":"strict"},
+    "id":{"lsb":0,"width":4},
+    "results":{"accepted":1,"busy":2,"no_room":3},
+    "reasons":{"broken":7,"lease":8},
+    "target":{"keys":"keys-a"},
+    "total_max":1024}}"#;
+
+/// Pieces that say everything themselves, on a key.
+const TOLD: &str = r#"{"name":"told","transfer":{
+    "layouts":{"chunk":{"record":[
+        {"name":"id","bytes":2},{"name":"by","bytes":2},{"name":"at","bytes":2},
+        {"name":"bytes","bytes":2}]}},
+    "channels":{"pieces":{"layout":"chunk","classes":{
+        "piece":{"roles":{"id":"id","sender":"by","offset":"at","total":"bytes"}}}}},
+    "total_max":1024}}"#;
+
+/// A transfer at a time, whose messages state no id.
+const ALONE: &str = r#"{"name":"alone","transfer":{
+    "layouts":{
+        "control":{"record":[{"name":"op","bytes":1},{"name":"bytes","bytes":2}]},
+        "chunk":{"record":[{"name":"at","bytes":2}]}},
+    "channels":{
+        "control":{"layout":"control","classes":{
+            "offer":{"when":{"op":1},"roles":{"total":"bytes"}},
+            "answer":{"when":{"op":2},"roles":{"result":"bytes"}},
+            "end":{"when":{"op":3}},
+            "end_answer":{"when":{"op":4},"roles":{"result":"bytes"}}}},
+        "pieces":{"layout":"chunk","classes":{"piece":{"roles":{"offset":"at"}}}}},
+    "results":{"accepted":1,"busy":2},
+    "total_max":1024}}"#;
+
+fn plan(text: &str) -> TransferPlan<'static> {
+    Box::leak(Box::new(TransferProtocol::parse(text).expect("a protocol"))).plan()
+}
+
+/// An endpoint with `messages` to send at once and `places` of `place_bytes` to receive in.
+fn endpoint(
+    plan: TransferPlan<'static>,
+    options: Options,
+    messages: usize,
+    (places, place_bytes): (usize, usize),
+) -> Endpoint<'static, 'static> {
+    let storage = Storage {
+        messages: (0..messages).map(|_| None).collect::<Vec<_>>().leak(),
+        receivers: (0..messages * 4).map(|_| None).collect::<Vec<_>>().leak(),
+        places: (0..places).map(|_| None).collect::<Vec<_>>().leak(),
+        room: vec![0; places * place_bytes].leak(),
+        buffer: vec![0; 256].leak(),
+    };
+    Endpoint::new(plan, options, storage).expect("an endpoint")
+}
+
+fn options(me: u64) -> Options {
+    Options {
+        me,
+        piece_bytes: 10,
+        ..Options::default()
+    }
+}
+
+/// A message of `len` bytes, no two of which 251 apart or less are alike.
+fn whole(len: usize) -> &'static [u8] {
+    (0..len).map(|n| (n % 251) as u8).collect::<Vec<_>>().leak()
+}
+
+/// The node known by `number`.
+fn node(number: u64) -> Node {
+    Node::from(number) + 0x1000
+}
+
+fn receivers(numbers: &[u64]) -> Vec<Receiver> {
+    let receiver = |number: &u64| Receiver {
+        number: *number,
+        node: node(*number),
+    };
+    numbers.iter().map(receiver).collect()
+}
+
+/// A node of a net.
+struct Member {
+    number: u64,
+    endpoint: Endpoint<'static, 'static>,
+    /// What it says of the next offers; it takes the rest.
+    admissions: Vec<Admission>,
+    /// Whether it keeps what it receives until it is told to give it back.
+    keeps: bool,
+    events: Vec<Event>,
+    received: Vec<Vec<u8>>,
+}
+
+/// Nodes on one key expression, each put reaching the others at once.
+struct Net {
+    now: u64,
+    members: Vec<Member>,
+    /// How many puts of a class from a node are to be lost, and after how many more.
+    lost: Vec<(u64, Class, usize, usize)>,
+    /// The puts: who, what, and the id it states.
+    log: Vec<(u64, Class, u64)>,
+}
+
+impl Net {
+    fn new(endpoints: Vec<Endpoint<'static, 'static>>) -> Self {
+        let member = |endpoint: Endpoint<'static, 'static>| Member {
+            number: endpoint.options.me,
+            endpoint,
+            admissions: Vec::new(),
+            keeps: false,
+            events: Vec::new(),
+            received: Vec::new(),
+        };
+        Self {
+            now: 0,
+            members: endpoints.into_iter().map(member).collect(),
+            lost: Vec::new(),
+            log: Vec::new(),
+        }
+    }
+
+    /// A sender of `text`'s protocol, known by 1, and receivers known by 2 and on.
+    fn of(text: &str, receivers: u64) -> Self {
+        let plan = plan(text);
+        let sender = endpoint(plan, options(1), 2, (0, 0));
+        let takes = |number| endpoint(plan, options(number), 0, (1, 200));
+        let rest = (2..2 + receivers).map(takes);
+        Self::new(core::iter::once(sender).chain(rest).collect())
+    }
+
+    fn member(&mut self, number: u64) -> &mut Member {
+        let mut members = self.members.iter_mut();
+        members.find(|m| m.number == number).expect("a member")
+    }
+
+    fn send(&mut self, len: usize, to: &[u64]) -> u32 {
+        let sender = &mut self.members[0].endpoint;
+        sender.send(whole(len), 5, &receivers(to)).expect("sent")
+    }
+
+    /// Whether a put of `class` from `from` is lost.
+    fn loses(&mut self, from: u64, class: Class) -> bool {
+        for (who, what, after, count) in &mut self.lost {
+            if (*who, *what) != (from, class) || *count == 0 {
+                continue;
+            }
+            if *after > 0 {
+                *after -= 1;
+                continue;
+            }
+            *count -= 1;
+            return true;
+        }
+        false
+    }
+
+    /// Put one sample of the member at `at`, when it has one.
+    fn step(&mut self, at: usize) -> bool {
+        let Some(put) = self.members[at].endpoint.pending() else {
+            return false;
+        };
+        let (class, channel, to, bytes) = (put.class, put.channel, put.node, put.bytes.to_vec());
+        let to = to.filter(|_| put.to == To::Node);
+        self.members[at].endpoint.settle(Outcome::Sent, self.now);
+        let from = self.members[at].number;
+        let read = transfer_message::read(&self.members[at].endpoint.plan, channel, &bytes);
+        let id = read.expect("a message").role(Role::Id);
+        self.log.push((from, class, id.unwrap_or(0)));
+        if self.loses(from, class) {
+            return true;
+        }
+        for (n, member) in self.members.iter_mut().enumerate() {
+            if n == at || to.is_some_and(|to| to != node(member.number)) {
+                continue;
+            }
+            let admissions = &mut member.admissions;
+            let mut admit = |_: &Offer| match admissions.is_empty() {
+                true => Admission::Take,
+                false => admissions.remove(0),
+            };
+            let from = Some(node(from));
+            let read = member
+                .endpoint
+                .receive(channel, &bytes, from, self.now, &mut admit);
+            assert_eq!(read, Ok(()));
+        }
+        true
+    }
+
+    /// Ask every member what came of its messages.
+    fn listen(&mut self) {
+        for member in &mut self.members {
+            while let Some(event) = member.endpoint.next_event() {
+                if let Event::Received { place, .. } = event {
+                    let bytes = member.endpoint.whole(place).expect("a message");
+                    member.received.push(bytes.to_vec());
+                    if !member.keeps {
+                        assert!(member.endpoint.give_back(place, self.now));
+                    }
+                }
+                member.events.push(event);
+            }
+        }
+    }
+
+    /// Put everything there is to put now.
+    fn settle(&mut self) {
+        loop {
+            let puts = (0..self.members.len()).filter(|at| self.step(*at)).count();
+            self.listen();
+            if puts == 0 {
+                break;
+            }
+        }
+    }
+
+    /// Let `ms` go by.
+    fn run(&mut self, ms: u64) {
+        let end = self.now + ms;
+        self.settle();
+        loop {
+            let due = self.members.iter().filter_map(|m| m.endpoint.next_due_ms());
+            let Some(due) = due.min().filter(|due| *due <= end) else {
+                break;
+            };
+            self.now = self.now.max(due);
+            for member in &mut self.members {
+                member.endpoint.poll(self.now);
+            }
+            self.settle();
+        }
+        self.now = end;
+    }
+
+    /// The ids of the puts of `class`.
+    fn ids(&self, class: Class) -> Vec<u64> {
+        let of = |(_, what, id): &(u64, Class, u64)| (*what == class).then_some(*id);
+        self.log.iter().filter_map(of).collect()
+    }
+
+    /// How each receiver came out, by its number, and what it last said.
+    fn ends(&self) -> Vec<(u64, End, Option<u64>)> {
+        let end = |event: &Event| match event {
+            Event::ReceiverEnded {
+                receiver,
+                end,
+                result,
+                ..
+            } => Some((*receiver, *end, *result)),
+            _ => None,
+        };
+        self.members[0].events.iter().filter_map(end).collect()
+    }
+
+    fn is_over(&self) -> bool {
+        let last = self.members[0].events.last();
+        matches!(last, Some(Event::Over { .. }))
+    }
+
+    /// Why the messages `number` was receiving failed, and the reason said.
+    fn failures(&mut self, number: u64) -> Vec<(Failure, Option<u64>)> {
+        let failure = |event: &Event| match event {
+            Event::Failed { why, reason, .. } => Some((*why, *reason)),
+            _ => None,
+        };
+        self.member(number)
+            .events
+            .iter()
+            .filter_map(failure)
+            .collect()
+    }
+}
+
+#[test]
+fn a_message_reaches_each_of_its_receivers() {
+    let mut net = Net::of(ASKED, 2);
+    net.send(95, &[2, 3]);
+    net.settle();
+    assert_eq!(net.now, 0);
+    for number in [2, 3] {
+        assert_eq!(net.member(number).received, [whole(95)]);
+    }
+    let ok = Some(1);
+    assert_eq!(net.ends(), [(2, End::Released, ok), (3, End::Released, ok)]);
+    assert!(net.is_over());
+    let count = |class| net.ids(class).len();
+    assert_eq!(count(Class::Offer), 2);
+    assert_eq!(count(Class::Piece), 20);
+    assert_eq!(count(Class::End), 2);
+    assert_eq!(count(Class::Abort), 0);
+    let Some(Event::Received { offer, .. }) = net.members[1].events.first() else {
+        panic!("a message");
+    };
+    let wanted = Offer {
+        id: 1,
+        sender: Some(1),
+        target: Some(5),
+        total: Some(95),
+    };
+    assert_eq!(*offer, wanted);
+}
+
+#[test]
+fn one_piece_and_whole_pieces_are_messages_too() {
+    for len in [1, 9, 10, 11, 200] {
+        let mut net = Net::of(ASKED, 1);
+        net.send(len, &[2]);
+        net.settle();
+        assert_eq!(net.member(2).received, [whole(len)]);
+        assert_eq!(net.ids(Class::Piece).len(), len.div_ceil(10));
+        assert!(net.is_over());
+    }
+}
+
+/// While no receiver has taken the message, a busy one is asked again under the same id.
+#[test]
+fn a_busy_receiver_is_asked_again_in_the_same_transfer() {
+    let mut net = Net::of(ASKED, 1);
+    net.member(2).admissions = vec![Admission::Busy; 3];
+    net.send(30, &[2]);
+    net.run(50);
+    assert_eq!(net.ids(Class::Offer), [1]);
+    net.run(250);
+    assert_eq!(net.ids(Class::Offer), [1, 1, 1, 1], "every 100 ms");
+    assert_eq!(net.ends(), [(2, End::Released, Some(1))]);
+
+    let mut net = Net::of(ASKED, 1);
+    net.member(2).admissions = vec![Admission::Busy; 4];
+    net.send(30, &[2]);
+    net.run(10_000);
+    assert_eq!(
+        net.ids(Class::Offer),
+        [1, 1, 1, 1],
+        "the last of three retries"
+    );
+    assert_eq!(net.ends(), [(2, End::Refused, Some(2))]);
+    assert!(net.is_over());
+}
+
+/// The time a busy receiver asks for is kept to what the sender's program allows.
+#[test]
+fn a_busy_receivers_time_is_kept_within_bounds() {
+    for (asks, wanted) in [(0, 100), (250, 250), (60_000, 1000)] {
+        let mut net = Net::of(ASKED, 1);
+        net.member(2).admissions = vec![Admission::Busy];
+        net.member(2).endpoint.options.retry_min_ms = asks;
+        net.send(30, &[2]);
+        net.settle();
+        assert_eq!(net.members[0].endpoint.next_due_ms(), Some(wanted));
+    }
+}
+
+/// Once another has taken the message, a busy receiver waits for that transfer and gets its own.
+#[test]
+fn a_busy_receiver_gets_the_next_transfer_once_another_moves() {
+    let mut net = Net::of(ASKED, 3);
+    net.member(3).admissions = vec![Admission::Busy];
+    net.member(4).admissions = vec![Admission::RefuseWith(9)];
+    net.send(30, &[2, 3, 4]);
+    net.settle();
+    assert_eq!(net.now, 0, "it waits for the transfer, not for the time");
+    assert_eq!(net.ids(Class::Offer), [1, 1, 1, 2]);
+    assert_eq!(net.ids(Class::Piece), [1, 1, 1, 2, 2, 2]);
+    assert_eq!(
+        net.ends(),
+        [
+            (4, End::Refused, Some(9)),
+            (2, End::Released, Some(1)),
+            (3, End::Released, Some(1))
+        ]
+    );
+    assert_eq!(net.member(2).received.len(), 1);
+    assert_eq!(net.member(3).received, [whole(30)]);
+    assert!(net.member(4).received.is_empty());
+    assert!(net.is_over());
+}
+
+#[test]
+fn what_is_lost_is_said_again() {
+    for (from, class) in [
+        (1, Class::Offer),
+        (2, Class::Answer),
+        (1, Class::End),
+        (2, Class::EndAnswer),
+    ] {
+        let mut net = Net::of(ASKED, 1);
+        net.lost = vec![(from, class, 0, 2)];
+        net.send(30, &[2]);
+        net.run(2500);
+        assert_eq!(net.ends(), [(2, End::Released, Some(1))], "{class:?}");
+        assert_eq!(net.member(2).received, [whole(30)], "{class:?}");
+        assert_eq!(net.member(2).events.len(), 1, "{class:?}");
+        assert!(net.is_over());
+    }
+}
+
+#[test]
+fn what_is_lost_every_time_is_given_up() {
+    for (from, class, end, received) in [
+        (1, Class::Offer, End::Unanswered, 0),
+        (2, Class::Answer, End::Unanswered, 0),
+        (1, Class::End, End::Unconfirmed, 1),
+        (2, Class::EndAnswer, End::Unconfirmed, 1),
+    ] {
+        let mut net = Net::of(ASKED, 1);
+        net.lost = vec![(from, class, 0, usize::MAX)];
+        net.send(30, &[2]);
+        net.run(2999);
+        assert!(net.ends().is_empty(), "{class:?}");
+        net.run(1);
+        assert_eq!(net.ends().first().map(|e| e.1), Some(end), "{class:?}");
+        assert_eq!(net.ids(class).len(), 3, "{class:?}");
+        assert_eq!(net.member(2).received.len(), received, "{class:?}");
+        assert!(net.is_over());
+    }
+}
+
+/// A receiver that took a transfer after its sender stopped waiting is told it is over.
+#[test]
+fn a_late_accept_is_turned_away() {
+    let mut net = Net::of(ASKED, 2);
+    net.lost = vec![(3, Class::Answer, 0, 3)];
+    net.send(30, &[2, 3]);
+    net.run(3000);
+    assert_eq!(net.ends()[0], (3, End::Unanswered, None));
+    assert_eq!(net.ends()[1].0, 2);
+    // The answer lost last arrives.
+    let given = [
+        (Role::Id, 1),
+        (Role::Sender, 1),
+        (Role::Receiver, 3),
+        (Role::Result, 1),
+    ];
+    let sender = &mut net.members[0].endpoint;
+    let mut late = [0; 64];
+    let len = transfer_message::write(&sender.plan, Class::Answer, &given, &mut late).unwrap();
+    let mut never = |_: &Offer| Admission::Refuse;
+    let put = sender.receive(0, &late[..len], None, 3000, &mut never);
+    assert_eq!(put, Ok(()));
+    net.settle();
+    assert_eq!(net.ids(Class::Abort), [1]);
+    assert_eq!(net.failures(3), [(Failure::Aborted, Some(0))]);
+    assert_eq!(
+        net.member(2).received.len(),
+        1,
+        "it is none of the other's business"
+    );
+    assert!(net.failures(2).is_empty());
+}
+
+/// An answer counts for the transfer, the sender and the receiver it names: one of another sender
+/// is nothing, and one that takes what is not offered is turned away.
+#[test]
+fn an_answer_for_another_is_none() {
+    let mut net = Net::of(ASKED, 1);
+    net.lost = vec![(2, Class::Answer, 0, usize::MAX)];
+    net.send(30, &[2]);
+    net.settle();
+    let mut never = |_: &Offer| Admission::Refuse;
+    let sender = &mut net.members[0].endpoint;
+    for (id, by, to, says) in [
+        (9, 1, 2, Some(Class::Abort)),
+        (1, 7, 2, None),
+        (1, 1, 8, Some(Class::Abort)),
+        (1, 1, 2, Some(Class::Piece)),
+    ] {
+        let given = [
+            (Role::Id, id),
+            (Role::Sender, by),
+            (Role::Receiver, to),
+            (Role::Result, 1),
+        ];
+        let mut bytes = [0; 64];
+        let len = transfer_message::write(&sender.plan, Class::Answer, &given, &mut bytes).unwrap();
+        let read = sender.receive(0, &bytes[..len], Some(node(2)), 0, &mut never);
+        assert_eq!(read, Ok(()));
+        let said = sender.pending().map(|put| put.class);
+        assert_eq!(said, says, "{id} {by} {to}");
+        sender.settle(Outcome::Sent, 0);
+    }
+}
+
+/// A piece missing of a message whose pieces come in their turn ends it at once.
+#[test]
+fn a_gap_ends_a_transfer_in_turn() {
+    let mut net = Net::of(ASKED, 2);
+    net.lost = vec![(1, Class::Piece, 2, 1)];
+    net.send(60, &[2, 3]);
+    net.settle();
+    // The third piece put is the second of the first receiver.
+    assert_eq!(net.failures(2), [(Failure::Broken, None)]);
+    assert_eq!(net.member(3).received, [whole(60)]);
+    assert_eq!(
+        net.ends(),
+        [(2, End::Aborted, Some(7)), (3, End::Released, Some(1))]
+    );
+    assert!(net.is_over());
+}
+
+/// Of a message whose pieces may come in any order, the end says whether one is missing.
+#[test]
+fn a_gap_is_told_at_the_end_when_pieces_come_in_any_order() {
+    let mut net = Net::of(&ASKED.replace("strict", "any"), 1);
+    net.lost = vec![(1, Class::Piece, 2, 1)];
+    net.send(60, &[2]);
+    net.settle();
+    assert_eq!(net.failures(2), [(Failure::Incomplete, None)]);
+    assert_eq!(net.ends(), [(2, End::Refused, Some(3))]);
+}
+
+#[test]
+fn a_silent_transfer_is_over_after_its_lease() {
+    let mut net = Net::of(ASKED, 1);
+    net.members[0].endpoint.options.lease_ms = 700;
+    net.lost = vec![
+        (1, Class::Piece, 3, usize::MAX),
+        (1, Class::End, 0, usize::MAX),
+    ];
+    net.send(60, &[2]);
+    net.run(699);
+    assert!(net.failures(2).is_empty());
+    net.run(1);
+    assert_eq!(net.failures(2), [(Failure::Lease, None)]);
+    let Some(Event::Failed { bytes, .. }) = net.member(2).events.first() else {
+        panic!("a failure");
+    };
+    assert_eq!(*bytes, 30);
+    assert_eq!(
+        net.ends(),
+        [(2, End::Aborted, Some(8))],
+        "its sender was told"
+    );
+}
+
+#[test]
+fn a_sender_gives_a_message_up() {
+    let mut net = Net::of(ASKED, 2);
+    let message = net.send(60, &[2, 3]);
+    while net.ids(Class::Piece).len() < 4 {
+        for at in 0..3 {
+            net.step(at);
+        }
+    }
+    let sender = &mut net.members[0].endpoint;
+    assert!(!sender.cancel(message + 1, 9));
+    assert!(sender.cancel(message, 9));
+    assert!(!sender.cancel(message, 9), "it is over");
+    net.settle();
+    for number in [2, 3] {
+        assert_eq!(net.failures(number), [(Failure::Aborted, Some(9))]);
+    }
+    assert_eq!(
+        net.ends(),
+        [(2, End::Cancelled, Some(1)), (3, End::Cancelled, Some(1))]
+    );
+    assert!(net.is_over());
+    let sender = &mut net.members[0].endpoint;
+    assert!(!sender.cancel(message, 9), "it is called that no more");
+}
+
+#[test]
+fn a_receiver_gives_a_message_up() {
+    let mut net = Net::of(ASKED, 2);
+    net.send(60, &[2, 3]);
+    while net.ids(Class::Piece).len() < 4 {
+        for at in 0..3 {
+            net.step(at);
+        }
+    }
+    let receiver = &mut net.member(2).endpoint;
+    assert!(!receiver.cancel_received(2, Some(1), 4, 0));
+    assert!(receiver.cancel_received(1, Some(1), 4, 0));
+    assert!(!receiver.cancel_received(1, Some(1), 4, 0));
+    net.settle();
+    assert_eq!(net.failures(2), [(Failure::Cancelled, None)]);
+    assert_eq!(
+        net.ends(),
+        [(2, End::Aborted, Some(4)), (3, End::Released, Some(1))]
+    );
+    assert_eq!(net.member(3).received, [whole(60)]);
+}
+
+#[test]
+fn a_receiver_no_link_reaches_is_gone() {
+    let mut net = Net::of(ASKED, 2);
+    net.send(60, &[2, 3]);
+    while net.ids(Class::Piece).is_empty() {
+        for at in 0..3 {
+            net.step(at);
+        }
+    }
+    let sender = &mut net.members[0].endpoint;
+    let put = sender.pending().expect("a piece");
+    assert_eq!((put.class, put.node), (Class::Piece, Some(node(3))));
+    sender.settle(Outcome::Unreachable, 0);
+    net.settle();
+    assert_eq!(
+        net.ends(),
+        [(3, End::Gone, Some(1)), (2, End::Released, Some(1))]
+    );
+    assert_eq!(net.member(2).received, [whole(60)]);
+}
+
+/// What was asked to be put and not settled is asked again.
+#[test]
+fn a_put_is_pending_until_it_is_settled() {
+    let mut net = Net::of(ASKED, 1);
+    net.send(60, &[2]);
+    let sender = &mut net.members[0].endpoint;
+    let first = sender.pending().map(|put| put.bytes.to_vec());
+    assert_eq!(sender.pending().map(|put| put.bytes.to_vec()), first);
+    sender.settle(Outcome::Sent, 0);
+    assert_eq!(sender.pending(), None);
+    sender.settle(Outcome::Unreachable, 0);
+    net.run(10_000);
+    assert_eq!(
+        net.ids(Class::Offer),
+        [1],
+        "the one that was lost is said again"
+    );
+    assert_eq!(net.ends(), [(2, End::Released, Some(1))]);
+}
+
+#[test]
+fn a_message_there_is_no_room_for_is_refused_or_waits() {
+    // No place is as large.
+    let mut net = Net::of(ASKED, 1);
+    net.send(201, &[2]);
+    net.settle();
+    assert_eq!(net.ends(), [(2, End::Refused, Some(3))]);
+
+    // The one place holds a message the program has not given back.
+    let mut net = Net::of(ASKED, 1);
+    net.member(2).keeps = true;
+    net.send(30, &[2]);
+    net.settle();
+    assert!(net.is_over());
+    net.send(40, &[2]);
+    net.run(150);
+    assert_eq!(net.ids(Class::Offer), [1, 2, 2], "it was busy twice");
+    let receiver = &mut net.member(2).endpoint;
+    assert_eq!(receiver.whole(0), Some(whole(30)));
+    assert!(receiver.give_back(0, 150));
+    assert!(!receiver.give_back(0, 150));
+    assert_eq!(receiver.whole(0), None);
+    net.run(100);
+    assert_eq!(net.member(2).received, [whole(30), whole(40)]);
+    assert!(net.is_over());
+}
+
+/// A place that only answers for a transfer that is over gives way to another.
+#[test]
+fn a_place_that_lingers_takes_the_next_message() {
+    let mut net = Net::of(ASKED, 1);
+    for (n, id) in [1, 2, 3].into_iter().enumerate() {
+        net.send(30 + n, &[2]);
+        net.settle();
+        assert_eq!(net.ids(Class::Offer).last(), Some(&id));
+    }
+    assert_eq!(net.now, 0);
+    let wanted = [whole(30), whole(31), whole(32)];
+    assert_eq!(net.member(2).received, wanted);
+}
+
+/// A sender that starts over uses ids it has used. Its message is another, and is never said to
+/// have arrived because the first one did.
+#[test]
+fn a_message_under_an_id_used_before_is_another() {
+    for (keeps, received, end) in [(false, 2, End::Released), (true, 1, End::Refused)] {
+        let mut net = Net::of(ASKED, 1);
+        net.member(2).keeps = keeps;
+        net.send(30, &[2]);
+        net.settle();
+        net.members[0].events.clear();
+        net.members[0].endpoint = endpoint(plan(ASKED), options(1), 2, (0, 0));
+        net.send(30, &[2]);
+        net.settle();
+        assert_eq!(net.ids(Class::Offer), [1, 1]);
+        assert_eq!(net.member(2).received.len(), received, "{end:?}");
+        assert_eq!(net.ends().first().map(|e| e.1), Some(end));
+    }
+}
+
+/// So is one a sender starts over in the middle of.
+#[test]
+fn a_message_started_over_is_not_joined_to_what_came_before() {
+    let mut net = Net::of(ASKED, 1);
+    net.send(60, &[2]);
+    while net.ids(Class::Piece).len() < 3 {
+        net.step(0);
+        net.step(1);
+    }
+    net.members[0].endpoint = endpoint(plan(ASKED), options(1), 2, (0, 0));
+    let other: &[u8] = vec![0xEE; 60].leak();
+    let sender = &mut net.members[0].endpoint;
+    sender.send(other, 5, &receivers(&[2])).expect("sent");
+    net.settle();
+    assert_eq!(net.member(2).received, [other]);
+    assert_eq!(net.ends(), [(2, End::Released, Some(1))]);
+}
+
+/// An offer repeated after the first pieces, as one that overtook nothing but came late, does not
+/// undo them.
+#[test]
+fn an_offer_that_comes_late_changes_nothing() {
+    let mut net = Net::of(ASKED, 1);
+    net.send(60, &[2]);
+    let offer = net.members[0]
+        .endpoint
+        .pending()
+        .map(|put| put.bytes.to_vec());
+    while net.ids(Class::Piece).len() < 3 {
+        net.step(0);
+        net.step(1);
+    }
+    let mut never = |_: &Offer| Admission::Refuse;
+    let receiver = &mut net.member(2).endpoint;
+    let late = receiver.receive(0, &offer.expect("an offer"), None, 0, &mut never);
+    assert_eq!(late, Ok(()));
+    net.settle();
+    assert_eq!(net.member(2).received, [whole(60)]);
+    assert_eq!(net.ends(), [(2, End::Released, Some(1))]);
+}
+
+#[test]
+fn ids_count_round_and_keep_their_other_bits() {
+    let plan = plan(ASKED);
+    let sender = Options {
+        id: 0x120,
+        first: 15,
+        ..options(1)
+    };
+    let sender = endpoint(plan, sender, 2, (0, 0));
+    let receiver = endpoint(plan, options(2), 0, (2, 200));
+    let mut net = Net::new(vec![sender, receiver]);
+    net.send(30, &[2]);
+    net.send(31, &[2]);
+    net.settle();
+    assert_eq!(net.ids(Class::Offer), [0x12F, 0x120]);
+    assert_eq!(net.member(2).received.len(), 2);
+}
+
+#[test]
+fn the_pieces_of_several_messages_take_turns() {
+    let plan = plan(ASKED);
+    let sender = endpoint(plan, options(1), 2, (0, 0));
+    let receiver = endpoint(plan, options(2), 0, (2, 200));
+    let mut net = Net::new(vec![sender, receiver]);
+    net.send(40, &[2]);
+    net.send(30, &[2]);
+    net.settle();
+    assert_eq!(net.ids(Class::Piece), [1, 2, 1, 2, 1, 2, 1]);
+    let received = &mut net.member(2).received;
+    received.sort();
+    assert_eq!(*received, [whole(30), whole(40)]);
+}
+
+/// A protocol of pieces alone: whoever is on the key receives, and nothing is said back.
+#[test]
+fn pieces_that_say_everything_need_no_offer() {
+    let plan = plan(TOLD);
+    let both = |number| endpoint(plan, options(number), 1, (2, 200));
+    let mut net = Net::new(vec![both(1), both(2), both(3)]);
+    net.send(60, &[0]);
+    let other = net.member(2).endpoint.send(whole(50), 0, &receivers(&[0]));
+    assert_eq!(other, Ok(0));
+    net.lost = vec![(1, Class::Piece, 2, 1)];
+    net.settle();
+    assert_eq!(net.ends(), [(0, End::Sent, None)]);
+    assert!(net.is_over());
+    assert!(net.log.iter().all(|put| put.1 == Class::Piece));
+    // Both senders' first id is 1: whose a piece is tells them apart.
+    assert_eq!(net.member(1).received, [whole(50)]);
+    assert_eq!(net.member(3).received, [whole(50)]);
+    net.run(5000);
+    assert_eq!(net.failures(2), [(Failure::Lease, None)]);
+    assert_eq!(net.failures(3), [(Failure::Lease, None)]);
+}
+
+/// The pieces of a message whose order is free are joined where they stand.
+#[test]
+fn pieces_in_any_order_are_joined() {
+    let plan = plan(TOLD);
+    let mut receiver = endpoint(plan, options(2), 0, (1, 200));
+    let piece = |at: u64| {
+        let given = [
+            (Role::Id, 1),
+            (Role::Sender, 1),
+            (Role::Offset, at),
+            (Role::Total, 40),
+        ];
+        let mut bytes = [0; 64];
+        let len = transfer_message::write(&plan, Class::Piece, &given, &mut bytes).unwrap();
+        let chunk = whole(40).get(at as usize..at as usize + 10).unwrap();
+        [&bytes[..len], chunk].concat()
+    };
+    let mut admit = |_: &Offer| Admission::Take;
+    for at in [20, 0, 30, 10, 10] {
+        assert_eq!(receiver.receive(0, &piece(at), None, 0, &mut admit), Ok(()));
+    }
+    assert_eq!(
+        receiver.next_event(),
+        None,
+        "what came before the first piece is none of it"
+    );
+    assert_eq!(receiver.receive(0, &piece(20), None, 0, &mut admit), Ok(()));
+    let offer = Offer {
+        id: 1,
+        sender: Some(1),
+        target: None,
+        total: Some(40),
+    };
+    let received = Event::Received { place: 0, offer };
+    assert_eq!(receiver.next_event(), Some(received));
+    assert_eq!(receiver.next_event(), None);
+    assert_eq!(receiver.whole(0), Some(whole(40)));
+}
+
+/// With no id, one transfer is under way at a time, and a message kept makes the next one wait.
+#[test]
+fn a_protocol_with_no_id_moves_one_message_at_a_time() {
+    let mut net = Net::of(ALONE, 1);
+    net.lost = vec![(2, Class::EndAnswer, 0, 1)];
+    net.send(30, &[2]);
+    let sender = &mut net.members[0].endpoint;
+    assert_eq!(
+        sender.send(whole(9), 0, &receivers(&[2])),
+        Err(SendRefused::NoRoom)
+    );
+    net.run(1000);
+    assert_eq!(net.ends(), [(2, End::Released, Some(1))]);
+    net.member(2).keeps = true;
+    for len in [31, 32] {
+        net.send(len, &[2]);
+        net.settle();
+    }
+    assert_eq!(net.member(2).received, [whole(30), whole(31)]);
+    assert_eq!(net.ends().len(), 2, "the third waits");
+    assert!(net.member(2).endpoint.give_back(0, 1000));
+    net.run(100);
+    assert_eq!(net.member(2).received[2..], [whole(32)]);
+    assert_eq!(net.ends()[2], (2, End::Released, Some(1)));
+}
+
+#[test]
+fn what_cannot_be_sent_is_refused() {
+    let mut net = Net::of(ASKED, 1);
+    let sender = &mut net.members[0].endpoint;
+    let two = receivers(&[2]);
+    for (bytes, to, why) in [
+        (whole(0), &[2][..], SendRefused::Empty),
+        (whole(1025), &[2], SendRefused::TooLarge),
+        (whole(9), &[], SendRefused::NoReceiver),
+        (whole(9), &[2, 3, 2], SendRefused::SameReceiver),
+        (whole(9), &[2, 3, 4, 5, 6, 7, 8, 9, 10], SendRefused::NoRoom),
+        (whole(9), &[2, 0x10000], SendRefused::Unwritable),
+    ] {
+        assert_eq!(sender.send(bytes, 5, &receivers(to)), Err(why));
+        assert_eq!(sender.pending(), None, "{why:?}");
+    }
+    assert_eq!(
+        sender.send(whole(9), 0x10000, &two),
+        Err(SendRefused::Unwritable)
+    );
+    for message in 0..2 {
+        assert_eq!(sender.send(whole(9), 5, &two), Ok(message));
+    }
+    assert_eq!(sender.send(whole(9), 5, &two), Err(SendRefused::NoRoom));
+}
+
+#[test]
+fn a_storage_that_holds_no_sample_makes_no_endpoint() {
+    let asked = plan(ASKED);
+    assert_eq!(buffer_bytes(&asked, 0), 16);
+    assert_eq!(buffer_bytes(&asked, 40), 45);
+    for (sends, have, wanted) in [
+        (1, 44, Some(45)),
+        (1, 45, None),
+        (0, 15, Some(16)),
+        (0, 16, None),
+    ] {
+        let storage = Storage {
+            messages: (0..sends).map(|_| None).collect::<Vec<_>>().leak(),
+            receivers: Vec::new().leak(),
+            places: Vec::new().leak(),
+            room: Vec::new().leak(),
+            buffer: vec![0; have].leak(),
+        };
+        let options = Options {
+            piece_bytes: 40,
+            ..Options::default()
+        };
+        let made = Endpoint::new(asked, options, storage).err();
+        let wanted = wanted.map(|need| NewRefused::BufferShort { need, have });
+        assert_eq!(made, wanted, "{sends} {have}");
+    }
+}
+
+#[test]
+fn a_payload_that_is_no_message_is_said_so() {
+    let mut net = Net::of(ASKED, 1);
+    let mut never = |_: &Offer| Admission::Refuse;
+    let receiver = &mut net.member(2).endpoint;
+    let none = receiver.receive(0, &[9; 16], None, 0, &mut never);
+    assert_eq!(none, Err(NoMessage::NoClass));
+    let none = receiver.receive(2, &[9; 16], None, 0, &mut never);
+    assert_eq!(none, Err(NoMessage::NoClass));
+    assert_eq!(receiver.pending(), None);
+}
+
+#[test]
+fn every_word_is_its_own() {
+    let ends = End::ALL.map(End::word);
+    let failures = Failure::ALL.map(Failure::word);
+    for words in [&ends[..], &failures] {
+        for (n, word) in words.iter().enumerate() {
+            assert!(!words[..n].contains(word), "{word}");
+        }
+    }
+}

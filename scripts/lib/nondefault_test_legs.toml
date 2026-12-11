@@ -187,6 +187,11 @@
 "wz-app-frame:proto_descriptor_tests:::9c8c02ac" = "wz-app-frame|hook|proto_descriptor_tests::|"
 "wz-app-frame:proto_descriptor_tests:::9c8c02ac message-payload" = ""
 
+# The endpoint of a transfer protocol (`wz_app_frame::transfer_endpoint`): nodes of three
+# protocols on a net that loses what it is told to, in one process and with no time but the test's.
+"wz-app-frame:transfer_endpoint:::6b804ccc" = "wz-app-frame|hook|transfer_endpoint::|"
+"wz-app-frame:transfer_endpoint:::6b804ccc transfer-endpoint" = ""
+
 # The schema's text reader (`proto_lex`, `proto_parse`, `proto_schema`, behind `proto-text`,
 # which the crate's default leaves off so a device image links none of it): the tokenizer's,
 # the parser's and the linker's tests, with no comment kept.

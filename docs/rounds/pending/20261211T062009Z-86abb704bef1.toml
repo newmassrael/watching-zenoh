@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+One party of the transfer protocol runs over plain data and lent storage.
+'''
+changes = '''
+- refactor(session-core): Count receive paths only for the tests.
+- test(gates): Say what rx-path-counts gates.
+- feat(session-core): State the transfer procedure as three charts.
+- refactor(app-frame): Run a transfer protocol from plain data.
+- feat(session-core): Judge a second link to a node by SCE algorithms.
+- feat(c11): Record the footprint of the transfer charts.
+- feat(app-frame): Send and receive by a transfer protocol.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''

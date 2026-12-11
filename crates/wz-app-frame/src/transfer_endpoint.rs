@@ -1,0 +1,541 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The ENDPOINT of a transfer protocol: a node that sends messages too large for one sample, and
+//! takes in those sent to it, as the protocol's description says.
+//!
+//! It is a value with no I/O, no clock and no allocation. The caller hands it every sample of the
+//! protocol's keys ([`Endpoint::receive`]), the time ([`Endpoint::poll`]) and the messages to send
+//! ([`Endpoint::send`]); it hands back the samples to put ([`Endpoint::pending`]) and what came of
+//! each message ([`Endpoint::next_event`]). What it may hold is the storage it was lent
+//! ([`Storage`]), so nothing that arrives makes it hold more.
+//!
+//! What it does next is the machines' of `wz_session_core::transfer_procedure`; which bytes say
+//! what is the plan's ([`TransferPlan`]). This module is what stands between: whose message one
+//! is, the tables, and the times.
+//!
+//! # Putting
+//!
+//! [`Endpoint::pending`] writes the sample to put next and [`Endpoint::settle`] says what came of
+//! it. A sample not settled is written again by the next call, so a caller whose session takes no
+//! more now tries later. What is said of a transfer goes before the pieces, and the pieces of
+//! several messages take turns.
+//!
+//! # What it does not do
+//!
+//! It reads no byte of a message. A message that is protected is protected whole, before it is
+//! sent and after it is received. A sample the caller's own node put is not to be handed back to
+//! it: a protocol whose two sides speak on one key does not always say which of them spoke.
+
+mod receiving;
+mod runs;
+mod sending;
+#[cfg(all(test, feature = "alloc"))]
+mod tests;
+
+use wz_session_core::transfer_procedure::PeerState;
+
+use crate::message_layout::written_max;
+use crate::transfer_message::{self, Class, Message, NoMessage, PieceSize, Role, To, TransferPlan};
+
+pub use receiving::{Failure, PlaceSlot};
+pub use sending::{MessageSlot, ReceiverSlot};
+
+use receiving::{Reply, REPLIES};
+
+/// A node, as the caller knows it: the endpoint only hands it back with what it puts.
+pub type Node = u128;
+
+/// How an endpoint conducts its transfers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Options {
+    /// The number this node is known by, as the `sender` and the `receiver` of a transfer.
+    pub me: u64,
+    /// The id its transfers have, its counting bits apart.
+    pub id: u64,
+    /// The count of its first transfer's id.
+    pub first: u64,
+    /// The most bytes of a message one piece carries; 0 for as many as the buffer holds.
+    pub piece_bytes: usize,
+    /// How long a receiver's answer to an offer is awaited, in milliseconds.
+    pub answer_ms: u64,
+    /// How often an offer is made in all before its receiver is given up.
+    pub offers: u32,
+    /// How often a busy receiver is asked again in one transfer.
+    pub busy_retries: u32,
+    /// The least time before a busy receiver is asked again, whatever it says.
+    pub retry_min_ms: u64,
+    /// The most time before a busy receiver is asked again, whatever it says.
+    pub retry_max_ms: u64,
+    /// How long a receiver's word on the end of a transfer is awaited.
+    pub end_ms: u64,
+    /// How often a receiver is asked for it in all.
+    pub ends: u32,
+    /// How long a transfer received may be silent where its sender states no time; 0 for ever.
+    pub lease_ms: u64,
+    /// How long a place still names the transfer of a message given back.
+    pub linger_ms: u64,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            me: 0,
+            id: 0,
+            first: 1,
+            piece_bytes: 0,
+            answer_ms: 1000,
+            offers: 3,
+            busy_retries: 3,
+            retry_min_ms: 100,
+            retry_max_ms: 1000,
+            end_ms: 1000,
+            ends: 3,
+            lease_ms: 5000,
+            linger_ms: 5000,
+        }
+    }
+}
+
+/// The storage an endpoint lives in.
+pub struct Storage<'s, 'w> {
+    /// One for each message being sent at once.
+    pub messages: &'s mut [Option<MessageSlot<'w>>],
+    /// One for each receiver of each of them.
+    pub receivers: &'s mut [Option<ReceiverSlot>],
+    /// One for each message being received at once.
+    pub places: &'s mut [Option<PlaceSlot>],
+    /// The bytes of the messages being received, shared out evenly between the places.
+    pub room: &'s mut [u8],
+    /// The sample being put: [`buffer_bytes`] of them at least.
+    pub buffer: &'s mut [u8],
+}
+
+/// Why no endpoint is made of a plan and a storage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewRefused {
+    /// The plan has no piece.
+    NoPiece,
+    /// The buffer does not hold a sample.
+    BufferShort {
+        /// The bytes it takes.
+        need: usize,
+        /// The bytes it has.
+        have: usize,
+    },
+}
+
+/// How many bytes a sample of `plan` takes at most, whose pieces carry `piece_bytes` of their
+/// message.
+pub fn buffer_bytes(plan: &TransferPlan<'_>, piece_bytes: usize) -> usize {
+    let rows = Class::ALL
+        .into_iter()
+        .filter_map(|class| Some((class, plan.class(class)?)));
+    rows.map(|(class, row)| {
+        let header = written_max(row.layout);
+        match class {
+            Class::Piece => header.saturating_add(piece_bytes),
+            _ => header,
+        }
+    })
+    .max()
+    .unwrap_or(0)
+}
+
+/// A node a message goes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Receiver {
+    /// The number it is known by.
+    pub number: u64,
+    /// The node its messages are put to, on a channel that is sent to one.
+    pub node: Node,
+}
+
+/// Why a message is not sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendRefused {
+    /// It has no bytes.
+    Empty,
+    /// It has more bytes than the protocol moves.
+    TooLarge,
+    /// It goes to no one.
+    NoReceiver,
+    /// One receiver is named twice.
+    SameReceiver,
+    /// The storage holds no more messages or receivers, or the protocol moves one at a time.
+    NoRoom,
+    /// One of its numbers does not fit its place in the protocol's messages.
+    Unwritable,
+}
+
+/// A sample to put.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Put<'b> {
+    /// What it is.
+    pub class: Class,
+    /// The channel whose key it is put on, by its place in the protocol's list.
+    pub channel: usize,
+    /// Whom it is put to.
+    pub to: To,
+    /// The node, where it is one.
+    pub node: Option<Node>,
+    /// Its payload.
+    pub bytes: &'b [u8],
+}
+
+/// What came of a put.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The session took it.
+    Sent,
+    /// No link reaches whom it is for.
+    Unreachable,
+}
+
+/// A transfer a sender offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Offer {
+    /// Its id; 0 for a protocol that states none.
+    pub id: u64,
+    /// The number its sender is known by, when a message says it.
+    pub sender: Option<u64>,
+    /// The number of the message it moves, when a message says it.
+    pub target: Option<u64>,
+    /// The bytes it moves, when a message says it.
+    pub total: Option<u64>,
+}
+
+/// What the program says of a transfer offered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Admission {
+    /// It is taken.
+    Take,
+    /// Not now: its sender is to ask again.
+    Busy,
+    /// It is refused, with the protocol's own result.
+    Refuse,
+    /// It is refused with this result.
+    RefuseWith(u64),
+}
+
+/// How a receiver of a message came out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    /// It said it has the message.
+    Released,
+    /// Every piece was sent, and the protocol has nothing it says to that.
+    Sent,
+    /// Every piece was sent, and it never said it has the message.
+    Unconfirmed,
+    /// It refused the message.
+    Refused,
+    /// It never answered the offer.
+    Unanswered,
+    /// It gave the transfer up.
+    Aborted,
+    /// No link reaches it.
+    Gone,
+    /// The program gave the message up, or a number of it outgrew its place.
+    Cancelled,
+}
+
+impl End {
+    /// Every end.
+    pub const ALL: [Self; 8] = [
+        Self::Released,
+        Self::Sent,
+        Self::Unconfirmed,
+        Self::Refused,
+        Self::Unanswered,
+        Self::Aborted,
+        Self::Gone,
+        Self::Cancelled,
+    ];
+
+    /// The word a machine reads for it.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Released => "released",
+            Self::Sent => "sent",
+            Self::Unconfirmed => "unconfirmed",
+            Self::Refused => "refused",
+            Self::Unanswered => "unanswered",
+            Self::Aborted => "aborted",
+            Self::Gone => "gone",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    /// The end `state` is, when it is one.
+    const fn of(state: PeerState) -> Option<Self> {
+        Some(match state {
+            PeerState::Released => Self::Released,
+            PeerState::Sent => Self::Sent,
+            PeerState::Unconfirmed => Self::Unconfirmed,
+            PeerState::Refused => Self::Refused,
+            PeerState::Unanswered => Self::Unanswered,
+            PeerState::Aborted => Self::Aborted,
+            PeerState::Gone => Self::Gone,
+            PeerState::Cancelled => Self::Cancelled,
+            PeerState::Offering
+            | PeerState::Waiting
+            | PeerState::Deferred
+            | PeerState::Accepted
+            | PeerState::Releasing => return None,
+        })
+    }
+}
+
+/// What came of a message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Event {
+    /// A message was received whole: [`Endpoint::whole`] lends it until
+    /// [`Endpoint::give_back`].
+    Received {
+        /// The place it lies in.
+        place: usize,
+        /// The transfer that moved it.
+        offer: Offer,
+    },
+    /// A message being received never became whole.
+    Failed {
+        /// The transfer that moved it.
+        offer: Offer,
+        /// What ended it.
+        why: Failure,
+        /// The reason its sender gave, when it gave the transfer up and said one.
+        reason: Option<u64>,
+        /// How many of its bytes had arrived.
+        bytes: u64,
+    },
+    /// A message is over for one of its receivers.
+    ReceiverEnded {
+        /// The message, by the number [`Endpoint::send`] gave it.
+        message: u32,
+        /// The number the receiver is known by.
+        receiver: u64,
+        /// How.
+        end: End,
+        /// What the receiver last said of it, when it said something.
+        result: Option<u64>,
+    },
+    /// A message is over for every one of its receivers, and its bytes are the program's again.
+    Over {
+        /// The message.
+        message: u32,
+    },
+}
+
+/// What [`Endpoint::pending`] wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Owed {
+    /// The first reply.
+    Reply,
+    /// A message of a class to a receiver.
+    Said(usize, Class),
+    /// The next piece of a message, to this receiver or to the key's subscribers.
+    Piece(usize, Option<usize>),
+}
+
+/// A node that takes part in a transfer protocol.
+pub struct Endpoint<'s, 'w> {
+    plan: TransferPlan<'s>,
+    options: Options,
+    messages: &'s mut [Option<MessageSlot<'w>>],
+    receivers: &'s mut [Option<ReceiverSlot>],
+    places: &'s mut [Option<PlaceSlot>],
+    room: &'s mut [u8],
+    place_bytes: usize,
+    buffer: &'s mut [u8],
+    /// The most bytes of a message a piece carries.
+    piece_bytes: usize,
+    replies: [Option<Reply>; REPLIES],
+    written: Option<Owed>,
+    /// The message whose piece is put next.
+    turn: usize,
+    count: u64,
+    handle: u32,
+}
+
+impl<'s, 'w> Endpoint<'s, 'w> {
+    /// An endpoint of `plan`'s protocol, in `storage`.
+    pub fn new(
+        plan: TransferPlan<'s>,
+        options: Options,
+        storage: Storage<'s, 'w>,
+    ) -> Result<Self, NewRefused> {
+        let Storage {
+            messages,
+            receivers,
+            places,
+            room,
+            buffer,
+        } = storage;
+        let piece = plan.class(Class::Piece).ok_or(NewRefused::NoPiece)?;
+        let have = buffer.len();
+        let header = written_max(piece.layout);
+        let piece_bytes = match plan.piece_size {
+            Some(PieceSize::Bytes(bytes)) => usize::try_from(bytes).unwrap_or(usize::MAX),
+            _ if options.piece_bytes == 0 => have.saturating_sub(header).max(1),
+            _ => options.piece_bytes,
+        };
+        let said = transfer_message::role_cell(piece.roles, Role::ChunkBytes);
+        let most = said.map_or(u64::MAX, |cell| cell.max_value());
+        let piece_bytes = piece_bytes.min(usize::try_from(most).unwrap_or(usize::MAX));
+        // A node that sends nothing puts no piece.
+        let need = match messages.is_empty() {
+            true => buffer_bytes(&plan, 0),
+            false => buffer_bytes(&plan, piece_bytes),
+        };
+        if have < need {
+            return Err(NewRefused::BufferShort { need, have });
+        }
+        messages.fill_with(|| None);
+        receivers.fill_with(|| None);
+        places.fill_with(|| Some(PlaceSlot::new()));
+        let place_bytes = room.len().checked_div(places.len()).unwrap_or(0);
+        Ok(Self {
+            plan,
+            options,
+            messages,
+            receivers,
+            places,
+            room,
+            place_bytes,
+            buffer,
+            piece_bytes,
+            replies: [None; REPLIES],
+            written: None,
+            turn: 0,
+            count: options.first,
+            handle: 0,
+        })
+    }
+
+    /// Take `payload`, a sample of the key of the channel at `channel`, which `from` put when the
+    /// caller knows. `admit` is asked of a transfer offered that there is room for.
+    pub fn receive(
+        &mut self,
+        channel: usize,
+        payload: &[u8],
+        from: Option<Node>,
+        now_ms: u64,
+        admit: &mut dyn FnMut(&Offer) -> Admission,
+    ) -> Result<(), NoMessage> {
+        let plan = self.plan;
+        let message = transfer_message::read(&plan, channel, payload)?;
+        let mine = |role| message.role(role).map(|number| number == self.options.me);
+        let sends = mine(Role::Sender);
+        // A piece for every receiver on its key names none of them.
+        let for_all = message.class == Class::Piece && message.role(Role::Receiver) == Some(0);
+        // A node sends nothing to itself, and takes what is for another for nothing.
+        let for_me = sends != Some(true) && (for_all || mine(Role::Receiver) != Some(false));
+        match message.class {
+            Class::Offer if for_me => self.offered(&message, from, now_ms, admit),
+            Class::Piece if for_me => self.take_piece(&message, from, now_ms, admit),
+            Class::End if for_me => self.asked_for_end(&message, from, now_ms),
+            Class::Answer if sends != Some(false) => self.answered(&message, from, now_ms),
+            Class::EndAnswer if sends != Some(false) => self.ended(&message),
+            Class::Abort => self.aborted(&message, from, now_ms, sends, for_me),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// A transfer is given up by the other side of it.
+    fn aborted(
+        &mut self,
+        message: &Message<'_, '_>,
+        from: Option<Node>,
+        now_ms: u64,
+        sends: Option<bool>,
+        for_me: bool,
+    ) {
+        let sent = sends != Some(false) && self.receiver_aborted(message, from);
+        if !sent && for_me {
+            self.sender_aborted(message, from, now_ms);
+        }
+    }
+
+    /// Let what waited for `now_ms` happen.
+    pub fn poll(&mut self, now_ms: u64) {
+        for at in 0..self.receivers.len() {
+            self.receiver_due(at, now_ms);
+        }
+        for at in 0..self.places.len() {
+            self.place_due(at, now_ms);
+        }
+    }
+
+    /// When [`Self::poll`] next has something to do.
+    pub fn next_due_ms(&self) -> Option<u64> {
+        let receivers = (0..self.receivers.len()).filter_map(|at| self.receiver_wakes(at));
+        let places = self.places.iter().flatten().filter_map(PlaceSlot::due_ms);
+        receivers.chain(places).min()
+    }
+
+    /// The sample to put next. The same one until [`Self::settle`] says what came of it, or what
+    /// was said meanwhile makes it needless.
+    pub fn pending(&mut self) -> Option<Put<'_>> {
+        let (owed, class, node, len) = loop {
+            let owed = self.owed()?;
+            match self.write(owed) {
+                Some((class, node, len)) => break (owed, class, node, len),
+                None => self.give_up_on(owed),
+            }
+        };
+        self.written = Some(owed);
+        let row = self.plan.class(class)?;
+        Some(Put {
+            class,
+            channel: usize::from(row.channel),
+            to: row.to,
+            node,
+            bytes: self.buffer.get(..len)?,
+        })
+    }
+
+    /// Say what came of the sample [`Self::pending`] last wrote.
+    pub fn settle(&mut self, outcome: Outcome, now_ms: u64) {
+        match self.written.take() {
+            None => {}
+            Some(Owed::Reply) => self.replied(),
+            Some(Owed::Said(at, class)) => self.said(at, class, outcome, now_ms),
+            Some(Owed::Piece(at, to)) => self.piece_put(at, to, outcome),
+        }
+    }
+
+    /// What is to be put next.
+    fn owed(&mut self) -> Option<Owed> {
+        if self.replies[0].is_some() {
+            return Some(Owed::Reply);
+        }
+        self.owed_to_receivers().or_else(|| self.owed_piece())
+    }
+
+    /// Write `owed` into the buffer: its class, the node it is for, and its length.
+    fn write(&mut self, owed: Owed) -> Option<(Class, Option<Node>, usize)> {
+        let (class, node, len) = match owed {
+            Owed::Reply => self.write_reply(),
+            Owed::Said(at, class) => self.write_said(at, class),
+            Owed::Piece(at, to) => self.write_piece(at, to),
+        }?;
+        let row = self.plan.class(class)?;
+        (row.to == To::Key || node.is_some()).then_some((class, node, len))
+    }
+
+    /// Let `owed` go, which cannot be written.
+    fn give_up_on(&mut self, owed: Owed) {
+        match owed {
+            Owed::Reply => self.replied(),
+            Owed::Said(at, class) => self.cannot_say(at, class),
+            Owed::Piece(at, _) => self.cancel_at(at),
+        }
+    }
+
+    /// What came of a message since it was last asked.
+    pub fn next_event(&mut self) -> Option<Event> {
+        let place = (0..self.places.len()).find_map(|at| self.place_event(at));
+        place.or_else(|| self.message_event())
+    }
+}
