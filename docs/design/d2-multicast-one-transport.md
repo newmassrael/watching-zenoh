@@ -414,13 +414,13 @@ is a peer row of the face table (`registry.rs` @ `fn note_member`). Left:
 
 | step | what stands on main | change | test, red when | estimate (twin) |
 |---|---|---|---|---|
-| D2-6, MP11 | a member's ids written again in its row of the group's table (`MemberDeclarations::held`, `MemberKeyexprs`), the rows of the departed (`MulticastDispatcher::departed`) and two marks on each record for a member past its rows | the session's rows of remote declarations are the one record of what a member declared: the walk puts the member's tag in an id and keeps nothing, and a member's departure, which names its tag, is what the observer walks its rows by (`MemberRows`) | `two_members_one_id_stay_two_declarations`, `a_departed_member_retracts_kind_by_kind_in_id_order`: red when the rows are keyed by the id alone, or a departure leaves a row or takes another member's | 1,100 to 2,500 |
+| D2-6, MP11 (done on this branch) | a member's ids written again in its row of the group's table (`MemberDeclarations::held`, `MemberKeyexprs`), the rows of the departed (`MulticastDispatcher::departed`) and two marks on each record for a member past its rows | the session's rows of remote declarations are the one record of what a member declared: the walk puts the member's tag in an id and keeps nothing, and a member's departure, which names its tag, is what the observer walks its rows by (`MemberRows`) | `two_members_one_id_stay_two_declarations`, `a_departed_member_retracts_kind_by_kind_in_id_order`: red when the rows are keyed by the id alone, or a departure leaves a row or takes another member's | 1,100 to 2,500 |
 | U5-7 | the group's machines beside the table engine's | the machines on the table engine | u456's | u456's, after SCE ADR 0168 stage 1 |
 | report | 8.1a's label of a member's link | the label written from the plan's text | the member report's test names the config in zenoh-pico's order | 0 |
 
 **Why the cells stand.** The sessions cell of the api twin is W, as zenoh-pico counts its group's
 work in its transport; what is left of the group as a second transport is the member's second record
-of its declarations, which MP11 removes.
+of its declarations, which MP11 removed.
 
 **MP11's bounds.** What a member may hold of one kind is what one peer may (`MAX_REMOTE_DECLS`),
 which the table its rows are in holds and counts as it does a link's peer's; a build whose table has
