@@ -13044,6 +13044,9 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
         key: "demo/a/**",
         own,
         given: KeyexprRef::default(),
+        given_own: KeyexprRef::default(),
+        given_hands: false,
+        announced: false,
         links: RowLinks::ANY,
         restricted,
         honours: false,
@@ -13115,6 +13118,9 @@ fn a_key_step_gives_back_what_no_peer_was_told() {
             retracts: false,
         },
         given: KeyexprRef::default(),
+        given_own: KeyexprRef::default(),
+        given_hands: false,
+        announced: false,
         links: RowLinks::ANY,
         restricted: false,
         honours: false,
@@ -13168,6 +13174,9 @@ fn a_declaration_takes_its_key_and_row_in_one_step() {
             retracts: true,
         },
         given: KeyexprRef::default(),
+        given_own: KeyexprRef::default(),
+        given_hands: false,
+        announced: false,
         links: RowLinks::ANY,
         restricted: false,
         honours: false,
@@ -13176,21 +13185,16 @@ fn a_declaration_takes_its_key_and_row_in_one_step() {
         tells: true,
         retract: RetractAs::Named,
     };
-    let refused = tables.declare(
-        ask,
-        |_| true,
-        |_| false,
-        |tables, named, _| {
-            assert!(
-                named
-                    .own
-                    .is_some_and(|own| tables.keyexpr_by_id(own.id).is_some()),
-                "the key stands before the row"
-            );
-            Err((RegisterError::TableFull, (None, None)))
-        },
-    );
-    let refused = refused.map(|_| ()).expect_err("the row refused");
+    let subscriber =
+        |callback| EntityAsk::Listener(ListenerAsk::subscriber(Locality::Any, callback));
+    tables.limit_to(&TableRows {
+        subscribers: 0,
+        ..rows()
+    });
+    let refused = tables
+        .declare(ask, subscriber(7), |_| true, |_| false)
+        .map(|_| ())
+        .expect_err("the row refused");
     assert_eq!(
         refused.at,
         RefusedAt::Entity(Unnamed::Table(RegisterError::TableFull))
@@ -13200,42 +13204,114 @@ fn a_declaration_takes_its_key_and_row_in_one_step() {
         [None, None, None, Some(false)],
         "its key goes with nothing to retract"
     );
+    assert!(
+        matches!(refused.taken, TakenRow::Subscriber(7)),
+        "what the ask handed comes back"
+    );
     assert!(tables.keyexprs().is_empty(), "nothing left declared");
 
-    let mut read = None;
+    tables.limit_to(&TableRows {
+        subscribers: 1,
+        ..rows()
+    });
     let made = tables
-        .declare(
-            ask,
-            |_| true,
-            |_| false,
-            |tables, named, retraction| {
-                read = Some(retraction);
-                let own = named.own.expect("its own declaration");
-                let form = tables
-                    .key_form_at(own, retraction)
-                    .owning(tables.own_at(own, named.handed));
-                tables
-                    .declare_listener_on(
-                        "demo/c/**",
-                        form,
-                        ListenerAsk::subscriber(Locality::Any, 7),
-                        |parts: EntityCallback<u16, u16, (), u16>| -> ListenerCallback<Calls> {
-                            match parts {
-                                EntityCallback::Samples(part) => Listener::Samples(u32::from(part)),
-                                _ => unreachable!("only a subscriber is asked"),
-                            }
-                        },
-                        RowLinks::ANY,
-                    )
-                    .map_err(|why| (why.why, why.kept))
-            },
-        )
+        .declare(ask, subscriber(8), |_| true, |_| false)
         .expect("CONTROL: a row with room");
     let own = made.named.own.expect("its own declaration");
+    let declared = tables.declaration_of(made.row.row).expect("its row");
     assert_eq!(
-        read,
-        Some(Retraction::Named(RetractionKey::declared(own.id, "/**"))),
+        declared.key.retraction(),
+        Retraction::Named(RetractionKey::declared(own.id, "/**")),
         "the entity's own key, past its declaration"
     );
+    assert_eq!(
+        declared.key.prefix(),
+        own.row,
+        "named on the wire by its own declaration"
+    );
+    assert_eq!(reached(&tables, "demo/c/x", false), std::vec![8]);
     assert!(made.named.handed && made.named.made);
+}
+
+/// A write filter whose own declaration names its key asks its Interest by that declaration,
+/// the rest of its key past it; one on a key the caller named asks as it was asked, its row
+/// named by the caller's declaration. Turned red by an Interest named by the whole key where a
+/// declaration covers it, or a caller's key read as the entity's own
+/// (`NameAsk::interest_name`, `NameAsk::row_keys`).
+#[test]
+fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
+    use crate::link_restriction::RowLinks;
+    use crate::session_tables::own_key::{NameAsk, OwnKey, RetractAs};
+    let mut tables = of_build::<Calls>();
+    let filter = |ask| EntityAsk::WriteFilter {
+        plane: Plane::Subscribers,
+        count_local: false,
+        count_peers: true,
+        ask,
+        schema: None,
+    };
+    let ask = |key, own, given| NameAsk {
+        key,
+        own,
+        given,
+        given_own: KeyexprRef::default(),
+        given_hands: false,
+        announced: false,
+        links: RowLinks::ANY,
+        restricted: false,
+        honours: false,
+        gate: None,
+        numbered: true,
+        tells: true,
+        retract: RetractAs::ById,
+    };
+    let own = OwnKey::Own {
+        prefix: "demo/f",
+        rest: "/**",
+        named: None,
+        retracts: false,
+    };
+    let asked = InterestName {
+        aggregate: true,
+        ..InterestName::whole("demo/f/**")
+    };
+    let made = tables
+        .declare(
+            ask("demo/f/**", own, KeyexprRef::default()),
+            filter(Some(asked)),
+            |_| true,
+            |_| false,
+        )
+        .expect("a filter with room");
+    let mine = made.named.own.expect("its own declaration");
+    let handle: WriteFilterHandle = made.row.row.handle().unwrap();
+    let interest = tables
+        .write_filters()
+        .get(handle)
+        .and_then(|row| row.interest())
+        .map(|interest| (interest.mapping_id, interest.suffix, interest.aggregate));
+    assert_eq!(interest, Some((mine.id, Some("/**"), true)));
+
+    let given = KeyexprRef {
+        id: mine.id,
+        row: mine.row,
+    };
+    let made = tables
+        .declare(
+            ask("demo/f/b", OwnKey::Given { retraction: None }, given),
+            filter(Some(InterestName::whole("demo/f/b"))),
+            |_| true,
+            |_| false,
+        )
+        .expect("a second filter with room");
+    assert_eq!(made.named.own, None, "a key the caller named");
+    let handle: WriteFilterHandle = made.row.row.handle().unwrap();
+    let row = tables.write_filters().get(handle).unwrap();
+    assert_eq!(
+        row.interest()
+            .map(|interest| (interest.mapping_id, interest.suffix)),
+        Some((0, Some("demo/f/b"))),
+        "asked as it was asked"
+    );
+    assert_eq!(row.own(), mine.row, "named by the caller's declaration");
 }
