@@ -12623,7 +12623,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             if at == 0 {
                 self.tell_faces_again(row, legs);
             } else if self.tell_faces_whole(row, legs) {
-                return at - 1;
+                return at.saturating_sub(1);
             }
             self.tell_groups_declared(row, None, legs);
         }
