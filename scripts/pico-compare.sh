@@ -162,6 +162,16 @@
 #                                             when none lies outside, 1 when one does, 2 refused, 3 none read; with
 #                                             PICO_CMP_RUN_TEXT=committed PICO_CMP_FAULT_ADD=1 those outside are
 #                                             appended to crates/wz-capi-pico/link/run-text.ld (text_faults.py add)
+#   scripts/pico-compare.sh heap-count [sizes]
+#                                             the heap blocks each side of a cell obtained per message, arms P and W:
+#                                             the arms built as `perf` builds them, every cell run once with the
+#                                             heap shim (scripts/host-bench/heap_peak.c) preloaded into each probe
+#                                             (perf_matrix.py run --heap-shim), each cell's figures printed as it
+#                                             ends; with PICO_CMP_HEAP_SITES=1 the shim writes where each block
+#                                             came from too, and the heap each role held as it ended is printed by
+#                                             site (perf_matrix.py heap-sites). Left under
+#                                             target/pico-compare/perf-runs/heap-<time>/ (run/); the exit is
+#                                             perf_matrix.py run's, or heap-sites' where the run's was 0
 #   scripts/pico-compare.sh batch [sizes] [count]
 #                                             the unicast batch size on the wire: zenoh-pico built once per size
 #                                             (BATCH_UNICAST_SIZE, default sizes 512,2048,8192) against one
@@ -272,7 +282,7 @@ case "${1:-}" in
         pub_cpus="$client_cpus"
         sub_cpus="$server_cpus"
         ;;
-    parity | perf | perf-pair | run-text | text-faults)
+    parity | perf | perf-pair | run-text | text-faults | heap-count)
         pin_sides client PICO_CMP_CLIENT_CPUS server PICO_CMP_SERVER_CPUS
         ;;
 esac
@@ -3903,6 +3913,40 @@ perf_text_faults() {
     return "$verdict"
 }
 
+# perf_heap_count [sizes]: the heap blocks each side of a cell obtained per message of its role's window, for every
+# cell of arms P and W. Each probe runs with the heap shim preloaded (perf_matrix.py run --heap-shim), which counts
+# the blocks of the C library's allocator, the one both libraries allocate through, so the two arms are counted by
+# the same code; the shim's cost is in the timed figures, so nothing judges them. The cells can be narrowed with
+# PICO_CMP_PERF_TRANSPORTS, PICO_CMP_PERF_BATCHING and PICO_CMP_PERF_WORKLOADS, as `perf` narrows them. With
+# PICO_CMP_HEAP_SITES=1 the shim writes where each block came from (run --heap-sites), and the heap each role held as
+# it ended is then printed by the function that obtained it (perf_matrix.py heap-sites).
+perf_heap_count() {
+    local sizes="${1:-8,64,1024}" dir="$out/perf" counted rc=0 sites_rc=0
+    local -a sites_args=()
+    if [ "${PICO_CMP_HEAP_SITES:-0}" = 1 ]; then
+        sites_args=(--heap-sites)
+    fi
+    bench_build_locked perf_build_laid "$dir"
+    counted="$out/perf-runs/heap-$(date -u +%Y%m%dT%H%M%S)-$$"
+    mkdir -p "$counted"
+    cc -O2 -shared -fPIC -o "$counted/heap_peak.so" "$root/scripts/host-bench/heap_peak.c" \
+        2>"$counted/build-heap-shim.log" \
+        || perf_fail "the heap shim did not build (see $counted/build-heap-shim.log)"
+    python3 -I "$root/scripts/host-bench/perf_matrix.py" run --bin-dir "$dir/bin" --run "$counted/run" --reps 1 \
+        --sizes "$sizes" --transports "${PICO_CMP_PERF_TRANSPORTS:-tcp,udp,multicast,program}" \
+        --batching "${PICO_CMP_PERF_BATCHING:-off,on}" --workloads "${PICO_CMP_PERF_WORKLOADS:-rtt,thr}" \
+        --client-cpus "$client_cpus" --server-cpus "$server_cpus" --pings "${PICO_CMP_PINGS:-20000}" \
+        --reference-record "$dir/reference.json" --arms P,W --heap-shim "$counted/heap_peak.so" \
+        ${sites_args[@]+"${sites_args[@]}"} || rc=$?
+    if [ "${#sites_args[@]}" -gt 0 ]; then
+        python3 -I "$root/scripts/host-bench/perf_matrix.py" heap-sites "$counted/run" "$dir" || sites_rc=$?
+        if [ "$rc" -eq 0 ]; then
+            rc="$sites_rc"
+        fi
+    fi
+    return "$rc"
+}
+
 # batch_probe_build <dir> <arm> <library name> [compiler words...]: the batch probe against an arm's library and
 # headers, as perf_probe_build builds the performance probe.
 batch_probe_build() {
@@ -4374,11 +4418,12 @@ case "$mode" in
     perf-pair) perf_pair "$@" ;;
     run-text) perf_run_text ;;
     text-faults) perf_text_faults ;;
+    heap-count) perf_heap_count "$@" ;;
     batch) batch_control "$@" ;;
     fanin) fanin "$@" ;;
     selftest) selftest ;;
     *)
-        echo "usage: $0 rtt [reps] | thr [reps] [sizes...] | nodrop [reps] [sizes,comma,separated] | nodrop-c [reps] [sizes] | profile [size] [rate] | subprofile [size] [count] [rate] | subprofile-c [size] [count] [rate] | subprofile-c-engines [size] [count] [rate] | opprofile [ops,comma,separated] [size] | opcount [ops,comma,separated] [size] | parity <pico|c|rust|c-engines> [boots] [sizes] | perf [reps] [sizes,comma,separated] | perf-arms SRC DIR | perf-base-arms SRC DIR | perf-pair BASE HEAD [reps] [sizes] | run-text | text-faults | batch [sizes,comma,separated] [count] | fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs] | selftest" >&2
+        echo "usage: $0 rtt [reps] | thr [reps] [sizes...] | nodrop [reps] [sizes,comma,separated] | nodrop-c [reps] [sizes] | profile [size] [rate] | subprofile [size] [count] [rate] | subprofile-c [size] [count] [rate] | subprofile-c-engines [size] [count] [rate] | opprofile [ops,comma,separated] [size] | opcount [ops,comma,separated] [size] | parity <pico|c|rust|c-engines> [boots] [sizes] | perf [reps] [sizes,comma,separated] | perf-arms SRC DIR | perf-base-arms SRC DIR | perf-pair BASE HEAD [reps] [sizes] | run-text | text-faults | heap-count [sizes,comma,separated] | batch [sizes,comma,separated] [count] | fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs] | selftest" >&2
         exit 2
         ;;
 esac

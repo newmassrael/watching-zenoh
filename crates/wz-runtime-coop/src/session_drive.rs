@@ -2101,6 +2101,15 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// [`LinkOpenError::Unsupported`].
     fn open_initiator(&self, to: Locator) -> Result<OpenedLink<Self::Pump, N>, LinkOpenError>;
 
+    /// The most rows the session takes of the stack: the `links` links it may hold at once and the
+    /// `ports` it opens (each endpoint it listens on, each group it joins), told at the open before
+    /// its buffers are lent ([`Self::lend_buffers`]), so a stack that keeps a table of them takes
+    /// its room once, there, and grows it for no link or port opened later. The default ignores
+    /// them, as a stack that keeps no such table does.
+    fn count_rows(&mut self, links: usize, ports: usize) {
+        let _ = (links, ports);
+    }
+
     /// Where the buffers of every link the stack opens from now on are taken, for the session the
     /// links serve ([`CountKind::Buffers`](crate::link_cells::CountKind::Buffers)): tables the
     /// session laid out in the memory it reserved when it opened, a receive buffer and outbound

@@ -794,6 +794,19 @@ where
         }
     }
 
+    // Each stack is told the session's whole count: a link or a port may be either's.
+    fn count_rows(&mut self, links: usize, ports: usize) {
+        match self {
+            Self::Left(stack) => stack.count_rows(links, ports),
+            Self::Right(stack) => stack.count_rows(links, ports),
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) => {
+                both.system.count_rows(links, ports);
+                both.program.count_rows(links, ports);
+            }
+        }
+    }
+
     // Both stacks take their links' buffers from the one session's tables.
     fn lend_buffers(&mut self, tables: N::Buffers) {
         match self {
