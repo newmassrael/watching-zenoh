@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Take a maker's licence grants into a Windows package (cherry-picked, same Change-Id) and compile the no-heap program by the package's header name; packager selftest OK, no image changes.
+'''
+changes = '''
+- feat(capi-pico): Take a maker's licence grants into a package.
+- fix(capi-pico): Compile the no-heap program by the package's header name.
+'''
+verification = '''
+- feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes
+'''
+carry = '''
+- None.
+'''
