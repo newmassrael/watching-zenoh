@@ -9931,6 +9931,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5285": {
+      "decision_summary": "A gates binary no machine holds is made on the fleet, not on the desk that asks.",
+      "changes_bullets": [
+        "feat(wz-verify): Make a missing gates binary through bx, not here."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
