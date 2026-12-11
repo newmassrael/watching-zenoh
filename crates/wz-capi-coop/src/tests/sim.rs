@@ -1123,6 +1123,18 @@ impl Default for SimWaits {
     }
 }
 
+/// A read's sleep of `us` with nothing to wait on, on this thread's world: a wait on no entry,
+/// which spends its bound of the world's clock as any wait at rest does
+/// (`Sim::spend_idle_waits`). `false`, nothing done, where no world of this thread spends its
+/// idle waits.
+pub(crate) fn sleeps_in_the_world(us: u64) -> bool {
+    let spends = WORLD.with(|world| world.live.get() && world.spends_idle.get());
+    if spends {
+        SimWaits::default().wait(&[], us);
+    }
+    spends
+}
+
 /// Turn this thread's world once, as `Sim::turn` does, where no borrow of the simulation reaches:
 /// inside what a test set beside a wait (`Sim::beside_withheld_room`), which outlives the test's.
 pub(super) fn turn_beside() {
@@ -3744,6 +3756,29 @@ fn a_socket_of_the_world_binds_sends_and_is_found_ready_by_its_wait() {
     assert!(
         SimUdpSocket::bind(at).is_ok(),
         "a socket let go of frees its address"
+    );
+}
+
+/// A read's sleep with nothing to wait on spends its bound of the clock of a world that spends idle
+/// waits, and does nothing in one that does not (the CONTROL), where the read sleeps as a host's
+/// does. Turned red by a sleep that leaves that clock standing, whose read never sees a deadline
+/// come.
+#[test]
+fn a_reads_sleep_spends_the_clock_of_a_world_that_spends_idle_waits() {
+    let sim = Sim::new(0x5eed_1d1e);
+    let clock = sim.clock();
+    let start = clock.now_us();
+    assert!(!sleeps_in_the_world(10_000), "CONTROL");
+    assert_eq!(clock.now_us(), start, "CONTROL");
+    sim.spend_idle_waits();
+    // At least one wait in `MOST_DEFERRED_WAITS` + 1 turns the world.
+    for _ in 0..=MOST_DEFERRED_WAITS {
+        assert!(sleeps_in_the_world(10_000));
+    }
+    let spent = clock.now_us() - start;
+    assert!(
+        spent >= 10_000 && spent.is_multiple_of(10_000),
+        "the sleeps spent whole bounds: {spent} us"
     );
 }
 

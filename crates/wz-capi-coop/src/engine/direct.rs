@@ -8189,7 +8189,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if lends {
                 self.begin_lent_wait(&mut gathered);
             }
-            gathered.wait(self.rooms.waits(), sleep_us);
+            gathered.wait(self.rooms.waits(), sleep_idle);
             #[cfg(wz_leaders)]
             if lends {
                 self.returned.end_wait();
