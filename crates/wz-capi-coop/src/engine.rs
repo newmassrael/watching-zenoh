@@ -18170,7 +18170,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The answer to `put` on a closed session, which holds nothing back, as
     /// `wz_capi_port::SessionApi::write_filter_holds_back` answers, for a publish its caller
     /// names; a write of a filter's entity on one has no row to name its key, and sends nothing.
-    fn closed_answer<'p>(put: &PutOn<'p>) -> Answer<'p> {
+    /// A closed session has no face up, so a publish to a set of nodes is judged by its own node
+    /// alone.
+    fn closed_answer<'p>(&self, put: &PutOn<'p>) -> Answer<'p> {
+        #[cfg(feature = "publish-targets")]
+        if let PutBy::Options(opts) = put.by {
+            let own = self.own_node().under(opts.allowed_destination);
+            if opts
+                .target()
+                .faces(own, core::iter::empty, |_| {})
+                .unreached()
+            {
+                return Answer::NodesUnreached;
+            }
+        }
         match put.named {
             PutNamed::Given { keyexpr, .. } => Answer::Through(keyexpr),
             PutNamed::Row(_) => Answer::HeldBack,
@@ -18200,19 +18213,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Answer::Through(keyexpr);
         }
         let Some(core) = self.live() else {
-            // A closed session has no face up: a set is judged by its own node alone.
-            #[cfg(feature = "publish-targets")]
-            if let PutBy::Options(opts) = put.by {
-                let own = self.own_node().under(opts.allowed_destination);
-                if opts
-                    .target()
-                    .faces(own, core::iter::empty, |_| {})
-                    .unreached()
-                {
-                    return Answer::NodesUnreached;
-                }
-            }
-            return Self::closed_answer(put);
+            return self.closed_answer(put);
         };
         match Self::decide_put(
             &core.0,
@@ -18611,7 +18612,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let core = match self.live_to_publish(droppable && first_pass, leg) {
             ToPublish::Live(core) => core,
             ToPublish::Closed => {
-                asked.answer_first(Self::closed_answer(put));
+                asked.answer_first(self.closed_answer(put));
                 return Ok(0);
             }
             ToPublish::DroppedOn {
@@ -18660,7 +18661,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "publish-targets", wz_promises))]
         if let PutBy::Options(opts) = put.by {
             if opts.target_nodes().is_some() {
-                let pass = self.nodes_on_links(core, &publication, droppable, tx);
+                let pass = self.nodes_on_links(core, &publication, droppable);
                 let (answer, sent) = self.nodes_answer(pass, droppable, keyexpr);
                 asked.answer_first(answer);
                 return sent;
@@ -19250,7 +19251,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
             }
         };
-        let decided = match Self::decide_put(&core.0, put) {
+        let decided = match Self::decide_put(
+            &core.0,
+            put,
+            #[cfg(feature = "publish-targets")]
+            self.own_node(),
+        ) {
             PutGoes::Unsent(answer) => return (Some(answer), Ok(0)),
             PutGoes::Sent(decided) => decided,
         };
@@ -19268,6 +19274,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             plans,
         } = decided;
         let keyexpr = publication.keyexpr;
+        // A put addressed to a set of nodes goes to the face of every node of the set under its
+        // promise of room, or to none (`Self::nodes_on_links`).
+        #[cfg(all(feature = "publish-targets", wz_promises))]
+        if let PutBy::Options(opts) = put.by {
+            if opts.target_nodes().is_some() {
+                let pass = self.nodes_on_links(core, &publication, droppable);
+                let (answer, sent) = self.nodes_answer(pass, droppable, keyexpr);
+                return (Some(answer), sent);
+            }
+        }
         let tx = self.every_face();
         #[cfg(any(wz_atomic_tx, all(feature = "admission-retry", feature = "listen")))]
         if let PutBy::Options(opts) = put.by {
@@ -19902,16 +19918,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.promise_links(
                     atomic::Promising::AllOrNone,
                     &core.0,
-                    (put, &leg, tx),
+                    (put, &leg),
                     &mut verdicts,
                     None,
                     None,
                 )
             },
             |promises| match held.borrow().as_ref() {
-                Some((core, _)) => {
-                    self.send_promised_on_links(&core.0, put, tx, promises, reliable)
-                }
+                Some((core, _)) => self.send_promised_on_links(&core.0, put, promises, reliable),
                 None => Ok(0),
             },
             |delay_ms| {
@@ -19938,7 +19952,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         how: atomic::Promising,
         state: &EngineState<L, C, Abi>,
-        (put, leg, tx): (&Publication<'_>, &LinkLeg<'_>, LinkTxOf<'_, C, L>),
+        (put, leg): (&Publication<'_>, &LinkLeg<'_>),
         verdicts: &mut atomic::Verdicts,
         again: Option<&Again>,
         mut no_room: Option<&mut DroppedOn>,
@@ -19946,9 +19960,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         use wz_session_core::atomic_tx::LegRoom;
         let mut asked = atomic::Asked::default();
         for (at, wire) in state.up_wires_on(put.body.reach) {
-            if !tx.reaches(&wire) {
-                continue;
-            }
             let room = if how.waits_in_line() && self.passes_over(at, again, || false) {
                 Some(Ok((LegRoom::NoRoom, None)))
             } else {
@@ -19976,7 +19987,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         state: &EngineState<L, C, Abi>,
         put: &Publication<'_>,
-        tx: LinkTxOf<'_, C, L>,
         promises: alloc::vec::Vec<atomic::Promised>,
         reliable: bool,
     ) -> Result<usize, FanoutError> {
@@ -19984,9 +19994,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             promises.into_iter().map(Some).collect();
         let mut outcome = Ok(0);
         for (at, wire) in state.up_wires_on(put.body.reach) {
-            if !tx.reaches(&wire) {
-                continue;
-            }
             let Some(promised) = atomic::promised_at(&mut promises, at) else {
                 continue;
             };
@@ -20021,7 +20028,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         core: LiveCore<'s, L, C, Abi>,
         put: &Publication<'_>,
         droppable: bool,
-        tx: LinkTxOf<'_, C, L>,
     ) -> atomic::NodesPass {
         use atomic::NodesPass;
         use wz_session_core::atomic_tx::{decide_set, SetVerdict};
@@ -20056,7 +20062,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let mut asked = match self.promise_links(
                         atomic::Promising::Set,
                         &core.0,
-                        (put, &leg, tx),
+                        (put, &leg),
                         &mut verdicts,
                         again,
                         Some(no_room),
@@ -20069,7 +20075,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         SetVerdict::Commit => {
                             let promises = core::mem::take(&mut asked.held);
                             NodesPass::Ended(
-                                self.send_promised_on_links(&core.0, put, tx, promises, reliable),
+                                self.send_promised_on_links(&core.0, put, promises, reliable),
                             )
                         }
                         SetVerdict::Short => NodesPass::Short,
