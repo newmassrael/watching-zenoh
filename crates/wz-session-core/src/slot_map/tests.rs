@@ -2502,17 +2502,16 @@ fn a_column_takes_its_room_from_its_span() {
     assert_eq!(map.len(), 2);
 }
 
-/// Where a column's rows lie is one place in a build without the growable policy's chunked column
-/// (no `alloc`, or `heap-tables-refused`), so the row access every table inlines carries no chunk
-/// flag there, and the flag beside the place where the build keeps that column; the refused
-/// column itself has no room for a row. Turned red by a chunk flag left in a build that refuses
-/// the growable policy's tables, one dropped where they are kept, or a refused column that takes
-/// a row.
+/// Where a column's rows lie is one place in a build without `alloc`, which keeps no paged column
+/// and whose static tables are as they were, and in a build with it a list of pages, a flat
+/// column's its first row, read by one body: three words, the place, the list and the shift, and no
+/// flag beside them. The refused growable column has no room for a row. Turned red by a flag added
+/// to the paged form, by a paged form in a build without `alloc`, or a refused column that takes a
+/// row.
 #[test]
-fn rows_lie_at_one_place_unless_the_build_keeps_chunked_columns() {
-    let one_place = core::mem::size_of::<RowsAt>() == core::mem::size_of::<NonNull<u8>>();
-    let chunked = cfg!(all(feature = "alloc", not(feature = "heap-tables-refused")));
-    assert_eq!(one_place, !chunked);
+fn rows_lie_at_one_place_unless_the_build_keeps_paged_columns() {
+    let words = core::mem::size_of::<RowsAt>() / core::mem::size_of::<NonNull<u8>>();
+    assert_eq!(words, if cfg!(feature = "alloc") { 3 } else { 1 });
     assert_eq!(HEAP_TABLES_REFUSED, cfg!(feature = "heap-tables-refused"));
     // Made apart from the constant whose assertion fails the build.
     #[cfg(all(feature = "alloc", feature = "heap-tables-refused"))]

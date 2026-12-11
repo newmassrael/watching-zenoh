@@ -1253,7 +1253,8 @@ impl Storage for OnUse {
     const TAKEN: Taken = Taken::AtFirstUse;
     type Scratch = Static;
     type Seq<T, const N: usize> = crate::on_use::FirstUse<T, N>;
-    type SlotColumns<T, const N: usize> = crate::slot_map::OwnSlots<T, N, OnUse>;
+    type SlotColumns<T, const N: usize> =
+        crate::slot_map::OwnSlots<T, N, OnUse, crate::on_use::PagedRows<Option<T>, N>>;
     type VecColumn<T, const N: usize> = BoundedVec<T, N, OnUse>;
     type Lend<R> = ();
     const ROWS_LENT_BY_SET: bool = false;
