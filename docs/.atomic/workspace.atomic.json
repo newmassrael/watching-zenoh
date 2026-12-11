@@ -10713,6 +10713,40 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5329": {
+      "decision_summary": "A wait told to no link ends where it is made, and an endpoint's metadata is read in one walk.",
+      "changes_bullets": [
+        "docs(size): Record a wait told to no link and the reading of E2.",
+        "refactor(capi-coop): End a wait where it is made when no link is told.",
+        "docs(size): Keep E2's readings to the cases the ledger names.",
+        "docs(size): Take an endpoint's metadata read in one walk as a step.",
+        "refactor(runtime-coop): Read an endpoint's metadata in one walk."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5330": {
+      "decision_summary": "An opcount run is judged by whether its count overran its time, not by late operations it caught up.",
+      "changes_bullets": [
+        "fix(bench): Judge an opcount run by its overrun, not its late operations."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
