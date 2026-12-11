@@ -67,8 +67,8 @@ out of the other areas); its on-use form, pico-peer-coop and pico-api-coop-nostd
 taking faces. The engine's close over a table of one face is the default form of `wz-capi-coop`
 (no `listen`, no `group`), whose close tests run it.
 
-Overlap: `e2d-T2-4` (owner `e2`, `faces.rs`) is not started; this step edits `end_faces` alone
-(its two tests of `P::TAKES`), which T2-4's supervisor state does not name.
+Overlap: none. `e2d-T2-4`, which would have moved the supervisor's state in `faces.rs`, is
+withdrawn.
 
 ## 4. What stays of rem-P7
 

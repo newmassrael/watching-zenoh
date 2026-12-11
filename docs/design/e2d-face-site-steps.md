@@ -65,9 +65,9 @@ conflict, not a wait.
 | **F2a** (built: `wz_session_core::periodic_jobs`) | One holder of a periodic job's due: the job table is a relation of the session core (`wz_session_core`), owned by the session state; the session's due reads its earliest due with the other timers (`Core::left_dues`), cached by the relation's change count | `engine/ticker.rs`, `EngineHalf::tickers`, the engine's table type | is CP-F2 | none: the port's `Tickers` trait stays, its impl calls the relation; D3-8 deletes the impl | 0 to -400 |
 | **T2-1** (T2-1a built: the session's second look at the faces' held input goes) | The waits of a face's link are its row's: the input and room waits are written in the row where the link is placed; the read's wait, `seen`, `links_moved`, `holds_input`, `owes_write`, `write_owed_now` and `owing_waits` walk the engine's rows; the supervisor gathers its ports' waits alone | those walks of `LinkSupervisor`; `FaceAt::input`, `room`; `FaceWire::input_wait`, `room_wait`, `holds_input`, `owes_write`, `write_owed_now`, `look` | none | none | -100 to -300: the walks move, they do not go (6) |
 | **T2-2** | The record holds no link handle: `Link::Wire` carries nothing, and every read of the record's wire is a read of the row at the same place | `FaceAt` with its `FaceSession`, `FaceWire`, `LendsSession` impls; `OnWire`, `ActOn`, `LendInto`; `FaceRecord::Wire` and `up` | none | conflict: the record's `link` field, beside the fields D3-8 moves | -500 to -1,200 |
-| **T2-3** (built) | A placed link's parts hold its session half and its handle as fields; its end is the row's (`SiteRow::end`) and its waits the record's (`PlacedLink`), so the parts keep neither | `Wire`, `WireOver`, `TaskEnd`, the entries of `LinkReadiness` no place reads | none | none | -50 to -200 |
-| **T2-4** | What the supervisor still keeps (ports, the dial's bookkeeping, face ids, the move and generation counts, the tie and admission) is the transport state's, over the engine's one face table | `LinkSupervisor`, `FaceRecord`, `FacePlaces` as traits generic over the record | none | none | 0 to -300 |
-| **T2-5** (built) | Where a face's send place is no lock of its own (the one-lock form, and one thread), no change of it is asked inside a hold, so it keeps none (`UnnestedFlag`); the next-change carry stays where another holder can hold the place across the session's lock: the faces' own locks, and one thread over the program's transport, whose calls a send runs inside its hold (`wz_place_carries`) | `FaceSite`'s carry in those forms | none | none | 0 in the API twin (6); the client's look at the carry alone |
+| **T2-3** (built: 9) | A placed link's parts hold its session half and its handle as fields; its end is the row's (`SiteRow::end`) and its waits the record's (`PlacedLink`), so the parts keep neither | `Wire`, `WireOver`, `TaskEnd`, the entries of `LinkReadiness` no place reads | none | none | -50 to -200 |
+| **T2-4** (withdrawn: 9) | What the supervisor still keeps (ports, the dial's bookkeeping, face ids, the move and generation counts, the tie and admission) is the transport state's, over the engine's one face table | `LinkSupervisor`, `FaceRecord`, `FacePlaces` as traits generic over the record | none | none | 0 to -300 |
+| **T2-5** (built: 9) | Where a face's send place is no lock of its own (the one-lock form, and one thread), no change of it is asked inside a hold, so it keeps none (`UnnestedFlag`); the next-change carry stays where another holder can hold the place across the session's lock: the faces' own locks, and one thread over the program's transport, whose calls a send runs inside its hold (`wz_place_carries`) | `FaceSite`'s carry in those forms | none | none | 0 in the API twin (6); the client's look at the carry alone |
 
 Sum, as first written: -2,850 to -6,600, against `e2-one-read-turn.md`'s -4,000 to -6,000 for E2d.
 Read to the line (section 6), the API twin's sum is -300 to -1,500.
@@ -90,7 +90,7 @@ the same record's `link` field, so whichever lands second is rebased on the othe
   rewritten over the row's site, not deleted: a close asked while a send holds the place is told
   once as it lets go; a link's facts read with no lend of its place.
 - T2-3: the transport's placing tests unchanged.
-- T2-4: every test of `faces.rs` that builds a supervisor, over the transport state.
+- T2-4: every test of `faces.rs` that builds a supervisor, as it stands (9).
 - T2-5: a send held across a read that closes the link on one thread writes nothing after the
   close; the carry's tests kept in the forms that keep it.
 
@@ -220,7 +220,7 @@ read the rows. What moves, what goes, how the tests change, the lock order each 
   T2-4 then reads what the supervisor keeps (ports, dial bookkeeping, face ids, the move and
   generation counts, the tie and admission) as the transport state's. Whether the supervisor
   leaves `wz-runtime-coop` for the engine, with its tests, is decided on T2-2's measurement,
-  not here.
+  not here: it stays where it is (9).
 
 ### 8.3 Steps, each a commit measured against its parent (api, nostd, pdef at or under)
 
@@ -229,7 +229,7 @@ read the rows. What moves, what goes, how the tests change, the lock order each 
 | T2-2a | `FaceWires` and `SiteWire`; the walks take `&impl FaceWires`; the engine answers from its rows and the record's `PlacedLink`; the test harness answers from its records' wires, so no test changes | the walks' reads of `place.face.link().wire()` |
 | T2-2b | the engine's own reads and sends (`told.rs`, `replay.rs`, `engine.rs`) go through the rows' `SiteWire` | `DirectWire` in the engine |
 | T2-2c | `Link::Placed(PlacedLink)`; `FaceRecord::Wire` goes; the test doubles move their wires into the harness (8.4) | `FaceAt`'s storage, its `unsafe fn new`, `FaceRecord::Wire`, `Link<W, D>`'s `W` |
-| T2-4 | the supervisor's state as the transport state's (2.4 of this note's table) | `FaceRecord` as a trait of the wire; `LinkSupervisor`'s generic record where the measurement says it pays |
+| T2-4 (withdrawn: 9) | the supervisor's state as the transport state's (2.4 of this note's table) | `FaceRecord` as a trait of the wire; `LinkSupervisor`'s generic record where the measurement says it pays |
 
 ### 8.4 The test doubles
 
@@ -351,14 +351,43 @@ to an Interest (`interest.c` 194: four walks and the final).
    is read off its record (`PlacedWire`).
 2. **The one tell**, where its own prerequisites stand (CP-B1: U1 K4 and L3 E1). It reads each
    face through the rows' view that step 1 made and nothing of the supervisor's state that T2-4
-   moves, so the two do not touch one body. It is the larger cut (the api twin's
+   would have moved. It is the larger cut (the api twin's
    `engine::replay` 13,384 B and `engine::registry` 5,611 B by module, before the reading
-   that separates `told`, `faces_added` and `pinned`), and T2-4 is then measured against
-   the walks the tell leaves. The groups' part (L3P E2) follows U1 S2, as `l3-parity.md`
-   orders it.
-3. **T2-4**, the supervisor's state as the transport state. Where the tell's prerequisites do
-   not stand when step 1 lands, T2-4 goes before it, as it waits on none of them.
+   that separates `told`, `faces_added` and `pinned`). The groups' part (L3P E2) follows U1 S2,
+   as `l3-parity.md` orders it.
+3. **T2-4**, the supervisor's state as the transport state's, is withdrawn (9), so the tell waits
+   on nothing of this note.
 
 Not decided here: whether the ownership form of U1 T4 lets the plan path (`wz_plans`, where
 most of the replay's large bodies are) go. The tell is written over the plan's decide and write
 as they stand.
+
+## 9. T2-3 to T2-5 as they ended (2026-12-11)
+
+| step | how it ended | nostd | api | pdef |
+|---|---|---:|---:|---:|
+| T2-3 | built, `07002efb90` | -151 | -43 | not read |
+| T2-4 | withdrawn | | | |
+| T2-5 | built, `6da36ff621` | -227 | 0 | 0 |
+
+- **T2-3.** The parts hold the link's session half and its handle and nothing else: the end of the
+  link's session is the row's (`SiteRow::end`) and the waits the record's (`PlacedLink`), each
+  with one holder, so `faces::Wire`, which held a second of both, is gone. The parts holding the
+  end and the waits too, as section 3 first put it, would keep those second holders.
+- **T2-4.** The supervisor's state stays its own, and the layer with it:
+  - Each image makes one supervisor. `FaceRecord` has one impl outside the tests (the engine's
+    `Face`) and `FacePlaces` one (`FaceTable`), so the generics copy no body, and the
+    methods' bytes are their walks, inlined where they are called (`e2-one-read-turn.md` 2.2:
+    the layer moved or deleted frees about 0 B).
+  - The transport state's calls on the supervisor join its own state to the supervisor's (the
+    endpoints' texts, the statements of a link, the refusals, the groups), so each body stays
+    whole wherever the fields lie. Two did not, `listens` and `idle_wait`, passing their
+    arguments on: the engine makes those calls of the supervisor itself.
+  - The tests of `faces.rs` drive the supervisor over records of their own with no engine, and in
+    builds without `reassembly`, which the transport state is not built without. Over the
+    transport state each would name every type of a `TransportFaces`.
+  - `TransportSession` and the `Session` type of `TransportFaces`, which nothing read, are gone.
+- **T2-5.** The place stays a place, as one holder at a time still has to be told from none; what
+  goes is the word that keeps a change for the holder. The read steps a face under its read
+  slot and holds the send place for a send alone, so a link it loses is let go of with the send
+  place free.
