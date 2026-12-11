@@ -2246,8 +2246,8 @@ fn sessions_open_past_the_builds_rows_on_the_heap_policy_and_closed_ones_are_rea
     drop(held);
 }
 
-/// The router stand-in's link lends its session two slots of the stand-in's whole batch, which a
-/// lend-only session that batches needs. The CONTROL is links of the stand-in's kind as they come,
+/// The router stand-in's link lends its session two slots of the stand-in's whole batch where its
+/// ring holds more than one record (`RING_RECORDS`). The CONTROL is links of the stand-in's kind as they come,
 /// stated no slots, whose ring holds the frames their session needs (`SESSION_TX_SLOTS`), each as
 /// long as their receive buffer, and none past them while those are out: a frame is lent as long
 /// as it is asked for, so each is asked for the whole buffer. Not the engine's links: where
@@ -2255,6 +2255,12 @@ fn sessions_open_past_the_builds_rows_on_the_heap_policy_and_closed_ones_are_rea
 #[test]
 fn the_router_stand_ins_link_lends_its_session_a_slot_of_its_batch() {
     use wz_session_core::qos::Priority;
+    use wz_session_core::tx_ring::RING_RECORDS;
+    const FRAMES: usize = if RING_RECORDS < wz_session_core::link::SESSION_TX_SLOTS {
+        RING_RECORDS
+    } else {
+        wz_session_core::link::SESSION_TX_SLOTS
+    };
     let batch = params(WhatAmI::Router, ROUTER_ZID).batch_size;
     let sink = router_links(batch)
         .open_acceptor(0)
@@ -2269,11 +2275,16 @@ fn the_router_stand_ins_link_lends_its_session_a_slot_of_its_batch() {
         len >= grant.headroom + usize::from(batch),
         "a slot of {len} bytes holds a batch of {batch} after its headroom"
     );
-    let second = sink
-        .tx_lend(usize::from(batch), Priority::DEFAULT)
-        .expect("a second slot while the first is out");
+    let second = sink.tx_lend(usize::from(batch), Priority::DEFAULT);
+    assert_eq!(
+        second.is_some(),
+        RING_RECORDS > 1,
+        "a second slot while the first is out, where a ring holds one"
+    );
     sink.tx_slot_abort(grant.slot);
-    sink.tx_slot_abort(second.grant.slot);
+    if let Some(second) = second {
+        sink.tx_slot_abort(second.grant.slot);
+    }
 
     #[cfg(not(wz_on_use))]
     assert!(
@@ -2288,7 +2299,7 @@ fn the_router_stand_ins_link_lends_its_session_a_slot_of_its_batch() {
         .expect("bind a plain end")
         .into_sink();
     let frame = plain.link_rx_capacity();
-    let held = [(); wz_session_core::link::SESSION_TX_SLOTS].map(|()| {
+    let held = [(); FRAMES].map(|()| {
         plain
             .tx_lend(frame, Priority::DEFAULT)
             .expect("CONTROL: a link given no storage lends its session's frames")

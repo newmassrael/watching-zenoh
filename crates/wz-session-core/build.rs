@@ -236,6 +236,19 @@ fn main() {
     // and that routes each conduit to the one link its binding holds, so the link the room is asked
     // of is the link the frame leaves by. An aggregating build records the slot, which a conduit
     // routed to another link meanwhile finds by it.
+    // A link's ring holds one record: the build lends every frame, its arena gives each link one
+    // batch, and one conduit writes at a time, so the batch the session writes is the one its link
+    // writes out.
+    println!("cargo:rustc-check-cfg=cfg(wz_one_record)");
+    if lend_only
+        && on("CARGO_FEATURE_ALLOC")
+        && !on("CARGO_FEATURE_SESSION_SLOT")
+        && !on("CARGO_FEATURE_TRANSPORT_QOS")
+        && !on("CARGO_FEATURE_LINK_PIPELINE")
+    {
+        println!("cargo:rustc-cfg=wz_one_record");
+    }
+
     println!("cargo:rustc-check-cfg=cfg(wz_whole_frames)");
     if lend_only && data_send && !(on("CARGO_FEATURE_TRANSPORT_MULTILINK") && session_unicast) {
         println!("cargo:rustc-cfg=wz_whole_frames");
