@@ -340,9 +340,6 @@ def derive_at(root: Path, commit: str, record: Path | None = None, objects: Path
         # A store named by the caller (`plan_store.ENV`) is the one it means.
         store = fresh if record is not None else os.environ.get(PLAN_STORE_ENV) or plan_store_dir(root)
         env = {**apart(os.environ), PLAN_STORE_ENV: store}
-        if record is not None:
-            # One process: what a forked worker of the analyses asks is kept in that worker alone.
-            env["WZ_JOBS"] = "1"
         extra = ["--record", str(record)] if record is not None else []
         if objects is not None:
             extra += ["--objects", str(objects), "--of", named]
@@ -1160,16 +1157,35 @@ def held(root: Path, rev: str, objects: Path, named: str) -> dict:
             return derive(root, rev, named)
 
 
-def recorded(root: Path, rev: str) -> tuple[dict, dict[str, list[str]]]:
-    """`derive(root, rev)` and what it asked of the commit outside any declaration: each blob it
-    read, glob it matched and directory it listed of the commit's tree (`git_tree.guarded`,
-    recording), and each file or directory of the unpacked tree it opened or listed on disk (a
-    Python audit hook; a `stat` is not audited, and a child process is not seen)."""
+class Told(set):
+    """A set whose `all` holds what this process's forks added to theirs too: the analyses are made
+    in forks, and one's copy ends with it. Each value new to a process is a line of `log`."""
+
+    def __init__(self, log: Path) -> None:
+        super().__init__()
+        self.log = os.open(log, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
+
+    def add(self, what: str) -> None:
+        if what not in self:
+            super().add(what)
+            os.write(self.log, json.dumps(what).encode() + b"\n")
+
+    def all(self) -> set[str]:
+        return {json.loads(line) for line in os.pread(self.log, os.fstat(self.log).st_size, 0).splitlines()}
+
+
+def recorded(root: Path, rev: str, make: Callable[[Path, str], dict] | None = None) -> tuple[dict, dict[str, list[str]]]:
+    """`derive(root, rev)` (`make`'s in its place) and what it and its forks asked of the commit
+    outside any declaration: each blob they read, glob they matched and directory they listed of the
+    commit's tree (`git_tree.guarded`, recording), and each file or directory of the unpacked tree
+    they opened or listed on disk (a Python audit hook; a `stat` is not audited, and a program one
+    starts is not seen)."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import git_tree  # noqa: E402
 
     here = Path(__file__).resolve().parents[2]
-    opened: set[str] = set()
+    logs = tempfile.TemporaryDirectory(prefix="wz-dll-lanes-asked-")
+    opened = Told(Path(logs.name) / "opened")
 
     def heard(event: str, args: tuple) -> None:
         if event not in ("open", "os.listdir", "os.scandir") or not args or not isinstance(args[0], (str, bytes, os.PathLike)):
@@ -1183,10 +1199,12 @@ def recorded(root: Path, rev: str) -> tuple[dict, dict[str, list[str]]]:
 
     sys.addaudithook(heard)
     tree_id = git(root, "rev-parse", f"{rev}^{{tree}}")
-    with git_tree.guarded(tree_id, git_tree.Declaration(()), record=True) as guard:
-        derived = derive(root, rev)
-    asked = {kind: sorted(paths) for kind, paths in guard.asked.items()}
-    asked["opened"] = sorted(p for p in opened if not p.startswith(str(Path(SELF).parent) + "/"))
+    with logs, git_tree.guarded(tree_id, git_tree.Declaration(()), record=True) as guard:
+        told = {kind: Told(Path(logs.name) / kind) for kind in guard.asked}
+        guard.asked.update(told)
+        derived = (make or derive)(root, rev)
+    asked = {kind: sorted(paths.all()) for kind, paths in told.items()}
+    asked["opened"] = sorted(p for p in opened.all() if not p.startswith(str(Path(SELF).parent) + "/"))
     return derived, asked
 
 
@@ -1272,6 +1290,7 @@ def selftest() -> int:
     import types
 
     import git_tree  # noqa: E402
+    import jobs  # noqa: E402
     import lane_graph  # noqa: E402
     import lane_verdicts  # noqa: E402
 
@@ -1705,6 +1724,25 @@ def selftest() -> int:
            read_by(sha)[0] == {"sha": sha, "at": "w" * 40, "lanes": [], "jobs": [], "digests": {}, "reds": [], "unjudged": [],
                                "predates": reason})
     expect("the reader's hash moves with any module of it", len(reader_hash(running_lib())) == 64)
+
+    # What a fork of a derivation asks is asked by the derivation. Red if a fork's read, or its open
+    # of a file of the tree, is kept in that fork alone.
+    with git_tree.Fixture() as fx:
+        at = fx.commit({"a.txt": "a\n", "b.txt": "b\n"})
+
+        def asks(which: int) -> bool:
+            tree = git_tree.GitTree(fx.root, at)
+            opened = (running_lib().parents[1] / "README.md").read_text(encoding="utf-8")
+            return bool(opened and tree.read("ab"[which] + ".txt"))
+
+        def forks(_root: Path, _rev: str) -> dict:
+            return {"made": jobs.forked(asks, 0, 2, 2)[0]}
+
+        forked, asked = recorded(fx.root, at, forks)
+    expect("what a fork of a derivation reads is recorded",
+           asked["read"] == ["a.txt", "b.txt"] and [v for v, _, _ in forked["made"].values()] == [True, True],
+           (asked, forked))
+    expect("what a fork of a derivation opens is recorded", "README.md" in asked["opened"], asked)
 
     # A derivation that is killed is a refusal at once, though a worker it left runs on with its
     # output, and that worker ends too: red if the answer waits for the last holder of the output.
