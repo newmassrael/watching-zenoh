@@ -5382,6 +5382,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// the peers were told it, for its retraction to go on the wire. The last hold's going takes
     /// the row whatever the session's `declared-key-retire` says: what a declaration no link took,
     /// or one the session refused, is let go of by.
+    // Out of line: a release on a session a step ended and a key a client's one link refused
+    // each inlined it, the table's lookup of its row with it.
+    #[inline(never)]
     pub fn undeclare_keyexpr(&mut self, handle: KeyexprHandle) -> Option<ExprId> {
         let rules = KeyexprRules {
             retire_at_close: false,
