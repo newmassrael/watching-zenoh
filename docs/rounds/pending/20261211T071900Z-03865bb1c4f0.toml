@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A wait told to no link ends where it is made, and an endpoint's metadata is read in one walk.
+'''
+changes = '''
+- docs(size): Record a wait told to no link and the reading of E2.
+- refactor(capi-coop): End a wait where it is made when no link is told.
+- docs(size): Keep E2's readings to the cases the ledger names.
+- docs(size): Take an endpoint's metadata read in one walk as a step.
+- refactor(runtime-coop): Read an endpoint's metadata in one walk.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''

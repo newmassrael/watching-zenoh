@@ -527,6 +527,31 @@ families = ["open-close"]
 cases = ["*"]
 owner = "sessionsback"
 estimate = [900, 1050]
+measured = ["pico-client-coop-nostd=-1069", "pico-api-coop-nostd=-1095"]
+
+[[step]]
+id = "rem-E3"
+title = "a wait told to no link ends where it is made, a socket's ends written where it keeps them"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+status = "branch"
+branch = "sessionsback-e3-1211"
+families = ["read-turn", "links"]
+cases = ["pico-client-coop-nostd"]
+owner = "sessionsback"
+estimate = [200, 400]
+
+[[step]]
+id = "rem-E4"
+title = "an endpoint's metadata span read in one walk of its pairs"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+status = "branch"
+branch = "sessionsback-e4-1211"
+families = ["open-close"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [100, 250]
 
 [[step]]
 id = "rem-U1"

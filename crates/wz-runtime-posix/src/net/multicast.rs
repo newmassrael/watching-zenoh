@@ -177,7 +177,8 @@ impl PosixUdpSocket {
     /// socket's multicast interface.
     pub fn source_toward(&self, to: SocketAddr) -> Result<SocketAddr, PosixNetError> {
         call_at(self.fd, to, libc::connect).map_err(PosixNetError::Connect)?;
-        let mut source = name_of(self.fd, libc::getsockname).map_err(PosixNetError::SockName)?;
+        let mut source = to;
+        name_of(self.fd, libc::getsockname, &mut source).map_err(PosixNetError::SockName)?;
         // A socket bound to no interface reads its link-local source back with no zone (scope 0),
         // which a bind of that source refuses (EINVAL): the zone is the interface that holds it.
         if let SocketAddr::V6(v6) = &mut source {

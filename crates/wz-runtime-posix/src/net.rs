@@ -831,20 +831,23 @@ pub(crate) fn call_at(
     }
 }
 
-/// The address a `getsockname` or `getpeername` of `fd` reports: the `errno` when the call fails,
-/// `EAFNOSUPPORT` when it names a family other than the two.
+/// Write the address a `getsockname` or `getpeername` of `fd` reports where the socket keeps it,
+/// `at`, left as it was with the `errno` when the call fails and `EAFNOSUPPORT` when it names a
+/// family other than the two.
 #[inline(never)]
 pub(crate) fn name_of(
     fd: c_int,
     call: unsafe extern "C" fn(c_int, *mut libc::sockaddr, *mut libc::socklen_t) -> c_int,
-) -> Result<SocketAddr, c_int> {
+    at: &mut SocketAddr,
+) -> Result<(), c_int> {
     let mut name = RawAddr::empty();
     // SAFETY: `name`'s storage and length are live and writable, and the length is its size.
     let rc = unsafe { call(fd, name.as_mut_ptr(), name.size_mut()) };
     if rc != 0 {
         return Err(errno());
     }
-    name.to_socket_addr().ok_or(libc::EAFNOSUPPORT)
+    *at = name.to_socket_addr().ok_or(libc::EAFNOSUPPORT)?;
+    Ok(())
 }
 
 /// One UDP socket on the host, of the family of the address it is bound to, with every blocking
@@ -879,7 +882,10 @@ impl PosixUdpSocket {
             // The locators the link reports and the source every reply comes from name this
             // port; keeping the 0 that was asked for would render `udp/<ip>:0` for a link that
             // has a real one.
-            this.local.set_port(this.chosen_port()?);
+            name_of(fd, libc::getsockname, &mut this.local).map_err(PosixNetError::SockName)?;
+            if this.local.port() == 0 {
+                return Err(PosixNetError::NoPortChosen);
+            }
         }
         Ok(this)
     }
@@ -888,17 +894,6 @@ impl PosixUdpSocket {
     #[cfg(test)]
     pub(crate) fn fd(&self) -> c_int {
         self.fd
-    }
-
-    /// The port the kernel bound this socket to.
-    fn chosen_port(&self) -> Result<u16, PosixNetError> {
-        match name_of(self.fd, libc::getsockname)
-            .map_err(PosixNetError::SockName)?
-            .port()
-        {
-            0 => Err(PosixNetError::NoPortChosen),
-            port => Ok(port),
-        }
     }
 
     /// One `recvmsg` with `flags`, into `buf`: what it took, `Ok(None)` when the call answered
@@ -1399,6 +1394,31 @@ mod tests {
             set_flag(-1, libc::SOL_SOCKET, libc::SO_BROADCAST),
             Err(libc::EBADF)
         );
+    }
+
+    /// An address the kernel does not tell leaves the place it is to be written in as it was, with
+    /// the call's errno; CONTROL: a bound socket's is written over it. Turned red by a write made
+    /// before the call answered.
+    #[test]
+    fn an_address_not_told_leaves_its_place_as_it_was() {
+        let stood = SocketAddr::from((Ipv4Addr::LOCALHOST, 7447));
+        let mut at = stood;
+        assert_eq!(name_of(-1, libc::getsockname, &mut at), Err(libc::EBADF));
+        assert_eq!(at, stood);
+        let socket =
+            PosixUdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).expect("bound");
+        assert_eq!(
+            name_of(socket.fd(), libc::getpeername, &mut at),
+            Err(libc::ENOTCONN)
+        );
+        assert_eq!(at, stood);
+        assert_eq!(
+            name_of(socket.fd(), libc::getsockname, &mut at),
+            Ok(()),
+            "CONTROL"
+        );
+        assert_eq!(at, DatagramSocket::local(&socket));
+        assert_ne!(at.port(), 0);
     }
 
     /// Every socket this crate opens is closed when the process starts another program, made so by
