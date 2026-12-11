@@ -72,6 +72,66 @@ Arm W's 3,368 bytes more (st) are, by symbol: `portable_atomic::imp::fallback::l
 (the lock table of the 64-bit atomics a Cortex-M3 lacks), `wz_capi_pico::process_pool::RESERVED` 680,
 `k_sem_area` 96 more and `k_mutex_area` 20 more, the rest small statics of the staticlib.
 
+### 1.3 After H4, H5, T1, T2, T5a and P1: run `20261211T103038`
+
+Run `20261211T103038` on `84881c8b6b` (H4, H5, T1, T2a, T2b, T5a and P1 landed, the 64-bit
+atomics' lock table gone, and `deploy/zephyr-mcu-speed/arm_w.conf` holding the program's own values),
+three repetitions, QEMU `mps2-an385`, on the Zephyr pin without the patch queue. Every put, sub and
+rtt cell was measured three times in both arms. Every fragmenting cell and every hold cell was lost in
+both arms: on the pin without the queue the guest's driver drops the first IPv4 fragment of every
+datagram past the MTU (`docs/mcu-speed-matrix.md` section 8), so those rows and the image rows wait
+for a run on the pin with the queue.
+
+| threads | workload | size | P heap | W heap | P ram | W ram | W/P ram |
+|---|---|---:|---:|---:|---:|---:|---:|
+| st | put | 8 | 8360 | 112 | 28212 | 37348 | 1.324 |
+| st | put | 64 | 8416 | 112 | 28268 | 37348 | 1.321 |
+| st | put | 1024 | 9376 | 112 | 29228 | 37348 | 1.278 |
+| st | sub | 8 | 8216 | 112 | 28068 | 37348 | 1.331 |
+| st | sub | 64 | 8216 | 112 | 28068 | 37348 | 1.331 |
+| st | sub | 1024 | 8216 | 112 | 28068 | 37348 | 1.331 |
+| st | rtt | 8 | 9960 | 112 | 29812 | 37348 | 1.253 |
+| st | rtt | 64 | 9976 | 112 | 29828 | 37348 | 1.252 |
+| st | rtt | 1024 | 10936 | 112 | 30788 | 37348 | 1.213 |
+| mt | put | 8 | 8464 | 144 | 28556 | 38388 | 1.344 |
+| mt | put | 64 | 8520 | 144 | 28612 | 38388 | 1.342 |
+| mt | put | 1024 | 9480 | 144 | 29572 | 38388 | 1.298 |
+| mt | sub | 8 | 8312 | 144 | 28404 | 38388 | 1.351 |
+| mt | sub | 64 | 8312 | 144 | 28404 | 38388 | 1.351 |
+| mt | sub | 1024 | 8312 | 144 | 28404 | 38388 | 1.351 |
+| mt | rtt | 8 | 10072 | 144 | 30164 | 38388 | 1.273 |
+| mt | rtt | 64 | 10088 | 144 | 30180 | 38388 | 1.272 |
+| mt | rtt | 1024 | 11048 | 144 | 31140 | 38388 | 1.233 |
+
+Static RAM of the images, the same rule as section 1.2: P st 19,852, W st 37,236, P mt 20,092, W mt
+38,244; arm W's images of the preset's held values (`arm_w_preset.conf`, which only the hold cells
+run) st 72,580, mt 73,588. Arm W's session image and process pools are now static (P1), so its heap is
+what the open still takes (112, mt 144) and its RAM is the same in every cell of a threading arm.
+
+The places of st put 8 B, both arms. The static symbols are read with `arm-none-eabi-nm -S` from the
+images the same commit builds on the pin with the queue, whose static RAM is 16 B above the run's in all
+four images and whose library symbols are the same; arm P's parts are section 2.2's, the library
+being the same; the rows of arm W's image block are the plan's arithmetic at `arm_w.conf`'s limits,
+not read from the image, and its rest is the difference.
+
+| place | P | W | W - P |
+|---|---:|---:|---:|
+| the kernel, the network stack, the program (static, both images) | 19,852 | 19,855 | +3 |
+| receive buffer, the batch | 2,048 | 2,048 | 0 |
+| transmit buffer, the UDP link's MTU | 1,450 | 1,450 | 0 |
+| reassembly: P takes a reliability's buffer at its first fragment, W reserves one at its open | 0 | 4,096 | +4,096 |
+| key arena (`KEY_ARENA_BYTES`); arm P keeps keys in its declarations' blocks | 0 | 592 | +592 |
+| the session: P's session (3,056), transport (124), declarations and the rest (1,434); W's block's rest | 4,614 | 6,806 | +2,192 |
+| config and held values: P's config on its heap; W's process pools (`REGION_BLOCK` 1,168, `RESERVED` 680) | 248 | 1,848 | +1,600 |
+| arm W's other statics: `answering::HEADS` 100, `process_limits` 32, five words 17; the C library's and the POSIX layer's own (time zone, locks), 392 | 0 | 541 | +541 |
+| arm W's heap after its open | 0 | 112 | +112 |
+| **ram** | **28,212** | **37,348** | **+9,136** |
+
+The image block (`SESSION_IMAGES`) is 14,992 B in st and 15,776 B in mt. Of the 9,136 bytes, 4,096 are
+the reassembly buffer reserved at the open, the price of a contract section 3.1 names; 1,600 are the held
+values the program states (one config and one payload of at most 1,024 bytes); the session and its key
+arena are 2,784 more than zenoh-pico's session, transport and declarations.
+
 ## 2. What holds each arm's heap
 
 ### 2.1 Arm W

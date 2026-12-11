@@ -407,8 +407,10 @@ board with this card, and the first IPv4 fragment of every datagram past the MTU
 (read at 584f5160ebfc); patch 0001 of deploy/zephyr-patches reads the frame into a packet of its own
 length and the sequence past it. The tree is a choice of the run, `scripts/mcu-speed.sh --zephyr-queue
 none|apply`: `none` builds on the provisioned pin, which loses every fragmenting sample, every run;
-`apply` builds on the pin with the queue, a tree of its own beside the provisioned one, which stays the
-pin for every other lane. The run records which, as `zephyr`, with the queue's digest.
+`apply`, a run's default, builds on the pin with the queue, a tree of its own beside the provisioned one,
+which stays the pin for every other lane. The run records which, as `zephyr`, with the queue's digest.
+A run of the matrix and Layer Qzp's build of arm W's images (`--images-only`, whose default stays
+`none`) so build from different trees.
 
 **The fragmenting cells with the driver fixed: the stack delivered the pieces out of order.** With
 patches 0001 and 0002, every split datagram reached the guest's UDP layer (`guest_udp_recv` =

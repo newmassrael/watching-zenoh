@@ -19,14 +19,17 @@
 # scripts/run-ci.sh builds arm W this way, so the lane and the matrix build the image one way. The hold
 # cells' images are not among those: they differ from arm W's in the limits of one more Kconfig file.
 #
-# THE ZEPHYR TREE. The images are built from one of two trees, which --zephyr-queue names: `none`
-# (the default), the workspace's tree as provisioned, the pin; or `apply`, the pin with the patch queue
+# THE ZEPHYR TREE. The images are built from one of two trees, which --zephyr-queue names: `none`,
+# the workspace's tree as provisioned, the pin; or `apply`, the pin with the patch queue
 # of deploy/zephyr-patches, a tree of its own under WZ_ZEPHYR_QUEUE_HOME (default
 # ~/.cache/wz/zephyr-queue) named by the queue's digest and built from the workspace's tree, which it
 # only reads (scripts/lib/zephyr_patch_queue.py --materialize). Both build against the workspace's
 # modules, named to CMake (ZEPHYR_MODULES, WEST_TOPDIR) so the two differ in the tree alone; every
 # image is held to that module set, and the run records the tree (`zephyr` in mcu-speed.json, with the
-# queue's digest) and the set (`zephyr_modules`, with its digest).
+# queue's digest) and the set (`zephyr_modules`, with its digest). A run builds on `apply` unless told
+# otherwise: on the pin the guest's driver loses every frame of the MTU's full size, so a run there loses
+# every fragmenting and hold cell and judges none of them (docs/mcu-speed-matrix.md section 8).
+# --images-only builds on `none`, the pin Layer Qzp holds arm W's image to.
 #
 # What it needs: the Zephyr workspace (WZ_ZEPHYR_VENV and WZ_ZEPHYR_BASE, by default under
 # ~/zephyrproject), qemu-system-arm, cmake and cc for the host probe, and a zenohd (WZ_ZENOHD_BIN, by
@@ -119,7 +122,7 @@ elif [[ "$arms" != "P,W" ]]; then
 fi
 case "$zephyr_queue" in
     none | apply) ((build)) || refuse "--zephyr-queue chooses the tree images are built from; --no-build builds none" ;;
-    "") zephyr_queue=none ;;
+    "") if ((images_only)); then zephyr_queue=none; else zephyr_queue=apply; fi ;;
     *) refuse "--zephyr-queue is none or apply, not $zephyr_queue" ;;
 esac
 

@@ -24,7 +24,8 @@ Zephyr's own source, and not beside the tree.
   trees and refuses an image built with any other; the run records the set and its digest
   (`zephyr_modules`), so a run on each tree is compared on the tree alone.
 - **Who chooses.** A command that builds Zephyr names its tree: `scripts/mcu-speed.sh --zephyr-queue
-  none|apply`, which records the choice and the digest in its run (`zephyr`).
+  none|apply`, which records the choice and the digest in its run (`zephyr`). Unnamed, a run of the
+  matrix builds on `apply` and a build of its images alone (`--images-only`) on `none`.
 - **A move of the pin.** Every patch's `Applies-to` is checked against the pin, so a new pin is
   refused until each patch is written again on it, or dropped because the pin carries the fix (its
   `Upstream` trailer says where to look).
