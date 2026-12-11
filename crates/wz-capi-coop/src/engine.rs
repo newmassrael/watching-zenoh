@@ -20002,7 +20002,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 Some(sent)
             };
-            let Some(sent) = self.lend_after_take(at, step) else {
+            let Some(sent) = self.lend_after_take(at, to, step) else {
                 leg.on_no_link(at);
                 continue;
             };
@@ -20039,20 +20039,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `step` on the link of the face at place `at`, lent under the session's send lock the caller
     /// holds with the session's lock let go of, as every send this form makes after the take that
     /// decided it is (`Self::legs_after_take`, `Self::own_after_take`): `None` where the face's
-    /// place holds no link by now, as a link that is down.
+    /// place holds no link by now, as a link that is down, or holds one it was given after the
+    /// take that read `reached` (`DirectFace::reached_by`), which that take did not find up and
+    /// whose peer the send was not decided for.
     #[cfg(wz_send_lock)]
     #[inline(always)]
     fn lend_after_take<T>(
         &self,
         at: usize,
+        reached: &DroppedOn,
         step: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> T,
     ) -> Option<T> {
         let face = self.direct.get(at)?;
         #[cfg(test)]
         self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
-        let step = OnThisThread(step);
+        // Read with the link lent: the place's hold orders a link's placing after its number.
+        let step = OnThisThread(move |actions: &LinkHandle<C, SinkOf<L>>| {
+            face.reached_by(reached, at).then(|| step(actions))
+        });
         face.lend_actions(move |actions| OnThisThread(step.get()(actions)))
-            .map(OnThisThread::get)
+            .and_then(OnThisThread::get)
     }
 
     /// The request `send` of a get written to each face of `to` once the take that decided it is
@@ -20086,7 +20092,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             refuse_at: self.takes.refuse_own_at.load(Ordering::Relaxed),
         };
         self.until_room(
-            0,
+            to.as_of(),
             wait,
             first,
             |spent, again, no_room| {
@@ -22133,6 +22139,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         return;
                     }
                 }
+            }
+            // The faces the request is written to after the take are read as of its number, so a
+            // link a face's place is given after it is written nothing (`Self::lend_after_take`).
+            #[cfg(wz_send_lock)]
+            {
+                after = DroppedOn::none(self.next_put());
             }
             let mut asked = None;
             #[cfg(not(wz_send_lock))]

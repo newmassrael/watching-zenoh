@@ -4943,7 +4943,7 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// nothing of an earlier one that did not. Written under the session's lock, which the takes
     /// are drawn under, before the link is placed; read with no order of its own, since the
     /// place's hold orders a link's placing, and the word written before it, ahead of the reading.
-    #[cfg(wz_face_places)]
+    #[cfg(any(wz_face_places, wz_send_lock))]
     up_from_take: AtomicU64,
     /// The face's legs of the operations' plans, and the tickets that order the face's writers
     /// (`plan::FaceLegs`): a column of the face table, so a plan keeps no list of its faces.
@@ -5489,7 +5489,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     row != 0,
                 ),
             });
-            #[cfg(wz_face_places)]
+            #[cfg(any(wz_face_places, wz_send_lock))]
             addr_of_mut!((*at).up_from_take).write(AtomicU64::new(0));
             #[cfg(feature = "queryable")]
             addr_of_mut!((*at).owed_since_us).write(AtomicU64::new(0));
@@ -5554,9 +5554,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether the take of a publish that read `reached`, the face at place `at` among them,
     /// found the link the face's place holds now (`Self::up_from_take`): whether the publish
     /// sends the face its leg.
-    #[cfg(wz_face_places)]
+    #[cfg(any(wz_face_places, wz_send_lock))]
     #[inline(always)]
-    fn reached_by(&self, reached: &DroppedOn, at: usize) -> bool {
+    pub(super) fn reached_by(&self, reached: &DroppedOn, at: usize) -> bool {
         reached.names(at, self.up_from_take.load(Ordering::Relaxed))
     }
 
@@ -5657,7 +5657,7 @@ fn print_the_fields_of_a_face_row() {
     fields.push(("gated", offset_of!(Row, gated)));
     #[cfg(all(feature = "router", wz_router_resource_snapshot))]
     fields.push(("last_reading", offset_of!(Row, last_reading)));
-    #[cfg(wz_face_places)]
+    #[cfg(any(wz_face_places, wz_send_lock))]
     fields.push(("up_from_take", offset_of!(Row, up_from_take)));
     #[cfg(wz_plans)]
     fields.push(("legs (plans)", offset_of!(Row, legs)));
@@ -6548,7 +6548,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// spent by any count of puts; were it, the number would stay at its last rather than wrap
     /// below the links placed before it.
     #[cfg(any(wz_face_places, wz_send_lock))]
-    fn next_put(&self) -> u64 {
+    pub(super) fn next_put(&self) -> u64 {
         self.put_takes
             .fetch_add(1, Ordering::Relaxed)
             .saturating_add(1)
@@ -6556,7 +6556,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The number the next take of a publish draws (`Self::next_put`), read under the session's
     /// lock: the first take that can find up a link placed now (`DirectFace::up_from_take`).
-    #[cfg(wz_face_places)]
+    #[cfg(any(wz_face_places, wz_send_lock))]
     fn first_take_after(&self) -> u64 {
         self.put_takes.load(Ordering::Relaxed).saturating_add(1)
     }
@@ -12295,7 +12295,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.direct.set_rests(face, false);
         // No publish whose take came before is sent on the link the place is given now: the
         // number goes ahead of the link, which a publish finds only with the place held.
-        #[cfg(wz_face_places)]
+        #[cfg(any(wz_face_places, wz_send_lock))]
         face.up_from_take
             .store(self.first_take_after(), Ordering::Relaxed);
         // The face's record holds the link's waits, read once as the link was made, and no handle.
