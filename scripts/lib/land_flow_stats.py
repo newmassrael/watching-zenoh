@@ -142,7 +142,7 @@ PS4 = "+${EPOCHREALTIME}|${BASH_SOURCE[0]}|${LINENO}| "
 #: The file of the submit side's steps, in the clone's common git directory (`scripts/land.sh`).
 STEPS_FILE = "wz-land-steps.jsonl"
 #: The steps in the order land.sh runs them; a step of another name follows them, by name.
-STEP_ORDER = ("preflight", "descriptor", "descriptor-commit", "submit", "wait", "settle")
+STEP_ORDER = ("fetch", "preflight", "descriptor", "descriptor-commit", "submit", "wait", "settle")
 #: The steps that wait on the queue and spend nothing of the machine they run on.
 QUEUE_WAITS = ("wait",)
 

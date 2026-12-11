@@ -33,9 +33,9 @@
 #      it made it; a name read from HEAD by the same call (`--commit "$(git rev-parse HEAD)"`)
 #      checks nothing;
 #   2. says before the item waits its turn what the queue would return it for that git alone
-#      decides, and does not submit it (exit 1): a conflict with `origin/main`, a merge of the
-#      item that gate 0m of the integrator's pre-push hook refuses, and a conflict with an open
-#      item ahead of it, each merged in the queue's order as the integrator stacks them
+#      decides, and does not submit it (exit 1): a conflict with `origin/main`, and a conflict with
+#      an open item ahead of it, the ones that change a path it changes merged in the queue's
+#      order as the integrator stacks them
 #      (`scripts/lib/land_preflight.py --check`; its words name the paths, the other side's
 #      commits on them and how to land the item). It refuses too an item that changes nothing,
 #      beside round descriptors, that `origin/main` and the open items do not hold already, and
@@ -72,7 +72,9 @@
 # and the queue and judge a tree the queue has not merged yet
 # (docs/rfc/0001-a-lane-lands-alone-and-a-verdict-is-keyed-by-what-it-read.md, 7).
 # Step 2 is no lane: it reads git's objects for seconds, the merges the integrator will make and
-# the judgment of gate 0m, and builds, tests and derives nothing. Nothing here reads the store,
+# the hook's gates that judge a commit, and builds, tests and derives nothing. A gate or a merge
+# that has not ended in the seconds it is given (`GATE_SECS`, `MERGE_SECS`) is said and refuses
+# nothing. Nothing here reads the store,
 # builds a tool or reads the upstream checkout: those judge the candidate, which only the
 # integrator holds, and a judgment of the author's tree here would be the same judgment made
 # twice, once of the wrong tree (docs/design/land-submit-side.md). `file-round.sh --check` is
@@ -81,7 +83,8 @@
 # Each step it runs is timed and kept as one line of `wz-land-steps.jsonl` in the clone's common
 # git directory, which `scripts/lib/land_flow_stats.py submit` reads: what a landing costs the
 # machine it is submitted from is measured, step by step, not estimated
-# (docs/design/land-submit-side.md, 6). A line that cannot be kept is said and changes nothing.
+# (docs/design/land-submit-side.md, 6), and a submission prints its own steps' seconds in one line.
+# A line that cannot be kept is said and changes nothing.
 #
 # ## Usage
 #
@@ -202,6 +205,8 @@ steps_file="$(git rev-parse --path-format=absolute --git-common-dir)/wz-land-ste
 steps_run="$(date -u +%Y%m%dT%H%M%SZ)-$$"
 steps_head="$(git rev-parse --short=12 HEAD)"
 step_at=0
+steps_said=""
+steps_us=0
 step_begin() {
     step_at="${EPOCHREALTIME//[!0-9]/}"
 }
@@ -209,9 +214,14 @@ step_begin() {
 step_end() {
     local now="${EPOCHREALTIME//[!0-9]/}" us
     us=$((now - step_at))
+    steps_us=$((steps_us + us))
+    steps_said+="${steps_said:+, }$1 $((us / 1000000)).$((us / 100000 % 10))"
     printf '{"v":1,"run":"%s","head":"%s","step":"%s","secs":%d.%06d,"rc":%d,"at":%d}\n' \
         "$steps_run" "$steps_head" "$1" $((us / 1000000)) $((us % 1000000)) "$2" $((now / 1000000)) \
         2>/dev/null >>"$steps_file" || echo "land: the time of step $1 could not be kept in $steps_file" >&2
+}
+steps_took() {
+    echo "land: took $((steps_us / 1000000)).$((steps_us / 100000 % 10)) s ($steps_said)"
 }
 
 # settle <commit> <tip>: move this branch onto main's tip <tip> once the item of <commit> landed
@@ -337,7 +347,11 @@ if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
 fi
 
 # Into FETCH_HEAD alone: origin/main is every worktree's, and two fetches that move it race.
-git fetch -q --refmap= origin main
+step_rc=0
+step_begin
+git fetch -q --refmap= origin main || step_rc=$?
+step_end fetch "$step_rc"
+[[ $step_rc -eq 0 ]] || exit "$step_rc"
 main_tip="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
 
 # Before the descriptor's commit, so a refused item leaves none; that commit adds a file of a
@@ -349,6 +363,7 @@ preflight_args=(--commit "$named" --base "$main_tip")
 [[ $ledger_only -eq 0 ]] || preflight_args+=(--ledger-only)
 python3 -I -B scripts/lib/land_preflight.py --check --bx "$bx_bin" "${preflight_args[@]}" || preflight_rc=$?
 step_end preflight "$preflight_rc"
+[[ $preflight_rc -eq 0 ]] || steps_took
 case "$preflight_rc" in
 0) ;;
 1)
@@ -402,6 +417,7 @@ said=""
 step_begin
 said="$("$bx_bin" --land "$submitted" --submit ${after_args[@]+"${after_args[@]}"})" || rc=$?
 step_end submit "$rc"
+steps_took
 if [[ $rc -ne 0 ]]; then
     echo "land: the queue did not take the item: bx --land ended $rc (the lines above say why)" >&2
     exit 3

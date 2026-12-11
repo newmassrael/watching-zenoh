@@ -89,7 +89,9 @@ failed.
 from __future__ import annotations
 
 import contextlib
+import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -257,6 +259,31 @@ def as_git_merge(root: Path, p1: str, p2: str, land: LandMerges) -> Iterator[dic
                              "GIT_WORK_TREE": top, f"GITHEAD_{p2}": p2}, land)
 
 
+class TookTooLong(GitError):
+    """A command was ended, with all it started, past the seconds it was given."""
+
+
+def end_group(run: subprocess.Popen) -> None:
+    """End a process that leads a session of its own, and everything it started there."""
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(run.pid, signal.SIGKILL)
+    run.wait()
+
+
+def run_within(args: list[str], within: float, cwd: str, env: dict[str, str]) -> subprocess.CompletedProcess:
+    """`args` run for at most `within` seconds; TookTooLong past them."""
+    with subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, start_new_session=True) as run:
+        try:
+            out, err = run.communicate(timeout=within)
+        except subprocess.TimeoutExpired:
+            raise TookTooLong(f"{' '.join(args[:3])} did not end in {within:.0f} s") from None
+        finally:
+            if run.poll() is None:
+                end_group(run)
+    return subprocess.CompletedProcess(args, run.returncode, out, err)
+
+
 def _run(env: dict[str, str], *args: str, stdin: bytes | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(["git", *args], cwd=env["GIT_WORK_TREE"], input=stdin, capture_output=True,
                           env=env, check=False)
@@ -291,11 +318,13 @@ def attr_source(env: dict[str, str], p1: str, land: LandMerges) -> str:
     return _ok(env, "mktree", "-z", "--missing", stdin=b"\0".join(entries) + b"\0").decode("ascii").strip()
 
 
-def remerge(env: dict[str, str], attrs: str, p1: str, p2: str) -> tuple[str, set[str], list[str]]:
+def remerge(env: dict[str, str], attrs: str, p1: str, p2: str,
+            within: float | None = None) -> tuple[str, set[str], list[str]]:
     """git's merge of `p1` and `p2` made again in `env` (as_git_merge), with the attributes of
     the tree `attrs` (attr_source): its tree, the paths it left in conflict and what its drivers
-    printed."""
-    done = _run(env, f"--attr-source={attrs}", "merge-tree", "--write-tree", "--name-only", "-z", p1, p2)
+    printed. TookTooLong where it is given `within` seconds and takes more."""
+    args = [f"--attr-source={attrs}", "merge-tree", "--write-tree", "--name-only", "-z", p1, p2]
+    done = _run(env, *args) if within is None else run_within(["git", *args], within, env["GIT_WORK_TREE"], env)
     said = [ln for ln in done.stderr.decode("utf-8", "replace").splitlines() if ln.strip()]
     if done.returncode not in (0, 1):
         raise GitError(f"git merge-tree {p1} {p2} failed (rc={done.returncode}): "

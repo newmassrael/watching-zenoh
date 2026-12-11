@@ -80,6 +80,11 @@ that does not run here (another C library) is refused by name, never run. The de
 `critical = ["actions.*.products"]` (RFC 0105, 4.15), so its commit lands only once every machine
 of the fleet and the integrator run a bx that reads it.
 
+The preflight (section 8) asks the store for the binary of gate 1g and never makes it here: on
+2026-12-11, at load 73, that build held two submissions for forty minutes. A missing binary is said
+and the gate is not run; where bx.toml declares `[actions.wz-verify]` the preflight has bx make it,
+waits for nothing, and the next submission finds it.
+
 ## 5. Each local step holds a memory budget
 
 The steps left on the submit side are python tools of scripts/lib and git. Each takes a row of
@@ -92,8 +97,9 @@ selftest. This design adds no row before the table exists.
 
 `land.sh` records each submit-side step it runs, its seconds and its exit status, as one JSON line
 to `<git common dir>/wz-land-steps.jsonl` (every worktree of a clone writes the one file):
-`preflight`, `descriptor`, `descriptor-commit` (its hooks), `submit` (the handover), `wait` (the
-queue's time, section 7) and `settle`. `land_flow_stats.py submit` prints each step's count, p50,
+`fetch`, `preflight`, `descriptor`, `descriptor-commit` (its hooks), `submit` (the handover), `wait` (the
+queue's time, section 7) and `settle`. A submission prints its own steps' seconds in one line, and the
+preflight the seconds of each of its parts. `land_flow_stats.py submit` prints each step's count, p50,
 p90 and max per window (`--split`), and the submit side's own time without the queue's wait. The
 recording lands before the change of step 4, so the windows on either side of that landing are
 the comparison.
@@ -161,9 +167,9 @@ has checked nothing, and no program can tell; a script keeps the sha when it mak
 hand, the refusal says the folder's branch, commit and subject and the line that lands it.
 
 **The item has something of its own** (`land_preflight.py --check`). The preflight already stacks
-the open items on main in the queue's order and merges the item onto each tip. What the item's
-merge changes of a tip, round descriptors aside, is what is left of it there; nothing left on the
-last tip means main and the items ahead make all of it, and the item is refused, each item named
+the open items that change a path of the item on main, in the queue's order, and merges the item
+onto the last tip. What the item's merge changes of a tip, round descriptors aside, is what is left
+of it there; nothing left on the last tip means main and the items ahead make all of it, and the item is refused, each item named
 that carries its commit or makes its changes. It is read from trees, not from commit ids, so the
 same change in another commit is found too. The commit of a returned item is in no open item, so
 it lands again; a branch that gained a commit since its open item has that commit left.
@@ -178,14 +184,23 @@ whose commit the clone could not fetch is named and not judged, since an item th
 the two reads is such an item.
 
 **The hook's gates it can ask now** (`tip_gates`). The queue judges one candidate at a time, so a
-candidate the pre-push hook refuses costs every item behind it. Gates 1c, 1e, 1f, 1g and 1h read the
-item alone and build nothing of it, so the preflight runs them on its commit, side by side, and
+candidate the pre-push hook refuses costs every item behind it. Gates 0m, 1c, 1e, 1f, 1g and 1h read
+the item alone and build nothing of it, so the preflight runs them on its commit, side by side, and
 refuses the item a gate refuses; each is the hook's own command, which the selftest holds. A range
 starts at the merge base with main, not at its tip, where what main gained since would read as what
 the item removes. Gate 1g reads the whole checkout, so it runs only for an item that moves what it
 judges by. Gates 1b and 1d are not asked: what they refuse (a pending ABI record, a header waiting
 for its round) is what the integrator files on the candidate. A gate that could not judge is said
 and refuses nothing, since the integrator asks it again.
+
+**The preflight has an end** (`GATE_SECS`, `MERGE_SECS`). It predicts what the integrator decides, so
+a prediction that has not come costs an item's return at worst, and waiting for it costs every
+submission. The gates start before the queue is read and are ended, with what they started, a fixed
+time later; the merges likewise, since a merge driver may derive a file. What was ended is said in
+one line and refuses nothing. Only an item ahead that changes a path the item changes is merged: one
+that changes none of them decides neither a conflict nor what is left. What paths do not show, a
+directory one item renames and another adds to, is the integrator's to say. On 2026-12-11, sixteen
+items ahead took 44 of the preflight's 47 seconds; eighteen take one of six.
 
 **The bx.toml main would hold is read as the integrator reads it** (`declaration_refusal`). The
 integrator reads `[land]` of main's bx.toml before any item, with a reader that refuses a key its
