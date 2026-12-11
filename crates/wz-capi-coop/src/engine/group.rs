@@ -263,6 +263,12 @@ pub(super) const fn group_place(row: usize) -> Option<usize> {
     FIRST_GROUP_PLACE.checked_add(row)
 }
 
+/// The row of the config's groups whose group lies at place `at` of the face table, as
+/// `group_place` places it; `None` for a place before the groups'.
+pub(super) const fn group_row(at: usize) -> Option<usize> {
+    at.checked_sub(FIRST_GROUP_PLACE)
+}
+
 /// A handle on the send place of a group's row in the face table (`GroupSlot::row_place`).
 type RowPlaceRef<K, C, G> = core::ptr::NonNull<dyn GroupRowPlace<K, C, G>>;
 
@@ -529,7 +535,7 @@ impl<
     /// ([`group_place`]); `None` for a place before the groups' or past the table. Whether the
     /// place holds a group is its kind's to say, which the caller reads.
     pub(super) fn key_at(&self, at: usize) -> Option<GroupKey> {
-        self.key(at.checked_sub(FIRST_GROUP_PLACE)?)
+        self.key(group_row(at)?)
     }
 
     /// The group the row `key` names holds, while it holds a join of it.
@@ -6894,5 +6900,26 @@ mod opening_tests {
         }));
         assert!(!joined.first, "a group joined once stays joined once");
         assert_eq!(joined.pace, Some(pace));
+    }
+}
+
+#[cfg(test)]
+mod group_row_tests {
+    use super::{group_place, group_row, FIRST_GROUP_PLACE};
+
+    /// The row a group's place names is the row the place was given for, and a place before the
+    /// groups' names none. Turned red by a row read off a place without the dial role's place
+    /// taken off it, which names the open's refusal of a group by the wrong row.
+    #[test]
+    fn a_groups_place_names_the_row_it_was_placed_for() {
+        for row in 0..3 {
+            assert_eq!(group_place(row).and_then(group_row), Some(row));
+        }
+        assert_eq!(group_row(FIRST_GROUP_PLACE), Some(0));
+        assert_eq!(
+            group_row(0),
+            None,
+            "CONTROL: the dial role's place names no group"
+        );
     }
 }

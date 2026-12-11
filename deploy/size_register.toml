@@ -1602,7 +1602,7 @@ cases = ["pico-api-coop-nostd"]
 owner = "group1-1212"
 estimate = [800, 1500]
 after = ["GK4"]
-deletes = ["build_answered_join", "first_group_steps", "hold_group_room", "GroupFace::carry_opening", "GroupFace::owe_liveliness_ask", "GroupFace::room"]
+deletes = ["hold_group_room", "GroupFace::carry_opening", "GroupFace::owe_liveliness_ask", "GroupFace::room"]
 
 [[step]]
 id = "GKN-1"
