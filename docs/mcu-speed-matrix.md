@@ -244,7 +244,7 @@ lost cell can then be read only by the lines the run printed.
 | `--qemu-machine` | the board's | refused unless it is the board's own machine |
 | `--reps` | 3 | repetitions, the least the gate reads |
 | `--sizes` | 8,64,1024 | payload sizes, 8 to 1,024 bytes |
-| `--no-build` | builds | run the images and probe already under target/mcu-speed |
+| `--no-build` | builds | run the images and probe already under target/mcu-speed; an image whose recorded source (`images/<name>.source`, written when it was built) is not the checkout's is refused by the paths that differ, so a run never reads another commit's image as this one's |
 | after `--` | | more options of `mcu_speed.py run` (`--threads`, `--workloads`, `--puts`, `--window-ms`, `--offer-rate`, `--offer-bytes`, `--round-trips`, `--router-log`, ...) |
 | `WZ_ZEPHYR_VENV`, `WZ_ZEPHYR_BASE` | under ~/zephyrproject | the Zephyr workspace |
 | `WZ_ZENOHD_BIN` | the oracle under the artifact root | the router |
