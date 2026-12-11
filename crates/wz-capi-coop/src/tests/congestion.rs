@@ -3902,6 +3902,19 @@ mod stalled_link {
             || !publisher.write_filter_active(blocking) && !publisher.write_filter_active(dropping),
         );
         sim.rest(&publisher);
+        let free = declared_put(&publisher, dropping, b"free", CongestionControl::Drop);
+        sim.rest(&publisher);
+        sim.turn();
+        let heard_free = reading.seen(|seen| {
+            seen.samples
+                .iter()
+                .filter(|(_, payload)| payload.as_slice() == b"free")
+                .count()
+        });
+        assert!(
+            matches!(free, (FilteredPut::Sent(Ok(_)), false)) && heard_free == 1,
+            "CONTROL: the put made at rest reaches the second face once: {free:?}, {heard_free}"
+        );
         sim.withhold_room(STAND_IN_AT);
         let beside = beside_the_wait_by(&sim, &publisher, move |publisher| {
             declared_put(publisher, dropping, b"beside", CongestionControl::Drop)
