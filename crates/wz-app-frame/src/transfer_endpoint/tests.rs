@@ -988,6 +988,85 @@ fn a_transfer_failed_at_its_lease_lingers_from_its_last_word() {
     assert_eq!(net.member(2).endpoint.next_due_ms(), Some(10_000));
 }
 
+/// An end asked of a message a place holds, once its id was offered again, may be another
+/// message's that overtook its first piece: a sender made again under the id, its quiet time over
+/// while the program still holds the former one. It is not answered until a piece says which;
+/// the first piece of the other renames the place, and its end is then not there. Turned red by
+/// `asked_for_end` answering it as the message held.
+#[test]
+fn an_end_after_an_offer_again_of_a_message_held_waits_for_a_piece() {
+    let plan = plan(ASKED);
+    let mut receiver = endpoint(plan, options(2), 0, (1, 200));
+    let from = Some(node(1));
+    let piece = |index: u64| {
+        let given = [
+            (Role::Id, 1),
+            (Role::Index, index),
+            (Role::Last, u64::from(index == 2)),
+        ];
+        let at = usize::try_from(index * 10).expect("an offset");
+        said(&plan, Class::Piece, &given, &whole(30)[at..at + 10])
+    };
+    assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 0), Ok(()));
+    for index in 0..3 {
+        assert_eq!(receiver.receive(1, &piece(index), from, 0), Ok(()));
+    }
+    assert_eq!(receiver.whole(0), Some(whole(30)));
+    assert_eq!(answers(&plan, &mut receiver).len(), 1);
+    assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 1), Ok(()));
+    let answered = answers(&plan, &mut receiver);
+    let taken = answered
+        .iter()
+        .map(|put| (put.0, put.1))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        taken,
+        [(Class::Answer, Some(1))],
+        "taken: the other's pieces may come"
+    );
+    let end = said(
+        &plan,
+        Class::End,
+        &[
+            (Role::Id, 1),
+            (Role::Sender, 1),
+            (Role::Receiver, 2),
+            (Role::Moved, 30),
+        ],
+        &[],
+    );
+    assert_eq!(receiver.receive(0, &end, from, 2), Ok(()));
+    assert_eq!(
+        answers(&plan, &mut receiver),
+        [],
+        "not the held message's end for sure"
+    );
+    assert_eq!(receiver.receive(1, &piece(0), from, 3), Ok(()));
+    assert_eq!(receiver.receive(0, &end, from, 4), Ok(()));
+    assert_eq!(
+        answers(&plan, &mut receiver),
+        [(Class::EndAnswer, Some(9), None)]
+    );
+    assert_eq!(
+        receiver.whole(0),
+        Some(whole(30)),
+        "the held message is still the program's"
+    );
+
+    // CONTROL: with no offer again, the end of the message held is answered there.
+    let mut receiver = endpoint(plan, options(2), 0, (1, 200));
+    assert_eq!(receiver.receive(0, &offered(&plan, 1), from, 0), Ok(()));
+    for index in 0..3 {
+        assert_eq!(receiver.receive(1, &piece(index), from, 0), Ok(()));
+    }
+    assert_eq!(answers(&plan, &mut receiver).len(), 1);
+    assert_eq!(receiver.receive(0, &end, from, 2), Ok(()));
+    assert_eq!(
+        answers(&plan, &mut receiver),
+        [(Class::EndAnswer, Some(1), None)]
+    );
+}
+
 /// A question of a transfer a node holds no place for, or sends no more, is answered as done: the
 /// end a receiver is asked, and an abort of either side; one for another node is answered by none.
 /// An end under the name of a message a place holds, whose pieces it did not keep, is not done
