@@ -806,7 +806,8 @@ fn a_pass_on_the_kept_set_reads_no_due_of_the_faces() {
 /// dials ends at a wait that found the port ready, and none ends at its deadline before the
 /// second face stands. The first client's lease is long, so the listener's keep-alive to it is
 /// due past that deadline too. A wait bounded at nothing, which a due to be read anew asks for, is
-/// a poll that runs to no deadline, and is not counted so. CONTROL: the first face was found quiet and its quiet read was
+/// a poll that runs to no deadline, and is not counted so; each is spent on a due word the step
+/// after it reads (`assert_polls_spent`). CONTROL: the first face was found quiet and its quiet read was
 /// waiting. Turned red by a quiet pass's wait on its face's link alone
 /// (`LinkSupervisor::idle_wait` leaving the port out), which takes the connection only at its
 /// deadline.
@@ -823,6 +824,20 @@ fn a_connection_arriving_during_a_quiet_read_is_taken_at_once() {
     assert!(
         arrival.ready > 0,
         "the quiet read under way did not end at the port's readiness"
+    );
+    assert_polls_spent(&arrival);
+}
+
+/// Each quiet wait bounded at nothing in `arrival` was spent on a link's due word to be read
+/// anew, which the step after it read: a poll that ran again with no such word to read would
+/// be a spin, turning this red.
+#[cfg(not(wz_owners))]
+fn assert_polls_spent(arrival: &Arrival) {
+    assert!(
+        arrival.polls <= arrival.rearms_read,
+        "{} quiet waits bounded at nothing for {} due words read anew",
+        arrival.polls,
+        arrival.rearms_read
     );
 }
 
@@ -854,6 +869,7 @@ fn a_udp_source_arriving_during_a_quiet_read_is_taken_at_once() {
         arrival.ready > 0,
         "CONTROL: the quiet read under way ended at the socket's readiness"
     );
+    assert_polls_spent(&arrival);
 }
 
 /// What a listener's quiet reads did while a second client dialled it
@@ -864,6 +880,8 @@ fn a_udp_source_arriving_during_a_quiet_read_is_taken_at_once() {
 struct Arrival {
     at_deadline: usize,
     ready: usize,
+    polls: usize,
+    rearms_read: usize,
     #[cfg(feature = "udp-listen")]
     bound_ends: usize,
     #[cfg(feature = "udp-listen")]
@@ -912,9 +930,11 @@ fn connection_arriving_during_a_quiet_read(listen: &str) -> Arrival {
         in_quiet_wait(&listener)
     });
     let ends = |count: &AtomicUsize| count.load(Ordering::SeqCst);
-    let (ready, at_deadline) = (
+    let (ready, at_deadline, polls, rearms_read) = (
         ends(&listener.takes.quiet_ends_ready),
         ends(&listener.takes.quiet_ends_at_deadline),
+        ends(&listener.takes.quiet_zero_waits),
+        ends(&listener.takes.rearms_read),
     );
     #[cfg(feature = "udp-listen")]
     let bound_ends = ends(&listener.takes.bound_ends);
@@ -922,9 +942,16 @@ fn connection_arriving_during_a_quiet_read(listen: &str) -> Arrival {
     let dialled = Instant::now();
     let second = client(&endpoint, 0xc2);
     until("the second client's face", || listener.faces_up() == 2);
+    // Read once the read task waits again for a time: the polls bounded at nothing before have
+    // each had the step after them.
+    until("the listener's read waiting for a time", || {
+        in_quiet_wait(&listener) && listener.takes.quiet_wait_bound_us.load(Ordering::SeqCst) > 0
+    });
     let arrival = Arrival {
         at_deadline: ends(&listener.takes.quiet_ends_at_deadline) - at_deadline,
         ready: ends(&listener.takes.quiet_ends_ready) - ready,
+        polls: ends(&listener.takes.quiet_zero_waits) - polls,
+        rearms_read: ends(&listener.takes.rearms_read) - rearms_read,
         #[cfg(feature = "udp-listen")]
         bound_ends: ends(&listener.takes.bound_ends) - bound_ends,
         #[cfg(feature = "udp-listen")]

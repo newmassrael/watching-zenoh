@@ -11002,6 +11002,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(pump) = pump_of(slot) else {
             return;
         };
+        // A word to be read anew reads as due at once (`wait_due_ms`), which this step reads.
+        #[cfg(all(test, any(feature = "listen", feature = "group")))]
+        if wz_session_core::due_word::wait_due_ms(&face.due_word.0) == 0 {
+            self.takes.rearms_read.fetch_add(1, Ordering::Relaxed);
+        }
         // A link that owes answers it had no room for is sent them first. Its input is read
         // whether it still owes or not, so its peer's stream drains and the peer finds room for
         // what it owes in turn; the Requests read meanwhile are kept (`DirectSink::keep_request`)

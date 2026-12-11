@@ -2892,6 +2892,11 @@ pub(crate) struct Takes {
     /// The looks at a face's life a turn made after its step, each where the step moved the link
     /// (its session established, its pump ended) or the life's time came (`direct`).
     pub(crate) walk_looks: core::sync::atomic::AtomicUsize,
+    /// The steps of a face's pump that found its link's due word to be read anew (re-armed since
+    /// the last step read it, or never read), each a step that reads it and holds it again
+    /// (`direct`'s `walk`): what a wait bounded at nothing for such a word is spent on.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    pub(crate) rearms_read: core::sync::atomic::AtomicUsize,
     /// The steps of a group's session made at a reading of the clock of their own, no read's
     /// reading handed to them (`direct`).
     #[cfg(feature = "group")]
@@ -2992,7 +2997,8 @@ pub(crate) struct Takes {
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     pub(crate) quiet_wait_bound_us: AtomicU64,
     /// The waits a quiet pass began bounded at nothing: a look the whole read makes again, which
-    /// a read task between two batches makes only where it spins (`direct`'s `kept_wait_us`).
+    /// a read task between two batches makes for a link's due word to be read anew
+    /// (`Self::rearms_read`) and otherwise only where it spins (`direct`'s `kept_wait_us`).
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     pub(crate) quiet_zero_waits: core::sync::atomic::AtomicUsize,
     /// The rows whose faces a read steps now, a bit for each of the first 64, where reads lead
