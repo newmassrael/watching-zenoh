@@ -1545,21 +1545,21 @@ estimate = [1100, 2500]
 
 [[step]]
 id = "GK4"
-title = "a member's owed answer the face records' owed answer, after S1R-4"
+title = "a member's owed answer the face records' owed answer, going on as a link's"
 design = "docs/size/steps/group-face-kind.md"
 section = "7"
 status = "branch"
-branch = "group1-1212"
+branch = "gk4-1212"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "group1-1212"
-estimate = [500, 1200]
+estimate = [400, 800]
 after = ["GKN-1"]
-deletes = ["RowReplies", "StageReplies"]
+deletes = ["OwedAsk", "MemberAsk::owed", "RowCells::owe_answer", "GroupNotes::owes_answer"]
 
 [[step]]
 id = "GK2"
-title = "a group's look, step and telling the Group arm of S1R-4's row turn"
+title = "a group's look, step, telling and replies the Group arm of S1R-4's row turn"
 design = "docs/size/steps/group-face-kind.md"
 section = "7"
 status = "branch"
@@ -1567,9 +1567,9 @@ branch = "group1-1212"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "group1-1212"
-estimate = [2000, 3000]
+estimate = [2300, 3600]
 after = ["GK3"]
-deletes = ["Session::group_row_turn", "lead_group_row", "Session::group_look", "Session::step_group", "Session::group_step", "LinkRx::leave_group", "lend_group", "GroupPlaces"]
+deletes = ["Session::group_row_turn", "lead_group_row", "Session::group_look", "Session::step_group", "Session::group_step", "LinkRx::leave_group", "lend_group", "GroupPlaces", "RowReplies", "StageReplies"]
 
 [[step]]
 id = "GK3"
