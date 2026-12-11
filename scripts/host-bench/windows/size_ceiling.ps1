@@ -330,7 +330,7 @@ if ($compiler.Count -ne 1 -or $maker.Count -ne 1) { Fail-WithLog 'the toolchain 
 # another one is not made.
 $banner = "$($compiler[0])".Trim()
 if ($banner -notmatch ('^Microsoft \(R\) C/C\+\+ Optimizing Compiler Version ' + [regex]::Escape($compilerPin) + ' for ')) {
-    Fail ("the toolset $script:Toolset states '$banner', not the plan's compiler $compilerPin: " +
+    Fail ("the toolset $script:Toolset states '$banner', not the plan's compiler ${compilerPin}: " +
           'install the toolset whose cl states it, or move the pin and read the rows again')
 }
 
