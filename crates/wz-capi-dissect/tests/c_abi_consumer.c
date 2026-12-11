@@ -66,28 +66,6 @@ static unsigned short fold(unsigned long sum) {
     return (unsigned short)((~sum) & 0xFFFF);
 }
 
-/* The bytes of the CBOR unsigned integer whose first byte is `head`, that byte
- * included, or 0 for a first byte that does not open one. */
-static size_t cbor_uint_width(unsigned char head) {
-    unsigned char info = (unsigned char)(head & 0x1f);
-    if ((head >> 5) != 0) {
-        return 0;
-    }
-    if (info < 24) {
-        return 1;
-    }
-    if (info == 24) {
-        return 2;
-    }
-    if (info == 25) {
-        return 3;
-    }
-    if (info == 26) {
-        return 5;
-    }
-    return info == 27 ? 9 : 0;
-}
-
 /* The Ethernet + IPv4 head both builders share. `proto` is 17 or 6, `paylen`
  * is what follows the IP header. Returns the offset of the transport header. */
 static size_t ipv4_head(unsigned char *out, unsigned char proto, size_t paylen) {
@@ -2139,10 +2117,11 @@ static int check_follow_door(void) {
             rc = wz_dissect_live_row_facts_since_flagged(NULL, NULL, 0, "", 0, 0, 0, NULL, 0,
                                                          &flagged_needed);
             CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null handle flagged rc=%d", rc);
-            /* (ABI 70) Numbered keys: the document named in text, at the
-             * revision the text-key document in `big` states, whose last member
-             * is the key table. The header promises only that the two
-             * revisions agree, so the number is read, not written here. */
+            /* (ABI 70) Numbered keys: the document named in text, whose last
+             * member is the key table, at the revision of the text-key document
+             * in `big`, as the header promises. The revision is this consumer's
+             * own literal, as the documents' further down are: 42, where a
+             * transfer role gained `key` and `version`. */
             rc = wz_dissect_live_row_facts_since_flagged(
                 h, NULL, 0, "", 0, 0,
                 WZ_DISSECT_ROW_FACTS_CHANGED_HEADS | WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS,
@@ -2151,26 +2130,19 @@ static int check_follow_door(void) {
                   "row_facts_since_flagged with numbered keys rc=%d needed=%zu", rc,
                   flagged_needed);
             {
-                static const unsigned char revision[] = {0x68, 'r', 'e', 'v', 'i',
-                                                         's',  'i', 'o', 'n'};
+                static const unsigned char revision[] = {0x68, 'r', 'e', 'v', 'i', 's',
+                                                         'i',  'o', 'n', 0x18, 42};
                 static const unsigned char table[] = {0x64, 'k', 'e', 'y', 's'};
-                unsigned char stated[sizeof revision + 9];
-                size_t stated_len = 0;
-                int same_revision = 0, keyed = 0;
-                for (size_t i = 0; i + sizeof revision < needed; i++) {
+                int text_at = 0, numbered_at = 0, keyed = 0;
+                for (size_t i = 0; i + sizeof revision <= needed; i++) {
                     if (memcmp(big + i, revision, sizeof revision) == 0) {
-                        size_t width = cbor_uint_width(big[i + sizeof revision]);
-                        if (width != 0 && i + sizeof revision + width <= needed) {
-                            stated_len = sizeof revision + width;
-                            memcpy(stated, big + i, stated_len);
-                        }
+                        text_at = 1;
                         break;
                     }
                 }
-                CHECK(stated_len != 0, "the text-key document states no revision");
-                for (size_t i = 0; i + stated_len <= flagged_needed; i++) {
-                    if (memcmp(flagged + i, stated, stated_len) == 0) {
-                        same_revision = 1;
+                for (size_t i = 0; i + sizeof revision <= flagged_needed; i++) {
+                    if (memcmp(flagged + i, revision, sizeof revision) == 0) {
+                        numbered_at = 1;
                         break;
                     }
                 }
@@ -2180,9 +2152,10 @@ static int check_follow_door(void) {
                         break;
                     }
                 }
-                CHECK(same_revision && keyed,
-                      "numbered keys: the text-key document's revision %d, a key table %d",
-                      same_revision, keyed);
+                CHECK(text_at && numbered_at && keyed,
+                      "row facts at revision 42: text keys %d, numbered keys %d, a key "
+                      "table %d",
+                      text_at, numbered_at, keyed);
             }
         }
     }
@@ -5096,8 +5069,10 @@ int main(void) {
      * capture interface its packet was read off. A key arrives; nothing
      * retires.
      * 100: a `carried` entry under a key bound to a channel of a transfer
-     * gains `transfer_message`. Keys and words arrive; nothing retires. */
-    revisioned[2].revision = 100;
+     * gains `transfer_message`. Keys and words arrive; nothing retires.
+     * 101: a transfer `role` widens by `key` and `version`. No key
+     * arrives; nothing retires. */
+    revisioned[2].revision = 101;
     revisioned[2].doc = NULL;
     rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, &revisioned[2].doc);
     CHECK(rc == WZ_DISSECT_OK, "fields rc=%d", rc);
@@ -5526,9 +5501,11 @@ int main(void) {
         CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null out memory rc=%d", rc);
         wz_dissect_live_close(kept);
     }
-    /* (ABI 72) -- the transfers a declaration text describes, at 1. */
+    /* (ABI 72) -- the transfers a declaration text describes, at 1.
+     * 2: a `role` widens by `key` and `version`, with the field document's
+     * 101. No key arrives; nothing retires. */
     revisioned[22].name = "transfers";
-    revisioned[22].revision = 1;
+    revisioned[22].revision = 2;
     revisioned[22].doc = NULL;
     rc = wz_dissect_pcap_transfers(pcap, sizeof pcap, "", WZ_DISSECT_LIMITS_NONE,
                                    NULL, 0, &revisioned[22].doc);
