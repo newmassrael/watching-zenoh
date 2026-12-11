@@ -281,6 +281,28 @@ Accepted by a probe that links one machine and then two, with vectors and traces
 asked: the header-only runtime, whose functions may stay `static inline`; what Layer Bc weighs of
 them is each header's own row and not a cost of every unit that includes it.
 
+**SR16 (to send). Build the value rules ADR 0100 section 6 decides, and let a text be a tail.**
+ADR 0100 (accepted 2026-11-14) decides `sce:range` on an integer field and `sce:nonzero` on a
+byte string; at `be19906af40f` the grammar has neither (the schema refuses the attribute), while
+the fixed value of its section 3 is built. Asked: the two, on Rust and C11 first, and
+`sce:type="string"` with `sce:bit-size="tail"` where the codec's bytes are bounded by what reads
+it (`sce:length-from`), refusing bytes that are not UTF-8 as a `length-ref` text does. What wz
+needs them for: a Request's target past 2; a zid that is all zero; a timestamp stack of flags zero;
+an undeclaration's suffix that is not UTF-8 (section 11.4, C9a). Until then wz judges the four by
+hand. Not blocking by itself.
+
+**SR17 (to send, blocking C9 and C6). Print a chain's admission on C11, then on every backend.**
+ADR 0173 decision 5 and ADR 0199 (D1 to D4, D7, with its amendment) and ADR 0180 D6 are lowered by
+the Rust printer alone; every other backend refuses by name a codec whose chain states an
+admission, and each codec that imports it (`prints_chain_admission`). A document cannot state what
+its protocol admits without leaving the five backends. Asked: the C11 printer first, then the
+others: the scan judged by the set its reader names, the known identities with their mark, repeat,
+feature and body, and the entries the view keeps. wz has no use for a hook on them yet: the set as
+an argument of the decode, with the document's own by default, is enough. Accepted by the byte
+cases of the Rust conformance, read by the C lane. wz generates every message for C11 (Layer Bc
+weighs it) and emits it on six backends (Layer B), and a structural step that takes them away is
+not landed.
+
 ## 7. Tests that keep the wire bytes identical
 
 Every step keeps the bytes; these hold them, and the main session runs them on the step's merge:
