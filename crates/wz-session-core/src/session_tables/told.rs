@@ -18,9 +18,9 @@
 //! table whose slots wait on them refuses the next row as a full table does. The tables keep one
 //! set of the faces that may be owed anything (`owes`), which a writer clears once it found a face
 //! owed nothing, and one span of the places that may hold a row owed (`owed`): widened to a
-//! row's place as it is declared or told again, to every place as a face is forgotten, and made
-//! the row's alone where it is marked while no face may be owed anything. A writer's walk of the
-//! rows starts each step in that span and ends at its end.
+//! row's place as it is declared or told again, to every place as a face is forgotten, and let go
+//! of as the declarations change while no face may be owed anything. A writer's walk of the rows
+//! starts each step in that span and ends at its end.
 //!
 //! A build that keeps none of this (`Untold`) has a state of no bytes, and every read of it finds
 //! every face told nothing and owed nothing.
@@ -212,11 +212,12 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
     /// The face at `at` may be owed something.
     fn owe(&mut self, at: usize);
 
-    /// Every face whose link came up ([`Self::forget`]) may be owed something.
+    /// Every face whose link came up ([`Self::forget`]) may be owed something. Made while no face
+    /// may be owed anything, no row is owed before it: the span of the rows marked is let go of.
     fn owe_every(&mut self);
 
-    /// The row at `place` of `table` may be owed to a face. Made while no face may be owed
-    /// anything, it is the one row that may be: the rows marked before it are let go of.
+    /// The row at `place` of `table` may be owed to a face: the span of the rows marked is
+    /// widened to it.
     fn owe_row(&mut self, table: ToldTable, place: usize);
 
     /// The first place at or after `from`, in the order a face is told the rows, that may hold a
@@ -696,6 +697,20 @@ impl<K, const WORDS: usize> ToldRows<K, WORDS> {
         self.named.mark(table, place, named);
     }
 
+    /// A change of the declarations ends a spell in which no face may be owed anything: every row
+    /// is told to every face, so the span of the rows marked is let go of. Here and not as the last
+    /// face is settled: once per quiet spell, as it ends, and not on every write that finds a face
+    /// owed nothing.
+    fn end_quiet(&mut self) {
+        if self.owes.is_empty() {
+            // Its start past its end, so the first row marked makes it that row's alone.
+            self.owed = Range {
+                start: usize::MAX,
+                end: 0,
+            };
+        }
+    }
+
     /// The told set at `place` of `table` where it is of `generation` and marked gone.
     fn gone_at(&self, table: ToldTable, place: usize, generation: u16) -> Option<&Told<WORDS>> {
         self.column(table)
@@ -759,17 +774,12 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
     }
 
     fn owe_every(&mut self) {
+        self.end_quiet();
         self.owes.join(&self.up);
     }
 
     fn owe_row(&mut self, table: ToldTable, place: usize) {
         let at = places_before(table).saturating_add(place);
-        // The span is let go of here and not as the last face is settled: once per quiet spell,
-        // in the one body a declaration marks by, and not on every write that finds a face owed
-        // nothing.
-        if self.owes.is_empty() {
-            self.owed = at..at;
-        }
         self.owed.start = self.owed.start.min(at);
         self.owed.end = self.owed.end.max(at.saturating_add(1));
     }
@@ -849,6 +859,7 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
         }
         self.gone.mark(table, place, true);
         self.went = went;
+        self.end_quiet();
         self.owes.join(&told.faces);
         Ok(())
     }
@@ -1022,10 +1033,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     // Out of line: every declaration marks by this one body.
     #[inline(never)]
     pub fn owe_declared(&mut self, row: DeclaredRow) {
+        // The faces first: a mark of the row made in a quiet spell would be let go of with it.
+        self.told.owe_every();
         if let Some((table, place, _)) = told_slot(row) {
             self.told.owe_row(table, place);
         }
-        self.told.owe_every();
     }
 
     /// The face at `at` was found owed nothing ([`Self::next_owed`]).
