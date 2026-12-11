@@ -17,7 +17,7 @@ lexer decides by definition.
 
 ```
 tools/wz-verify/
-  Cargo.toml            the workspace: wz-corpus, wz-verify, wz-plan
+  Cargo.toml            the workspace: wz-corpus, wz-home-path, wz-verify, wz-plan
   wz-corpus/            the one reader of a tree and of its corpus (a library)
     tree.rs             Corpus, SourceFile: enumeration through git (a work tree or a commit),
                         lazy per-file views (text, TOML, JSON), cargo metadata once per question
@@ -43,6 +43,8 @@ tools/wz-verify/
     gates/<module>.rs   the port of scripts/lib/<module>.py, one file per gate (PORTING.md)
     decl.rs             the [[limit]] rows of deploy/wz-config.toml the gate reads
     text.rs             lookbehind, fnmatch and repr as the Python gates use them
+  wz-home-path/         the rule of home_path_range_gate, and the binary the push hook runs it
+                        as: no dependency, so no change of a gate builds it again
   wz-plan/              the lane planner of RFC 0001 (its own README)
 ```
 

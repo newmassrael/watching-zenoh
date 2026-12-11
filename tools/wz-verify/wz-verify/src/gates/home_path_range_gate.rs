@@ -12,6 +12,9 @@
 //!
 //! # The rule
 //!
+//! `wz_home_path::judge` is the rule: the push hook runs it as that package's binary
+//! (`scripts/wz-verify.sh`), which a change of another gate does not build again.
+//!
 //! A home path in a commit is published even when the tip is clean. For every commit of the pushed
 //! range and every file it changes against a parent, a commit whose count of lines naming the term
 //! is higher than every parent's added one, and is refused; a merge is charged only for what it
@@ -37,7 +40,6 @@
 //!    Python gives the negative signal number. A path git prints that is not UTF-8 is decoded
 //!    with replacement characters, where the script keeps its bytes.
 
-use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -46,6 +48,7 @@ use wz_corpus::py;
 use wz_corpus::scratch::TempDir;
 use wz_corpus::trace::Outside;
 use wz_corpus::Tracer;
+use wz_home_path::{grade_range, judge, Finding, Raised, LEDGER, LEDGER_MAIN, LEDGER_SEGMENTS};
 
 use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
@@ -62,39 +65,9 @@ pub const READS: Reads = Reads {
     ],
 };
 
-const GITLINK_MODE: &str = "160000";
-
-// The append-only ledger is one record across files: the store's main file and the segments its
-// frozen entries are sealed into. A commit that moves a line from one to another adds nothing,
-// so the ledger's paths are counted together and graded as one, under this name.
-const LEDGER_MAIN: &str = "docs/.atomic/workspace.atomic.json";
-const LEDGER_SEGMENTS: &str = "docs/.atomic/ledger/";
-const LEDGER: &str =
-    "the ledger (docs/.atomic/workspace.atomic.json and docs/.atomic/ledger/*.json)";
-
-fn is_ledger(path: &str) -> bool {
-    path == LEDGER_MAIN || (path.starts_with(LEDGER_SEGMENTS) && path.ends_with(".json"))
-}
-
-/// An exception the script raises: its class and its message.
-#[derive(Debug)]
-struct Raised {
-    kind: &'static str,
-    message: String,
-}
-
-impl Raised {
-    fn runtime(message: String) -> Raised {
-        Raised {
-            kind: "RuntimeError",
-            message,
-        }
-    }
-
-    /// The last line of the traceback an uncaught one ends the script with.
-    fn uncaught(&self) -> Report {
-        Report::refused(format!("{}: {}", self.kind, self.message))
-    }
+/// The last line of the traceback an uncaught exception ends the script with.
+fn uncaught(raised: &Raised) -> Report {
+    Report::refused(format!("{}: {}", raised.kind, raised.message))
 }
 
 /// git cannot be started: the `FileNotFoundError` (or other `OSError`) `subprocess` raises.
@@ -142,145 +115,6 @@ fn git(repo: Git<'_>, args: &[&str]) -> Result<Vec<u8>, Raised> {
     Ok(done.stdout)
 }
 
-/// `haystack.find(needle, from)`.
-fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
-    let tail = haystack.get(from..)?;
-    if needle.is_empty() {
-        return Some(from);
-    }
-    let first = needle[0];
-    let mut at = 0;
-    while at + needle.len() <= tail.len() {
-        let skip = tail[at..].iter().position(|&b| b == first)?;
-        at += skip;
-        if tail.len() - at < needle.len() {
-            return None;
-        }
-        if &tail[at..at + needle.len()] == needle {
-            return Some(from + at);
-        }
-        at += 1;
-    }
-    None
-}
-
-/// Distinct lines holding `term`, walking over the matches and not over every line: the ledger
-/// is tens of megabytes and names the term on a few lines.
-fn lines_naming(data: &[u8], term: &[u8]) -> usize {
-    // The script loops forever on an empty term; its command line refuses one first.
-    if term.is_empty() {
-        return 0;
-    }
-    let mut lines = 0;
-    let mut last_start = None;
-    let mut pos = find(data, term, 0);
-    while let Some(at) = pos {
-        let start = data[..at]
-            .iter()
-            .rposition(|&b| b == b'\n')
-            .map_or(0, |i| i + 1);
-        if last_start != Some(start) {
-            lines += 1;
-            last_start = Some(start);
-        }
-        let Some(end) = find(data, b"\n", at) else {
-            break;
-        };
-        pos = find(data, term, end);
-    }
-    lines
-}
-
-/// Lines naming the term in a blob, memoised by object id: commit N's new blob is commit N+1's
-/// old one, so each version is read once.
-struct LineCounter<'r> {
-    repo: Git<'r>,
-    term: Vec<u8>,
-    memo: HashMap<String, usize>,
-    blobs_read: usize,
-}
-
-impl LineCounter<'_> {
-    fn count(&mut self, oid: &str) -> Result<usize, Raised> {
-        if !oid.is_empty() && oid.chars().all(|c| c == '0') {
-            return Ok(0);
-        }
-        if let Some(count) = self.memo.get(oid) {
-            return Ok(*count);
-        }
-        let data = git(self.repo, &["cat-file", "blob", oid])?;
-        self.blobs_read += 1;
-        let count = lines_naming(&data, &self.term);
-        self.memo.insert(oid.to_string(), count);
-        Ok(count)
-    }
-}
-
-/// `(path, old_oid, new_oid)` for each blob `commit` changes against `parent`.
-fn changed_blobs(
-    repo: Git<'_>,
-    parent: Option<&str>,
-    commit: &str,
-) -> Result<Vec<(String, String, String)>, Raised> {
-    let out = match parent {
-        None => git(
-            repo,
-            &[
-                "diff-tree",
-                "-r",
-                "-z",
-                "--root",
-                "--no-renames",
-                "--no-commit-id",
-                "--diff-filter=ACMRT",
-                commit,
-            ],
-        )?,
-        Some(parent) => git(
-            repo,
-            &[
-                "diff-tree",
-                "-r",
-                "-z",
-                "--no-renames",
-                "--no-commit-id",
-                "--diff-filter=ACMRT",
-                parent,
-                commit,
-            ],
-        )?,
-    };
-    let fields: Vec<&[u8]> = out.split(|&b| b == 0).collect();
-    let mut rows = Vec::new();
-    let mut i = 0;
-    while i + 1 < fields.len() {
-        let meta = String::from_utf8_lossy(fields[i]);
-        let path = String::from_utf8_lossy(fields[i + 1]).into_owned();
-        i += 2;
-        let Some(meta) = meta.strip_prefix(':') else {
-            continue;
-        };
-        let words = py::split_ws(meta);
-        let [old_mode, new_mode, old_oid, new_oid, ..] = words.as_slice() else {
-            continue;
-        };
-        if *old_mode == GITLINK_MODE || *new_mode == GITLINK_MODE {
-            continue;
-        }
-        rows.push((path, old_oid.to_string(), new_oid.to_string()));
-    }
-    Ok(rows)
-}
-
-/// A commit that raised the count of one path over every parent.
-#[derive(Debug, PartialEq)]
-struct Finding {
-    commit: String,
-    path: String,
-    before: usize,
-    after: usize,
-}
-
 /// The repr of a list of findings, as the selftest's messages print it.
 fn findings_repr(found: &[Finding]) -> String {
     let items: Vec<String> = found
@@ -298,107 +132,15 @@ fn findings_repr(found: &[Finding]) -> String {
     format!("[{}]", items.join(", "))
 }
 
-/// `(commits, blobs_read, findings)` for `rev_range`.
-fn grade_range(
-    repo: Git<'_>,
-    term: &str,
-    rev_range: &str,
-) -> Result<(usize, usize, Vec<Finding>), Raised> {
-    let mut counter = LineCounter {
-        repo,
-        term: term.as_bytes().to_vec(),
-        memo: HashMap::new(),
-        blobs_read: 0,
-    };
-    let listed = git(repo, &["rev-list", "--reverse", "--parents", rev_range])?;
-    let listed = String::from_utf8_lossy(&listed);
-    let lines = py::splitlines(&listed);
-    let mut findings = Vec::new();
-    for line in &lines {
-        let words = py::split_ws(line);
-        let Some((commit, parents)) = words.split_first() else {
-            continue;
-        };
-        let parents: Vec<Option<&str>> = if parents.is_empty() {
-            vec![None]
-        } else {
-            parents.iter().copied().map(Some).collect()
-        };
-        // A path is this commit's own addition only if the count rose over every parent: a path
-        // equal to one parent's blob is absent from that parent's diff and drops out.
-        let mut per_parent: Vec<BTreeMap<String, (usize, usize)>> = Vec::new();
-        for parent in parents {
-            let mut raised_here = BTreeMap::new();
-            // A ledger file the commit leaves alone counts the same on both sides, so the
-            // ledger's change is the sum over the ledger files it changed.
-            let mut ledger = (0, 0);
-            for (path, old_oid, new_oid) in changed_blobs(repo, parent, commit)? {
-                let (before, after) = (counter.count(&old_oid)?, counter.count(&new_oid)?);
-                if is_ledger(&path) {
-                    ledger.0 += before;
-                    ledger.1 += after;
-                } else if after > before {
-                    raised_here.insert(path, (before, after));
-                }
-            }
-            if ledger.1 > ledger.0 {
-                raised_here.insert(LEDGER.to_string(), ledger);
-            }
-            per_parent.push(raised_here);
-        }
-        for (path, (_, after)) in &per_parent[0] {
-            if !per_parent.iter().all(|r| r.contains_key(path)) {
-                continue;
-            }
-            let before = per_parent.iter().map(|r| r[path].0).max().unwrap_or(0);
-            findings.push(Finding {
-                commit: commit.to_string(),
-                path: path.clone(),
-                before,
-                after: *after,
-            });
-        }
-    }
-    Ok((lines.len(), counter.blobs_read, findings))
-}
-
 fn check(repo: Git<'_>, term: &str, rev_range: &str) -> Report {
-    if term.is_empty() || term == "/" {
-        return Report::refused(
-            "home-path-range FAIL: the term is empty or /, so there is nothing to scan for",
-        );
+    match judge(&|args| git(repo, args), term, rev_range) {
+        Ok(verdict) => Report {
+            stdout: verdict.stdout,
+            stderr: verdict.stderr,
+            code: verdict.code,
+        },
+        Err(raised) => uncaught(&raised),
     }
-    let (commits, blobs, findings) = match grade_range(repo, term, rev_range) {
-        Ok(graded) => graded,
-        Err(raised) if raised.kind == "RuntimeError" => {
-            return Report::refused(format!("home-path-range FAIL: {}", raised.message))
-        }
-        Err(raised) => return raised.uncaught(),
-    };
-    let mut report = Report::default();
-    report.out(format!(
-        "  home-path-range: {commits} commit(s) in {rev_range}, {blobs} blob version(s) counted, \
-         {} added home-path file(s)",
-        findings.len()
-    ));
-    if findings.is_empty() {
-        return report;
-    }
-    for f in &findings {
-        let short: String = f.commit.chars().take(12).collect();
-        report.err(format!(
-            "    {short} {}: {} -> {} line(s) naming this home",
-            f.path, f.before, f.after
-        ));
-    }
-    report.err(concat!(
-        "  home-path-range FAIL: a pushed commit ADDS a line naming this home directory.\n",
-        "    A later commit that removes it does not help: the blob of this commit is sent\n",
-        "    too, origin is public, and a push does not un-publish. Rewrite the unpushed\n",
-        "    commits so that none of them carries the line, then push."
-    ));
-    report.code = 1;
-    report
 }
 
 // ── the selftest: real repositories, real commits ───────────────────────────
@@ -517,7 +259,11 @@ impl Repo {
     }
 
     fn verdict(&self, base: &str) -> Result<(u8, Vec<Finding>), Raised> {
-        let (_, _, found) = grade_range(self.git(), FIXTURE_TERM, &format!("{base}..HEAD"))?;
+        let (_, _, found) = grade_range(
+            &|args| git(self.git(), args),
+            FIXTURE_TERM,
+            &format!("{base}..HEAD"),
+        )?;
         Ok((u8::from(!found.is_empty()), found))
     }
 }
@@ -783,7 +529,7 @@ fn selftest(tracer: &Tracer) -> Report {
     let mut failures = Vec::new();
     for arm in ARMS {
         if let Err(raised) = arm(tracer, &mut failures, &mut report) {
-            let mut uncaught = raised.uncaught();
+            let mut uncaught = uncaught(&raised);
             uncaught.stdout = std::mem::take(&mut report.stdout);
             uncaught.stderr = std::mem::take(&mut report.stderr) + &uncaught.stderr;
             return uncaught;
@@ -1013,18 +759,6 @@ mod tests {
         assert!(elsewhere.stderr.starts_with(
             "home-path-range FAIL: git rev-list --reverse --parents a..b failed (128): "
         ));
-    }
-
-    #[test]
-    fn lines_are_counted_once_per_line() {
-        assert_eq!(lines_naming(b"a /h x /h\nb\n/h", b"/h"), 2);
-        assert_eq!(lines_naming(b"/h\n/h\n/h\n", b"/h"), 3);
-        assert_eq!(lines_naming(b"no match\n", b"/h"), 0);
-        assert_eq!(lines_naming(b"", b"/h"), 0);
-        assert_eq!(find(b"abcabc", b"c", 3), Some(5));
-        assert_eq!(find(b"ab", b"abc", 0), None);
-        assert!(is_ledger("docs/.atomic/ledger/segment-0001.json"));
-        assert!(!is_ledger("docs/.atomic/ledger/notes.md"));
     }
 
     #[test]
