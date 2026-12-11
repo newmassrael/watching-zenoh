@@ -38,7 +38,7 @@ use {
     core::mem::MaybeUninit,
     core::ptr::addr_of_mut,
     wz_session_core::driver_loop::{DriverOutcome, EventSink, IterationEvent},
-    wz_session_core::link::{HeapRefused, ShareValues},
+    wz_session_core::link::HeapRefused,
     wz_session_core::session_actions::SessionLinkActions,
     wz_session_core::session_init_params::SessionInitParams,
 };
@@ -307,7 +307,7 @@ where
     D: ?Sized + DynSink,
     K: LockKind,
     K::Word: GateWord,
-    // The bound of the runtime's `ShareValues` impl, as [`owned_actions`] states it.
+    // The halves are written in cells of the heap, as [`owned_actions`] states it.
     K::Halves: HeapHalves,
 {
     let time = clock.clone();
@@ -326,12 +326,14 @@ where
     let (whole, ()) = unsafe {
         claim.try_made(|place: &mut MaybeUninit<GatedActions<C, D, K>>| {
             let at = place.as_mut_ptr();
+            // Each half is written in its cell of the heap where it stays: made as values and
+            // moved there, the kernel and the link's state were the largest frame of an image
+            // that opens a session from a task.
             let actions = SessionLinkActions::build_placed(row, params, clock, |halves| {
-                let (link, kernel) = halves.into_values();
-                Ok::<_, HeapRefused>((
-                    <CoopRuntime<C, D, K> as ShareValues>::share(link)?,
-                    <CoopRuntime<C, D, K> as ShareValues>::share(kernel)?,
-                ))
+                // Within the block's contract: `write` leaves each half whole at the place it is
+                // handed, two cells apart that hold nothing yet.
+                K::Halves::both_written(|link, kernel| halves.write(link, kernel))
+                    .ok_or(HeapRefused)
             })
             .inspect_err(|_| {
                 row.retire();
@@ -390,9 +392,9 @@ where
     K: LockKind,
     P: SharedPump<K::LinkCount, Sink = D>,
     K::Word: GateWord,
-    // The bound of the runtime's `ShareValues` impl, and not `CoopRuntime<C, D, K>: ShareValues`:
-    // a bound on the runtime would stand for its `SessionRuntime` impl too and leave the
-    // runtime's associated types (`LinkPlace`, `ActionsHandle`) unresolved here.
+    // The halves' form, and not a bound on the runtime: a bound on the runtime would stand for its
+    // `SessionRuntime` impl too and leave the runtime's associated types (`LinkPlace`,
+    // `ActionsHandle`) unresolved here.
     K::Halves: HeapHalves,
 {
     // SAFETY: the pump and the sink's hold go together into the parts, which drop the pump first.

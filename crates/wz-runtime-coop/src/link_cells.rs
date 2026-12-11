@@ -326,11 +326,44 @@ pub trait HeapHalves: HalvesForm {
     /// `value` in a cell of its own on the heap; `None`, with `value` let go of, when the heap
     /// refuses the cell.
     fn on_heap<U>(value: U) -> Option<Self::Held<U>>;
+
+    /// The two halves `write` writes, each in a cell of its own on the heap, where it stays: no
+    /// half is a value of the frame that makes it. `None`, `write` not called, when the heap
+    /// refuses either cell.
+    ///
+    /// # Safety
+    /// `write` leaves a whole `A` at the first place it is handed and a whole `B` at the second.
+    unsafe fn both_written<A, B>(
+        write: impl FnOnce(*mut A, *mut B),
+    ) -> Option<(Self::Held<A>, Self::Held<B>)>;
 }
 
 impl<N: CountKind> HeapHalves for CountedHalves<N> {
     fn on_heap<U>(value: U) -> Option<CellRc<U, N>> {
         CellRc::try_on_heap(value)
+    }
+
+    unsafe fn both_written<A, B>(
+        write: impl FnOnce(*mut A, *mut B),
+    ) -> Option<(CellRc<A, N>, CellRc<B, N>)> {
+        // Both cells are had before either half is written: a refused one writes nothing, and the
+        // other goes back unwritten.
+        let first = CellRc::<A, N>::claim_of(&HeapCells)?;
+        let second = CellRc::<B, N>::claim_of(&HeapCells)?;
+        let mut other = None;
+        let one = first.made(|a| {
+            let at = a.as_mut_ptr();
+            other = second.made(|b| {
+                // The places of two cells only these claims reach, each written whole by `write`
+                // (the caller's contract).
+                write(at, b.as_mut_ptr());
+                // SAFETY: `write` left a whole `B` here just now.
+                unsafe { b.assume_init_mut() }
+            });
+            // SAFETY: `write` left a whole `A` here just now.
+            unsafe { a.assume_init_mut() }
+        })?;
+        Some((one, other?))
     }
 }
 
@@ -2455,5 +2488,65 @@ mod tests {
         assert_eq!(cells.in_use(), 1, "claimed of the table");
         drop(claimed);
         assert_eq!(cells.in_use(), 0, "the cell is back in the table");
+    }
+
+    /// The two halves one maker writes lie each in a cell of its own on the heap, where the maker
+    /// wrote them, and each handle names its own half and drops it once. Turned red by a half
+    /// written anywhere but its cell, or by handles that name each other's half.
+    #[test]
+    fn two_halves_are_written_in_the_cells_their_handles_name() {
+        let drops = Rc::new(Cell::new(0));
+        let mut places: (*const Counted, *const u64) = (core::ptr::null(), core::ptr::null());
+        // SAFETY: the maker writes a whole value at each place it is handed.
+        let made = unsafe {
+            <CountedHalves<OneTask> as HeapHalves>::both_written::<Counted, u64>(|one, other| {
+                places = (one.cast_const(), other.cast_const());
+                one.write(Counted(drops.clone()));
+                other.write(0x5eed);
+            })
+        };
+        let (one, other) = made.expect("the heap has room");
+        assert!(
+            core::ptr::eq(&*one, places.0),
+            "the first half where it was written"
+        );
+        assert!(
+            core::ptr::eq(&*other, places.1),
+            "the second half where it was written"
+        );
+        assert_eq!((one.name(), *other), (7, 0x5eed));
+        drop(other);
+        assert_eq!(drops.get(), 0, "the second handle drops its own half");
+        drop(one);
+        assert_eq!(drops.get(), 1, "the first handle dropped its half once");
+    }
+
+    /// A heap with no room for the halves' cells has neither half written: the maker is not
+    /// called and nothing is handed back. Turned red by a maker called before both cells are had.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn halves_the_heap_has_no_room_for_are_not_written() {
+        let mut wrote = false;
+        let made = crate::table_tests::refused(|| {
+            // SAFETY: the maker writes a whole value at each place it is handed.
+            unsafe {
+                <CountedHalves<OneTask> as HeapHalves>::both_written::<u32, u64>(|one, other| {
+                    wrote = true;
+                    one.write(1);
+                    other.write(2);
+                })
+            }
+        });
+        assert!(made.is_none(), "refused");
+        assert!(!wrote, "the maker is not called");
+        // SAFETY: as above.
+        let made = unsafe {
+            <CountedHalves<OneTask> as HeapHalves>::both_written::<u32, u64>(|one, other| {
+                one.write(1);
+                other.write(2);
+            })
+        };
+        let (one, other) = made.expect("CONTROL: a heap with room makes both cells");
+        assert_eq!((*one, *other), (1, 2));
     }
 }
