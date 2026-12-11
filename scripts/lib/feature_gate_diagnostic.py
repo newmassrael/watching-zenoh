@@ -1014,14 +1014,10 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # codec and admits every reply without it.
                 "reply-egress-gate",
                 "session-matching",
-                # `session-unicast-accept` came back from the methods list below when the
-                # stateless acceptor's cookie became its own capability: its key's reader
-                # `CookieKey::signing_key` is behind `all(session-unicast-accept, accept-cookie)`,
-                # a compound cfg rustc's note does not name. `session-unicast-open` left this
-                # list for `NO_PUBLIC_PATH` (see the note there) once the held answer's reader
-                # `SessionLinkActions::held_answer_len` moved behind the build cfg
+                # `session-unicast-accept` is in the methods list below. `session-unicast-open`
+                # left this list for `NO_PUBLIC_PATH` (see the note there) once the held answer's
+                # reader `SessionLinkActions::held_answer_len` moved behind the build cfg
                 # `wz_held_answer`, which names no feature.
-                "session-unicast-accept",
                 # `transport-batching` LEFT this list: see its own row below.
                 # `transport-tx-lend` LEFT this list: the session's count of the frames it built
                 # in a lent slot and the ones it built itself (`session_actions::FrameLendCounts`
@@ -1079,6 +1075,11 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # `SessionLinkActions::link_lost_frames_at`.
                 "link-loss-count",
                 "multicast-declarations",
+                # `session-unicast-accept` gates a link's place in its session's receive pool,
+                # METHODS of `link::records::RxRegion` under a simple cfg (`pooled`, `idle`,
+                # `starved`, `leave`, `is_pooled`), and the cookie key's reader
+                # `CookieKey::signing_key` under an `all(..)` with `accept-cookie`.
+                "session-unicast-accept",
                 # The five metadata features of a publish join: `PublishOptions` moved here
                 # from `wz-runtime-tokio` (`publish_options.rs`), and what each gates is its
                 # `with_*` setter (`with_qos`, `with_priority`, `with_congestion_control`

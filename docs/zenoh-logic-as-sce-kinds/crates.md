@@ -100,7 +100,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-runtime-tokio-test-support` | excluded: test | Helpers for the tokio runtime's tests. |
 | `wz-runtime-zephyr` | S9 | |
 | `wz-session-control` | S7 | |
-| `wz-session-core` | S1, S2, S3, S6, S7, S10, S11, S12 | |
+| `wz-session-core` | S1, S2, S3, S5, S6, S7, S10, S11, S12 | |
 | `wz-session-core-test-support` | excluded: test | Helpers for the session core's tests. |
 | `wz-session-lwip` | S9 | |
 | `wz-session-mcu` | S5, S10 | |
