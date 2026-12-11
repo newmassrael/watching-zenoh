@@ -386,7 +386,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
 
     /// The verdict on the chains of the message the read read: the entry it refused, admissible
     /// where it refused none.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "alloc", feature = "codec-frame"))]
     pub(crate) fn verdict(&self) -> ExtAdmission {
         self.refusal.unwrap_or(ExtAdmission::Admissible)
     }
@@ -864,7 +864,17 @@ mod tests {
     use crate::ext_admit::NetworkEnvelope;
     #[cfg(any(
         all(feature = "alloc", feature = "codec-frame"),
-        feature = "session-slot"
+        all(
+            feature = "codec-frame",
+            feature = "session-unicast",
+            feature = "session-slot",
+            any(
+                feature = "codec-init-body",
+                feature = "codec-open-body",
+                feature = "codec-close",
+                feature = "codec-keep-alive"
+            )
+        )
     ))]
     use wz_codecs::wire_const;
 

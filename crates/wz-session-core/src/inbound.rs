@@ -4886,7 +4886,7 @@ mod head_read_tests {
         let view = cursor.read_frame(|reader| {
             wz_codecs::transport_frame_header::TransportFrameHeaderView::read_with(
                 reader,
-                &mut Observer,
+                &mut wz_codecs::Observer,
             )
         })?;
         let carrier = ExtCarrier::Transport(F);
@@ -4958,7 +4958,7 @@ mod head_read_tests {
         let view = cursor.read_frame(|reader| {
             wz_codecs::transport_frame_header::TransportFrameHeaderView::read_with(
                 reader,
-                &mut Observer,
+                &mut wz_codecs::Observer,
             )
         })?;
         let entries = crate::ext_view::walked(view.extensions.as_option());
@@ -4993,7 +4993,7 @@ mod head_read_tests {
         let view = cursor.read_frame(|reader| {
             wz_codecs::transport_fragment_header::TransportFragmentHeaderView::read_with(
                 reader,
-                &mut Observer,
+                &mut wz_codecs::Observer,
             )
         })?;
         let mut markers = crate::extfragment::FragmentMarkers::NONE;
