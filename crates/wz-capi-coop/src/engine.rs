@@ -710,6 +710,27 @@ impl Default for OpenPersistence {
     }
 }
 
+impl OpenPersistence {
+    /// The next try of a listen locator, a port or a group, the network refused at `now_us` on
+    /// the session's clock after the open returned, at the pace of [`Self::listen`]: the pace as
+    /// the locator's last refusal left it (`kept`), or counted from now for its first, moved on,
+    /// and when the try is made; `None` once the retry is over, at once where the open tries
+    /// nothing again.
+    // Out of line: a port's retry and a group's read the one pace.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(never)]
+    pub(crate) fn listen_next(
+        &self,
+        kept: Option<RetryPace>,
+        now_us: u64,
+    ) -> Option<(RetryPace, u64)> {
+        let mut pace =
+            kept.unwrap_or_else(|| RetryPace::from(self.listen, self.listen_pace, now_us));
+        let wait_us = pace.next_wait_us(now_us)?;
+        Some((pace, now_us.saturating_add(wait_us)))
+    }
+}
+
 /// How a session is opened: what the ABI's config says, which the engine turns into the
 /// session's parameters. Its lists of endpoints (`E`) hold their texts in the host's form, or only
 /// how many there are in a source's ([`crate::open_source::Counted`]), which writes the texts into
@@ -10776,7 +10797,7 @@ trait LinkPlan<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
     /// adds a listener its open does not wait for (`zenoh/src/net/runtime/orchestrator.rs` @
     /// `self.spawn_add_listener(endpoint, retry_config).await`): a port the network refuses is
     /// listened on again behind the open at the pace of its persistence
-    /// (`Self::listen_again_pace`), and one whose retry is none, or that no retry mends (an
+    /// (`OpenPersistence::listen_next`), and one whose retry is none, or that no retry mends (an
     /// endpoint that does not parse), is passed over, as zenoh's open steps past a listener it
     /// could not add (`zenoh/src/net/runtime/orchestrator.rs` @
     /// `// try to add listener and exit immediately without retry`).
@@ -10835,32 +10856,21 @@ trait LinkPlan<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
 
     /// Listen again, at `now_us` on the session's clock, on each port whose time came
     /// (`LinkSupervisor::port_due_again`), each refusal judged as a port refused after the open
-    /// returned is (`Self::port_refused_at`): `Err` when that ends the session.
+    /// returned is (`Self::port_refused`): `Err` when that ends the session.
     #[cfg(feature = "listen")]
     fn listen_again(&mut self, now_us: u64) -> Result<(), TransportRefusal>;
 
-    /// Judge a port whose open the network refused once the session's open had returned with it
-    /// under way (`refused`), at `now_us` on the session's clock, as the open judges a port it
-    /// could not listen on (`Self::open_ports`): by the row the refusal names
-    /// (`Self::port_refused_at`), and a refusal that names none as one whose port is gone.
+    /// Judge a port refused with `refused` at `now_us` after the session's open returned, its
+    /// open under way then or a listen again's, as the open retries a port it could not listen on
+    /// (`Self::listen_retrying`): a refusal of the network of the port in the row it names is the
+    /// port's to pace (`LinkSupervisor::port_refused`, at `OpenPersistence::listen_next`),
+    /// counted from its first such refusal, the port listened on again when the wait is over
+    /// (`Self::listen_again`); once the retry is over, and for a refusal no retry mends (an
+    /// endpoint that does not parse), the port is let go of and the session judged without it
+    /// (`Self::judge_ports`), as it is for a refusal that names no port.
     #[cfg(feature = "listen")]
     fn port_refused(
         &mut self,
-        refused: TransportRefusal,
-        now_us: u64,
-    ) -> Result<(), TransportRefusal>;
-
-    /// Judge the port in `row`, refused with `refused` at `now_us` after the session's open
-    /// returned, as the open retries a port it could not listen on (`Self::listen_retrying`): a
-    /// refusal of the network is tried again at the pace of the open's persistence
-    /// (`OpenPersistence::listen`), counted from the port's first such refusal, the port
-    /// listened on again when the wait is over (`Self::listen_again`); once the retry is over,
-    /// and for a refusal no retry mends (an endpoint that does not parse), the port is let go of
-    /// and the session judged without it (`Self::judge_ports`).
-    #[cfg(feature = "listen")]
-    fn port_refused_at(
-        &mut self,
-        row: usize,
         refused: TransportRefusal,
         now_us: u64,
     ) -> Result<(), TransportRefusal>;
@@ -10879,14 +10889,6 @@ trait LinkPlan<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
     /// judged again on what is left (`Self::rest_dial`). `false` when the session ends.
     #[cfg(any(feature = "listen", feature = "group"))]
     fn rest_or_end(&mut self, without: Without) -> bool;
-
-    /// The next try of a listen locator, a port or a group, the network refused at `now_us` on
-    /// the session's clock after the open returned, at the pace of the open's persistence
-    /// (`OpenPersistence::listen`): the pace as the locator's last refusal left it (`kept`), or
-    /// counted from now for its first, moved on, and when the try is made; `None` once the retry
-    /// is over, at once where the open tries nothing again.
-    #[cfg(any(feature = "listen", feature = "group"))]
-    fn listen_again_pace(&self, kept: Option<RetryPace>, now_us: u64) -> Option<(RetryPace, u64)>;
 
     /// Whether the session goes on without what `without` names, a listen locator (a port or a
     /// group) or the endpoints to dial, which it could not open or let go of: the one judgment of
@@ -10973,12 +10975,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         let now_us = self.now_us();
-        if let Some((pace, again_us)) = self.listen_again_pace(None, now_us) {
-            self.engine
-                .transport
-                .links
-                .listen_again_at(row, pace, again_us);
-        }
+        let persistence = self.engine.config.persistence;
+        self.engine
+            .transport
+            .links
+            .port_refused(row, |kept| persistence.listen_next(kept, now_us));
     }
 
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -11063,7 +11064,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn listen_again(&mut self, now_us: u64) -> Result<(), TransportRefusal> {
         while let Some(row) = self.engine.transport.links.port_due_again(now_us) {
             if let Err(refused) = self.engine.transport.listen_row(row) {
-                self.port_refused_at(row, refused, now_us)?;
+                self.port_refused(refused, now_us)?;
             }
         }
         Ok(())
@@ -11075,34 +11076,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         refused: TransportRefusal,
         now_us: u64,
     ) -> Result<(), TransportRefusal> {
-        match &refused {
-            TransportRefusal::Listen(EndpointRefusal {
-                endpoint: EndpointAt::Listen(row),
-                ..
-            }) => self.port_refused_at(*row, refused, now_us),
-            _ => self.judge_ports(refused),
-        }
-    }
-
-    #[cfg(feature = "listen")]
-    fn port_refused_at(
-        &mut self,
-        row: usize,
-        refused: TransportRefusal,
-        now_us: u64,
-    ) -> Result<(), TransportRefusal> {
-        if matches!(&refused, TransportRefusal::Listen(why) if matches!(why.why, Refusal::Link(_)))
-        {
-            let kept = self.engine.transport.links.port_pace(row);
-            if let Some((pace, again_us)) = self.listen_again_pace(kept, now_us) {
-                self.engine
-                    .transport
-                    .links
-                    .listen_again_at(row, pace, again_us);
+        let TransportRefusal::Listen(EndpointRefusal {
+            endpoint: EndpointAt::Listen(row),
+            why,
+        }) = &refused
+        else {
+            return self.judge_ports(refused);
+        };
+        let row = *row;
+        let links = &mut self.engine.transport.links;
+        if matches!(why, Refusal::Link(_)) {
+            let persistence = self.engine.config.persistence;
+            if links.port_refused(row, |kept| persistence.listen_next(kept, now_us)) {
                 return Ok(());
             }
+        } else {
+            links.let_go_port(row);
         }
-        self.engine.transport.links.let_go_port(row);
         self.judge_ports(refused)
     }
 
@@ -11129,18 +11119,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         self.rest_dial();
         true
-    }
-
-    // Out of line: a port's retry and a group's read the one pace.
-    #[cfg(any(feature = "listen", feature = "group"))]
-    #[inline(never)]
-    fn listen_again_pace(&self, kept: Option<RetryPace>, now_us: u64) -> Option<(RetryPace, u64)> {
-        let persistence = &self.engine.config.persistence;
-        let mut pace = kept.unwrap_or_else(|| {
-            RetryPace::from(persistence.listen, persistence.listen_pace, now_us)
-        });
-        let wait_us = pace.next_wait_us(now_us)?;
-        Some((pace, now_us.saturating_add(wait_us)))
     }
 
     // Out of line: every locator's judgment, at the open and after it, is this one call.
@@ -11384,8 +11362,8 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
 
     /// Judge, at `now_us` on the session's clock, the group at place `at` the session held
     /// when no join of it was joined yet and the stack refused one, or its link did not open, as a
-    /// port refused after the open returned is judged (`Self::port_refused_at`): the group is
-    /// joined again at the pace of the open's persistence (`Self::listen_again_pace`), counted
+    /// port refused after the open returned is judged (`Self::port_refused`): the group is
+    /// joined again at the pace of the open's persistence (`OpenPersistence::listen_next`), counted
     /// from its first refusal; once the retry is over, and at once where the open tries nothing
     /// again, the session goes on without it (`Self::goes_on_without`), which passes it over
     /// (`GroupFace::pass_over`) and judges the dial role's face again on what is left
@@ -11860,7 +11838,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         C: Clone,
     {
         let kept = group_at(&self.faces, &self.engine.groups, at).and_then(GroupFace::open_pace);
-        if let Some((pace, again_us)) = self.listen_again_pace(kept, now_us) {
+        if let Some((pace, again_us)) = self.engine.config.persistence.listen_next(kept, now_us) {
             if let Some(group) = group_at_mut(&self.faces, &mut self.engine.groups, at) {
                 group.retry_open(pace, again_us);
             }
@@ -13163,7 +13141,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .engine
             .transport
             .links
-            .ports_again_us()
+            .ports_again_at()
             .map_or(timers_us, |at_us| timers_us.min(at_us));
         // The router's tick, taken where the session's own entry is served.
         #[cfg(feature = "router")]
@@ -13404,7 +13382,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             (faces_due_us != u64::MAX).then_some(faces_due_us),
             // A port refused after the open is listened on again at its time.
             #[cfg(all(feature = "listen", not(feature = "threads")))]
-            self.engine.transport.links.ports_again_us(),
+            self.engine.transport.links.ports_again_at(),
             #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
             (timers_us != u64::MAX).then_some(timers_us),
         ]

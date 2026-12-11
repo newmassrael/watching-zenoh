@@ -2439,7 +2439,7 @@ struct Listening<T> {
     /// first answered, for a port whose open was under way then (`LinkListener::opening`).
     state: PortState,
     /// The pace the port is listened on again at, from its first refusal after the session
-    /// listened on it until it listens ([`LinkSupervisor::listen_again_at`]).
+    /// listened on it until it listens ([`LinkSupervisor::port_refused`]).
     pace: Option<RetryPace>,
 }
 
@@ -2597,7 +2597,7 @@ pub enum Accepted<P: SharedPump<N>, N: CountKind = OneTask> {
     Broken,
     /// The port's open, under way when it was kept, was refused: it never listened. It is kept,
     /// asked for nothing, until the session listens on it again
-    /// ([`LinkSupervisor::listen_again_at`]) or lets go of it ([`LinkSupervisor::let_go_port`]).
+    /// ([`LinkSupervisor::port_refused`]) or lets go of it ([`LinkSupervisor::let_go_port`]).
     /// Its row in the list the session listens on, and why its stack refused it.
     Refused(usize, LinkOpenError),
 }
@@ -3358,7 +3358,7 @@ impl<
     /// step or that a wait found ready (`accept_at`), unless the ports are held
     /// (`Self::hold_ports`); one whose open is under way; and one whose refusal the session
     /// has not judged yet. A port to be listened on again is due at its time instead
-    /// (`Self::ports_again_us`), so a session that waits for it is not stepped before. Never
+    /// (`Self::ports_again_at`), so a session that waits for it is not stepped before. Never
     /// in a build without `listen`, which holds no port.
     pub fn ports_to_ask(&self) -> bool {
         #[cfg(feature = "listen")]
@@ -3557,6 +3557,7 @@ impl<
             if state == PortState::Listening {
                 again.pace = None;
             }
+            self.again_moved();
             return Ok(());
         }
         // A port first listened on behind the open keeps the pace its refusals left until it
@@ -3578,6 +3579,7 @@ impl<
             state,
             pace,
         });
+        self.again_moved();
         Ok(())
     }
 
@@ -3630,18 +3632,6 @@ impl<
         }
     }
 
-    /// The pace the port in `row` is listened on again at, kept from its first refusal after the
-    /// session listened on it until it listens; `None` for a port refused for the first time.
-    #[cfg(feature = "listen")]
-    pub fn port_pace(&self, row: usize) -> Option<RetryPace> {
-        match self.ports.get(row)? {
-            PortRow::Held(listening) => listening.pace,
-            #[cfg(feature = "listen-in-background")]
-            PortRow::Apart { pace, .. } => Some(*pace),
-            PortRow::Free => None,
-        }
-    }
-
     /// Judge a refusal of the network of the port in `row`, its open's or a listen again's: its
     /// next try read by `next` off the pace the port's row keeps (`None` for its first refusal),
     /// the port kept, asked for nothing, to be listened on again then; once `next` answers none
@@ -3684,6 +3674,7 @@ impl<
             #[cfg(not(feature = "listen-in-background"))]
             _ => {}
         }
+        self.again_moved();
         true
     }
 
@@ -3719,25 +3710,6 @@ impl<
         (at_us != u64::MAX).then_some(at_us)
     }
 
-    /// Listen on the port in `row`, whose open was refused, again at `at_us`, on the session's
-    /// clock, at `pace` from then on: until then it is asked for nothing, and the session asks
-    /// for it once its time came ([`Self::port_due_again`]).
-    #[cfg(feature = "listen")]
-    pub fn listen_again_at(&mut self, row: usize, pace: RetryPace, at_us: u64) {
-        let Some(PortRow::Held(listening)) = self.ports.get_mut(row) else {
-            #[cfg(feature = "listen-in-background")]
-            self.keep_apart(row, pace, at_us);
-            return;
-        };
-        listening.listener = None;
-        listening.state = PortState::Again(at_us);
-        listening.pace = Some(pace);
-        listening.on = None;
-        listening.ready = false;
-        listening.sleep(false);
-        self.moves = self.moves.wrapping_add(1);
-    }
-
     /// Keep the port in `row`, which never listened and so has no listener to hold its row, apart
     /// in its row, listened on again at `at_us` and at `pace` from then on. Past the rows the
     /// ports were given it is not kept, and the session goes on without it, as with a retry that
@@ -3760,36 +3732,13 @@ impl<
         self.again_moved();
     }
 
-    /// The row of a port whose time to be listened on again came by `now_us`, on the session's
-    /// clock.
+    /// The row of the first port to be listened on again whose time came by `now_us`, on the
+    /// session's clock (`Self::ports_again`).
     #[cfg(feature = "listen")]
+    #[inline]
     pub fn port_due_again(&self, now_us: u64) -> Option<usize> {
-        self.ports
-            .iter()
-            .position(|port| Self::again_us(port).is_some_and(|at_us| at_us <= now_us))
-    }
-
-    /// When the first port to be listened on again is, on the session's clock.
-    // One body: the session's due and its wait each inlined the scan of the ports.
-    #[cfg(feature = "listen")]
-    #[inline(never)]
-    pub fn ports_again_us(&self) -> Option<u64> {
-        self.ports.iter().filter_map(Self::again_us).min()
-    }
-
-    /// When the port a row holds is to be listened on again, on the session's clock: none for a
-    /// free row, or a port that listens or is under way.
-    #[cfg(feature = "listen")]
-    fn again_us(port: &PortRow<L::Listener>) -> Option<u64> {
-        match port {
-            PortRow::Held(Listening {
-                state: PortState::Again(at_us),
-                ..
-            }) => Some(*at_us),
-            #[cfg(feature = "listen-in-background")]
-            PortRow::Apart { at_us, .. } => Some(*at_us),
-            _ => None,
-        }
+        let (at_us, row) = self.ports_again;
+        (at_us != u64::MAX && at_us <= now_us).then_some(row)
     }
 
     /// Whether the session holds any port, listening, under way, or to be listened on again:
@@ -4479,7 +4428,10 @@ impl<
             }
         }
         #[cfg(feature = "listen")]
-        self.ports.clear();
+        {
+            self.ports.clear();
+            self.again_moved();
+        }
     }
 
     /// End the session's links: every port it listens on is let go of first, as zenoh's close
@@ -4513,7 +4465,10 @@ impl<
         self.regenerated();
         self.moved();
         #[cfg(feature = "listen")]
-        self.ports.clear();
+        {
+            self.ports.clear();
+            self.again_moved();
+        }
         for (_, place) in faces.placed_mut() {
             let PlaceMut {
                 face,
@@ -11802,11 +11757,11 @@ mod tests {
                 wz_session_core::link_life::PaceRule::PICO,
                 0,
             );
-            faces.links.listen_again_at(1, pace, 100);
+            assert!(faces.links.port_refused(1, |_| Some((pace, 100))));
             assert!(faces.listens(), "CONTROL: a port kept to listen on again");
             faces.end_faces(&mut (), |_| {});
             assert!(!faces.listens(), "the port kept apart went too");
-            assert_eq!(faces.links.ports_again_us(), None);
+            assert_eq!(faces.links.ports_again_at(), None);
         }
     }
 
@@ -11837,16 +11792,18 @@ mod tests {
             2,
             "the refused port let go of its listener"
         );
-        assert_eq!(faces.links.port_pace(0), None, "refused for the first time");
         let pace = RetryPace::from(
             wz_session_core::link_life::OpenRetry::Endless,
             wz_session_core::link_life::PaceRule::PICO,
             0,
         );
-        faces.links.listen_again_at(0, pace, 100);
+        assert!(faces.links.port_refused(0, |kept| {
+            assert_eq!(kept, None, "refused for the first time");
+            Some((pace, 100))
+        }));
         assert_eq!(faces.links.port_due_again(99), None);
         assert_eq!(faces.links.port_due_again(100), Some(0));
-        assert_eq!(faces.links.ports_again_us(), Some(100));
+        assert_eq!(faces.links.ports_again_at(), Some(100));
         assert!(
             !faces.ports_to_ask(),
             "a port to listen on again is due at its time, not at every step"
@@ -11875,11 +11832,13 @@ mod tests {
             "the port holds the listener it was given again"
         );
         assert_eq!(faces.links.port_due_again(u64::MAX), None);
-        assert_eq!(faces.links.port_pace(0), Some(pace), "kept while under way");
         open.set(PortOpen::Listening);
         assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
         assert_eq!(asked.get(), 1, "the port that listens is asked");
-        assert_eq!(faces.links.port_pace(0), None, "let go of once it listens");
+        let _ = faces.links.port_refused(0, |kept| {
+            assert_eq!(kept, None, "the pace let go of once the port listened");
+            None
+        });
     }
 
     /// The ports' next try is the earliest row to be listened on again through every change of a
