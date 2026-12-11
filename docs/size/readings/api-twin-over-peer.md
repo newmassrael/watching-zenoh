@@ -366,6 +366,12 @@ S3-1's one put record (`docs/size/steps/s3-1-one-put-record.md`) the decision is
 once `nrt-size-head` and S3-1 land. It replaces A3 and SP1 to SP3 of `docs/design/api-one-body-per-job.md`,
 which read the plan form main no longer builds for the twin.
 
+A get's request leaves after its take as a put's legs do, and had a walk of the faces of its own
+(`own_after_take`, about 1,900 B with its pass and the request's dynamic message). **AX-4g**: that
+request is one of the messages the put's one walk sends (`legs_after_take`, `RequestLeg`), which
+keeps no second copy of the walk. The request's wait is then told what its link made of it, as a
+put's is: a chain of it that goes on gives it its no-progress window back.
+
 ### 4.5 The query plane by line (R3): the plane's cost, what zenoh-pico lacks, the forms
 
 R3's query bodies are chosen by their lines, each row placed by its file and function at
