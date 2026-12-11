@@ -70730,7 +70730,9 @@ mod tests {
             // To 99 when a row's `first_byte` named the interface its packet
             // was read off.
             // To 100 when a `carried` entry gained `transfer_message`.
-            (FIELDS, 100),
+            // To 101 when a transfer message's `role` gained `key` and
+            // `version`.
+            (FIELDS, 101),
             // R2121 (open-debt item 460) — the summary moved to 2 when it
             // gained `inert_counters`; R2122 (item 238) to 3 when its
             // `framing` group stopped disagreeing with the capture report's.
@@ -70890,7 +70892,8 @@ mod tests {
             // To 18 when the since door wrote `window`, `row_id`,
             // `change_seq` and `gone`.
             (SESSION_TABLE, 18),
-            (TRANSFERS, 1),
+            // To 2 with the field document's 101.
+            (TRANSFERS, 2),
             // The selector's verdict over the field document's rows.
             // To 2 on the same move as fields 27: the word on a `Request`, a
             // `ResponseFinal` and a del row stopped being `unjudged`.
@@ -70985,7 +70988,8 @@ mod tests {
             // To 39 with its 98.
             // To 40 with its 99.
             // To 41 with its 100.
-            (ROW_FACTS, 41),
+            // To 42 with its 101.
+            (ROW_FACTS, 42),
         ] {
             named.push(name);
             assert_eq!(revision(name), Some(expected), "{name}");

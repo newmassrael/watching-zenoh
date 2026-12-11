@@ -2134,7 +2134,8 @@ mod tests {
         );
         assert_eq!((short.struct_size, short.key), (base, u64::MAX));
         link.listen();
-        assert_eq!(link.ended(number), (ZEXT_TRANSFER_END_GONE, None));
+        // What the receiver last said is its answer, which took the transfer.
+        assert_eq!(link.ended(number), (ZEXT_TRANSFER_END_GONE, Some(1)));
     }
 
     /// A key is refused by a protocol whose messages have no place for one. Turned red by a keyed
