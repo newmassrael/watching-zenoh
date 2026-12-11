@@ -3899,8 +3899,13 @@ impl Digester {
                 String::new(),
                 String::new(),
             );
+            let since = Instant::now();
             self.walk(&b, vec![seed], &mut r)?;
+            self.spent.add("program: walk", since);
+            let since = Instant::now();
             narrow_scripts(tree, &mut r, &mut self.reached)?;
+            self.spent.add("program: narrow", since);
+            let since = Instant::now();
             if given.is_some() {
                 r.environ.clear();
                 let builds = std::mem::take(&mut r.builds);
@@ -3910,6 +3915,7 @@ impl Digester {
                 r.links
                     .extend(got.links.iter().map(|(p, c)| (p.clone(), c.clone())));
             }
+            self.spent.add("program: builds", since);
         }
         key_libraries(tree, &mut r, &mut self.shell_libraries)?;
         if !r.unresolved.is_empty() || !r.builds.is_empty() || r.runs_runci || !r.environ.is_empty()
@@ -3949,6 +3955,7 @@ impl Digester {
             self.unkeyed.insert(refused, why.join("; "));
             return Ok(None);
         }
+        let since = Instant::now();
         let mut files = r.files.clone();
         let mut links = r.links.clone();
         for d in &r.named_dirs {
@@ -4000,6 +4007,7 @@ impl Digester {
         let mut gitlinks: Vec<[String; 2]> =
             links.iter().map(|(p, c)| [p.clone(), c.clone()]).collect();
         gitlinks.sort();
+        self.spent.add("program: listing", since);
         Ok(Some(J::Dict(vec![
             ("schema".into(), J::s(SCHEMA)),
             ("program".into(), J::s(path)),

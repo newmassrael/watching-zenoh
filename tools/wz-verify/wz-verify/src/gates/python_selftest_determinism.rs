@@ -1479,10 +1479,13 @@ fn check(cx: &Context, guard: f64) -> Report {
     }
     hold::note(&format!(
         "python-selftest-determinism: {} member(s), {} judged by a receipt at their digest, which \
-         took {:.1}s to read",
+         took {:.1}s to read ({})",
         paths.len(),
         keys.inherited.len(),
-        reading.elapsed().as_secs_f64()
+        reading.elapsed().as_secs_f64(),
+        store
+            .as_ref()
+            .map_or_else(String::new, |store| store.digester.spent.line())
     ));
     // The seconds each run took are printed.
     cx.tracer().outside(CLOCK).note();
