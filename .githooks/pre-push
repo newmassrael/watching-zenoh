@@ -21,7 +21,8 @@
 # header waiting for its round on main), 1e (no caller left of a module the push removes),
 # 1f (the fleet's planner reads the plan the push lands), 1g (each test module the
 # landing carries is in the layer its table says), 1h (the pico ABI crate's `pinning-lock`
-# names every feature of the crate) and 2 (SSOT):
+# names every feature of the crate), 1i (a script a ported gate keeps changes with
+# its port) and 2 (SSOT):
 # owner decision 2026-12-05, local verification and a landing each within
 # five minutes and every other check on hosted CI, run on each push to main,
 # a red there paid as a round of its own. The hook has no opt-in sweep: a
@@ -637,6 +638,26 @@ if [[ $pushes_main -eq 1 ]]; then
     fi
 fi
 
+# ─── gate 1i — a script a ported gate keeps changes with its port ───
+# grades: worktree
+# The script of a gate ported to tools/wz-verify stays only for the modules that import it, and a
+# rule changed there reaches no verdict; its row of tools/wz-verify/retired-scripts.tsv holds its
+# digest. Layer C0 alone read the rows, after the landing: on 2026-12-10 a landing changed 39
+# scripts and not one row, and main stayed red on it under the other reds of that leg. The gate
+# reads the checkout, so it is read only when that is the commit for main's, as gate 1g.
+if [[ $pushes_main -eq 1 ]]; then
+    if [[ "$(git rev-parse HEAD)" != "$main_sha" ]] \
+        || [[ -n "$(git status --porcelain --untracked-files=normal --ignore-submodules=all \
+            -- scripts/lib tools/wz-verify)" ]]; then
+        echo "pre-push: [gate 1i] the checkout is not the commit for main ($main_sha), clean;" >&2
+        echo "          the scripts ported gates keep were NOT read against their rows." >&2
+        _prepush_refuse
+    elif ! bash scripts/wz-verify.sh retired_script_gate --check; then
+        echo "pre-push: [gate 1i] a script a ported gate keeps changed without its port (above)." >&2
+        _prepush_refuse
+    fi
+fi
+
 # ─── gate 2 — SSOT integrity (validate-workspace, seconds) ──────────
 # grades: worktree
 # Fast and load-bearing: catches a bypassed typed-mutate primitive (raw
@@ -669,8 +690,8 @@ if ! python3 -I scripts/lib/validate_once.py; then
 fi
 
 # ─── the end of a push's checks ────────────────────────────────────
-# Gates 1c, 1d, 1e, 1f, 1g, 1h and 2 record their refusals (item 742); they are settled here, before the exit 0
-# below could let one through.
+# Gates 1c, 1d, 1e, 1f, 1g, 1h, 1i and 2 record their refusals (item 742); they are settled here,
+# before the exit 0 below could let one through.
 _prepush_settle
 echo "pre-push: publication, pin and SSOT checks passed; hosted CI judges the rest."
 exit 0

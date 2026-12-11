@@ -16,12 +16,15 @@
 //! names whose assignments are data its port reads from the script's own syntax (`-` for none),
 //! and the SHA-256 of the script's text with those assignments taken out. A table lanes add to is
 //! kept in one place: either in the port, or in such an assignment, which the port and the
-//! script's importers read alike; an edit of it moves no digest. Any other change to the script
+//! script's importers read alike; an edit of it moves no digest. The script's
+//! `if __name__ == "__main__":` block is taken out too: no importer runs it and the port reads none
+//! of it, so an edit of every script's entry at once, which carries no rule, asks for no digest.
+//! Any other change to the script
 //! moves the digest and is a finding, which names the port to change instead. A change the
 //! importers need writes the digest the finding prints into the row, in the same commit.
 //!
-//! The text taken out of a declared assignment is its lines, from the comment lines directly above
-//! it to its last line; the digest is of the remaining lines joined by `\n`. A declared name
+//! The text taken out of a declared assignment or of the block is its lines, from the comment lines
+//! directly above it to its last line; the digest is of the remaining lines joined by `\n`. A declared name
 //! that is no module-level assignment of the script, or that its port's file does not name as a
 //! string, is a finding: data no reader reads would hold a table in two places again. A row for
 //! a script no wired gate names, a second row, a script with no row and an empty population are
@@ -33,6 +36,7 @@ use wz_corpus::ast::{Id, Tree, K};
 use wz_corpus::{py, pyparse, Corpus};
 
 use crate::gate::{Context, Gate, Origin, Reads, Report};
+use crate::gates::python_selftest_layer_gate::is_main_guard;
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 pub const READS: Reads = Reads {
@@ -106,8 +110,8 @@ pub fn string_items(tree: &Tree, value: Id) -> Option<Vec<String>> {
         .collect()
 }
 
-/// The script's text with the assignments of `data` taken out, each from the comment lines
-/// directly above it; an error names a declared name the script does not assign.
+/// The script's text with the assignments of `data` and its `__main__` block taken out, each from
+/// the comment lines directly above it; an error names a declared name the script does not assign.
 pub fn masked(source: &str, data: &[String]) -> Result<String, String> {
     let tree = pyparse::parse(source).map_err(|e| format!("does not parse ({e})"))?;
     let lines: Vec<&str> = source.split('\n').collect();
@@ -117,13 +121,13 @@ pub fn masked(source: &str, data: &[String]) -> Result<String, String> {
         let names: Vec<&str> = match tree.kind(node) {
             K::Assign { targets, .. } => targets.iter().filter_map(|&t| tree.name_id(t)).collect(),
             K::AnnAssign { target, .. } => tree.name_id(*target).into_iter().collect(),
-            _ => continue,
+            _ => Vec::new(),
         };
         let hit: Vec<&str> = names
             .into_iter()
             .filter(|name| data.iter().any(|d| d == name))
             .collect();
-        if hit.is_empty() {
+        if hit.is_empty() && !is_main_guard(&tree, node) {
             continue;
         }
         let Some(span) = tree.span(node) else {
@@ -153,7 +157,7 @@ pub fn masked(source: &str, data: &[String]) -> Result<String, String> {
         .join("\n"))
 }
 
-/// The digest a row holds of `source`, with the assignments of `data` taken out.
+/// The digest a row holds of `source`, over its text as [`masked`] leaves it.
 pub fn digest(source: &str, data: &[String]) -> Result<String, String> {
     masked(source, data).map(|text| py::sha256_hex(text.as_bytes()))
 }
@@ -347,11 +351,20 @@ pub fn arms() -> Vec<(&'static str, bool)> {
         .replace("    \"a\",\n", "    \"a\",\n    \"b\",\n")
         .replace("# of two", "# of three");
     let edited_code = KEPT.replace("return TABLE", "return sorted(TABLE)");
+    let entered = format!("{KEPT}\n\nif __name__ == \"__main__\":\n    f()\n");
+    let entry = digest(&entered, &data).unwrap_or_default();
+    let edited_entry = entered.replace(
+        "    f()\n",
+        "    import limits\n\n    limits.hold()\n    f()\n",
+    );
+    let edited_both = edited_entry.replace("return TABLE", "return sorted(TABLE)");
     let bare = digest(KEPT, &[]).unwrap_or_default();
     vec![
         ("the register's row holds the script", verdict(fixture(KEPT, "TABLE", &good, reads)).is_empty()),
         ("a row and a comment added to the data move nothing", verdict(fixture(&edited_data, "TABLE", &good, reads)).is_empty()),
         ("a change to the code is a finding", verdict(fixture(&edited_code, "TABLE", &good, reads)).iter().any(|f| f.contains("changed outside its data (TABLE)"))),
+        ("a change to the __main__ block moves nothing", verdict(fixture(&edited_entry, "TABLE", &entry, reads)).is_empty()),
+        ("a change to the code beside the block is a finding", verdict(fixture(&edited_both, "TABLE", &entry, reads)).iter().any(|f| f.contains("changed outside its data (TABLE)"))),
         ("with no data declared, a change to the table is a finding too", verdict(fixture(&edited_data, "-", &bare, reads)).len() == 1),
         ("data the port does not read is a finding", verdict(fixture(KEPT, "TABLE", &good, "")).iter().any(|f| f.contains("does not read it"))),
         ("data the script does not assign is a finding", verdict(fixture(KEPT, "TABLE,OTHER", &good, "\"TABLE\" \"OTHER\"")).iter().any(|f| f.contains("assigns no OTHER"))),
@@ -433,6 +446,16 @@ mod tests {
             "import os\n\n\n\ndef f():\n    return TABLE\n"
         );
         assert_eq!(masked(KEPT, &[]).unwrap(), KEPT);
+    }
+
+    #[test]
+    fn retired_script_gate_masks_the_main_block_with_its_comments() {
+        let source = "def f():\n    pass\n\n\n# the entry\nif __name__ == \"__main__\":\n    f()\n";
+        // Red if a line of the block, or its comment, stays in the digested text.
+        assert_eq!(masked(source, &[]).unwrap(), "def f():\n    pass\n\n\n");
+        let other = source.replace("__main__", "__mp_main__");
+        // Red if any `if` at module level is taken for the entry.
+        assert_eq!(masked(&other, &[]).unwrap(), other);
     }
 
     #[test]
