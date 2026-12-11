@@ -578,9 +578,16 @@ publish-target = ["wz-session-core/publish-statements"]
 # reaches leaves every node unsent. Each face of the set is promised room for the whole publish
 # before any is sent it, as the all-or-none form promises it: a face short of room is waited for
 # within the publish's wait, and a wait spent, a droppable publish's place held, or a face of the set
-# lost leaves every node unsent. Beside `publish-target`, whose reach of one node it widens.
-# Without it the engine refuses such a publish by name; off by default.
-publish-targets = ["publish-target", "wz-capi-port/publish-targets"]
+# lost leaves every node unsent. Beside `publish-target`, whose reach of one node it widens. A
+# stream link's promise is room its ring holds back from every other sender until the face's send
+# under it (`wz-runtime-coop`'s `room-promises`), as the all-or-none form's is: a promise
+# granted past a full ring would send the set to the faces that had room and expire on the one
+# that had none. Without it the engine refuses such a publish by name; off by default.
+publish-targets = [
+    "publish-target",
+    "wz-capi-port/publish-targets",
+    "wz-runtime-coop/room-promises",
+]
 # `filter-room`: bytes kept with a write filter's row for the C ABI that declared its entity
 # (`Session::keep_filter_room`, the session core's feature of the same name): what a live
 # publisher of the pico ABI is changed to send with; and the matching listeners reserved for it
