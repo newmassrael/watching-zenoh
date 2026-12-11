@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A link due is read from the word its step held, and each face dialled beside is dialled by one body the look starts.
+'''
+changes = '''
+- fix(capi-coop): Keep a read pass's end out of the pass.
+- fix(runtime-coop): Keep a port's pacing out of the session's turn.
+- test(session-core): Pin who reads a link's due and when.
+- refactor(session-core): Read a link's due from the word its step held.
+- docs(size): Say how S1R-9 reads a link's due and register S1R-7.
+- test(capi-coop): Read the rows' dues once each face's step read its own.
+- fix(capi-coop): Inline a read pass's end into its one pass again.
+- refactor(capi-coop): Dial each face beside by one body the look starts.
+- docs(size): Say how S1R-7 dials each face beside by one body.
+- test(capi-coop): Hold an attach refused at its dial to its place.
+'''
+verification = '''
+- capi-coop listen and gossip forms 55 and 23 passed, clippy four forms, 14 static gates plus test_sets and size_register; size vs 59befd912a nostd -460, pdef -947, api -1,173; MCU text and frt2 chain 6,080 equal; pc5 receive 4,034.5 to 3,962.1 Ir against zenoh-pico 4,042.6, put equal
+'''
+carry = '''
+- S1R-8 (the session end through each face life) and the S1R-4 to 6 receive residue of 29.8 Ir follow.
+'''
