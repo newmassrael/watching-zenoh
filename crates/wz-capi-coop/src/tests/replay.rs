@@ -999,7 +999,7 @@ fn a_query_kept_across_a_redial_is_answered_on_no_link() {
 /// the read of each place at each step, finds the router's face once every face is marked, and
 /// finds no face owed once the write is done. The places the tables mark after the marked read and
 /// after the write, and how many places the face table has.
-#[cfg(feature = "std")]
+#[cfg(all(feature = "std", not(wz_told_at_once)))]
 fn owed_walk_round(engine: &Engine, router: &Router) -> (Vec<usize>, Vec<usize>, usize) {
     let (walked, each) = engine.owing_read_both_ways(false);
     assert_eq!(
@@ -1037,7 +1037,7 @@ fn owed_walk_round(engine: &Engine, router: &Router) -> (Vec<usize>, Vec<usize>,
 /// place that leaves out what the tables mark it owed (`owes_face` in `Replays::owes_changes`),
 /// or by a write of the faces that reaches none of the faces the walk found
 /// (`Replays::tell_owed_faces`).
-#[cfg(feature = "std")]
+#[cfg(all(feature = "std", not(wz_told_at_once)))]
 #[test]
 fn the_faces_owed_are_the_same_read_in_one_walk_or_place_by_place() {
     let router = Router::start(CatchAll::None);

@@ -65,6 +65,8 @@
 //! that place for it, as the cfg `wz_dial_alone` reads it. Where another thread's droppable send
 //! could take the room such a wait is for (a read task beside the program's calls), a droppable
 //! send is dropped on a face a blocking send waits on, as the cfg `wz_behind_waiters` reads it.
+//! A build of one face and one thread keeps nothing of what its peer was told of its declarations
+//! and sends each change as it is made, as the cfg `wz_told_at_once` reads it.
 //!
 //! And of whether the build keeps the process's table of engines (`engine-rows`), through which
 //! an `EngineHandle` reaches an engine, as the metadata key `engine_rows` of
@@ -157,6 +159,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_plans)");
     println!("cargo:rustc-check-cfg=cfg(wz_behind_waiters)");
     println!("cargo:rustc-check-cfg=cfg(wz_dial_alone)");
+    println!("cargo:rustc-check-cfg=cfg(wz_told_at_once)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
     println!("cargo:rustc-check-cfg=cfg(wz_owners)");
     println!("cargo:rustc-check-cfg=cfg(wz_pushes_apart)");
@@ -341,6 +344,25 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_initial_final)");
     if interest_answer || set("CARGO_FEATURE_LISTEN") || set("CARGO_FEATURE_GROUP") {
         println!("cargo:rustc-cfg=wz_initial_final");
+    }
+    // One face and one thread: nothing stands behind a change of the declarations that waits for
+    // the link's room, so each is sent as it is made and nothing is kept of what the peer was told
+    // (`src/engine/replay/at_once.rs`). Not where the program's own steps make the link's room
+    // (`app-transport`), where the router speaks for the session (`router`), where the peer's
+    // Interests decide what it is told (`interest-answer`), or where a refusal excludes the peer.
+    if !threads
+        && !takes_faces
+        && !interest_answer
+        && ![
+            "CARGO_FEATURE_ROUTER",
+            "CARGO_FEATURE_APP_TRANSPORT",
+            "CARGO_FEATURE_INTEREST_ANSWER",
+            "CARGO_FEATURE_DECLARATION_REFUSAL_EXCLUDES",
+        ]
+        .into_iter()
+        .any(set)
+    {
+        println!("cargo:rustc-cfg=wz_told_at_once");
     }
     println!("cargo:rustc-check-cfg=cfg(wz_interest_future)");
     println!("cargo:rerun-if-env-changed={INTEREST_FUTURE}");

@@ -52,8 +52,8 @@ use crate::row_callback::ListenerKind;
 use crate::slot_map::{RawHandle, RawSlots};
 
 use super::{
-    DeclaredRow, DeclaredTable, FilterInterest, KeyexprStage, Retracting, RowCallbacks,
-    SessionTables, Subscriber, SubscriberRow, WireForm, FILTER_ROWS, SUBSCRIBER_ROWS,
+    DeclaredRow, DeclaredTable, FilterInterest, Retracting, RowCallbacks, SessionTables,
+    Subscriber, SubscriberRow, WireForm, FILTER_ROWS, SUBSCRIBER_ROWS,
 };
 
 /// The faces a row's peers hold it on: a bit for each place of the engine's face table, `WORDS`
@@ -918,6 +918,12 @@ fn slot_of(row: NonZeroU32) -> Option<(usize, u16)> {
     Some((handle.place(), handle.generation()))
 }
 
+/// How many places the tables before `table` take in the order of every told row
+/// ([`SessionTables::next_declared`]).
+const fn places_before(table: ToldTable) -> usize {
+    table.first_word().saturating_mul(64)
+}
+
 /// The told table, place and generation of the row `row` names: `None` for a table no row of
 /// which is told.
 fn told_slot(row: DeclaredRow) -> Option<(ToldTable, usize, u16)> {
@@ -1007,34 +1013,72 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let told = |table: ToldTable, handle: RawHandle| {
             has(&self.told.told(table, handle.place(), handle.generation()))
         };
-        if let Some((handle, row)) = self.keyexpr_rows().find(|(handle, row)| {
-            matches!(row.stage, KeyexprStage::OnWire | KeyexprStage::Retired)
-                && row.links().admits(link)
-                && !told(ToldTable::Keyexprs, handle.erase())
-        }) {
-            let owed = Owed::Declared(DeclaredRow::of(handle));
-            return Some((owed, Some(X::keyexpr(row.id(), row.key()))));
+        self.next_declared(&mut 0, link, |table, handle| !told(table, handle))
+            .map(|(row, what)| (Owed::Declared(row), what))
+    }
+
+    /// The place of the row `row` names in the order a face is told the rows that stand
+    /// ([`Self::next_declared`]): `None` for a row of a table no row of which is told.
+    pub fn told_place(row: DeclaredRow) -> Option<usize> {
+        let (table, place, _) = told_slot(row)?;
+        places_before(table).checked_add(place)
+    }
+
+    /// The first row at or after place `from` that stands, is told to a face whose link is `link`
+    /// and is `wanted`, with what its declaration tells, `from` moved past it. The places are the
+    /// key expressions' first, since an entity or an Interest may name one, then the entities',
+    /// then the write filters': the one walk of what a face is told of the rows that stand,
+    /// whether it is told each again or the one that was declared. `None` past the last.
+    pub fn next_declared<'t, X: OwedAs<'t>>(
+        &'t self,
+        from: &mut usize,
+        link: FaceLink,
+        wanted: impl Fn(ToldTable, RawHandle) -> bool,
+    ) -> Option<(DeclaredRow, Option<X>)> {
+        const ENTITIES: usize = places_before(ToldTable::Entities);
+        const FILTERS: usize = places_before(ToldTable::Filters);
+        while *from < ENTITIES {
+            let Some((handle, row)) = self.keyexprs.next_from_in(self.keyexprs_lend(), from) else {
+                *from = ENTITIES;
+                break;
+            };
+            if row.told() && row.links().admits(link) && wanted(ToldTable::Keyexprs, handle.erase())
+            {
+                let what = X::keyexpr(row.id(), row.key());
+                return Some((DeclaredRow::of(handle), Some(what)));
+            }
         }
-        if let Some((handle, row)) = self.entity_rows().find(|(handle, row)| {
-            told_entity(row.callback().kind(), row.origin, untold_entity(row))
+        while *from < FILTERS {
+            let mut at = from.saturating_sub(ENTITIES);
+            let found = self.next_entity(&mut at);
+            *from = found.map_or(FILTERS, |_| ENTITIES.saturating_add(at));
+            let Some((handle, row)) = found else {
+                break;
+            };
+            let kind = row.callback().kind();
+            if told_entity(kind, row.origin, untold_entity(row))
                 && row.links.admits(link)
-                && !told(ToldTable::Entities, handle.erase())
-        }) {
-            let table = DeclaredTable::of_listener(row.callback().kind());
-            let owed = Owed::Declared(DeclaredRow {
-                table,
-                row: handle.to_bits(),
-            });
-            return Some((owed, self.entity_as(table, row)));
+                && wanted(ToldTable::Entities, handle.erase())
+            {
+                let table = DeclaredTable::of_listener(kind);
+                let row_named = DeclaredRow {
+                    table,
+                    row: handle.to_bits(),
+                };
+                return Some((row_named, self.entity_as(table, row)));
+            }
         }
         let filters = self.kept_write_filters()?;
-        filters.iter().find_map(|(handle, row)| {
-            let interest = row.interest()?;
-            (row.links().admits(link) && !told(ToldTable::Filters, handle.erase())).then(|| {
-                let owed = Owed::Declared(DeclaredRow::of(handle));
-                (owed, Some(X::interest(interest)))
-            })
-        })
+        loop {
+            let mut at = from.saturating_sub(FILTERS);
+            let (handle, row) = filters.next_from(&mut at)?;
+            *from = FILTERS.saturating_add(at);
+            if let Some(interest) = row.interest() {
+                if row.links().admits(link) && wanted(ToldTable::Filters, handle.erase()) {
+                    return Some((DeclaredRow::of(handle), Some(X::interest(interest))));
+                }
+            }
+        }
     }
 
     /// What the retraction `gone` tells a face.
@@ -1107,6 +1151,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The face at `at` took `owed` ([`Self::next_owed`]): a declaration is told to it, a
     /// retraction no more; the slot of a row that went goes once no face is owed its retraction.
     pub fn settle_owed(&mut self, at: usize, owed: Owed) {
+        if !Self::TOLD_KEPT {
+            return;
+        }
         let (Owed::Retraction(row) | Owed::Declared(row)) = owed;
         let Some((table, place, generation)) = told_slot(row) else {
             return;
@@ -1121,6 +1168,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Every face is to be told the declaration `row` names again, as a face whose peer holds
     /// none of it: what a redeclaration of a row marks.
     pub fn tell_again(&mut self, row: DeclaredRow) {
+        if !Self::TOLD_KEPT {
+            return;
+        }
         if let Some((table, place, generation)) = told_slot(row) {
             self.told.untell_all(table, place, generation);
             self.told.owe_every();
@@ -1155,6 +1205,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// declaration the peers are asked by later marks, so no writer tells it before then
     /// ([`Self::tell_again`]).
     pub fn tell_faces(&mut self, row: DeclaredRow, faces: FacesOf<F, P>) {
+        if !Self::TOLD_KEPT {
+            return;
+        }
         if let Some((table, place, generation)) = told_slot(row) {
             self.told.tell_faces(table, place, generation, faces);
             self.hold_told_slot(table, place, generation);
