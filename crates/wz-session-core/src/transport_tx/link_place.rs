@@ -52,7 +52,7 @@ fn channel(reliable: bool) -> Reliability {
 /// a frame's room: a frame's bytes are claimed with the room in one ask of its link
 /// ([`LinkLend`]'s `BatchLend::reserve`), so the batch's lender is the one keeper of both.
 pub struct LinkWire<'r, 'a, R: SessionRuntime> {
-    route: &'r TxRoute<'a, R>,
+    pub(super) route: &'r TxRoute<'a, R>,
     /// Whether the send put a chain down for its sender, which may not wait between two of its
     /// fragments and asked for a chain its lane cannot hold whole.
     #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
@@ -339,7 +339,8 @@ impl LinkLend {
     #[cfg(all(
         feature = "transport-batching",
         feature = "transport-tx-lend",
-        feature = "session-unicast"
+        feature = "session-unicast",
+        not(wz_ring_place)
     ))]
     pub(crate) fn move_off<R: SessionRuntime>(
         &mut self,
@@ -979,7 +980,7 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
                 let sent = self.route.tx.emit_on_link(
                     link,
                     &[],
-                    Some(&mut lease),
+                    Some(&mut lease as &mut dyn super::LentFrame),
                     reliability,
                     priority,
                     hand,
@@ -1072,7 +1073,7 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
         let sent = self.route.tx.emit_on_link(
             link,
             &[],
-            Some(&mut lease),
+            Some(&mut lease as &mut dyn super::LentFrame),
             reliability,
             priority,
             super::Handover::Queued,

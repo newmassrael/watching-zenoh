@@ -24,8 +24,21 @@ use crate::qos::Priority;
 // A link's transport as a send place's wire, and the bytes one conduit's batches are written in.
 #[cfg(wz_data_send)]
 mod link_place;
+#[cfg(wz_ring_place)]
+mod ring_lend;
 #[cfg(wz_data_send)]
 pub use link_place::{LinkLend, LinkWire};
+#[cfg(wz_ring_place)]
+pub use ring_lend::RingLend;
+
+/// The lender of a link's send place: the link's ring where the build's links hold one record
+/// (`wz_ring_place`), whose batch is that record, and the slot lend otherwise.
+#[cfg(wz_ring_place)]
+pub type PlaceLend = RingLend;
+/// The lender of a link's send place: the link's ring where the build's links hold one record
+/// (`wz_ring_place`), whose batch is that record, and the slot lend otherwise.
+#[cfg(all(wz_data_send, not(wz_ring_place)))]
+pub type PlaceLend = LinkLend;
 // The keepalive reads and clears a link's transmitted mark in one swap (`FlagCell::reset`), which
 // a core without compare-and-swap (`thumbv6m`) does not have: there it is portable-atomic's, which
 // the crate depends on for every core with no 64-bit atomic, and so for that one. Chosen by the
@@ -345,7 +358,7 @@ impl<R: SessionRuntime> TransportTx<R> {
         &self,
         link: &LinkTx<R>,
         bytes: &[u8],
-        lent: Option<&mut crate::tx_lease::TxLease<'_, R::Driver>>,
+        lent: Option<&mut dyn LentFrame>,
         reliability: crate::reliability::Reliability,
         priority: crate::qos::Priority,
         hand: Handover,
@@ -357,8 +370,9 @@ impl<R: SessionRuntime> TransportTx<R> {
         // needs the bytes, the stats and the link-liveness disposition below,
         // which is why the lent send is a parameter of this seam and not a
         // second one that would have to repeat them.
+        #[cfg(all(feature = "transport-compression", not(feature = "tx-lend-only")))]
         let frame: &[u8] = match &lent {
-            Some(slot) => slot.as_slice(),
+            Some(slot) => slot.bytes(),
             None => bytes,
         };
         // The keepalive asks whether the LINE spoke in its tick. A driver that writes inline
@@ -529,7 +543,7 @@ impl<R: SessionRuntime> TransportTx<R> {
             dispose(outcome);
             return Some(outcome == crate::link::LinkSendOutcome::Sent);
         }
-        let wire_len = frame.len();
+        let wire_len = lent.as_ref().map_or(bytes.len(), |slot| slot.wire_len());
         let outcome = match lent {
             // The slot the frame was encoded into goes to the link as it is: a send place's
             // batch where the link can begin it now, any other frame to wait in the link.
@@ -610,6 +624,99 @@ impl<R: SessionRuntime> TransportTx<R> {
             no_slot: read(&self.refused_no_slot),
             oversize: read(&self.refused_oversize),
         }
+    }
+}
+
+/// A frame written in memory its link lent, handed to that link as the memory it lies in: what
+/// the emit seam sends in place of bytes (`TransportTx::emit_on_link`). A lease of a lent slot is
+/// one, and so is a record of the link's ring (`RingFrame`).
+#[cfg(any(
+    all(
+        feature = "session-unicast",
+        any(
+            all(
+                any(feature = "codec-init-body", feature = "codec-open-body"),
+                any(feature = "session-unicast-open", feature = "session-unicast-accept")
+            ),
+            feature = "codec-close",
+            feature = "transport-keepalive",
+        )
+    ),
+    wz_data_send
+))]
+pub(crate) trait LentFrame {
+    /// The frame's length on the wire.
+    fn wire_len(&self) -> usize;
+
+    /// The frame's bytes, for the emit that sends a compressed copy of them.
+    #[cfg(all(feature = "transport-compression", not(feature = "tx-lend-only")))]
+    fn bytes(&self) -> &[u8];
+
+    /// Hand the frame to its link, whose it is from this call on, with the link's outcome.
+    fn hand_over(
+        &mut self,
+        reliability: crate::reliability::Reliability,
+        priority: crate::qos::Priority,
+    ) -> crate::link::LinkSendOutcome;
+
+    /// [`Self::hand_over`] where the link can begin the frame now, `None` where it cannot, the
+    /// frame still the caller's.
+    #[cfg(wz_link_keeps)]
+    fn offer(
+        &mut self,
+        reliability: crate::reliability::Reliability,
+        priority: crate::qos::Priority,
+    ) -> Option<crate::link::LinkSendOutcome>;
+
+    /// Give the memory back to its link unsent, once.
+    #[cfg(all(feature = "transport-compression", not(feature = "tx-lend-only")))]
+    fn give_back(&mut self);
+}
+
+#[cfg(any(
+    all(
+        feature = "session-unicast",
+        any(
+            all(
+                any(feature = "codec-init-body", feature = "codec-open-body"),
+                any(feature = "session-unicast-open", feature = "session-unicast-accept")
+            ),
+            feature = "codec-close",
+            feature = "transport-keepalive",
+        )
+    ),
+    wz_data_send
+))]
+impl<D: crate::link::BoxedLinkDriver + ?Sized> LentFrame for crate::tx_lease::TxLease<'_, D> {
+    fn wire_len(&self) -> usize {
+        self.len()
+    }
+
+    #[cfg(all(feature = "transport-compression", not(feature = "tx-lend-only")))]
+    fn bytes(&self) -> &[u8] {
+        self.as_slice()
+    }
+
+    fn hand_over(
+        &mut self,
+        reliability: crate::reliability::Reliability,
+        priority: crate::qos::Priority,
+    ) -> crate::link::LinkSendOutcome {
+        crate::tx_lease::TxLease::hand_over(self, reliability, priority)
+    }
+
+    #[cfg(wz_link_keeps)]
+    fn offer(
+        &mut self,
+        reliability: crate::reliability::Reliability,
+        priority: crate::qos::Priority,
+    ) -> Option<crate::link::LinkSendOutcome> {
+        crate::tx_lease::TxLease::offer(self, reliability, priority)
+    }
+
+    #[cfg(all(feature = "transport-compression", not(feature = "tx-lend-only")))]
+    fn give_back(&mut self) {
+        crate::tx_lease::TxLease::give_back(self);
     }
 }
 
@@ -1586,7 +1693,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         self.tx.emit_on_link(
             link,
             &[],
-            Some(slot),
+            Some(slot as &mut dyn LentFrame),
             reliability,
             priority,
             Handover::Queued,
@@ -2714,7 +2821,7 @@ impl<R: SessionRuntime> core::fmt::Debug for TransportTx<R> {
 pub struct BatchTx {
     /// This conduit's send place: its batch, written where its link lends, and its numbers.
     #[cfg(wz_data_send)]
-    pub(crate) place: crate::send_place::SendPlace<LinkLend, ConduitTxSn>,
+    pub(crate) place: crate::send_place::SendPlace<PlaceLend, ConduitTxSn>,
     /// This conduit's next number on each channel, in a build that sends no network message: a
     /// sender's door to them is all that numbers its frames.
     #[cfg(not(wz_data_send))]
@@ -2737,7 +2844,7 @@ impl BatchTx {
         Self {
             #[cfg(wz_data_send)]
             place: crate::send_place::SendPlace::numbered(
-                LinkLend::new(),
+                PlaceLend::new(),
                 ConduitTxSn::new(initial_sn),
                 GroupTxLimits {
                     frame_budget: 0,

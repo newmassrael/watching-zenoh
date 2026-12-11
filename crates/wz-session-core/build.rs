@@ -240,18 +240,28 @@ fn main() {
     // batch, and one conduit writes at a time, so the batch the session writes is the one its link
     // writes out.
     println!("cargo:rustc-check-cfg=cfg(wz_one_record)");
-    if lend_only
+    let one_record = lend_only
         && on("CARGO_FEATURE_ALLOC")
         && !on("CARGO_FEATURE_SESSION_SLOT")
         && !on("CARGO_FEATURE_TRANSPORT_QOS")
-        && !on("CARGO_FEATURE_LINK_PIPELINE")
-    {
+        && !on("CARGO_FEATURE_LINK_PIPELINE");
+    if one_record {
         println!("cargo:rustc-cfg=wz_one_record");
     }
 
     println!("cargo:rustc-check-cfg=cfg(wz_whole_frames)");
-    if lend_only && data_send && !(on("CARGO_FEATURE_TRANSPORT_MULTILINK") && session_unicast) {
+    let whole_frames =
+        lend_only && data_send && !(on("CARGO_FEATURE_TRANSPORT_MULTILINK") && session_unicast);
+    if whole_frames {
         println!("cargo:rustc-cfg=wz_whole_frames");
+    }
+
+    // Whether a link's send place writes its batch in its link's one ring record
+    // (`transport_tx::RingLend`): a build of one record whose conduits each route to the binding's
+    // one link, so the record a batch is written in is always that link's.
+    println!("cargo:rustc-check-cfg=cfg(wz_ring_place)");
+    if one_record && whole_frames {
+        println!("cargo:rustc-cfg=wz_ring_place");
     }
 
     // Whether a sender hands its link a frame to wait behind what the link holds

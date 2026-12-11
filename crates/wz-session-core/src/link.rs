@@ -1668,7 +1668,8 @@ pub trait BoxedLinkDriver {
 
     /// Reserve the link's next record for a batch of up to `want` bytes on `priority`, its room
     /// waited for as `wait` says: the answer to the room, and the record where that is
-    /// [`LinkRoom::Free`] and the link has one to lend. The record is the send place's until it is
+    /// [`LinkRoom::Free`] and the link has one to lend. With no `wait` the room is not asked (the
+    /// sender holds it, or asked it already) and the answer is free. The record is the send place's until it is
     /// passed to exactly one of [`Self::ring_commit`] or [`Self::ring_abort`], and its bytes are
     /// reached through [`Self::ring_write`] under a hold of the link at each write, so the place
     /// keeps no address of them past a call (`docs/design/link-tx-ring.md` section 4.2).
@@ -1681,8 +1682,12 @@ pub trait BoxedLinkDriver {
         want: usize,
         reliability: Reliability,
         priority: crate::qos::Priority,
-        wait: RoomWait,
+        wait: Option<RoomWait>,
     ) -> (RoomAnswer, Option<RingRecord>) {
+        let Some(wait) = wait else {
+            let record = self.tx_lend(want, priority).map(RingRecord::of);
+            return (RoomAnswer::at_once(LinkRoom::Free), record);
+        };
         let (answer, lent) = self.wait_for_room_lent(reliability, priority, wait);
         if answer.room != LinkRoom::Free {
             if let Some(lent) = lent {
@@ -1795,6 +1800,12 @@ pub struct RingRecord {
     lent: TxLent,
 }
 
+// SAFETY: a record's memory is the session's alone from its reservation until it is committed or
+// given back (both take it by value), as a lent slot's is (`crate::tx_lease::OpenSlot`), and is
+// reached only through its link by the one sender that holds the record, so moving the record to
+// another thread moves no access anyone else holds.
+unsafe impl Send for RingRecord {}
+
 impl RingRecord {
     /// The record `lent` is, as a driver that lends slots reserves it.
     pub const fn of(lent: TxLent) -> Self {
@@ -1809,6 +1820,21 @@ impl RingRecord {
     /// The bytes a batch may take in the record: its length past the link's headroom.
     pub const fn room(&self) -> usize {
         self.lent.len.saturating_sub(self.lent.grant.headroom)
+    }
+
+    /// The slot the record names on its link.
+    pub const fn slot(&self) -> TxSlot {
+        self.lent.grant.slot
+    }
+
+    /// The record held to `room` bytes past the headroom, where it is longer: a batch asked of
+    /// that many writes no further.
+    #[must_use]
+    pub const fn held_to(mut self, room: usize) -> Self {
+        if room < self.room() {
+            self.lent.len = self.lent.grant.headroom.saturating_add(room);
+        }
+        self
     }
 }
 
@@ -4619,7 +4645,7 @@ mod tests {
             14,
             Reliability::Reliable,
             crate::qos::Priority::DEFAULT,
-            NO_WAIT,
+            Some(NO_WAIT),
         );
         assert_eq!(answer.room, LinkRoom::Free);
         let record = record.expect("a link with room lends its record");
@@ -4664,7 +4690,7 @@ mod tests {
                 14,
                 Reliability::Reliable,
                 crate::qos::Priority::DEFAULT,
-                NO_WAIT,
+                Some(NO_WAIT),
             );
             assert_eq!((answer.room, record), (LinkRoom::Congested, None));
             assert_eq!(link.aborted.get(), u32::from(lends_with_room));
@@ -4674,7 +4700,7 @@ mod tests {
             14,
             Reliability::Reliable,
             crate::qos::Priority::DEFAULT,
-            NO_WAIT,
+            Some(NO_WAIT),
         );
         let record = record.expect("lent with the room");
         assert_eq!(
@@ -4685,5 +4711,30 @@ mod tests {
         link.ring_abort(record);
         assert_eq!(link.aborted.get(), 1);
         assert_eq!(link.sent.get(), None);
+    }
+
+    /// A reservation with no wait asks nothing of the link's room, whose room the sender holds,
+    /// and lends its record whatever the room would answer; a record held to fewer bytes than it
+    /// has is written no further, and one held to more keeps its own length. Turned red by a
+    /// `ring_reserve` that asks the room with no wait, or a `held_to` that lengthens a record.
+    #[test]
+    fn a_reservation_with_no_wait_lends_without_asking_the_room() {
+        let link = OneSlot::new(LinkRoom::Congested, false);
+        let (answer, record) = link.ring_reserve(
+            14,
+            Reliability::Reliable,
+            crate::qos::Priority::DEFAULT,
+            None,
+        );
+        assert_eq!(answer.room, LinkRoom::Free);
+        let record = record.expect("lent with no room asked");
+        assert_eq!(record.held_to(20).room(), 14);
+        let held = record.held_to(3);
+        assert_eq!(held.room(), 3);
+        assert_eq!(
+            link.ring_write(&held, 0, &mut put(&[1, 2, 3, 4])),
+            Err(CodecError::BufferOverflow)
+        );
+        assert_eq!(link.ring_write(&held, 0, &mut put(&[5, 6, 7])), Ok(3));
     }
 }

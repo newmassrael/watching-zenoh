@@ -237,6 +237,24 @@ pub trait BatchLend<W: PlaceWire + ?Sized>: BatchBytes {
         Ok(PushOutcome::Congested)
     }
 
+    /// Run `write` on the claimed batch's bytes from `at` to `end`, or to where they end if that
+    /// is sooner, and answer what it wrote; [`CodecError::BufferOverflow`] where `at` lies past
+    /// them. A lender whose bytes its link reaches on each write (the link's ring) writes through
+    /// `wire`'s link.
+    #[cfg(wz_data_send)]
+    fn write_from(
+        &mut self,
+        wire: &W,
+        at: usize,
+        end: usize,
+        write: &mut dyn FnMut(&mut [u8]) -> Result<usize, CodecError>,
+    ) -> Result<usize, CodecError> {
+        let _ = wire;
+        let bytes = self.bytes();
+        let end = core::cmp::min(end, bytes.len());
+        write(bytes.get_mut(at..end).ok_or(CodecError::BufferOverflow)?)
+    }
+
     /// The answer for a frame that did not fit bytes it was claimed that end before the batch
     /// does, the claim let go: a lender that lends only whole batches never gives one.
     #[cfg(wz_data_send)]
@@ -354,6 +372,11 @@ pub trait BatchBytes {
     /// it: a lender whose bytes another batch waits for has it leave with that message.
     fn keeps_open(&self) -> bool {
         true
+    }
+
+    /// Whether the claimed batch's bytes hold `len` bytes.
+    fn holds_len(&self, len: usize) -> bool {
+        self.written(len).len() >= len
     }
 }
 
@@ -762,7 +785,7 @@ trait PlaceIo {
     fn offer_lent(&mut self, len: usize, priority: Priority, reliable: bool) -> PlaceOffer;
     /// The lender's `BatchLend::release`.
     fn release(&mut self);
-    #[cfg(any(feature = "transport-compression", wz_data_send))]
+    #[cfg(feature = "transport-compression")]
     fn written(&self, len: usize) -> &[u8];
     /// The wire's `PlaceWire::offer`.
     fn offer(&self, datagram: &[u8], priority: Priority, reliable: bool) -> PlaceOffer;
@@ -777,7 +800,13 @@ trait PlaceIo {
 #[cfg(wz_data_send)]
 trait PushIo: PlaceIo {
     fn capacity(&self) -> usize;
-    fn bytes(&mut self) -> &mut [u8];
+    fn holds_len(&self, len: usize) -> bool;
+    fn write_from(
+        &mut self,
+        at: usize,
+        end: usize,
+        write: &mut dyn FnMut(&mut [u8]) -> Result<usize, CodecError>,
+    ) -> Result<usize, CodecError>;
     fn began(&mut self);
     #[cfg(all(
         feature = "transport-fragmentation",
@@ -879,7 +908,7 @@ impl<L: BatchLend<W>, W: PlaceWire + ?Sized> PlaceIo for IoOf<'_, L, W> {
         self.lend.release(self.wire);
     }
 
-    #[cfg(any(feature = "transport-compression", wz_data_send))]
+    #[cfg(feature = "transport-compression")]
     fn written(&self, len: usize) -> &[u8] {
         self.lend.written(len)
     }
@@ -912,8 +941,17 @@ impl<L: BatchLend<W>, W: PlaceWire + ?Sized> PushIo for IoOf<'_, L, W> {
         self.lend.capacity()
     }
 
-    fn bytes(&mut self) -> &mut [u8] {
-        self.lend.bytes()
+    fn holds_len(&self, len: usize) -> bool {
+        self.lend.holds_len(len)
+    }
+
+    fn write_from(
+        &mut self,
+        at: usize,
+        end: usize,
+        write: &mut dyn FnMut(&mut [u8]) -> Result<usize, CodecError>,
+    ) -> Result<usize, CodecError> {
+        self.lend.write_from(self.wire, at, end, write)
     }
 
     fn began(&mut self) {
@@ -1799,8 +1837,7 @@ impl PlaceState {
 
     /// Whether the bytes claimed hold a whole batch.
     fn spans_batch<I: Io + ?Sized>(&self, io: &I) -> bool {
-        let batch = self.batch(io);
-        io.written(batch).len() >= batch
+        io.holds_len(self.batch(io))
     }
 
     /// Whether the lender still holds the bytes of the open batch; where it does not, the batch
@@ -2030,46 +2067,42 @@ impl PlaceState {
         false
     }
 
-    /// The batch's bytes from `at` to its end, or none where `at` lies past it.
-    // Out of line: every write into the batch asks for them, and the lender's two answers inlined
-    // at each write cost more than the call.
-    #[inline(never)]
-    fn batch_from<'b, I: Io + ?Sized>(&self, io: &'b mut I, at: usize) -> Option<&'b mut [u8]> {
-        let end = self.batch(io);
-        let bytes = io.bytes();
-        // A lender may lend fewer bytes than its capacity for one batch: the batch ends there.
-        let end = core::cmp::min(end, bytes.len());
-        bytes.get_mut(at..end)
-    }
-
     /// Run `write` on the batch from `at` to the batch's end: what it answered and how many
     /// bytes it wrote, or the codec's refusal, [`CodecError::BufferOverflow`] where it did not
-    /// fit. Nothing past `at` is counted written until the caller says so.
+    /// fit. Nothing past `at` is counted written until the caller says so. The lender is handed
+    /// the write rather than asked for the bytes, so a lender that reaches them through its link
+    /// at each write (the link's ring) keeps no address of them between calls.
     fn write_at<T, I: Io + ?Sized>(
         &mut self,
         io: &mut I,
         at: usize,
         write: impl FnOnce(&mut EncodeBuf<'_>) -> Result<T, CodecError>,
     ) -> Result<(T, usize), CodecError> {
-        let room = self.batch_from(io, at).ok_or(CodecError::BufferOverflow)?;
-        // Where the encoders write through `dyn TxBuf`, straight into the batch.
-        #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
-        {
-            let mut buf = crate::tx_buf::SliceTxBuf::new(room);
-            let answer = write(&mut buf)?;
-            Ok((answer, crate::tx_buf::TxBuf::len(&buf)))
-        }
-        // Where they write the heap's vector, which refuses no write: written there and copied
-        // into the batch where it fits.
-        #[cfg(all(feature = "alloc", not(feature = "transport-tx-lend")))]
-        {
-            let mut wire = alloc::vec::Vec::new();
-            let answer = write(&mut wire)?;
-            room.get_mut(..wire.len())
-                .ok_or(CodecError::BufferOverflow)?
-                .copy_from_slice(&wire);
-            Ok((answer, wire.len()))
-        }
+        let end = self.batch(io);
+        let mut write = Some(write);
+        let mut answer = None;
+        let written = io.write_from(at, end, &mut |room| {
+            let write = write.take().ok_or(CodecError::BufferOverflow)?;
+            // Where the encoders write through `dyn TxBuf`, straight into the batch.
+            #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
+            {
+                let mut buf = crate::tx_buf::SliceTxBuf::new(room);
+                answer = Some(write(&mut buf)?);
+                Ok(crate::tx_buf::TxBuf::len(&buf))
+            }
+            // Where they write the heap's vector, which refuses no write: written there and
+            // copied into the batch where it fits.
+            #[cfg(all(feature = "alloc", not(feature = "transport-tx-lend")))]
+            {
+                let mut wire = alloc::vec::Vec::new();
+                answer = Some(write(&mut wire)?);
+                room.get_mut(..wire.len())
+                    .ok_or(CodecError::BufferOverflow)?
+                    .copy_from_slice(&wire);
+                Ok(wire.len())
+            }
+        })?;
+        Ok((answer.ok_or(CodecError::BufferOverflow)?, written))
     }
 
     /// Send `body`, past the whole batch, as a chain of fragments on `lane`, each written into

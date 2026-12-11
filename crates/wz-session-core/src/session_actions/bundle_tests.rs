@@ -12426,7 +12426,7 @@ mod handshake_axes {
     }
 }
 
-/// A frame sent whole through one call of a link's lender (`LinkLend`'s `send_whole`): written in
+/// A frame sent whole through one call of a link's lender (`PlaceLend`'s `send_whole`): written in
 /// the slot its link lends with its room and handed over in the same call, nothing recorded.
 #[cfg(all(
     feature = "codec-push",
@@ -12450,7 +12450,7 @@ mod sent_whole_lend {
     use crate::reliability::Reliability;
     use crate::send_place::{BatchLend, WholeFrame};
     use crate::session_init_params::TxQueueConf;
-    use crate::transport_tx::{GroupTx, GroupTxLimits, LinkLend, LinkWire};
+    use crate::transport_tx::{GroupTx, GroupTxLimits, LinkWire, PlaceLend};
     use crate::tx_deadline::PushDeadline;
 
     /// A link with room whose one slot of `width` bytes it lends with its room where `lends` is
@@ -12557,7 +12557,7 @@ mod sent_whole_lend {
     /// of the bytes `frame` was handed, where it was called.
     fn send(
         link: &Arc<Lender>,
-        lend: &mut LinkLend,
+        lend: &mut PlaceLend,
         want: usize,
         mut frame: impl FnMut(&mut [u8]) -> Result<usize, CodecError>,
     ) -> (WholeFrame, Option<usize>) {
@@ -12596,7 +12596,7 @@ mod sent_whole_lend {
     #[test]
     fn a_frame_sent_whole_leaves_from_the_slot_lent_with_its_room() {
         let link = Lender::new(64, true);
-        let mut lend = LinkLend::new();
+        let mut lend = PlaceLend::new();
         let (answer, handed) = send(&link, &mut lend, 8, four);
         assert_eq!(answer, WholeFrame::Handed { sent: true, len: 4 });
         assert_eq!(handed, Some(8), "the slot held to the ask");
@@ -12611,7 +12611,7 @@ mod sent_whole_lend {
     #[test]
     fn a_frame_sent_whole_with_no_slot_lent_is_claimed() {
         let link = Lender::new(64, false);
-        let mut lend = LinkLend::new();
+        let mut lend = PlaceLend::new();
         let (answer, handed) = send(&link, &mut lend, 8, four);
         assert_eq!(answer, WholeFrame::Claim { room_asked: true });
         assert_eq!(handed, None);
@@ -12624,7 +12624,7 @@ mod sent_whole_lend {
     #[test]
     fn a_frame_sent_whole_not_written_gives_its_slot_back() {
         let link = Lender::new(2, true);
-        let mut lend = LinkLend::new();
+        let mut lend = PlaceLend::new();
         assert_eq!(send(&link, &mut lend, 8, four).0, WholeFrame::Past);
         let link_refusing = Lender::new(64, true);
         assert_eq!(
@@ -12639,5 +12639,281 @@ mod sent_whole_lend {
             assert!(link.sent().is_empty());
         }
         assert_eq!(lend.frame_counts().slot_frames, 0);
+    }
+}
+
+/// A link's batch in its ring's one record (`RingLend`): reserved with the frame's room and
+/// recorded on the link, written through the link at each write, committed whole, and lost where
+/// the link no longer records it.
+#[cfg(all(
+    feature = "codec-push",
+    feature = "codec-frame",
+    feature = "storage-profile",
+    feature = "transport-batching",
+    wz_ring_place
+))]
+mod ring_lend {
+    use alloc::sync::Arc;
+    use alloc::vec::Vec;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    use sce_forge_runtime::codec::CodecError;
+
+    use super::PlainRuntime;
+    use crate::link::{
+        BoxedLinkDriver, LinkRoom, LinkSendOutcome, RingRecord, RoomAnswer, RoomWait, TxLent,
+        TxSlot, TxSlotGrant,
+    };
+    use crate::qos::Priority;
+    use crate::reliability::Reliability;
+    use crate::send_place::{BatchFor, BatchKind, BatchLend, PlaceOffer, Reserved};
+    use crate::session_init_params::TxQueueConf;
+    use crate::transport_tx::{GroupTx, GroupTxLimits, LinkWire, RingLend};
+    use crate::tx_deadline::PushDeadline;
+
+    /// A link whose ring is one record of 32 bytes, two of them its headroom, lent with its room
+    /// as `room` answers it, which counts each write through it and keeps each record committed.
+    struct Ring {
+        room: Mutex<LinkRoom>,
+        memory: Mutex<Vec<u8>>,
+        writes: AtomicUsize,
+        aborted: AtomicUsize,
+        committed: Mutex<Vec<Vec<u8>>>,
+    }
+
+    impl Ring {
+        fn new(room: LinkRoom) -> Arc<Self> {
+            Arc::new(Self {
+                room: Mutex::new(room),
+                memory: Mutex::new(alloc::vec![0; 32]),
+                writes: AtomicUsize::new(0),
+                aborted: AtomicUsize::new(0),
+                committed: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn record(&self) -> Option<TxLent> {
+            let grant = TxSlotGrant {
+                slot: TxSlot(3),
+                headroom: 2,
+            };
+            TxLent::of(self, grant)
+        }
+
+        fn committed(&self) -> Vec<Vec<u8>> {
+            self.committed.lock().expect("the commits").clone()
+        }
+    }
+
+    impl BoxedLinkDriver for Ring {
+        fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            LinkSendOutcome::Sent
+        }
+
+        fn open_blocking(&self) {}
+
+        fn close_blocking(&self) {}
+
+        fn wait_for_room_lent(
+            &self,
+            _class: Reliability,
+            _priority: Priority,
+            _wait: RoomWait,
+        ) -> (RoomAnswer, Option<TxLent>) {
+            let room = *self.room.lock().expect("the room");
+            (RoomAnswer::at_once(room), self.record())
+        }
+
+        fn tx_lend(&self, _want: usize, _priority: Priority) -> Option<TxLent> {
+            self.record()
+        }
+
+        fn tx_slot_storage(&self, _slot: TxSlot) -> (*mut u8, usize) {
+            let mut memory = self.memory.lock().expect("the record");
+            (memory.as_mut_ptr(), memory.len())
+        }
+
+        fn ring_write(
+            &self,
+            record: &RingRecord,
+            at: usize,
+            write: &mut dyn FnMut(&mut [u8]) -> Result<usize, CodecError>,
+        ) -> Result<usize, CodecError> {
+            self.writes.fetch_add(1, Ordering::SeqCst);
+            let start = record.lent().grant.headroom;
+            let end = start + record.room();
+            let mut memory = self.memory.lock().expect("the record");
+            let room = memory
+                .get_mut(start..end)
+                .and_then(|room| room.get_mut(at..))
+                .ok_or(CodecError::BufferOverflow)?;
+            write(room)
+        }
+
+        fn tx_slot_send(
+            &self,
+            slot: TxSlot,
+            start: usize,
+            len: usize,
+            _reliability: Reliability,
+            _priority: Priority,
+        ) -> LinkSendOutcome {
+            assert_eq!(slot, TxSlot(3));
+            let written = self.memory.lock().expect("the record")[start..start + len].to_vec();
+            self.committed.lock().expect("the commits").push(written);
+            LinkSendOutcome::Sent
+        }
+
+        fn tx_slot_abort(&self, slot: TxSlot) {
+            assert_eq!(slot, TxSlot(3));
+            self.aborted.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn tx_queue() -> TxQueueConf {
+        TxQueueConf::of_snapshot(
+            &crate::policy::SessionPolicy::defaults(),
+            &crate::limits::SessionLimits::BUILD,
+        )
+    }
+
+    fn group(link: &Arc<Ring>) -> GroupTx<PlainRuntime> {
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let limits = GroupTxLimits {
+            frame_budget: 1024,
+            sn_mask: crate::sn::mask_from_res(2),
+            max_reassembly_bytes: usize::MAX,
+            qos: false,
+            compresses: false,
+        };
+        GroupTx::new(sink, 7, limits, tx_queue())
+    }
+
+    fn batch() -> BatchFor {
+        BatchFor {
+            priority: Priority::DEFAULT,
+            reliable: true,
+            kind: BatchKind::Batch,
+        }
+    }
+
+    fn put(bytes: &'static [u8]) -> impl FnMut(&mut [u8]) -> Result<usize, CodecError> {
+        move |room| {
+            room.get_mut(..bytes.len())
+                .ok_or(CodecError::BufferOverflow)?
+                .copy_from_slice(bytes);
+            Ok(bytes.len())
+        }
+    }
+
+    /// A batch reserved with its room is recorded on its link, written through the link from
+    /// where the last write ended and held to what it asked, and committed whole from the link's
+    /// headroom, the record let go on the link. Turned red by a lender that writes the record's
+    /// memory itself (no write counted), lets a write run past what the batch asked, sends from
+    /// the record's first byte, or leaves the record on the link after the commit.
+    #[test]
+    fn a_batch_is_written_through_its_link_and_committed_from_the_record() {
+        let link = Ring::new(LinkRoom::Free);
+        let group = group(&link);
+        let route = group.route();
+        let wire = LinkWire::new(&route);
+        let mut lend = RingLend::new();
+        let mut deadline = PushDeadline::new(false, &tx_queue());
+        assert_eq!(
+            lend.reserve(&wire, 8, batch(), &mut deadline),
+            Reserved::Claimed
+        );
+        assert!(
+            route.own.batch_slots[0].holds(TxSlot(3)),
+            "recorded on its link"
+        );
+        assert_eq!(
+            lend.write_from(&wire, 0, usize::MAX, &mut put(&[1, 2, 3])),
+            Ok(3)
+        );
+        assert_eq!(lend.write_from(&wire, 3, usize::MAX, &mut put(&[4])), Ok(1));
+        let mut handed = 0;
+        let rest = lend.write_from(&wire, 4, usize::MAX, &mut |room: &mut [u8]| {
+            handed = room.len();
+            Ok(0)
+        });
+        assert_eq!((rest, handed), (Ok(0), 4), "held to the eight bytes asked");
+        assert_eq!(link.writes.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            lend.offer(&wire, 4, Priority::DEFAULT, true),
+            PlaceOffer::Sent
+        );
+        assert_eq!(link.committed(), [alloc::vec![1, 2, 3, 4]]);
+        assert!(
+            !route.own.batch_slots[0].holds(TxSlot(3)),
+            "let go on the link"
+        );
+        assert_eq!(link.aborted.load(Ordering::SeqCst), 0);
+    }
+
+    /// A link with no room reserves nothing and records nothing, the record it lent with that
+    /// answer given back; a batch let go gives its record back once and lets go of it on the
+    /// link. Turned red by a lender that keeps a record lent with no room, or a release that
+    /// leaves it recorded or gives it back twice.
+    #[test]
+    fn a_link_with_no_room_keeps_no_record_and_a_release_gives_one_back() {
+        let link = Ring::new(LinkRoom::Congested);
+        let group = group(&link);
+        let route = group.route();
+        let wire = LinkWire::new(&route);
+        let mut lend = RingLend::new();
+        let mut deadline = PushDeadline::new(false, &tx_queue());
+        assert_eq!(
+            lend.reserve(&wire, 8, batch(), &mut deadline),
+            Reserved::NoRoom(LinkRoom::Congested)
+        );
+        assert!(!route.own.batch_slots[0].holds(TxSlot(3)));
+        assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
+        *link.room.lock().expect("the room") = LinkRoom::Free;
+        assert_eq!(
+            lend.reserve(&wire, 8, batch(), &mut deadline),
+            Reserved::Claimed
+        );
+        lend.release(&wire);
+        lend.release(&wire);
+        assert_eq!(link.aborted.load(Ordering::SeqCst), 2);
+        assert!(!route.own.batch_slots[0].holds(TxSlot(3)));
+        assert!(link.committed().is_empty());
+    }
+
+    /// A batch whose record its link no longer holds is lost, counted once, and offers nothing;
+    /// a link that leaves takes the record back and the batch is lost with it. Turned red by a
+    /// lender that writes or commits a record its link let go, or a move off a link that leaves
+    /// the record lent.
+    #[test]
+    fn a_batch_whose_link_let_go_of_its_record_is_lost() {
+        let link = Ring::new(LinkRoom::Free);
+        let group = group(&link);
+        let route = group.route();
+        let wire = LinkWire::new(&route);
+        let mut lend = RingLend::new();
+        let mut deadline = PushDeadline::new(false, &tx_queue());
+        assert_eq!(
+            lend.reserve(&wire, 8, batch(), &mut deadline),
+            Reserved::Claimed
+        );
+        let _ = route.own.batch_slots[0].take();
+        assert!(!lend.holds_claim(&wire));
+        assert_eq!(lend.batch_counts().lost, 1);
+        assert_eq!(
+            lend.offer(&wire, 4, Priority::DEFAULT, true),
+            PlaceOffer::Failed
+        );
+        assert!(link.committed().is_empty());
+        assert_eq!(
+            lend.reserve(&wire, 8, batch(), &mut deadline),
+            Reserved::Claimed
+        );
+        assert!(!lend.move_off(route.own, 4, route.tx));
+        assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
+        assert!(!route.own.batch_slots[0].holds(TxSlot(3)));
+        assert_eq!(lend.batch_counts().lost, 2);
+        assert!(lend.holds_claim(&wire), "nothing claimed is left to lose");
     }
 }
