@@ -378,6 +378,7 @@ import wz_config  # noqa: E402
 import pico_host_ceiling as ceiling  # noqa: E402  (the rule of a row of the ceiling table)
 import build_normalization  # noqa: E402  (the ship rule: no path of the build in a shipped file)
 import shipped_names  # noqa: E402  (the check of a shipped file's paths and names)
+import pe_facts  # noqa: E402  (the one reader of a PE image's section table)
 import capi_library_build  # noqa: E402  (the library's crate and its build command, shared with a pinning repository)
 import run_text  # noqa: E402  (the list a library's code is laid out by)
 import no_heap_ratchet_gate  # noqa: E402  (the rows the no-heap reading of a package is judged against)
@@ -2488,24 +2489,12 @@ def release_notes(template: str, facts: dict) -> str:
 
 def pe_sections(image: bytes) -> list[tuple[str, int, int]]:
     """(name, size in memory, characteristics) of every section of a PE image, read from its own
-    section table; bytes that are no PE image are refused."""
-    if len(image) < 0x40 or image[:2] != b"MZ":
-        raise Refusal("not a PE image: no MZ header")
-    pe = int.from_bytes(image[0x3C:0x40], "little")
-    if image[pe:pe + 4] != b"PE\0\0":
-        raise Refusal("not a PE image: no PE signature where the MZ header points")
-    coff = pe + 4
-    count = int.from_bytes(image[coff + 2:coff + 4], "little")
-    optional = int.from_bytes(image[coff + 16:coff + 18], "little")
-    table = coff + 20 + optional
-    out: list[tuple[str, int, int]] = []
-    for i in range(count):
-        row = image[table + 40 * i:table + 40 * (i + 1)]
-        if len(row) < 40:
-            raise Refusal("not a PE image: its section table runs past the file")
-        name = row[:8].rstrip(b"\0").decode("ascii", "replace")
-        out.append((name, int.from_bytes(row[8:12], "little"), int.from_bytes(row[36:40], "little")))
-    return out
+    section table (`pe_facts.sections`); bytes that are no PE image are refused."""
+    try:
+        rows = pe_facts.sections(image)
+    except pe_facts.PeError as err:
+        raise Refusal(str(err)) from None
+    return [(row.name, row.size, row.flags) for row in rows]
 
 
 def pe_sizes(image: bytes) -> dict[str, int]:
@@ -2561,12 +2550,7 @@ def pe_directories(image: bytes) -> tuple[list[tuple[int, int, int, int]], list[
     count = min(int.from_bytes(image[first - 4:first], "little"), (opt + optional_size - first) // 8)
     directories = [(int.from_bytes(image[first + 8 * i:first + 8 * i + 4], "little"),
                     int.from_bytes(image[first + 8 * i + 4:first + 8 * i + 8], "little")) for i in range(count)]
-    table = opt + optional_size
-    sections = []
-    for i in range(int.from_bytes(image[coff + 2:coff + 4], "little")):
-        row = image[table + 40 * i:table + 40 * (i + 1)]
-        sections.append((int.from_bytes(row[12:16], "little"), int.from_bytes(row[8:12], "little"),
-                         int.from_bytes(row[16:20], "little"), int.from_bytes(row[20:24], "little")))
+    sections = [(row.rva, row.size, row.stored, row.offset) for row in pe_facts.sections(image)]
     return sections, directories
 
 
@@ -2709,7 +2693,7 @@ def pe_exports(image: bytes) -> list[str]:
 
 
 # A section of a PE image whose bytes are code (IMAGE_SCN_MEM_EXECUTE).
-SCN_MEM_EXECUTE = 0x20000000
+SCN_MEM_EXECUTE = pe_facts.SCN_MEM_EXECUTE
 
 
 def pe_export_table(image: bytes) -> tuple[str, list[tuple[str, bool]]]:
