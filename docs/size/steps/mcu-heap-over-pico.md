@@ -361,13 +361,17 @@ though it never looks. It was 1,216 B in arm W's block before T2a; what T2a left
 
 Steps, in this order:
 
-- **T5a** the lookup's place lies over bytes of the dial role that hold nothing while it looks. A
-  look is that role's dial: it begins with no link held (`begin_look`) and ends, its sockets let
-  go of, before the link is dialled (`step_look`), so the receive buffer of that link, 2,048 B,
-  has no reader meanwhile. The plan states the place as lying over that row in a build that only
-  dials, whose one link has a buffer of its own, and holds it apart where links share a pool. The
-  two shapes then take one block, with no key and nothing a program loses. Read before the code:
-  who holds that buffer between two links, and what a step of the read writes into it.
+- **T5a** the lookup's place is a transmit slot of the session's links. A look is the dial role's
+  dial: it begins with no link of its own held (`begin_look`) and its answer is written to the
+  walk's rows before the link is dialled (`step_look`), so the slot counted for that link, 1,450 B
+  in arm W, has no reader meanwhile. Each look claims one of the links' slots from their own table
+  and gives it back once its answer is read (`Lookup::write_rows`) or it ends with none, so
+  nothing reads the bytes two ways and a build that listens is served too. The receive buffer is
+  not the one: a sample the program keeps may hold it past its link, and links that share a pool
+  hold none of their own. The plan lays a place of the look's own only where a slot is too short
+  (`ArenaPlan::lay_lookup`), as a host's 270-byte locators make it; where the tables take their
+  memory on use the place is the lookup's own, an allocation of the open's. The look reads its
+  place the same way in both; who holds it is all that differs (`PlaceHolder`).
 - **T5b** a key that names the shapes of session a program opens, all by default, from which the
   regions and so the block are laid out; an open of a shape left out is refused by name
   (`ShapeDiffersFromBuild`). Worth its key only where shapes differ after T5a: a peer's, whose

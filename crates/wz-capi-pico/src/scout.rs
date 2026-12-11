@@ -912,8 +912,8 @@ type LookupSockets = wz_capi_coop::scout_datagram::LookSocket<crate::coop_host::
 pub(crate) static LOOKUP: wz_capi_coop::look_up::LookupPort =
     wz_capi_coop::look_up::LookupPort::of::<LookupSockets>();
 
-/// The place a session's lookup holds its sockets and its buffers in, which a region of the build
-/// lays out (`crate::session_places::engine_places`).
+/// The place a session's lookup holds its sockets and its record in, which a region of the build
+/// has room for (`crate::session_places::engine_places`).
 #[cfg(any(wz_preset_regions, test))]
 pub(crate) const LOOKUP_PLACE: core::alloc::Layout =
     wz_capi_coop::look_up::lookup_place(&wz_capi_coop::look_up::LookupPort::of::<LookupSockets>());

@@ -3124,9 +3124,12 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
         .expect("the build's limits lay the cells out");
     plan.holding_rooms(64)
         .expect("the build's limits lay the rooms out");
+    // A place past the links' transmit slots, which a look would take one of otherwise.
     #[cfg(feature = "lookup-walk")]
-    plan.lay_lookup(place)
-        .expect("the build's limits lay the lookup's sockets out");
+    plan.lay_lookup(
+        core::alloc::Layout::from_size_align(plan.slot_bytes() + 1, 8).expect("a layout"),
+    )
+    .expect("the build's limits lay the lookup's sockets out");
     plan.holding_places(&[wz_capi_port::PlaceRow::session(place); wz_capi_port::MOST_PLACE_ROWS])
         .expect("the build's limits lay the ABI's tables out");
     #[cfg(not(wz_on_use))]

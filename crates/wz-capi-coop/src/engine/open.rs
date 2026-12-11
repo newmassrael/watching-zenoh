@@ -18,8 +18,6 @@ mod region;
 pub(in crate::engine) use region::image_block_layout;
 #[cfg(not(wz_on_use))]
 pub(in crate::engine) use region::lend_session;
-#[cfg(all(feature = "lookup-walk", not(wz_on_use)))]
-use region::LookupPlace;
 
 #[cfg(wz_on_use)]
 mod on_use;
@@ -27,8 +25,6 @@ mod on_use;
 pub(in crate::engine) use on_use::image_block_layout;
 #[cfg(wz_on_use)]
 pub(in crate::engine) use on_use::lend_session;
-#[cfg(all(feature = "lookup-walk", wz_on_use))]
-use on_use::LookupPlace;
 
 /// What the open lent that the engine's place does not keep as it was lent ([`lend_session`]): the
 /// counts the faces' and the groups' rows and the link admission are made by, the places of the
@@ -248,23 +244,21 @@ impl<'h> OpenFrom<'h> {
     }
 }
 
-/// The lookup of a session that looks its node up (`CoopConfig::look_ask`), its sockets in
-/// `place`, the place the form of the session's tables gave them; none for a session that does
-/// not. A place that holds none for them, or too few bytes, had no memory for them, and the open
-/// is refused before anything is written.
+/// The lookup of a session that looks its node up (`CoopConfig::look_ask`), each look's place
+/// taken of `room`, as the form of the session's tables gives it; none for a session that does
+/// not. No room, or too short a one, is no memory for a look, and the open is refused before
+/// anything is written.
 #[cfg(feature = "lookup-walk")]
 fn look_up(
     config: &CoopConfig<Counted>,
-    place: LookupPlace,
+    room: Option<crate::look_up::LookupRoom>,
 ) -> Result<Option<crate::look_up::Lookup>, ArenaRefused> {
     match config.look_ask() {
-        // SAFETY: the place was claimed for the session's life from its arena, or taken of the
-        // allocator for it, and is reached by the lookup alone; the lookup lies in the engine's
-        // state, dropped before the arena.
-        Some(ask) => unsafe { crate::look_up::Lookup::new(ask.port, place) }
+        Some(ask) => room
+            .and_then(|room| crate::look_up::Lookup::new(ask.port, room))
             .map(Some)
             .ok_or(ArenaRefused::NoMemory {
-                bytes: ask.port.layout().size(),
+                bytes: crate::look_up::lookup_place(ask.port).size(),
             }),
         None => Ok(None),
     }
