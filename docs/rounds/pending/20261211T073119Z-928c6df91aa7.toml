@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A generated package starts from upstream's lock overlaid with the repository's, so its tokio resolves.
+'''
+changes = '''
+- fix(z8): Start the examples' lock from the repository's own.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''

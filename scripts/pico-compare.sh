@@ -2953,7 +2953,9 @@ wz_cargo_args_$variant=-p wz-capi-c $words"
 
 # zenoh: upstream's examples package of the pinned tree, generated twice (z8_upstream_suite.py examples): `stock`
 # over upstream's zenoh from the registry, `wz` with the family patched in and wz-capi-core given the preset's
-# features. One manifest but for that, upstream's release profile and Cargo.lock, the repository's compiler.
+# features. One manifest but for that, upstream's release profile, one starting lock (upstream's, raised to the
+# repository's crates/Cargo.lock wherever that locks a crate: z8_upstream_suite.py start_lock), the repository's
+# compiler.
 # parity_build_rust <dir> [program...]: the programs built for arms P and W (parity_build_rust_arm), PARITY_PROGRAMS
 # when none is named.
 parity_build_rust() {
