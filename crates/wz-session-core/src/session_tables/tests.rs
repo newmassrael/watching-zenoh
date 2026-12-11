@@ -13033,6 +13033,55 @@ fn a_key_step_refuses_a_gated_key_and_skips_the_shared_ids() {
     assert_eq!(told_again.again, Some(made.declared.handle));
 }
 
+/// The key step of `ask` as a declaration takes it, answering what it took.
+fn stepped_by<F: RowCallbacks, P: Storage>(
+    tables: &mut SessionTables<F, P>,
+    ask: own_key::NameAsk<'_>,
+) -> Result<own_key::KeyNamed, own_key::NameRefused> {
+    let mut named = own_key::KeyNamed::default();
+    tables.name_key(&ask, &mut named, |_| true).map(|()| named)
+}
+
+/// A declaration made: its row and what its key step took.
+struct StepMade {
+    row: DeclaredEntity,
+    named: own_key::KeyNamed,
+}
+
+/// A declaration refused: why, the retractions it answers, and what its ask handed back.
+struct StepRefused<F: RowCallbacks> {
+    at: own_key::RefusedAt,
+    gone: [Option<KeyexprGone>; 4],
+    taken: Option<TakenRow<F>>,
+}
+
+impl<F: RowCallbacks> fmt::Debug for StepRefused<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StepRefused")
+            .field("at", &self.at)
+            .field("gone", &self.gone)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The one declaration of `entity` as `ask` names it, under every id.
+fn declare_in<'k, F: RowCallbacks, P: Storage>(
+    tables: &mut SessionTables<F, P>,
+    ask: own_key::NameAsk<'k>,
+    entity: EntityAsk<'k, F>,
+) -> Result<StepMade, StepRefused<F>> {
+    let mut named = own_key::KeyNamed::default();
+    let mut taken = None;
+    match tables.declare(&ask, entity, &mut named, &mut taken, |_| true) {
+        Ok(row) => Ok(StepMade { row, named }),
+        Err(refused) => Err(StepRefused {
+            at: refused.at,
+            gone: refused.gone,
+            taken,
+        }),
+    }
+}
+
 /// The key step refuses a set of links the session honours none of, at the key where it would
 /// declare one and at the entity where the key is named already, with nothing declared; an
 /// entity numbered apart that finds no id left is refused at the id, its key's declaration taken
@@ -13062,7 +13111,7 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
         named: None,
         retracts: true,
     };
-    let refused = tables.name_key(ask(own, true, false), |_| true);
+    let refused = stepped_by(&mut tables, ask(own, true, false));
     assert_eq!(
         refused.map(|_| ()).map_err(|refused| refused.at),
         Err(RefusedAt::Key(Unnamed::SetNotHonoured))
@@ -13073,7 +13122,7 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
         named: Some(KeyexprRef::by_id(0)),
         retracts: true,
     };
-    let refused = tables.name_key(ask(named_already, true, false), |_| true);
+    let refused = stepped_by(&mut tables, ask(named_already, true, false));
     assert_eq!(
         refused.map(|_| ()).map_err(|refused| refused.at),
         Err(RefusedAt::Entity(Unnamed::SetNotHonoured))
@@ -13081,7 +13130,7 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
     assert!(tables.keyexprs().is_empty(), "nothing declared");
 
     tables.entity_ids_from(None);
-    let refused = tables.name_key(ask(own, false, true), |_| true);
+    let refused = stepped_by(&mut tables, ask(own, false, true));
     assert_eq!(
         refused.map(|_| ()).map_err(|refused| refused.at),
         Err(RefusedAt::Id)
@@ -13092,9 +13141,7 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
     );
 
     tables.entity_ids_from(Some(5));
-    let named = tables
-        .name_key(ask(own, false, true), |_| true)
-        .expect("CONTROL: an id left");
+    let named = stepped_by(&mut tables, ask(own, false, true)).expect("CONTROL: an id left");
     assert_eq!(named.entity, 5);
     assert!(named.handed && named.made);
     assert_eq!(named.tell[0], named.own.and_then(|own| own.row));
@@ -13129,7 +13176,7 @@ fn a_key_step_gives_back_what_no_peer_was_told() {
         retract: RetractAs::ById,
     };
     let next = tables.next_entity_id();
-    let named = tables.name_key(ask, |_| true).expect("named");
+    let named = stepped_by(&mut tables, ask).expect("named");
     assert_eq!(
         tables
             .give_back_named(&named, (None, None))
@@ -13140,7 +13187,7 @@ fn a_key_step_gives_back_what_no_peer_was_told() {
     assert!(tables.keyexprs().is_empty());
     assert_eq!(tables.next_entity_id(), next, "its id given back");
 
-    let named = tables.name_key(ask, |_| true).expect("named");
+    let named = stepped_by(&mut tables, ask).expect("named");
     let own = named.tell[0].expect("made now, told as it is made");
     let stage =
         |tables: &SessionTables<Calls, _>| tables.keyexprs().get(own).expect("its row").stage();
@@ -13188,8 +13235,7 @@ fn a_declaration_takes_its_key_and_row_in_one_step() {
         subscribers: 0,
         ..rows()
     });
-    let refused = tables
-        .declare(ask, subscriber(7), |_| true)
+    let refused = declare_in(&mut tables, ask, subscriber(7))
         .map(|_| ())
         .expect_err("the row refused");
     assert_eq!(
@@ -13202,7 +13248,7 @@ fn a_declaration_takes_its_key_and_row_in_one_step() {
         "its key goes with nothing to retract"
     );
     assert!(
-        matches!(refused.taken, TakenRow::Subscriber(7)),
+        matches!(refused.taken, Some(TakenRow::Subscriber(7))),
         "what the ask handed comes back"
     );
     assert!(tables.keyexprs().is_empty(), "nothing left declared");
@@ -13211,9 +13257,7 @@ fn a_declaration_takes_its_key_and_row_in_one_step() {
         subscribers: 1,
         ..rows()
     });
-    let made = tables
-        .declare(ask, subscriber(8), |_| true)
-        .expect("CONTROL: a row with room");
+    let made = declare_in(&mut tables, ask, subscriber(8)).expect("CONTROL: a row with room");
     let own = made.named.own.expect("its own declaration");
     let declared = tables.declaration_of(made.row.row).expect("its row");
     assert_eq!(
@@ -13272,13 +13316,12 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
         aggregate: true,
         ..InterestName::whole("demo/f/**")
     };
-    let made = tables
-        .declare(
-            ask("demo/f/**", own, KeyexprRef::default()),
-            filter(Some(asked)),
-            |_| true,
-        )
-        .expect("a filter with room");
+    let made = declare_in(
+        &mut tables,
+        ask("demo/f/**", own, KeyexprRef::default()),
+        filter(Some(asked)),
+    )
+    .expect("a filter with room");
     let mine = made.named.own.expect("its own declaration");
     let handle: WriteFilterHandle = made.row.row.handle().unwrap();
     let interest = tables
@@ -13292,13 +13335,12 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
         id: mine.id,
         row: mine.row,
     };
-    let made = tables
-        .declare(
-            ask("demo/f/b", OwnKey::Given { retraction: None }, given),
-            filter(Some(InterestName::whole("demo/f/b"))),
-            |_| true,
-        )
-        .expect("a second filter with room");
+    let made = declare_in(
+        &mut tables,
+        ask("demo/f/b", OwnKey::Given { retraction: None }, given),
+        filter(Some(InterestName::whole("demo/f/b"))),
+    )
+    .expect("a second filter with room");
     assert_eq!(made.named.own, None, "a key the caller named");
     let handle: WriteFilterHandle = made.row.row.handle().unwrap();
     let row = tables.write_filters().get(handle).unwrap();
@@ -13328,9 +13370,7 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
         schema: None,
     };
     let given = || ask("demo/f/c", OwnKey::Given { retraction: None }, given);
-    let made = tables
-        .declare(given(), counting(true), |_| true)
-        .expect("a third filter with room");
+    let made = declare_in(&mut tables, given(), counting(true)).expect("a third filter with room");
     let handle: WriteFilterHandle = made.row.row.handle().unwrap();
     let row = tables.write_filters().get(handle).unwrap();
     assert!(row.interest().is_none(), "write-filter-scope off asks none");
@@ -13339,9 +13379,8 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
         CountsOwn::new(Plane::Subscribers, true).get(),
         "its own subscribers, which it sends to, where the build counts them"
     );
-    let made = tables
-        .declare(given(), counting(false), |_| true)
-        .expect("a fourth filter with room");
+    let made =
+        declare_in(&mut tables, given(), counting(false)).expect("a fourth filter with room");
     let handle: WriteFilterHandle = made.row.row.handle().unwrap();
     assert!(
         !tables.write_filters().get(handle).unwrap().count_local(),
