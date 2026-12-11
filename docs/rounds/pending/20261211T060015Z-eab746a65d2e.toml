@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A group chain on a cut or a shaped network is tested, and the on-use interop compiles without a useless conversion.
+'''
+changes = '''
+- test(wz-integration-tests): Cut a group chain on a shaped link.
+- test(wz-integration-tests): Tidy the group cut leg for the compiler.
+- test(integration): Run the group cut leg in Layer M's own networks.
+- fix(integration): Take a declared key's id as the u64 it is.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
