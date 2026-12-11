@@ -11981,6 +11981,11 @@
       "source": "open-debt register",
       "reason": "OPEN, UNREPRODUCED: Layer E6h test wz_storage_host_plugins_section_from_a_config_file_serves_via_pico read an empty answer once on a hosted run (the key boot/a was not served) and passed on the next head. Commits between the passing and the failing head touched none of the runtime, session-core, demo and storage crates, so the cause is a race inside the host: the storage host applies the config file's plugins section on the FIRST client session and serves ONE client session at a time, so either the put reached the first session before the storage started on it, or the second session was bound after the query was answered. Round 4444 made the final assertion print the host's whole log; the item closes when a failing run's log names which order occurred and the order is fixed in the host (not in the test), or when a stress run on the build machine shows it cannot happen."
     },
+    "debt-engine-swap-cells-not-won": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN (filed 2026-12-11; owner: the cooperative engine wins every cell, a TIE is no win): a cell of an engine swap (deploy/engine_swap_perf.json, held by scripts/lib/engine_swap_perf_gate.py) that the cooperative engine does not win from the tokio engine. Measured: each swap's cells on both engines, the ratio coop over tokio (inverted for a figure better higher) and its interval. Now: swap zenoh-c-client-peer, cell ping-pong-8B-median reads 26 us against 27, ratio 0.963 [0.963, 1.0], a TIE (run host-c-engines-20261211T004714-25 on pc5, tree 0f6cbe02a4); every other measured cell wins. Target: the whole interval below 1 (coop at most tokio, strictly) in every cell. A cell marked losing names this debt as its paid_by. Closes when every measured cell of every swap is won."
+    },
     "debt-ext-fields-read-from-bounded-body": {
       "status": "deprecated",
       "source": "open-debt register",
@@ -12051,6 +12056,11 @@
       "source": "open-debt register",
       "reason": "CLOSED (c7 integration round): the port trait takes the stated set (and the other three statements: admission retry, all-or-none, target peer) and every engine decides; the tokio registry honours them, the router engine, the cooperative engine and a C router-node session refuse each by name (StatementNotHonoured / LinksNotHonoured, Z_EUNAVAILABLE in C); none ignores a stated value."
     },
+    "debt-linux-pico-perf-behind-pico": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN (filed 2026-12-11): wz's pico C ABI against zenoh-pico on the Linux performance matrix. Measured: scripts/pico-compare.sh perf (arm W the release-shaped library, arm P zenoh-pico 1.10.2 as the same build, configs/zenoh-pico_defconfig), each figure of each cell the cost ratio W over P judged by scripts/host-bench/perf_matrix.py --gate, held in deploy/pico_perf_ceiling.json. Now: the table's 84 rows are unfilled; the matrix of 2026-12-01 read tcp off rtt 1024 B p50 1.194 [1.079, 1.259] and tcp on rtt 8 B p50 1.175 [1.134, 1.249] (debt-pico-unicast-receive-and-get-cost holds the cost behind them). A row a run fills that is not a WIN is filed under this debt. Target: every row W at most P (locked to WIN). Closes when no row of the table names this debt."
+    },
     "debt-machine-properties-branch-unjudged": {
       "status": "active",
       "source": "open-debt register",
@@ -12070,6 +12080,11 @@
       "status": "active",
       "source": "open-debt register",
       "reason": "OPEN: on the cooperative engine's Mbed TLS host arm the client trusts only the CA the configuration names; upstream zenoh 1.10.2 adds the webpki root store to it (io/zenoh-links/zenoh-link-tls/src/utils.rs:352). The rustls arm landed with T2d follows upstream (webpki roots plus the configured CA), so only the Mbed arm differs. Closes when the Mbed host arm loads the same root set as upstream, or the preset states the narrower trust as its contract with an owner ruling."
+    },
+    "debt-mcu-speed-behind-pico": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN (filed 2026-12-11; named by deploy/pico_perf_ceiling_mcu.json since the runs of 2026-11-22 without a register row): wz's pico C ABI is behind zenoh-pico on the MCU speed matrix. Measured: scripts/mcu-speed.sh on QEMU mps2-an385 (cortex-m3, -icount shift 0), each figure of each cell the cost ratio W over P (wz over zenoh-pico, inverted for a figure better higher), gated by scripts/host-bench/mcu_speed.py. Now: 67 of the table's 76 rows are ratchets above 1, from 1.097 (mt put 1024 B msgs/s) to 3.656 (mt put 8 B stack bytes); the stack rows of the multi-threaded arm are the largest (3.5 to 3.7). Target: every row W at most P (cost ratio at most 1.0, the row locked to WIN). Closes when no row of the table names this debt."
     },
     "debt-memory-document-values-door": {
       "status": "deprecated",
@@ -12318,6 +12333,11 @@
       "status": "active",
       "source": "open-debt register",
       "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): on a Windows x64 host the performance matrix cannot measure most unicast throughput cells: their pinned CPUs read 0.2 to 6 percent foreign use (the plan's limit is 0.2), while every rtt cell and every multicast cell of the same run reads at most 0.14. Run of 2026-12-01: tcp batching off thr 13 of 18 cells disturbed, tcp on 6 of 18, udp off 6 of 9, udp on 3 of 9, and a second pass over tcp thr lost 20 of 36. Attributed 2026-12-02 by an ETW context-switch trace of one tcp batching-off thr cell: the foreign time on the pinned CPUs, about 0.3 percent, is the host's desktop processes (a browser 0.80, svchost 0.44, a screen-capture tool 0.25, System 0.18 percent of the pinned CPUs' busy time) and the harness's own PowerShell (0.29) and the console host made for each measured program (0.26); none of it is work the cell causes. The harness now starts the measured programs detached (no console host) and runs itself on the CPUs no cell is pinned to (scripts/host-bench/windows/perf_matrix.ps1): a tcp thr rerun of 2 reps read 8 of 24 cells disturbed on the first pass and 6 of 24 lost after the second. Until the rest measure the Windows table has no verdict for those rows. Paid when the cells measure: on a host whose desktop processes are kept off the pinned CPUs for a run (an owner choice on the owner's host) or on a quieter host."
+    },
+    "debt-windows-pico-perf-behind-pico": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN (filed 2026-12-11): wz's pico C ABI is behind zenoh-pico on the Windows performance matrix, x64 and x86. Measured: scripts/host-bench/windows/perf_matrix.ps1 (arm W the library of the Windows package, arm P zenoh-pico built with MSVC as the same build), each figure of each cell the cost ratio W over P judged by scripts/host-bench/perf_matrix.py --gate, held in deploy/pico_perf_ceiling_windows.json (x64) and deploy/pico_perf_ceiling_windows_x86.json (x86). Now: x64 has 61 ratchets above 1, from 1.001 (multicast rtt 1024 B p50) to 1.216 (tcp off rtt 8 B pong cpu per rtt; the pong cpu rows are the largest, 1.14 to 1.22), 20 rows locked to WIN and 3 the reference lost; x86 has every row unfilled. Target: every row W at most P (locked to WIN). Not the unmeasured unicast throughput, which debt-windows-perf-unicast-throughput-unmeasured holds. Closes when no row of either table names this debt."
     },
     "debt-windows-s3-stop-unverified": {
       "status": "active",
