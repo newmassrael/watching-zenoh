@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A read with time left waits even with no link (the read task spun 6.6M times under callgrind); native fault trace lays out code a run faults in; tool memory gate reads an ended process as ended; two tools held to budgets. Images -87/-48/-26.
+'''
+changes = '''
+- feat(host-bench): Name the code a native run faults in past its run.
+- fix(perf): Hold two tools to their budgets and mend a pair fixture.
+- fix(tool-memory): Read a process that ends mid-reading as ended.
+- build(perf): Lay out the code a native run faulted in past its run.
+- test(capi-coop): Show a peer with no link left reading without a wait.
+- fix(runtime-coop): Have a read with time left wait even on no link.
+'''
+verification = '''
+- feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes
+'''
+carry = '''
+- None.
+'''

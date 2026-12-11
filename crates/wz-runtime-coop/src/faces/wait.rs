@@ -234,9 +234,12 @@ impl<
     /// rest of a frame is waited on for room as well. A link that waits in its own loop, or a port
     /// that gives no wait, bounds the wait at a look; a face bounds it at the time its link stands
     /// to be looked at again ([`UnicastLink::wake_at`]): a dial under way or waiting at its
-    /// next look, a handshake at its deadline. `beside`, a wake of the stack's (the program's word
-    /// that the session's clock moved on), ends whatever wait the links make, a sleep to the next
-    /// dial among them; it makes no wait where they make none. `now_us` reads the clock, which
+    /// next look, a handshake at its deadline. A read with time left waits for it even where the
+    /// links and ports give nothing to wait for (a peer whose last link went), as zenoh-pico's read
+    /// task sleeps where its list of peers is empty: a read that made no wait would be made again
+    /// at once by the read task. `beside`, a wake of the stack's (the program's word that the
+    /// session's clock moved on, and the read task's stop), ends whatever wait the read makes, a
+    /// sleep among them. `now_us` reads the clock, which
     /// only a face with such a time asks, once. Bounded at nothing, the wait is a look of no time
     /// at the same entries, made all the same: what it finds ready is told to the links and ports
     /// as any wait's is ([`Self::seen`]). The wait is gathered in `room`, the reader's buffer,
@@ -347,8 +350,6 @@ impl<
         #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
         let wakes_ports = self.port_waker.is_some() && beside.is_some();
         #[cfg(feature = "listen")]
-        let mut asleep = false;
-        #[cfg(feature = "listen")]
         for listening in self.ports.iter_mut().filter_map(PortRow::held_mut) {
             // A port refused holds no listener and gives nothing to wait on: its time to be
             // listened on again is the session's due.
@@ -408,7 +409,8 @@ impl<
                         look_again = true;
                     }
                 }
-                None if listening.asleep() => asleep = true,
+                // A sleeping port's wake, waited on beside the links, ends the wait for it.
+                None if listening.asleep() => {}
                 None => look_again = true,
             }
         }
@@ -416,27 +418,18 @@ impl<
             look_again |= !put_wait(&mut waits, other);
         }
         let most = dial_left_us.map_or(most_us, |left| left.min(most_us));
-        // A sleeping port's wake, waited on beside the links, ends the wait for it.
-        #[cfg(feature = "listen")]
-        let port_sleeps = asleep;
-        #[cfg(not(feature = "listen"))]
-        let port_sleeps = false;
-        let us = match (waits.is_empty(), look_again) {
-            // A port that gives no wait is looked at again after a bounded sleep.
-            (true, true) if most > 0 => Some(most.min(LOOK_US)),
-            (true, _) => match dial_left_us {
-                Some(_) if most > 0 => Some(most),
-                _ if port_sleeps && most > 0 => Some(most),
-                _ => None,
-            },
-            (false, _) if most > 0 => Some(if own_loop || look_again {
+        let us = if most > 0 {
+            // A link that waits in its own loop, or a port that gives no wait or that the room
+            // has no place for, is looked at again after a look.
+            Some(if own_loop || look_again {
                 most.min(LOOK_US)
             } else {
                 most
-            }),
-            // Bounded at nothing, a look of no time: a step that reads only what a wait found ready
-            // reads the links and ports it finds so.
-            (false, _) => Some(0),
+            })
+        } else {
+            // Bounded at nothing, a look of no time: a step that reads only what a wait found
+            // ready reads the links and ports it finds so. With nothing to look at, no wait.
+            (!waits.is_empty()).then_some(0)
         };
         // A sleep a wake beside it ends is a wait on the wake.
         if let (Some(_), Some(wake)) = (us, beside) {
