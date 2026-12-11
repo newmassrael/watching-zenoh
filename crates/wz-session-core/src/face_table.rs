@@ -363,6 +363,14 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> FaceTable<Pl, S,
         (1..self.places()).find(|&at| self.kind(at).is_none())
     }
 
+    /// Make place `at` now, where the store makes its places at their first use, so its take
+    /// later takes no memory: whether the place is there, `false` past the places or where the
+    /// store has no room to make it. What lets a caller that cannot refuse when it takes a place
+    /// refuse before then.
+    pub fn make_place(&mut self, at: usize) -> bool {
+        at < self.kinds.room() && self.store.place(at).is_some()
+    }
+
     /// Take the free place `at` for a face of `kind`, its value written there by `make`, handed
     /// the table's maker, and lend the value: `None`, with `make` not run, for a place held or
     /// past the places, or one the store has no room to make.

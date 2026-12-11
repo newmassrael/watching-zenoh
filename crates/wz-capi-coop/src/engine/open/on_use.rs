@@ -280,6 +280,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(unsafe { vacant.fill(|at| at.write(value)) })
     }
 
+    /// The dial role's place of the session's face table, made now: the table makes each place at
+    /// its first face, and the open writes the dial role's there once nothing after it may refuse
+    /// (`Session::assemble`). Refused when the allocator has no room for it; what it made is the
+    /// table's, given back with it.
+    pub(in crate::engine) fn dial_place(&mut self) -> Result<(), ArenaRefused> {
+        // SAFETY: as `Self::endpoints`.
+        let faces = unsafe { &mut (*self.state_at()).faces };
+        if faces.make_place(0) {
+            Ok(())
+        } else {
+            Err(heap_refused(core::mem::size_of::<
+                registry::FacePlace<FaceRec<C, L, Abi>>,
+            >()))
+        }
+    }
+
     /// A row for each of the faces and the dial role's alone made, with a Router of its own under
     /// `policy` where faces hold one: each other face is made at its place's first face or its
     /// group's join, its Router over the same chain buffers (`direct::count_face_rows`).
