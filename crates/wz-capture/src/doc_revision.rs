@@ -3800,6 +3800,23 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         planes: &[],
         carries: DECLARATIONS_DIAGNOSE_R6_CARRIES,
     },
+    // THREE KINDS OF LINE: A LARGE TRANSFER, DESCRIBED.
+    //
+    // Revision 7 widens `kind` by `transfer_protocol`
+    // (`#name={"name":..,"transfer":{..}}`), `key_table`
+    // (`#name={"name":..,"keys":{..}}`) and `transfer_channel`
+    // (`pattern=protocol@channel`), and moves no key. The first two carry
+    // `line` alone, as a format definition does. The third carries what a
+    // segment rule carries, its `rule_index` counting the TRANSFER rules.
+    DocumentShape {
+        document: DECLARATIONS_DIAGNOSE,
+        revision: 7,
+        keys: DECLARATIONS_DIAGNOSE_R6_KEYS,
+        retiring: &[],
+        families: DECLARATIONS_DIAGNOSE_R7_FAMILIES,
+        planes: &[],
+        carries: DECLARATIONS_DIAGNOSE_R7_CARRIES,
+    },
     // A SINGLE KEY EXPRESSION, JUDGED, WITHOUT BUILDING A DECLARATION LINE.
     //
     // A document of its own because it is the verdict of a door of its own
@@ -21325,6 +21342,82 @@ pub const DECLARATIONS_DIAGNOSE_R6_CARRIES: &[KeyCarries] = &[
             WordCarries {
                 word: "segment_rule",
                 shapes: &[&["line", "pattern", "rule_index"]],
+            },
+        ]),
+    },
+    KeyCarries {
+        key: "reason",
+        shape: CarriesShape::Passenger,
+    },
+];
+
+/// What a `lines[].kind` says at declaration-verdict revision 7: revision 5's
+/// words and the three a described transfer is declared by.
+pub const DECLARATION_KIND_R7: &[&str] = &[
+    "field_name",
+    "format_definition",
+    "format_rule",
+    "key_binding",
+    "key_table",
+    "schema_file",
+    "segment_rule",
+    "transfer_channel",
+    "transfer_protocol",
+];
+
+/// The declaration verdict's value families at revision 7.
+pub const DECLARATIONS_DIAGNOSE_R7_FAMILIES: &[ValueFamily] = &[
+    ValueFamily {
+        key: "kind",
+        values: DECLARATION_KIND_R7,
+    },
+    ValueFamily {
+        key: "reason",
+        values: KEYEXPR_FAULT_R1,
+    },
+];
+
+/// What the declaration verdict's words decide at revision 7: revision 6's,
+/// and the three kinds a described transfer is declared by.
+pub const DECLARATIONS_DIAGNOSE_R7_CARRIES: &[KeyCarries] = &[
+    KeyCarries {
+        key: "kind",
+        shape: CarriesShape::Discriminant(&[
+            WordCarries {
+                word: "field_name",
+                shapes: &[&["line", "pattern"]],
+            },
+            WordCarries {
+                word: "format_definition",
+                shapes: &[&["line"]],
+            },
+            WordCarries {
+                word: "format_rule",
+                shapes: &[&["line", "pattern", "rule_index"]],
+            },
+            WordCarries {
+                word: "key_binding",
+                shapes: &[&["line", "pattern"]],
+            },
+            WordCarries {
+                word: "key_table",
+                shapes: &[&["line"]],
+            },
+            WordCarries {
+                word: "schema_file",
+                shapes: &[&["line"], &["line", "types"]],
+            },
+            WordCarries {
+                word: "segment_rule",
+                shapes: &[&["line", "pattern", "rule_index"]],
+            },
+            WordCarries {
+                word: "transfer_channel",
+                shapes: &[&["line", "pattern", "rule_index"]],
+            },
+            WordCarries {
+                word: "transfer_protocol",
+                shapes: &[&["line"]],
             },
         ]),
     },
@@ -67904,7 +67997,9 @@ mod tests {
             // To 4 when a rule could bind a segment profile, `segment_rule`.
             // To 6 when a ROS definition file's line named its types and their
             // hashes.
-            (DECLARATIONS_DIAGNOSE, 6),
+            // To 7 when a transfer protocol, a key table and a channel of one
+            // could be declared.
+            (DECLARATIONS_DIAGNOSE, 7),
             // The verdict on one key expression.
             (KEYEXPR_DIAGNOSE, 1),
             // To 2 when the text began to carry the schema files and to name

@@ -177,6 +177,11 @@ mod segment_row_tests;
 // Pieces carried in query replies, beside the live ones, through every door.
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod reply_segment_tests;
+// How an application moves a message larger than a sample over several keys,
+// described as data: the description and its messages are `wz-app-frame`'s.
+pub use wz_app_frame::transfer_protocol;
+#[cfg(test)]
+mod transfer_rule_tests;
 pub use wz_app_frame::segment_sender;
 #[cfg(test)]
 mod segment_sender_tests;

@@ -2746,6 +2746,10 @@ fn declaration_flag(kind: wz_capture::payload::formats::DeclarationKind) -> &'st
         wz_capture::payload::formats::DeclarationKind::SegmentRule => "--payload-format",
         // A key binding is a `#` line, typed where the definitions are.
         wz_capture::payload::formats::DeclarationKind::KeyBinding => "--payload-format",
+        // What a transfer is read by is written as definitions and rules are.
+        wz_capture::payload::formats::DeclarationKind::TransferProtocol
+        | wz_capture::payload::formats::DeclarationKind::KeyTable
+        | wz_capture::payload::formats::DeclarationKind::TransferChannel => "--payload-format",
     }
 }
 
@@ -2771,6 +2775,13 @@ fn declaration_note_kind(kind: wz_capture::payload::formats::DeclarationKind) ->
         // Its own kind: a key binding is unused when no message was read under
         // the key it fixed, which is a fact about the ids the wire used.
         wz_capture::payload::formats::DeclarationKind::KeyBinding => "payload_key_binding_unused",
+        wz_capture::payload::formats::DeclarationKind::TransferProtocol => {
+            "payload_transfer_protocol_unused"
+        }
+        wz_capture::payload::formats::DeclarationKind::KeyTable => "payload_key_table_unused",
+        wz_capture::payload::formats::DeclarationKind::TransferChannel => {
+            "payload_transfer_channel_unbound"
+        }
     }
 }
 
@@ -2796,6 +2807,15 @@ fn declaration_remedy(kind: wz_capture::payload::formats::DeclarationKind) -> &'
         }
         wz_capture::payload::formats::DeclarationKind::KeyBinding => {
             "no payload was read under this id: the wire declared it, or no reference used it"
+        }
+        wz_capture::payload::formats::DeclarationKind::TransferProtocol => {
+            "no key was bound to a channel of this protocol, or no payload was one of its messages"
+        }
+        wz_capture::payload::formats::DeclarationKind::KeyTable => {
+            "no protocol that reads its targets by this table read a message"
+        }
+        wz_capture::payload::formats::DeclarationKind::TransferChannel => {
+            "no payload under a key the pattern matched was a message of this channel"
         }
     }
 }

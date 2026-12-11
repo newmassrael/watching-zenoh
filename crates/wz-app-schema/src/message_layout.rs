@@ -109,6 +109,11 @@ impl MessageLayout {
         }
     }
 
+    /// Whether a field holds a fixed value, so that not every run of bytes is a message.
+    pub fn is_marked(&self) -> bool {
+        self.names.iter().any(|(_, cell)| self.is_fixed(*cell))
+    }
+
     /// Whether the bytes of a message go on after the layout's own.
     pub fn has_body(&self) -> bool {
         matches!(self.form, Form::Record { .. })

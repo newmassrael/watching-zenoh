@@ -2948,8 +2948,20 @@ pub mod formats {
         /// (`#name={"name":..,"segments":{..}}`) that could not be read, with
         /// the place in it.
         BadSegmentProfile(String, crate::e2e_profile::DocError),
-        /// A profile, end-to-end or segment, declared under one name whose
-        /// description names itself another.
+        /// A definition whose value is a transfer protocol
+        /// (`#name={"name":..,"transfer":{..}}`) that could not be read, with
+        /// the place in it.
+        BadTransferProtocol(String, crate::e2e_profile::DocError),
+        /// A definition whose value is a key table
+        /// (`#name={"name":..,"keys":{..}}`) that could not be read, with the
+        /// place in it.
+        BadKeyTable(String, crate::e2e_profile::DocError),
+        /// A rule whose format token names a transfer protocol or a key table
+        /// and cannot be read as a channel of one, or whose pattern the channel
+        /// cannot be told on: the token, and why.
+        BadTransferChannel(String, String),
+        /// A description (an end-to-end or segment profile, a transfer protocol
+        /// or a key table) declared under one name that names itself another.
         ProfileNamedElsewhere {
             /// The name the `#name=` line gave.
             declared: String,
@@ -3042,6 +3054,21 @@ pub mod formats {
                         f,
                         "the segment profile described for `{name}` is not readable: {why}"
                     )
+                }
+                Self::BadTransferProtocol(name, why) => {
+                    write!(
+                        f,
+                        "the transfer protocol described for `{name}` is not readable: {why}"
+                    )
+                }
+                Self::BadKeyTable(name, why) => {
+                    write!(
+                        f,
+                        "the key table described for `{name}` is not readable: {why}"
+                    )
+                }
+                Self::BadTransferChannel(token, why) => {
+                    write!(f, "the transfer channel `{token}` is refused: {why}")
                 }
                 Self::ProfileNamedElsewhere {
                     declared,
@@ -3157,6 +3184,60 @@ pub mod formats {
         profile: crate::segment_profile::SegmentProfile,
     }
 
+    /// One transfer protocol a deployment registered with
+    /// `#name={"name":..,"transfer":{..}}` ([`crate::transfer_protocol`]).
+    struct TransferProtocolDef {
+        /// The description as the line wrote it.
+        text: String,
+        protocol: alloc::sync::Arc<crate::transfer_protocol::TransferProtocol>,
+    }
+
+    /// One key table a deployment registered with
+    /// `#name={"name":..,"keys":{..}}`.
+    struct KeyTableDef {
+        /// The description as the line wrote it.
+        text: String,
+        table: alloc::sync::Arc<wz_app_frame::key_table::KeyTable>,
+    }
+
+    /// What a key is bound to by a TRANSFER rule (`pattern=protocol@channel`):
+    /// one channel of a transfer protocol, and the keys its targets name.
+    #[derive(Debug, Clone)]
+    pub struct TransferBinding {
+        /// Which of the declared protocols it is, which tells the transfers of
+        /// two protocols apart.
+        pub protocol_at: usize,
+        /// The protocol.
+        pub protocol: alloc::sync::Arc<crate::transfer_protocol::TransferProtocol>,
+        /// The channel, as it stands in the protocol's channels.
+        pub channel: usize,
+        /// The table the protocol's targets are read by, when it states any.
+        pub keys: Option<alloc::sync::Arc<wz_app_frame::key_table::KeyTable>>,
+    }
+
+    impl TransferBinding {
+        /// How the rule's format token is written.
+        fn token(&self) -> String {
+            alloc::format!(
+                "{}{}{}",
+                self.protocol.name(),
+                crate::e2e_rule::SCHEMA_MARK,
+                self.protocol.channels()[self.channel].name()
+            )
+        }
+    }
+
+    /// What [`FormatMap::transfer_for`] found.
+    pub struct TransferRuleMatch<'m> {
+        /// The handle, for a ledger of what was used.
+        pub id: DeclarationId,
+        /// Which transfer rule it was. Its `index` counts the TRANSFER rules,
+        /// in the order they were declared.
+        pub rule: MatchedRule,
+        /// What it binds the key to.
+        pub binding: &'m TransferBinding,
+    }
+
     /// What [`FormatMap::segment_for`] found: the segment rule that covers a
     /// key, the handle the run's ledger records, and the profile it names.
     pub struct SegmentRuleMatch<'m> {
@@ -3256,6 +3337,15 @@ pub mod formats {
         /// The fixed key ids: (id, key expression), in the order declared, at
         /// most one per id. See [`DeclarationKind::KeyBinding`].
         key_bindings: Vec<(u64, String)>,
+        /// The transfer protocols this run registered.
+        transfer_protocols: Vec<TransferProtocolDef>,
+        /// The key tables this run registered.
+        key_tables: Vec<KeyTableDef>,
+        /// The TRANSFER rules: (pattern, what it binds), in the order they were
+        /// declared. A list of their own for the reason `segment_rules` is: a
+        /// message of a channel says where pieces of another message stand, and
+        /// the key's own rule may still read it.
+        transfer_rules: Vec<(String, TransferBinding)>,
     }
 
     /// R311y726 — a handle to ONE declaration installed in a [`FormatMap`].
@@ -3318,18 +3408,31 @@ pub mod formats {
         /// bound key (with its suffix appended), so the rules above apply to it;
         /// a reference the wire does answer is read as the wire says.
         KeyBinding,
+        /// A transfer protocol the deployment described
+        /// ([`crate::transfer_protocol`]): how it moves a message larger than a
+        /// sample.
+        TransferProtocol,
+        /// A table of the keys a transfer protocol's targets name, by number.
+        KeyTable,
+        /// A keyexpr pattern bound to a channel of a transfer protocol
+        /// (`pattern=protocol@channel`): written as a format rule is, and not
+        /// competing with one, as a segment rule does not.
+        TransferChannel,
     }
 
     impl DeclarationKind {
         /// Every kind, so the vocabulary a consumer switches on and a test's
         /// walk of it are one list.
-        pub const ALL: [Self; 6] = [
+        pub const ALL: [Self; 9] = [
             Self::FormatRule,
             Self::FieldName,
             Self::FormatDefinition,
             Self::SchemaFile,
             Self::SegmentRule,
             Self::KeyBinding,
+            Self::TransferProtocol,
+            Self::KeyTable,
+            Self::TransferChannel,
         ];
 
         /// The word a machine reads for this kind: the `kind` of a line in
@@ -3343,6 +3446,9 @@ pub mod formats {
                 Self::SchemaFile => "schema_file",
                 Self::SegmentRule => "segment_rule",
                 Self::KeyBinding => "key_binding",
+                Self::TransferProtocol => "transfer_protocol",
+                Self::KeyTable => "key_table",
+                Self::TransferChannel => "transfer_channel",
             }
         }
     }
@@ -3467,6 +3573,28 @@ pub mod formats {
     /// The judgement is [`wz_session_core::keyexpr_canon::validate_keyexpr`]. It
     /// is not a copy of it: the C drop-in's constructors ask the same function,
     /// which is the whole of the owner's decision that wz has one validator.
+    /// Refuse a description of more than one line: a declaration is a line.
+    fn one_line(text: &str) -> Result<(), crate::e2e_profile::DocError> {
+        if text.contains(['\n', '\r']) {
+            return Err(crate::e2e_profile::DocError::invalid(
+                "",
+                "a description in a declaration is one line",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Refuse a description declared as `declared` that names itself another.
+    fn named_as(declared: &str, described: &str) -> Result<(), FormatMapError> {
+        if declared != described {
+            return Err(FormatMapError::ProfileNamedElsewhere {
+                declared: declared.to_owned(),
+                described: described.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
     fn require_keyexpr(pattern: &str) -> Result<(), FormatMapError> {
         wz_session_core::keyexpr_canon::validate_keyexpr(pattern)
             .map_err(|why| FormatMapError::NotAKeyexpr(pattern.to_owned(), why))?;
@@ -3493,6 +3621,9 @@ pub mod formats {
                 segment_profiles: Vec::new(),
                 segment_rules: Vec::new(),
                 key_bindings: Vec::new(),
+                transfer_protocols: Vec::new(),
+                key_tables: Vec::new(),
+                transfer_rules: Vec::new(),
             }
         }
 
@@ -3634,7 +3765,109 @@ pub mod formats {
                     }),
                 });
             }
+            // The transfer protocols, the key tables and the transfer rules,
+            // after the key bindings.
+            let described = self
+                .transfer_protocols
+                .iter()
+                .map(|p| {
+                    let kind = DeclarationKind::TransferProtocol;
+                    (kind, p.protocol.name(), &p.text)
+                })
+                .chain(
+                    self.key_tables
+                        .iter()
+                        .map(|t| (DeclarationKind::KeyTable, t.table.name(), &t.text)),
+                );
+            let first = self.first_transfer_protocol_id();
+            for (at, (kind, name, text)) in described.enumerate() {
+                out.push(Declaration {
+                    id: DeclarationId(first + at),
+                    kind,
+                    text: declaration_text(&DeclarationText::Definition {
+                        name: &escape_field(name),
+                        layout: text,
+                    }),
+                });
+            }
+            let first = self.first_transfer_rule_id();
+            for (at, (pattern, binding)) in self.transfer_rules.iter().enumerate() {
+                out.push(Declaration {
+                    id: DeclarationId(first + at),
+                    kind: DeclarationKind::TransferChannel,
+                    text: declaration_text(&DeclarationText::Rule {
+                        pattern: &escape_field(pattern),
+                        format: &escape_field(&binding.token()),
+                    }),
+                });
+            }
             out
+        }
+
+        /// The handle of the first transfer protocol: after the key bindings.
+        fn first_transfer_protocol_id(&self) -> usize {
+            self.first_key_binding_id() + self.key_bindings.len()
+        }
+
+        /// The handle of the first key table: after the transfer protocols.
+        fn first_key_table_id(&self) -> usize {
+            self.first_transfer_protocol_id() + self.transfer_protocols.len()
+        }
+
+        /// The handle of the first transfer rule: after the key tables.
+        fn first_transfer_rule_id(&self) -> usize {
+            self.first_key_table_id() + self.key_tables.len()
+        }
+
+        /// Whether any rule binds a key to a channel of a transfer protocol.
+        pub fn has_transfer_rules(&self) -> bool {
+            !self.transfer_rules.is_empty()
+        }
+
+        /// The transfer rule that covers `keyexpr`: the first declared.
+        pub fn transfer_for(&self, keyexpr: &str) -> Option<TransferRuleMatch<'_>> {
+            let patterns = self.transfer_rules.iter().map(|(p, _)| p.as_str());
+            let at = first_covering(patterns, keyexpr)?;
+            let (pattern, binding) = &self.transfer_rules[at];
+            Some(TransferRuleMatch {
+                id: DeclarationId(self.first_transfer_rule_id() + at),
+                rule: MatchedRule {
+                    index: at,
+                    pattern: pattern.clone(),
+                },
+                binding,
+            })
+        }
+
+        /// Every transfer rule, in the order declared.
+        pub fn transfer_rules(&self) -> &[(String, TransferBinding)] {
+            &self.transfer_rules
+        }
+
+        /// The handles of the definitions the transfer rule `rule` reads by,
+        /// its protocol's and its key table's, for a run's ledger of what
+        /// applied; none for a handle that is not a transfer rule's.
+        pub fn transfer_definitions_of(&self, rule: DeclarationId) -> Vec<DeclarationId> {
+            let Some((_, binding)) = rule
+                .0
+                .checked_sub(self.first_transfer_rule_id())
+                .and_then(|at| self.transfer_rules.get(at))
+            else {
+                return Vec::new();
+            };
+            let protocol = self.first_transfer_protocol_id() + binding.protocol_at;
+            let table = binding.keys.as_ref().and_then(|keys| {
+                let at = self
+                    .key_tables
+                    .iter()
+                    .position(|t| t.table.name() == keys.name())?;
+                Some(self.first_key_table_id() + at)
+            });
+            [Some(protocol), table]
+                .into_iter()
+                .flatten()
+                .map(DeclarationId)
+                .collect()
         }
 
         /// The handle of the first key binding: after the segment rules.
@@ -3650,7 +3883,8 @@ pub mod formats {
 
         /// The declarations a walk that READS KEYS AND JOINS PIECES depends on,
         /// as the lines that declare them: the segment profiles, the segment
-        /// rules and the key bindings, as [`Self::declarations`] lists them.
+        /// rules, the key bindings and all a transfer is read by, as
+        /// [`Self::declarations`] lists them.
         /// Two maps with the same
         /// text key every reference and join every piece alike, so a walk kept
         /// between calls may go on under the second when it was begun under the
@@ -3661,7 +3895,11 @@ pub mod formats {
                 .filter(|d| {
                     matches!(
                         d.kind,
-                        DeclarationKind::KeyBinding | DeclarationKind::SegmentRule
+                        DeclarationKind::KeyBinding
+                            | DeclarationKind::SegmentRule
+                            | DeclarationKind::TransferProtocol
+                            | DeclarationKind::KeyTable
+                            | DeclarationKind::TransferChannel
                     ) || (d.id.0 >= self.first_segment_profile_id()
                         && d.id.0 < self.first_segment_rule_id())
                 })
@@ -4017,6 +4255,8 @@ pub mod formats {
                 || self.described.iter().any(|d| d.name() == name)
                 || self.e2e_profiles.iter().any(|p| p.name == name)
                 || self.segment_profiles.iter().any(|p| p.name == name)
+                || self.transfer_protocol_named(name).is_some()
+                || self.key_table_named(name).is_some()
         }
 
         /// R2114 (open-debt item 237) — DEFINE a format from a layout the
@@ -4043,6 +4283,12 @@ pub mod formats {
             if layout.starts_with(E2E_PROFILE_OPEN) {
                 if crate::segment_profile::SegmentProfile::is_segment_profile(layout) {
                     return self.define_segment_profile(name, layout);
+                }
+                if crate::transfer_protocol::TransferProtocol::is_transfer_protocol(layout) {
+                    return self.define_transfer_protocol(name, layout);
+                }
+                if wz_app_frame::key_table::KeyTable::is_key_table(layout) {
+                    return self.define_key_table(name, layout);
                 }
                 return self.define_e2e_profile(name, layout);
             }
@@ -4111,6 +4357,125 @@ pub mod formats {
             Ok(())
         }
 
+        /// Register a transfer protocol under `name`, on the terms a segment
+        /// profile is registered on.
+        fn define_transfer_protocol(
+            &mut self,
+            name: &str,
+            text: &str,
+        ) -> Result<(), FormatMapError> {
+            let bad = |why| FormatMapError::BadTransferProtocol(name.to_owned(), why);
+            one_line(text).map_err(bad)?;
+            let protocol = crate::transfer_protocol::TransferProtocol::parse(text).map_err(bad)?;
+            named_as(name, protocol.name())?;
+            self.transfer_protocols.push(TransferProtocolDef {
+                text: text.to_owned(),
+                protocol: alloc::sync::Arc::new(protocol),
+            });
+            Ok(())
+        }
+
+        /// Register a key table under `name`, on the same terms.
+        fn define_key_table(&mut self, name: &str, text: &str) -> Result<(), FormatMapError> {
+            let bad = |why| FormatMapError::BadKeyTable(name.to_owned(), why);
+            one_line(text).map_err(bad)?;
+            let table = wz_app_frame::key_table::KeyTable::parse(text).map_err(bad)?;
+            named_as(name, table.name())?;
+            self.key_tables.push(KeyTableDef {
+                text: text.to_owned(),
+                table: alloc::sync::Arc::new(table),
+            });
+            Ok(())
+        }
+
+        /// The position of the transfer protocol called `name`, if one is.
+        fn transfer_protocol_named(&self, name: &str) -> Option<usize> {
+            self.transfer_protocols
+                .iter()
+                .position(|p| p.protocol.name() == name)
+        }
+
+        /// The key table called `name`, if one is.
+        fn key_table_named(&self, name: &str) -> Option<&KeyTableDef> {
+            self.key_tables.iter().find(|t| t.table.name() == name)
+        }
+
+        /// Whether a rule's format `token` names a transfer protocol or a key
+        /// table, alone or before a `@`, so that the line is a transfer rule
+        /// or is refused as one. A described format whose whole name is the
+        /// token still means what it did.
+        fn names_a_transfer(&self, token: &str) -> bool {
+            let name = token
+                .split_once(crate::e2e_rule::SCHEMA_MARK)
+                .map_or(token, |(name, _)| name);
+            !self.described.iter().any(|d| d.name() == token)
+                && (self.transfer_protocol_named(name).is_some()
+                    || self.key_table_named(name).is_some())
+        }
+
+        /// Bind every key matching `pattern` to the channel `token` names.
+        fn push_transfer_rule(&mut self, pattern: &str, token: &str) -> Result<(), FormatMapError> {
+            require_keyexpr(pattern)?;
+            let binding = self
+                .transfer_binding(pattern, token)
+                .map_err(|why| FormatMapError::BadTransferChannel(token.to_owned(), why))?;
+            self.transfer_rules.push((pattern.to_owned(), binding));
+            Ok(())
+        }
+
+        /// The channel `token` names, for the keys `pattern` covers, or why it
+        /// names none.
+        fn transfer_binding(&self, pattern: &str, token: &str) -> Result<TransferBinding, String> {
+            let (name, channel) = match token.split_once(crate::e2e_rule::SCHEMA_MARK) {
+                Some((name, channel)) => (name, channel),
+                None => (token, ""),
+            };
+            let Some(protocol_at) = self.transfer_protocol_named(name) else {
+                return Err(alloc::format!(
+                    "`{name}` is a key table, which a transfer protocol reads its targets by"
+                ));
+            };
+            let protocol = &self.transfer_protocols[protocol_at].protocol;
+            let Some(channel) = protocol.channel(channel) else {
+                let channels: Vec<String> = protocol
+                    .channels()
+                    .iter()
+                    .map(|c| alloc::format!("{name}{}{}", crate::e2e_rule::SCHEMA_MARK, c.name()))
+                    .collect();
+                return Err(alloc::format!(
+                    "a key is bound to one of the protocol's channels: {}",
+                    channels.join(", ")
+                ));
+            };
+            if pattern.contains('*') && !protocol.layout(&protocol.channels()[channel]).is_marked()
+            {
+                return Err(String::from(
+                    "a pattern covers keys that carry other messages, and no field of the \
+                     channel's layout holds a fixed value (`equals`) to tell its own by: bind \
+                     each key",
+                ));
+            }
+            let keys = match protocol.target_keys() {
+                None => None,
+                Some(table) => match self.key_table_named(table) {
+                    Some(def) => Some(def.table.clone()),
+                    None => {
+                        return Err(alloc::format!(
+                            "the protocol reads its targets by the key table `{table}`, and no \
+                             line declares one (`#{table}={{\"name\":\"{table}\",\
+                             \"keys\":{{..}}}}`)"
+                        ))
+                    }
+                },
+            };
+            Ok(TransferBinding {
+                protocol_at,
+                protocol: protocol.clone(),
+                channel,
+                keys,
+            })
+        }
+
         /// Bind every key matching `pattern` to the segment profile at
         /// `profile_at`, after the pattern checks every rule meets.
         fn push_segment_rule(
@@ -4158,6 +4523,10 @@ pub mod formats {
             // namespace (`format_name_taken`), so this cannot shadow a format.
             if let Some(profile_at) = self.segment_profile_named(format) {
                 return self.push_segment_rule(pattern, profile_at);
+            }
+            // A channel of a transfer protocol, for the same reason.
+            if self.names_a_transfer(format) {
+                return self.push_transfer_rule(pattern, format);
             }
             // The encoding token names no format: see `RuleTarget::Encoding`.
             // `format_name_taken` refuses a definition of that name, so this
@@ -4450,6 +4819,9 @@ pub mod formats {
                 && self.segment_profiles.is_empty()
                 && self.segment_rules.is_empty()
                 && self.key_bindings.is_empty()
+                && self.transfer_protocols.is_empty()
+                && self.key_tables.is_empty()
+                && self.transfer_rules.is_empty()
         }
 
         /// The patterns, in the order they are tried.
@@ -4990,6 +5362,17 @@ pub mod formats {
                             file: None,
                         });
                     }
+                    // And a transfer rule among the transfer rules.
+                    if self.names_a_transfer(&format) {
+                        let index = self.transfer_rules.len();
+                        self.insert_named(&pattern, &format)?;
+                        return Ok(DeclaredLine {
+                            kind: DeclarationKind::TransferChannel,
+                            pattern: Some(pattern),
+                            rule_index: Some(index),
+                            file: None,
+                        });
+                    }
                     // The rule lands at the end, so its position is the count
                     // before it; a refusal leaves the count where it was.
                     let index = self.rules.len();
@@ -5008,8 +5391,15 @@ pub mod formats {
                 DeclarationText::Definition { name, layout } => {
                     let name = unquote(name)?;
                     self.define(&name, layout)?;
+                    let kind = if self.transfer_protocol_named(&name).is_some() {
+                        DeclarationKind::TransferProtocol
+                    } else if self.key_table_named(&name).is_some() {
+                        DeclarationKind::KeyTable
+                    } else {
+                        DeclarationKind::FormatDefinition
+                    };
                     Ok(DeclaredLine {
-                        kind: DeclarationKind::FormatDefinition,
+                        kind,
                         pattern: None,
                         rule_index: None,
                         file: None,
