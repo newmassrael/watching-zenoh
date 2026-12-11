@@ -2197,7 +2197,7 @@ impl Digester {
         let mut files: BTreeSet<String> = BTreeSet::new();
         let mut links: IndexMap<String, String> = IndexMap::new();
         let mut lock: BTreeSet<String> = BTreeSet::new();
-        for (root, keys) in builds {
+        for (root, keys) in builds.iter().collect::<BTreeMap<_, _>>() {
             let (paths, ws_links, entries) =
                 lane_graph::inputs(tree, &b.spaces[root], keys, asks.get(root))?;
             files.extend(paths);
