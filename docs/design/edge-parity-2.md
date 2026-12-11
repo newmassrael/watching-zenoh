@@ -757,7 +757,7 @@ Stages: (a) red: `a_scout_hands_its_hellos_newest_first` and `the_lookup_and_the
 `two_threads_that_scout_at_once_both_complete` unchanged; (b) the keys read by the open's reader, the
 delivery one body `deliver(table, closure)`. Estimate twin -600 / -1,200.
 
-### 8.13 LK1, the open from its plan
+### 8.13 LK1, the open from its plan (withdrawn)
 
 Already in the code: a dial is one plan of the endpoint (`dial::LinkPlan`), walked by `dial_step`.
 Left: `IpLinks::begin_initiator_for` 2,102 twin / 2,461 client (lines of `ip_stack` 1,075, of
@@ -769,3 +769,10 @@ Stages: (a) red: `a_plan_of_each_carriage_opens_into_its_row` (red if a datagram
 `a_resolve_that_answers_nothing_refuses_with_no_socket_left`; (b) one body per carriage
 `open_in(row, plan)`, `begin_initiator_for`'s choice and `LinkPlace::stream`'s made one. Estimate
 twin -1,200 / -2,000, client -1,000 / -1,700.
+
+Read: the choice is one body by now (`IpLinks::made_now`, its buffers claimed at one site), and
+what `begin_initiator_for` holds (2,319 in the nostd client) is the socket bound, the stream
+connected and the link written into its cell, each once and each with one caller. The fold that was
+left, `dial_step` into `dial::begin` with one walk over the plan's target, read +240 nostd and
++273 api: `dial_step` gives 310 back and `begin`, of one caller and one instantiation, grows by 658. The
+step is withdrawn; the two tests of (a) are in.

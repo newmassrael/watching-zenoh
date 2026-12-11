@@ -995,11 +995,11 @@ id = "edge-LK1"
 title = "the open from its plan"
 design = "docs/design/edge-parity-2.md"
 section = "8.13"
-status = "not-started"
+status = "withdrawn"
 families = ["links", "open-close"]
 cases = ["*"]
 owner = "sz-edge"
-estimate = [1200, 2000]
+measured = ["pico-client-coop-nostd=+240", "pico-api-coop-nostd=+273"]
 
 [[step]]
 id = "edge-LK3"
