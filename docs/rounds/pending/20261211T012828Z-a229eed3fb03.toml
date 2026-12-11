@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Land the Windows scouting lane's tip.
+'''
+changes = '''
+- test(scouting): Assert a Windows scouting socket keeps its group alone.
+- fix(scouting): Keep a Windows scouting socket to its own group.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
