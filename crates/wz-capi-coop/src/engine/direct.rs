@@ -6623,6 +6623,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             tables_mut(&mut core.app).rule_keyexprs(
                 core.engine.policy.declared_key_announce(),
                 core.engine.policy.declared_key_retire(),
+                core.engine.policy.redeclared_key_announce(),
             );
             core.open_ports()?;
             #[cfg(not(feature = "group"))]

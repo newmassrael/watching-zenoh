@@ -12676,7 +12676,7 @@ fn ruled(
     retire: crate::policy::DeclaredKeyRetire,
 ) -> SessionTables<Calls, Built> {
     let mut tables = of_build::<Calls>();
-    tables.rule_keyexprs(announce, retire);
+    tables.rule_keyexprs(announce, retire, crate::policy::RedeclaredKeyAnnounce::Once);
     tables
 }
 
@@ -12843,7 +12843,11 @@ fn a_retired_declaration_keeps_its_id_and_is_held_again_with_nothing_told() {
 fn a_full_table_makes_room_of_a_retired_declaration() {
     use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
     let mut tables = held_tables(&small_rows());
-    tables.rule_keyexprs(DeclaredKeyAnnounce::AtDeclare, DeclaredKeyRetire::AtClose);
+    tables.rule_keyexprs(
+        DeclaredKeyAnnounce::AtDeclare,
+        DeclaredKeyRetire::AtClose,
+        crate::policy::RedeclaredKeyAnnounce::Once,
+    );
     let first = tables.declare_keyexpr("k/0").unwrap();
     let second = tables.declare_keyexpr("k/1").unwrap();
     assert_eq!(
@@ -12861,4 +12865,201 @@ fn a_full_table_makes_room_of_a_retired_declaration() {
         KeyexprStage::OnWire,
         "the held row stays"
     );
+}
+
+/// The key step's own declaration makes room of a retired one only on a full table, and answers
+/// the one it evicted for its retraction to be told; with none retired the table refuses it at the
+/// key, nothing evicted. Turned red by an eviction on a table with room, or one that answers no
+/// evicted row (`SessionTables::declare_own`).
+#[test]
+fn a_key_step_evicts_a_retired_declaration_only_on_a_full_table() {
+    use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
+    use crate::session_tables::own_key::{RefusedAt, Unnamed};
+    let mut tables = held_tables(&small_rows());
+    tables.rule_keyexprs(
+        DeclaredKeyAnnounce::AtDeclare,
+        DeclaredKeyRetire::AtClose,
+        RedeclaredKeyAnnounce::Once,
+    );
+    let any = |_: ExprId| true;
+    let none = |_: &str| false;
+    let first = tables
+        .declare_own("k/0", RowLinks::ANY, any, none)
+        .expect("room");
+    assert_eq!(first.evicted, None, "a table with room evicts nothing");
+    assert_eq!(
+        first.tell,
+        Some(first.declared.handle),
+        "told as it is made"
+    );
+    let second = tables
+        .declare_own("k/1", RowLinks::ANY, any, none)
+        .expect("room");
+    let refused = tables.declare_own("other", RowLinks::ANY, any, none);
+    assert_eq!(
+        refused.map(|_| ()),
+        Err(own_key::NameRefused {
+            at: RefusedAt::Key(Unnamed::Table(RegisterError::TableFull)),
+            evicted: None,
+        }),
+        "none is retired"
+    );
+    assert_eq!(tables.let_go_of_keyexpr(first.declared.handle), None);
+    let made = tables
+        .declare_own("other", RowLinks::ANY, any, none)
+        .expect("the retired row's room");
+    let evicted = made.evicted.expect("the retired row");
+    assert_eq!((evicted.id, evicted.told), (first.declared.id, true));
+    assert_eq!(tables.keyexpr_by_id(first.declared.id), None);
+    assert_eq!(
+        stage_of(&tables, &second.declared),
+        KeyexprStage::OnWire,
+        "the held row stays"
+    );
+}
+
+/// A new key the outbound gate refuses is not declared, nothing left of it; a key held once more
+/// is not judged again, and a declaration's id skips each one the shared ids hold. Under
+/// `redeclared-key-announce` `again` a told key held once more is answered to be told again.
+/// Turned red by a refused key left in the table, a judgement of a held key, or an id the
+/// usable ids refuse (`SessionTables::declare_own`).
+#[test]
+fn a_key_step_refuses_a_gated_key_and_skips_the_shared_ids() {
+    use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
+    use crate::session_tables::own_key::{RefusedAt, Unnamed};
+    let mut tables = of_build::<Calls>();
+    let refused = tables.declare_own("demo/bad", RowLinks::ANY, |_| true, |_| true);
+    assert_eq!(
+        refused.map(|_| ()),
+        Err(own_key::NameRefused {
+            at: RefusedAt::Key(Unnamed::Outbound),
+            evicted: None,
+        })
+    );
+    assert!(tables.keyexprs().is_empty(), "nothing declared");
+
+    let made = tables
+        .declare_own("demo/ok", RowLinks::ANY, |id| id != 1, |_| false)
+        .expect("CONTROL: a key the gate admits");
+    assert_eq!(made.declared.id, 2, "the shared id 1 is not taken");
+    let again = tables
+        .declare_own("demo/ok", RowLinks::ANY, |_| true, |_| true)
+        .expect("a held key is not judged again");
+    assert!(!again.declared.new);
+    assert_eq!((again.tell, again.again), (None, None), "told once");
+
+    tables.rule_keyexprs(
+        DeclaredKeyAnnounce::AtDeclare,
+        DeclaredKeyRetire::AtUndeclare,
+        RedeclaredKeyAnnounce::Again,
+    );
+    let told_again = tables
+        .declare_own("demo/ok", RowLinks::ANY, |_| true, |_| false)
+        .expect("held once more");
+    assert_eq!(told_again.again, Some(made.declared.handle));
+}
+
+/// The key step refuses a set of links the session honours none of, at the key where it would
+/// declare one and at the entity where the key is named already, with nothing declared; an
+/// entity numbered apart that finds no id left is refused at the id, its key's declaration taken
+/// back. Turned red by a refusal read at the wrong step, or a declaration left after one
+/// (`SessionTables::name_key`, `SessionTables::give_back_named`).
+#[test]
+fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
+    use crate::link_restriction::RowLinks;
+    use crate::session_tables::own_key::{NameAsk, OwnKey, RefusedAt, Unnamed};
+    let mut tables = of_build::<Calls>();
+    let ask = |own, restricted, numbered| NameAsk {
+        key: "demo/a/**",
+        own,
+        given: KeyexprRef::default(),
+        links: RowLinks::ANY,
+        restricted,
+        honours: false,
+        gate: None,
+        numbered,
+        tells: true,
+    };
+    let own = OwnKey::Own {
+        prefix: "demo/a",
+        named: None,
+    };
+    let refused = tables.name_key(ask(own, true, false), |_| true, |_| false);
+    assert_eq!(
+        refused.map(|_| ()).map_err(|refused| refused.at),
+        Err(RefusedAt::Key(Unnamed::SetNotHonoured))
+    );
+    let named_already = OwnKey::Own {
+        prefix: "demo/a",
+        named: Some(KeyexprRef::by_id(0)),
+    };
+    let refused = tables.name_key(ask(named_already, true, false), |_| true, |_| false);
+    assert_eq!(
+        refused.map(|_| ()).map_err(|refused| refused.at),
+        Err(RefusedAt::Entity(Unnamed::SetNotHonoured))
+    );
+    assert!(tables.keyexprs().is_empty(), "nothing declared");
+
+    tables.entity_ids_from(None);
+    let refused = tables.name_key(ask(own, false, true), |_| true, |_| false);
+    assert_eq!(
+        refused.map(|_| ()).map_err(|refused| refused.at),
+        Err(RefusedAt::Id)
+    );
+    assert!(
+        tables.keyexprs().is_empty(),
+        "the key's declaration went back"
+    );
+
+    tables.entity_ids_from(Some(5));
+    let named = tables
+        .name_key(ask(own, false, true), |_| true, |_| false)
+        .expect("CONTROL: an id left");
+    assert_eq!(named.entity, 5);
+    assert!(named.handed && named.made);
+    assert_eq!(named.tell[0], named.own.and_then(|own| own.row));
+}
+
+/// What the key step took is given back by what the peers were told of it: a declaration it made
+/// and no peer was told is taken back with nothing to retract and its id given back; one the
+/// peers were told goes as a holder's going does, its retraction answered. Turned red by a told
+/// declaration taken back with nothing answered, or an untold one answered to be retracted
+/// (`SessionTables::give_back_named`).
+#[test]
+fn a_key_step_gives_back_by_what_the_peers_were_told() {
+    use crate::link_restriction::RowLinks;
+    use crate::session_tables::own_key::{NameAsk, OwnKey};
+    let mut tables = of_build::<Calls>();
+    let ask = NameAsk {
+        key: "demo/b",
+        own: OwnKey::Own {
+            prefix: "demo/b",
+            named: None,
+        },
+        given: KeyexprRef::default(),
+        links: RowLinks::ANY,
+        restricted: false,
+        honours: false,
+        gate: None,
+        numbered: true,
+        tells: true,
+    };
+    let next = tables.next_entity_id();
+    let named = tables.name_key(ask, |_| true, |_| false).expect("named");
+    assert_eq!(
+        tables.give_back_named(&named, (None, None), 0),
+        [None; 3],
+        "untold: nothing to retract"
+    );
+    assert!(tables.keyexprs().is_empty());
+    assert_eq!(tables.next_entity_id(), next, "its id given back");
+
+    let named = tables.name_key(ask, |_| true, |_| false).expect("named");
+    let own = named.own.and_then(|own| own.row).expect("its row");
+    let gone = tables.give_back_named(&named, (None, None), 3);
+    assert_eq!(
+        gone[2].map(|gone| (gone.handle, gone.told)),
+        Some((own, true))
+    );
+    assert!(tables.keyexprs().is_empty());
 }

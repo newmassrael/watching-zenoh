@@ -94,6 +94,7 @@ use wz_session_core::row_callback::{
     EntityCallback, Finish, Latched, Listener, ListenerKind, RowCallback, ThreadForm,
 };
 use wz_session_core::session_state::{MatchingRead, SessionParts};
+use wz_session_core::session_tables::own_key::{KeyNamed, NameAsk, OwnKey, RefusedAt, Unnamed};
 use wz_session_core::session_tables::{
     kind, DeclaredRow, DeclaredTable, EntityAsk, FilterInterest, InterestKind, InterestName,
     KeyexprHandle, KeyexprRef, ListenerAsk, MatchingListenerHandle, Plane, Refused, Retracting,
@@ -201,7 +202,7 @@ use wz_session_core::named_key::NamedKey;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::policy::KeyWireForm;
 use wz_session_core::policy::{
-    DeclarationSyncPacing, RedeclaredKeyAnnounce, SessionPolicy, SnResolution, WriteFilterScope,
+    DeclarationSyncPacing, SessionPolicy, SnResolution, WriteFilterScope,
 };
 use wz_session_core::policy_binding::OutsideDomain;
 use wz_session_core::publish_options::{PlainPutParams, PublishError, PublishOptions};
@@ -6593,14 +6594,60 @@ struct RowMade<'k> {
 }
 
 /// What a declaration's key step left (`Declarations::name_key`): the declaration of the entity's own key
-/// it made or found (`None` for a key the caller declared), the id a write filter's entity took
-/// after it (`0` where none was taken), and whether it declared the key anew. Written where the
+/// it made or found (`None` for a key the caller declared), and what the tables' key step
+/// answered, which gives back what it took where the entity is refused after it. Written where the
 /// declaration keeps it, past its take, rather than handed back through the step's answer.
 #[derive(Default)]
 struct Stepped<'k> {
     own: Option<wz_capi_port::OwnDeclaration<'k>>,
-    entity: EntityId,
-    made: bool,
+    named: Option<KeyNamed>,
+}
+
+/// Run `step` on the session's tables with what a key step of the session's own reads beside them:
+/// the ids a declaration may take, none a dictionary of shared key ids names, and the outbound key
+/// gate's judgement of a new key. Each is handed as one type, so the tables' key step is one body
+/// whichever caller asks it.
+fn key_step<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks, R>(
+    core: &mut EngineState<L, C, Abi>,
+    step: impl FnOnce(&mut CoopTables<Abi>, &dyn Fn(ExprId) -> bool, &dyn Fn(&str) -> bool) -> R,
+) -> R {
+    #[cfg(feature = "shared-key-ids")]
+    let shared = core.key_ids.as_ref();
+    // An id of the shared dictionary names its key in this session's space too, so no key
+    // expression is declared under one.
+    let usable = |id: ExprId| -> bool {
+        #[cfg(feature = "shared-key-ids")]
+        {
+            shared.is_none_or(|ids| ids.next_free_id(id) == Some(id))
+        }
+        #[cfg(not(feature = "shared-key-ids"))]
+        {
+            let _ = id;
+            true
+        }
+    };
+    let gate = core.engine.outbound_gate();
+    let refuses = |key: &str| gate.judge(key).is_err();
+    step(tables_mut(&mut core.app), &usable, &refuses)
+}
+
+/// A key step's refusal as the port answers it, by the step that refused.
+fn step_refusal(at: RefusedAt) -> DeclareRefusal {
+    match at {
+        RefusedAt::Key(why) => DeclareRefusal::Key(unnamed(why)),
+        RefusedAt::Entity(why) => DeclareRefusal::Entity(unnamed(why)),
+        RefusedAt::Id => DeclareRefusal::Id,
+    }
+}
+
+/// What refused a key step, as the port names it.
+fn unnamed(why: Unnamed) -> Declined {
+    match why {
+        Unnamed::Table(why) => Declined::from(why),
+        Unnamed::Gate(why) => Declined::from(why),
+        Unnamed::SetNotHonoured => Declined::NotHonoured(wz_capi_port::StatementNotHonoured::Links),
+        Unnamed::Outbound | Unnamed::Untold => Declined::ExceedsCapacity,
+    }
 }
 
 /// A refusal of a declaration made through the port's forms that declare no key
@@ -12157,57 +12204,19 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     where
         C: Clone;
 
-    /// Take back the key expression declaration `row` names, which failed whole as it was announced
-    /// (`Replays::announce_whole`): its row goes. No destination is told: none took it, and no
-    /// group was told it.
-    fn take_back_keyexpr(&mut self, row: KeyexprHandle);
-
-    /// Declare `keyexpr` on the links of `links`, or hold once more the declaration of it the
-    /// session made already on the same links: the one body of a key's declaration, the
-    /// program's own (`Session::acquire_keyexpr_on`) and a declaring request's key step
-    /// (`Session::declare_row`) alike. The declaration holds the hold taken for the caller.
-    fn declare_own_key(
+    /// Tell the peers the key expression declarations a key step answered, in order: the
+    /// retraction of the one a full table evicted for room, the one held once more that the
+    /// session tells again, then each row of `rows` as every declaration is told
+    /// (`Replays::announce_whole`). How many of `rows` were told: all of them, or the place of
+    /// the first a client's one link refused, the rest untold.
+    fn tell_keys(
         &mut self,
-        keyexpr: &str,
-        links: LinkRestriction,
+        evicted: Option<wz_session_core::session_tables::KeyexprGone>,
+        again: Option<KeyexprHandle>,
+        rows: &[Option<KeyexprHandle>],
         legs: &mut Legs<'_, C, L, Abi>,
-    ) -> Result<wz_session_core::session_tables::KeyexprDeclared, Declined>
+    ) -> usize
     where
-        C: Clone;
-
-    /// The table's declaration of `keyexpr` on the links of `set` ([`Self::declare_own_key`]),
-    /// under the ids the session may take: refused as the table refuses it, nothing sent.
-    fn declare_key_row(
-        &mut self,
-        keyexpr: &str,
-        set: RowLinks,
-    ) -> Result<
-        wz_session_core::session_tables::KeyexprDeclared,
-        wz_session_core::registry_error::RegisterError,
-    >;
-
-    /// Tell the peers the declaration `declared` names where it is still the session's alone
-    /// (`declared-key-announce` `at-first-entity`): the first entity named on it moves it on the
-    /// wire before the entity is announced, as every declaration is told, from its row. Refused,
-    /// the declaration held back again, where a client's one link refused it; nothing for one
-    /// told already, and for none.
-    fn tell_named_key(
-        &mut self,
-        declared: wz_session_core::session_tables::KeyexprRef,
-        legs: &mut Legs<'_, C, L, Abi>,
-    ) -> Result<(), Declined>
-    where
-        C: Clone;
-
-    /// Give back the hold of its own declaration a declaring request's key step took
-    /// ([`wz_capi_port::OwnDeclaration::handed`]) for an entity refused before its row took it
-    /// over, as a holder's is given back ([`Self::let_go_of_keyexpr`]). Nothing for a declaration
-    /// the step found named already, whose holder keeps it.
-    fn give_back_own(
-        &mut self,
-        own: &wz_capi_port::OwnDeclaration<'_>,
-        legs: &mut Legs<'_, C, L, Abi>,
-    ) where
         C: Clone;
 
     /// How the entity `order` asks for is named, under the take that declares it: as the caller
@@ -12630,132 +12639,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         self.retract_keyexpr(gone, legs);
     }
 
-    fn take_back_keyexpr(&mut self, row: KeyexprHandle) {
-        tables_mut(&mut self.app).undeclare_keyexpr(row);
-    }
-
-    // Out of line: the program's declaration and every kind's key step are this one body.
-    #[inline(never)]
-    fn declare_own_key(
+    fn tell_keys(
         &mut self,
-        keyexpr: &str,
-        links: LinkRestriction,
+        evicted: Option<wz_session_core::session_tables::KeyexprGone>,
+        again: Option<KeyexprHandle>,
+        rows: &[Option<KeyexprHandle>],
         legs: &mut Legs<'_, C, L, Abi>,
-    ) -> Result<wz_session_core::session_tables::KeyexprDeclared, Declined>
+    ) -> usize
     where
         C: Clone,
     {
-        // A key the session declared already is held once more; any other takes a row and an
-        // id. The table refuses it, before an id is taken or anything is sent, when it is full,
-        // when the key cannot be held, or when every id is taken. An id of the shared
-        // dictionary names its key in this session's space too, so no key expression is
-        // declared under one. One declaration, whatever ids the session shares: the table's
-        // declaration is one body for both.
-        let set = link_sets::of_set(links);
-        // A full table makes room of a declaration the session keeps for the peers until its close
-        // (`declared-key-retire` `at-close`), whose retraction they are told before anything else.
-        let declared = match self.declare_key_row(keyexpr, set) {
-            Err(wz_session_core::registry_error::RegisterError::TableFull) => {
-                match tables_mut(&mut self.app).evict_retired_keyexpr() {
-                    Some(gone) => {
-                        self.retract_keyexpr(Some(gone), legs);
-                        self.declare_key_row(keyexpr, set)
-                    }
-                    None => Err(wz_session_core::registry_error::RegisterError::TableFull),
-                }
-            }
-            made => made,
-        }?;
-        // Whether the peers are told it now: a new declaration the session holds `Local` until its
-        // first entity (`declared-key-announce` `at-first-entity`) is told by that entity's key
-        // step (`Self::tell_named_key`).
-        let told = tables(&self.app)
-            .keyexpr(declared.handle)
-            .is_some_and(|row| row.told());
-        // A declaration held once more is told again only where the session's
-        // `redeclared-key-announce` says so, as zenoh-pico's session sends it whenever its program
-        // declares the key. A new one is told each link from its row, as every declaration is; one made while a link is down, that a replay has
-        // not reached, or that a link refuses, is told by that link's replay in its turn. It is
-        // not made, and nothing of it is sent, when no link could carry it: the outbound key
-        // gate judges the key as the tables keep it, so every link would refuse it alike. A
-        // link's refusal is that link's, the declaration standing at every other, but a
-        // client's one link refusing it fails it whole (`Replays::announce`).
-        if declared.new {
-            // The wire's key gate is the session's judgement, made before any face is told:
-            // a key it refuses is not declared, as no face would take it.
-            let gate = self.engine.outbound_gate();
-            let refused = tables(&self.app)
-                .keyexpr(declared.handle)
-                .is_some_and(|row| gate.judge(row.key()).is_err());
-            if refused {
-                tables_mut(&mut self.app).undeclare_keyexpr(declared.handle);
-                return Err(Declined::ExceedsCapacity);
-            }
-            if told && self.announce_whole(DeclaredRow::of(declared.handle), None, legs) {
-                self.take_back_keyexpr(declared.handle);
-                return Err(Declined::ExceedsCapacity);
-            }
-        } else if told
-            && self.engine.policy.redeclared_key_announce() == RedeclaredKeyAnnounce::Again
-        {
-            self.announce_again(DeclaredRow::of(declared.handle), legs);
+        self.retract_keyexpr(evicted, legs);
+        if let Some(row) = again {
+            self.announce_again(DeclaredRow::of(row), legs);
         }
-        Ok(declared)
-    }
-
-    #[inline(never)]
-    fn declare_key_row(
-        &mut self,
-        keyexpr: &str,
-        set: RowLinks,
-    ) -> Result<
-        wz_session_core::session_tables::KeyexprDeclared,
-        wz_session_core::registry_error::RegisterError,
-    > {
-        #[cfg(feature = "shared-key-ids")]
-        let shared = self.key_ids.as_ref();
-        let usable = |id: ExprId| -> bool {
-            #[cfg(feature = "shared-key-ids")]
-            {
-                shared.is_none_or(|ids| ids.next_free_id(id) == Some(id))
-            }
-            #[cfg(not(feature = "shared-key-ids"))]
-            {
-                let _ = id;
-                true
-            }
-        };
-        tables_mut(&mut self.app).declare_keyexpr_on(keyexpr, set, false, usable)
-    }
-
-    fn tell_named_key(
-        &mut self,
-        declared: wz_session_core::session_tables::KeyexprRef,
-        legs: &mut Legs<'_, C, L, Abi>,
-    ) -> Result<(), Declined>
-    where
-        C: Clone,
-    {
-        let Some(row) = tables_mut(&mut self.app).tell_keyexpr(declared) else {
-            return Ok(());
-        };
-        if self.announce_whole(DeclaredRow::of(row), None, legs) {
-            tables_mut(&mut self.app).untell_keyexpr(row);
-            return Err(Declined::ExceedsCapacity);
-        }
-        Ok(())
-    }
-
-    fn give_back_own(
-        &mut self,
-        own: &wz_capi_port::OwnDeclaration<'_>,
-        legs: &mut Legs<'_, C, L, Abi>,
-    ) where
-        C: Clone,
-    {
-        if let (true, Some(row)) = (own.handed(), own.declaration().row) {
-            self.let_go_of_keyexpr(row, legs);
-        }
+        rows.iter()
+            .position(|row| {
+                row.is_some_and(|row| self.announce_whole(DeclaredRow::of(row), None, legs))
+            })
+            .unwrap_or(rows.len())
     }
 
     // Out of line: the one body of every request's key step, apart from the body that makes the
@@ -12774,77 +12676,72 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         C: Clone,
     {
         let KeyNaming { naming, retract } = named;
-        // The declaration the order's key is named by goes on the wire with its first entity, the
-        // one place a declaration the session holds back is told (`declared-key-announce`). A
-        // matching listener is named on no wire, so it tells none.
-        let tells = order.table() != Some(DeclaredTable::MatchingListeners);
-        let (step, announced, retracts, gate) = match naming {
-            Naming::Given { retraction } => {
-                if tells {
-                    self.tell_named_key(order.wire().declared(), legs)
-                        .map_err(DeclareRefusal::Entity)?;
-                }
-                return Ok(retract.of(retraction));
-            }
-            Naming::Own {
-                step,
-                announced,
-                retracts,
-                gate,
-            } => (step, announced, retracts, gate),
-        };
         // A set this session honours none of refuses the declaration by name, with nothing
         // declared: a build without `link-sets`, a session with its `entity-link-restriction` off.
         #[cfg(feature = "link-sets")]
         let honours = self.engine.policy.entity_link_restriction();
         #[cfg(not(feature = "link-sets"))]
         let honours = false;
-        if links.is_restricted() && !honours {
-            let why = Declined::NotHonoured(wz_capi_port::StatementNotHonoured::Links);
-            return Err(if step.named.is_none() {
+        let (own, gate, step) = match naming {
+            Naming::Given { retraction } => (OwnKey::Given, None, Err(retraction)),
+            Naming::Own {
+                step,
+                announced,
+                retracts,
+                gate,
+            } => (
+                OwnKey::Own {
+                    prefix: step.prefix,
+                    named: step.named,
+                },
+                gate,
+                Ok((step, announced, retracts)),
+            ),
+        };
+        let ask = NameAsk {
+            key: keyexpr,
+            own,
+            given: order.wire().declared(),
+            links: link_sets::of_set(links),
+            restricted: links.is_restricted(),
+            honours,
+            gate,
+            numbered: matches!(order, RowOrder::WriteFilter { .. }),
+            // A matching listener is named on no wire, so it tells none.
+            tells: order.table() != Some(DeclaredTable::MatchingListeners),
+        };
+        let named = match key_step(self, |tables, usable, refuses| {
+            tables.name_key(ask, usable, refuses)
+        }) {
+            Ok(named) => named,
+            Err(refused) => {
+                self.retract_keyexpr(refused.evicted, legs);
+                return Err(step_refusal(refused.at));
+            }
+        };
+        let told = self.tell_keys(named.evicted, named.again, &named.tell, legs);
+        if told < named.tell.len() {
+            let gone = tables_mut(&mut self.app).give_back_named(&named, (None, None), told);
+            for gone in gone {
+                self.retract_keyexpr(gone, legs);
+            }
+            // A client's one link refused a row: the declaration fails whole, at the key where
+            // the row it refused was the key's own declaration made now.
+            let why = Declined::ExceedsCapacity;
+            return Err(if told == 0 && named.tell[0].is_some() {
                 DeclareRefusal::Key(why)
             } else {
                 DeclareRefusal::Entity(why)
             });
         }
-        // Only a build with the closed key set compiled in has a gate that may refuse: elsewhere
-        // the branch is compiled to nothing.
-        if let (true, Some(kind)) = (CLOSED_BUILT, gate) {
-            tables_mut(&mut self.app)
-                .admit_declared(keyexpr, kind)
-                .map_err(|why| DeclareRefusal::Entity(Declined::from(why)))?;
-        }
+        stepped.named = Some(named);
+        let (step, announced, retracts) = match step {
+            Err(retraction) => return Ok(retract.of(retraction)),
+            Ok(step) => step,
+        };
         let own = step
-            .resolve(|prefix| -> Result<KeyexprRef, Declined> {
-                let declared = self.declare_own_key(prefix, links, legs)?;
-                stepped.made = declared.new;
-                Ok(KeyexprRef {
-                    id: declared.id,
-                    row: Some(declared.handle),
-                })
-            })
-            .map_err(DeclareRefusal::Key)?;
-        // zenoh-pico takes a writer's id once its key is declared and before its filter is made,
-        // whose Interest takes the next (`vendor/zenoh-pico/src/net/primitives.c` @
-        // `publisher->_id = _z_get_entity_id(_Z_RC_IN_VAL(zn));`).
-        if let RowOrder::WriteFilter { .. } = order {
-            match self.take_entity_id() {
-                Some(id) => stepped.entity = id,
-                None => {
-                    self.give_back_own(&own, legs);
-                    return Err(DeclareRefusal::Id);
-                }
-            }
-        }
-        if tells {
-            let told = self
-                .tell_named_key(order.wire().declared(), legs)
-                .and_then(|()| self.tell_named_key(own.declaration(), legs));
-            if let Err(why) = told {
-                self.give_back_own(&own, legs);
-                return Err(DeclareRefusal::Entity(why));
-            }
-        }
+            .resolve(|_| Ok::<_, core::convert::Infallible>(named.own.unwrap_or_default()))
+            .unwrap_or_else(|never| match never {});
         order.named_by(&own, announced);
         let named = retracts.then(|| own.retraction());
         stepped.own = Some(own);
@@ -21127,12 +21024,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // table lets the declaration go and the links are told it is retracted.
                     // The hold the key step took goes back with them, as the entity did not take it
                     // over.
-                    Err((why, (prefix, named))) => {
-                        for kept in [prefix, named].into_iter().flatten() {
-                            core.let_go_of_keyexpr(kept, legs);
-                        }
-                        if let Some(own) = &stepped.own {
-                            core.give_back_own(own, legs);
+                    Err((why, kept)) => {
+                        let named = stepped.named.unwrap_or_default();
+                        let gone = tables_mut(&mut core.app).give_back_named(&named, kept, 3);
+                        for gone in gone {
+                            core.retract_keyexpr(gone, legs);
                         }
                         return Err(DeclareRefusal::Entity(Declined::from(why)));
                     }
@@ -21233,7 +21129,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // key the declaration declared went first, and goes with the row that holds it.
         if let (true, Some((row, _))) = (refused_at_write, made) {
             self.undeclare_row(row);
-            return Err(if stepped.made {
+            return Err(if stepped.named.is_some_and(|named| named.made) {
                 DeclareRefusal::Key(Declined::ExceedsCapacity)
             } else {
                 DeclareRefusal::Entity(Declined::ExceedsCapacity)
@@ -21269,7 +21165,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(RowMade {
             declared,
             own: stepped.own,
-            entity: stepped.entity,
+            entity: stepped.named.map_or(0, |named| named.entity),
         })
     }
 
@@ -25100,7 +24996,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The declaration a new key was made in, which a refusal at a plan's write takes back.
         let mut made = None;
         let held = self.planned_whole(|core, legs| -> Result<KeyHold, Declined> {
-            let declared = core.declare_own_key(keyexpr, links, legs)?;
+            let set = link_sets::of_set(links);
+            let own = match key_step(core, |tables, usable, refuses| {
+                tables.declare_own(keyexpr, set, usable, refuses)
+            }) {
+                Ok(own) => own,
+                Err(refused) => {
+                    core.retract_keyexpr(refused.evicted, legs);
+                    return Err(declined(step_refusal(refused.at)));
+                }
+            };
+            if core.tell_keys(own.evicted, own.again, &[own.tell], legs) == 0 {
+                tables_mut(&mut core.app).undeclare_keyexpr(own.declared.handle);
+                return Err(Declined::ExceedsCapacity);
+            }
+            let declared = own.declared;
             if declared.new {
                 made = Some(declared.handle);
             }

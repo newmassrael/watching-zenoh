@@ -1068,6 +1068,8 @@ struct KeyexprRules {
     local_until_entity: bool,
     /// `declared-key-retire` `at-close`: a told declaration's last holder retires it.
     retire_at_close: bool,
+    /// `redeclared-key-announce` `again`: a told declaration held once more is told again.
+    again: bool,
 }
 
 impl KeyexprRules {
@@ -5393,10 +5395,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &mut self,
         announce: crate::policy::DeclaredKeyAnnounce,
         retire: crate::policy::DeclaredKeyRetire,
+        redeclared: crate::policy::RedeclaredKeyAnnounce,
     ) {
         self.keyexpr_rules = KeyexprRules {
             local_until_entity: announce == crate::policy::DeclaredKeyAnnounce::AtFirstEntity,
             retire_at_close: retire == crate::policy::DeclaredKeyRetire::AtClose,
+            again: redeclared == crate::policy::RedeclaredKeyAnnounce::Again,
         };
     }
 
@@ -9505,6 +9509,7 @@ impl<F: RowCallbacks, P: Storage> crate::declare::liveliness_subscriber::LocalLi
     }
 }
 
+pub mod own_key;
 pub mod told;
 
 #[cfg(test)]
