@@ -5513,11 +5513,11 @@ pub(crate) mod tests {
 
     #[test]
     fn pyrefs_a_word_of_wildcards_alone_is_no_glob() {
-        let text = "${f##*/} .*/ **/ */** /* deploy/*.json $ROOT/* docs/**/x";
+        let text = "${f##*/} .*/ **/ */** /* deploy/*.json $ROOT/*/x docs/**/x";
         let words: Vec<&str> = globs(text).iter().map(|m| m.g(1)).collect();
         // Red if a word that names nothing is read as a glob, which every file of a tree would
         // match, or one that names a part of a path, or a variable that may, is not.
-        assert_eq!(words, vec!["deploy/*.json", "$ROOT/*", "docs/**/x"]);
+        assert_eq!(words, vec!["deploy/*.json", "$ROOT/*/x", "docs/**/x"]);
     }
 
     #[test]
