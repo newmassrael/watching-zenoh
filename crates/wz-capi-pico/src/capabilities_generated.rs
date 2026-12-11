@@ -138,6 +138,7 @@ capabilities! {
     133 "keyexpr-declare-on-use"
     134 "transfer-endpoint"
     135 "publisher-metadata"
+    136 "publication-targets"
 }
 
 retired_capabilities! {

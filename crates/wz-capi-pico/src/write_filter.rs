@@ -196,7 +196,7 @@ pub(crate) struct FilteredAsk<'s> {
 /// [`declare_filtered`] left it.
 pub(crate) struct DoorFiltered<'a> {
     /// The session's handle, whose policy a publisher reads what its doors admit by.
-    #[cfg(feature = "publish-retry")]
+    #[cfg(any(feature = "publish-retry", feature = "publication-targets"))]
     pub(crate) handle: &'a PicoSessionHandle,
     pub(crate) session: PicoSession<'a>,
     pub(crate) key: &'a str,
@@ -241,7 +241,7 @@ pub(crate) unsafe fn declare_door_filtered<'a>(
         ask.node,
     )?;
     Ok(DoorFiltered {
-        #[cfg(feature = "publish-retry")]
+        #[cfg(any(feature = "publish-retry", feature = "publication-targets"))]
         handle,
         session,
         key,
@@ -357,6 +357,13 @@ impl WriteFilter {
         ) -> (R, Option<wz_session_core::locality::Locality>),
     ) -> Option<R> {
         engine.change_write_filter(self.id, change)
+    }
+
+    /// Whether every write of this filter's entity is addressed to one node, which is fixed when
+    /// the entity is declared (`wz_capi_coop::Session::write_filter_addressed`).
+    #[cfg(feature = "publication-targets")]
+    pub(crate) fn addressed(&self, engine: &EngineHold) -> bool {
+        engine.write_filter_addressed(self.id)
     }
 
     /// Keep `bytes` zero bytes with the filter's row under the hold `held` is lent under, or find

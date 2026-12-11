@@ -11958,6 +11958,134 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5398": {
+      "decision_summary": "The feature gate diagnostic records why wz-session-core room-promises gates no public path: it gates a provided trait method and a field present in every build.",
+      "changes_bullets": [
+        "fix(scripts): Say what the session core's room-promises gates."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5399": {
+      "decision_summary": "Declare tables walk owed declarations by bitmap spans; pc5 Ir -299/-754/-754 per declare (pub/sub/qbl), images 0/-1502/-105.",
+      "changes_bullets": [
+        "refactor(session-core): Walk the rows marked owed, not every slot.",
+        "refactor(session-core): Step the slot walk to the places marked owed.",
+        "refactor(session-core): Start each owed step at the next marked place.",
+        "refactor(session-core): Keep the owed walk and its marks small.",
+        "refactor(session-core): Leave the owed walk inlined in its write.",
+        "refactor(session-core): Let go of the owed marks as a row is marked.",
+        "refactor(session-core): Hold the owed rows as a span of places.",
+        "refactor(session-core): Let go of a forgotten face's slots in one walk."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5400": {
+      "decision_summary": "Declare the TLAPS prover in bx.toml so bx can choose a machine that has tlapm, as the SCE declaration does.",
+      "changes_bullets": [
+        "build(bx): Declare the TLAPS prover so bx can place proof runs."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5401": {
+      "decision_summary": "A pico peer owes its first transport no initial Final; the rule is settled once at open from the ports actually bound, as zenoh-pico does (consumer report).",
+      "changes_bullets": [
+        "test(replay): Tell a pico peer's first transport no initial Final.",
+        "fix(replay): Owe a pico peer's first transport no initial Final.",
+        "fix(capi-coop): Settle the link owed the initial Final at the open.",
+        "test(capi-coop): Read the initial Final rule at each place.",
+        "refactor(capi-coop): Settle the first transport at the first dial.",
+        "refactor(capi-coop): Hold the initial Final rule as the places it tells."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5402": {
+      "decision_summary": "Release the owed span when a quiet spell ends; pc5 Ir per declare -174/-170/-170 over the span form (pub/sub/qbl), images 0/-1451/-54 against 9b538bb6a9.",
+      "changes_bullets": [
+        "fix(session-core): Let go of the owed span as a quiet spell ends."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5403": {
+      "decision_summary": "A write to a set of nodes is judged by the session core (peer_target::Target::faces, atomic_tx::decide_set); the engine asks once under its take. Images -30/-14/-22.",
+      "changes_bullets": [
+        "feat(session-core): Address a publish to a set of nodes.",
+        "feat(capi-coop): Send a publish to a set of nodes or to none.",
+        "feat(capi-pico): Address one write to a set of nodes.",
+        "test(capi-coop): Drop an import the set-of-nodes test never uses.",
+        "fix(session-core): Find a repeated node with no slice that may panic.",
+        "test: Name the set-of-nodes tests by what they cover.",
+        "build: Give the set-of-nodes features their legs and rows.",
+        "fix(capi-port): Name the set refusals only where sets are built.",
+        "feat(capi-coop): Send a set every face's promised room or none.",
+        "fix(capi-coop): Build the owned Push wherever a set is promised room.",
+        "test(capi-coop): Spend a set's blocking wait within the lease.",
+        "test(capi-coop): Keep the session past an expiry in the set tests."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5404": {
+      "decision_summary": "Step to the next set bit without checked arithmetic so first_bit_from inlines; pc5 Ir per declare -118/-163/-164 over the quiet form, images 0/-1875/-161 against 9b538bb6a9.",
+      "changes_bullets": [
+        "refactor(session-core): Step to the next bit set without checked math."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

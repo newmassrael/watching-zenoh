@@ -398,6 +398,22 @@ install_inputs  = ["vendor/sce/sce-build/src/formal/install_tool.sh", "vendor/sc
 packages        = ["git"]
 needed_by       = ["api_trace_check.py", "--layer C0det", "over_this_repository::python_selftest_determinism"]
 
+# TLAPS, the prover of the TLAPS proofs of docs/formal/app-transport/proof, which no gate runs yet.
+# SCE's own `[platform.linux.tools.tlaps]` declares it, at the same place, so a machine holds one
+# build for both repositories, from the pin and the installer of the SCE revision this tree pins.
+# Without this entry bx cannot ask for it, and a run of the proofs goes to a machine without it.
+# `needed_by` is the prover's command, `tlapm`, or the entry's own `bin/tlaps` that runs it.
+[platform.linux.tools.tlaps]
+version_file    = "vendor/sce/sce-build/src/formal/toolchain.json"
+version_pattern = '^  "tlaps": \{"version": "([0-9a-z.+-]+)"'
+path            = "~/.local/tlaps/{version}/bin/tlaps"
+check           = "tlaps {version}"
+prefix_link     = "~/.local/tlaps/{version}"
+install         = "bash vendor/sce/sce-build/src/formal/install_tool.sh tlaps {prefix} {scratch}"
+install_inputs  = ["vendor/sce/sce-build/src/formal/install_tool.sh", "vendor/sce/sce-build/src/formal/toolchain.json", "vendor/sce/sce-build/src/formal/tlapm-switch.export"]
+packages        = ["git", "make", "g++", "patch", "unzip", "pkg-config", "zlib1g-dev", "rsync", "gawk", "time"]
+needed_by       = ["tlapm", "bin/tlaps"]
+
 # THE PYTHON INTERPRETER a check unit of a Python selftest runs (`python_selftest_determinism
 # --member`, which names it by `--python`), so the unit's pass is kept under the tool's version and
 # not under whatever `python3` the machine has: the fleet keys a unit by its declared tools and the
