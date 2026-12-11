@@ -464,7 +464,7 @@ ZEXT_API void ZEXT_CALL zext_transfer_binding_options_default(
  * the session closed ends every transfer with its node; and
  * zext_transfer_endpoint_drive puts what it owes, to one node through
  * zext_put's destination where the protocol says so. Its times are kept by
- * the clock options names (NULL: the defaults); the doors that hand it
+ * the clock options names (NULL: the defaults); the functions that hand it
  * samples, puts or a time to act on are refused on it from now on. The
  * binding lasts until the endpoint is dropped. session outlives the
  * endpoint. refusal may be NULL.
