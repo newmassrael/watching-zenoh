@@ -13876,8 +13876,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the sender to come back for. A sender that waits for no room (`Self::waits_for_no_room`)
     /// asks once (`RoomAsk::Tries`) and is refused a put that may not be dropped
     /// (`FanoutError::NoRoom`). What the leg came to; `leg` is told its pass is the first. A
-    /// place that holds no link sends nothing, and no other send holds one, so no put is answered
-    /// as `_dropped` behind it.
+    /// place that holds no link is handed to `leg` as one whose link has no wire, which decides
+    /// the put and sends it nowhere, and no other send holds one, so no put is answered as
+    /// `_dropped` behind it.
     #[cfg(wz_one_link)]
     #[inline(always)]
     pub(super) fn on_dial_unheld(
@@ -13890,11 +13891,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
         // SAFETY: as in `Self::hold_dial`: `leg` reaches the send part only as `LinkTx`.
         let mut held = unsafe { self.direct.dial().site.hold_send() };
-        let Some(held) = held.as_mut() else {
-            return Ok(0);
-        };
         let tx = FaceTx {
-            wire: held.tx().and_then(|tx| tx.wire()),
+            wire: held
+                .as_mut()
+                .and_then(|held| held.tx())
+                .and_then(|tx| tx.wire()),
         };
         let Some(alone) = tx.alone_wire() else {
             return leg(tx, true);

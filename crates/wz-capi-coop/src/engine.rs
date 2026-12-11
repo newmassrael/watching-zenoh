@@ -5155,6 +5155,7 @@ impl<'p> Asked<'p> {
     }
 
     /// The put's answer: an earlier leg's, or else `decide`'s, which answers it from here on.
+    #[cfg(not(wz_one_link))]
     fn answer_or(&self, decide: impl FnOnce() -> Answer<'p>) -> Answer<'p> {
         if let Some(answer) = self.answer.get() {
             return answer;
@@ -5162,6 +5163,14 @@ impl<'p> Asked<'p> {
         let answer = decide();
         self.answer_first(answer);
         answer
+    }
+
+    /// The put's answer where its one leg's take decides every put (`Session::put_legs`): that
+    /// leg answers it on every way out of it, so no put is left unanswered and the drop named
+    /// here is never read.
+    #[cfg(wz_one_link)]
+    fn answered(&self) -> Answer<'p> {
+        self.answer.get().unwrap_or(Answer::Dropped)
     }
 }
 
@@ -17897,6 +17906,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The put's one wait, which every pass of its legs spends.
             #[cfg(not(wz_dial_alone))]
             let wait = SendWait::of(droppable);
+            #[cfg(not(wz_one_link))]
             let sent = if remote {
                 self.put_legs(
                     put,
@@ -17908,11 +17918,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             } else {
                 Ok(0)
             };
+            // Where one thread sends on the dial role's one face, the take of the put's one leg
+            // decides every put, one that reaches no peer too, which that leg sends to no face.
+            #[cfg(wz_one_link)]
+            let sent = self.put_legs(put, &asked, droppable, remote);
             // Told of a drop on a face only where no face's link took the put
             // (`SendWait::answer`).
             #[cfg(not(wz_dial_alone))]
             let sent = wait.answer(sent);
-            (asked.answer_or(|| self.decide_alone(put)), sent)
+            #[cfg(not(wz_one_link))]
+            let answer = asked.answer_or(|| self.decide_alone(put));
+            #[cfg(wz_one_link)]
+            let answer = asked.answered();
+            (answer, sent)
         };
         // The key a put let through was named on is read where the session's own subscribers are
         // handed it.
@@ -18031,13 +18049,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// The answer to `put` on a closed session, which holds nothing back, as
+    /// `wz_capi_port::SessionApi::write_filter_holds_back` answers, for a publish its caller
+    /// names; a write of a filter's entity on one has no row to name its key, and sends nothing.
+    fn closed_answer<'p>(put: &PutOn<'p>) -> Answer<'p> {
+        match put.named {
+            PutNamed::Given { keyexpr, .. } => Answer::Through(keyexpr),
+            PutNamed::Row(_) => Answer::HeldBack,
+        }
+    }
+
     /// The answer to `put` where no take that sends it decided it (no link took it, its
     /// destination admits no peer, or it was dropped before) or a leg waits for its link's room
     /// before it takes the session: read now by a take of its own, nothing sent
-    /// (`Self::decide_put`). A closed session holds nothing back, as
-    /// `wz_capi_port::SessionApi::write_filter_holds_back` answers, for a publish its caller names; a write
-    /// of a filter's entity on one has no row to name its key, and sends nothing.
+    /// (`Self::decide_put`), a closed session's as [`Self::closed_answer`] says. Where one thread
+    /// sends on the dial role's one face, the put's one leg decides every put (`Self::put_legs`).
     // Out of line: a put whose take decided it takes none of this.
+    #[cfg(not(wz_one_link))]
     #[inline(never)]
     fn decide_alone<'p>(&self, put: &PutOn<'p>) -> Answer<'p> {
         let given = match put.named {
@@ -18049,7 +18077,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Answer::Through(keyexpr);
         }
         let Some(core) = self.live() else {
-            return given.map_or(Answer::HeldBack, Answer::Through);
+            return Self::closed_answer(put);
         };
         match Self::decide_put(&core.0, put) {
             PutGoes::Unsent(answer) => answer,
@@ -18325,6 +18353,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// face (`Self::put_on_links`), each through `Self::put_leg`. Where the dial role's face is
     /// the only face, a put waits for its face's room as every send that waits does, with nothing
     /// held, within its own wait (`Self::on_dial_unheld`); elsewhere within `wait`, the put's.
+    /// Where one thread sends on that face, the leg is made whether or not the put is `remote`,
+    /// its take deciding the put, and sent only where it is.
     #[cfg(not(any(wz_face_places, wz_send_lock)))]
     fn put_legs<'p>(
         &self,
@@ -18332,6 +18362,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         asked: &Asked<'p>,
         droppable: bool,
         #[cfg(not(wz_dial_alone))] wait: &SendWait,
+        #[cfg(wz_one_link)] remote: bool,
     ) -> Result<usize, FanoutError> {
         // A put dropped at a face's place another send holds, before anything of the session is
         // taken, is answered as one dropped behind the session. The one-lock form holds no place
@@ -18352,7 +18383,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             self.on_dial_unheld(
                 droppable,
-                |tx: LinkTxOf<'_, C, L>, first_pass| self.put_leg(put, asked, tx, first_pass),
+                |tx: LinkTxOf<'_, C, L>, first_pass| {
+                    self.put_leg(
+                        put,
+                        asked,
+                        tx,
+                        first_pass,
+                        #[cfg(wz_one_link)]
+                        remote,
+                    )
+                },
                 dropped,
             )
         }
@@ -18384,6 +18424,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         tx: LinkTxOf<'_, C, L>,
         #[cfg(wz_dial_alone)] first_pass: bool,
         #[cfg(not(wz_dial_alone))] wait: &SendWait,
+        #[cfg(wz_one_link)] remote: bool,
     ) -> Result<usize, FanoutError> {
         if asked.stops() {
             return Ok(0);
@@ -18396,7 +18437,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // put that waits for its room, which takes the session as a blocking put does.
         let core = match self.live_to_publish(droppable && first_pass, leg) {
             ToPublish::Live(core) => core,
-            ToPublish::Closed => return Ok(0),
+            ToPublish::Closed => {
+                asked.answer_first(Self::closed_answer(put));
+                return Ok(0);
+            }
             ToPublish::DroppedOn {
                 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
                 faces,
@@ -18457,6 +18501,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         asked.answer_first(Answer::Through(keyexpr));
+        // A put that reaches no peer is decided by this take alone.
+        #[cfg(wz_one_link)]
+        if !remote {
+            return Ok(0);
+        }
         #[cfg(test)]
         if planned.is_some() {
             self.takes.plans.fetch_add(1, Ordering::Relaxed);
