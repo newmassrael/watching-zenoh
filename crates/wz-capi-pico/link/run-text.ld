@@ -20,7 +20,10 @@
  * while the function's path does and places every instantiation of it. The lines every transport
  * and role ran come first, then each transport and role's own, the one that adds the fewest bytes
  * first, so each process holds the windows from the head to its own last function and not the whole
- * run. A function no line names keeps the linker's own order, and with no line the run's output
+ * run. After them come the functions a native run of the matrix faulted in outside the laid-out
+ * run, which a traced run is too slow to take (a wait to its bound, a peer already gone), appended
+ * by `bash scripts/pico-compare.sh text-faults` with PICO_CMP_FAULT_ADD=1 (scripts/lib/text_faults.py
+ * add). A function no line names keeps the linker's own order, and with no line the run's output
  * section is empty and is not written, so the order changes where the code lies and never what it
  * is. A stale list is caught twice: the size gate refuses a library linked by a list that names
  * functions and holding no `.text.run` (no line matched this build), and `perf_matrix.py
@@ -559,6 +562,48 @@ SECTIONS
     *(.text._RNvXs*_NtCs*_15wz_session_core15session_actionsINtB*_21SessionActionsBinding*ENtNtB*_19session_fsm_unicast24SessionFsmUnicastActions16link_driver_open* .text.unlikely._RNvXs*_NtCs*_15wz_session_core15session_actionsINtB*_21SessionActionsBinding*ENtNtB*_19session_fsm_unicast24SessionFsmUnicastActions16link_driver_open*)
     *(.text._RNvMs*_NtCs*_12wz_capi_coop6engineINtB*_7Session*E15count_held_back* .text.unlikely._RNvMs*_NtCs*_12wz_capi_coop6engineINtB*_7Session*E15count_held_back*)
     *(.text._RNvMs*_NtCs*_15wz_session_core9link_lifeNtB*_11UnicastLink7walk_on .text.unlikely._RNvMs*_NtCs*_15wz_session_core9link_lifeNtB*_11UnicastLink7walk_on)
+    *(.text._RINvMNtCs*_15wz_session_core16transport_timersNtB*_15TransportTimers11next_due_ms*E* .text.unlikely._RINvMNtCs*_15wz_session_core16transport_timersNtB*_15TransportTimers11next_due_ms*E*)
+    *(.text._RINvMs*_NtNtCs*_15wz_runtime_coop5faces4waitNtB*_8IdleWait4wait*E* .text.unlikely._RINvMs*_NtNtCs*_15wz_runtime_coop5faces4waitNtB*_8IdleWait4wait*E*)
+    *(.text._RINvNtCs*_15wz_session_core10face_table9next_held*E* .text.unlikely._RINvNtCs*_15wz_session_core10face_table9next_held*E*)
+    *(.text._RINvXs*_NtNtCs*_12wz_capi_coop6engine6directINtB*_6LinkRx*ENtNtNtCs*_15wz_session_core9face_read4walk6FaceRx5serve*E* .text.unlikely._RINvXs*_NtNtCs*_12wz_capi_coop6engine6directINtB*_6LinkRx*ENtNtNtCs*_15wz_session_core9face_read4walk6FaceRx5serve*E*)
+    *(.text._RNCINvMNtNtCs*_15wz_session_core7bounded11placed_rowsINtB*_10PlacedRows*E7make_to*E0* .text.unlikely._RNCINvMNtNtCs*_15wz_session_core7bounded11placed_rowsINtB*_10PlacedRows*E7make_to*E0*)
+    *(.text._RNCINvMs*_NtCs*_15wz_session_core13app_transportNtB*_12AppTransport4with*E0* .text.unlikely._RNCINvMs*_NtCs*_15wz_session_core13app_transportNtB*_12AppTransport4with*E0*)
+    *(.text._RNvCs*_12wz_host_sync12monotonic_ns .text.unlikely._RNvCs*_12wz_host_sync12monotonic_ns)
+    *(.text._RNvMNtNtCs*_12wz_capi_coop6engine6pinnedINtB*_7Session*E19hand_lent_push_held* .text.unlikely._RNvMNtNtCs*_12wz_capi_coop6engine6pinnedINtB*_7Session*E19hand_lent_push_held*)
+    *(.text._RNvMNtNtNtCs*_12wz_capi_coop6engine8registry4setsNtB*_9SetSource5build .text.unlikely._RNvMNtNtNtCs*_12wz_capi_coop6engine8registry4setsNtB*_9SetSource5build)
+    *(.text._RNvMs*_NtCs*_15wz_session_core6chunksNtB*_9ChunkPool7take_at .text.unlikely._RNvMs*_NtCs*_15wz_session_core6chunksNtB*_9ChunkPool7take_at)
+    *(.text._RNvMs*_NtNtCs*_15wz_session_core4link7recordsINtB*_8TxRegion*E10lend_clear* .text.unlikely._RNvMs*_NtNtCs*_15wz_session_core4link7recordsINtB*_8TxRegion*E10lend_clear*)
+    *(.text._RNvMs*_NtNtCs*_15wz_session_core12transport_tx9ring_lendNtB*_8RingLend5count .text.unlikely._RNvMs*_NtNtCs*_15wz_session_core12transport_tx9ring_lendNtB*_8RingLend5count)
+    *(.text._RNvMs*_NtNtCs*_12wz_capi_pico6config7entriesNtB*_13ConfigEntries5write .text.unlikely._RNvMs*_NtNtCs*_12wz_capi_pico6config7entriesNtB*_13ConfigEntries5write)
+    *(.text._RNvMs*_NtCs*_15wz_session_core14session_tablesINtB*_13SessionTables*E13time_out_gets* .text.unlikely._RNvMs*_NtCs*_15wz_session_core14session_tablesINtB*_13SessionTables*E13time_out_gets*)
+    *(.text._RNvMs*_NtCs*_12wz_capi_coop6engineINtB*_7Session*E11declare_row* .text.unlikely._RNvMs*_NtCs*_12wz_capi_coop6engineINtB*_7Session*E11declare_row*)
+    *(.text._RNvMs*_NtCs*_12wz_capi_coop6engineINtB*_7Session*E13send_prepared* .text.unlikely._RNvMs*_NtCs*_12wz_capi_coop6engineINtB*_7Session*E13send_prepared*)
+    *(.text._RNvMs*_NtNtCs*_15wz_runtime_coop9transport5stateINtB*_14TransportState*E10open_group* .text.unlikely._RNvMs*_NtNtCs*_15wz_runtime_coop9transport5stateINtB*_14TransportState*E10open_group*)
+    *(.text._RNvMs*_NtCs*_12wz_capi_pico12process_poolNtB*_8Reserved6region .text.unlikely._RNvMs*_NtCs*_12wz_capi_pico12process_poolNtB*_8Reserved6region)
+    *(.text._RNvMs*_NtNtCs*_12wz_capi_coop6engine5reachINtB*_10EngineRows*E5claim* .text.unlikely._RNvMs*_NtNtCs*_12wz_capi_coop6engine5reachINtB*_10EngineRows*E5claim*)
+    *(.text._RNvMs*_NtCs*_15wz_session_core19session_fsm_unicastINtB*_25SessionFsmUnicastCompiled*E13process_event* .text.unlikely._RNvMs*_NtCs*_15wz_session_core19session_fsm_unicastINtB*_25SessionFsmUnicastCompiled*E13process_event*)
+    *(.text._RNvMs*_NtCs*_5alloc7raw_vecINtB*_6RawVec*E8grow_one* .text.unlikely._RNvMs*_NtCs*_5alloc7raw_vecINtB*_6RawVec*E8grow_one*)
+    *(.text._RNvMs*_NtNtCs*_12wz_capi_coop6engine6directINtB*_10DirectFace*E10begin_look* .text.unlikely._RNvMs*_NtNtCs*_12wz_capi_coop6engine6directINtB*_10DirectFace*E10begin_look*)
+    *(.text._RNvMs*_NtNtCs*_12wz_capi_coop6engine6directINtB*_10DirectFace*E9step_look* .text.unlikely._RNvMs*_NtNtCs*_12wz_capi_coop6engine6directINtB*_10DirectFace*E9step_look*)
+    *(.text._RNvMs*_NtNtCs*_12wz_capi_coop6engine6directINtB*_7Session*E10after_look* .text.unlikely._RNvMs*_NtNtCs*_12wz_capi_coop6engine6directINtB*_7Session*E10after_look*)
+    *(.text._RNvMs*_NtNtCs*_12wz_capi_coop6engine6directINtB*_7Session*E19reads_stop_for_room* .text.unlikely._RNvMs*_NtNtCs*_12wz_capi_coop6engine6directINtB*_7Session*E19reads_stop_for_room*)
+    *(.text._RNvMs*_NtNtCs*_12wz_capi_coop6engine6directINtB*_7Session*E4pump* .text.unlikely._RNvMs*_NtNtCs*_12wz_capi_coop6engine6directINtB*_7Session*E4pump*)
+    *(.text._RNvMs*_NtNtCs*_12wz_capi_coop6engine6directINtB*_7Session*E4walk* .text.unlikely._RNvMs*_NtNtCs*_12wz_capi_coop6engine6directINtB*_7Session*E4walk*)
+    *(.text._RNvMs*_NtCs*_17sce_forge_runtime6readerNtB*_9SceReader14read_vle_inner .text.unlikely._RNvMs*_NtCs*_17sce_forge_runtime6readerNtB*_9SceReader14read_vle_inner)
+    *(.text._RNvMs*_NtCs*_15wz_session_core10face_tableINtB*_9FaceTable*E3get* .text.unlikely._RNvMs*_NtCs*_15wz_session_core10face_tableINtB*_9FaceTable*E3get*)
+    *(.text._RNvNtCs*_12wz_capi_pico8endpoint16checked_endpoint .text.unlikely._RNvNtCs*_12wz_capi_pico8endpoint16checked_endpoint)
+    *(.text._RNvNtCs*_12wz_capi_coop5arena15first_admitting .text.unlikely._RNvNtCs*_12wz_capi_coop5arena15first_admitting)
+    *(.text._RNvNtCs*_12wz_capi_coop12program_port9transport .text.unlikely._RNvNtCs*_12wz_capi_coop12program_port9transport)
+    *(.text._RNvNtCs*_15wz_session_core14app_link_table16kind_for_locator .text.unlikely._RNvNtCs*_15wz_session_core14app_link_table16kind_for_locator)
+    *(.text._RNvNtCs*_9wz_codecs3vle15encode_zint_out .text.unlikely._RNvNtCs*_9wz_codecs3vle15encode_zint_out)
+    *(.text._RNvNtNtCs*_15wz_session_core7bounded11placed_rows9make_rows .text.unlikely._RNvNtNtCs*_15wz_session_core7bounded11placed_rows9make_rows)
+    *(.text._RNvXNtCs*_17wz_cdylib_runtime6c_heapNtB*_5CHeapNtNtNtCs*_4core5alloc6global11GlobalAlloc5alloc .text.unlikely._RNvXNtCs*_17wz_cdylib_runtime6c_heapNtB*_5CHeapNtNtNtCs*_4core5alloc6global11GlobalAlloc5alloc)
+    *(.text._RNvXNtNtCs*_15wz_session_core6tx_buf6encodeNCNvMs*_NtB*_15session_actionsINtB*_18SessionLinkActions*E12send_push_at0NtB*_9WireWrite10write_wire* .text.unlikely._RNvXNtNtCs*_15wz_session_core6tx_buf6encodeNCNvMs*_NtB*_15session_actionsINtB*_18SessionLinkActions*E12send_push_at0NtB*_9WireWrite10write_wire*)
+    *(.text._RNvXs*_NtNtCs*_12wz_capi_coop6engine10deliveriesNtB*_10DeliveriesNtNtCs*_15wz_session_core9callbacks16EngineDeliveries13delivers_here .text.unlikely._RNvXs*_NtNtCs*_12wz_capi_coop6engine10deliveriesNtB*_10DeliveriesNtNtCs*_15wz_session_core9callbacks16EngineDeliveries13delivers_here)
+    *(.text._RNvXs*_NtCs*_12wz_capi_coop6engineINtNtCs*_15wz_session_core13session_state12SessionState*EINtB*_6Timing*E13settle_ledger* .text.unlikely._RNvXs*_NtCs*_12wz_capi_coop6engineINtNtCs*_15wz_session_core13session_state12SessionState*EINtB*_6Timing*E13settle_ledger*)
+    *(.text._RNvXs*_NtCs*_12wz_capi_coop6engineINtB*_9CoreGuard*ENtNtNtCs*_4core3ops4drop4Drop4drop* .text.unlikely._RNvXs*_NtCs*_12wz_capi_coop6engineINtB*_9CoreGuard*ENtNtNtCs*_4core3ops4drop4Drop4drop*)
+    *(.text.z_closure_matching_status_loan .text.unlikely.z_closure_matching_status_loan)
+    *(.text.z_reply_err_payload .text.unlikely.z_reply_err_payload)
   }
 }
 INSERT BEFORE .text;

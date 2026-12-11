@@ -11426,7 +11426,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if owing.is_empty() {
             return waits;
         }
-        let now_ms = core.now_us() / 1000;
         let whole = slot.plan().whole();
         for at in owing.places() {
             let Some(face) = self.direct.get(at) else {
@@ -11437,7 +11436,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     return;
                 }
                 let reach = super::replay::Reach::Lent(actions);
-                if core.tell_owed(at, now_ms, &reach, whole).whole_refused {
+                if core.tell_owed(at, None, &reach, whole).whole_refused {
                     slot.note_refused_whole();
                 }
             });
@@ -13152,6 +13151,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         outcome
+    }
+
+    /// How many of the faces the take that read `reached` found up hold the link it found still,
+    /// and up still under the session's record of it, read under a take of the session: what tells
+    /// a face a publish's pass passed over at a place another sender held, or found no room on,
+    /// from one lost since (`Session::nodes_on_faces`). Taken with nothing of the session held.
+    #[cfg(all(feature = "publish-targets", wz_promises, wz_face_places))]
+    pub(super) fn faces_still_reached(&self, reached: &DroppedOn) -> usize {
+        let Some(core) = self.live() else {
+            return 0;
+        };
+        self.direct
+            .walked_at()
+            .filter(|(at, face)| {
+                face.reached_by(reached, *at)
+                    && core
+                        .0
+                        .faces
+                        .place(*at)
+                        .is_some_and(|place| place.face.facts(place.row).is_some())
+            })
+            .count()
     }
 
     /// One pass of the faces' legs of a publish that states an admission retry, whose take read

@@ -237,9 +237,10 @@ unsafe fn open_watcher(world: &World, streams: &Arc<Streams>) -> Node {
     streams.open_listening(world, &mut config())
 }
 
-/// A peer of `world` that dials the watcher and listens on `port` of the streams; it ends what
-/// it replays to the watcher with the end of its initial declarations, as every peer link is
-/// ended.
+/// A peer of `world` that dials the watcher and listens on `port` of the streams, so that it
+/// ends what it replays to the watcher with the end of its initial declarations: zenoh-pico's peer
+/// pushes nothing to its first transport, which a peer that only dials has
+/// (`InitialFinal::BESIDE_THE_FIRST_TRANSPORT`), and ends its push to any other peer so.
 unsafe fn open_declarer(world: &World, streams: &Arc<Streams>, port: u16) -> Node {
     let mut cfg = config();
     assert_eq!(

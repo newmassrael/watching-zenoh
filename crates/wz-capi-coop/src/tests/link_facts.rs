@@ -138,10 +138,12 @@ fn links_lost_count_each_link_that_came_up_and_went() {
 fn two_peers_read_their_link_synced_only_once_the_remotes_final_arrived() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let listener = listening(&sim, |config| config.initial_interest = false);
+        let listener = listening(&sim, |config| {
+            config.initial_final = crate::InitialFinal::NO_LINK;
+        });
         let peer = dialling(&sim, 0xc2, |config| {
             config.whatami = WhatAmI::Peer;
-            config.initial_interest = true;
+            config.initial_final = crate::InitialFinal::EVERY_PEER_LINK;
         });
         sim.turns_until("the listener to read the dialler's Final", || {
             synced(&listener)

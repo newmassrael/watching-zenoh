@@ -294,6 +294,11 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # an expired link go (`sources/session/session_fsm_unicast.scxml`): a transition and its
             # action in the generated module, none an item with a path of its own.
             "lease-expiry-close",
+            # `room-promises` lends a frame whose room its sender holds a promise of through the
+            # link's lend of promised room: a provided method of a trait in every build
+            # (`BoxedLinkDriver::tx_lend_promised`) and a field of a struct in every build
+            # (`BatchFor::promised`), none an item with a path of its own.
+            "room-promises",
             # `limits-zenoh` chooses the default a limit is compiled with (`caps_generated.rs`
             # `zenoh_or`, a `cfg!` in a const fn): an expression, no item with a path of its own.
             "limits-zenoh",
@@ -1171,6 +1176,14 @@ DEFERRED: dict[str, dict[str, str]] = {
         # (`ProcessRows::serialize_quota_bytes`): every path stays, as `Quota` and its error are
         # in every build.
         "serialize-quota": (
+            "@defer impl-method -- every public item it gates under a simple cfg is a METHOD, "
+            "a variant or a field, with no `module::name` path to import"
+        ),
+        # `publish-targets` addresses a publish to a set of nodes. What it gates in public is the
+        # field `PublishOptions::target_nodes`, the METHOD `PublishOptions::with_target_nodes` and
+        # the variant `PublishStatement::TargetNodes`: the set's type (`peer_target::TargetNodes`)
+        # and its reader `target_nodes()` are in every build, so every path stays.
+        "publish-targets": (
             "@defer impl-method -- every public item it gates under a simple cfg is a METHOD, "
             "a variant or a field, with no `module::name` path to import"
         ),

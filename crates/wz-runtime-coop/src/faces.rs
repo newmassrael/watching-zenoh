@@ -10928,8 +10928,8 @@ mod tests {
             faces.put_link(0, Link::Idle);
             set_life(&mut faces, standing_by());
             assert!(
-                matches!(read(&mut faces), (IdleWait::None, 0)),
-                "a face standing by reads no clock"
+                matches!(read(&mut faces), (IdleWait::Sleep(10_000), 0)),
+                "a face standing by sleeps the bound and reads no clock"
             );
         }
 
@@ -11866,8 +11866,8 @@ mod tests {
         assert!(!faces.ports_to_ask(), "nor counted to ask");
         assert_eq!(
             wait_of(&mut faces),
-            (false, true),
-            "no wait names it, and no look again is asked for it"
+            (false, false),
+            "no wait names it, and no look again is asked for it: the read sleeps its bound"
         );
 
         faces.links.hold_ports(false);
@@ -11890,11 +11890,12 @@ mod tests {
         assert!(!faces.links.ports_held, "nor is it kept");
     }
     /// A wake beside the links joins the wait they make, after them; a sleep to the next dial
-    /// becomes a wait on the wake for the same time; and where they make no wait, it makes none.
-    /// CONTROL: without it the same faces sleep. Turned red by a wake that is left out of a
-    /// sleep, which the program's word could then not end, or one that makes a wait of its own.
+    /// becomes a wait on the wake for the same time, and so does the sleep of a read the links give
+    /// nothing to wait for, for the read's whole bound. CONTROL: without it the same faces sleep.
+    /// Turned red by a wake that is left out of a sleep, which the program's word and the read
+    /// task's stop could then not end, or by a read with time left that makes no wait.
     #[test]
-    fn a_wake_beside_the_links_joins_their_wait_and_makes_none_of_its_own() {
+    fn a_wake_beside_the_links_joins_their_wait_and_ends_a_sleep() {
         let wake = LinkWait::input(WaitOn::Wake(5));
         let mut faces = supervisor(Link::Idle, 1);
         set_life(&mut faces, backing_off());
@@ -11917,13 +11918,14 @@ mod tests {
         #[cfg(feature = "listen")]
         {
             set_life(&mut faces, standing_by());
-            assert!(
-                matches!(
-                    faces.idle_wait(&(), 10_000, &mut || 0u64, [], Some(wake)),
-                    IdleWait::None
-                ),
-                "the wake made a wait of its own"
-            );
+            match faces.idle_wait(&(), 10_000, &mut || 0u64, [], Some(wake)) {
+                IdleWait::Input { on, us, .. } => {
+                    assert_eq!(on, [wake], "a face standing by waits on the wake alone");
+                    assert_eq!(us, 10_000, "for the read's whole bound");
+                    faces.waited(IdleWait::on(on, us));
+                }
+                _ => panic!("a read the links give nothing to wait for waits on the wake"),
+            }
         }
 
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");

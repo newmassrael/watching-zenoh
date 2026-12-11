@@ -62,6 +62,34 @@ pub fn decide(legs: &[LegRoom]) -> AllOrNone {
     }
 }
 
+/// What one pass of a write to a set of nodes found of the faces of the set ([`decide_set`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetVerdict {
+    /// Every face of the set promised room: each is sent its frames under its promise.
+    Commit,
+    /// A face had too little room: every promise is given back, and the faces are asked again
+    /// once there is room, within the write's wait.
+    Short,
+    /// A face of the set took no part (its link down, or its egress gate refusing the write), or
+    /// was not asked: nothing is sent, whatever room the others had.
+    Missing,
+}
+
+/// The verdict of a pass of a write to a set of nodes over `rooms`, each asked face's answer,
+/// `expected` the faces the take that judged the set found: committed only where every one of
+/// them was asked and promised room. A face that takes no part, or one fewer face asked than the
+/// take found, leaves the set short of a node for good, which no wait mends, so it is read before
+/// a face short of room.
+pub fn decide_set(rooms: &[LegRoom], expected: usize) -> SetVerdict {
+    if rooms.len() < expected || rooms.contains(&LegRoom::Absent) {
+        return SetVerdict::Missing;
+    }
+    if rooms.contains(&LegRoom::NoRoom) {
+        return SetVerdict::Short;
+    }
+    SetVerdict::Commit
+}
+
 /// Why the atomic form of a publish could not be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AtomicTxError {
@@ -105,6 +133,37 @@ pub const fn admit_by(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every face of the set promised room: committed; one fewer face asked than the take found,
+    /// or a face that takes no part, is missing whatever room the rest had, before a face short
+    /// of room is read; a face short of room alone is short; a set the take found no face for
+    /// commits with nothing to send. Turned red by a verdict that commits with a face missing
+    /// (`rooms.len() < expected` dropped), or reads a missing face as short, which would wait
+    /// for room a lost link never makes.
+    #[test]
+    fn a_set_commits_only_with_every_face_of_it_promising_room() {
+        use LegRoom::{Absent, Granted, NoRoom};
+        assert_eq!(decide_set(&[Granted, Granted], 2), SetVerdict::Commit);
+        assert_eq!(decide_set(&[Granted], 2), SetVerdict::Missing);
+        assert_eq!(decide_set(&[Granted, Absent], 2), SetVerdict::Missing);
+        assert_eq!(
+            decide_set(&[NoRoom, Absent], 2),
+            SetVerdict::Missing,
+            "a lost face is read before a short one"
+        );
+        assert_eq!(
+            decide_set(&[NoRoom], 2),
+            SetVerdict::Missing,
+            "a face not asked is missing though another is short"
+        );
+        assert_eq!(decide_set(&[Granted, NoRoom], 2), SetVerdict::Short);
+        assert_eq!(
+            decide_set(&[Granted, Granted, Granted], 2),
+            SetVerdict::Commit,
+            "a node reached by a face come up since"
+        );
+        assert_eq!(decide_set(&[], 0), SetVerdict::Commit);
+    }
 
     #[test]
     fn one_link_without_room_aborts_the_publish_whichever_it_is() {

@@ -223,7 +223,9 @@ pub(super) fn of_publish(opts: &PublishOptions<'_>) -> LinkRestriction {
 /// `publisher-admission-retry` is off), the all-or-none form where `refuses_atomic` says the
 /// session does not carry it out (a build or an arm that cannot, a session whose
 /// `multi-route-atomic-tx` is off or that joins a group), each asked only of a publish that
-/// states it, and a target node in a build without `publish-target`. The first statement refused, in
+/// states it, a target node in a build without `publish-target`, and a set of nodes in a build
+/// without `publish-targets`, whose options can hold one where another crate of the graph builds
+/// the session core's `publish-targets`. The first statement refused, in
 /// the order [`StatementNotHonoured::of_publish`] names them. A build that reads none of the
 /// statements refuses every statement by that order.
 pub(super) fn refused_of_publish(
@@ -259,6 +261,8 @@ pub(super) fn refused_of_publish(
         if opts.target_peer().is_some() {
             return Err(StatementNotHonoured::TargetPeer);
         }
+        #[cfg(not(feature = "publish-targets"))]
+        StatementNotHonoured::of_nodes(opts)?;
         Ok(())
     }
     #[cfg(not(any(

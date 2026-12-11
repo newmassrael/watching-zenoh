@@ -50,6 +50,7 @@
 "size_register_gate.py" = "5032"
 "test_legs.py" = "4988"
 "test_sets.py" = "4988"
+"text_faults.py" = "5405"
 "tokio_exit_ratchet.py" = "4974"
 "tokio_share_gate.py" = "4974"
 "tool_memory.py" = "5142"

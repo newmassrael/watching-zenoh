@@ -2020,7 +2020,7 @@ fn client_config() -> CoopConfig {
         node_clock: None,
         limits: wz_session_core::limits::SessionLimits::defaults(),
         process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
-        initial_interest: false,
+        initial_final: crate::InitialFinal::NO_LINK,
         reply_keys: Default::default(),
         wire_dialect: Default::default(),
         liveliness_to_self: None,
@@ -6857,6 +6857,15 @@ mod link_sets;
 // A publish to all of its faces or none, on a build that carries it out.
 #[cfg(wz_atomic_tx)]
 mod atomic_tx;
+// A publish to a set of nodes, over the listener's world.
+#[cfg(all(
+    feature = "publish-targets",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+mod put_targets;
 // The listener's tests run in the simulated world, every session handed to it or read on the
 // test's own thread.
 #[cfg(all(

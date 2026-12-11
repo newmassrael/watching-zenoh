@@ -1815,6 +1815,23 @@ abis = ["core", "pico"]
 implies = ["unstable-api"]
 help = "A write's own QoS, an attachment on a delete, one destination node and a send report, and a publisher declared for one node (the qos, destination, attachment and report members of the options of zext_put, zext_delete, zext_publisher_put and zext_publisher_delete, and the destination of zext_declare_publisher's, wz-own doors)."
 
+# One write to a set of nodes: sent to every node of the set or to none, judged once for the whole
+# write under the session's targeted-publication policy (a publisher's write by what it kept of its
+# session's policy as it was declared), and handed to the session's own subscribers once where the
+# set names the session's own node (the targets and target_count members of the options of
+# zext_put, zext_delete, zext_publisher_put and zext_publisher_delete). Off by default: upstream
+# addresses a write to localities, not to nodes (docs/design/zext-publication-options.md,
+# section 8).
+[[capability]]
+id = "publication-targets"
+kconfig = "WZ_CAP_PUBLICATION_TARGETS"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["publication-options"]
+help = "One write to a set of nodes, sent to all of them or to none, the session's own subscribers among them where the set names its own node (the targets and target_count members of the options of zext_put, zext_delete, zext_publisher_put and zext_publisher_delete, wz-own doors)."
+
 # A live publisher's settings, read back and changed for its next writes, and the encoding its
 # puts go with read as its parts (zext_publisher_get_settings, zext_publisher_set_settings,
 # zext_publisher_get_encoding). Off by default (docs/design/zext-publication-options.md,
