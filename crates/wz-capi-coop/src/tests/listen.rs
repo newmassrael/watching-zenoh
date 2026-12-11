@@ -1214,8 +1214,9 @@ fn under_every_face_a_listeners_put_held_on_one_face_reaches_no_face() {
 /// found every face free when it judged them is sent to both, and a face whose send place another
 /// sender takes after that judgement, before the put is sent there, is waited for and not dropped:
 /// no face is sent the put while another drops it. Another thread takes the place where the
-/// judgement ends (`Takes::judged_whole`) and holds it a while, so the send meets it held.
-/// CONTROL: that thread held the place. Turned red by a send after the judgement that tries a
+/// judgement ends (`Takes::judged_whole`) and holds it until the put's walk of the faces reached
+/// that face (`Takes::place_tries`), so the send meets it held. CONTROL: that thread held the
+/// place. Turned red by a send after the judgement that tries a
 /// face's place and drops the put on the held one (`Session::legs_unheld`). Run under each seed
 /// of `SEEDS`, every session handed to the world.
 #[cfg(all(debug_assertions, feature = "std", wz_face_places, wz_drops_whole))]
@@ -1250,9 +1251,14 @@ fn under_every_face_a_place_taken_after_the_judgement_is_waited_for() {
         let (answer, holder) = std::thread::scope(|scope| {
             let holder = scope.spawn(move || {
                 takes.recv().ok()?;
+                // Read while the put waits at its judgement's end for the place to be held, so the
+                // walk after it moves the count first at the held face, the first it walks.
+                let tried = session.takes.place_tries.load(Ordering::SeqCst);
                 session.holding_the_send_place_of(1, || {
                     let _ = held.send(());
-                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    while session.takes.place_tries.load(Ordering::SeqCst) == tried {
+                        std::thread::yield_now();
+                    }
                 })
             });
             let answer = session.publish_on_wire_all(
