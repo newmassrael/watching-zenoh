@@ -68,6 +68,8 @@ use wz_session_core::chain_staging::ChainStaging;
 use wz_session_core::due_word::DueLend;
 use wz_session_core::reassembly_dispatch::ChainPeers;
 use wz_session_core::row_link::RowGate;
+#[cfg(feature = "group")]
+use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::transport_refusal::{EndpointAt, EndpointRefusal, Refusal, TransportRefusal};
 
 /// The runtime of a link's session over the transport of `T`, read under the lock type of the
@@ -866,7 +868,9 @@ impl<T: TransportFaces> TransportState<T> {
     }
 
     /// Open the link of the group `plan` names, read once at the session's open
-    /// ([`Self::plan_group`]): no join reads the endpoint's text again.
+    /// ([`Self::plan_group`]): no join reads the endpoint's text again. The stack's refusal is
+    /// answered as the stack gave it, so the halves reach the join that holds them in the one
+    /// result the stack made them in.
     #[cfg(feature = "group")]
     // Out of line: the opening of the stack's sockets is the stack's, one body however the
     // session's join that asks for them is built.
@@ -874,12 +878,15 @@ impl<T: TransportFaces> TransportState<T> {
     pub fn open_group(
         &self,
         plan: &GroupPlan,
-    ) -> Result<GroupHalves<GroupTransportOf<T>>, Refusal> {
+    ) -> Result<GroupHalves<GroupTransportOf<T>>, LinkOpenError> {
         let endpoint = plan.locator.endpoint();
         // Over the stack its endpoint states, where the links hold more than one
         // (`link-settings`).
+        // A group's session answers a member inside the read that delivered the ask, and a read
+        // that held the transport its answer is sent on would refuse the answer: the stack joins a
+        // group with its two halves apart.
         #[cfg(feature = "link-settings")]
-        let joined = self.links.links().open_group_on(
+        return self.links.links().open_group_on(
             endpoint,
             &plan.locator,
             plan.options,
@@ -887,14 +894,9 @@ impl<T: TransportFaces> TransportState<T> {
                 .map_or(LinkCarrier::Config, |stated| stated.carrier),
         );
         #[cfg(not(feature = "link-settings"))]
-        let joined = self
-            .links
+        self.links
             .links()
-            .open_group(endpoint, &plan.locator, plan.options);
-        // A group's session answers a member inside the read that delivered the ask, and a read
-        // that held the transport its answer is sent on would refuse the answer: the stack joins a
-        // group with its two halves apart.
-        joined.map_err(Refusal::Link)
+            .open_group(endpoint, &plan.locator, plan.options)
     }
 
     /// End the chains the peer `peer` of a link that is lost has under way in the session's Router:
