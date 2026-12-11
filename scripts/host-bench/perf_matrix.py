@@ -100,12 +100,16 @@ committed rows.
         the record of arm X written to OUT: with WHY, not measured for that reason; without, built from
         the library and the headers WZ_PERF_EXTERNAL_LIB and WZ_PERF_EXTERNAL_INCLUDE name (its label,
         WZ_PERF_EXTERNAL_NAME, and the digests of both, kept in the run's local result file only)
+    perf_matrix.py heap-sites RUN PERF
+        the heap each role of the run RUN (made with --heap-sites) held as its role ended, summed by the functions
+        of its arm's library (in PERF, the arms' build directory: lib-W, lib-Wudp, lib-Wapp, lib-P) that obtained
+        it (`held_sites`, `site_of`): what a session keeps of the heap past its open, by name.
     perf_matrix.py run --bin-dir DIR --run DIR [--reps 3] [--sizes 8,64,1024] [--transports ...]
                        [--batching off,on] [--workloads rtt,thr] [--client-cpus CPUS] [--server-cpus CPUS]
                        [--pings 20000] [--warmup-ms 3000] [--window-s 5] [--timeout-ms 100]
                        [--reference-record FILE] [--external-record FILE] [--base-record FILE]
-                       [--trace-text DIR | --fault-trace DIR | --heap-shim FILE] [--arms ARM,...]
-                       [--run-text-record FILE]
+                       [--trace-text DIR | --fault-trace DIR | --heap-shim FILE [--heap-sites]]
+                       [--arms ARM,...] [--run-text-record FILE]
                        [--cells CELL,... | --only-debts RESULT] [--sequential]
         the matrix; DIR (--bin-dir) holds perf_probe_P, perf_probe_W, perf_probe_Wapp and perf_probe_Wudp, and perf_probe_X
         when the external record says arm X was built. With --base-record FILE (the reference.json of the build
@@ -124,7 +128,8 @@ committed rows.
         preloaded, and each cell carries the heap blocks each side obtained per message of its role's window
         (`heap_figures`), the same count for every arm since it stands in front of the C library's allocator that
         both libraries use; the shim's own cost moves the timed figures, so its record says so (`heap_count`) and the
-        gate refuses it as it refuses a traced run.
+        gate refuses it as it refuses a traced run. With --heap-sites the shim writes beside each probe's output
+        where each of its blocks of 1 KiB or more came from (`probe_env`, HEAP_SITES_FILE), which heap-sites reads.
         --run-text-record puts what laid arm W out (`lay-out`'s run-text.json) in the run's record (`run_text`). The cells are the
         product of the four axes unless a selection narrows them: --cells the cells named, each
         <transport>/<off|on>/<workload>/<size> (tcp/on/thr/64), one outside the axes refused (exit 64); --only-debts
@@ -292,6 +297,7 @@ ratio first (decision D10).
 from __future__ import annotations
 
 import argparse
+import bisect
 import contextlib
 import hashlib
 import inspect
@@ -594,6 +600,69 @@ def heap_figures(client: dict | None, server: dict | None) -> dict:
     if len(figures) == 2:
         figures["heap_blocks_per_msg"] = figures["heap_blocks_per_msg_client"] + figures["heap_blocks_per_msg_server"]
     return figures
+
+
+#: The file the heap shim writes the sites of a probe's blocks to beside its output (--heap-sites), and the words
+#: of the objects whose code it names them by: the arms' libraries (heap_peak.c, HEAP_SITES_OBJECTS).
+SITES_SUFFIX = ".sites"
+SITES_OBJECTS = ":".join(SMAPS_ARM_LIBRARIES)
+#: How a probe's sites file is named (`probe_env`): its cell's tag (`Matrix.cell`) and its role.
+SITES_NAME = re.compile(r"r\d+-(?P<arm>[^-.]+)-(?P<transport>[^-.]+)-[bn]-[^-.]+-\d+(?:-paced\d+)?\.(?P<role>[a-z]+)"
+                        + re.escape(SITES_SUFFIX))
+#: The frames of a block's site that are the allocator's and the collections' own code, which every block passes
+#: through, so the site is named by the frames after them (`site_of`).
+SITE_PLUMBING = ("alloc::", "__rust_", "__rdl_", "__rg_", "core::ptr::", "hashbrown::")
+#: The frames of a site's name past its plumbing.
+SITE_DEPTH = 3
+
+
+def held_sites(text: str) -> list[tuple[int, list[int]]] | None:
+    """The blocks a role held where its probe marked its end (perf_probe.c, `heap_mark`), as (bytes, frames) from
+    what the heap shim wrote (heap_peak.c, HEAP_SITES_FILE): each block obtained and not given back before the
+    first mark; None when no mark was written (the role did not end, or the run asked for no sites). A line cut short
+    by a process stopped as it wrote is not read."""
+    live: dict[int, tuple[int, list[int]]] = {}
+    for line in text.splitlines():
+        words = line.split()
+        try:
+            if words == ["m"]:
+                return list(live.values())
+            if words[:1] == ["a"] and len(words) in (3, 4):
+                live[int(words[1], 16)] = (int(words[2]), [int(f, 16) for f in words[3].split(",")]
+                                           if len(words) == 4 else [])
+            elif words[:1] == ["f"] and len(words) == 2:
+                live.pop(int(words[1], 16), None)
+        except ValueError:
+            continue
+    return None
+
+
+def site_of(frames: list[int], symbols: list[tuple[int, int, str]]) -> str:
+    """What a block's `frames` (offsets in its object) name, by `symbols` (address, size, demangled name, sorted by
+    address): the first SITE_DEPTH functions past the allocator's plumbing (SITE_PLUMBING), innermost first, `<`
+    between; the plumbing itself where no frame lies past it; `unnamed` where no frame lies in a function."""
+    starts = [address for address, _, _ in symbols]
+    named = []
+    for frame in frames:
+        at = bisect.bisect_right(starts, frame) - 1
+        if at >= 0 and frame < symbols[at][0] + symbols[at][1]:
+            named.append(symbols[at][2])
+    owners = [name for name in named if not name.startswith(SITE_PLUMBING) and "CHeap" not in name]
+    shown = (owners or named)[:SITE_DEPTH]
+    return " < ".join(name[:160] for name in shown) if shown else "unnamed"
+
+
+def sites_report(blocks: list[tuple[int, list[int]]],
+                 symbols: list[tuple[int, int, str]]) -> list[tuple[str, int, int]]:
+    """The blocks a role held (`held_sites`) summed by their site (`site_of`), as (site, bytes, blocks), the most
+    bytes first."""
+    ordered = sorted(symbols)
+    by_site: dict[str, list[int]] = {}
+    for size, frames in blocks:
+        held = by_site.setdefault(site_of(frames, ordered), [0, 0])
+        held[0] += size
+        held[1] += 1
+    return sorted(((site, held[0], held[1]) for site, held in by_site.items()), key=lambda row: (-row[1], row[0]))
 
 
 def smaps_class(name: str) -> str:
@@ -1247,11 +1316,15 @@ def under_tracer(args: argparse.Namespace) -> bool:
 
 def probe_env(args: argparse.Namespace, run: pathlib.Path, tag: str, role: str) -> dict[str, str]:
     """What a probe's environment adds to the runner's: the heap shim preloaded, and the file it counts in beside
-    the probe's output, when the run asks (--heap-shim); nothing otherwise. Each process the preload reaches makes
+    the probe's output, when the run asks (--heap-shim), and with --heap-sites the file it writes the sites of the
+    blocks to and the arms' libraries it names them in; nothing otherwise. Each process the preload reaches makes
     that file afresh as it starts (heap_peak.c), so the last, the probe after taskset and stdbuf, keeps it."""
     if not args.heap_shim:
         return {}
-    return {"LD_PRELOAD": args.heap_shim, "HEAP_PEAK_FILE": str(run / f"{tag}.{role}.heap")}
+    env = {"LD_PRELOAD": args.heap_shim, "HEAP_PEAK_FILE": str(run / f"{tag}.{role}.heap")}
+    if args.heap_sites:
+        env.update(HEAP_SITES_FILE=str(run / f"{tag}.{role}{SITES_SUFFIX}"), HEAP_SITES_OBJECTS=SITES_OBJECTS)
+    return env
 
 
 def traced_record(record: dict) -> bool:
@@ -1818,6 +1891,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         # Absolute: the preload is read by each probe, which starts in no directory of this runner's choosing.
         args.heap_shim = os.path.abspath(args.heap_shim)
         record["heap_count"] = True
+        record["heap_sites"] = bool(args.heap_sites)
+    elif args.heap_sites:
+        print("perf-matrix: --heap-sites without --heap-shim refused: the shim writes the sites", flush=True)
+        return 64
     print(f"perf-matrix: layout {layout.said()}", flush=True)
     layout.pin_harness()
     if not under_tracer(args):
@@ -4464,12 +4541,44 @@ def cmd_selftest() -> int:
            and traced_record({"heap_count": True})
            and not traced_record({})
            and not traced_record({"text_trace": False, "fault_trace": False, "heap_count": False}))
-    shimmed = argparse.Namespace(heap_shim="/b/heap_peak.so")
+    shimmed = argparse.Namespace(heap_shim="/b/heap_peak.so", heap_sites=False)
     expect("a probe of a run with the heap shim preloads it and counts beside its output, and one without adds "
            "nothing",
            probe_env(shimmed, pathlib.Path("/r"), "r1-W-tcp", "ping")
            == {"LD_PRELOAD": "/b/heap_peak.so", "HEAP_PEAK_FILE": "/r/r1-W-tcp.ping.heap"}
-           and probe_env(argparse.Namespace(heap_shim=""), pathlib.Path("/r"), "r1-W-tcp", "ping") == {})
+           and probe_env(argparse.Namespace(heap_shim="", heap_sites=False), pathlib.Path("/r"), "r1-W-tcp", "ping")
+           == {})
+    expect("a probe of a run that asks for the sites writes them beside its output, named in the arms' libraries",
+           probe_env(argparse.Namespace(heap_shim="/b/heap_peak.so", heap_sites=True), pathlib.Path("/r"),
+                     "r1-W-tcp-n-rtt-8", "ping")
+           == {"LD_PRELOAD": "/b/heap_peak.so", "HEAP_PEAK_FILE": "/r/r1-W-tcp-n-rtt-8.ping.heap",
+               "HEAP_SITES_FILE": "/r/r1-W-tcp-n-rtt-8.ping.sites",
+               "HEAP_SITES_OBJECTS": "libwz_capi_pico:libzenohpico"}
+           and SITES_NAME.fullmatch("r1-W-tcp-n-rtt-8.ping.sites")["transport"] == "tcp"
+           and SITES_NAME.fullmatch("r2-P-multicast-b-thr-64-paced100.sub.sites")["arm"] == "P"
+           and SITES_NAME.fullmatch("r1-W-tcp-n-rtt-8.ping.heap") is None)
+    sites_text = ("a 1000 4096 40,210,300\n"
+                  "a 2000 2048 40,300\n"
+                  "a 3000 1024 \n"
+                  "f 2000\n"
+                  "a 4000 8192 40,210,300\n"
+                  "a 50\n"
+                  "m\n"
+                  "a 5000 9999 40\n")
+    held = held_sites(sites_text)
+    expect("the blocks a role held at its mark are those obtained and not given back before it, a cut line unread",
+           held is not None
+           and sorted(held) == [(1024, []), (4096, [0x40, 0x210, 0x300]), (8192, [0x40, 0x210, 0x300])]
+           and held_sites("a 1000 4096 40\n") is None)
+    site_symbols = [(0x30, 0x20, "<wz_cdylib_runtime::c_heap::CHeap as core::alloc::global::GlobalAlloc>::alloc"),
+                    (0x200, 0x20, "wz_session_core::table::Rows::open"), (0x2f0, 0x20, "z_open")]
+    expect("a site is named past the allocator's own frames, innermost first, and a frame in no function is left out",
+           site_of([0x40, 0x210, 0x300], site_symbols) == "wz_session_core::table::Rows::open < z_open"
+           and site_of([0x40], site_symbols).endswith("::alloc") and site_of([0x500], site_symbols) == "unnamed"
+           and site_of([], site_symbols) == "unnamed")
+    expect("the blocks a role held are summed by site, the most bytes first",
+           sites_report(held or [], list(reversed(site_symbols)))
+           == [("wz_session_core::table::Rows::open < z_open", 12288, 2), ("unnamed", 1024, 1)])
     expect("the reliable streams are transports of the matrix, and the drain outlasts the datagrams' wait",
            set(STREAM_TRANSPORTS) <= set(TRANSPORTS) and "multicast" not in STREAM_TRANSPORTS
            and "udp" not in STREAM_TRANSPORTS and DRAIN_S > MARK_WAIT_S > 0)
@@ -5795,6 +5904,57 @@ def lost_value(call) -> bool:
     return False
 
 
+#: How many sites of each role `heap-sites` prints, the most bytes first.
+SITES_SHOWN = 12
+
+
+def site_library(perf: pathlib.Path, arm: str, transport: str) -> pathlib.Path | None:
+    """The library a probe of arm `arm` on `transport` loaded, in the arms' build directory `perf` (its `lib-<arm>`,
+    named as `binary_name` names the probe); None where none is there."""
+    probe = binary_name(arm, transport, {}) or ""
+    found = sorted(path for path in (perf / f"lib-{probe.removeprefix('perf_probe_')}").glob("lib*.so*")
+                   if path.name.startswith(SMAPS_ARM_LIBRARIES))
+    return found[0] if found else None
+
+
+def cmd_heap_sites(run: pathlib.Path, perf: pathlib.Path) -> int:
+    """The heap each role of a run made with --heap-sites held as it ended, by where its blocks were obtained
+    (`held_sites`, `sites_report`), each named in the library of its arm in `perf` (`site_library`): exit 0 when
+    read, 2 when a library's symbols did not read, 3 when the run holds no sites."""
+    files = sorted(run.glob(f"*{SITES_SUFFIX}"))
+    if not files:
+        print(f"perf-matrix: heap-sites NOT-MEASURED, {run} holds no {SITES_SUFFIX} file (a run with --heap-sites "
+              "writes them)", flush=True)
+        return 3
+    symbols_of: dict[pathlib.Path, list[tuple[int, int, str]]] = {}
+    for path in files:
+        named = SITES_NAME.fullmatch(path.name)
+        if named is None:
+            continue
+        blocks = held_sites(path.read_text(encoding="ascii", errors="replace"))
+        if blocks is None:
+            print(f"heap-sites {path.name}: no mark, so its role did not end", flush=True)
+            continue
+        library = site_library(perf, named["arm"], named["transport"])
+        if library is None:
+            print(f"heap-sites {path.name}: no library of arm {named['arm']} under {perf}", flush=True)
+            continue
+        if library not in symbols_of:
+            try:
+                listing = subprocess.run(["nm", "--defined-only", "-S", "-C", str(library)], capture_output=True,
+                                         text=True, check=True).stdout
+            except (OSError, subprocess.CalledProcessError) as why:
+                print(f"perf-matrix: heap-sites refused, the symbols of {library} did not read: {why}", flush=True)
+                return 2
+            symbols_of[library] = run_text.text_symbols(listing)
+        rows = sites_report(blocks, symbols_of[library])
+        print(f"heap-sites {path.name.removesuffix(SITES_SUFFIX)}: {sum(row[1] for row in rows)} byte(s) in "
+              f"{sum(row[2] for row in rows)} block(s) held as the role ended, named in {library.name}", flush=True)
+        for site, size, count in rows[:SITES_SHOWN]:
+            print(f"heap-sites   {size} B in {count} block(s): {site}", flush=True)
+    return 0
+
+
 def main(argv: list[str]) -> int:
     if argv[1:] == ["--selftest"]:
         return cmd_selftest()
@@ -5822,6 +5982,8 @@ def main(argv: list[str]) -> int:
         return cmd_lengths(pathlib.Path(argv[2]), pathlib.Path(argv[3]))
     if len(argv) == 3 and argv[1] == "phases":
         return cmd_phases(pathlib.Path(argv[2]))
+    if len(argv) == 4 and argv[1] == "heap-sites":
+        return cmd_heap_sites(pathlib.Path(argv[2]), pathlib.Path(argv[3]))
     if len(argv) == 3 and argv[1] == "windows-counts":
         return cmd_windows_counts(pathlib.Path(argv[2]))
     if len(argv) == 3 and argv[1] == "pico-sys-include":
@@ -5907,6 +6069,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--trace-text", default="")
     parser.add_argument("--fault-trace", default="")
     parser.add_argument("--heap-shim", default="")
+    parser.add_argument("--heap-sites", action="store_true")
     parser.add_argument("--arms", default="")
     parser.add_argument("--run-text-record", default="")
     narrowed = parser.add_mutually_exclusive_group()

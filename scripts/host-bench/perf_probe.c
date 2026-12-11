@@ -159,7 +159,9 @@
 //
 // ping's messages are its round trips warm-up included (all_round_trips), pong's the pings it answered (and
 // only when the stop ended it), pub's its puts and sub's the samples of its window. Without the shim it prints
-// nothing.
+// nothing. Where the shim writes the blocks' sites too (HEAP_SITES_FILE, perf_matrix.py run --heap-sites), a
+// role that ran writes the line `m` to that file before the smaps lines are read and the session is closed,
+// so the blocks obtained and not given back before it are what the session held as the role ended.
 //
 // Exit status: 0 when the role ran, 1 when the session or an entity could not be made, 2 for a usage error or
 // an option the build does not have.
@@ -366,6 +368,8 @@ static void print_usage(void) {
 // No heap shim is preloaded on Windows: no role counts its blocks.
 static void heap_watch(void) {}
 
+static void heap_mark(void) {}
+
 static uint64_t heap_blocks(void) { return 0; }
 
 static void print_heap(uint64_t blocks0, uint64_t blocks1, uint64_t messages) {
@@ -430,10 +434,14 @@ static void print_usage(void) {
 // The heap shim's figures (heap_peak.c), mapped shared from the file HEAP_PEAK_FILE names: the peak, then the
 // blocks the program obtained since it started. NULL where no shim counts.
 static const _Atomic int64_t *heap_figures = NULL;
+// The shim's record of the blocks' sites, opened to append the mark; -1 where none is written.
+static int heap_sites = -1;
 
 // Map the shim's figures once, before a role's window, so the role reads its blocks at each end of it. The
 // shim made the file before main ran, as the program started.
 static void heap_watch(void) {
+    const char *sites = getenv("HEAP_SITES_FILE");
+    if (sites != NULL && *sites != '\0') heap_sites = open(sites, O_WRONLY | O_APPEND | O_CLOEXEC);
     const char *path = getenv("HEAP_PEAK_FILE");
     if (path == NULL || *path == '\0') return;
     const int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -441,6 +449,11 @@ static void heap_watch(void) {
     void *page = mmap(NULL, 2 * sizeof(int64_t), PROT_READ, MAP_SHARED, fd, 0);
     close(fd);
     if (page != MAP_FAILED) heap_figures = page;
+}
+
+// Where the role ended, among the sites of the blocks (`heap_watch`).
+static void heap_mark(void) {
+    if (heap_sites >= 0) (void)!write(heap_sites, "m\n", 2);
 }
 
 // The blocks the program obtained so far, 0 where no shim counts.
@@ -1740,6 +1753,7 @@ int main(int argc, char **argv) {
     heap_watch();
     int rc = ping ? run_ping(loaned, &o) : pong ? run_pong(loaned, &o) : pub ? run_pub(loaned, &o) : run_sub(loaned, &o);
     trace("role done");
+    heap_mark();
 #ifndef _WIN32
     print_smaps();
 #endif
