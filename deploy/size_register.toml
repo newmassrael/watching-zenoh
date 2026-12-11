@@ -1428,22 +1428,8 @@ owner = "sized-1210"
 estimate = [1100, 2500]
 
 [[step]]
-id = "GK1"
-title = "a group's row told and sent through the face's one walk"
-design = "docs/size/steps/group-face-kind.md"
-section = "7"
-status = "branch"
-branch = "group1-1212"
-families = ["multicast"]
-cases = ["pico-api-coop-nostd"]
-owner = "group1-1212"
-estimate = [300, 1000]
-after = ["GK2"]
-deletes = ["lend_group", "GroupPlaces"]
-
-[[step]]
 id = "GK4"
-title = "a member's query and Interest answered through the face's records"
+title = "a member's owed answer the face records' owed answer, after S1R-4"
 design = "docs/size/steps/group-face-kind.md"
 section = "7"
 status = "branch"
@@ -1451,12 +1437,13 @@ branch = "group1-1212"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "group1-1212"
-estimate = [1500, 2500]
-deletes = ["RowReplies", "StageReplies", "GroupNotes", "GroupRecords", "DirectSink::answer_member"]
+estimate = [500, 1200]
+after = ["GKN-1"]
+deletes = ["RowReplies", "StageReplies"]
 
 [[step]]
 id = "GK2"
-title = "a group's look and step the Group arm of the row's one turn"
+title = "a group's look, step and telling the Group arm of S1R-4's row turn"
 design = "docs/size/steps/group-face-kind.md"
 section = "7"
 status = "branch"
@@ -1464,13 +1451,13 @@ branch = "group1-1212"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "group1-1212"
-estimate = [1700, 2500]
+estimate = [2000, 3000]
 after = ["GK3"]
-deletes = ["Session::group_row_turn", "lead_group_row", "Session::group_look", "Session::step_group", "Session::group_step", "LinkRx::leave_group"]
+deletes = ["Session::group_row_turn", "lead_group_row", "Session::group_look", "Session::step_group", "Session::group_step", "LinkRx::leave_group", "lend_group", "GroupPlaces"]
 
 [[step]]
 id = "GK3"
-title = "a group's join and rejoin the row's placing at its due"
+title = "the facts of a group's join written where they lie in its row"
 design = "docs/size/steps/group-face-kind.md"
 section = "7"
 status = "branch"
@@ -1478,34 +1465,34 @@ branch = "group1-1212"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "group1-1212"
-estimate = [2500, 4000]
+estimate = [800, 1500]
 after = ["GK4"]
-deletes = ["GroupFaces::join_group", "GroupRow::place", "build_answered_join", "first_group_steps"]
+deletes = ["build_answered_join", "first_group_steps"]
 
 [[step]]
 id = "GKN-1"
-title = "a group's open one placing, the stack's join of the sockets apart"
+title = "a group's open read against zenoh-pico's by line: one selector, no copies"
 design = "docs/size/steps/group-face-kind.md"
-section = "6.1"
-status = "not-started"
+section = "6.2"
+status = "branch"
+branch = "group1-1212"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
-owner = "size"
-estimate = [2500, 3600]
-after = ["GK3"]
-deletes = ["TransportState::open_group"]
+owner = "group1-1212"
+estimate = [800, 1500]
+after = ["GKN-2"]
 
 [[step]]
 id = "GKN-2"
-title = "the group step read against zenoh-pico's receive and lease"
+title = "the group step read against zenoh-pico's receive and lease by line"
 design = "docs/size/steps/group-face-kind.md"
-section = "6.1"
-status = "not-started"
+section = "6.2"
+status = "branch"
+branch = "group1-1212"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
-owner = "size"
-estimate = [2500, 4000]
-after = ["GK3"]
+owner = "group1-1212"
+estimate = [1600, 2100]
 
 [[step]]
 id = "GKN-3"

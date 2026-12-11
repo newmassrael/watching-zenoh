@@ -171,15 +171,37 @@ choreography that repeats the link's turn and the parts moved by value:
 the row turn's `Group` arm and the placing in place add back the behaviour they hold. The
 figures first written here (image -18,000, job 30,000) had no such basis and are withdrawn.
 
-| measure | base (`d18e3baac2`) | target at the tip |
+| measure | base (`d18e3baac2`) | target at the branch's tip |
 |---|---:|---:|
-| `pico-api-coop-nostd` image (size verdict `api`) | base | at most base - 6,000 (estimate -6,000 to -10,000) |
-| `pico-default` image (`pdef`) | base | at most base - 6,000 (estimate -6,000 to -10,000) |
-| `pico-client-coop-nostd` image (`nostd`) | base | at most base (builds no group) |
+| `pico-api-coop-nostd` image (size verdict `api`) | base | at most base - 5,500 (estimate -5,700 to -9,300, the sum of section 7) |
+| `pico-default` image (`pdef`) | base | at most base - 5,500 (estimate -5,700 to -9,300) |
+| `pico-client-coop-nostd` image (`nostd`) | base | at most base (builds no group: 307 B of group symbols, no `GroupStep`) |
+| MCU multicast image `deploy/mcu-multicast-e2e`, `thumbv7m-none-eabi` and `thumbv7em-none-eabihf` | base | text at most base, data + bss at most base, on both |
+| MCU two-session image `mcu-freertos-two-session` (`stack_frame_gate.py` key `frt2`) | 6,080 | static chain at most base |
 | `multicast` job, twin | 38,617 | at most 35,000 (zenoh-pico 10,601) |
 | `session` job, twin | 221,200 | at most 221,200 |
 | `engine.rs`, `engine/direct.rs`, `engine/group.rs` lines | 28,202, 15,166, 6,827 | each fewer |
 | receive Ir of a member's Frame, put Ir on a group | pc5 at base | not above base |
+
+Every tip reported, not only the last, holds the rows of the three images and the two MCU images
+at or below base: a step that moves bytes from one image to another is not reported.
+
+`GroupStep` is the session core's, linked by the MCU images through `wz-session-lwip`'s
+`multicast_drive` and `wz_session_mcu::group_drive::MulticastPump`, so a change to it is judged on
+them as well. No Zephyr image builds a group (`deploy/zephyr-admin-node` enables neither `group`
+nor `transport-multicast`, and the one run of `deploy/upstream_parity.json` is the unicast W1),
+so the MCU judgement is read on the two images Layer Q builds, by the coordinator, at base and tip:
+
+- `deploy/mcu-multicast-e2e` (Layer Q.5, `scripts/run-ci.sh` @ `# ── Q.5`), for each of the two
+  triples: `WZ_LWIP_PORT=<the cross-test port> cargo build --release --manifest-path
+  deploy/mcu-multicast-e2e/Cargo.toml --target <triple> --bin mcu-multicast-e2e`, then
+  `bash scripts/check-footprint.sh <triple> multicast-e2e` (text, data, bss);
+- `mcu-freertos-two-session` (Layer Q.frt2): `WZ_FREERTOS_CONFIG=@deploy/mcu-freertos-demo
+  WZ_LWIP_PORT=crates/lwip-sys/port/cross-test-mcast
+  CARGO_TARGET_DIR=<artifacts>/deploy/mcu-freertos-demo/target-two-session cargo build --release
+  --manifest-path deploy/mcu-freertos-demo/Cargo.toml --target thumbv7m-none-eabi --features
+  two-session --bin mcu-freertos-two-session`, then `python3 scripts/lib/stack_frame_gate.py
+  --check frt2` (the static chain from `wz_task`).
 
 The Ir commands for the coordinator on pc5, base and tip:
 `PICO_CMP_TRANSPORT=multicast bash scripts/pico-compare.sh subprofile` (receive) and
@@ -220,24 +242,107 @@ the branch's tip, by the explain, before any step is filed for them.
 The scouting port over a group (`scout_port::open<LookMembers>` 2,091 and its family) is the
 `scouting` family's and not this job's.
 
+### 6.2 The two structural steps first, read against zenoh-pico by line
+
+The coordinator's order (2026-12-12): the larger structural gap first, GKN-2 then GKN-1, each read
+against zenoh-pico's functions by line, with target bytes and the bodies that go; the three GK steps
+after S1R-4. The figures are the explain's attribution of each body's bytes to the source line they
+came from (`d18e3baac2`, case `api`), summed by function; zenoh-pico's are the reference build's
+(`vendor/zenoh-pico` at its pin) by the same attribution.
+
+#### GKN-2, the receive walk and the lease
+
+zenoh-pico 4,971 B: `_z_multicast_handle_transport_message` 3,043 (`src/transport/multicast/rx.c`:
+the fragment arm, lines 233-362, 760; the JOIN arm, 371-459, 702; `_z_find_peer_entry` and what is
+inlined above line 177, 469; the switch, 468-546, 424; the frame arm, 179-231, 298; the transport
+header's inlines 323) and `lease.c` 1,928 (`_zp_multicast_lease_task_fn` 665,
+`_zp_multicast_keep_alive_task_fn` 365, `_zp_multicast_failed_result` 285,
+`_zp_multicast_send_join` 276, `_zp_multicast_send_join_task_fn` 245,
+`_zp_multicast_send_keep_alive` 92).
+
+wz 9,043 B in `GroupStep::read_one` 6,009, `::begin` 2,359, `::settle` 675 (8,804 attributed), and
+`MemberRejoin::let_go_every` 968 beside them, by the same parts:
+
+| part | zenoh-pico | wz (functions, bytes inlined into the three bodies) | wz |
+|---|---:|---|---:|
+| fragment | 760 | `face_rejoin` (`RejoinPair::fragment` 581, `member_row` 128, `clear` 67, ...), `chain_staging` 456 (`claim` 191, `append_fitted` 76, `release` 50, `keep` 46), `stage_member_fragment` 128, `sweep_reassembling` 117, `MemberChains::rejoin` 319 | about 2,000 |
+| JOIN and the peer entry | 1,171 | `group_control` 690, `join_decode` 335, `multicast_peer_lost::from_wire` 239, `multicast_peer_rows` 168, `peer_zid_by_src` 114, `ingest_join` 97, `multicast_join` 88, `admit_member_head` 84 | about 1,800 |
+| frame and the switch | 1,045 | `unit_walk` 384, `walk_kept` 215, `multicast_rx` without a line 211, `peer_rx` 126, `sn` 125, `member_sender` 99 | about 1,160 |
+| lease, beacon, lifecycle | 1,928 + `read.c` 684 | `group_step` 891, `session_duties` 352, `duty_outbox` 161, `leave` 159, `runtime_cell` 174, `due_word` 145, `sweep_one` 130, `with_member` 111, the posix group's `stop` 100, `member_closed` 81, `let_go` 75 | about 2,400 |
+| the members let go at once | none (the peer list freed whole) | `MemberRejoin::let_go_every` | 968 |
+
+What the line reading finds is not a second walk but the same bodies compiled more than once, and
+one loop the compiler unrolled. Three changes, one commit each:
+
+| item | change | what goes | target (`api`, `pdef`) |
+|---|---|---|---:|
+| R1 | the members' rows walked as data in `MemberRejoin::let_go_every`, as `init_in` already writes them (`crate::bounded::room`), so the 32 rows are one loop and not 64 calls laid out | the unrolled body of `let_go_every` (968 to about 80) | -850 to -900 |
+| R2 | one fragment body for a link's face and a group's member: `RejoinPair::fragment` out of line where the group is built (`cfg_attr(feature = "session-multicast", inline(never))`), so `FaceRejoin::fragment` and `MemberRejoin::fragment` call the one `<2, 4096, LentStaging>` body; a build without groups keeps it inlined in its one caller | the copy of the fragment arm and its `chain_staging` calls inlined into `GroupStep::read_one` (one of the two copies, today in `read_one` and in `drive::fragment_in_face`) | -450 to -700 |
+| R3 | the group's lifecycle duties one body each: `MulticastDispatcher::session_duties` and `PeerSlot::leave` out of line, as `sweep_one` and the member lookup already are | the copies inlined into `GroupStep::begin` (stop, link lost), `build_answered_join` (create, link ready) and the eviction paths | -300 to -500 |
+
+GKN-2 target: `api` and `pdef` each -1,600 to -2,100, `GroupStep`'s three bodies with
+`let_go_every` from 10,011 to at most 8,400; `nostd` unchanged (it builds neither `MemberRejoin`
+nor `session-multicast`, so R2's attribute is off there and R1, R3 are not in it); the MCU images
+down by R1 and R3 for their own member count, and R2 neither way where the image has no unicast
+face (one caller, one copy). The fragment and the lifecycle are off the hot path of a put and of a
+member's Frame, so neither Ir moves; a fragment pays one call.
+
+What stays above zenoh-pico after GKN-2, about 3,400 B, is capability and not a copy: zenoh's JOIN
+rule beside zenoh-pico's (the `GroupJoinRule::Zenoh` arms, `peer_zid_by_src`, `judge_rejoin`,
+`turn_away_at_capacity`, about 400 B; both presets reach the engine, `wz-open-plan`'s
+`zenoh_group_profile` and the pico door), a member's QoS seeds and patch level read off its JOIN,
+a member's arrival and departure told with its reason (`from_wire`), the session's one due word
+(`due_word`, `runtime_cell`), the chains' deadlines judged at the lease sweep, and the member's
+declarations retracted by its row (`multicast_member_scope`).
+
+#### GKN-1, the open
+
+zenoh-pico 3,370 B: `_z_listen_udp_multicast` 1,454, `_z_multicast_transport_create` 593
+(`transport.c` L31), `_z_open_udp_multicast` 575, `_z_multicast_open_peer` 438 (L116),
+`__get_ip_from_iface` 310 (`udp_multicast_posix.c`).
+
+wz `TransportState::open_group` 6,695 B (one symbol; the posix stack inlined into it): `state.rs`'s
+own `open_group` 886; `wz-runtime-posix` `multicast.rs` about 3,800 (`split_receive` 364,
+`lay_link_told` 300, `joined_on` 298, `join_groups` 281, `sent_from` 278, `laid` 247,
+`resolve` 232, `with_rx` 220, `pinned_by_holder` 158, `iface_selector_v6` 147,
+`iface_selector_v4` 104, and 725 without a line); `interfaces.rs` about 460
+(`unicast_of_interface_in` 277, `link_interface_in` 98, ...); `host_group.rs` 386;
+`group_transport.rs` 290; `net.rs` 174.
+
+Most of the gap is what zenoh-pico's link has not got: the IPv6 sender scoped to its interface, an
+interface named by an address its holder has (`pinned_by_holder`), the destinations a shared port
+judges (`group-destinations`), the hop limit and loopback policy stated by keys, and the receive half
+held apart for a read task (`split_receive`). The items, sharpened by reading `open_group` by line at
+the start of the step:
+
+| item | change | what goes | target |
+|---|---|---|---:|
+| O1 | one interface selector for both families: `iface_selector_v4`, `iface_selector_v6` and `pinned_by_holder` as one walk of the stated interface | two of the three selectors | -150 to -250 |
+| O2 | `open_group`'s own 886 B read against `_z_multicast_transport_create` and `_z_multicast_open_peer`: the transport made where it lies, the first JOIN owed by the step and not sent by the open | the by-value parts of the open | -400 to -800 |
+| O3 | the receive half split only by a build with a read task (`threads`), the coop step reading the joined socket in place | `split_receive`, `with_rx`'s split form, in an image without `threads` | -250 to -450 |
+
+GKN-1 target: `api` and `pdef` each -800 to -1,500 (the register's estimate before the reading,
+2,500 to 3,600, is withdrawn with this one); `nostd` unchanged; the MCU images do not link the
+posix open, so neither moves.
+
 ## 7. Steps on the branch
 
-Each step compiles and keeps every group test by name; the branch's old path is gone at its tip.
-The row's one turn with a kind's life look and pump step under one choreography is S1's (S1R-4,
-one walk a turn; S1R-5, one wait; `s1-link-life-owner.md`), by the boundary agreed with that lane
-(section 8): S1R-4 builds the turn, and GK2 puts the `Group` arm on it, so the choreography is
-built once.
+Each step compiles and keeps every group test by name; the branch's old path is gone at its tip,
+and each tip holds the rows of section 6 for the images. The order is the coordinator's
+(2026-12-12): GKN-2, GKN-1, then the three GK steps once S1R-4, the row's one turn, is on main (or on
+the branch S1 names). S1R-4 builds the turn and GK2 puts the `Group` arm on it, so the
+choreography is built once (section 8).
 
-| step | change | deletes | tests that hold it | estimate (twin) |
+| step | change | deletes | tests that hold it | estimate (`api`) |
 |---|---|---|---|---:|
-| GK4 | one reply path: a member's query and Interest answered through the face's records and drain | `RowReplies`, `StageReplies`, `GroupNotes`, `GroupRecords`, the coop engine's `MulticastReplySink` | `owed::an_answer_the_socket_refuses_part_of_is_owed_and_written_whole_with_one_final`, `owed::a_final_the_socket_refuses_stays_in_its_row_and_leaves_on_a_later_walk` | 1,500 to 2,500 |
-| GK3 | one placing: the join and the rejoin built where they lie in the row, at its due | `GroupFace`'s parts moved by value, `GroupFaces::join_group`'s parts, `GroupRow::place`'s by-value parts, `build_answered_join`, `first_group_steps` | `a_join_is_built_in_its_row_and_owes_the_row_nothing`, `a_lost_group_is_joined_again_at_its_rows_due`, `a_groups_row_replaces_a_join_in_place_and_closes_a_refused_joins_transport` | 2,500 to 4,000 |
-| GK2 | the group's look and step as the `Group` arm of the row's one turn (on S1R-4) | `Session::group_row_turn`, `lead_group_row`, `group_look`'s and `step_group`'s choreography, `group_step`, `LinkRx::leave_group` | `every_row_a_read_walks_is_turned_by_the_one_row_turn`, `place_tests`, `split_tests`, `side_tests`, `tests::host_group` | 1,700 to 2,500 |
-| GK1 | the group row's telling through the face's walk (`FaceTx`), its send part the row's wire | `GroupPlaces::lend_group`, the second `FaceTx::tell_group`, `put_on_group_rows`'s held forms where the face walk's take them | `tests::group` (declarations, retractions, puts on the group), `an_operation_tells_the_group_through_the_group_rows_send_place`, `a_put_on_a_group_is_written_with_the_session_free` | 300 to 1,000 |
+| GKN-2 | section 6.2: R1, R2, R3 | the unrolled `let_go_every`, the second fragment arm, the inlined lifecycle copies | `face_rejoin`'s (`a_member_that_leaves_gives_its_buffers_back`, `a_member_past_the_fixed_rows_rejoins_in_a_grown_row`, `a_message_in_fragments_is_rejoined_in_its_faces_buffer_and_walked_once`), `group_step`'s and `multicast_dispatch`'s by name, a new one that every fixed and grown row is let go | 1,600 to 2,100 |
+| GKN-1 | section 6.2: O1, O2, O3 | two interface selectors, the open's by-value parts, the split receive where no read task is built | `wz-runtime-posix`'s `multicast` plan tests, `wz-runtime-coop`'s `open_group` tests, `tests::host_group` (lane) | 800 to 1,500 |
+| GK4 | one owed answer: a member's query and Interest answered through the face's records, its owed answer the records' `owed_answer` | `RowReplies`, `StageReplies` | `owed::an_answer_the_socket_refuses_part_of_is_owed_and_written_whole_with_one_final`, `owed::a_final_the_socket_refuses_stays_in_its_row_and_leaves_on_a_later_walk` | 500 to 1,200 |
+| GK3 | the facts of a join written where they lie in the row, not copied in by value | `build_answered_join`, `first_group_steps`, `GroupRow::place`'s by-value parts | `a_join_is_built_in_its_row_and_owes_the_row_nothing`, `a_lost_group_is_joined_again_at_its_rows_due` | 800 to 1,500 |
+| GK2 | the group's look, step and telling as the `Group` arm of the row's one turn (on S1R-4), its send part the row's wire | `Session::group_row_turn`, `lead_group_row`, `group_look`'s and `step_group`'s choreography, `Session::group_step`, `LinkRx::leave_group`, `GroupPlaces::lend_group` | `every_row_a_read_walks_is_turned_by_the_one_row_turn`, `place_tests`, `split_tests`, `side_tests`, `tests::group`, `tests::host_group` (lane) | 2,000 to 3,000 |
 
-Order: GK4, GK3, then GK2 once S1R-4 is on main (or on the branch S1 names), then GK1. A test that
-names a deleted body's internal counter (`Takes::group_*`) is rewritten against the behaviour it
-guards, the counter kept where the behaviour is the row's (`face_turns` by kind).
+A test that names a deleted body's internal counter (`Takes::group_*`) is rewritten against the
+behaviour it guards, the counter kept where the behaviour is the row's (`face_turns` by kind).
 
 ## 8. Boundaries with other lanes
 
