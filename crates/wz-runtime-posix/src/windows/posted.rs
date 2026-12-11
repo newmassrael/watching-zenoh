@@ -92,12 +92,12 @@ const GENERATION: usize = (1 << GENERATION_BITS) - 1;
 // A slot lies on a boundary of the generation's bits, so its address leaves them clear, and no key
 // is the wake's, all of whose bits are set.
 const _: () = assert!(core::mem::align_of::<Slot>() == 1 << GENERATION_BITS);
-const _: () = assert!(size_of::<Slot>() % (1 << GENERATION_BITS) == 0);
+const _: () = assert!(size_of::<Slot>().is_multiple_of(1 << GENERATION_BITS));
 
 // A run's slots start on a page, so each lies on the slot's alignment, and the run's head after
 // them on its own.
-const _: () = assert!(wz_host_sync::pages::ALIGN % core::mem::align_of::<Slot>() == 0);
-const _: () = assert!(size_of::<Slot>() % core::mem::align_of::<Run>() == 0);
+const _: () = assert!(wz_host_sync::pages::ALIGN.is_multiple_of(core::mem::align_of::<Slot>()));
+const _: () = assert!(size_of::<Slot>().is_multiple_of(core::mem::align_of::<Run>()));
 
 /// How many chains the index of the held sockets by handle has ([`BUCKETS`]): a spread of the
 /// handles, not a bound on them.
