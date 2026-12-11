@@ -69,7 +69,7 @@
        name="vle_u64_decode"
        version="1.0">
   <sce:signature>
-    <sce:param name="data" type="bytes"/>
+    <sce:param name="data" type="bytes[batch=65535]"/>
     <sce:return type="uint64" may-fail="true"/>
   </sce:signature>
   <sce:body>

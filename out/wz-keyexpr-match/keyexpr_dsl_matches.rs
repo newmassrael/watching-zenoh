@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: aa21fdb1164921b3b8e970cd4b8e856c31ff96dd9b9a0552c78ae42f3aca1d81
+// source-hash: b2d02d411e478b435119acd22647e1c5dbeb5290c632bcb481ce35e5bb4096a5
 // source: keyexpr_dsl_matches.scxml
 // SCE-MAP: keyexpr_dsl_matches.scxml:20 :: _forge_body
 
@@ -14,16 +14,15 @@
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0xaa21fdb1164921b3;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xb2d02d411e478b43;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
-#[inline]
 pub fn keyexpr_dsl_matches(p: &[u8], ps: u32, pe: u32, t: &[u8], ts: u32, te: u32) -> bool {
-    if pe > p.len() as u32 {
+    if pe as usize > p.len() {
         return false;
     }
-    if te > t.len() as u32 {
+    if te as usize > t.len() {
         return false;
     }
     if ps > pe {

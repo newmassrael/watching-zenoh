@@ -18,7 +18,6 @@ pub const SCE_DOCUMENT_DIGEST: u64 = 0x57933e933438afb3;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
-#[inline]
 pub fn publication_cache_store(key_held: bool, held: u64, history: u64, rings: u64, limit: u64) -> u8 {
     if key_held && held >= history {
         return 1;

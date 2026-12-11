@@ -18,8 +18,9 @@
        version="1.0">
   <sce:import kind="event-schema" src="keyexpr_shape_schema.scxml" as="Shape"/>
   <sce:signature>
-    <sce:param name="k" type="bytes"/>
+    <sce:param name="k" type="bytes[key_text=4294967295]"/>
     <sce:return type="record:Shape"/>
+    <sce:budget ticks="48 * key_text=4294967295 + 256"/>
   </sce:signature>
   <sce:body>
     <sce:var name="n" type="uint32" init="len(k)"/>

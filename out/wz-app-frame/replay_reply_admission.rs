@@ -18,7 +18,6 @@ pub const SCE_DOCUMENT_DIGEST: u64 = 0x95a7b6fd4034cb66;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
-#[inline]
 pub fn replay_reply_admission(counter: u64, baseline: u64, mask: u64, depth: u64, same_crc: bool) -> u8 {
     let behind: u64 = u64::wrapping_sub(baseline, counter) & mask;
     if behind == 0 {

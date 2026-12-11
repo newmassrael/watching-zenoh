@@ -24,7 +24,7 @@
   </sce:signature>
   <sce:body>
     <sce:var name="n" type="uint32" init="1"/>
-    <sce:while cond="n &lt; 10">
+    <sce:while cond="n &lt; 10" max-iter="9">
       <sce:if cond="(value &gt;&gt; (7 * n)) === 0">
         <sce:return expr="n"/>
       </sce:if>

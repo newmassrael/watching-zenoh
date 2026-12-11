@@ -4,34 +4,38 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  Whether the keys r and c, both well formed and both holding `**`, relate: a
-  dynamic programme over their prefixes, one for both relations the matcher
-  answers this way. R(i, j) is whether the first i chunks of r relate to the
-  first j of c:
+  Whether the keys r and c, both well formed, relate by `relation` (the codes
+  of keyexpr_relation: 0 a pattern over a key read as a literal, 1 the
+  intersection, 2 the inclusion): a dynamic programme over their prefixes, the
+  one programme of all three relations. `r_first` says r is the relation's
+  first side (the pattern, the covering key); the bits stand for c, so the
+  caller puts the side of fewer chunks there. R(i, j) is whether the first i
+  chunks of r relate to the first j of c:
 
   * R(0, 0) holds.
-  * The i-th chunk of r is `**` and r's `**` stretches (`row_star`): it takes
-    nothing more, R(i - 1, j), or it takes the j-th chunk of c, unless that
-    chunk is VERBATIM, and stays, R(i, j - 1).
-  * Otherwise, the j-th chunk of c is `**` and c's `**` stretches
-    (`col_star`): the same with the sides exchanged.
-  * Otherwise, when neither chunk is `**`, the two chunks relate and
-    R(i - 1, j - 1); a `**` that does not stretch relates to no single chunk.
+  * The i-th chunk of r is a `**` that stretches: it takes nothing more,
+    R(i - 1, j), or it takes the j-th chunk of c, unless that chunk is
+    VERBATIM, and stays, R(i, j - 1).
+  * Otherwise, the j-th chunk of c is a `**` that stretches: the same with
+    the sides exchanged.
+  * Otherwise R(i - 1, j - 1) and the two chunks relate
+    (keyexpr_chunk_relate, the relation's first side first). A `**` that is
+    a wildcard and does not stretch relates to no single chunk.
 
-  The two relations are two settings of the same table:
-  * intersection (`includes` false): a `**` stretches on either side, and two
-    chunks relate when they meet (keyexpr_chunk_intersects);
-  * inclusion (`includes` true): only the covering side's `**` stretches, a
-    chunk that is not `**` covering no run of chunks, so exactly one of
-    `row_star` and `col_star` is set and it names the covering side, and two
-    chunks relate when the covering one covers the other
-    (keyexpr_chunk_includes). A `**` of the covering side covers a `**` of
-    the other.
+  Which `**` stretches is the relation's: both sides' for the intersection,
+  the covering side's for the inclusion (a chunk that is not `**` covers no
+  run of chunks), and the pattern's for the match, where a `**` of the key is
+  two bytes and so relates as a chunk. With `wild_double` off no `**` is a
+  wildcard. With no `**` the table is its diagonal, the pairwise comparison
+  of the chunks, and with `**` on one side it is what the greedy walk with one
+  backtrack frame answers (keyexpr_walk).
 
   One row of R is one uint64, a bit for each prefix of c, so c has at most 63
-  chunks (the caller picks the side that has); r has any number. Only the row
-  above is kept. Every chunk of r is read once and the chunks of c once a row.
-  `**` does not cross a VERBATIM chunk: zenoh's `it_intersect`.
+  chunks; r has any number. Only the row above is kept. A row with no bit set
+  ends the programme: no later cell is reached. A cell reaches nothing past it
+  when neither the row above holds a bit at or past its column nor the cell to
+  its left is set, so the row stops there. `**` does not cross a VERBATIM
+  chunk: zenoh's `it_intersect`.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -42,21 +46,26 @@
        version="1.0">
   <sce:import kind="algorithm" src="keyexpr_chunk_end.scxml" as="keyexpr_chunk_end"/>
   <sce:import kind="algorithm" src="keyexpr_chunk_kind.scxml" as="keyexpr_chunk_kind"/>
-  <sce:import kind="algorithm" src="keyexpr_chunk_intersects.scxml" as="keyexpr_chunk_intersects"/>
-  <sce:import kind="algorithm" src="keyexpr_chunk_includes.scxml" as="keyexpr_chunk_includes"/>
+  <sce:import kind="algorithm" src="keyexpr_chunk_relate.scxml" as="keyexpr_chunk_relate"/>
   <sce:signature>
-    <sce:param name="r" type="bytes"/>
-    <sce:param name="c" type="bytes"/>
-    <sce:param name="row_star" type="bool"/>
-    <sce:param name="col_star" type="bool"/>
-    <sce:param name="includes" type="bool"/>
+    <sce:param name="r" type="bytes[key_text=4294967295]"/>
+    <sce:param name="c" type="bytes[key_text=4294967295]"/>
+    <sce:param name="r_first" type="bool"/>
+    <sce:param name="relation" type="uint8"/>
     <sce:param name="wild_single" type="bool"/>
+    <sce:param name="wild_double" type="bool"/>
     <sce:param name="wild_dsl" type="bool"/>
     <sce:return type="bool"/>
+    <sce:exempt obligation="cost" reason="two keys compare in up to the product of their lengths, and a key is as long as its peer makes it"/>
   </sce:signature>
   <sce:body>
     <sce:var name="rn" type="uint32" init="len(r)"/>
     <sce:var name="cn" type="uint32" init="len(c)"/>
+    <!-- Whose `**` stretches, and whether a `**` that does not is still a
+         wildcard (the match's key reads it as bytes). -->
+    <sce:var name="row_star" type="bool" init="wild_double &amp;&amp; (relation === 1 || r_first)"/>
+    <sce:var name="col_star" type="bool" init="wild_double &amp;&amp; (relation === 1 || !r_first)"/>
+    <sce:var name="dead_star" type="bool" init="wild_double &amp;&amp; relation !== 0"/>
     <!-- Row 0: the empty prefix of r relates to a prefix of c that is all
          `**`, where c's `**` stretches. -->
     <!-- The bit `1 &lt;&lt; m` is a uint64: a literal takes the type of the uint64
@@ -65,7 +74,7 @@
     <sce:var name="m" type="uint32" init="0"/>
     <sce:var name="cs0" type="uint32" init="0"/>
     <sce:var name="more0" type="bool" init="true"/>
-    <sce:while cond="more0">
+    <sce:while cond="more0" max-iter="64">
       <sce:var name="ce0" type="uint32" init="keyexpr_chunk_end(c, cs0)"/>
       <sce:if cond="m &gt;= 63">
         <sce:return expr="false"/>
@@ -87,64 +96,68 @@
     <!-- One row for each chunk of r. -->
     <sce:var name="rs" type="uint32" init="0"/>
     <sce:var name="rmore" type="bool" init="true"/>
-    <sce:while cond="rmore">
+    <sce:while cond="rmore" max-iter="key_text=4294967295">
       <sce:var name="re" type="uint32" init="keyexpr_chunk_end(r, rs)"/>
       <sce:var name="rkind" type="uint8" init="keyexpr_chunk_kind(r, rs, re)"/>
+      <sce:var name="r_stretches" type="bool" init="row_star &amp;&amp; rkind === 2"/>
       <sce:var name="cur" type="uint64" init="0"/>
       <!-- R(i, 0): the prefix of r ends in a `**` that stretches and takes
            nothing more. -->
-      <sce:if cond="row_star &amp;&amp; rkind === 2 &amp;&amp; (prev &amp; 1) === 1">
+      <sce:if cond="r_stretches &amp;&amp; (prev &amp; 1) === 1">
         <sce:assign target="cur" expr="1"/>
       </sce:if>
       <sce:var name="j" type="uint32" init="0"/>
       <sce:var name="cs" type="uint32" init="0"/>
       <sce:var name="cmore" type="bool" init="true"/>
-      <sce:while cond="cmore &amp;&amp; j &lt; 63">
-        <sce:var name="ce" type="uint32" init="keyexpr_chunk_end(c, cs)"/>
-        <sce:var name="ckind" type="uint8" init="keyexpr_chunk_kind(c, cs, ce)"/>
+      <sce:while cond="cmore &amp;&amp; j &lt; 63" max-iter="63">
         <!-- jb: the bit of R(i, j) for this chunk of c; j: its left neighbour.
              up: the cell one row above, the same bit; left: the cell to the
              left in this row; diag: the cell above and to the left. -->
         <sce:var name="jb" type="uint32" init="j + 1"/>
-        <sce:var name="up" type="bool" init="((prev &gt;&gt; jb) &amp; 1) === 1"/>
         <sce:var name="left" type="bool" init="((cur &gt;&gt; j) &amp; 1) === 1"/>
-        <sce:var name="diag" type="bool" init="((prev &gt;&gt; j) &amp; 1) === 1"/>
-        <sce:var name="v" type="bool" init="false"/>
-        <sce:if cond="row_star &amp;&amp; rkind === 2">
-          <sce:assign target="v" expr="up || (ckind !== 3 &amp;&amp; left)"/>
+        <sce:if cond="(prev &gt;&gt; j) === 0 &amp;&amp; !left">
+          <!-- Nothing at or past this cell is reached. -->
+          <sce:assign target="cmore" expr="false"/>
           <sce:else>
-            <sce:if cond="col_star &amp;&amp; ckind === 2">
-              <sce:assign target="v" expr="left || (rkind !== 3 &amp;&amp; up)"/>
+            <sce:var name="ce" type="uint32" init="keyexpr_chunk_end(c, cs)"/>
+            <sce:var name="ckind" type="uint8" init="keyexpr_chunk_kind(c, cs, ce)"/>
+            <sce:var name="up" type="bool" init="((prev &gt;&gt; jb) &amp; 1) === 1"/>
+            <sce:var name="diag" type="bool" init="((prev &gt;&gt; j) &amp; 1) === 1"/>
+            <sce:var name="v" type="bool" init="false"/>
+            <sce:if cond="r_stretches">
+              <sce:assign target="v" expr="up || (ckind !== 3 &amp;&amp; left)"/>
               <sce:else>
-                <sce:if cond="rkind !== 2 &amp;&amp; ckind !== 2 &amp;&amp; diag">
-                  <sce:if cond="includes">
-                    <!-- keyexpr_chunk_includes takes the covering chunk first. -->
-                    <sce:if cond="row_star">
-                      <sce:assign target="v" expr="keyexpr_chunk_includes(r, rs, re, c, cs, ce, wild_single, wild_dsl)"/>
-                      <sce:else>
-                        <sce:assign target="v" expr="keyexpr_chunk_includes(c, cs, ce, r, rs, re, wild_single, wild_dsl)"/>
-                      </sce:else>
+                <sce:if cond="col_star &amp;&amp; ckind === 2">
+                  <sce:assign target="v" expr="left || (rkind !== 3 &amp;&amp; up)"/>
+                  <sce:else>
+                    <sce:if cond="diag &amp;&amp; !(dead_star &amp;&amp; (rkind === 2 || ckind === 2))">
+                      <sce:if cond="r_first">
+                        <sce:assign target="v" expr="keyexpr_chunk_relate(r, rs, re, c, cs, ce, relation, wild_single, wild_dsl)"/>
+                        <sce:else>
+                          <sce:assign target="v" expr="keyexpr_chunk_relate(c, cs, ce, r, rs, re, relation, wild_single, wild_dsl)"/>
+                        </sce:else>
+                      </sce:if>
                     </sce:if>
-                    <sce:else>
-                      <sce:assign target="v" expr="keyexpr_chunk_intersects(r, rs, re, c, cs, ce, wild_single, wild_dsl)"/>
-                    </sce:else>
-                  </sce:if>
+                  </sce:else>
                 </sce:if>
+              </sce:else>
+            </sce:if>
+            <sce:if cond="v">
+              <sce:assign target="cur" expr="cur | (1 &lt;&lt; jb)"/>
+            </sce:if>
+            <sce:assign target="j" expr="jb"/>
+            <sce:if cond="ce &lt; cn">
+              <sce:assign target="cs" expr="ce + 1"/>
+              <sce:else>
+                <sce:assign target="cmore" expr="false"/>
               </sce:else>
             </sce:if>
           </sce:else>
         </sce:if>
-        <sce:if cond="v">
-          <sce:assign target="cur" expr="cur | (1 &lt;&lt; jb)"/>
-        </sce:if>
-        <sce:assign target="j" expr="jb"/>
-        <sce:if cond="ce &lt; cn">
-          <sce:assign target="cs" expr="ce + 1"/>
-          <sce:else>
-            <sce:assign target="cmore" expr="false"/>
-          </sce:else>
-        </sce:if>
       </sce:while>
+      <sce:if cond="cur === 0">
+        <sce:return expr="false"/>
+      </sce:if>
       <sce:assign target="prev" expr="cur"/>
       <sce:if cond="re &lt; rn">
         <sce:assign target="rs" expr="re + 1"/>

@@ -83,7 +83,7 @@
     <sce:var name="out" type="bytes" capacity="1516"/>
     <sce:var name="p" type="uint32" init="0"/>
     <sce:var name="done" type="bool" init="false"/>
-    <sce:while cond="done === false" max-iter="1516">
+    <sce:while cond="done === false" max-iter="serial_frame=1516">
       <!-- Scan a group: q advances over up to 254 non-zero bytes from p,
            and run counts them. -->
       <sce:var name="q" type="uint32" init="p"/>

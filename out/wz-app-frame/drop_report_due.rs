@@ -18,7 +18,6 @@ pub const SCE_DOCUMENT_DIGEST: u64 = 0xc2ec2763bf0af88a;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
-#[inline]
 pub fn drop_report_due(pending: u64, has_last: bool, last_ms: u64, now_ms: u64, interval_ms: u64) -> u8 {
     if pending == 0 {
         return 0;
