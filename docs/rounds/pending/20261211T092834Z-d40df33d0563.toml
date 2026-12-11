@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Each wz arm of the perf matrix is linked by a trace of its own build, so the run-text layout follows the code it lays out.
+'''
+changes = '''
+- build(perf): Link each wz arm of the matrix by a trace of its own.
+'''
+verification = '''
+- bash -n, pico-compare selftest and perf_matrix --selftest pass on the rebased tip; scripts and one doc, no crate, so no image moves.
+'''
+carry = '''
+- None.
+'''
