@@ -638,10 +638,10 @@ mod tests {
     }
 
     /// The places a target takes of `up`, and what it found.
-    fn taken<'z>(
+    fn taken(
         target: Target<'_>,
         own: OwnNode<'_>,
-        up: &[(usize, Option<&'z [u8]>)],
+        up: &[(usize, Option<&[u8]>)],
     ) -> (std::vec::Vec<usize>, TargetFaces) {
         let mut places = std::vec::Vec::new();
         let found = target.faces(own, || up.iter().copied(), |at| places.push(at));

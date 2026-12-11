@@ -160,7 +160,7 @@ pub(super) fn passes<H>(
 
 /// How a pass of a publish sent under promises reads its faces
 /// (`Session::promise_faces`, `Session::promise_links`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub(super) enum Promising {
     /// All of the faces the publish reaches or none (`atomic-tx`): the first face short of room
     /// ends the pass, and a face whose link is not lent takes no part.
@@ -182,11 +182,12 @@ impl Promising {
     /// Whether the publish waits in the line of each face and is short of room behind a wait
     /// ahead of it.
     pub(super) fn waits_in_line(self) -> bool {
-        #[cfg(feature = "publish-targets")]
-        if self == Self::Set {
-            return true;
+        match self {
+            #[cfg(wz_atomic_tx)]
+            Self::AllOrNone => false,
+            #[cfg(feature = "publish-targets")]
+            Self::Set => true,
         }
-        false
     }
 
     /// What a face whose link is not lent now answers.
