@@ -61,7 +61,8 @@ builds a library from that profile: `pico-api-coop-nostd` is the Linux twin of t
 like-for-like library (`pico_windows_package.LIKE_PROFILE`), built with the features that lane
 builds it with, resolved from the same profile when the case is built, so the two lanes hold one
 list and not two. It is built in the release client's form, which both cases take from one
-definition (`NOSTD_RELEASE_FORM`), so the twin and the client differ by their features alone.
+definition (`release_form`), so the twin and the client differ by their features and by the level
+of the image each stands for alone (`Case.image`, `capi_library_build.IMAGES`).
 
 ## Where and when the build ran
 
@@ -199,10 +200,12 @@ Usage:
     capability_cost_gate.py --measure [--shards N --shard K | --part P] [ID...]
                                build the same and print what was measured, with each pico
                                case's ceiling row to commit
-    capability_cost_gate.py --measure --opt-level LEVEL ID...
-                               build the named pico cases and their references at another
-                               optimization level (`s`) and print each ratio: what a build
-                               policy is worth, never a row or a budget
+    capability_cost_gate.py --measure --level LEVEL ID...
+                               build the named pico cases at another level of
+                               capi_library_build.LEVELS (`speed`, `size`) than their image's,
+                               their references at its C level, and print each ratio: what a
+                               level is worth, never a row or a budget. A case at its own image's
+                               level has its reference built at that level's C level too
     capability_cost_gate.py --one-body [ID...]
                                grade the libraries the size cases' builds left against the
                                one-body table (deploy/one_body.json): each helper's count of
@@ -363,19 +366,39 @@ RUN_TEXT_LINK = f"-Wl,-T,{RUN_TEXT_SCRIPT}"
 # section placed none of them (`link_findings`).
 RUN_TEXT_SECTION = ".text.run"
 RUN_TEXT_LIST_LINE = re.compile(r"^    \*\(.+\)$", re.MULTILINE)
-# How the gate builds the library a release ships without `std` on Linux, as `Case` fields: the
-# profile and configuration of that name, the relocations packed, the unwind tables discarded and
-# the run's code laid out (the files above), and the names such a library leaves undefined and
-# needs (pico-client-coop-nostd's note says why). One definition, taken by the release client's
-# case and by the Linux twin of the Windows like-for-like library, so the two differ by their
-# features alone and a link choice the release gains reaches both, and a pinning repository's build
-# of its library, which names the same list (`capi_library_build.release_configs`).
-NOSTD_RELEASE_FORM: Mapping[str, object] = types.MappingProxyType({
-    "profile": "capi-nostd",
-    "cargo_configs": (NOSTD_CONFIG, *(f".cargo/{name}.toml" for name in capi_library_build.RELEASE_FORM)),
-    "forbid_undefined": (r"^rust_eh_personality$", r"^_Unwind_Resume(@|$)"),
-    "require_needed": (r"^libc\.so",),
-})
+# The profile of a host's C library without `std`: the profile of the host image's level
+# (`capi_library_build.IMAGES`, the one table of which image is built at which level).
+NOSTD_PROFILE = capi_library_build.profile_of(capi_library_build.HOST_IMAGE)
+
+
+def nostd_form(image: str, *configs: str) -> Mapping[str, object]:
+    """How the gate builds a C library without `std` that stands for `image`, as `Case` fields: the
+    image, the profile of its level (`capi_library_build.profile_of`) and the configuration that
+    defines it, with `configs` after it."""
+    return types.MappingProxyType({"image": image, "profile": capi_library_build.profile_of(image),
+                                   "cargo_configs": (NOSTD_CONFIG, *configs)})
+
+
+def release_form(image: str) -> Mapping[str, object]:
+    """How the gate builds the library a release ships without `std` on Linux for `image`, as
+    `Case` fields: `nostd_form` with the relocations packed, the unwind tables discarded and the
+    run's code laid out (the files above), and the names such a library leaves undefined and needs
+    (pico-client-coop-nostd's note says why)."""
+    return types.MappingProxyType({
+        **nostd_form(image, *(f".cargo/{name}.toml" for name in capi_library_build.RELEASE_FORM)),
+        "forbid_undefined": (r"^rust_eh_personality$", r"^_Unwind_Resume(@|$)"),
+        "require_needed": (r"^libc\.so",),
+    })
+
+
+# The host image's library without `std`, as `Case` fields.
+NOSTD_FORM = nostd_form(capi_library_build.HOST_IMAGE)
+# The release's form of the host image's library. One definition, taken by the release client's
+# case and, at the Windows image's level, by the Linux twin of the Windows like-for-like library, so
+# the two differ by their features and their image's level alone and a link choice the release
+# gains reaches both, and a pinning repository's build of its library, which names the same list
+# (`capi_library_build.release_configs`).
+NOSTD_RELEASE_FORM = release_form(capi_library_build.HOST_IMAGE)
 # The C compiler's like of `-C force-unwind-tables=no`: code with no unwind tables, the
 # asynchronous ones GCC writes by default on x86_64 included.
 NO_UNWIND_CFLAGS = capi_library_build.NO_UNWIND_CFLAGS
@@ -787,9 +810,10 @@ class Case:
     # own bundle like for like; a growth-only ratchet for a library that carries work zenoh-pico has
     # no switch of.
     ceiling_target: str = TARGET_WIN
-    # The optimization level both sides are built at in place of their own (`at_opt_level`), or
-    # None for the level that ships.
-    opt_level: str | None = None
+    # The image the case stands for (`capi_library_build.IMAGES`), whose level is the level the
+    # case ships at: a case built with a level's profile is built at that level, and its zenoh-pico
+    # reference at the C compiler's like (`reference_level`).
+    image: str = capi_library_build.HOST_IMAGE
     note: str = field(default="", compare=False)
 
 
@@ -1070,7 +1094,7 @@ CASES: tuple[Case, ...] = (
                  CONNECTIVITY, MULTICAST, TOKIO_ENGINE, COOP_LISTEN, KECCAK, STD_RUNTIME,
                  *COOP_REMOVED),
          require=(SINGLE_THREADED, COOP_ENGINE),
-         profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
+         **NOSTD_FORM,
          note="a single-threaded pub/sub client that dials TCP: no listener, no scouting, "
               "no UDP, no clock, no unstable API. 1,794,085 measured, down from 1,868,267 "
               "with the unstable API and the connectivity plane. Hosted reads run higher than "
@@ -1141,7 +1165,7 @@ CASES: tuple[Case, ...] = (
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN, KECCAK, STD_RUNTIME,
                  *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE),
-         profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
+         **NOSTD_FORM,
          note="1,894,361 on hosted CI on 2026-10-26, 1,889,713 before the key set's gate: the "
               "same growth as pico-client's, whose note attributes it. 1,910,913 on hosted CI on "
               "2026-10-27 (head `f4bdeaee5`, +16,552), the growth pico-client's note states. "
@@ -1329,7 +1353,7 @@ CASES: tuple[Case, ...] = (
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
                  *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE),
-         profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
+         **NOSTD_FORM,
          note="the pico-client-coop build with the unstable API: 894,893 measured against its "
               "891,491, 2.21 times the same pico (404,880), and 448 exports against its 441. "
               "916,041 on pc2 on 2026-10-26 against 902,337 before the slot observer "
@@ -1354,7 +1378,7 @@ CASES: tuple[Case, ...] = (
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
                  *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE),
-         profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
+         **NOSTD_FORM,
          note="the pico-client-coop build that delivers a put to its own subscribers: 898,019 "
               "measured against its 891,519, 2.22 times the same pico (405,414). 919,291 on pc2 "
               "on 2026-10-26 against 905,671 before the slot observer (+13,620, as "
@@ -1377,7 +1401,7 @@ CASES: tuple[Case, ...] = (
                  TOKIO_ENGINE, COOP_LISTEN,
                  *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, CONNECTIVITY),
-         profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
+         **NOSTD_FORM,
          note="the pico-client-coop build with the unstable API and the connectivity plane: "
               "950,729 measured against the unstable build's 882,019, 2.16 times the same pico "
               "(439,791), and 563 exports against its 448. 985,013 on pc2 on 2026-10-26 "
@@ -1401,7 +1425,7 @@ CASES: tuple[Case, ...] = (
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
                  *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE),
-         profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
+         **NOSTD_FORM,
          note="the pico-client-coop build with the answering end, the unstable API and the "
               "admin space: 1,091,379 measured, 2.46 times the same pico (444,284), and 493 "
               "exports. 1,115,141 on the bench host on 2026-10-26 against 1,114,729 at the "
@@ -1441,7 +1465,7 @@ CASES: tuple[Case, ...] = (
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
                  *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE),
-         profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
+         **NOSTD_FORM,
          note="the pico-client-coop build with the requesting and answering ends of a query: "
               "1,137,368 measured against pico-client-coop's 875,843, 2.60 times the same pico "
               "(437,624), and 541 exports against its 441. 1,161,344 on 2026-10-25, with the "
@@ -1472,7 +1496,7 @@ CASES: tuple[Case, ...] = (
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
                  *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE),
-         profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
+         **NOSTD_FORM,
          note="the pico-client-coop-query build with the get delivered to the session's own "
               "queryables: 1,151,161 measured against its 1,137,368 (+13,793), 2.62 times the "
               "same pico (440,160). 1,175,052 on 2026-10-25, the same growth. 1,199,576 on pc2 "
@@ -1499,7 +1523,7 @@ CASES: tuple[Case, ...] = (
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
                  *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, COOP_SCOUT),
-         profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
+         **NOSTD_FORM,
          note="the pico-client-coop build with the scouting window: 961,479 measured against "
               "pico-client-coop's 875,843 (+85,636), 2.34 times the same pico (410,391), and 464 "
               "exports. 981,698 measured on pc2 on 2026-10-26 against the earlier 981,000 budget; "
@@ -1530,7 +1554,7 @@ CASES: tuple[Case, ...] = (
                  MULTICAST, TOKIO_ENGINE, ACCEPT_HANDSHAKE, COOKIE_MAC, CONFIG_LIMITS,
                  HANDSHAKE_SIEVE, *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
-         profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
+         **NOSTD_FORM,
          note="the pico-client-coop-scout build with the listening role, which `peer` brings "
               "with the scouting window: 1,057,120 measured on pc2 on 2026-10-27, 2.54 times the "
               "same pico (415,527), and 464 exports, as the scout build's. The budget is that "
@@ -1570,7 +1594,8 @@ CASES: tuple[Case, ...] = (
                  PORT_SINKS, HANDSHAKE_SIEVE, *COOP_REMOVED),
          require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, TRANSFER,
                   PICO_ADV_ARMS),
-         **NOSTD_RELEASE_FORM, features_from=pico_windows_package.LIKE_PROFILE,
+         **release_form(capi_library_build.WINDOWS_IMAGE),
+         features_from=pico_windows_package.LIKE_PROFILE,
          note="pico-client-coop-nostd's form (NOSTD_RELEASE_FORM: the profile, the configuration "
               "files, the run-text layout among them, and the names it leaves undefined and "
               "needs) with the features of the library pico_windows_package.py --size-features "
@@ -1616,7 +1641,7 @@ CASES: tuple[Case, ...] = (
                  MULTICAST, TOKIO_ENGINE, KECCAK, ACCEPT_HANDSHAKE, COOKIE_MAC,
                  *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
-         profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
+         **NOSTD_FORM,
          note="peer implies scout and with it the UDP group"),
     # The crate's default: zenoh-pico's own default build and nothing beyond it (owner, 2026-12-07;
     # `wz_config.default_build_findings` holds the manifest to it), so the case is that bundle
@@ -1637,7 +1662,7 @@ CASES: tuple[Case, ...] = (
                  HANDSHAKE_SIEVE, *COOP_REMOVED),
          # Its tables take their memory at their first row, as zenoh-pico's do (`tables-on-use`).
          require=(UDP, THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, ON_USE_ROWS),
-         exports=612, profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
+         exports=612, **NOSTD_FORM,
          note="zenoh-pico's default build: the peer role, the multicast transport, the query and "
               "liveliness planes and the multi-threaded arm, with none of wz's extensions. Its "
               "first reading is a loss, 1.2828 times zenoh-pico's text, held as a ratchet under "
@@ -1666,7 +1691,7 @@ CASES: tuple[Case, ...] = (
          require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, CONFIG_LIMITS,
                   CONCURRENT_READS, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER, POOL_COUNTS,
                   HANDSHAKE_SIEVE),
-         profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
+         **NOSTD_FORM,
          # 1227 exports: `zext_scout_storage_size` and `zext_scout_in`, the profile's
          # `scout-storage` (9b30ea9718, an addition), 1225 before.
          exports=1227, features_from="host-peer-all",
@@ -2343,7 +2368,7 @@ STATEMENT_CASES: tuple[StatementCase, ...] = (
     StatementCase("statement-pico-stated", "wz-capi-pico", "libwz_capi_pico.so",
                   "os-host,link-udp,link-tcp,conformance-digest",
                   (("WZ_LIMIT_MAX_SUBSCRIPTIONS", "32"), ("WZ_POLICY_SN_RESOLUTION", "bits-16")),
-                  profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
+                  profile=NOSTD_PROFILE, cargo_configs=(NOSTD_CONFIG,),
                   note="the pico client on the cooperative engine (pico-client-coop-nostd's features "
                        "and the digest's door, which the pico preset leaves out) with a limit and "
                        "a policy stated off their defaults"),
@@ -2897,14 +2922,44 @@ def inherits_from(profile: str, base: str, profiles: Mapping[str, Mapping[str, s
     return False
 
 
-# The optimization levels `--opt-level` builds a case at, and the C compiler's like of each.
-OPT_LEVELS: Mapping[str, str] = types.MappingProxyType({"s": "-Os"})
+def profile_key(profile: str, key: str, profiles: Mapping[str, Mapping[str, str]]) -> str | None:
+    """The value of `key` `profile` builds with: its own, else the nearest along its `inherits` chain
+    in `profiles` (`cargo_profiles`), None when no profile of the chain states it."""
+    seen: set[str] = set()
+    while profile not in seen:
+        seen.add(profile)
+        stated = profiles.get(profile, {})
+        if key in stated:
+            return stated[key]
+        parent = stated.get("inherits")
+        if parent is None:
+            return None
+        profile = parent.strip('"')
+    return None
 
 
-def at_opt_level(case: Case, level: str) -> Case:
-    """`case` with both sides built at `level`, under an id of its own, so its builds and its
-    library lie apart from the ones that ship."""
-    return replace(case, id=f"{case.id}-opt-{level}", opt_level=level)
+def at_level(case: Case, level: str) -> Case:
+    """`case` with both sides built at `level` (`capi_library_build.LEVELS`) in place of its image's,
+    under an id of its own, so its builds and its library lie apart from the ones that ship; a
+    RuntimeError for a case whose profile is no level's, which has no level to move from."""
+    if capi_library_build.level_of_profile(case.profile) is None:
+        raise RuntimeError(f"{case.id} is built with {case.profile}, which is no level's profile")
+    return replace(case, id=f"{case.id}-at-{level}", profile=capi_library_build.LEVELS[level].profile)
+
+
+def off_level(case: Case) -> bool:
+    """Whether `case` is built at a level other than its image's (`at_level`): a reading of what a
+    level would make of it, which no ceiling row holds."""
+    return (capi_library_build.level_of_profile(case.profile) is not None
+            and case.profile != capi_library_build.profile_of(case.image))
+
+
+def reference_level(case: Case | StatementCase) -> str | None:
+    """The C compiler's level the zenoh-pico reference of `case` is built at, the like of the level
+    of its profile (`capi_library_build.LEVELS`), or None for the pin's own Release level: a case of
+    a profile that is no level's, or a level whose like is that one."""
+    level = capi_library_build.level_of_profile(case.profile)
+    return None if level is None or level.c == PICO_RELEASE_C_LEVEL else level.c
 
 
 def case_target(case: Case) -> pathlib.Path:
@@ -2959,9 +3014,6 @@ def case_build(case: Case, env: Mapping[str, str], triple: str | None = None,
         # encoded variable below, which replaces every configured `rustflags` table.
         for path in case.cargo_configs:
             cmd += ["--config", str(CRATES / path)]
-    if case.opt_level is not None:
-        # After the files, as a later `--config` outranks an earlier one's key.
-        cmd += ["--config", f'profile.{case.profile}.opt-level="{case.opt_level}"']
     cmd += capi_library_build.target_args(triple)
     features = feature_list(case)
     if features is not None:
@@ -3239,17 +3291,18 @@ def reference_args(asked: dict[str, int], link: tuple[str, ...] = ()) -> list[st
 # which CMake writes after the flags of `CFLAGS` and of the build type, so neither moves the
 # level; and the pin's CMake has no branch for `MinSizeRel`, which it compiles at `-O0`
 # (`vendor/zenoh-pico/CMakeLists.txt` @ `if(CMAKE_BUILD_TYPE MATCHES "RELEASE" OR "Release")`).
-PICO_RELEASE_LEVEL = "add_compile_options(-pipe -O3)"
+PICO_RELEASE_C_LEVEL = "-O3"
+PICO_RELEASE_LEVEL = f"add_compile_options(-pipe {PICO_RELEASE_C_LEVEL})"
 
 
-def at_reference_level(cmake: str, level: str) -> str:
+def at_reference_level(cmake: str, c_level: str) -> str:
     """The text `cmake` of zenoh-pico's CMakeLists.txt with its Release level replaced by the C
-    compiler's like of `level` (`OPT_LEVELS`); a RuntimeError when the text does not set that
-    level as `PICO_RELEASE_LEVEL` writes it, so a pin that moved is never read at its own."""
+    compiler's level `c_level`; a RuntimeError when the text does not set that level as
+    `PICO_RELEASE_LEVEL` writes it, so a pin that moved is never read at its own."""
     if PICO_RELEASE_LEVEL not in cmake:
         raise RuntimeError(f"zenoh-pico's CMakeLists.txt holds no `{PICO_RELEASE_LEVEL}`, so its "
-                           f"reference cannot be built at opt-level {level}")
-    return cmake.replace(PICO_RELEASE_LEVEL, PICO_RELEASE_LEVEL.replace("-O3", OPT_LEVELS[level]))
+                           f"reference cannot be built at {c_level}")
+    return cmake.replace(PICO_RELEASE_LEVEL, PICO_RELEASE_LEVEL.replace(PICO_RELEASE_C_LEVEL, c_level))
 
 
 @contextlib.contextmanager
@@ -3318,7 +3371,7 @@ def pico_reference_tree(asked: dict[str, int], env: Mapping[str, str],
                         link: tuple[str, ...] = (),
                         cflags: tuple[str, ...] = (),
                         jobs: int | None = None,
-                        opt_level: str | None = None) -> tuple[pathlib.Path, str, str]:
+                        c_level: str | None = None) -> tuple[pathlib.Path, str, str]:
     """Build zenoh-pico with `asked` set, from an export of the pinned submodule (pico's CMake
     writes a header into its source tree, which must not dirty the submodule), in `env` (the
     gate's, `build_env`), unless that build is there already. Returns its directory (`src` the
@@ -3329,7 +3382,7 @@ def pico_reference_tree(asked: dict[str, int], env: Mapping[str, str],
     CMake reads when it first configures the tree and the key holds. `jobs` is how many compilers
     its build runs at once, every core of the host when not given. A build with the TLS link
     finds the provisioned Mbed TLS (`mbedtls_env`), whose version joins its toolchain and so its
-    key. `opt_level` builds it at that level in place of Release's (`at_reference_level`)."""
+    key. `c_level` builds it at that C level in place of Release's (`at_reference_level`)."""
     if cflags:
         env = {**env, "CFLAGS": " ".join(f for f in (env.get("CFLAGS", ""), *cflags) if f)}
     pin = subprocess.run(["git", "-C", str(PICO_SOURCE), "rev-parse", "HEAD"], capture_output=True,
@@ -3339,7 +3392,7 @@ def pico_reference_tree(asked: dict[str, int], env: Mapping[str, str],
         env, mbedtls = mbedtls_env(env)
         toolchain = f"{toolchain}; Mbed TLS {mbedtls}"
     flags = reference_args(asked, link)
-    keyed = flags if opt_level is None else [*flags, f"opt-level={opt_level}"]
+    keyed = flags if c_level is None else [*flags, f"c-level={c_level}"]
     work = PICO_BUILDS / reference_key(pin, toolchain, keyed, env)
     lib = work / "build" / "lib" / "libzenohpico.so"
     with reference_held(work):
@@ -3348,9 +3401,9 @@ def pico_reference_tree(asked: dict[str, int], env: Mapping[str, str],
                                       "HEAD"], capture_output=True, check=True).stdout
             with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
                 tar.extractall(work / "src", filter="data")
-            if opt_level is not None:
+            if c_level is not None:
                 cmake = work / "src" / "CMakeLists.txt"
-                cmake.write_text(at_reference_level(cmake.read_text(encoding="utf-8"), opt_level),
+                cmake.write_text(at_reference_level(cmake.read_text(encoding="utf-8"), c_level),
                                  encoding="utf-8")
             run_quiet(["cmake", "-S", str(work / "src"), "-B", str(work / "build"),
                        "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=ON",
@@ -3365,13 +3418,13 @@ def pico_reference_build(asked: dict[str, int], env: Mapping[str, str],
                          link: tuple[str, ...] = (),
                          cflags: tuple[str, ...] = (),
                          jobs: int | None = None,
-                         opt_level: str | None = None) -> Reference:
+                         c_level: str | None = None) -> Reference:
     """zenoh-pico built with `asked` set, compiled with `cflags` and linked with `link` under
-    `env` ([`pico_reference_tree`], `jobs` compilers at once, at `opt_level`), measured without its
+    `env` ([`pico_reference_tree`], `jobs` compilers at once, at `c_level`), measured without its
     debug information (`SHIPPED_PICO` in its directory, as a case is in `build`), and searched for the
     build path prefixes `env` maps. The file without debug information is written and read with
     the directory held (`reference_held`), since two cases can share the reference."""
-    work, pin, toolchain = pico_reference_tree(asked, env, link, cflags, jobs, opt_level)
+    work, pin, toolchain = pico_reference_tree(asked, env, link, cflags, jobs, c_level)
     lib = work / SHIPPED_PICO
     with reference_held(work):
         lib.parent.mkdir(exist_ok=True)
@@ -3404,7 +3457,7 @@ def case_reference(case: Case, got: Measured, env: Mapping[str, str],
         return None
     asked = wz_config.pico_reference(wz_config.load_decl(), case_features(case))
     link, cflags = reference_build(got.link_args)
-    return pico_reference_build(asked, env, prefixes, link, cflags, jobs, case.opt_level)
+    return pico_reference_build(asked, env, prefixes, link, cflags, jobs, reference_level(case))
 
 
 def report_reference(case: Case, got: Measured, ref: Reference | None) -> list[str]:
@@ -3660,16 +3713,17 @@ class Builds:
 
 
 def cmd_check(measure_only: bool, only: list[str], shard: Selection | None = None,
-              opt_level: str | None = None) -> int:
+              level: str | None = None) -> int:
     unknown = [i for i in only if i not in {c.id for c in CASES} | {c.id for c in STATEMENT_CASES}]
     if unknown:
         print(f"  capability-cost: no such case: {unknown}", file=sys.stderr)
         return 2
-    if opt_level is not None:
-        without = [i for i in only if i not in {c.id for c in CASES if c.package == "wz-capi-pico"}]
+    if level is not None:
+        without = [i for i in only if i not in {c.id for c in CASES if c.package == "wz-capi-pico"
+                                                and capi_library_build.level_of_profile(c.profile)}]
         if without or not only or not measure_only or shard is not None:
-            print(f"  capability-cost: --opt-level measures the pico cases it is given by name, "
-                  f"unsharded (no such reading: {without or 'of none named'})", file=sys.stderr)
+            print(f"  capability-cost: --level measures the pico cases of a level's profile it is given "
+                  f"by name, unsharded (no such reading: {without or 'of none named'})", file=sys.stderr)
             return 2
     try:
         weights = census_shard_plan.read_weights(CASE_WEIGHTS.read_text(encoding="utf-8"))
@@ -3698,8 +3752,7 @@ def cmd_check(measure_only: bool, only: list[str], shard: Selection | None = Non
     except ValueError as e:
         print(f"  capability-cost: {e}", file=sys.stderr)
         return 2
-    sized = [case if opt_level is None else at_opt_level(case, opt_level)
-             for case in CASES if chosen(case.id)]
+    sized = [case if level is None else at_level(case, level) for case in CASES if chosen(case.id)]
     stating = [case for case in STATEMENT_CASES if chosen(case.id)]
     try:
         limits_of = {case.id: case_limits(case) for case in sized}
@@ -3752,7 +3805,7 @@ def cmd_check(measure_only: bool, only: list[str], shard: Selection | None = Non
             door = digest_door(case, case_features(case))
             print(f"  capability-cost: {case.id}: built under {len(limits)} limit and policy "
                   f"value(s) of its ABI's own preset")
-            budget = (f"at opt-level {case.opt_level} on both sides" if case.opt_level is not None
+            budget = (f"at the {level} level on both sides" if off_level(case)
                       else f"of no budget yet ({budget_for(got.text)} is the one it sets)"
                       if case.max_text is None
                       else f"of {case.max_text} ({100 * got.text // case.max_text}%)")
@@ -3771,7 +3824,7 @@ def cmd_check(measure_only: bool, only: list[str], shard: Selection | None = Non
                 rc = 1
             reading = case_reading(got, ref, today)
             row = rows.get(case.id)
-            if reading is not None and case.opt_level is None:
+            if reading is not None and not off_level(case):
                 debt = row.get("debt") if isinstance(row, dict) else None
                 measured_rows[case.id] = ceiling_row(reading, debt if isinstance(debt, str) else None,
                                                      case.ceiling_target)
@@ -4251,9 +4304,12 @@ def cmd_selftest() -> int:
     expect("the Linux C ABI size case of the pico client is linked packed",
            by_case["pico-client-coop-nostd"].cargo_configs[:2] == (NOSTD_CONFIG, PACKED_RELOCS_CONFIG))
     expect("no pico case is built with std: each takes an aborting profile, and no ship one",
-           all(c.profile in ("capi-nostd", "capi-small") for c in CASES if c.package == "wz-capi-pico")
+           all(c.profile == "capi-small" or capi_library_build.level_of_profile(c.profile)
+               for c in CASES if c.package == "wz-capi-pico")
            and all(NOSTD_CONFIG in c.cargo_configs for c in CASES
-                   if c.package == "wz-capi-pico" and c.profile == "capi-nostd")
+                   if c.package == "wz-capi-pico" and capi_library_build.level_of_profile(c.profile))
+           and all(c.profile == capi_library_build.profile_of(c.image) for c in CASES
+                   if capi_library_build.level_of_profile(c.profile))
            and "pico-client-coop" not in by_case)
     asked_relr = Measured(900, [], 3, link_args=(PACKED_RELOCS_LINK,), relr=True, relr_need=True)
     expect("a library linked packed with DT_RELR and the version need is linked as asked",
@@ -4303,7 +4359,7 @@ def cmd_selftest() -> int:
            and run_text_lines("SECTIONS\n{\n  .text.run :\n  {\n  }\n}\nINSERT BEFORE .text;\n") == 0
            and run_text_lines("") == 0)
     expect("only the library without std, which never unwinds, discards the unwind tables",
-           all(c.profile == "capi-nostd" and NOSTD_CONFIG in c.cargo_configs
+           all(capi_library_build.level_of_profile(c.profile) and NOSTD_CONFIG in c.cargo_configs
                for c in CASES if DISCARD_UNWIND_CONFIG in c.cargo_configs)
            and DISCARD_UNWIND_CONFIG in by_case["pico-client-coop-nostd"].cargo_configs)
     expect("a library linked with the discard and still holding tables is a finding",
@@ -4368,30 +4424,52 @@ def cmd_selftest() -> int:
            == f"{build_normalization.WORKSPACE_TO}/crates/wz-capi-pico-lib/src/lib.rs"
            and plain.names.source("_target/ship/build/x/out/g.rs")
            == f"{build_normalization.WORKSPACE_TO}/crates/target/ship/build/x/out/g.rs")
-    levelled_case = at_opt_level(by_case["pico-client-coop-nostd"], "s")
+    shipped_case = by_case["pico-client-coop-nostd"]
+    other_level = next(name for name, level in capi_library_build.LEVELS.items()
+                       if level.profile != shipped_case.profile)
+    levelled_case = at_level(shipped_case, other_level)
     levelled = built(levelled_case, {}, "x86_64-unknown-linux-gnu", linux_gnu, limits={})
-    levelled_configs = [levelled.cmd[i + 1] for i, word in enumerate(levelled.cmd) if word == "--config"]
-    expect("a case at another level states it after its configuration files, in a directory of its own",
-           levelled_configs[-1] == 'profile.capi-nostd.opt-level="s"'
-           and levelled_configs[:-1] == [str(CRATES / p) for p in levelled_case.cargo_configs]
-           and case_target(levelled_case) != case_target(by_case["pico-client-coop-nostd"])
-           and not any("opt-level" in word for c in (by_case["pico-client-coop-nostd"],)
-                       for word in built(c, {}, "x86_64-unknown-linux-gnu", linux_gnu, limits={}).cmd))
+    expect("a case at another level is built with that level's profile and the same configuration "
+           "files, in a directory of its own, and is a reading off its image's level",
+           levelled.cmd[levelled.cmd.index("--profile") + 1]
+           == capi_library_build.LEVELS[other_level].profile
+           and [levelled.cmd[i + 1] for i, word in enumerate(levelled.cmd) if word == "--config"]
+           == [str(CRATES / p) for p in shipped_case.cargo_configs]
+           and case_target(levelled_case) != case_target(shipped_case)
+           and off_level(levelled_case) and not off_level(shipped_case)
+           and not any("opt-level" in word
+                       for word in built(shipped_case, {}, "x86_64-unknown-linux-gnu", linux_gnu,
+                                         limits={}).cmd))
     try:
-        at_reference_level("add_compile_options(-O2)", "s")
+        at_level(by_case["pico-client-small"], other_level)
+        small_refused = False
+    except RuntimeError as e:
+        small_refused = "no level's profile" in str(e)
+    expect("a case of a profile that is no level's has no level to move from", small_refused)
+    size_level, speed_level = capi_library_build.LEVELS["size"], capi_library_build.LEVELS["speed"]
+    expect("a reference is built at the C level of its case's level, the pin's own Release level "
+           "named by none, and a case of a profile that is no level's at the pin's own",
+           reference_level(replace(shipped_case, profile=size_level.profile)) == size_level.c
+           and reference_level(replace(shipped_case, profile=speed_level.profile)) is None
+           and speed_level.c == PICO_RELEASE_C_LEVEL
+           and reference_level(by_case["pico-client-small"]) is None)
+    try:
+        at_reference_level("add_compile_options(-O2)", size_level.c)
         moved_refused = False
     except RuntimeError as e:
         moved_refused = PICO_RELEASE_LEVEL in str(e)
     expect("a reference at another level is the pin's CMake with its Release level replaced, and one "
            "whose CMake does not set it so is refused",
-           at_reference_level(f"a\n  {PICO_RELEASE_LEVEL}\n  {PICO_RELEASE_LEVEL}\n", "s")
+           at_reference_level(f"a\n  {PICO_RELEASE_LEVEL}\n  {PICO_RELEASE_LEVEL}\n", "-Os")
            == "a\n  add_compile_options(-pipe -Os)\n  add_compile_options(-pipe -Os)\n"
            and moved_refused)
-    expect("a level is measured of pico cases named, and graded or measured of no other",
-           [cmd_check(True, ["pico-client-coop-nostd"], (2, 0), "s"),
-            cmd_check(False, ["pico-client-coop-nostd"], None, "s"), cmd_check(True, [], None, "s"),
-            cmd_check(True, ["capic-client"], None, "s")] == [2, 2, 2, 2]
-           and main(["g", "--measure", "--opt-level", "9", "pico-client-coop-nostd"]) == 2)
+    expect("a level is measured of pico cases of a level's profile named, and graded or measured of no "
+           "other",
+           [cmd_check(True, ["pico-client-coop-nostd"], (2, 0), "size"),
+            cmd_check(False, ["pico-client-coop-nostd"], None, "size"), cmd_check(True, [], None, "size"),
+            cmd_check(True, ["capic-client"], None, "size"),
+            cmd_check(True, ["pico-client-small"], None, "size")] == [2, 2, 2, 2, 2]
+           and main(["g", "--measure", "--level", "9", "pico-client-coop-nostd"]) == 2)
     # A case that reads its features from a profile is planned only where the profile resolves
     # (the pinned Kconfig interpreter); its directory is its own all the same.
     planned_here = [c for c in CASES
@@ -4414,9 +4492,9 @@ def cmd_selftest() -> int:
     pico_statement = next(s for s in STATEMENT_CASES if s.package == "wz-capi-pico")
     capic_statement = next(s for s in STATEMENT_CASES if s.package == "wz-capi-c")
     expect("the pico statement case builds the C library by the aborting profile, through the ABI",
-           statement_cmd(pico_statement)[2:6] == ["--profile", "capi-nostd", "-p", "wz-capi-pico-lib"]
+           statement_cmd(pico_statement)[2:6] == ["--profile", NOSTD_PROFILE, "-p", "wz-capi-pico-lib"]
            and "abi/conformance-digest" in statement_cmd(pico_statement)[9].split(",")
-           and statement_profile_dir(pico_statement) == "capi-nostd"
+           and statement_profile_dir(pico_statement) == NOSTD_PROFILE
            and statement_cmd(capic_statement)[2:6] == ["--profile", "dev", "-p", "wz-capi-c"]
            and statement_profile_dir(capic_statement) == "debug")
     expect("a statement case names the file that defines its profile, and one of the dev profile none",
@@ -4451,7 +4529,7 @@ def cmd_selftest() -> int:
     expect("a case of configuration files is built for the target named, their flags the library's",
            bare_build.cmd[bare_build.cmd.index("--target") + 1] == "x86_64-unknown-linux-gnu"
            and bare_build.lib
-           == CASE_TARGETS / "pico-client-coop-nostd" / "x86_64-unknown-linux-gnu" / "capi-nostd"
+           == CASE_TARGETS / "pico-client-coop-nostd" / "x86_64-unknown-linux-gnu" / NOSTD_PROFILE
            / "libwz_capi_pico.so"
            and "force-unwind-tables=no"
            in bare_build.env[build_normalization.ENCODED_RUSTFLAGS].split("\x1f")
@@ -4807,12 +4885,16 @@ def cmd_selftest() -> int:
     # A case that reads its features from a profile: the twin of the Windows like-for-like library.
     twin, release = by_id["pico-api-coop-nostd"], by_id["pico-client-coop-nostd"]
     expect("the Linux twin of the Windows like-for-like library reads its features from that "
-           "lane's profile and is built in the release client's form",
+           "lane's profile and is built in the release client's form at the Windows image's level",
            twin.features is None and twin.features_from == pico_windows_package.LIKE_PROFILE
-           and (twin.package, twin.lib, twin.profile, twin.cargo_configs)
-           == (release.package, release.lib, release.profile, release.cargo_configs)
+           and (twin.package, twin.lib, twin.cargo_configs)
+           == (release.package, release.lib, release.cargo_configs)
+           and twin.image == capi_library_build.WINDOWS_IMAGE
+           and release.image == capi_library_build.HOST_IMAGE
            and all(getattr(case, name) == value for case in (twin, release)
-                   for name, value in NOSTD_RELEASE_FORM.items()))
+                   for name, value in release_form(case.image).items())
+           and {k: v for k, v in release_form(twin.image).items() if k not in ("image", "profile")}
+           == {k: v for k, v in NOSTD_RELEASE_FORM.items() if k not in ("image", "profile")})
     # The control of wz's own planes: the crate's default with every extension over it.
     control = by_id["pico-peer-all"]
     expect("the control of wz's own planes reads its features from the profile that turns every "
@@ -4981,13 +5063,22 @@ def cmd_selftest() -> int:
     expect("every size case is built with the shipping profile, one inheriting it, or one of a "
            "configuration that states the shipping profile's keys itself",
            all(inherits_from(c.profile, SHIP_PROFILE, profiles_of(c))
-               or (profiles_of(c).get(c.profile, {}).get("lto") == '"fat"'
-                   and profiles_of(c).get(c.profile, {}).get("codegen-units") == "1")
-               for c in CASES))
-    nostd_profile = cargo_profiles((CRATES / NOSTD_CONFIG).read_text(encoding="utf-8")).get("capi-nostd", {})
-    expect("the C library's profile is its configuration's and inherits what every workspace has",
-           "capi-nostd" not in manifest_profiles and nostd_profile.get("inherits") == '"release"'
-           and nostd_profile.get("panic") == '"abort"')
+               or (profile_key(c.profile, "lto", profiles_of(c)) == '"fat"'
+                   and profile_key(c.profile, "codegen-units", profiles_of(c)) == "1")
+               for c in [*CASES, *(at_level(c, name) for c in CASES
+                                   if capi_library_build.level_of_profile(c.profile)
+                                   for name in capi_library_build.LEVELS)]))
+    config_profiles = cargo_profiles((CRATES / NOSTD_CONFIG).read_text(encoding="utf-8"))
+    speed_profile = capi_library_build.LEVELS["speed"].profile
+    nostd_profile = config_profiles.get(speed_profile, {})
+    expect("the C library's profile is its configuration's and inherits what every workspace has, and "
+           "each level's is one of that file's, the size level's over the speed level's",
+           speed_profile not in manifest_profiles and nostd_profile.get("inherits") == '"release"'
+           and nostd_profile.get("panic") == '"abort"'
+           and all(level.profile in config_profiles and level.profile not in manifest_profiles
+                   and profile_key(level.profile, "opt-level", config_profiles).strip('"') == level.rust
+                   and profile_key(level.profile, "panic", config_profiles) == '"abort"'
+                   for level in capi_library_build.LEVELS.values()))
     expect("the C library's profile leaves its debug information to the build, whose variable a key of "
            "a configuration named with --config would outrank (the line tables the size ledger reads)",
            "debug" not in nostd_profile and "strip" not in nostd_profile)
@@ -5381,7 +5472,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--shards", type=int)
     parser.add_argument("--shard", type=int)
     parser.add_argument("--part")
-    parser.add_argument("--opt-level", choices=sorted(OPT_LEVELS))
+    parser.add_argument("--level", choices=sorted(capi_library_build.LEVELS))
     parser.add_argument("ids", nargs="*")
     try:
         args = parser.parse_intermixed_args(argv[2:])
@@ -5408,7 +5499,7 @@ def main(argv: list[str]) -> int:
     # A line at a time, so the hosted log stamps each case when it ends, not when a buffer fills.
     sys.stdout.reconfigure(line_buffering=True)
     return cmd_check(measure_only=argv[1] == "--measure", only=args.ids, shard=shard,
-                     opt_level=args.opt_level)
+                     level=args.level)
 
 
 if __name__ == "__main__":

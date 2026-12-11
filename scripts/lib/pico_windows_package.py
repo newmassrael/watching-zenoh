@@ -449,11 +449,12 @@ ENGINE_FEATURE = wz_config.BASE_ENGINE_FEATURE
 # library of a package.
 STD_FEATURE = "host-std"
 # How a library without `std` is built (crates/Cargo.toml, crates/.cargo/capi-nostd.toml), each build a
-# package ships by the directory it ships in: the release build alone, with the `capi-nostd` profile
-# (abort, since nothing without `std` unwinds, and fat LTO) and its configuration. No debug build
-# ships (owner, 2026-12-08): the DLL links no C runtime of Visual Studio's, so a program of either
-# configuration links the release one (`PROGRAM_CONFIGURATIONS`), and a debugger reads its symbols.
-NOSTD_PROFILE = "capi-nostd"
+# package ships by the directory it ships in: the release build alone, with the profile of the
+# Windows image's level (`capi_library_build.IMAGES`; abort, since nothing without `std` unwinds,
+# and fat LTO) and its configuration. No debug build ships (owner, 2026-12-08): the DLL links no C
+# runtime of Visual Studio's, so a program of either configuration links the release one
+# (`PROGRAM_CONFIGURATIONS`), and a debugger reads its symbols.
+NOSTD_PROFILE = capi_library_build.profile_of(capi_library_build.WINDOWS_IMAGE)
 NOSTD_CONFIG = ".cargo/capi-nostd.toml"
 NOSTD_BUILDS = (("release", ["--profile", NOSTD_PROFILE, "--config", NOSTD_CONFIG]),)
 # Windows' limit on a path, MAX_PATH less its terminating NUL: MSBuild's FileTracker cannot create

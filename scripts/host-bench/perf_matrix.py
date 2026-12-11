@@ -1792,7 +1792,9 @@ def cmd_reference(out: pathlib.Path, engine: str, stdlib: str) -> int:
         print(f"perf-matrix: NOT-MEASURED, the limits of arm W's build did not resolve: {error}", flush=True)
         return 2
     link, cflags = cost.reference_build(plan.link_args)
-    work, pin, toolchain = cost.pico_reference_tree(asked, env, link, cflags)
+    # At the C level of arm W's level, as the gate builds the reference of a case at its level.
+    work, pin, toolchain = cost.pico_reference_tree(asked, env, link, cflags,
+                                                    c_level=cost.reference_level(shape))
     header = work / "build" / "include" / "zenoh-pico" / "config.h"
     refused = cost.refused_switches(asked, header.read_text(encoding="utf-8"))
     lib = out / "lib-P"
