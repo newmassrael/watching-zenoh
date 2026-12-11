@@ -107,7 +107,6 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 use wz_session_core::sentence;
-use wz_session_core::text_out::Hex;
 
 use wz_session_core::json5::Json5Value;
 
@@ -117,6 +116,8 @@ use crate::e2e_profile::{
     CrcFields, DocError, Pointer, MAX_FIELDS,
 };
 use crate::json_doc::Entries;
+pub use crate::layout_table::Order;
+use crate::message_layout::{read_equals, read_order};
 
 /// The largest whole message a segment profile may admit, in bytes.
 ///
@@ -144,15 +145,6 @@ pub enum OffsetUnit {
     Segments,
 }
 
-/// How a field's bytes make its value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Order {
-    /// The first byte is the most significant.
-    Big,
-    /// The first byte is the least significant.
-    Little,
-}
-
 /// One header field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Field {
@@ -169,24 +161,11 @@ pub struct Field {
 }
 
 impl Field {
-    /// The field's value in `header`, which holds at least the whole header: a
-    /// copy of its bytes into a run of the value's own bytes in the field's
-    /// order, for the reason [`Self::write`] is one.
+    /// The field's value in `header`, which holds at least the whole header.
     #[inline]
     pub fn read(&self, header: &[u8]) -> u64 {
-        let width = self.bytes;
-        let bytes = &header[self.offset..self.offset + width];
-        let mut value = [0u8; 8];
-        match self.order {
-            Order::Big => {
-                value[8 - width..].copy_from_slice(bytes);
-                u64::from_be_bytes(value)
-            }
-            Order::Little => {
-                value[..width].copy_from_slice(bytes);
-                u64::from_le_bytes(value)
-            }
-        }
+        self.order
+            .read(&header[self.offset..self.offset + self.bytes])
     }
 
     /// The largest value the field's bytes hold.
@@ -199,18 +178,10 @@ impl Field {
     /// the whole header: the inverse of [`Self::read`]. Bits past the field's
     /// width are not written, so a caller that must not lose them checks
     /// [`Self::max_value`] first.
-    ///
-    /// The field is at most 8 bytes wide, so its bytes are a run of the
-    /// value's own bytes in the field's order: a copy, not a per-byte shift
-    /// loop, which the compiler vectorises for a length it cannot bound.
     #[inline]
     pub fn write(&self, header: &mut [u8], value: u64) {
-        let width = self.bytes;
-        let bytes = &mut header[self.offset..self.offset + width];
-        match self.order {
-            Order::Big => bytes.copy_from_slice(&value.to_be_bytes()[8 - width..]),
-            Order::Little => bytes.copy_from_slice(&value.to_le_bytes()[..width]),
-        }
+        self.order
+            .write(&mut header[self.offset..self.offset + self.bytes], value);
     }
 }
 
@@ -607,39 +578,8 @@ fn read_fields(value: &Json5Value, path: &Pointer<'_>) -> Result<Vec<Field>, Doc
 
         let named = |name: &str| fields.iter().any(|f| f.name == name);
         let (name, bytes) = read_field_head(&here, entries, &named)?;
-        let order = match optional(entries, "order") {
-            None => Order::Big,
-            Some(v) => {
-                let order_at = here.key("order");
-                match order_at.read_string(v)? {
-                    "big" => Order::Big,
-                    "little" => Order::Little,
-                    other => {
-                        return Err(order_at.refuse(sentence![
-                            "`",
-                            other,
-                            "` is not a byte order: write \"big\" or \"little\""
-                        ]))
-                    }
-                }
-            }
-        };
-        let equals = match optional(entries, "equals") {
-            None => None,
-            Some(v) => {
-                let equals_at = here.key("equals");
-                let wanted = equals_at.read_uint(v)?;
-                if wanted & !width_mask((bytes * 8) as u8) != 0 {
-                    return Err(equals_at.refuse(sentence![
-                        Hex(wanted),
-                        " does not fit the field's ",
-                        bytes,
-                        " bytes"
-                    ]));
-                }
-                Some(wanted)
-            }
-        };
+        let order = read_order(entries, &here)?;
+        let equals = read_equals(entries, &here, bytes)?;
         fields.push(Field {
             name,
             bytes,

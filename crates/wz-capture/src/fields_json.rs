@@ -4784,7 +4784,10 @@ fn push_ended_transfers<W: DocOut>(ended: &[crate::segment_chain::Ended], out: &
         out.key("transfer");
         integer(ended.transfer, out);
         out.key("whole_bytes");
-        integer(ended.total, out);
+        match ended.total {
+            Some(total) => integer(total, out),
+            None => out.null(),
+        }
         out.key("received_bytes");
         integer(ended.received, out);
         out.key("evicted");

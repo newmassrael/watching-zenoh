@@ -209,7 +209,7 @@ fn join(pieces: &[Vec<u8>]) -> Result<Vec<u8>, String> {
         if let Some(why) = verdict.unjoined {
             return Err(format!("piece {i} did not join: {why:?}"));
         }
-        joined = verdict.joined;
+        joined = verdict.taken.joined;
     }
     joined
         .map(|whole| whole.to_vec())

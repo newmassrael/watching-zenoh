@@ -136,7 +136,7 @@ impl PieceJoiner {
             self.unjoined = self.unjoined.saturating_add(1);
             return Joined::Unjoined;
         }
-        match verdict.joined {
+        match verdict.taken.joined {
             Some(frame) => Joined::Frame(frame),
             None => Joined::Pending,
         }

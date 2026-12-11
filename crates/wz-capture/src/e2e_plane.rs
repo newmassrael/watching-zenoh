@@ -431,7 +431,7 @@ impl E2eJudging {
             key,
             sample.carrier,
         );
-        Some(match (verdict.joined, sample.keyexpr) {
+        Some(match (verdict.taken.joined, sample.keyexpr) {
             // The message it completed, judged at this piece's instant.
             (Some(joined), Some(keyexpr)) => self.frame(keyexpr, Some(&*joined), sample),
             // A message completed under a key that did not resolve: whether a
