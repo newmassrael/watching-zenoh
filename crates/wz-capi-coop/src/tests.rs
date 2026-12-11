@@ -397,6 +397,11 @@ enum Command {
     /// Answer no query from now on, as a peer gone quiet: a frame that carries one is dropped.
     #[cfg(feature = "query")]
     Silence,
+    /// Tell the timeout of the query of request id `.0` the stand-in holds, as a node whose own
+    /// deadline for it passed does: an Err "Timeout" naming the stand-in as its responder, with no
+    /// Final after it, as a node whose Final is still to come.
+    #[cfg(feature = "query")]
+    TellTimeout(wz_session_core::wire_id::RequestId),
     /// Answer no Interest from now on, as a peer gone quiet: a frame that carries one is dropped
     /// (after it is counted).
     #[cfg(feature = "liveliness-get")]
@@ -1775,6 +1780,17 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             Command::Silence => {
                 self.silent.set(true);
                 self.seen.lock().unwrap().settled = true;
+            }
+            #[cfg(feature = "query")]
+            Command::TellTimeout(rid) => {
+                let err =
+                    wz_session_core::response_build::build_response_timeout_err(rid, &[self.zid])
+                        .expect("a timeout naming its responder");
+                let _ = self.actions.send_network_message(
+                    NetworkMessage::Response(Box::new(err)),
+                    true,
+                    false,
+                );
             }
             #[cfg(all(
                 feature = "advanced",

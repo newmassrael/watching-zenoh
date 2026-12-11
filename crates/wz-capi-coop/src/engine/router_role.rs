@@ -1291,12 +1291,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(mut held) = self.live() else {
             return;
         };
+        // The router routes a node's telling of the query's timeout as any reply: a get past its
+        // deadline ends before it is admitted (`Self::time_out_due_gets`).
+        self.time_out_due_gets(&mut held.0);
         let mut receive = role.local.replies();
         let inbound = match read {
             Some(payload) => receive.take_response_read(response, &aliases, payload),
             None => receive.take_response(response, &aliases),
         };
         let Some(inbound) = inbound else {
+            let ended = self.ended_gets(&held.0);
+            drop(receive);
+            drop(held);
+            self.end_gets(ended);
             return;
         };
         let reply = inbound.record();
@@ -1317,11 +1324,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ..reply
         };
         let call = held.0.hand().admit_routed_reply(&mut receive, &reply);
+        let ended = self.ended_gets(&held.0);
         drop(receive);
         drop(held);
         if let Some(call) = call {
             self.make_get_call(call, &reply);
         }
+        self.end_gets(ended);
     }
 
     /// The router told token `id` alive on `keyexpr`, pushed or as the answer to `interest`: the
@@ -1451,6 +1460,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         let Some(ended) = self.live_or_unreleased(|core| {
+            self.time_out_due_gets(core);
             core.hand().end_routed_snapshot(get);
             self.ended_gets(core)
         }) else {
@@ -1464,6 +1474,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "query")]
     fn end_routed_leg(&self, rid: wz_session_core::wire_id::RequestId) {
         let Some(ended) = self.live_or_unreleased(|core| {
+            // A Final routed after the get's deadline finds the get that deadline ended
+            // (`Self::time_out_due_gets`).
+            self.time_out_due_gets(core);
             core.hand().end_routed_leg(rid);
             self.ended_gets(core)
         }) else {

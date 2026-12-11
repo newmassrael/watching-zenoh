@@ -168,11 +168,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 #[cfg(feature = "query")]
                 let gets = {
-                    core.time_out_gets(now_us / 1000);
+                    core.time_out_gets(now_us);
                     let clock_ms = now_us / 1000;
-                    let due_in_ms = core
-                        .next_get_deadline_ms()
-                        .map_or(u64::MAX, |due_ms| due_ms.saturating_sub(clock_ms));
+                    // The first whole millisecond at or past the earliest deadline.
+                    let due_in_ms = core.next_get_deadline().map_or(u64::MAX, |due_us| {
+                        due_us.div_ceil(1000).saturating_sub(clock_ms)
+                    });
                     core.engine
                         .ledger
                         .lease_turn_by(clock_ms.saturating_add(due_in_ms.min(tick_ms)));

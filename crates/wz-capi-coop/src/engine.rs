@@ -8859,13 +8859,15 @@ pub(crate) fn unsent_refusal(why: Option<SendWireError>) -> Declined {
     }
 }
 
-/// The deadline of a leg asked at `now_us` that waits `timeout_ms`, in milliseconds on the
-/// session's clock, rounded up so a sweep that reads whole milliseconds never ends the leg before
-/// its timeout. A clock of microseconds read in milliseconds leaves room past it for any timeout a
-/// `u32` states, so the sum does not saturate.
+/// The deadline of a leg asked at `now_us` that waits `timeout_ms`, in microseconds on the
+/// session's clock: the instant its timeout ends, neither before nor after it. A node that holds
+/// the query tells its own timeout once its deadline for the query passed, counted from when the
+/// query reached it, so no earlier than this; a deadline rounded past this instant would leave
+/// that telling room to reach the get as a reply ahead of the get's own timeout. The clock's last
+/// microsecond is the latest deadline.
 #[cfg(any(feature = "query", feature = "liveliness-get"))]
-fn leg_deadline_ms(now_us: u64, timeout_ms: u32) -> u64 {
-    now_us.div_ceil(1000).saturating_add(u64::from(timeout_ms))
+fn leg_deadline_us(now_us: u64, timeout_ms: u32) -> u64 {
+    now_us.saturating_add(u64::from(timeout_ms) * 1000)
 }
 
 /// What every leg of one get is held pending with (`Session::hold_leg`): the key it was asked
@@ -8881,10 +8883,10 @@ struct LegAsk<'a, Abi: EngineCallbacks> {
     consolidation: wz_session_core::query_mode::ConsolidationMode,
     accept: wz_session_core::reply_acceptance::ReplyKeyExpr,
     expose: bool,
-    /// The get's one deadline, in milliseconds on the session's clock, read under the hold of its
-    /// first leg, which every leg is held with, so its legs time out in one sweep; `None` for a get
-    /// that waits with no timeout.
-    deadline_ms: Option<u64>,
+    /// The get's one deadline, in microseconds on the session's clock (`leg_deadline_us`), read
+    /// under the hold of its first leg, which every leg is held with, so its legs time out in one
+    /// sweep; `None` for a get that waits with no timeout.
+    deadline_us: Option<u64>,
     /// How the get's caller is told that its deadline ended it, which its row keeps.
     told: DeadlineTold,
     /// The get's one callback, which the caller handed the engine, moved into the get's row when
@@ -12808,7 +12810,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let at_us = |due_ms: u64| due_ms.saturating_mul(1_000);
         let due_us = [
             #[cfg(feature = "query")]
-            self.next_get_deadline_ms().map(at_us),
+            self.next_get_deadline(),
             self.faces
                 .faces()
                 .filter_map(|face| face.up.replay.next_turn_ms())
@@ -13024,7 +13026,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The tables keep the earliest deadline of a standing get, a snapshot's among them, read
         // with no walk.
         #[cfg(feature = "query")]
-        let gets_due_ms = self.next_get_deadline_ms().unwrap_or(u64::MAX);
+        let gets_due_us = self.next_get_deadline().unwrap_or(u64::MAX);
         // A face's own deadlines are its look's and its step's, which each read makes at them
         // (`direct`); the links owe the bookkeeping only the next turn of a replay a link owes
         // its peer, which only the bookkeeping takes. A face's due held here would be the one its
@@ -13042,7 +13044,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Due {
                 links_us: links_due_us,
                 #[cfg(feature = "query")]
-                gets_ms: gets_due_ms,
+                gets_us: gets_due_us,
             },
             seen,
         );
@@ -16194,12 +16196,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn get_wait_ms(&self) -> Option<u32> {
         let mut held = self.lock();
         let core = &mut held.0;
-        core.next_get_deadline_ms().map(|due_ms| {
-            let left_us = wait_until(
-                u64::MAX,
-                due_ms.saturating_mul(1_000),
-                core.engine.clock.now_us(),
-            );
+        core.next_get_deadline().map(|due_us| {
+            let left_us = wait_until(u64::MAX, due_us, core.engine.clock.now_us());
             wz_runtime_coop::session_drive::wait_ms(left_us)
         })
     }
@@ -17204,6 +17202,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "query")]
     fn ended_gets(&self, session: &EngineState<L, C, Abi>) -> bool {
         tables(&session.app).owes_ended_get()
+    }
+
+    /// End the gets whose deadline passed by the clock read now, under the hold `session` that
+    /// hands a get an answer from another node next: a node tells a query's timeout once its own
+    /// deadline for the query passed, which comes no earlier than the get's (`leg_deadline_us`),
+    /// and that telling, admitted while the get still stood, would reach the get as a reply ahead
+    /// of the timeout its own sweep tells it, two timeouts for one get. What it ended the hold
+    /// reads with the rest it ended (`Self::ended_gets`).
+    #[cfg(feature = "query")]
+    fn time_out_due_gets(&self, session: &mut EngineState<L, C, Abi>) {
+        let now_us = session.now_us();
+        session.time_out_gets(now_us);
     }
 
     /// [`Self::ended_gets`] kept in `ended`, the mark an operation of several holds carries to
@@ -21377,7 +21387,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .query
                 .and_then(|query| query.reply_arrival.cloned()),
             get,
-            deadline_ms: None,
+            deadline_us: None,
             told: asked_for.told,
         };
         // A get the tables refused to begin, its callback with it, dropped once no lock is held.
@@ -21488,8 +21498,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // One deadline for every leg, read here as the expose is: the legs time out
             // in one sweep, so the get ends with one timeout.
             let timeout_ms = asked_for.timeout_ms;
-            ask.deadline_ms =
-                (timeout_ms > 0).then(|| leg_deadline_ms(core.engine.clock.now_us(), timeout_ms));
+            ask.deadline_us =
+                (timeout_ms > 0).then(|| leg_deadline_us(core.engine.clock.now_us(), timeout_ms));
             // The session's own queryables are asked under the get's own request id,
             // answered under the local generation (`query::LOCAL_QUERY`), so the get's
             // row is read off a reply's id as a peer's: the leg is held first, which
@@ -22138,7 +22148,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let Some(callback) = ask.callback.take() else {
                     return LegHeld::Gone;
                 };
-                let deadline_ms = ask.deadline_ms;
+                let deadline_us = ask.deadline_us;
                 // A get a subscriber's column owns holds the column's place in its row while it
                 // stands, the hold let go of after its callback, whose drop is the get's end.
                 #[cfg(feature = "advanced")]
@@ -22158,7 +22168,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         kind: ask.kind,
                         accept: ReplyAcceptance::for_query(ask.keyexpr, ask.accept),
                         mode: ask.consolidation,
-                        deadline: deadline_ms.unwrap_or(u64::MAX),
+                        deadline: deadline_us.unwrap_or(u64::MAX),
                         told: ask.told,
                     },
                     row,
@@ -22170,7 +22180,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         if let Some((_, row)) = tables(&hand.state.app).pending_get(begun.request) {
                             row.callback().sink.accept();
                         }
-                        hand.state.engine.ledger.owe_leg_due(deadline_ms);
+                        hand.state.engine.ledger.owe_leg_due(deadline_us);
                         if let Some(token) = token {
                             // Registered where the row lies, before any leg is asked, as zenoh-pico
                             // registers a query's cancellation on its pending query before it
@@ -27030,21 +27040,23 @@ mod row_id_tests {
 #[cfg(all(test, any(feature = "query", feature = "liveliness-get")))]
 mod leg_deadline_tests {
     //! Where a get's leg ends on the session's clock.
-    use super::leg_deadline_ms;
+    use super::leg_deadline_us;
 
-    /// A leg's deadline is its timeout past the asking millisecond rounded up, at the clock's
-    /// last microsecond too.
+    /// A leg's deadline is its timeout past the reading of the clock it was asked at, to the
+    /// microsecond, and the clock's last microsecond past its end.
     ///
     /// # Control
     ///
-    /// Reading the clock as `now_us / 1000`, rounded down, reds the first assertion.
+    /// A deadline rounded to the millisecond after the asking reading reds the first assertion.
     #[test]
-    fn a_legs_deadline_rounds_up_at_every_reading_of_the_clock() {
-        assert_eq!(leg_deadline_ms(1_001, 5), 7, "1.001 ms rounds up to 2");
-        assert_eq!(leg_deadline_ms(2_000, 0), 2, "a whole millisecond stays");
+    fn a_legs_deadline_is_its_timeout_past_the_asking_microsecond() {
+        assert_eq!(leg_deadline_us(1_001, 5), 6_001, "1.001 ms and 5 ms");
+        assert_eq!(leg_deadline_us(2_000, 0), 2_000, "no timeout ends at once");
+        assert_eq!(leg_deadline_us(u64::MAX - 1, 1), u64::MAX);
         assert_eq!(
-            leg_deadline_ms(u64::MAX, u32::MAX),
-            18_446_744_073_709_552 + 4_294_967_295
+            leg_deadline_us(0, u32::MAX),
+            4_294_967_295_000,
+            "the longest timeout"
         );
     }
 }

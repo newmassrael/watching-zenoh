@@ -1579,6 +1579,97 @@ mod routed_queries {
         });
     }
 
+    /// A node the router asked the routing session's query of tells the query's timeout once its
+    /// own deadline for it passed, which comes no earlier than the get's; the router routes that
+    /// telling to the session as any reply, and the get its deadline ended takes it as none: one
+    /// get, one timeout. A stand-in that dials the hub declares a queryable that holds every
+    /// query, and tells the timeout of the query the router asked it at the get's deadline to the
+    /// microsecond, the get asked between two milliseconds, with no Final after it, as a node
+    /// whose Final is still to come. The router's tick runs a microsecond before the deadline, so
+    /// the router reaps nothing at it. The CONTROL is the get a microsecond before its deadline:
+    /// open and handed nothing. Turned red by a deadline that ends past the instant its timeout
+    /// does (`leg_deadline_us` rounding up to the millisecond): the get takes the node's timeout
+    /// as a reply, then tells its own.
+    #[cfg(feature = "key-matching-listener")]
+    #[test]
+    fn a_routed_get_tells_one_timeout_where_a_node_tells_its_own_at_the_deadline() {
+        use crate::tests::Command;
+        use wz_runtime_coop::ClockSource as _;
+        const TIMEOUT_MS: u32 = 300;
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let hub_addr: SocketAddr = hub_at
+                .trim_start_matches("tcp/")
+                .parse()
+                .expect("the hub's endpoint names its address");
+            let node = sim.tcp_stand_in_dialling(host(3), hub_addr, 0xb2, WhatAmI::Peer);
+            sim.turns_until("the hub to hold the node", || hub.faces_up() == 1);
+            node.send(Command::DeclareQueryable(1, "demo/held/**", true));
+            node.send(Command::Silence);
+            sim.turns_to_rest();
+            sim.advance_us(1_500 - sim.clock().now_us() % 1_000);
+            let asked = sim.clock().now_us();
+            assert_eq!(
+                asked % 1_000,
+                500,
+                "CONTROL: asked between two milliseconds"
+            );
+            struct End(Arc<Mutex<bool>>);
+            impl Drop for End {
+                fn drop(&mut self) {
+                    *self.0.lock().unwrap() = true;
+                }
+            }
+            let replies = Arc::new(Mutex::new(Vec::<(ReplyKind, Vec<u8>)>::new()));
+            let ended = Arc::new(Mutex::new(false));
+            let end = End(ended.clone());
+            let into = replies.clone();
+            hub.get(
+                wz_capi_port::GetAsk {
+                    keyexpr: "demo/held/a",
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(
+                        &QueryOptions::get().with_timeout_ms(TIMEOUT_MS).ask(),
+                    ),
+                },
+                None,
+                ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                    let _held = &end;
+                    into.lock()
+                        .unwrap()
+                        .push((reply.kind, reply.payload.to_vec()));
+                }),
+            )
+            .expect("the engine asks a get");
+            sim.turns_until("the node to hold the query", || {
+                node.seen(|s| !s.request_ids.is_empty())
+            });
+            let rid = node
+                .seen(|s| s.request_ids.last().copied())
+                .expect("the node holds the query");
+            let deadline = asked + u64::from(TIMEOUT_MS) * 1_000;
+            sim.advance_us(deadline - 1 - sim.clock().now_us());
+            sim.turns_to_rest();
+            assert!(
+                !*ended.lock().unwrap() && replies.lock().unwrap().is_empty(),
+                "CONTROL: open and handed nothing a microsecond before its deadline"
+            );
+            sim.advance_us(1);
+            node.send(Command::TellTimeout(rid));
+            sim.turns_to_rest();
+            sim.advance_ms(10);
+            sim.turns_to_rest();
+            assert!(*ended.lock().unwrap(), "the get outlived its deadline");
+            let replies = replies.lock().unwrap().clone();
+            assert_eq!(
+                replies,
+                [(ReplyKind::Err, b"Timeout".to_vec())],
+                "one timeout"
+            );
+        });
+    }
+
     /// The flags of the stack of each reply a get of `session` on [`ASKED`] made with `opts` was
     /// handed, once it ended: `None` for a reply that carries no stack.
     #[cfg(feature = "pubsub-ts-stack")]

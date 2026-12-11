@@ -649,6 +649,55 @@ fn a_get_nobody_answers_ends_at_its_deadline() {
     });
 }
 
+/// A node that holds a query tells its timeout once its own deadline for the query passed, which
+/// comes no earlier than the get's, and the get its deadline ended takes that telling as no reply:
+/// one get, one timeout. The get is asked between two milliseconds of the session's clock, and the
+/// stand-in that holds its query tells the query's timeout at the get's deadline to the
+/// microsecond, with no Final after it, as a node whose Final is still to come. The CONTROL is the
+/// get a microsecond before that instant: open and handed nothing. Turned red by a deadline that
+/// ends past the instant its timeout does (`leg_deadline_us` rounding up to the millisecond): the
+/// get takes the node's timeout as a reply, then tells its own.
+#[test]
+fn a_get_tells_one_timeout_where_a_node_tells_its_own_at_the_deadline() {
+    const TIMEOUT_MS: u32 = 300;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, sim.config(), Command::Silence);
+        sim.advance_us(1_500 - sim.clock().now_us() % 1_000);
+        let asked = sim.clock().now_us();
+        assert_eq!(
+            asked % 1_000,
+            500,
+            "CONTROL: asked between two milliseconds"
+        );
+        let mut opts = remote_get();
+        opts.timeout_ms = TIMEOUT_MS;
+        let (issued, leg) = ask(&engine, "demo/g/held", &opts, None);
+        assert_eq!(issued, Ok(1));
+        sim.rest(&engine);
+        let rid = router
+            .seen(|s| s.request_ids.last().copied())
+            .expect("the stand-in holds the query");
+        let deadline = asked + u64::from(TIMEOUT_MS) * 1_000;
+        sim.advance_us(deadline - 1 - sim.clock().now_us());
+        sim.rest(&engine);
+        assert!(
+            !ended(&leg) && leg.lock().unwrap().replies.is_empty(),
+            "CONTROL: open and handed nothing a microsecond before its deadline"
+        );
+        sim.advance_us(1);
+        router.send(Command::TellTimeout(rid));
+        sim.rest(&engine);
+        sim.advance_ms(10);
+        sim.rest(&engine);
+        assert!(ended(&leg), "the get outlived its deadline");
+        let replies = leg.lock().unwrap().replies.clone();
+        assert_eq!(replies.len(), 1, "one timeout: {replies:?}");
+        assert_eq!(replies[0].0, ReplyKind::Err);
+        assert_eq!(replies[0].2, b"Timeout");
+    });
+}
+
 /// A get's end at its deadline is called by the read whose look swept the deadline, once that look
 /// let the session's lock go: the timeout reply finds the session free. The CONTROL is the get
 /// halfway, open and handed nothing. Turned red by a sweep that calls the end under the session's
