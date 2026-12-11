@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Hold an MCU round trip by the guest instructions it runs, its median gated and its 99th percentile read, per a control fixed in advance.
+'''
+changes = '''
+- feat(mcu-speed): Fill the hold and image rows from run 20261211T110507.
+- test(mcu-speed): Hold a round trip by the guest's instructions.
+- docs(mcu-speed): Say why a round trip is held by its instructions.
+- test(mcu-speed): Read a round trip's busy cycles through the core.
+- test(mcu-speed): Hold a round trip's median, read its 99th percentile.
+- feat(mcu-speed): Fill the round trip's median rows from the control.
+'''
+verification = '''
+- mcu_speed.py --selftest 149/149 rc 0; --check-table rc 0. Control fixed in advance: arm P rtt_p50_instr six values within 1.005 over runs 20261211T113147 and 113506 (adopted); rtt_p99_instr spread up to 2.469 (not adopted, read only). Harness main.c keeps both arrays at 8,000 B.
+'''
+carry = '''
+- None.
+'''
