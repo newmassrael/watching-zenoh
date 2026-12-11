@@ -181,6 +181,10 @@ typedef struct zext_publisher_options_t {
   zext_link_set_t links;           /* switch-doors; no slot for every link */
   const z_id_t *destination;       /* borrowed; NULL for every node */
   /* uint32_t reserved_tail on a 32-bit target */
+  uint32_t schema_capacity;        /* publisher-settings; past the base */
+  uint32_t attachment_capacity;    /* publisher-settings */
+  uint32_t matching_listeners;     /* publisher-settings */
+  uint32_t reserved_end;
 } zext_publisher_options_t;
 
 void zext_publisher_options_default(zext_publisher_options_t *options);
@@ -191,8 +195,15 @@ z_result_t zext_declare_publisher(const z_loaned_session_t *session, z_owned_pub
 ```
 
 `zext_declare_publisher` is `z_declare_publisher` when `ext` is NULL or states nothing; it is in a
-build with publication-options or switch-doors, and a member of the one the build lacks, set, is
-`ZEXT_ERR_UNSUPPORTED`. `links` limits every write of the publisher to those links, as
+build with publication-options, publisher-settings or switch-doors, and a member of one the build
+lacks, set, is `ZEXT_ERR_UNSUPPORTED`. The capacities are the bytes the publisher's metadata may
+hold (section 2). `matching_listeners` of the session's `MAX_MATCHING_LISTENERS` are the
+publisher's own from its declaration until it goes: a listener declared on another entity is
+refused, as a full table refuses one, where only reserved ones are left, and a declaration that
+asks for more than are left is refused with `ZEXT_ERR_SYSTEM_OUT_OF_MEMORY`. The write filter's
+row keeps the count and the session's tables read it as a listener is declared, so nothing is taken
+but a place under the bound, which already states how many listeners a session holds; no bound of
+its own is added. `zext_publisher_get_capacity` reads it back. `links` limits every write of the publisher to those links, as
 `docs/design/entity-link-sets.md` says. A destination is a property of the publisher, fixed when it is declared, as upstream's
 `allowed_destination` locality is: every put and delete of it goes to that node as a session's write
 addressed to it goes, and its write filter and its matching listeners count that node's subscribers
@@ -301,11 +312,12 @@ ranges, `ZEXT_ERR_POLICY_OFF` while the session's `publisher-admission-retry` is
 `ZEXT_ERR_UNSUPPORTED` from an engine that carries none out; a build without `publish-retry` has no
 such member, so its settings read back state none and stating one is `ZEXT_ERR_UNSUPPORTED`. The
 word has no bits left for a retry, and a 32-bit publisher's block has no room beside it
-(`PublisherHandle`, sixteen bytes), so it lies in a record of the publisher's kept in its write
-filter's row (`crates/wz-capi-pico/src/publisher_record.rs`,
+(`PublisherHandle`, sixteen bytes), so it lies, as the metadata does, in a record of the
+publisher's kept in its write filter's row (`crates/wz-capi-pico/src/publisher_record.rs`,
 `SessionTables::keep_filter_room`), which is made, in the memory the session keeps its keys in, at
-the first change that states one: a publisher no such change reached takes nothing, and a change
-the session has no room for is refused, nothing changed. A bit of the word says the record says
+the first change that states one, or as a publisher with room for a schema or an attachment is
+declared: any other takes nothing until a change reaches it, and a change or a declaration the
+session has no room for is refused, nothing changed. A bit of the word says the record says
 something. A write that reads it set reads the word and the record together under a lock of the
 session's, and a change that moves either stores both under it, so a write still goes wholly with
 the settings before or wholly with those after; a write of a publisher whose record says nothing
@@ -323,10 +335,49 @@ the halves of each. A bare write goes by its filter's plain way, which was worke
 reach the row keeps and is withdrawn by the change, so it is judged by the row's verdict. The change
 stores the word first and then tells the filter's row under the engine's hold, reading the word
 again until the destination told is the one the word holds, so of two changes on two threads the
-row ends at the one the word ends at. `zext_publisher_get_encoding` writes the encoding the publisher was declared
-with as section 5's parts (`ZEXT_ERR_NOT_FOUND` for one declared with none, `out` left as it was);
-changing it is a write's own (`z_publisher_put_options_t::encoding`), so no door changes a
-publisher's.
+row ends at the one the word ends at.
+
+A publisher holds **metadata**: an encoding, an attachment and a source, each carried by every write
+that states none of its own, the encoding by puts alone.
+
+```c
+typedef struct zext_publisher_metadata_t {
+  size_t struct_size;
+  uint32_t stated;                 /* ZEXT_METADATA_* of the members it holds */
+  uint32_t reserved;
+  const z_loaned_encoding_t *encoding;
+  const uint8_t *attachment;
+  size_t attachment_len;
+  const z_source_info_t *source_info;
+} zext_publisher_metadata_t;
+
+z_result_t zext_publisher_set_metadata(const z_loaned_publisher_t *publisher,
+                                       const zext_publisher_metadata_t *metadata);
+z_result_t zext_publisher_get_metadata(const z_loaned_publisher_t *publisher,
+                                       zext_publisher_metadata_t *out);
+z_result_t zext_publisher_get_capacity(const z_loaned_publisher_t *publisher,
+                                       zext_publisher_capacity_t *out);
+```
+
+What it holds is copied into bytes of its own, and how many is fixed as it is declared: two numbers
+of `zext_publisher_options_t` (section 1), the most bytes of an encoding's schema
+(`schema_capacity`) and of an attachment (`attachment_capacity`), reserved in the session then, so
+no change fails for want of memory a session may or may not have by then. A change that states more
+than either is refused with `ZEXT_ERR_SYSTEM_OUT_OF_MEMORY`, never cut, and every refusal is met
+before a byte is copied, so a refused change changes nothing. A publisher declared with neither
+holds an encoding of no schema and a source, and no attachment; `zext_publisher_get_capacity` says
+which members a publisher takes, and how much of each. A member stated and null is held no more; an
+encoding held no more leaves the one the publisher was declared with, and
+`zext_publisher_get_encoding` writes whichever a put goes with as section 5's parts
+(`ZEXT_ERR_NOT_FOUND` for neither, `out` left as it was). What `zext_publisher_get_metadata` writes
+is taken back whole.
+
+The bytes lie in the publisher's record (below) twice over. A write is sent from them with no lock
+held and nothing copied but into its frame, for as long as it is sent, which a link with no room may
+draw out; so a write is lent the copy that stands, a change writes the other and then has it stand,
+and a change that would write over a copy a write is still sent with is refused with
+`ZEXT_ERR_BUSY` rather than wait for it, as is one made while another runs. A change made from a
+callback a write of the same publisher runs is one such change, and neither it nor the write waits.
 
 **Engines.** The settings are the publisher's own word beside its write filter's id
 (`PublisherBits`), read with no lock by each write; the word is an atomic, read once by each write and

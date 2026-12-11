@@ -106,6 +106,10 @@
                                       no node of the link a message came over;
                                       no encoding a publisher was declared
                                       with. Nothing was written */
+#define ZEXT_ERR_BUSY (-12)        /* what the call changes is in use: another
+                                      thread changes it, or a write is still
+                                      sent with it. Nothing was changed; the
+                                      same call is taken once that is over */
 
 /* ---- -17 to -24: a session's open, scout, drive and step ---------------- */
 

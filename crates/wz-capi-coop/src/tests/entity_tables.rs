@@ -2026,12 +2026,20 @@ fn a_filters_row_keeps_its_entitys_schema_and_words() {
             assert_eq!(room.len(), 24);
             assert_eq!(engine.filter_room(filter), Some(room), "room");
             assert_eq!(engine.filter_room(plain), None, "another's");
+            assert_eq!(engine.reserved_matching_listeners(filter), 0, "none yet");
+            engine
+                .reserve_matching_listeners(filter, 1)
+                .expect("a session with a listener's place");
+            assert_eq!(engine.reserved_matching_listeners(filter), 1, "reserved");
+            assert_eq!(engine.reserved_matching_listeners(plain), 0, "another's");
         }
         engine.undeclare_write_filter(filter);
         #[cfg(feature = "filter-room")]
         {
             assert_eq!(engine.filter_room(filter), None, "gone");
             assert!(engine.keep_filter_room(filter, 24).is_err(), "gone");
+            assert!(engine.reserve_matching_listeners(filter, 1).is_err());
+            assert_eq!(engine.reserved_matching_listeners(filter), 0, "gone");
         }
         assert_eq!(engine.filter_key_loan(filter), None, "gone");
         assert_eq!(engine.filter_facts(filter), None, "gone");

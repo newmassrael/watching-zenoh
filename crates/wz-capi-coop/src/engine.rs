@@ -23732,6 +23732,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         tables(&guard.0.app).write_filter(handle)?.room()
     }
 
+    /// Reserve `count` of the session's matching listeners for write filter `id`
+    /// (`SessionTables::reserve_matching_listeners`): no listener of another is declared in their
+    /// place while the filter stands. Refused with nothing reserved for a filter undeclared, on a
+    /// closed session, and where the session has too few left.
+    #[cfg(feature = "filter-room")]
+    pub fn reserve_matching_listeners(&self, id: FilterId, count: u16) -> Result<(), Declined> {
+        let core = self.live().ok_or(Declined::Closed)?;
+        let handle = row_of(id).ok_or(Declined::Closed)?;
+        tables(&core.0.app)
+            .reserve_matching_listeners(handle, count)
+            .map_err(Declined::from)
+    }
+
+    /// How many matching listeners are reserved for write filter `id`
+    /// ([`Self::reserve_matching_listeners`]); none for a filter undeclared and on a closed
+    /// session.
+    #[cfg(feature = "filter-room")]
+    pub fn reserved_matching_listeners(&self, id: FilterId) -> u16 {
+        let Some(handle) = row_of(id) else {
+            return 0;
+        };
+        let Some(guard) = self.live() else {
+            return 0;
+        };
+        tables(&guard.0.app)
+            .write_filter(handle)
+            .map_or(0, |row| row.reserved_listeners())
+    }
+
     /// The session's [`SessionApi::declare_matching_listener`].
     pub fn declare_matching_listener(
         &self,

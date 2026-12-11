@@ -1814,9 +1814,11 @@ abis = ["core", "pico"]
 implies = ["unstable-api"]
 help = "A write's own QoS, an attachment on a delete, one destination node and a send report, and a publisher declared for one node (the qos, destination, attachment and report members of the options of zext_put, zext_delete, zext_publisher_put and zext_publisher_delete, and the destination of zext_declare_publisher's, wz-own doors)."
 
-# A live publisher's settings, read back and changed for its next writes (its destination read and
-# never changed), and the encoding it was declared with read as its parts
-# (zext_publisher_get_settings, zext_publisher_set_settings, zext_publisher_get_encoding). Off by
+# A live publisher's settings, read back and changed for its next writes, the metadata it holds for
+# the writes that state none of their own, in bytes reserved as it is declared
+# (zext_declare_publisher's), and the encoding its puts go with read as its parts
+# (zext_publisher_get_settings, zext_publisher_set_settings, zext_publisher_get_metadata,
+# zext_publisher_set_metadata, zext_publisher_get_capacity, zext_publisher_get_encoding). Off by
 # default (docs/design/zext-publication-options.md, section 2).
 [[capability]]
 id = "publisher-settings"
@@ -1826,7 +1828,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["unstable-api", "encoding-parts"]
-help = "A live publisher's QoS read back and changed, and its declared encoding read in place (zext_publisher_get_settings, zext_publisher_set_settings, zext_publisher_get_encoding, wz-own doors)."
+help = "A live publisher's QoS read back and changed, the encoding, attachment and source its writes carry held by it and changed, and its encoding read in place (zext_publisher_get_settings, zext_publisher_set_settings, zext_publisher_get_metadata, zext_publisher_set_metadata, zext_publisher_get_capacity, zext_publisher_get_encoding, wz-own doors)."
 
 # The tls/ link, dial and accept: the one capability zenoh-pico's `Z_FEATURE_LINK_TLS` maps to,
 # whichever secure channel carries it. It has no code of its own and cannot be turned on without a

@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A publisher keeps its stored metadata and reserves its matching listeners when it is declared.
+'''
+changes = '''
+- feat(publisher-metadata): Hold what a publisher's writes carry.
+- feat(publisher-settings): Reserve a publisher's matching listeners.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''

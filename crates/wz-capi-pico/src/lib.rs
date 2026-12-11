@@ -528,6 +528,10 @@ pub mod publication;
 // doors (`zext.h`) of the unstable surface.
 #[cfg(feature = "publisher-settings")]
 pub mod publisher_settings;
+// What a live publisher's writes that state none of their own carry, changed and read: wz doors
+// (`zext.h`) of the unstable surface.
+#[cfg(feature = "publisher-settings")]
+pub mod publisher_metadata;
 // What a live publisher's settings have it send that its handle has no bits for.
 #[cfg(feature = "publisher-settings")]
 mod publisher_record;
@@ -633,6 +637,7 @@ pub mod link_sets;
     feature = "matching-links",
     feature = "publication-options",
     feature = "publish-retry",
+    feature = "publisher-settings",
     all(
         feature = "query",
         any(feature = "get-options", feature = "get-to-peer")
@@ -868,6 +873,7 @@ mod sized_in;
     feature = "declarations-synced-event",
     feature = "publication-options",
     feature = "publish-retry",
+    feature = "publisher-settings",
     feature = "open-declared",
     all(
         not(wz_additional_apart),

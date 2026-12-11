@@ -12,11 +12,14 @@ words; a shape that belongs to one consumer (its function names, its arguments, 
 built in that consumer's adapter, on wz's general doors; and a gain over another implementation is
 stated only once measured.
 
-**The ruling.** wz adds no door. Six of the seven needs are met by a door wz already exports or by
-an upstream door wz implements; what is left is a record the program keeps and the order in which
-it calls those doors, which is the adapter's. The seventh, a query's request id, is refused
-(section 7): it is the wire's, and a test pairs it on the wire. The sections say, for each need, its meaning,
-the wz mechanism, the adapter's share and how a gain would be measured.
+**The ruling.** A live publisher holds its own sending settings, its retry and its default metadata,
+read back and changed by wz's doors of the `publisher-settings` capability
+(`docs/design/zext-publication-options.md` section 2), since what they hold is laid under every write
+and only the library lays it without a copy at each. The other needs are met by a door wz already
+exports or by an upstream door wz implements; what is left of them is a record the program keeps and
+the order in which it calls those doors, which is the adapter's. The seventh, a query's request id,
+is refused (section 7): it is the wire's, and a test pairs it on the wire. The sections say, for
+each need, its meaning, the wz mechanism, the adapter's share and how a gain would be measured.
 
 ## 0. What a change between declarations means on the wire
 
@@ -49,19 +52,18 @@ message or a new door.
   the session's own subscribers, the peers or both, without rebuilding the rest of its state.
 - **wz mechanism.** Between declarations: `z_undeclare_publisher` and `z_declare_publisher` with
   the held `z_publisher_options_t` (QoS and `allowed_destination`). On a live publisher, beyond
-  the need: `zext_publisher_set_settings` changes the QoS from the next write on and sends nothing
-  (`docs/design/zext-publication-options.md` section 2); a live destination stays refused there,
-  for the reason given. Stamping is a write's own: `z_timestamp_new` and the `timestamp` member of
-  `z_publisher_put_options_t` and `z_publisher_delete_options_t`, as upstream's session stamps a
-  write that carries none when its timestamping is on
+  the need: `zext_publisher_set_settings` changes the QoS and the destination from the next write
+  on, and whether each write that carries no time is stamped with the session's, and sends nothing
+  (`docs/design/zext-publication-options.md` section 2), as upstream's session stamps one when its
+  timestamping is on
   (`zenoh/src/api/session.rs` @ `let timestamp = timestamp.or_else(|| self.0.runtime.new_timestamp());`),
   a session-wide switch; zenoh-pico stamps only what a write carries. Whether a build delivers to its
   own session is `ZEXT_CAP_LOCAL_SUBSCRIBER` (`zext_capability_present`) or the
   `Z_FEATURE_LOCAL_SUBSCRIBER` the build's header states.
 - **Adapter's share.** The held record and its validation before anything is written; the refusal
   of a change while declared; a session-local reach refused where the build delivers nothing to
-  itself, never widened to the peers; the per-publisher stamping switch, applied by stamping each
-  write; any rule tying congestion control to the platform's blocking wait.
+  itself, never widened to the peers; any rule tying congestion control to the platform's blocking
+  wait.
 - **Measurement.** Bytes a link carries for one change of a publisher's priority, counted outside
   both sessions by a relay on the TCP link between a dialling session and a listening one (the
   relay of `wz_host_test_support::stream_relay`; keep-alives left out, each batch counted with its
@@ -78,15 +80,15 @@ message or a new door.
 
 - **Meaning.** A publisher holds an encoding, an attachment and a source identity that its writes
   carry unless a write states its own, each switched on or off without losing what it holds.
-- **wz mechanism.** Every write states them: the `encoding`, `attachment` and, with
-  `unstable-api`, `source_info` members of `z_publisher_put_options_t`
-  (`vendor/zenoh-pico/include/zenoh-pico/api/types.h` @ `} z_publisher_put_options_t;`), and the
-  publisher's own declared encoding (`z_publisher_options_t::encoding`, read back with
-  `zext_publisher_get_encoding`). A held attachment is lent to each write without a copy by
-  `z_bytes_from_static_buf`, and is copied once, into the frame, as every attachment is.
-- **Adapter's share.** The bounded storage the defaults are copied into and its limits, the switch
-  that leaves a default's bytes in place while off, the clearing of one by an empty value, and the
-  laying of the defaults under what a write states.
+- **wz mechanism.** The publisher holds them: `zext_publisher_set_metadata` copies each into bytes
+  reserved as the publisher was declared (`zext_publisher_options_t`'s `schema_capacity` and
+  `attachment_capacity`), refusing what is past them, and each write that states none of its own
+  carries it, copied once, into the frame
+  (`docs/design/zext-publication-options.md` section 2). A write states its own in the `encoding`,
+  `attachment` and, with `unstable-api`, `source_info` members of `z_publisher_put_options_t`
+  (`vendor/zenoh-pico/include/zenoh-pico/api/types.h` @ `} z_publisher_put_options_t;`).
+- **Adapter's share.** The switch that leaves a default's bytes in place while off, and the clearing
+  of one by an empty value.
 - **Measurement plan.** Bytes copied and heap taken per write that carries a held attachment and
   source: one copy into the frame and no heap after open are the expected figures (the
   `no_heap_after_open` harness counts the heap); not claimed until run.
@@ -112,11 +114,11 @@ message or a new door.
 
 - **Meaning.** A program reads what a publisher was admitted with, to check it against what it
   asked for.
-- **wz mechanism.** `zext_publisher_get_settings` (QoS and destination; the QoS one atomic word
-  read with no lock) and `zext_publisher_get_encoding`.
-- **Adapter's share.** Every figure it admitted the publisher with that is its own: a retry budget
-  (applied per write through `zext_retry_t` of `zext_publisher_put`), storage bounds of its
-  defaults, the stamping switch, whether it watches matching.
+- **wz mechanism.** `zext_publisher_get_settings` (QoS, destination, stamping and retry; the QoS one
+  atomic word read with no lock), `zext_publisher_get_metadata`, `zext_publisher_get_capacity` and
+  `zext_publisher_get_encoding`.
+- **Adapter's share.** Whether it watches matching; that a listener's place is there when it does is
+  the declaration's (`zext_publisher_options_t::matching_listeners`).
 - **Measurement plan.** None: a read of figures the adapter holds has nothing to compare.
 
 ## 5. An encoding written as free text, read as MIME type and schema
@@ -181,6 +183,9 @@ message or a new door.
 The wz doors each need already have their tests, in `crates/wz-capi-pico`:
 `a_publisher_is_heard_with_the_settings_it_was_changed_to`, `a_change_lays_only_what_it_states`
 and `a_change_refuses_what_it_cannot_take` (section 1);
+`a_publisher_is_heard_with_the_metadata_it_was_changed_to`,
+`metadata_is_held_until_a_change_states_none_of_it` and
+`a_change_writes_over_nothing_a_write_is_sent_with` (section 2);
 `put_options_source_info_crosses_the_wire_and_null_leaves_it_absent`,
 `source_info_reaches_the_wire_from_delete_and_both_publisher_paths` and
 `a_publisher_delete_carries_its_timestamp` (sections 1 and 2); `the_localities_filter_both_ways`,
