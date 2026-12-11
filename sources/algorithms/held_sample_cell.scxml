@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The cell a live sample of `len` bytes is held in while the first replay round holds live
+  samples back, or absent when the store cannot hold it: a sample longer than a cell's
+  `cell_size` bytes, or a store whose `cells` cells all hold one already. Absent abandons the
+  round instead of dropping the sample, which is then delivered after the ones held.
+
+  The cells are a ring: the oldest held sample is in `head`, and the next one goes `count`
+  cells after it, wrapping at `cells`. `head` is below `cells`, as the subscriber keeps it.
+  Under the guard `count` is below `cells`, so `cells - count` is exact, and so is each of the
+  two ways the place is reached; `wrappingSub` and `wrappingAdd` say so where the analysis
+  keeps no relation between two values (SCE ADR 0063). It cannot fail.
+
+  The replay cache's subscriber (wz-session-core `replay_subscriber`, `ReplaySubscriber::live`)
+  asks it of every live sample it would hold.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+       xsi:schemaLocation="http://sce.dev/ext sce-forge.xsd"
+       sce:kind="algorithm"
+       name="held_sample_cell"
+       version="1.0">
+  <sce:signature>
+    <sce:param name="len" type="uint64"/>
+    <sce:param name="cell_size" type="uint64"/>
+    <sce:param name="head" type="uint64"/>
+    <sce:param name="count" type="uint64"/>
+    <sce:param name="cells" type="uint64"/>
+    <sce:return type="optional&lt;uint64&gt;"/>
+  </sce:signature>
+  <sce:body>
+    <sce:if cond="len &gt; cell_size || count &gt;= cells">
+      <sce:return expr="null"/>
+    </sce:if>
+    <sce:var name="room" type="uint64" init="wrappingSub(cells, count)"/>
+    <sce:if cond="head &gt;= room">
+      <sce:return expr="wrappingSub(head, room)"/>
+    </sce:if>
+    <sce:return expr="wrappingAdd(head, count)"/>
+  </sce:body>
+</scxml>

@@ -56,6 +56,20 @@ use crate::replay_round::{
 use crate::session_zid::ZID_MAX;
 use crate::wrapping_ticks::{elapsed, MAX_TIMEOUT_TICKS};
 
+// Where a live sample is held, or that the store cannot hold it, is an SCE `algorithm` document
+// (`sources/algorithms/held_sample_cell.scxml`), generated into `out/wz-session-core/`; the
+// subscriber keeps the store and the ring's head and count, and acts on its answer.
+mod generated {
+    pub(super) mod held_sample_cell {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../out/wz-session-core",
+            "/held_sample_cell.rs"
+        ));
+    }
+    pub(super) use held_sample_cell::held_sample_cell;
+}
+
 /// How live samples are ordered against the replay: the `replay-live-before-answer` policy.
 pub use crate::policy::ReplayLiveBeforeAnswer as LiveBeforeAnswer;
 
@@ -555,17 +569,17 @@ impl<'a> ReplaySubscriber<'a> {
         if !self.holding() {
             return LiveFate::Deliver;
         }
-        if sample.len() > self.held_cell || self.held_count >= self.held_cells {
-            self.drive(ReplayRoundEvent::HoldFull, None);
-            return LiveFate::Deliver;
-        }
-        let cell = self
-            .held_head
-            .saturating_add(self.held_count)
-            .checked_rem(self.held_cells)
-            .unwrap_or(0);
-        let Some((length, body)) = self.held_cell_mut(cell) else {
-            // `new` cut the store into `held_cells` whole cells, so every cell is there.
+        let cell = generated::held_sample_cell(
+            sample.len() as u64,
+            self.held_cell as u64,
+            self.held_head as u64,
+            self.held_count as u64,
+            self.held_cells as u64,
+        )
+        .and_then(|cell| usize::try_from(cell).ok());
+        let Some((length, body)) = cell.and_then(|cell| self.held_cell_mut(cell)) else {
+            // No room for it; a cell past the store is never named, since `new` cut the store
+            // into `held_cells` whole cells.
             self.drive(ReplayRoundEvent::HoldFull, None);
             return LiveFate::Deliver;
         };
@@ -1040,6 +1054,24 @@ mod tests {
         assert_eq!(sub.live(b"toolong"), LiveFate::Deliver);
         assert_eq!(sub.phase(), Phase::Live, "no one was asked: live");
         assert_eq!(released(&mut sub), vec![b"ok".to_vec()]);
+    }
+
+    /// The generated placement: a sample exactly a cell long is held, each in the cell after the
+    /// last, and the last cell's sample comes out last.
+    #[test]
+    fn under_hold_back_a_sample_as_long_as_a_cell_is_held_in_the_next_cell() {
+        let mut store = Store::new(1, 3, 4);
+        let mut sub = store.subscriber(4, Quota::at_most(1), LiveBeforeAnswer::HoldBack);
+        sub.appeared(A, 1, Some(0)).unwrap();
+        assert_eq!(sub.live(b"abcd"), LiveFate::Held, "as long as a cell");
+        assert_eq!(sub.live(b"e"), LiveFate::Held);
+        assert_eq!(sub.live(b"fghi"), LiveFate::Held, "the last cell");
+        assert_eq!(sub.held(), 3);
+        sub.query_ended(0, Some(1));
+        assert_eq!(
+            released(&mut sub),
+            vec![b"abcd".to_vec(), b"e".to_vec(), b"fghi".to_vec()]
+        );
     }
 
     /// The hold is bounded by the round deadline even when no publisher ever appears.

@@ -78,6 +78,7 @@ use std::time::SystemTime;
 use wz_host_sync::Mutex;
 
 use wz_ext_pubsub::time_range::{contains_ntp64, of_parameters, TimeRange};
+use wz_session_core::publication_cache_store::{store_fate, StoreFate};
 
 use crate::fetching::Fetching;
 
@@ -269,21 +270,34 @@ impl CacheCore {
             None => sample.keyexpr.clone(),
         };
         let mut rings = self.rings.lock();
-        if let Some(queue) = rings.get_mut(&key) {
-            if queue.len() >= self.history {
-                queue.pop_front();
+        let held = rings.len();
+        // A limit of 0 is zenoh-c's "no limit".
+        let limit = (self.resources_limit != 0).then_some(self.resources_limit);
+        let queue = rings.get_mut(&key);
+        match store_fate(
+            queue.as_ref().map(|queue| queue.len()),
+            self.history,
+            held,
+            limit,
+        ) {
+            StoreFate::Append => {
+                if let Some(queue) = queue {
+                    queue.push_back(sample);
+                }
             }
-            queue.push_back(sample);
-            return;
-        }
-        if self.resources_limit != 0 && rings.len() >= self.resources_limit {
+            StoreFate::ReplaceOldest => {
+                if let Some(queue) = queue {
+                    queue.pop_front();
+                    queue.push_back(sample);
+                }
+            }
+            StoreFate::NewRing => {
+                rings.insert(key, VecDeque::from([sample]));
+            }
             // Upstream logs and drops. Dropping is the observable half, and it
             // is the half a test can see.
-            return;
+            StoreFate::Drop => {}
         }
-        let mut queue = VecDeque::new();
-        queue.push_back(sample);
-        rings.insert(key, queue);
     }
 }
 

@@ -1247,6 +1247,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/identity_provision.rs` | S1 | |
 | `crates/wz-session-core/src/inbound.rs` | S1 | |
 | `crates/wz-session-core/src/initial_sn.rs` | S1 | |
+| `crates/wz-session-core/src/instance_admission.rs` | S11 | |
 | `crates/wz-session-core/src/interest_build.rs` | S2 | |
 | `crates/wz-session-core/src/interval_meter.rs` | S3 | |
 | `crates/wz-session-core/src/join_decode.rs` | S3 | |
@@ -1344,6 +1345,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/pool_gauge.rs` | S3 | |
 | `crates/wz-session-core/src/process_limits.rs` | S10 | |
 | `crates/wz-session-core/src/process_limits/snapshot.rs` | S10 | |
+| `crates/wz-session-core/src/publication_cache_store.rs` | S6 | |
 | `crates/wz-session-core/src/publish_options.rs` | S2 | |
 | `crates/wz-session-core/src/pubsub.rs` | S2 | |
 | `crates/wz-session-core/src/pubsub/in_place.rs` | S2 | |

@@ -76,6 +76,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use wz_app_schema::json_doc::describe;
+use wz_session_core::instance_admission::{admit, Admission};
 use wz_session_core::json5::Json5Value;
 use wz_session_core::text_out::{show, PieceOut, Pieces, StrDebug};
 use wz_session_core::{put_pieces, sentence};
@@ -999,17 +1000,20 @@ impl<S: AsRef<[u8]> + AsMut<[u8]>> LastValues<S> {
     /// An instance it has no room for, or a value longer than the room; the
     /// value it held is kept.
     pub fn record(&mut self, instance: usize, value: &[u8]) -> Result<(), RecordError> {
-        if instance >= self.lens.len() {
-            return Err(RecordError::NoSuchInstance {
-                instance,
-                instances: self.lens.len(),
-            });
-        }
-        if value.len() > self.capacity {
-            return Err(RecordError::TooLong {
-                len: value.len(),
-                capacity: self.capacity,
-            });
+        match admit(instance, self.lens.len(), value.len(), self.capacity) {
+            Admission::NoSuchInstance => {
+                return Err(RecordError::NoSuchInstance {
+                    instance,
+                    instances: self.lens.len(),
+                })
+            }
+            Admission::TooLong => {
+                return Err(RecordError::TooLong {
+                    len: value.len(),
+                    capacity: self.capacity,
+                })
+            }
+            Admission::Record => {}
         }
         let start = instance * self.capacity;
         self.storage.as_mut()[start..start + value.len()].copy_from_slice(value);
