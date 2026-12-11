@@ -11150,6 +11150,23 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5354": {
+      "decision_summary": "Three 32-bit fixes: a lent block aligned by align_of, a stream wait counted in microseconds, and a bound that compiles on i686.",
+      "changes_bullets": [
+        "test(capi-port): Lay the carved parts by the target's alignments.",
+        "test(runtime-posix): Ask the stream link's waits in microseconds.",
+        "test(session-core): Name a size past 32 bits only where usize does."
+      ],
+      "verification_bullets": [
+        "validate-workspace: inventory 438 -> 439, entries, sections and orphans unchanged."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
