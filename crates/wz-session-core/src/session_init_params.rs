@@ -841,6 +841,17 @@ impl TxQueueConf {
     /// `tx-no-progress-deadline` from `limits`, the two snapshots of the session the queue is
     /// built for.
     pub const fn pico_of_snapshot(policy: &SessionPolicy, limits: &SessionLimits) -> Self {
+        Self::pico_of_snapshot_in(policy, limits, crate::wire_dialect::WireDialect::Zenoh)
+    }
+
+    /// [`Self::pico_of_snapshot`] of a session that speaks `dialect` ([`Self::spoken_in`]),
+    /// built whole in one literal: an engine of one dialect builds its queue so, and the tell is
+    /// written where the queue is made rather than into a copy of it after.
+    pub const fn pico_of_snapshot_in(
+        policy: &SessionPolicy,
+        limits: &SessionLimits,
+        dialect: crate::wire_dialect::WireDialect,
+    ) -> Self {
         Self {
             sizes: [pico_queue_size(limits); crate::qos::Priority::NUM],
             wait_before_drop_us: WAIT_BEFORE_CLOSE_US,
@@ -859,8 +870,7 @@ impl TxQueueConf {
             fragment_credit: policy.tx_fragment_credit(),
             replies_with_final: policy.query_replies_with_final(),
             finals_block: true,
-            // Whether its end says so is the wire dialect's (`Self::spoken_in`).
-            tells_its_end: true,
+            tells_its_end: dialect.tells_peers_of_a_close(),
         }
     }
 
@@ -1522,6 +1532,16 @@ mod no_progress_tests {
         assert!(TxQueueConf::upstream().tells_its_end);
         assert!(zenoh_queue().tells_its_end);
         assert!(pico_queue().tells_its_end);
+        assert_eq!(
+            TxQueueConf::pico_of_snapshot_in(
+                &SessionPolicy::defaults(),
+                &SessionLimits::BUILD,
+                WireDialect::Pico
+            ),
+            TxQueueConf::pico_of_snapshot(&SessionPolicy::defaults(), &SessionLimits::BUILD)
+                .spoken_in(WireDialect::Pico),
+            "a queue built in a dialect is the queue spoken in it"
+        );
         for queue in [TxQueueConf::upstream(), pico_queue()] {
             assert_eq!(queue.spoken_in(WireDialect::Zenoh), queue, "zenoh's tells");
             let untold = queue.spoken_in(WireDialect::Pico);

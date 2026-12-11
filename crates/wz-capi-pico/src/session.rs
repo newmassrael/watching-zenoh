@@ -536,11 +536,18 @@ pub(crate) fn resolve_policy(
     policies.compose(opening_policy())
 }
 
+/// The wire this ABI's sessions write where zenoh and zenoh-pico write an act apart: zenoh-pico's,
+/// which no configuration moves. Its session's queue is built in it (`pico_link_policy`).
+const PICO_WIRE_DIALECT: wz_session_core::wire_dialect::WireDialect =
+    wz_session_core::wire_dialect::WireDialect::Pico;
+
 /// pico's transmit model and the width of the sequence numbers its handshake advertises, under
 /// `policy` and `limits`, the two snapshots of the open: what both engines' opens are given.
+/// The queue is built in this ABI's dialect, so a link's end says nothing to its peer, as
+/// zenoh-pico's close writes nothing on its transport.
 fn pico_link_policy(policy: &SessionPolicy, limits: &SessionLimits) -> (TxQueueConf, SnResolution) {
     (
-        TxQueueConf::pico_of_snapshot(policy, limits),
+        TxQueueConf::pico_of_snapshot_in(policy, limits, PICO_WIRE_DIALECT),
         policy.sn_resolution(),
     )
 }
@@ -5019,9 +5026,8 @@ unsafe fn open_on_coop(
                 keep_alive: pico_keep_alive(&limits),
                 sn_resolution,
                 link_rx,
-                // A link's end says nothing to its peer, as zenoh-pico's close writes nothing on
-                // its transport (the dialect below).
-                tx_queue: tx_queue.spoken_in(wz_session_core::wire_dialect::WireDialect::Pico),
+                // Built in the dialect below (`pico_link_policy`).
+                tx_queue,
                 timeouts: pico_session_timeouts(&limits),
                 open_timeout_ms: limits.pico_connect_timeout_ms() as u64,
                 redial_ms: pico_redial_ms(dial_whatami),
@@ -5057,7 +5063,7 @@ unsafe fn open_on_coop(
                 // in pico's numbers, a query's Final with no QoS of its query's, nothing asked of
                 // a peer's new link for its liveliness subscribers, and a close that tells the
                 // peers of its links nothing.
-                wire_dialect: wz_session_core::wire_dialect::WireDialect::Pico,
+                wire_dialect: PICO_WIRE_DIALECT,
                 // A snapshot asks the session's peers alone, as zenoh-pico's get sends its
                 // Interest and reads no token of its own
                 // (`vendor/zenoh-pico/src/net/liveliness.c` @
@@ -7287,9 +7293,17 @@ mod build_numbers {
     }
 
     /// What an open is given of its links follows the snapshot it is handed and not the build:
-    /// the width its handshake advertises and the two policies its transmit queue carries.
+    /// the width its handshake advertises and the two policies its transmit queue carries. The
+    /// queue is built in this ABI's dialect whatever the snapshot, so a link's end says nothing to
+    /// its peer. Turned red by a queue built in no dialect (`pico_link_policy`).
     #[test]
     fn the_links_of_an_open_follow_the_snapshot_it_is_handed() {
+        assert!(
+            !pico_link_policy(&SessionPolicy::defaults(), &SessionLimits::defaults())
+                .0
+                .tells_its_end,
+            "a link's end says nothing to its peer, as zenoh-pico's close"
+        );
         let build = SessionPolicy::defaults();
         let other = if build.sn_resolution() == SnResolution::Bits16 {
             SnResolution::Bits8
@@ -7304,7 +7318,10 @@ mod build_numbers {
         let limits = SessionLimits::defaults();
         let (queue, width) = pico_link_policy(&handed, &limits);
         assert_eq!(width, other);
-        assert_eq!(queue, TxQueueConf::pico_of_snapshot(&handed, &limits));
+        assert_eq!(
+            queue,
+            TxQueueConf::pico_of_snapshot_in(&handed, &limits, PICO_WIRE_DIALECT)
+        );
         // Control: the open that resolves its own snapshot is given the build's width.
         let config = ConfigState::default();
         let resolved = resolve_policy(&config.policies).unwrap();
