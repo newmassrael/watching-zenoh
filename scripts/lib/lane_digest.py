@@ -9510,8 +9510,9 @@ def selftest() -> int:
             for cache in (_LEG_REACH, _GATED_OFF):
                 cache.clear()
                 cache.most = 1
-            _NARROWED.clear()
-            _NARROWED_AT.clear()
+            # (no digest, record or part made before is asked again)
+            for made in (_NARROWED, _NARROWED_AT, _RECORDS, _DIGESTS):
+                made.clear()
             # Red if a leg's digest counts on what its readings' caches let go of.
             expect("a leg's digest is the same where no reading of another leg is held",
                    [dl(opened, leg) for leg in one_leg] == was and len(_LEG_REACH) == 1, len(_LEG_REACH))
@@ -9767,11 +9768,15 @@ def selftest() -> int:
             expect("an analysis whose parts are shared is the same", _shared(apart) == made
                    and all(type(a) is type(b) for a, b in zip(_shared(apart), made)))
             STORE = None
-        # Red if a unit is told unmoved where its analysis stands at both trees but a file it
-        # lists changed, or told at all where its analysis does not stand.
+        coded = fx3.commit({"scripts/lib/gate.py": FIXTURE["scripts/lib/gate.py"] + "print('read')\n"}, None)
+        fx3.commit({"scripts/lib/gate.py": FIXTURE["scripts/lib/gate.py"] + "# read\n"}, None)
+        # Red if a unit is told unmoved where its analysis stands at both trees, or is made again
+        # alike, but a file it lists changed, or told at all where the two say otherwise.
+        unmoved = {(a, b): told(fx3.root, a, b, "G") for a, b in ((revs3[-1], quiet), (quiet, read), (read, coded))}
+        keyed_g = [digest(fx3.root, rev, "G", env_reader=reader) for rev in (revs3[-1], quiet, read, coded)]
         expect("a unit whose analysis and listed files stand is unmoved without its records",
-               told(fx3.root, revs3[-1], quiet, "G") is False and told(fx3.root, quiet, read, "G") is None
-               and digest(fx3.root, revs3[-1], "G", env_reader=reader) == digest(fx3.root, quiet, "G", env_reader=reader))
+               list(unmoved.values()) == [False, False, None]
+               and keyed_g[0] == keyed_g[1] == keyed_g[2] != keyed_g[3], (unmoved, keyed_g))
         noted = fx3.commit({"docs/notes/a.md": "noted\n"}, None)
         tellings = {(a, b, u): told(fx3.root, a, b, u)
                 for a, b in ((added, noted), (revs3[-1], quiet), (quiet, read)) for u in ("C", "G", "O", "W")}
