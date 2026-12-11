@@ -231,7 +231,7 @@ impl<W: WordCell> FactWords<W> {
                 BEST_EFFORT_APART,
             );
         #[cfg(feature = "alloc")]
-        let kind = driver.link_subject().and_then(|subject| subject.kind);
+        let kind = driver.link_kind();
         #[cfg(not(feature = "alloc"))]
         let kind = None;
         self.reliable_mtu.store(
@@ -804,6 +804,38 @@ mod tests {
         );
         assert_eq!(words.mtu_for(Reliability::BestEffort), 1_500);
         assert_eq!(words.peer_credential_zid(), Some([7; CREDENTIAL_ZID_BYTES]));
+    }
+
+    /// A placement asks a link that answers its kind by itself for that alone, and never for the
+    /// subject, which names another kind here. Turned red by a placement that reads the kind out
+    /// of the subject.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_placement_asks_a_link_its_kind_and_not_its_subject() {
+        struct Kinded;
+
+        impl BoxedLinkDriver for Kinded {
+            fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+                LinkSendOutcome::Sent
+            }
+            fn open_blocking(&self) {}
+            fn close_blocking(&self) {}
+            fn link_subject(&self) -> Option<&LinkSubject> {
+                static OTHER: LinkSubject = LinkSubject {
+                    kind: Some(LinkKind::Quic),
+                    ..LinkSubject::UNKNOWN
+                };
+                Some(&OTHER)
+            }
+            fn link_kind(&self) -> Option<LinkKind> {
+                Some(LinkKind::Tcp)
+            }
+        }
+
+        assert_eq!(
+            FactWords::<Cell<u64>>::of(&Kinded).kind(),
+            Some(LinkKind::Tcp)
+        );
     }
 
     /// A placement writes the next link's facts over every word, so nothing of the link before

@@ -1266,6 +1266,11 @@ impl<P: PlacedSockets, C: CellFlag> DatagramFlow<P, C> {
         Some(&self.subject)
     }
 
+    #[cfg(any(feature = "alloc", feature = "link-interfaces"))]
+    pub(crate) fn link_kind(&self) -> Option<wz_session_core::link::LinkKind> {
+        Some(LinkProto::Udp.kind())
+    }
+
     /// Holds what the link tells of the interfaces it sits on to `bounds`, the runtime's, which
     /// its stack was told (`crate::session_drive::SessionLinks::hold_interfaces_to`): a set past
     /// them is no longer told. A heap stack's alone: a fixed image binds the bounds at its build,
@@ -4882,6 +4887,7 @@ mod tests {
             .link_subject()
             .expect("a datagram link reports itself");
         assert_eq!(subject.kind, Some(LinkKind::Udp));
+        assert_eq!(dialled.link_kind(), subject.kind, "the kind asked alone");
         assert!(
             subject
                 .interfaces

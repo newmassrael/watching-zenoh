@@ -18,12 +18,12 @@ use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 #[cfg(not(feature = "session-unicast-accept"))]
 use wz_session_core::link::LinkRoom;
-#[cfg(any(feature = "alloc", feature = "link-interfaces"))]
-use wz_session_core::link::LinkSubject;
 use wz_session_core::link::{
     BoxedLinkDriver, LinkEnds, LinkSendOutcome, LostCause, RoomAnswer, RoomWait, TxLent,
     TxQueueShape, TxSlot,
 };
+#[cfg(any(feature = "alloc", feature = "link-interfaces"))]
+use wz_session_core::link::{LinkKind, LinkSubject};
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 
@@ -504,15 +504,15 @@ impl<
         on_flow!(self, flow => flow.link_subject())
     }
 
+    #[cfg(any(feature = "alloc", feature = "link-interfaces"))]
+    fn link_kind(&self) -> Option<LinkKind> {
+        on_flow!(self, flow => flow.link_kind())
+    }
+
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn peer_credential_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
         match self {
-            // A datagram link's identity is its subject's, which names no certificate.
-            #[cfg(feature = "alloc")]
-            LinkBody::Datagram(flow) => flow
-                .link_subject()
-                .and_then(|subject| subject.cert_credential_zid),
-            #[cfg(not(feature = "alloc"))]
+            // A datagram link runs over no secure channel, so its peer proved no key.
             LinkBody::Datagram(_) => None,
             LinkBody::Stream(flow) => flow.peer_credential_zid(),
             LinkBody::Added(link) => link.peer_credential_zid(),
