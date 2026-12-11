@@ -4456,9 +4456,9 @@
 "wz-runtime-coop:*:7b47ad05 session-slot" = ""
 "wz-runtime-coop:*:7b47ad05 session-unicast" = ""
 
-# A link's buffers its pipeline's (`link-pipeline`, docs/design/link-buffer-supply.md): the lanes of
-# batches and their order (`link_lanes::`) and a stream link's shaped queue and receive pool
-# (`stream_link::`). No filter, so the crate's every test runs in the form.
+# A link's buffers its pipeline's (`link-pipeline`, docs/design/link-buffer-supply.md): a stream
+# link's shaped queue and receive pool (`stream_link::`); the lanes of batches and their order are
+# the session core's leg of `link::lanes::`. No filter, so the crate's every test runs in the form.
 "wz-runtime-coop:*:9cd0d689" = "wz-runtime-coop|hook||"
 "wz-runtime-coop:*:9cd0d689 alloc" = ""
 "wz-runtime-coop:*:9cd0d689 link-pipeline" = ""
@@ -5966,6 +5966,11 @@
 # runs in the default build on the declared range; this row runs it on the lent one.
 "wz-session-core:limits::tests::a_parameter_lent_at_the_open_stops_at_the_builds_value_where_it_is_lent:b18f383b" = "wz-session-core|hook|limits::tests::a_parameter_lent_at_the_open_stops_at_the_builds_value_where_it_is_lent|"
 "wz-session-core:limits::tests::a_parameter_lent_at_the_open_stops_at_the_builds_value_where_it_is_lent:b18f383b limits-lent-at-open" = ""
+
+# A link's outbound records in lanes of blocks, the form of a link whose buffers are its
+# pipeline's (`link-pipeline`): the module path covers its tests (`link::lanes::`).
+"wz-session-core:link::lanes:::ea847d1b" = "wz-session-core|hook|link::lanes::|"
+"wz-session-core:link::lanes:::ea847d1b link-pipeline" = ""
 
 # A node's book of its links where two to one node both ran the multilink extension.
 "wz-session-core:link_admission::book_tests::links_that_both_ran:33cddaa7" = "wz-session-core|hook|link_admission::book_tests::links_that_both_ran|"
