@@ -32,21 +32,42 @@ each answer mapped from `RegisterError` to `Declined` to `DeclareRefusal` on the
 
 ### 1.1 The wz bodies, by the readings there are
 
-Peer image (`pico-peer-coop`, `size_ledger_gate.py --explain pico-peer-coop --lines .` at
-`b8e1c846cb`, the reading of `docs/size/readings/session-job-closure.md`): the declare unit is
-20,411 B against zenoh-pico's 8,036 B; the engine's half (`Declarations`, `declare_row`,
-`declare_on`, `declare_filtered`, the registry) 7,834 B, the core's (`session_tables` 10,937 B and its
-neighbours) 11,562 B. By function (each with what is inlined into it at its source):
-`EngineParts::declare_row` 1,266, `declare_filtered` 457, `declare_on` 360,
-`Declarations::name_key` 390, `declare_own_key` 289, `remove_row` 291;
-`SessionTables::declare_entity_on` 535, `admit_key` 444, `Declaring::admit_if` 426,
-`undeclare_retracted` 427.
+The base reading is the coordinator's `size_ledger_gate.py --explain <case> --lines .` at
+`d18e3baac2` for `pico-peer-coop`, `pico-client-coop-nostd` and `pico-api-coop-nostd`. Each
+row of it is put in the function whose definition precedes its line in the source at that commit,
+as `docs/size/readings/session-job-closure.md` does, and a row of no line in its body's symbol.
+The declare unit is, by that rule:
 
-Client image (`pico-client-coop-nostd`, the same gate with `--bodies "declare_row|declare_entity"`
-at 2026-12-09): `Session::declare_row` is one body of 4,827 B (`session_tables` 2,066,
-`engine` 1,635, `slot_map` 727, `wz_capi_port` 129); `SessionTables::undeclare_row` 1,879;
-`Session::declare_entity` 1,013; the door `declare_entity` 771. The api image's `declare_row` is
-7,620 B.
+- the core: every function of `session_tables.rs` and `session_tables/told.rs` but the put's and
+  the receive's (`keyexprs_lend`, `write_filters_lend`, `subscribers_lend`, `held_lend`,
+  `put_filter`, `write_filters_meet`, `PinnedFanOut`, `PinReach`, `planned_put`, `own_space`,
+  `fan_reaches`, the registry's `let_go`), and `declare_form.rs`;
+- the engine: the functions of `engine.rs` that declare and undeclare (the doors, the
+  `Declarations` methods, `RowOrder`, `Naming`, `RetractAs`, `planned_told`,
+  `tell_faces_owed`, and the rows the keyexpr door's `lent_of` inlines there);
+- the telling: `engine/replay.rs` but its clock read;
+- the port: `declare_request.rs` and `refusal.rs`.
+
+Not in it: `slot_map.rs` (the slots under every table, 4,557 B in the peer image) and the C doors
+of `wz-capi-pico`, as zenoh-pico's side counts neither its lists' generic code outside
+`session.h` nor `api.c`.
+
+| image | unit | core | engine | telling | port |
+|---|---:|---:|---:|---:|---:|
+| peer | 18,338 | 10,746 | 5,532 | 1,730 | 330 |
+| client (nostd) | 13,320 | 6,680 | 4,949 | 1,393 | 298 |
+| api (nostd) | 29,021 | 17,318 | 6,915 | 3,948 | 840 |
+
+The largest functions of the peer unit, each with what is inlined into it at its source:
+`Session::declare_row` 1,229 and 320 of no line, `declare_filtered` 322, `declare_on` 236,
+`planned_told` 231, `Declarations::name_key` 342, `declare_own_key` 206, `remove_row` 190;
+`SessionTables::undeclare_listener` 378, `declare_listener_on` 212, `FoundDeclaration::admit_key`
+212, `admit_listener` 210, `declare_keyexpr_on` 180, `Declaring::admit_if` 170;
+`told.rs` `tell_owed` 397, `ToldRows::column` 294; `replay.rs` `tell_owed` 701.
+
+The 2026-12-09 reading of the closure (20,411 B at `b8e1c846cb`) drew the unit by another cut,
+with the registry in it and part of the told sets in its interest unit; its figures are not
+compared with these.
 
 ## 2. zenoh-pico's same job, line by line
 
@@ -93,23 +114,29 @@ the declaration.
 ### 3.1 Target bytes
 
 The coordinator's rule: a structural replacement ends at what zenoh-pico spends on the same job
-plus what only wz does, and what it leaves above that is named by body.
+plus what only wz does, and what it leaves above that is named by body. zenoh-pico's side is the
+rows of section 2, read from the same base reading by the same rule: 9,955 B in the peer and the
+client image, 12,343 B in the api image (`session.h`'s lists are 4,339 B there).
 
-| reading | wz now | zenoh-pico | wz-only features | target |
+| image | wz at `d18e3baac2` | zenoh-pico | wz-only features | target |
 |---|---:|---:|---:|---:|
-| the declare unit of `docs/size/readings/session-job-closure.md` (peer, `b8e1c846cb`) | 20,411 | 8,036 | about 2,100 | at most 10,100 |
-| the own-declarations unit of `docs/size/steps/s2-s3-declare-and-put.md` (e/c/port 7,294/14,028/1,043) | 22,365 | 10,290 | about 2,100 | at most 12,400 |
+| peer | 18,338 | 9,955 | about 2,100 | at most 12,000 |
+| client (nostd) | 13,320 | 9,955 | about 2,100 | at most 12,000 |
+| api (nostd) | 29,021 | 12,343 | about 2,100 | at most 14,400 |
 
 The wz-only features are the two the readings name: write-filter plans and verdicts (about 900)
-and the key announce and retire policies with their ledger (about 1,200). By layer, in the first
-reading: the engine at most 1,200 B (the door and the telling, section 3.3), the port at most
-200 B, the core the rest, at most 8,700 B.
+and the key announce and retire policies with their ledger (about 1,200). Link sets are wz's
+alone too and are named by body if they stay above the target (section 3.4). By layer, in the
+peer image: the engine, the door and the telling (section 3.3), at most 1,200 B against 7,262
+now; the port at most 200 B against 330; the core the rest, at most 10,600 B against 10,746.
+
+The approved 10,100 B was zenoh-pico's 8,036 of the closure reading plus the same 2,100; the
+same rule on this reading's rows gives 12,000. Either way the engine's 7,262 B is the part that
+goes.
 
 Every image the size verdict reads (nostd, api, pdef) at or below its base; `engine.rs` and
 `engine/direct.rs` fewer lines than their 28,203 and 15,167 at the base. Each figure is read
-again at the tip from `size_ledger_gate.py --explain pico-peer-coop --lines .` (and the client's),
-the base reading the coordinator runs on `d18e3baac2` replacing the 2026-12-09 figures above
-where they differ.
+again at the tip by the same rule from the same three cases.
 
 ### 3.2 Owners (`docs/c-abi-architecture.md` 5.6)
 
