@@ -9,7 +9,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use wz_capi_port::{FanoutError, SessionApi, StatementNotHonoured, SubscriberSink, WireKey};
+use wz_capi_port::{FanoutError, StatementNotHonoured, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::peer_target::{TargetNodes, MAX_PEER_ID_BYTES};
 use wz_session_core::publish_options::PublishOptions;
