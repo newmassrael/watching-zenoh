@@ -7364,6 +7364,78 @@ mod link_stamps {
         );
     }
 
+    /// A step of the timers in a handshake holds the handshake's bound in the link's word, beside
+    /// the lease's and the keep-alive's: a wait that reads the word alone ends at the bound, and
+    /// no reader of the due reads the handshake's tracker itself. The CONTROL is the state, which
+    /// waits on a bound. Turned red by a step that holds the lease's and the keep-alive's due alone
+    /// in a handshake.
+    #[test]
+    fn a_step_in_a_handshake_holds_its_bound_in_the_links_word() {
+        use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+        use crate::session_timeouts::{handshake_deadline_for, SessionTimeouts};
+        use crate::transport_timers::TransportTimers;
+
+        let (actions, _link) = bundle();
+        let mut engine = machine(&actions);
+        engine.process_event(E::OutboundStart);
+        engine.process_event(E::LinkOpened);
+        let bound = handshake_deadline_for(
+            engine.get_current_state(),
+            &SessionTimeouts::spec_defaults(),
+        )
+        .expect("CONTROL: an opened initiator waits on its handshake's bound")
+        .deadline_ms;
+        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+        assert!(lease_checks(&mut timers, &mut engine, &actions, 100).is_empty());
+        assert_eq!(
+            actions.link.held_due_ms(),
+            Some(100 + 1 + bound),
+            "the word holds the handshake's bound, counted from the end of the step's millisecond"
+        );
+    }
+
+    /// A due re-armed is the next step's to read: a reader of the link's due is told it is due at
+    /// once and writes nothing, and the step after reads the deadlines and holds them. The CONTROL
+    /// is the due the step held before the re-arm. Turned red by a reader that reads the deadlines
+    /// itself, which answers the deadline and holds it where only a step holds.
+    #[test]
+    fn a_rearmed_due_is_read_by_the_next_step_and_by_no_reader() {
+        use crate::session_timeouts::SessionTimeouts;
+        use crate::transport_timers::TransportTimers;
+
+        let (actions, _link) = bundle();
+        let mut engine = machine(&actions);
+        actions.link.set_lease_armed(true);
+        actions.link.fact_established_at(|slot| *slot = Some(100));
+        let wake = crate::drive::lease_wake_deadline(&*actions);
+        assert!(wake.is_some(), "CONTROL: the armed lease has a wake");
+        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+        assert!(lease_checks(&mut timers, &mut engine, &actions, 100).is_empty());
+        assert_eq!(
+            actions.link.held_due_ms(),
+            wake,
+            "CONTROL: the step held the wake"
+        );
+        actions.link.rearm();
+        assert!(
+            timers
+                .next_due_ms(&engine, &*actions, 100)
+                .is_some_and(|due| due <= 100),
+            "a due re-armed is due at once"
+        );
+        assert_eq!(
+            actions.link.held_due_ms(),
+            None,
+            "the reader wrote nothing: the due is still to be read"
+        );
+        assert!(lease_checks(&mut timers, &mut engine, &actions, 100).is_empty());
+        assert_eq!(
+            timers.next_due_ms(&engine, &*actions, 100),
+            wake,
+            "the next step read it"
+        );
+    }
+
     /// A peer is lost a whole lease after the millisecond it was last heard in, and not before,
     /// whenever the receipt came: the held due comes, the deadlines are read again and the time left
     /// is held. Turned red by a check that judges the due it held without reading the receipt, or

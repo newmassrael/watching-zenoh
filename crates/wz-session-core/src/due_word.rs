@@ -443,6 +443,46 @@ mod tests {
         assert_eq!(bound.next_us(), NO_DUE, "a link let go of lowers nothing");
     }
 
+    /// A due being read is the reading step's, which holds the face's read slot: a wait over the
+    /// lender's words reads none from it, and the hold that ends the read lowers the bound, so the
+    /// wait reads the due held. A wait that walks while the read lasts ends at once at most once.
+    ///
+    /// # Control
+    ///
+    /// The hold: the wait reads the due it holds. A due being read that a wait reads as due at
+    /// once reds the count of the waits ended at once, each walk raising the bound to at once.
+    #[test]
+    fn a_wait_over_a_due_being_read_ends_at_once_at_most_once() {
+        let row = AtomicU64::new(NO_DUE);
+        let bound = SessionTimers::<AtomicU64>::new();
+        // SAFETY: `row` and `bound` outlive `link`, which alone writes the word while lent.
+        let link = DueWord::of(Some(unsafe {
+            DueLend::new(NonNull::from(&row), Some(NonNull::from(&bound)))
+        }));
+        let wait = || {
+            if bound.next_us() == DUE_READ_ANEW {
+                bound.walk(|| wait_due_ms(&row))
+            } else {
+                bound.next_us()
+            }
+        };
+        link.begin_read();
+        link.hold(1_000);
+        assert_eq!(wait(), 1_000, "CONTROL: a due held is the wait's");
+        link.begin_read();
+        let at_once = (0..10).filter(|_| wait() == 0).count();
+        assert!(
+            at_once <= 1,
+            "a wait ended at once {at_once} times while the due was read"
+        );
+        link.hold(1_500);
+        assert_eq!(
+            wait(),
+            1_500,
+            "the hold ends the read, and the wait reads it"
+        );
+    }
+
     /// A link whose form is lent no word keeps its due as a link's own word does, in the word
     /// alone: to be read anew from its making, held only after a read begun, and a hold after a
     /// re-arm not taken.
