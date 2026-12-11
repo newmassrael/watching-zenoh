@@ -230,19 +230,19 @@ def build_text(case: cost.Case, env: Mapping[str, str], prefixes: object, vector
     return text_by_key(out.splitlines())
 
 
-def shard_case_ids(shards: int, shard: int) -> list[str]:
-    """The cases the cost gate deals to shard `shard` of `shards`."""
+def shard_case_ids(selection: cost.Selection) -> list[str]:
+    """The cases the cost gate deals to a shard or a part (`cost.Selection`)."""
     import census_shard_plan  # noqa: PLC0415
 
     weights = census_shard_plan.read_weights(cost.CASE_WEIGHTS.read_text(encoding="utf-8"))
     notes: list[str] = []
-    ids = cost.shard_cases(shards, shard, weights, notes)
+    ids = cost.selection_cases(selection, weights, notes)
     for note in notes:
         print(f"  capacity-text: {note}", file=sys.stderr)
     return ids
 
 
-def cmd_run(mode: str, shard: tuple[int, int] | None, only: Iterable[str]) -> int:
+def cmd_run(mode: str, shard: cost.Selection | None, only: Iterable[str]) -> int:
     table = json.loads(TABLE.read_text(encoding="utf-8"))
     blocking = table_findings(table, (c.id for c in cost.CASES))
     for finding in blocking:
@@ -252,7 +252,7 @@ def cmd_run(mode: str, shard: tuple[int, int] | None, only: Iterable[str]) -> in
     named = list(only)
     chosen = [c for c in table["cases"] if not named or c in named]
     if shard is not None:
-        planned = set(shard_case_ids(*shard))
+        planned = set(shard_case_ids(shard))
         chosen = [c for c in chosen if c in planned]
     if not chosen:
         print("  capacity-text: no case on this shard")
@@ -298,6 +298,9 @@ def cmd_selftest() -> int:
         if not ok:
             failures.append(what)
 
+    # Red if a part of one case builds another case at both capacities.
+    expect("a part of one case reads that case alone",
+           shard_case_ids("case-pico-client-coop-nostd") == ["pico-client-coop-nostd"])
     expect("an integer argument of a generic list is one key at every capacity",
            key("a::b::<1>") == key("a::b::<100>") == "a::b::<N>")
     expect("an integer among other arguments is replaced, its spacing kept",
@@ -387,12 +390,17 @@ def main(argv: list[str]) -> int:
         args = parser.parse_intermixed_args(argv[2:])
     except SystemExit:
         return 2
-    shard = None
+    shard: cost.Selection | None = None
     if args.part is not None:
         if args.shards is not None or args.shard is not None:
             print("  capacity-text: give a part or --shards N --shard K, not both", file=sys.stderr)
             return 2
-        shard = cost.part_shard(args.part)
+        try:
+            cost.part_cases(args.part, {}, [])
+        except ValueError as e:
+            print(f"  capacity-text: {e}", file=sys.stderr)
+            return 2
+        shard = args.part
     elif args.shards is not None or args.shard is not None:
         if args.shards is None or args.shard is None or not 0 <= args.shard < args.shards:
             print("  capacity-text: give --shards N and --shard K with 0 <= K < N", file=sys.stderr)

@@ -162,7 +162,7 @@ pass.
 ## Where it runs
 
 Layer C1cs, a leg beside the size gate's, reading each case on the shard the size gate deals it to
-(`--shards N --shard K` or `--part shard-K-of-N`); every shard checks the table itself. Layer C0
+(`--shards N --shard K`, `--part case-<id>` or `--part shard-K-of-N`); every run checks the table itself. Layer C0
 runs `--selftest`: the graph rules on synthetic disassembly, and the whole reader on two small
 libraries it compiles with the pinned toolchain, one with a door that panics and one without.
 
@@ -1230,13 +1230,13 @@ def grade(case_id: str, got: Mapping[str, int],
 # ── running ──────────────────────────────────────────────────────────────────────────────────────
 
 
-def shard_case_ids(cost, shards: int, shard: int) -> list[str]:
-    """The cases the size gate deals to shard `shard` of `shards`."""
+def shard_case_ids(cost, selection: tuple[int, int] | str) -> list[str]:
+    """The cases the size gate deals to a shard or a part (`cost.Selection`)."""
     import census_shard_plan  # noqa: PLC0415 -- the shard plan of Layer C1cs
 
     weights = census_shard_plan.read_weights(cost.CASE_WEIGHTS.read_text(encoding="utf-8"))
     notes: list[str] = []
-    ids = cost.shard_cases(shards, shard, weights, notes)
+    ids = cost.selection_cases(selection, weights, notes)
     for note in notes:
         print(f"  no-panic: {note}", file=sys.stderr)
     return ids
@@ -1252,7 +1252,7 @@ def case_library(cost, case_id: str, env: Mapping[str, str], prefixes: object) -
     return plan.lib
 
 
-def cmd_run(mode: str, shard: tuple[int, int] | None, only: list[str]) -> int:
+def cmd_run(mode: str, shard: tuple[int, int] | str | None, only: list[str]) -> int:
     import capability_cost_gate as cost  # noqa: PLC0415 -- the builds this gate reads
 
     table = json.loads(TABLE.read_text(encoding="utf-8"))
@@ -1267,7 +1267,7 @@ def cmd_run(mode: str, shard: tuple[int, int] | None, only: list[str]) -> int:
         print(f"  no-panic: {unknown} are no case of {TABLE.relative_to(ROOT)}", file=sys.stderr)
         return 2
     if shard is not None:
-        planned = set(shard_case_ids(cost, *shard))
+        planned = set(shard_case_ids(cost, shard))
         chosen = [c for c in chosen if c in planned]
     if not chosen:
         print("  no-panic: no case on this shard")
@@ -1633,6 +1633,11 @@ def cmd_selftest() -> int:
         if not ok:
             failures.append(what)
 
+    # Red if a part of one case reads another case's call graph.
+    import capability_cost_gate as cost_gate  # noqa: PLC0415 -- the parts of the lane
+
+    expect("a part of one case reads that case alone",
+           shard_case_ids(cost_gate, "case-pico-client-coop-nostd") == ["pico-client-coop-nostd"])
     # Names.
     expect("a legacy hash, an LTO suffix and a PLT mark are taken off",
            clean("core::panicking::panic_fmt::h0123456789abcdef") == "core::panicking::panic_fmt"
@@ -1922,18 +1927,19 @@ def main(argv: list[str]) -> int:
         args = parser.parse_intermixed_args(argv[2:])
     except SystemExit:
         return 2
-    shard = None
+    shard: tuple[int, int] | str | None = None
     if args.part is not None:
         if args.shards is not None or args.shard is not None:
             print("  no-panic: give a part or --shards N --shard K, not both", file=sys.stderr)
             return 2
-        import capability_cost_gate as cost  # noqa: PLC0415 -- the shard a part names
+        import capability_cost_gate as cost  # noqa: PLC0415 -- the cases a part names
 
         try:
-            shard = cost.part_shard(args.part)
+            cost.part_cases(args.part, {}, [])
         except ValueError as e:
             print(f"  no-panic: {e}", file=sys.stderr)
             return 2
+        shard = args.part
     elif args.shards is not None or args.shard is not None:
         if args.shards is None or args.shard is None or not 0 <= args.shard < args.shards:
             print("  no-panic: give --shards N and --shard K with 0 <= K < N", file=sys.stderr)

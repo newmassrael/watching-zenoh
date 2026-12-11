@@ -166,10 +166,9 @@ at its positions in the list of all of them, so one mutant added anywhere moves 
 later one to another shard, and no shard's counts can be held to a row run after run.
 A scope's row is held in the unit that measures the whole scope.
 
-Layer C1cs is the third. Its parts are shards of its cases dealt by their measured seconds
-(`capability_cost_gate.py --parts`, `shard-K-of-N`), the way its hosted matrix deals them. A
-part builds its cases side by side on its machine, as many at once as the unit's grant allows, so
-the parts divide the lane between machines and each machine's cores divide its part.
+Layer C1cs is the third. Its parts are its cases, one a part (`capability_cost_gate.py --parts`,
+`case-<id>`): the units of the cases run side by side across the machines, and a red case runs
+again alone.
 
 Layer C0 is parted by its own leg ledger (`LEG_PARTED`). Its legs are some two hundred static
 gates, each reading the tree; a part is one set of legs joined by `--after` (a gate and its

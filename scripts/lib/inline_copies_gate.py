@@ -99,7 +99,7 @@ inventory).
 ## Where it runs
 
 Layer C1cs, as the leg after the size ledger's, whose frames records it reads: with `--shards N
---shard K`, or the part of the fleet that names that shard (`--part shard-K-of-N`), a case is read
+--shard K`, or a part of the fleet (`--part case-<id>` or `--part shard-K-of-N`), a case is read
 only on the shard the cost gate deals it to, which is the shard the ledger read it on, and every
 shard checks the table itself, which needs no build. By hand, `size_ledger_gate.py --measure ID`
 writes the record this gate's `--measure ID` reads.
@@ -508,11 +508,11 @@ def family_lines(families: Mapping[str, Family], threshold: Mapping[str, int],
 # ── reading a case ─────────────────────────────────────────────────────────────────────────────
 
 
-def shard_case_ids(shards: int, shard: int) -> list[str]:
-    """The cases the cost gate deals to shard `shard` of `shards`."""
+def shard_case_ids(selection: cost.Selection) -> list[str]:
+    """The cases the cost gate deals to a shard or a part (`cost.Selection`)."""
     weights = census_shard_plan.read_weights(cost.CASE_WEIGHTS.read_text(encoding="utf-8"))
     notes: list[str] = []
-    ids = cost.shard_cases(shards, shard, weights, notes)
+    ids = cost.selection_cases(selection, weights, notes)
     for note in notes:
         print(f"  inline-copies: {note}", file=sys.stderr)
     return ids
@@ -627,7 +627,7 @@ def run_case(mode: str, case: cost.Case, rows: Mapping[str, object] | None, tabl
     return 0
 
 
-def cmd_run(mode: str, shard: tuple[int, int] | None, only: Iterable[str]) -> int:
+def cmd_run(mode: str, shard: cost.Selection | None, only: Iterable[str]) -> int:
     """`mode` is check or measure; only check grades the rows. `only` names the cases of the
     table to read, every case when it names none."""
     table = load_table()
@@ -645,14 +645,14 @@ def cmd_run(mode: str, shard: tuple[int, int] | None, only: Iterable[str]) -> in
     chosen = [case_id for case_id in cases if not named or case_id in named]
     if shard is not None:
         try:
-            planned = set(shard_case_ids(*shard))
+            planned = set(shard_case_ids(shard))
         except (OSError, ValueError) as e:
             print(f"  inline-copies: {cost.CASE_WEIGHTS.name}: {e}", file=sys.stderr)
             return 2
         for case_id in chosen:
             if case_id not in planned:
-                print(f"  inline-copies: {case_id} is built on another shard of {shard[0]}; this "
-                      f"shard checked the table itself")
+                print(f"  inline-copies: {case_id} is not built by {cost.selection_name(shard)}; "
+                      f"this run checked the table itself")
         chosen = [case_id for case_id in chosen if case_id in planned]
     if not chosen:
         return 0
@@ -824,6 +824,9 @@ def cmd_selftest() -> int:
             bad += 1
             print(f"  inline-copies selftest FAIL: {name}", file=sys.stderr)
 
+    # Red if a part of one case reads another case's frames.
+    expect("a part of one case reads that case alone",
+           shard_case_ids("case-pico-client-coop-nostd") == ["pico-client-coop-nostd"])
     expect("a family is its function without generic arguments, an inherent impl's brackets "
            "dropped and a trait impl's kept",
            family_name("<wz_x::slot_map::SlotMap<u8, 4>>::get") == "wz_x::slot_map::SlotMap::get"
@@ -1084,16 +1087,17 @@ def main(argv: list[str]) -> int:
         args = parser.parse_intermixed_args(argv[2:])
     except SystemExit:
         return 2
-    shard = None
+    shard: cost.Selection | None = None
     if args.part is not None:
         if args.shards is not None or args.shard is not None:
             print("  inline-copies: give a part or --shards N --shard K, not both", file=sys.stderr)
             return 2
         try:
-            shard = cost.part_shard(args.part)
+            cost.part_cases(args.part, {}, [])
         except ValueError as e:
             print(f"  inline-copies: {e}", file=sys.stderr)
             return 2
+        shard = args.part
     elif args.shards is not None or args.shard is not None:
         if args.shards is None or args.shard is None or not 0 <= args.shard < args.shards:
             print("  inline-copies: give --shards N and --shard K with 0 <= K < N",

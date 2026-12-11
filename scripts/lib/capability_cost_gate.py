@@ -188,9 +188,10 @@ they build nothing.
 
 The fleet's planner of the whole gate (`scripts/lib/runci_plan.py`, `PARTED_LANES`) gives this
 lane to the build machines as parts, each a unit a machine runs by itself: `--parts` lists them,
-`shard-K-of-N` for the `FLEET_PARTS` shards, and `--part shard-K-of-N` builds the shard it names,
-as `--shards N --shard K` does. A part builds its cases at once on its machine (above), so the
-parts divide the work between machines and the grant divides it on each.
+`case-<id>` for each case, and `--part case-<id>` builds that case alone. A case is a part of its
+own so that the units run side by side on the machines and a red one runs again alone, and each of
+the lane's legs reads the cases of its own table the part names (`part_cases`, `selection_cases`). `--part shard-K-of-N`
+still builds the shard it names, as `--shards N --shard K` does.
 
 Usage:
     capability_cost_gate.py --check [--shards N --shard K | --part P] [ID...]
@@ -3467,25 +3468,53 @@ def shard_cases(shards: int, shard: int, weights: dict[str, int], notes: list[st
 
 
 # The parts the fleet's planner cuts this lane into (`scripts/lib/runci_plan.py`, `PARTED_LANES`):
-# the cases dealt to this many shards by their seconds, as the hosted matrix deals them (module
-# doc, "The parts of the fleet").
-FLEET_PARTS = 2
+# one a case, so the units run side by side across the machines, a red one runs again alone and
+# a part that passed at its key is not run again (module doc, "The parts of the fleet"). A shard of
+# the hosted matrix, `shard-K-of-N`, is still a part a run may be given by hand.
+CASE_PART = re.compile(r"case-([a-z0-9][a-z0-9-]*)")
 PART_NAME = re.compile(r"shard-(0|[1-9][0-9]*)-of-([1-9][0-9]*)")
+#: What one run builds: a shard of the hosted matrix (`--shards N --shard K`) or a part of the
+#: fleet's, by its name (`--part`).
+Selection = tuple[int, int] | str
 
 
-def fleet_parts(parts: int = FLEET_PARTS) -> list[str]:
-    """The names of the lane's parts, one a shard: what `--parts` prints for the planner."""
-    return [f"shard-{k}-of-{parts}" for k in range(parts)]
+def case_ids() -> list[str]:
+    """Every case of the lane, size and statement alike, in the order the gate builds them."""
+    return [c.id for c in CASES] + [c.id for c in STATEMENT_CASES]
 
 
-def part_shard(name: str) -> tuple[int, int]:
-    """The shards and the shard (`--shards N --shard K`) a part's name says; a ValueError naming
-    the parts for a name that is none."""
-    found = PART_NAME.fullmatch(name)
-    if found is None or int(found.group(1)) >= int(found.group(2)):
-        raise ValueError(f"{name!r} is no part of Layer C1cs: a part is shard-K-of-N with K under "
-                         f"N, as `--parts` lists them ({', '.join(fleet_parts())})")
-    return int(found.group(2)), int(found.group(1))
+def fleet_parts() -> list[str]:
+    """The names of the lane's parts, one a case: what `--parts` prints for the planner."""
+    return [f"case-{case_id}" for case_id in case_ids()]
+
+
+def part_cases(name: str, weights: dict[str, int], notes: list[str]) -> list[str]:
+    """The cases a part builds: its one case for `case-<id>`, the shard's for `shard-K-of-N`; a
+    ValueError naming the parts for a name that is none."""
+    found = CASE_PART.fullmatch(name)
+    if found is not None and found.group(1) in case_ids():
+        return [found.group(1)]
+    shard = PART_NAME.fullmatch(name)
+    if found is None and shard is not None and int(shard.group(1)) < int(shard.group(2)):
+        return shard_cases(int(shard.group(2)), int(shard.group(1)), weights, notes)
+    shown = fleet_parts()
+    raise ValueError(f"{name!r} is no part of Layer C1cs: a part is case-<id> of a case of the "
+                     f"lane ({', '.join(shown[:3])}, ... {len(shown)} in all, as `--parts` lists "
+                     f"them) or shard-K-of-N with K under N")
+
+
+def selection_cases(selection: Selection, weights: dict[str, int], notes: list[str]) -> list[str]:
+    """The cases one run builds (`Selection`)."""
+    if isinstance(selection, str):
+        return part_cases(selection, weights, notes)
+    return shard_cases(selection[0], selection[1], weights, notes)
+
+
+def selection_name(selection: Selection) -> str:
+    """How a run's lines name what it builds."""
+    if isinstance(selection, str):
+        return f"part {selection}"
+    return f"shard {selection[1]} of {selection[0]}"
 
 
 # The memory one build is held to when a run decides how many of its builds run at once
@@ -3630,7 +3659,7 @@ class Builds:
         return run
 
 
-def cmd_check(measure_only: bool, only: list[str], shard: tuple[int, int] | None = None,
+def cmd_check(measure_only: bool, only: list[str], shard: Selection | None = None,
               opt_level: str | None = None) -> int:
     unknown = [i for i in only if i not in {c.id for c in CASES} | {c.id for c in STATEMENT_CASES}]
     if unknown:
@@ -3653,10 +3682,10 @@ def cmd_check(measure_only: bool, only: list[str], shard: tuple[int, int] | None
     planned: set[str] | None = None
     if shard is not None:
         notes: list[str] = []
-        ids = shard_cases(*shard, weights, notes)
+        ids = selection_cases(shard, weights, notes)
         for note in notes:
             print(f"  capability-cost: {note}", file=sys.stderr)
-        print(f"  capability-cost: shard {shard[1]} of {shard[0]} builds {len(ids)} case(s): "
+        print(f"  capability-cost: {selection_name(shard)} builds {len(ids)} case(s): "
               f"{', '.join(ids)}")
         planned = set(ids)
 
@@ -5180,23 +5209,30 @@ def cmd_selftest() -> int:
            all(ids == [i for i in every if i in set(ids)]
                for ids in (shard_cases(2, k, weights, []) for k in range(2))))
     # The parts of the fleet, and the builds at once.
-    expect("the parts the planner is given are the shards, each read back as the shard it names",
-           fleet_parts() == [f"shard-{k}-of-{FLEET_PARTS}" for k in range(FLEET_PARTS)]
-           and [part_shard(p) for p in fleet_parts()]
-           == [(FLEET_PARTS, k) for k in range(FLEET_PARTS)]
-           and sorted(i for p in fleet_parts() for i in shard_cases(*part_shard(p), weights, []))
-           == sorted(every))
+    # Red if the planner is given shards again (a change to one case would rerun every case of its
+    # shard), if a part builds more or less than its one case, or if two parts build one case.
+    expect("the parts the planner is given are the cases, each part building its case alone, "
+           "every case in one part",
+           fleet_parts() == [f"case-{i}" for i in every]
+           and [part_cases(p, weights, []) for p in fleet_parts()] == [[i] for i in every])
+    expect("a shard of the hosted matrix is still a part a run may be given, read as that shard",
+           part_cases("shard-1-of-2", weights, []) == shard_cases(2, 1, weights, [])
+           and selection_cases("case-pico-client", weights, []) == ["pico-client"]
+           and selection_cases((2, 0), weights, []) == shard_cases(2, 0, weights, [])
+           and selection_name("case-pico-client") == "part case-pico-client"
+           and selection_name((2, 1)) == "shard 1 of 2")
 
     def no_part(name: str) -> bool:
         try:
-            part_shard(name)
+            part_cases(name, weights, [])
         except ValueError as e:
-            return "shard-0-of-" in str(e)
+            return "case-pico-client" in str(e)
         return False
 
     expect("a name that is no part is refused, naming the parts",
            all(no_part(n) for n in ("shard-2-of-2", "shard-0-of-0", "shard-01-of-2", "shard-0",
-                                    "part-0-of-2", "shard-0-of-2 ")))
+                                    "part-0-of-2", "shard-0-of-2 ", "case-no-such-case",
+                                    "case-", "case-pico-client ")))
     expect("the builds run as many at once as there are builds, cores and memory for, and one at "
            "least, the cores shared among them",
            build_width(24, 22, 32768, 4096) == (8, 3)
@@ -5351,14 +5387,15 @@ def main(argv: list[str]) -> int:
         args = parser.parse_intermixed_args(argv[2:])
     except SystemExit:
         return 2
-    shard = None
+    shard: Selection | None = None
     if args.part is not None:
         if args.shards is not None or args.shard is not None:
             print("  capability-cost: give a part or --shards N --shard K, not both",
                   file=sys.stderr)
             return 2
         try:
-            shard = part_shard(args.part)
+            part_cases(args.part, {}, [])
+            shard = args.part
         except ValueError as e:
             print(f"  capability-cost: {e}", file=sys.stderr)
             return 2
