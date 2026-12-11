@@ -120,12 +120,14 @@ receipt() {
     printf '%s\n' "$out"
 }
 
-git fetch -q origin main || die "could not fetch origin main"
+# Into FETCH_HEAD alone: origin/main is every worktree's, and two fetches that move it race.
+git fetch -q --refmap= origin main || die "could not fetch origin main"
+main_tip="$(git rev-parse --verify 'FETCH_HEAD^{commit}')" || die "the fetch of origin main left no FETCH_HEAD"
 head="$(git rev-parse --verify "${head_rev:-HEAD}^{commit}")" || die "no commit '${head_rev:-HEAD}'"
 if [ -n "$base_rev" ]; then
     base="$(git rev-parse --verify "$base_rev^{commit}")" || die "no commit '$base_rev'"
 else
-    base="$(git merge-base "$head" origin/main)" || die "HEAD has no merge base with origin/main"
+    base="$(git merge-base "$head" "$main_tip")" || die "HEAD has no merge base with origin main ($main_tip)"
 fi
 base_tree="$(git rev-parse "$base^{tree}")"
 head_tree="$(git rev-parse "$head^{tree}")"

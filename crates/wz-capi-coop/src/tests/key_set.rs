@@ -45,7 +45,7 @@ fn opened(
         .expect("a host build allows both values");
     let storage = crate::arena::OpenStorage {
         memory: &crate::arena::AllocatorMemory,
-        plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
+        plan: crate::arena::PlanFrom::config(),
     };
     (move || config)
         .open_with(|input| {

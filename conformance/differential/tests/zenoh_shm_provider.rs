@@ -24,6 +24,8 @@
 //!   `test`), wz keeps it;
 //! * `ShmProvider::map` of a chunk with a length longer than the chunk: upstream wraps it, wz
 //!   refuses it;
+//! * `ShmProvider::map` of a chunk that another backend issued: upstream wraps it and later frees
+//!   it into its own backend, wz refuses it;
 //! * a request that cannot be aligned to the backend's alignment (a size that is too close to the
 //!   largest `usize`): upstream panics out of the allocation builder, wz answers with the layout
 //!   error.
@@ -480,10 +482,49 @@ macro_rules! provider_cases {
                 out
             }
 
-            /// `ShmProvider::map` of a chunk with a length at its own, past it and far past it.
+            /// A backend the test holds as well as the provider: the provider owns its backend, and
+            /// `ShmProvider::map` is handed a chunk that same backend issued.
+            #[derive(Clone)]
+            struct Shared(Arc<PosixShmProviderBackendTalc>);
+
+            impl WithProtocolID for Shared {
+                fn id(&self) -> $s::api::common::types::ProtocolID {
+                    self.0.id()
+                }
+            }
+
+            impl ShmProviderBackend for Shared {
+                fn alloc(&self, layout: &MemoryLayout) -> $s::api::provider::types::ChunkAllocResult {
+                    self.0.alloc(layout)
+                }
+
+                fn free(&self, chunk: &$s::api::provider::chunk::ChunkDescriptor) {
+                    self.0.free(chunk)
+                }
+
+                fn defragment(&self) -> usize {
+                    self.0.defragment()
+                }
+
+                fn available(&self) -> usize {
+                    self.0.available()
+                }
+
+                fn layout_for(
+                    &self,
+                    layout: MemoryLayout,
+                ) -> Result<MemoryLayout, $s::api::provider::types::ZLayoutError> {
+                    self.0.layout_for(layout)
+                }
+            }
+
+            /// `ShmProvider::map` of a chunk its own backend issued, with a length at the chunk's
+            /// own, past it and far past it.
             pub fn map_long() -> Vec<String> {
-                let p = ShmProviderBuilder::default_backend(page(4096)).wait().unwrap();
-                let backend = PosixShmProviderBackendTalc::builder(page(4096)).wait().unwrap();
+                let backend = Shared(Arc::new(
+                    PosixShmProviderBackendTalc::builder(page(4096)).wait().unwrap(),
+                ));
+                let p = ShmProviderBuilder::backend(backend.clone()).wait();
                 [64usize, 65, 128]
                     .iter()
                     .map(|&len| {
@@ -494,6 +535,18 @@ macro_rules! provider_cases {
                         }
                     })
                     .collect()
+            }
+
+            /// `ShmProvider::map` of a chunk of 64 bytes that another backend issued, at its own
+            /// length.
+            pub fn map_foreign() -> String {
+                let p = ShmProviderBuilder::default_backend(page(4096)).wait().unwrap();
+                let other = PosixShmProviderBackendTalc::builder(page(4096)).wait().unwrap();
+                let chunk = other.alloc(&page(64)).unwrap();
+                match p.map(chunk, 64) {
+                    Ok(b) => format!("64: ok len={}", b.len()),
+                    Err(e) => format!("64: err {e}"),
+                }
             }
 
             /// One allocation of `size` bytes, as text, with a panic told apart.
@@ -664,6 +717,14 @@ fn a_chunk_mapped_with_a_length_past_its_own_is_refused_by_wz_only() {
     assert_eq!(w[0], "64: ok len=64");
     assert!(w[1].starts_with("65: err"), "{w:?}");
     assert!(w[2].starts_with("128: err"), "{w:?}");
+}
+
+#[test]
+fn a_chunk_another_backend_issued_is_refused_by_wz_only() {
+    let _g = serial();
+    let (u, w) = (up::map_foreign(), wz::map_foreign());
+    assert_eq!(u, "64: ok len=64");
+    assert!(w.starts_with("64: err"), "{w}");
 }
 
 #[test]

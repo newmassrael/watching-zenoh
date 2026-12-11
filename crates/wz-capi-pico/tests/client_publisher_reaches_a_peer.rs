@@ -92,6 +92,7 @@ unsafe fn payload() -> wz_capi_pico::z_owned_bytes_t {
 
 /// A session of `world` over `streams`, in `mode` when one is given, whose `key` names the
 /// streams' locator.
+#[cfg(feature = "link-tcp")]
 unsafe fn open(world: &World, streams: &Arc<Streams>, mode: Option<&CStr>, key: u8) -> Node {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);

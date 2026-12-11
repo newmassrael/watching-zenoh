@@ -14,12 +14,12 @@ use wz_session_core::limits::{SessionLimits, SESSION_LIMITS};
 
 use super::arena::{pico_preset_limits, plan_over};
 use super::{client_config, HostLinks};
-use crate::arena::{ArenaPlan, ArenaRefused, HeldPlaces};
+use crate::arena::{ArenaPlan, ArenaRefused};
 use crate::CoopConfig;
 
 /// The arena an open of `config` over the host's links reserves, with no place of the ABI's.
 fn host_plan(config: &CoopConfig) -> Result<ArenaPlan, ArenaRefused> {
-    plan_over::<HostLinks, host::Clock>(config, &HeldPlaces::NONE)
+    plan_over::<HostLinks, host::Clock>(config)
 }
 
 /// What a listener's open reserves when it is opened at the build's own limits and at the pico

@@ -97,10 +97,11 @@
 //!   ([`wz_session_core::key_arena::KeySpace`]), lent after the record and before the tables
 //!   that keep their keys in it. A peer's key that finds no room there is dropped and counted, as
 //!   zenoh-pico drops a declaration its heap cannot hold;
-//! - with [`ArenaPlan::holding`], last, the place the ABI keeps its own handle of the session in,
-//!   and the places it keeps its objects of the session's entities in, one for each row the
-//!   session keeps of each kind it names ([`HeldPlaces`]), so what the ABI holds of a session is
-//!   reserved with the session, sized by the session's own limits, and takes no memory of its own.
+//! - with [`ArenaPlan::holding_places`], last, the tables the ABI keeps of its own (its handle of
+//!   the session, its objects of the session's entities: [`wz_capi_port::AbiPlaces`]), each a
+//!   place for the session or one for each row the session keeps of a kind, so what the ABI holds
+//!   of a session is reserved with the session, sized by the session's own limits, and takes no
+//!   memory of its own.
 //!
 //! A table's entry is the registry's own `ROW_BYTES` as the lent policy lays the row out
 //! ([`wz_session_core::bounded::Lent`]), and its count the value of its limit the open resolved,
@@ -300,14 +301,11 @@ pub enum ArenaPart {
     GossipOwed,
     LinkCellRecord,
     LinkCells,
-    SessionHandleRecord,
-    SessionHandle,
-    AdvancedPublisherPlaceRecord,
-    AdvancedPublisherPlaces,
-    AdvancedSubscriberPlaceRecord,
-    AdvancedSubscriberPlaces,
-    AbiValueRecord,
-    AbiValue,
+    /// The record of a table of the ABI's places ([`ArenaPlan::holding_places`]), and what counts
+    /// its places.
+    AbiPlaceRecord(PlacesPer),
+    /// The places of a table of the ABI's, and what counts them.
+    AbiPlaces(PlacesPer),
     #[cfg(feature = "lookup-walk")]
     LookupRecord,
     #[cfg(feature = "lookup-walk")]
@@ -373,23 +371,8 @@ impl ArenaPart {
             Self::GossipOwed => ("gossip owed", "MAX_GOSSIP_NODES + 1, MAX_GOSSIP_LOCATORS"),
             Self::LinkCellRecord => ("link cell record", LINK_BASIS),
             Self::LinkCells => ("link cells", LINK_BASIS),
-            Self::SessionHandleRecord => ("session handle record", ""),
-            Self::SessionHandle => ("session handle", ""),
-            Self::AdvancedPublisherPlaceRecord => {
-                ("advanced publisher place record", "MAX_ADVANCED_PUBLISHERS")
-            }
-            Self::AdvancedPublisherPlaces => {
-                ("advanced publisher places", "MAX_ADVANCED_PUBLISHERS")
-            }
-            Self::AdvancedSubscriberPlaceRecord => (
-                "advanced subscriber place record",
-                "MAX_ADVANCED_SUBSCRIBERS",
-            ),
-            Self::AdvancedSubscriberPlaces => {
-                ("advanced subscriber places", "MAX_ADVANCED_SUBSCRIBERS")
-            }
-            Self::AbiValueRecord => ("ABI value record", ""),
-            Self::AbiValue => ("ABI value", ""),
+            Self::AbiPlaceRecord(per) => ("ABI place record", places_basis(per)),
+            Self::AbiPlaces(per) => ("ABI places", places_basis(per)),
             #[cfg(feature = "lookup-walk")]
             Self::LookupRecord => ("lookup sockets record", ""),
             #[cfg(feature = "lookup-walk")]
@@ -458,34 +441,6 @@ const FACE_TABLE_ROWS: usize = cfg!(wz_face_spans) as usize;
 const FACE_PEER_ROWS: usize = cfg!(all(feature = "group", wz_face_spans)) as usize;
 /// The links' drivers' cells, a table's record and its cells ([`ArenaPlan::holding_cells`]).
 const CELL_ROWS: usize = 2;
-/// The ABI's handle's record and place ([`ArenaPlan::holding`]): none where the tables take their
-/// memory on use, whose handle's place is an allocation of its own (`OwnHandle`).
-const HANDLE_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
-/// The record and the places the ABI keeps its objects of the session's entities in, of each kind
-/// the build keeps rows of ([`build_keeps`]) and that keeps a place of its own
-/// ([`ArenaPlan::holding`], [`keeps_place`]), as many as the ABI asks places of, at
-/// most these. Read off the two rules the plan lays the places by, so the count and the plan name
-/// the same kinds. None where the tables take their memory on use, whose places are each an
-/// allocation of their own, taken as the ABI claims it (`EntityPlaces`).
-const ENTITY_PLACE_ROWS: usize = if cfg!(wz_on_use) {
-    0
-} else {
-    kinds_with_places().saturating_mul(2)
-};
-
-/// How many kinds the build keeps rows of that keep a place of their own.
-const fn kinds_with_places() -> usize {
-    let mut kinds: &[EntityKind] = &EntityKind::ALL;
-    let mut count = 0usize;
-    while let Some((kind, rest)) = kinds.split_first() {
-        if keeps_place(*kind) && build_keeps(*kind) {
-            count = count.saturating_add(1);
-        }
-        kinds = rest;
-    }
-    count
-}
-
 /// The most rows the build keeps of `kind`: its limit's build value ([`entity_rows`] holds the
 /// session's under it), none for a kind the build keeps none of ([`build_keeps`]). The tests'
 /// reference: a table reads its count from the plan its creator's snapshot made.
@@ -537,8 +492,8 @@ pub(crate) const fn build_keeps(kind: EntityKind) -> bool {
     }
 }
 
-/// The most rows a plan holds: every row of the build, the cells', the ABI's handle's and its
-/// entities' places among them, the sum of the groups' counts.
+/// The most rows a plan holds: every row of the build, the cells' and the ABI's tables among them,
+/// the sum of the groups' counts.
 pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + LINK_ROWS
     + REASSEMBLY_ROWS
@@ -552,19 +507,17 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + FACE_TABLE_ROWS
     + FACE_PEER_ROWS
     + CELL_ROWS
-    + HANDLE_ROWS
-    + ENTITY_PLACE_ROWS
-    + ABI_VALUE_ROWS
+    + ABI_PLACE_ROWS
     + LOOKUP_ROWS
     + CACHE_TABLE_ROWS
     + GOSSIP_ROWS
     + RUNTIME_ROWS
     + ADMISSION_ROWS;
 
-/// The record and the place of the ABI's one value the engine keeps for its life
-/// ([`HeldPlaces::with_abi_value`]): none where the tables take their memory on use, whose value
-/// takes a place of its own at the open.
-const ABI_VALUE_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
+/// The record and the places of each row of the ABI's places ([`ArenaPlan::holding_places`]), as
+/// many as an ABI states at most: none where the tables take their memory on use, whose ABI takes
+/// each place of its own as it fills its tables.
+const ABI_PLACE_ROWS: usize = 2 * MOST_PLACE_ROWS * !cfg!(wz_on_use) as usize;
 /// The record and the place of the sockets a dial walk that looks its node up asks by
 /// ([`HeldPlaces::with_lookup`]): none where the tables take their memory on use, whose sockets
 /// take a place of their own at the open.
@@ -586,49 +539,43 @@ const RUNTIME_ROWS: usize = !cfg!(wz_on_use) as usize;
 /// session whose tables take their memory on use, whose admission lies in an allocation of its own.
 const ADMISSION_ROWS: usize = cfg!(all(feature = "link-admission", not(wz_on_use))) as usize;
 
-use wz_capi_port::keeps_place;
-pub use wz_capi_port::EntityPlace;
-use wz_session_core::session_tables::{EntityKind, ENTITY_KINDS};
+use wz_capi_port::{KindRows, PlaceRow, PlacesPer, MOST_PLACE_ROWS};
 
-/// The two parts of `kind`'s places, the record and the places; none for a kind that keeps no
-/// place ([`keeps_place`]).
-#[cfg(not(wz_on_use))]
-const fn place_parts(kind: EntityKind) -> Option<[ArenaPart; 2]> {
-    Some(match kind {
-        EntityKind::Publisher
-        | EntityKind::Subscriber
-        | EntityKind::Queryable
-        | EntityKind::Token
-        | EntityKind::LivelinessSubscriber
-        | EntityKind::PendingGet
-        | EntityKind::PendingLivelinessGet
-        | EntityKind::Querier
-        | EntityKind::MatchingListener
-        | EntityKind::DeclWatch
-        | EntityKind::TransportEventsListener
-        | EntityKind::LinkEventsListener => return None,
-        EntityKind::AdvancedPublisher => [
-            ArenaPart::AdvancedPublisherPlaceRecord,
-            ArenaPart::AdvancedPublisherPlaces,
-        ],
-        EntityKind::AdvancedSubscriber => [
-            ArenaPart::AdvancedSubscriberPlaceRecord,
-            ArenaPart::AdvancedSubscriberPlaces,
-        ],
-    })
+/// The limit a row of the ABI's places is counted by, as a report names it: none for the
+/// session's one place.
+const fn places_basis(per: PlacesPer) -> &'static str {
+    match per {
+        PlacesPer::Session => "",
+        PlacesPer::RowOf(kind) => kind_limit(kind).name(),
+    }
 }
 
-/// What an ABI keeps of its own in a session's arena, laid out after every table of the session
-/// ([`ArenaPlan::holding`]): a place for its handle of the session, and for each kind of entity it
-/// names, a place of that layout for each row the session keeps of the kind. What it holds there is
-/// reserved with the session and takes no memory of its own, and an open whose arena cannot hold it
-/// opens nothing.
+/// The limit that counts the rows of `kind`.
+const fn kind_limit(kind: EntityKind) -> ArenaLimit {
+    match kind {
+        EntityKind::Publisher => ArenaLimit::MaxPublishers,
+        EntityKind::Subscriber => ArenaLimit::MaxSubscriptions,
+        EntityKind::Queryable => ArenaLimit::MaxQueryables,
+        EntityKind::Token => ArenaLimit::MaxLocalTokens,
+        EntityKind::LivelinessSubscriber => ArenaLimit::MaxLivelinessSubscriptions,
+        EntityKind::Querier => ArenaLimit::MaxQueriers,
+        EntityKind::PendingGet => ArenaLimit::MaxPendingQueries,
+        EntityKind::PendingLivelinessGet => ArenaLimit::MaxPendingLivelinessGets,
+        EntityKind::MatchingListener => ArenaLimit::MaxMatchingListeners,
+        EntityKind::DeclWatch => ArenaLimit::MaxDeclWatches,
+        EntityKind::TransportEventsListener => ArenaLimit::MaxTransportEventsListeners,
+        EntityKind::AdvancedPublisher => ArenaLimit::MaxAdvancedPublishers,
+        EntityKind::AdvancedSubscriber => ArenaLimit::MaxAdvancedSubscribers,
+        EntityKind::LinkEventsListener => ArenaLimit::MaxLinkEventsListeners,
+    }
+}
+use wz_session_core::session_tables::{EntityKind, ENTITY_KINDS};
+
+/// What a region lays out for the sockets a dial walk that looks its node up asks by, after the
+/// ABI's tables: the walk's place, which the face lifecycle's walk is to own. An open that lays
+/// its rows out from its config reads that place off the config and is handed none of these. The ABI's own tables are its callbacks' type's ([`wz_capi_port::AbiPlaces`]), not these.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HeldPlaces {
-    handle: Option<Layout>,
-    entities: [Option<Layout>; ENTITY_KINDS],
-    /// The place of the ABI's one value the engine keeps for its life ([`Self::with_abi_value`]).
-    abi_value: Option<Layout>,
     /// The place of the sockets a dial walk that looks its node up asks by
     /// ([`Self::with_lookup`]).
     #[cfg(feature = "lookup-walk")]
@@ -657,7 +604,7 @@ pub struct OpenStorage<S: ?Sized + 'static = OpenRegions> {
 
 /// Where the rows of an open's arena come from ([`OpenStorage::plan`]): the rows of the session's
 /// tables and after them the links' cells, the faces' rooms, the ABI's places, the runtime's span
-/// and the engine's place ([`ArenaPlan::holding_cells`], [`ArenaPlan::holding`]).
+/// ([`ArenaPlan::holding_cells`], [`ArenaPlan::holding_places`]).
 ///
 /// `S` is the type of the regions the build laid out ([`RegionSet`]): a set of a number of them
 /// the type states ([`OpenRegions`] of an array), so the open that asks them is made for that
@@ -673,12 +620,11 @@ pub enum PlanFrom<S: ?Sized + 'static = OpenRegions> {
     /// under the limit that differs ([`RegionSet::region_of`]).
     Regions(&'static S),
     /// The config the open is handed, its rows laid out at the open ([`ArenaPlan::count`]) and
-    /// after them the engine's places and the ABI's places named here: a build with
-    /// `runtime-plan`, whose image carries the walk of the rows. The places are named where they
-    /// lie, a constant of the ABI as the region is one of the build, so what an open is handed
-    /// is a word and a tag whichever way its rows come, and no image copies them on the way.
+    /// after them the engine's places and the ABI's: a build with `runtime-plan`, whose image
+    /// carries the walk of the rows. Every place is the engine's types', the ABI's
+    /// ([`wz_capi_port::AbiPlaces`]) or the config's, so the open is handed none.
     #[cfg(any(feature = "runtime-plan", test))]
-    Config(&'static HeldPlaces),
+    Config,
 }
 
 // By hand: a derive would ask `S: Clone`, which a set of no stated number of regions is not, and
@@ -696,8 +642,8 @@ impl PlanFrom<NoRegions> {
     /// [`Self::Config`]: an open by its config's rows alone, which asks no region, so the regions
     /// it names are of the type that has none and the open it is handed to links no admission of
     /// one: a session's config lays out one plan, by one path.
-    pub const fn config(held: &'static HeldPlaces) -> Self {
-        Self::Config(held)
+    pub const fn config() -> Self {
+        Self::Config
     }
 }
 
@@ -962,7 +908,7 @@ impl OpenRegion {
     /// lays them out (`crate::engine::lay_out_open`), and refused as that refuses them.
     pub(crate) const fn laid(
         rows: ArenaRegion,
-        holds: &crate::engine::OpenHolds<'_>,
+        holds: &crate::engine::OpenHolds,
     ) -> Result<Self, ArenaRefused> {
         let ArenaRegion {
             mut plan,
@@ -1092,9 +1038,9 @@ pub trait RegionSet {
     }
 }
 
-/// Asked over as many regions as `R` holds: where `R` is an array the open is made for its
-/// number, so a build of one shape admits a session by one comparison of shapes and one of limits,
-/// and walks no list.
+/// Asked over as many regions as `R` holds: a build of one shape admits a session by one
+/// comparison of shapes and one of limits and walks no list; a set of several is walked by one
+/// body for every set ([`first_admitting`]).
 impl<R: AsRef<[Result<ShapeRegion, ArenaRefused>]> + ?Sized> RegionSet for OpenRegions<R> {
     #[inline]
     fn region_of(
@@ -1102,26 +1048,47 @@ impl<R: AsRef<[Result<ShapeRegion, ArenaRefused>]> + ?Sized> RegionSet for OpenR
         shape: PlanShape,
         limits: &SessionLimits,
     ) -> Result<&ShapeRegion, ArenaRefused> {
-        let mut first = None;
-        for held in self.regions.as_ref() {
-            let tried = match held {
-                Ok(region) => admit_shape(&region.shape, shape).map(|()| region),
-                Err(refused) => Err(*refused),
-            };
-            match tried {
-                Ok(region) => return admit_limits(&self.limits, limits).map(|()| region),
-                Err(refused) => {
-                    if first.is_none() {
-                        first = Some(refused);
-                    }
+        match self.regions.as_ref() {
+            [Ok(region)] => {
+                admit_shape(&region.shape, shape)?;
+                admit_limits(&self.limits, limits)?;
+                Ok(region)
+            }
+            regions => first_admitting(regions, &self.limits, shape, limits),
+        }
+    }
+}
+
+/// The first of `regions`, each laid out under `laid`, whose shape admits a session of `shape`,
+/// `limits` then held to `laid` ([`RegionSet::region_of`]). Out of line and over a slice: a
+/// build's regions are constants, and a walk made for their number is unrolled into a copy of the
+/// comparisons for each, folded against that region's shape.
+#[inline(never)]
+fn first_admitting<'r>(
+    regions: &'r [Result<ShapeRegion, ArenaRefused>],
+    laid: &SessionLimits,
+    shape: PlanShape,
+    limits: &SessionLimits,
+) -> Result<&'r ShapeRegion, ArenaRefused> {
+    let mut first = None;
+    for held in regions {
+        let tried = match held {
+            Ok(region) => admit_shape(&region.shape, shape).map(|()| region),
+            Err(refused) => Err(*refused),
+        };
+        match tried {
+            Ok(region) => return admit_limits(laid, limits).map(|()| region),
+            Err(refused) => {
+                if first.is_none() {
+                    first = Some(refused);
                 }
             }
         }
-        Err(first.unwrap_or(ArenaRefused::Limit {
-            limit: ArenaLimit::ShapeDiffersFromBuild,
-            why: UnlentRows::NoCeiling,
-        }))
     }
+    Err(first.unwrap_or(ArenaRefused::Limit {
+        limit: ArenaLimit::ShapeDiffersFromBuild,
+        why: UnlentRows::NoCeiling,
+    }))
 }
 
 impl RegionSet for OpenRegion {
@@ -1163,33 +1130,15 @@ impl RegionSet for NoRegions {
 impl HeldPlaces {
     /// No place at all.
     pub const NONE: Self = Self {
-        handle: None,
-        entities: [None; ENTITY_KINDS],
-        abi_value: None,
         #[cfg(feature = "lookup-walk")]
         lookup: None,
     };
 
-    /// A place of `layout` for the ABI's handle of the session, and none for its entities.
-    pub const fn handle(layout: Layout) -> Self {
-        Self {
-            handle: Some(layout),
-            ..Self::NONE
-        }
-    }
-
-    /// These places, with a place of `layout` for the one value of the ABI's the engine keeps for
-    /// its life ([`wz_capi_port::SessionApi::keep_abi_value`]). A `const fn`, as
-    /// [`Self::with_entity`].
-    pub const fn with_abi_value(mut self, layout: Layout) -> Self {
-        self.abi_value = Some(layout);
-        self
-    }
-
     /// These places, with a place of `layout` for what the dial walk of a session that looks its
     /// node up holds ([`crate::look_up::LookupPort::layout`]): the sockets it asks by, opened in it
     /// as each look begins and let go of as it ends, and the bytes each look reads into, so a look
-    /// takes no memory after the open. A `const fn`, as [`Self::with_entity`].
+    /// takes no memory after the open. A `const fn`, so a build whose walk is known when it is
+    /// built states it as a constant.
     #[cfg(feature = "lookup-walk")]
     pub const fn with_lookup(mut self, layout: Layout) -> Self {
         self.lookup = Some(layout);
@@ -1206,34 +1155,6 @@ impl HeldPlaces {
         } else {
             None
         }
-    }
-
-    /// These places, with a place of `layout` for each row the session keeps of `kind`; the same
-    /// places for a kind that keeps none ([`keeps_place`]), whose handle is its row.
-    /// A `const fn`, so an ABI whose places are known when it is built states them as a constant
-    /// and its open lays none of them out at run time.
-    pub const fn with_entity(mut self, kind: EntityKind, layout: Layout) -> Self {
-        if !keeps_place(kind) {
-            return self;
-        }
-        // The kind's place is the first past the places of the kinds before it.
-        if let Some((_, [place, ..])) = self.entities.split_at_mut_checked(kind as usize) {
-            *place = Some(layout);
-        }
-        self
-    }
-
-    /// The first kind at or after the place `from` in [`EntityKind::ALL`] these places name a
-    /// layout for: its place there and the layout. A walk by it ends on the places named.
-    const fn next_entity(&self, from: usize) -> Option<(usize, Layout)> {
-        let mut at = from;
-        while let Some((_, [place, ..])) = self.entities.split_at_checked(at) {
-            if let Some(layout) = *place {
-                return Some((at, layout));
-            }
-            at = at.saturating_add(1);
-        }
-        None
     }
 }
 
@@ -1479,6 +1400,11 @@ impl EntityRows {
         keyexprs: 0,
         history_queryables: 0,
     };
+
+    /// The rows of each kind, as the ABI's places are counted by them ([`PlacesPer::RowOf`]).
+    pub const fn kind_rows(&self) -> KindRows {
+        KindRows::new(self.kinds)
+    }
 
     /// The rows the engine keeps of `kind`, each of which an ABI's place of the kind is for.
     pub const fn of_kind(&self, kind: EntityKind) -> usize {
@@ -1907,130 +1833,27 @@ impl SessionRows {
     }
 }
 
-/// The rows of the places the ABI keeps its handle of the session and its objects in
-/// ([`ArenaPlan::places`], [`ArenaPlan::holding`]).
+/// The rows of the places the engine lays out beside the session's tables
+/// ([`ArenaPlan::places`], [`ArenaPlan::holding`]): the lookup's sockets.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PlaceRows {
-    /// The bytes of the place the ABI keeps its handle of the session in, none for no place.
-    handle_bytes: usize,
-    /// The bytes of each place the ABI keeps an entity of a kind in, by [`EntityKind`], none for
-    /// no place.
-    entity_bytes: [usize; ENTITY_KINDS],
-    /// The kinds of `entity_bytes` the plan holds places of, by their place in
-    /// [`EntityKind::ALL`]: what the lend walks.
-    held: HeldBits,
-    /// The bytes of the place of the ABI's one value the engine keeps ([`HeldPlaces::with_abi_value`]),
-    /// `0` for none.
-    abi_value_bytes: usize,
     /// The bytes of the place of the lookup's sockets ([`HeldPlaces::with_lookup`]), `0` for none.
     #[cfg(feature = "lookup-walk")]
     lookup_bytes: usize,
 }
 
-/// The places a session's arena lent the ABI ([`PlaceRows::lent_from`]).
-#[cfg(not(wz_on_use))]
-pub(crate) struct PlaceTables {
-    /// The place of the ABI's handle, a table of one buffer, `None` for a plan with no place.
-    pub(crate) handle: Option<LentByteCells>,
-    /// The places of the ABI's entities, a table of each kind the plan holds places of.
-    pub(crate) entities: EntityPlaces,
-    /// The place of the ABI's one value the engine keeps, a table of one buffer, `None` for a plan
-    /// with no place.
-    pub(crate) abi_value: Option<LentByteCells>,
-    /// The place of the lookup's sockets, a table of one buffer, `None` for a plan with no place.
-    #[cfg(feature = "lookup-walk")]
-    pub(crate) lookup: Option<LentByteCells>,
-}
-
 impl PlaceRows {
     /// The places of none: a vacant plan's.
     const NONE: Self = Self {
-        handle_bytes: 0,
-        entity_bytes: [0; ENTITY_KINDS],
-        held: HeldBits(0),
-        abi_value_bytes: 0,
         #[cfg(feature = "lookup-walk")]
         lookup_bytes: 0,
     };
 
-    /// The places, lent by `lend` in the order the plan laid them out: the handle's first, then
-    /// each kind's in the order of [`EntityKind::ALL`], a place for each row `rows` counts of
-    /// the kind, the session's own count, which the plan reads rather than keeps a second copy of.
-    #[cfg(not(wz_on_use))]
-    pub(crate) fn lent_from(&self, lend: &mut TableLender<'_>, rows: EntityRows) -> PlaceTables {
-        let handle = (self.handle_bytes != 0).then(|| lend.byte_cells(self.handle_bytes, 1));
-        let mut entities = EntityPlaces::NONE;
-        for at in self.held.places() {
-            if let (Some(cells), Some(&bytes)) =
-                (entities.cells.get_mut(at), self.entity_bytes.get(at))
-            {
-                let count = rows.kinds.get(at).copied().unwrap_or(0);
-                *cells = Some(lend.byte_cells(bytes, count));
-            }
-        }
-        let abi_value =
-            (self.abi_value_bytes != 0).then(|| lend.byte_cells(self.abi_value_bytes, 1));
-        #[cfg(feature = "lookup-walk")]
-        let lookup = (self.lookup_bytes != 0).then(|| lend.byte_cells(self.lookup_bytes, 1));
-        PlaceTables {
-            handle,
-            entities,
-            abi_value,
-            #[cfg(feature = "lookup-walk")]
-            lookup,
-        }
-    }
-}
-
-/// The places of a row of tables a plan holds, a bit at each table's place in the row: the walk
-/// that lends them ends on the mask. A walk over the row's places, or one that scans the row for
-/// the next table held, steps one place at a time on every path, so the compiler sees a loop of
-/// the row's constant length and unrolls it into a copy of the lend for each place.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct HeldBits(u32);
-
-// Every kind of entity has a bit of the mask its places are walked by.
-const _: () = assert!(
-    ENTITY_KINDS <= u32::BITS as usize,
-    "a kind of entity past the bits of the places' mask would never be lent its places"
-);
-
-impl HeldBits {
-    /// These places and `at`; a place past the mask's bits adds none.
-    const fn with(self, at: usize) -> Self {
-        // A place past the bits shifts by the width itself, which `checked_shl` refuses.
-        let shift = if at < u32::BITS as usize {
-            at as u32
-        } else {
-            u32::BITS
-        };
-        let bit = match 1u32.checked_shl(shift) {
-            Some(bit) => bit,
-            None => 0,
-        };
-        Self(self.0 | bit)
-    }
-
-    /// The places held, the lowest first.
-    fn places(self) -> HeldPlacesWalk {
-        HeldPlacesWalk(self.0)
-    }
-}
-
-/// The walk of [`HeldBits::places`]: the bits not yet walked.
-struct HeldPlacesWalk(u32);
-
-impl Iterator for HeldPlacesWalk {
-    type Item = usize;
-
-    fn next(&mut self) -> Option<usize> {
-        if self.0 == 0 {
-            return None;
-        }
-        let at = self.0.trailing_zeros();
-        // The lowest bit set is cleared: the walk ends once each place held was handed out.
-        self.0 &= self.0.wrapping_sub(1);
-        usize::try_from(at).ok()
+    /// The table of the lookup's sockets, lent by `lend` where the plan laid it out: a table of
+    /// one buffer, `None` for a plan with no place.
+    #[cfg(all(feature = "lookup-walk", not(wz_on_use)))]
+    pub(crate) fn lookup_from(&self, lend: &mut TableLender<'_>) -> Option<LentByteCells> {
+        (self.lookup_bytes != 0).then(|| lend.byte_cells(self.lookup_bytes, 1))
     }
 }
 
@@ -2636,27 +2459,18 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         &self.places
     }
 
-    /// The one buffer of `handle`, a table of one buffer the plan's lender lent whole
-    /// ([`PlaceTables::handle`]), claimed for the session's life: the handle's place when the plan
-    /// holds one. The claim is never given back: what holds the buffer holds it until the session
-    /// is let go, and a buffer dropped then would write its table's record into an arena given back
-    /// before it. Refused as an arena with no room for a table lent no buffer.
-    /// The place of the ABI's one value the engine keeps ([`PlaceTables::abi_value`]) is claimed
-    /// the same way, beside it, and so is the place of the lookup's sockets
-    /// ([`PlaceTables::lookup`]).
-    #[cfg(not(wz_on_use))]
-    pub(crate) fn claim_handle(
+    /// The one buffer of `lookup`, a table of one buffer the plan's lender lent whole
+    /// ([`PlaceRows::lookup_from`]), claimed for the session's life: the place of the lookup's
+    /// sockets when the plan holds one. The claim is never given back: what holds the buffer holds
+    /// it until the session is let go, and a buffer dropped then would write its table's record
+    /// into an arena given back before it. Refused as an arena with no room for a table lent no
+    /// buffer.
+    #[cfg(all(feature = "lookup-walk", not(wz_on_use)))]
+    pub(crate) fn claim_lookup(
         &self,
-        handle: Option<LentByteCells>,
-        abi_value: Option<LentByteCells>,
-        #[cfg(feature = "lookup-walk")] lookup: Option<LentByteCells>,
-    ) -> Result<ClaimedPlaces, ArenaRefused> {
-        Ok(ClaimedPlaces {
-            handle: claimed_place(handle, self.places.handle_bytes)?,
-            abi_value: claimed_place(abi_value, self.places.abi_value_bytes)?,
-            #[cfg(feature = "lookup-walk")]
-            lookup: claimed_place(lookup, self.places.lookup_bytes)?,
-        })
+        lookup: Option<LentByteCells>,
+    ) -> Result<Option<HandlePlace>, ArenaRefused> {
+        claimed_place(lookup, self.places.lookup_bytes)
     }
 
     /// The links the session may hold at once ([`links_of`]), whose buffers the plan holds: the
@@ -2856,79 +2670,47 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         }
     }
 
-    /// Lay out the places `held` names, lent after every other row: the ABI's handle of the
-    /// session first, then each kind of entity in the order of [`EntityKind::ALL`], a place for
-    /// each row the session keeps of the kind; then the place of the ABI's one value the engine
-    /// keeps for its life ([`HeldPlaces::with_abi_value`]). What the ABI keeps there takes no
-    /// memory of its own, and an open whose arena cannot hold it reserves nothing, as for any other
-    /// row. A place of no bytes, and a kind the session keeps no row of, take none, and a place the
-    /// plan holds already is not laid out again. Refused as past the address space when a place
-    /// asks for more alignment than a span of the arena starts on ([`ARENA_ALIGN`]), or the arena
-    /// with the places is. The plan is laid out where it lies; a refused one is no plan to open by.
-    pub fn holding(&mut self, held: &HeldPlaces) -> Result<(), ArenaRefused> {
-        self.lay_held(held)?;
+    /// Lay out the ABI's places, `rows` ([`wz_capi_port::AbiPlaces::ROWS`]), lent after every
+    /// other row: for each row a table of a place of its layout for the session, or of one for
+    /// each row the session keeps of its kind. A row of no bytes, or of a kind the session keeps no
+    /// row of, takes none, and where the tables take their memory on use none is laid out, the
+    /// ABI taking each place of its own. Refused as past the address space for more rows than an
+    /// ABI states at most ([`MOST_PLACE_ROWS`]), or for a row that asks for more alignment than a
+    /// span of the arena starts on ([`ARENA_ALIGN`]), or as the plan keeps it otherwise. The plan
+    /// is laid out where it lies; a refused one is no plan to open by.
+    pub fn holding_places(&mut self, rows: &[PlaceRow]) -> Result<(), ArenaRefused> {
+        self.lay_places(rows)?;
         self.settled()
     }
 
-    /// The places of `Self::holding`, the plan not settled: refused here only for a place that
-    /// asks for more alignment than a span starts on, and otherwise as the plan keeps it.
-    pub(crate) const fn lay_held(&mut self, held: &HeldPlaces) -> Result<(), ArenaRefused> {
-        if let Some(handle) = held.handle {
-            if handle.align() > ARENA_ALIGN {
-                return Err(ArenaRefused::TooLarge);
-            }
-            if handle.size() != 0 && self.places.handle_bytes == 0 {
-                self.places.handle_bytes = handle.size();
-                // Where the tables take their memory on use the place is taken at the open apart
-                // from the arena (`OwnHandle`), and none is laid out.
-                #[cfg(not(wz_on_use))]
-                self.put_table(
-                    [ArenaPart::SessionHandleRecord, ArenaPart::SessionHandle],
-                    1,
-                    handle.size(),
-                );
-            }
+    /// The places of `Self::holding_places`, the plan not settled: refused here only for more
+    /// rows than an ABI states or a row past the arena's alignment, and otherwise as the plan
+    /// keeps it.
+    pub(crate) const fn lay_places(&mut self, rows: &[PlaceRow]) -> Result<(), ArenaRefused> {
+        if rows.len() > MOST_PLACE_ROWS {
+            return Err(ArenaRefused::TooLarge);
         }
-        // Read where `held` lies, kind by kind, rather than copied whole into the walk.
-        let mut from = 0;
-        while let Some((at, place)) = held.next_entity(from) {
-            // An index of the held places, which never reaches `usize::MAX`.
-            from = at.saturating_add(1);
-            if place.align() > ARENA_ALIGN {
+        #[cfg(not(wz_on_use))]
+        let kinds = self.session.entities.kind_rows();
+        let mut rest = rows;
+        while let Some((row, after)) = rest.split_first() {
+            rest = after;
+            if row.layout.align() > ARENA_ALIGN {
                 return Err(ArenaRefused::TooLarge);
             }
-            let Some((_, &[kind, ..])) = EntityKind::ALL.split_at_checked(at) else {
-                break;
-            };
-            let count = self.session.entities.of_kind(kind);
-            if place.size() == 0 || count == 0 || self.entity_bytes(kind) != 0 {
-                continue;
-            }
-            // Where the tables take their memory on use each place is taken as it is claimed
-            // (`EntityPlaces::claim`), and none is laid out.
+            // Where the tables take their memory on use the ABI takes each place as it fills its
+            // tables (`wz_capi_port::AbiPlaces::counted`), and none is laid out.
             #[cfg(not(wz_on_use))]
-            if let Some(parts) = place_parts(kind) {
-                self.put_table(parts, count, place.size());
-            }
-            if let Some((_, [bytes, ..])) = self.places.entity_bytes.split_at_mut_checked(at) {
-                *bytes = place.size();
-                self.places.held = self.places.held.with(at);
-            }
-        }
-        if let Some(value) = held.abi_value {
-            if value.align() > ARENA_ALIGN {
-                return Err(ArenaRefused::TooLarge);
-            }
-            if value.size() != 0 && self.places.abi_value_bytes == 0 {
-                self.places.abi_value_bytes = value.size();
-                // Where the tables take their memory on use the place is taken at the open apart
-                // from the arena (`OwnHandle`), as the handle's is, and none is laid out.
-                #[cfg(not(wz_on_use))]
-                self.put_table(
-                    [ArenaPart::AbiValueRecord, ArenaPart::AbiValue],
-                    1,
-                    value.size(),
-                );
+            match row.count(&kinds) {
+                0 => {}
+                count => self.put_table(
+                    [
+                        ArenaPart::AbiPlaceRecord(row.per),
+                        ArenaPart::AbiPlaces(row.per),
+                    ],
+                    count,
+                    row.layout.size(),
+                ),
             }
         }
         Ok(())
@@ -2936,9 +2718,10 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
 
     /// Lay out the place of the sockets of a dial walk that looks its node up, of `sockets`
     /// (the place [`HeldPlaces::with_lookup`] names for a region whose shape looks up, or the
-    /// config's own where the open lays its plan out from it): after the ABI's value, and not again
-    /// where the plan holds one already. A session that dials the endpoints its config lists lays
-    /// none out. Refused as [`Self::lay_held`]'s places are.
+    /// config's own where the open lays its plan out from it): once, and not again where the plan
+    /// holds one already. A session that dials the endpoints its config lists lays none out.
+    /// Refused as past the address space when the place asks for more alignment than a span of
+    /// the arena starts on ([`ARENA_ALIGN`]).
     #[cfg(feature = "lookup-walk")]
     pub(crate) const fn lay_lookup(&mut self, sockets: Layout) -> Result<(), ArenaRefused> {
         if sockets.align() > ARENA_ALIGN {
@@ -2946,8 +2729,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         }
         if sockets.size() != 0 && self.places.lookup_bytes == 0 {
             self.places.lookup_bytes = sockets.size();
-            // As the ABI's value's: taken at the open apart from the arena where the tables take
-            // their memory on use.
+            // Taken at the open apart from the arena where the tables take their memory on use.
             #[cfg(not(wz_on_use))]
             self.put_table(
                 [ArenaPart::LookupRecord, ArenaPart::Lookup],
@@ -2961,7 +2743,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// Lay out a table of a cell of `bytes` for each link's driver, which the stack places it in
     /// (`wz_runtime_coop::link_cells`, its `SessionLinks::link_cell_bytes`): a link the session
     /// opens then takes a cell and no memory of the heap. Laid out before the ABI's handle
-    /// ([`Self::holding`]), once: a plan that holds the table already keeps it. A size of `0` adds
+    /// ([`Self::holding_places`]), once: a plan that holds the table already keeps it. A size of `0` adds
     /// no table, as a stack that places its links on the heap asks. The plan is laid out where it
     /// lies; a refused one is no plan to open by.
     pub fn holding_cells(&mut self, bytes: usize) -> Result<(), ArenaRefused> {
@@ -3065,29 +2847,10 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         self.put(ArenaPart::LinkAdmissionState, 1, bytes);
     }
 
-    /// The bytes of the place the plan holds for the ABI's handle, `0` for none.
-    pub fn handle_bytes(&self) -> usize {
-        self.places.handle_bytes
-    }
-
-    /// The bytes of the place the plan holds for the ABI's one value the engine keeps, `0` for
-    /// none.
-    pub fn abi_value_bytes(&self) -> usize {
-        self.places.abi_value_bytes
-    }
-
     /// The bytes of the place the plan holds for the lookup's sockets, `0` for none.
     #[cfg(feature = "lookup-walk")]
     pub fn lookup_bytes(&self) -> usize {
         self.places.lookup_bytes
-    }
-
-    /// The bytes of each place the plan holds for an entity of `kind`, `0` for none.
-    pub const fn entity_bytes(&self, kind: EntityKind) -> usize {
-        match self.places.entity_bytes.split_at_checked(kind as usize) {
-            Some((_, [bytes, ..])) => *bytes,
-            _ => 0,
-        }
     }
 
     /// The rows, in the order the plan laid them out.
@@ -4506,11 +4269,9 @@ pub(crate) fn leaked_arena(bytes: usize) -> &'static mut Arena {
     alloc::boxed::Box::leak(alloc::boxed::Box::new(unsafe { Arena::over(base, bytes) }))
 }
 
-/// The place a session's arena lends the ABI's handle of the session in
-/// ([`ArenaPlan::holding`]): `bytes` bytes aligned to [`ARENA_ALIGN`], zeroed at the open, which
-/// the engine never reads or writes. It stands while the engine does, so whatever the ABI keeps
-/// there must not keep the engine past its own drop: the ABI moves its handle out before it lets
-/// the handle go.
+/// The place a session's arena lends the sockets of its lookup in ([`ArenaPlan::holding`]):
+/// `bytes` bytes aligned to [`ARENA_ALIGN`], zeroed at the open, which the engine reads and writes
+/// only through the walk it is handed to. It stands while the engine does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HandlePlace {
     base: NonNull<u8>,
@@ -4518,8 +4279,8 @@ pub struct HandlePlace {
 }
 
 // SAFETY: a place is an address in the session's arena and its length; the engine never touches
-// the bytes, and the ABI that writes them keeps its own rule for who may, so handing the address to
-// another thread shares nothing.
+// the bytes but through the one walk that owns them, under the session's lock, so handing the
+// address to another thread shares nothing.
 unsafe impl Send for HandlePlace {}
 // SAFETY: as for `Send`: the place itself is read only as an address.
 unsafe impl Sync for HandlePlace {}
@@ -4536,208 +4297,16 @@ impl HandlePlace {
     }
 }
 
-/// The places a session's arena lent for the ABI's entities ([`HeldPlaces`]), a table of each kind
-/// it holds places of. A place is lent to the ABI by its address and given back by it, each under
-/// the session's lock, which every table of the arena is reached under.
-#[cfg(not(wz_on_use))]
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct EntityPlaces {
-    cells: [Option<LentByteCells>; ENTITY_KINDS],
-}
-
-#[cfg(not(wz_on_use))]
-impl EntityPlaces {
-    /// No place of any kind.
-    pub(crate) const NONE: Self = Self {
-        cells: [None; ENTITY_KINDS],
-    };
-
-    /// The table of `kind`'s places, if the arena holds one.
-    fn of(&self, kind: EntityKind) -> Option<LentByteCells> {
-        self.cells.get(kind as usize).copied().flatten()
-    }
-
-    /// A free place for an entity of `kind`, or `None` when every one is lent or the arena holds
-    /// none of the kind. The place is the ABI's until it gives it back ([`Self::give_back`]).
-    pub(crate) fn claim(&self, kind: EntityKind) -> Option<EntityPlace> {
-        let buffer = self.of(kind)?.claim()?;
-        let (base, _) = buffer.raw();
-        // The claim is held by the place from here and ended by `give_back`, not by the buffer's
-        // drop.
-        core::mem::forget(buffer);
-        // SAFETY: the cell at `base` was lent for `kind` just now, and this is its one token.
-        Some(unsafe { EntityPlace::lent(NonNull::new(base)?, kind) })
-    }
-
-    /// Give back `place`, or hand it back when it is no place these tables lent: one of another
-    /// session, which only that session takes back.
-    pub(crate) fn give_back(&self, place: EntityPlace) -> Result<(), EntityPlace> {
-        // SAFETY: the place is consumed, so the claim it held ends here, once; what the ABI kept
-        // at its address it let go of before it gave the place up.
-        let taken = self
-            .of(place.kind())
-            .is_some_and(|cells| unsafe { cells.release_at(place.as_ptr()) });
-        if taken {
-            Ok(())
-        } else {
-            Err(place)
-        }
-    }
-
-    /// How many places of `kind` are lent, and how many the arena holds.
-    #[cfg(test)]
-    pub(crate) fn counts(&self, kind: EntityKind) -> (usize, usize) {
-        self.of(kind)
-            .map_or((0, 0), |cells| (cells.in_use(), cells.capacity()))
-    }
-}
-
-/// One kind's places where the tables take their memory on use: the bytes of each, how many the
-/// session's limit of the kind admits, and how many are lent.
-#[cfg(wz_on_use)]
-#[derive(Debug, Default)]
-struct OwnKind {
-    bytes: usize,
-    /// How many places of the kind may be lent at once: the rows the plan counted of it from the
-    /// limits snapshot the session's creator resolved (`EntityRows`), none for a kind the build
-    /// keeps none of.
-    rows: usize,
-    lent: core::cell::Cell<usize>,
-}
-
-#[cfg(wz_on_use)]
-impl OwnKind {
-    /// How many places of the kind may be lent at once: none of a kind the plan names no place of,
-    /// as the arena's form holds no table of it.
-    fn count(&self) -> usize {
-        if self.bytes == 0 {
-            return 0;
-        }
-        self.rows
-    }
-}
-
-/// The ABI's places for the session's entities where the tables take their memory on use: each
-/// place an allocation of its own, taken as the ABI claims it and given back with it, as many of a
-/// kind at once as the session keeps rows of the kind, as the arena's table of the kind holds. A
-/// place starts [`ARENA_ALIGN`] bytes into its allocation, past the address of the table that
-/// lent it, so a place is taken back by the session that lent it alone. Lent and given back under
-/// the session's lock, as the arena's places are; the table lies in the session's state, which
-/// does not move while a place is lent. `Default`, as all zero bytes, names no place's bytes and
-/// lends none.
-#[cfg(wz_on_use)]
-#[derive(Debug, Default)]
-pub(crate) struct EntityPlaces {
-    kinds: [OwnKind; ENTITY_KINDS],
-}
-
-// SAFETY: each kind is two counts and a `Cell` of one, whose zero is a kind of no place and no
-// row, as `Default` makes it; a table that names no place lends none, so holds nothing to give back.
-#[cfg(wz_on_use)]
-unsafe impl wz_session_core::bounded::ZeroEmpty for EntityPlaces {}
-
-#[cfg(wz_on_use)]
-impl EntityPlaces {
-    /// The places the plan names (`places`), as many of a kind as `rows` counts of it, made by
-    /// value as [`Self::count_to`] counts a table where it lies.
-    #[cfg(test)]
-    pub(crate) fn counted(places: &PlaceRows, rows: EntityRows) -> Self {
-        let mut made = Self::default();
-        made.count_to(places, rows);
-        made
-    }
-
-    /// Count a table that names no place (all zero bytes, as the image the open took holds it, or
-    /// `Default`) where it lies: the places the plan names (`places`), as many of a kind as `rows`
-    /// counts of it. Nothing is taken now.
-    pub(crate) fn count_to(&mut self, places: &PlaceRows, rows: EntityRows) {
-        for (own, kind) in self.kinds.iter_mut().zip(EntityKind::ALL) {
-            own.rows = rows.of_kind(kind);
-        }
-        for at in places.held.places() {
-            if let (Some(kind), Some(&bytes)) =
-                (self.kinds.get_mut(at), places.entity_bytes.get(at))
-            {
-                kind.bytes = bytes;
-            }
-        }
-    }
-
-    /// The allocation of a place of `bytes`, with the owner's address before it.
-    fn layout(bytes: usize) -> Option<Layout> {
-        Layout::from_size_align(bytes.checked_add(ARENA_ALIGN)?, ARENA_ALIGN).ok()
-    }
-
-    /// The address a place's allocation records its lender by.
-    fn owner(&self) -> *const Self {
-        self
-    }
-
-    /// A place for an entity of `kind`, or `None` when as many as the session keeps rows of the
-    /// kind are lent, the plan names no place of it, or the allocator refuses it. The place is the
-    /// ABI's until it gives it back ([`Self::give_back`]).
-    pub(crate) fn claim(&self, kind: EntityKind) -> Option<EntityPlace> {
-        let of = self.kinds.get(kind as usize)?;
-        if of.lent.get() >= of.count() {
-            return None;
-        }
-        // The layout is of some bytes, the owner's address before the place.
-        let block = wz_session_core::on_use::take_block(Self::layout(of.bytes)?, false)?;
-        // SAFETY: the block is aligned to `ARENA_ALIGN`, as a pointer's alignment divides, and
-        // the place starts `ARENA_ALIGN` bytes in, inside the block and aligned as it is.
-        let base = unsafe {
-            block.cast::<*const Self>().as_ptr().write(self.owner());
-            NonNull::new_unchecked(block.as_ptr().add(ARENA_ALIGN))
-        };
-        // Below the count, so below `usize::MAX`.
-        of.lent.set(of.lent.get().wrapping_add(1));
-        // SAFETY: the place at `base` was taken for `kind` just now, and this is its one token.
-        Some(unsafe { EntityPlace::lent(base, kind) })
-    }
-
-    /// Give back `place`, or hand it back when it is no place this table lent: one of another
-    /// session, which only that session takes back.
-    pub(crate) fn give_back(&self, place: EntityPlace) -> Result<(), EntityPlace> {
-        let Some(of) = self.kinds.get(place.kind() as usize) else {
-            return Err(place);
-        };
-        let Some(layout) = Self::layout(of.bytes) else {
-            return Err(place);
-        };
-        // SAFETY: an `EntityPlace` is a place a session lent and holds now; one this form lent
-        // starts `ARENA_ALIGN` bytes past its allocation, which records its lender first.
-        let block = unsafe { place.as_ptr().as_ptr().sub(ARENA_ALIGN) };
-        // SAFETY: as above: the word before the place is its lender's address.
-        let owner = unsafe { block.cast::<*const Self>().read() };
-        if owner != self.owner() || of.lent.get() == 0 {
-            return Err(place);
-        }
-        // SAFETY: the block is the one `claim` took for this kind's layout, so not null, and the
-        // place is consumed, so it goes back once; what the ABI kept there it let go of before.
-        unsafe { wz_session_core::on_use::give_block(NonNull::new_unchecked(block), layout) };
-        of.lent.set(of.lent.get().saturating_sub(1));
-        Ok(())
-    }
-
-    /// How many places of `kind` are lent, and how many may be lent at once.
-    #[cfg(test)]
-    pub(crate) fn counts(&self, kind: EntityKind) -> (usize, usize) {
-        self.kinds
-            .get(kind as usize)
-            .map_or((0, 0), |of| (of.lent.get(), of.count()))
-    }
-}
-
-/// The place of the ABI's handle of the session where the tables take their memory on use: an
-/// allocation of its own of the plan's bytes, zeroed and aligned to [`ARENA_ALIGN`] as the arena's
-/// place is, taken at the open and given back when the session's state is let go.
-#[cfg(wz_on_use)]
+/// The place of the lookup's sockets where the tables take their memory on use: an allocation of
+/// its own of the plan's bytes, zeroed and aligned to [`ARENA_ALIGN`] as the arena's place is,
+/// taken at the open and given back when the session's state is let go.
+#[cfg(all(wz_on_use, feature = "lookup-walk"))]
 #[derive(Debug)]
 pub(crate) struct OwnHandle {
     place: HandlePlace,
 }
 
-#[cfg(wz_on_use)]
+#[cfg(all(wz_on_use, feature = "lookup-walk"))]
 impl OwnHandle {
     /// A place of `bytes`, `None` for no bytes; refused when the allocator has no room for it.
     pub(crate) fn taken(bytes: usize) -> Result<Option<Self>, ArenaRefused> {
@@ -4760,7 +4329,7 @@ impl OwnHandle {
     }
 }
 
-#[cfg(wz_on_use)]
+#[cfg(all(wz_on_use, feature = "lookup-walk"))]
 impl Drop for OwnHandle {
     fn drop(&mut self) {
         let HandlePlace { base, bytes } = self.place;
@@ -4771,22 +4340,10 @@ impl Drop for OwnHandle {
     }
 }
 
-/// The places an open claims from its arena for the session's life (`ArenaPlan::claim_handle`).
-#[cfg(not(wz_on_use))]
-pub(crate) struct ClaimedPlaces {
-    /// The place of the ABI's handle, `None` for a plan with no place.
-    pub(crate) handle: Option<HandlePlace>,
-    /// The place of the ABI's one value the engine keeps, `None` for a plan with no place.
-    pub(crate) abi_value: Option<HandlePlace>,
-    /// The place of the lookup's sockets, `None` for a plan with no place.
-    #[cfg(feature = "lookup-walk")]
-    pub(crate) lookup: Option<HandlePlace>,
-}
-
 /// The place of `cells`, a table of one buffer of `bytes` the plan laid out, claimed for the
 /// session's life; `None` for no table. Refused as an arena with no room for a table lent no
 /// buffer.
-#[cfg(not(wz_on_use))]
+#[cfg(all(feature = "lookup-walk", not(wz_on_use)))]
 fn claimed_place(
     cells: Option<LentByteCells>,
     bytes: usize,
@@ -4803,7 +4360,10 @@ fn claimed_place(
 
 /// The one buffer of `cells`, a table of one buffer, claimed and never given back:
 /// its place and length, `None` for a table lent no buffer.
-#[cfg(not(wz_on_use))]
+#[cfg(all(
+    not(wz_on_use),
+    any(feature = "lookup-walk", feature = "advanced-cache")
+))]
 fn claimed(cells: LentByteCells) -> Option<(NonNull<u8>, usize)> {
     let buffer = cells.claim()?;
     let (base, len) = buffer.raw();
@@ -5216,157 +4776,116 @@ mod tests {
         );
     }
 
-    /// A kind's place lies at the kind's own index, the first kind's and the last's that keeps one
-    /// alike, in a constant as at run time, and a kind that keeps no place is named none, the last
-    /// kind among them. Turned red by a place laid at a neighbour's index, at none, or for a kind
-    /// whose handle is its row.
+    /// An ABI that keeps no place of its own lays out no row: the plan with its places is the plan
+    /// without them, row for row and byte for byte, and the port's set is such an ABI. Turned red
+    /// by a record laid out for an ABI of no row, or a row stated for the port's set.
     #[test]
-    fn each_kinds_place_lies_at_its_own_index() {
-        const PLACE: Layout = Layout::new::<[u64; 3]>();
-        const LAST: HeldPlaces =
-            HeldPlaces::NONE.with_entity(EntityKind::AdvancedSubscriber, PLACE);
-        for (at, kind) in EntityKind::ALL.into_iter().enumerate() {
-            let held = HeldPlaces::NONE.with_entity(kind, PLACE);
-            for (index, place) in held.entities.iter().enumerate() {
-                assert_eq!(
-                    *place,
-                    (index == at && keeps_place(kind)).then_some(PLACE),
-                    "{kind:?} at {index}"
-                );
-            }
+    fn an_abi_of_no_places_lays_no_row() {
+        use wz_capi_port::{AbiPlaces, EngineCallbacks, NoPlaces, PortCallbacks};
+
+        let mut plan = empty_plan();
+        for rows in plan.session.entities.kinds.iter_mut() {
+            *rows = 3;
         }
-        assert!(
-            !keeps_place(EntityKind::Publisher)
-                && !keeps_place(EntityKind::Querier)
-                && !keeps_place(EntityKind::PendingGet)
-                && keeps_place(EntityKind::AdvancedPublisher),
-            "CONTROL: a publisher's and a querier's handles are their filter's row, a pending get's \
-             is its row, an advanced publisher keeps a place"
-        );
-        assert_eq!(LAST.entities[ENTITY_KINDS - 2], Some(PLACE));
-        assert_eq!(LAST.entities[..ENTITY_KINDS - 2], [None; ENTITY_KINDS - 2]);
-        assert_eq!(LAST.entities[ENTITY_KINDS - 1], None);
+        let without = plan.clone();
+        plan.holding_places(NoPlaces::ROWS)
+            .expect("no place to lay out");
+        assert_eq!(plan, without);
         assert_eq!(
-            HeldPlaces::NONE.with_entity(EntityKind::LinkEventsListener, PLACE),
-            HeldPlaces::NONE,
-            "a link events listener's handle names its row of its session's hub"
+            <<PortCallbacks as EngineCallbacks>::Places as AbiPlaces>::ROWS,
+            NoPlaces::ROWS
         );
     }
 
-    /// Each kind's places are laid out under the kind's own part, as many as the rows the session
-    /// keeps of that kind and as large as the layout given for it, and a kind's rows are read at
-    /// its own index; a kind the build keeps no row of, or one whose handle is its row, is laid out
-    /// nothing, though the ABI names a place for it. The plan holds the rows of the build's kinds alone (`ENTITY_PLACE_ROWS`),
-    /// so only those are given rows. Turned red by a count read at a neighbour's index, a kind's
-    /// places laid out under another kind's part, or places laid out for a kind of no row.
+    /// The ABI's rows are laid out in the order it states them, each a table of a record and its
+    /// places under the part of what counts them: one place for the session's row, one for each
+    /// row the session keeps of a kind for a kind's, read at the kind's own place; a row of a kind
+    /// the session keeps none of, or of no bytes, takes none. The arena the plan reserves lends
+    /// each row's table as the ABI lends it, every byte of the arena and no more. Turned red by a
+    /// count read off another kind or limit, a row laid out for no place, or a lend that differs
+    /// from the plan.
     #[cfg(not(wz_on_use))]
     #[test]
-    fn each_kinds_places_take_its_own_rows_and_part() {
-        const NAMES: [Option<&str>; ENTITY_KINDS] = [
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some("advanced publisher places"),
-            Some("advanced subscriber places"),
-            None,
+    fn the_abis_rows_are_laid_out_and_lent_counted_by_what_each_is_per() {
+        let rows = [
+            PlaceRow::session(Layout::new::<[u64; 5]>()),
+            PlaceRow::row_of(EntityKind::Publisher, Layout::new::<[u64; 3]>()),
+            PlaceRow::row_of(EntityKind::Subscriber, Layout::new::<[u64; 2]>()),
+            PlaceRow::session(Layout::new::<()>()),
         ];
-        let built = entity_rows(&SessionLimits::defaults()).expect("the build's limits");
         let mut plan = empty_plan();
-        let mut held = HeldPlaces::NONE;
-        for (at, kind) in EntityKind::ALL.into_iter().enumerate() {
-            if built.of_kind(kind) != 0 {
-                plan.session.entities.kinds[at] = at + 1;
-            }
-            let place = Layout::from_size_align(8 * (at + 1), 8).expect("a small layout");
-            held = held.with_entity(kind, place);
-        }
-        plan.holding(&held).expect("the places fit");
-        for (at, kind) in EntityKind::ALL.into_iter().enumerate() {
-            let laid = plan
-                .rows()
-                .find(|row| Some(row.part()) == NAMES[at])
-                .map(|row| (row.count, row.entry_bytes));
-            if built.of_kind(kind) == 0 || !keeps_place(kind) {
-                assert_eq!(laid, None, "{kind:?}: a kind of no row or no place");
-                assert_eq!(plan.entity_bytes(kind), 0, "{kind:?}");
-                continue;
-            }
-            assert_eq!(plan.entities().of_kind(kind), at + 1, "{kind:?}");
-            assert_eq!(laid, Some((at + 1, 8 * (at + 1))), "{kind:?}");
-            assert_eq!(plan.entity_bytes(kind), 8 * (at + 1), "{kind:?}");
-        }
+        plan.session.entities.kinds[EntityKind::Publisher as usize] = 4;
+        plan.session.entities.kinds[EntityKind::Querier as usize] = 7;
+        plan.holding_places(&rows).expect("the places fit");
+        let laid: alloc::vec::Vec<_> = plan
+            .rows()
+            .map(|row| (row.name, row.count, row.entry_bytes))
+            .collect();
+        let publishers = PlacesPer::RowOf(EntityKind::Publisher);
+        assert_eq!(
+            laid,
+            [
+                (
+                    ArenaPart::AbiPlaceRecord(PlacesPer::Session),
+                    1,
+                    LentByteCells::head_bytes(1)
+                ),
+                (ArenaPart::AbiPlaces(PlacesPer::Session), 1, 40),
+                (
+                    ArenaPart::AbiPlaceRecord(publishers),
+                    1,
+                    LentByteCells::head_bytes(4)
+                ),
+                (ArenaPart::AbiPlaces(publishers), 4, 24),
+            ]
+        );
+        assert_eq!(ArenaPart::AbiPlaces(publishers).basis(), "MAX_PUBLISHERS");
+        assert_eq!(ArenaPart::AbiPlaces(PlacesPer::Session).basis(), "");
+
+        let mut arena = SessionArena::reserve(&plan, &AllocatorMemory).expect("an arena");
+        let kinds = plan.entities().kind_rows();
+        let mut lend = arena.lender();
+        let tables: alloc::vec::Vec<LentByteCells> =
+            rows.iter().map(|row| row.lend(&mut lend, &kinds)).collect();
+        lend.finish().expect("the plan holds every table");
+        let held: alloc::vec::Vec<_> = tables.iter().map(LentByteCells::capacity).collect();
+        assert_eq!(held, [1, 4, 0, 0]);
+        assert_eq!(
+            Some(arena.arena_mut().high_water()),
+            plan.reserved_bytes(),
+            "the tables take every byte the plan reserved"
+        );
     }
 
-    /// The places are laid out and lent for each kind named and for no other, past a run of kinds
-    /// with none and up to the last kind that keeps one, each table as many places as the rows the
-    /// session keeps of its kind; a layout past the arena's alignment is refused though kinds with
-    /// none lie before it. Turned red by a walk of the kinds that stops at the first kind with no
-    /// places, never reaches the last, or lends a kind's table at a neighbour's place.
-    #[cfg(not(wz_on_use))]
+    /// The ABI's rows are refused as past the address space when one asks for more alignment than
+    /// a span of the arena starts on, or when they are more than a plan has room for; the same
+    /// rows at the arena's alignment, and as many as it has room for, are laid out. Turned red by
+    /// a place laid out on a span it may not be aligned on, or rows laid past the plan's room.
     #[test]
-    fn the_places_of_each_kind_named_are_laid_out_and_lent_past_the_kinds_with_none() {
-        const NAMED: [EntityKind; 2] = [
-            EntityKind::AdvancedPublisher,
-            EntityKind::AdvancedSubscriber,
-        ];
-        let place = Layout::new::<[u64; 2]>();
-        let mut plan = empty_plan();
-        for (at, rows) in plan.session.entities.kinds.iter_mut().enumerate() {
-            *rows = at + 2;
-        }
-        let held = NAMED
-            .into_iter()
-            .fold(HeldPlaces::NONE, |held, kind| held.with_entity(kind, place));
-        plan.holding(&held).expect("the places fit");
-        let parts: alloc::vec::Vec<_> = plan.rows().map(ArenaRow::part).collect();
-        let named = [
-            "advanced publisher place record",
-            "advanced publisher places",
-            "advanced subscriber place record",
-            "advanced subscriber places",
-        ];
-        assert_eq!(parts, named);
-        let mut arena = SessionArena::reserve(&plan, &AllocatorMemory).expect("an arena");
-        let mut lend = arena.lender();
-        let places = plan.places().lent_from(&mut lend, plan.entities());
-        assert!(places.handle.is_none());
-        for (at, kind) in EntityKind::ALL.into_iter().enumerate() {
-            let lent = if NAMED.contains(&kind) { at + 2 } else { 0 };
-            assert_eq!(places.entities.counts(kind), (0, lent), "{kind:?}");
-        }
-
+    fn the_abis_rows_past_the_arenas_alignment_or_room_are_refused() {
+        let place = Layout::from_size_align(ARENA_ALIGN, ARENA_ALIGN).expect("a layout");
         let wide = Layout::from_size_align(ARENA_ALIGN * 2, ARENA_ALIGN * 2).expect("a layout");
         let mut plan = empty_plan();
-        plan.session.entities.kinds[EntityKind::AdvancedPublisher as usize] = 1;
-        let held = HeldPlaces::NONE
-            .with_entity(EntityKind::AdvancedPublisher, place)
-            .with_entity(EntityKind::AdvancedSubscriber, wide);
-        assert_eq!(plan.holding(&held), Err(ArenaRefused::TooLarge));
-    }
-
-    /// The ABI's handle is laid out on the plan where the plan lies, once: its record before its
-    /// place, and a second ask of the same place adds no row. Turned red by a place laid out
-    /// again, or a plan the ask leaves without the place it laid.
-    #[cfg(not(wz_on_use))]
-    #[test]
-    fn a_plan_lays_out_the_handle_it_holds_once_where_it_lies() {
+        assert_eq!(
+            plan.holding_places(&[PlaceRow::session(place), PlaceRow::session(wide)]),
+            Err(ArenaRefused::TooLarge)
+        );
+        let most = [PlaceRow::session(place); MOST_PLACE_ROWS];
+        let past = [PlaceRow::session(place); MOST_PLACE_ROWS + 1];
+        assert_eq!(
+            empty_plan().holding_places(&past),
+            Err(ArenaRefused::TooLarge)
+        );
         let mut plan = empty_plan();
-        let place = Layout::new::<[u64; 3]>();
-        plan.holding(&HeldPlaces::handle(place))
-            .expect("the handle fits");
-        plan.holding(&HeldPlaces::handle(place))
-            .expect("held already");
-        let parts: alloc::vec::Vec<_> = plan.rows().map(ArenaRow::part).collect();
-        assert_eq!(parts, ["session handle record", "session handle"]);
-        assert_eq!(plan.handle_bytes(), place.size());
+        assert_eq!(
+            plan.holding_places(&most),
+            Ok(()),
+            "CONTROL: as many as it has room for"
+        );
+        assert_eq!(
+            plan.rows().count(),
+            2 * MOST_PLACE_ROWS * usize::from(!cfg!(wz_on_use))
+        );
     }
 
     /// A plan lays out the table of the links' drivers' cells once, its record before its cells,
@@ -5453,141 +4972,6 @@ mod tests {
         for kind in EntityKind::ALL {
             assert_eq!(kind_bound(kind), rows.of_kind(kind), "{kind:?}");
         }
-    }
-
-    /// The ABI's places on use lend as many of a kind as the plan counted of it from the session's
-    /// limits: at the build's limits each kind's build bound, under them the count the limits give,
-    /// and none of a kind whose rows are none or that names no place's bytes; all zero bytes lend
-    /// none. Turned red by a count read from the build rather than the plan's rows, or a kind of
-    /// no place counted as one that lends.
-    #[cfg(wz_on_use)]
-    #[test]
-    fn the_on_use_places_lend_the_plans_count_of_each_kind() {
-        /// `places` with a place of a few bytes named for every kind.
-        fn naming_each(mut places: EntityPlaces) -> EntityPlaces {
-            for own in &mut places.kinds {
-                own.bytes = ARENA_ALIGN;
-            }
-            places
-        }
-        let at_bound = naming_each(EntityPlaces::counted(
-            &PlaceRows::default(),
-            entity_rows(&SessionLimits::BUILD).expect("the build's limits"),
-        ));
-        // SAFETY: `EntityPlaces` is plain counts and `Cell`s of counts, any zero of which is valid.
-        let zeroed: EntityPlaces = unsafe { core::mem::zeroed() };
-        // SAFETY: as above.
-        let named = naming_each(unsafe { core::mem::zeroed() });
-        for kind in EntityKind::ALL {
-            assert_eq!(
-                at_bound.counts(kind),
-                (0, kind_bound(kind)),
-                "{kind:?} at its bound"
-            );
-            assert_eq!(named.counts(kind), (0, 0), "{kind:?} counted no rows");
-            assert_eq!(zeroed.counts(kind), (0, 0), "{kind:?} names no place");
-            assert!(zeroed.claim(kind).is_none(), "{kind:?} names no place");
-        }
-        let mut rows = EntityRows::NONE;
-        rows.kinds[EntityKind::AdvancedPublisher as usize] = 1;
-        let lowered = naming_each(EntityPlaces::counted(&PlaceRows::default(), rows));
-        assert_eq!(lowered.counts(EntityKind::AdvancedPublisher), (0, 1));
-        // SAFETY: as above.
-        let mut in_place: EntityPlaces = unsafe { core::mem::zeroed() };
-        in_place.count_to(&PlaceRows::default(), rows);
-        let in_place = naming_each(in_place);
-        assert_eq!(
-            in_place.counts(EntityKind::AdvancedPublisher),
-            (0, 1),
-            "a zeroed table counted where it lies"
-        );
-        assert_eq!(
-            lowered.counts(EntityKind::Publisher),
-            (0, 0),
-            "a kind of no rows"
-        );
-    }
-
-    /// Where the tables take their memory on use the plan holds the ABI's places, the handle's bytes
-    /// and each kind's, and lays none out; each kind's places are counted to the rows the session
-    /// keeps of it, each lent an allocation of its own aligned as a span starts, none past the
-    /// count, a place given back lent again, a place another table lent refused; the handle's place
-    /// is taken zeroed at the plan's bytes, none for none. Turned red by a row laid out for them
-    /// (`ArenaPlan::lay_held`), a count read off another kind or limit (`EntityPlaces::counted`),
-    /// a give-back that takes another table's place, or a handle's place not zeroed.
-    #[cfg(wz_on_use)]
-    #[test]
-    fn an_on_use_plan_holds_the_abis_places_and_lends_each_of_its_own() {
-        let mut plan = empty_plan();
-        plan.session.entities.kinds[EntityKind::AdvancedPublisher as usize] = 2;
-        let place = Layout::new::<[u64; 3]>();
-        let held = HeldPlaces::handle(place)
-            .with_entity(EntityKind::AdvancedPublisher, place)
-            .with_entity(EntityKind::Token, place);
-        plan.holding(&held).expect("the places fit");
-        assert_eq!(plan.rows().count(), 0, "no row is laid out for them");
-        assert_eq!(plan.handle_bytes(), place.size());
-        assert_eq!(
-            plan.entity_bytes(EntityKind::AdvancedPublisher),
-            place.size()
-        );
-
-        let places = EntityPlaces::counted(plan.places(), plan.entities());
-        assert_eq!(places.counts(EntityKind::AdvancedPublisher), (0, 2));
-        assert_eq!(places.counts(EntityKind::Token), (0, 0), "a kind of no row");
-        assert!(places.claim(EntityKind::Token).is_none());
-        let first = places
-            .claim(EntityKind::AdvancedPublisher)
-            .expect("a place");
-        let second = places
-            .claim(EntityKind::AdvancedPublisher)
-            .expect("another place");
-        assert!(
-            places.claim(EntityKind::AdvancedPublisher).is_none(),
-            "none past the rows"
-        );
-        assert_eq!(first.as_ptr().as_ptr() as usize % ARENA_ALIGN, 0);
-        assert_eq!(places.counts(EntityKind::AdvancedPublisher), (2, 2));
-        let other = EntityPlaces::counted(plan.places(), plan.entities());
-        let first = other
-            .give_back(first)
-            .expect_err("a table takes back no place another lent");
-        assert_eq!(places.give_back(first), Ok(()));
-        assert_eq!(places.counts(EntityKind::AdvancedPublisher), (1, 2));
-        let again = places
-            .claim(EntityKind::AdvancedPublisher)
-            .expect("a place given back is lent again");
-        assert_eq!(places.give_back(again), Ok(()));
-        assert_eq!(places.give_back(second), Ok(()));
-        assert_eq!(places.counts(EntityKind::AdvancedPublisher), (0, 2));
-
-        let handle = OwnHandle::taken(plan.handle_bytes())
-            .expect("the allocator answers")
-            .expect("a place of the plan's bytes");
-        let at = handle.place();
-        assert_eq!(at.bytes(), place.size());
-        assert_eq!(at.as_ptr().as_ptr() as usize % ARENA_ALIGN, 0);
-        // SAFETY: the place is this test's, `bytes` bytes long, and stands while `handle` does.
-        let bytes = unsafe { core::slice::from_raw_parts(at.as_ptr().as_ptr(), at.bytes()) };
-        assert!(bytes.iter().all(|byte| *byte == 0), "zeroed at its taking");
-        assert!(OwnHandle::taken(0).expect("nothing asked").is_none());
-    }
-
-    /// A mask walks the places set in it once each, the lowest first, the first bit and the last
-    /// alike, and none of an empty mask; a place past its bits adds none. Turned red by a walk
-    /// that skips a place, hands one out twice, or ends before the last bit.
-    #[test]
-    fn a_mask_walks_each_place_set_in_it_once_in_order() {
-        let held = HeldBits::default()
-            .with(0)
-            .with(5)
-            .with(31)
-            .with(5)
-            .with(32);
-        let walked: alloc::vec::Vec<_> = held.places().collect();
-        assert_eq!(walked, [0, 5, 31]);
-        assert_eq!(HeldBits::default().places().next(), None);
-        assert_eq!(HeldBits::default().with(usize::MAX), HeldBits::default());
     }
 
     /// A plan reads the rows it laid out and none past them, in order, and two plans that laid

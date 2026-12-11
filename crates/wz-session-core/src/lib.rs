@@ -231,6 +231,10 @@ mod test_heap;
 // tables in them in a build with `peer-row-pools`; a build without it links none of it.
 pub mod row_pool;
 
+// The atomics of the modules whose words threads share with no lock held: the target's, or the
+// model checker's in a build with `model`, so its searches reach them.
+mod atomic;
+
 // The callback a row of the session's tables owns, a C closure's three values or a Rust closure,
 // and the latch its calls are counted on, so a row is let go of after its last call (P11).
 // Unconditional, like [`slot_map`]: on a target with no atomic read-modify-write the latch is a

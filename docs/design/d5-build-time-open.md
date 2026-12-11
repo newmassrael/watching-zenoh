@@ -399,3 +399,31 @@ change a site's size (2.4).
   that day.
 - That the floors are reached. Each is read at its step and the step is reverted when it is not.
 - That D5.3's order against U1's S1 is decided. It is the main session's.
+
+## 9. What is left, read on main `66025eb6bf` (lane sz-dleft-1210, 2026-12-10)
+
+Read by the source at that commit, not by a build.
+
+| step | on main | evidence |
+|---|---|---|
+| D5.0 | in: the on-use cases are read by the register | `docs/size/README.md` (`pico-client-coop-nostd-on-use`) |
+| D5.2 | in: `place_region` gone, the rows at fixed offsets | `docs/design/d5-2-rows-at-fixed-offsets.md` |
+| D5.3 (the image) | in: the open takes the session's image zeroed (`image::take`, `image::take_with_arena`), `SessionLent` gone; the lent and the region columns are one type | `crates/wz-capi-coop/src/engine/open/region.rs`, `open/on_use.rs`; `crates/wz-session-core/src/bounded.rs` (`SpanVec`, `SpanSlots`) |
+| D5.4 | in as a `const fn` of the limits (`region_plan`, `lay_out_open`) | `crates/wz-capi-coop/src/arena.rs`, `engine.rs` |
+| D5.5 | in for the pace (`PlacedRef<dyn Pace>`, no `Rc`); the member rows are MP11's (section 5) | `crates/wz-capi-coop/src/engine/group.rs` |
+| D5.6 | its first part in (`3420bdaa50`) | section 5 |
+| D5.1 | not in: the `counted` constructors still write each table's count at the open | `crates/wz-capi-coop/src/engine/registry/counted.rs`, `state_places.rs`, `registry/sets.rs`, `arena.rs`, `engine/group.rs`, `engine/gossip/held.rs`, `engine/cache_table.rs` |
+
+**Why the cells stand.** The open-close cell (sessions 21,312 B against 3,266; driver 2,304 against
+233) and the heap cell (4,590 against 1,521) are, after the steps above, the open still writing what
+the build knows: every table's count stored at the open (D5.1), and the allocation sites not yet
+behind the one entry of their kind (D5.6's rest). The open as a plan of the build, the close a Close
+per face and the endpoint form are the sessions lane's step rem-P5
+(`docs/design/sessions-remainder.md` 4e), which writes the same open: this lane does not write it.
+
+| step | change | deletes | test, red when | estimate (api / client) |
+|---|---|---|---|---|
+| D5-L1 | D5.1: zero is the build's bound; a table's count is the difference from its `caps` bound, so a table the open does not lower is written by no store | the `counted` constructors as writes | a session image taken zeroed reads each table's room at its build bound with no store of the open (red when a `counted` store is kept: the image's bytes after the open differ from zero at the count's place) | 300 to 500 / 200 to 300 |
+| D5-L2 | D5.6's rest: every allocation of the image through the entry of its kind, the census a ratchet | each remaining direct allocator call's argument setup | the census's ratchet (red on a site added outside `image`, `on_use`, `object`) | 0 to 2,500 / 0 to 1,000 (section 2.4: an entry leaves a site's size as it was) |
+
+Order: after rem-P5, which writes the open these steps read; D5-L1 before D5-L2.

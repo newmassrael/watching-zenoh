@@ -15,6 +15,7 @@
 // Every test below meets its session through a listener of this same library (a router is not
 // a thing a unit test can start), so each needs `peer` beside what it exercises. A build
 // without `peer` is covered by `client_only_refuses_a_listener`, which runs only there.
+#![cfg(feature = "link-tcp")]
 #![cfg(feature = "peer")]
 
 use std::ffi::CString;

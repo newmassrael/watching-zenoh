@@ -114,6 +114,7 @@ fn the_instruments_are_linked_through_the_doors() {
 }
 
 /// The links, in order, on the simulation's clock.
+#[cfg(feature = "link-tcp")]
 fn links() {
     assert_eq!(ZEXT_EVENT_LEVEL_LIBRARY, 255);
     assert_eq!(

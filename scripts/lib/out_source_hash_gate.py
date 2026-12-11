@@ -54,12 +54,17 @@ standard library when the pinned SCE checkout's objects are absent is reported a
 from __future__ import annotations
 
 import hashlib
+import os
 import posixpath
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from collections import deque
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import git_tree  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 PROG = "out_source_hash_gate"
@@ -111,9 +116,10 @@ def fold(entries: dict[str, bytes]) -> str:
 # ── what a tree holds ──────────────────────────────────────────────────────
 
 
-def _git(args: list[str], cwd: Path, git_dir: str | None = None) -> bytes:
+def _git(args: list[str], cwd: Path, git_dir: str | None = None,
+         env: dict[str, str] | None = None) -> bytes:
     cmd = ["git"] + (["--git-dir", git_dir] if git_dir else []) + args
-    done = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+    done = subprocess.run(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
     if done.returncode != 0:
         raise Unreadable(f"git {' '.join(args)}: {done.stderr.decode('utf-8', 'replace').strip()}")
     return done.stdout
@@ -195,8 +201,11 @@ class GitTree:
     def _submodule_git_dir(self, commit: str) -> str:
         candidates: list[str] = []
         if (self.root / SCE_SUBMODULE / ".git").exists():
-            own = _git(["rev-parse", "--absolute-git-dir"], self.root / SCE_SUBMODULE).decode().strip()
-            candidates.append(own)
+            # A commit hook in a linked worktree inherits a GIT_DIR that names the worktree's own
+            # repository, which rev-parse would answer with in place of the submodule's.
+            own = _git(["rev-parse", "--absolute-git-dir"], self.root / SCE_SUBMODULE,
+                       env=git_tree.clean_env())
+            candidates.append(own.decode().strip())
         common = _git(["rev-parse", "--git-common-dir"], self.root).decode().strip()
         candidates.append(str((self.root / common / "modules" / SCE_SUBMODULE).resolve()))
         for git_dir in candidates:
@@ -615,6 +624,30 @@ def selftest() -> int:
     expect("without the pinned SCE checkout a closure reaching the library is not judged",
            not files and len(unjudged) == 1, (stale, unjudged))
 
+    with git_tree.Fixture() as outer, git_tree.Fixture() as sub:
+        pin = sub.commit({"stdlib/x.scxml": "<scxml/>\n"})
+        commit = outer.commit({"a.txt": "a\n"}, {SCE_SUBMODULE: pin})
+        checkout = outer.root / SCE_SUBMODULE
+        checkout.mkdir(parents=True, exist_ok=True)
+        (checkout / ".git").write_text(f"gitdir: {sub.root / '.git'}\n", encoding="utf-8")
+        saved = os.environ.get("GIT_DIR")
+        os.environ["GIT_DIR"] = str(outer.root / ".git")
+        try:
+            tree = GitTree(outer.root, commit)
+            try:
+                listed: object = tree.submodule_paths()
+            except Unreadable as e:
+                listed = e
+            finally:
+                tree.close()
+        finally:
+            if saved is None:
+                del os.environ["GIT_DIR"]
+            else:
+                os.environ["GIT_DIR"] = saved
+        expect("the submodule's own objects are read under a hook's GIT_DIR",
+               listed == [SCE_SUBMODULE + "/stdlib/x.scxml"], listed)
+
     held = (b'<scxml xmlns:sce="http://sce.dev/ext" sce:kind="queue" name="q">'
             b'<sce:element-type>e</sce:element-type></scxml>')
     element = b'<scxml xmlns:sce="http://sce.dev/ext" sce:kind="codec" name="e"/>'
@@ -659,7 +692,6 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
     import tool_memory
 
     tool_memory.hold(__file__)

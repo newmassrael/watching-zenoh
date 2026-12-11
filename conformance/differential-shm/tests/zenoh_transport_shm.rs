@@ -454,8 +454,12 @@ const GROUP_MODES: [(&str, &str); 3] = [("peer", "peer"), ("router", "peer"), ("
 /// handed of a put of a buffer of shared memory the sender makes. A group negotiates nothing: a
 /// member with shared memory sends a buffer as its descriptor to every member, and maps a
 /// descriptor it receives.
+///
+/// The group is pinned to the loopback interface: a test leg runs in a network stack of `lo`
+/// alone with no route off it (`scripts/lib/guarded-test.sh`), where a group no interface is
+/// named for has no device to join it on, and on the loopback the datagrams stay on the host.
 fn group_line(sender: Member, receiver: Member) -> String {
-    let group = format!("udp/224.0.0.1:{}", free_group_port());
+    let group = format!("udp/224.0.0.1:{}#iface=lo", free_group_port());
     let mut receiving = open(
         receiver.of,
         receiver.mode,
@@ -564,8 +568,8 @@ fn a_put_crosses_a_multicast_group_between_the_crates_as_between_two_upstream_me
 
 /// Whether this host hands a put to a group between two of upstream's members at all. Every group
 /// cell holds each pair of crates to what two upstream members do, and they hand each other
-/// nothing on a host that does not deliver a group to its own members (no multicast route to loop
-/// back on): there the cells measure the host, not either crate. The lane runs this alone before
+/// nothing on a host that does not deliver a group on its loopback to its own members: there the
+/// cells measure the host, not either crate. The lane runs this alone before
 /// them (`--ignored --exact`) and reads the cells as not measured where it fails.
 #[test]
 #[ignore = "a probe of the host, run alone by the lane before the group cells"]

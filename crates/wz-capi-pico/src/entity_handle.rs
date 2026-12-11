@@ -74,7 +74,7 @@ impl EntityHandle {
     #[cfg(any(
         feature = "unstable-api",
         feature = "link-set-reads",
-        all(test, feature = "peer")
+        all(test, feature = "peer", feature = "link-tcp")
     ))]
     pub(crate) fn engine(&self) -> &EngineHold {
         &self.engine
@@ -85,7 +85,7 @@ impl EntityHandle {
     #[cfg(any(
         feature = "unstable-api",
         feature = "link-set-reads",
-        all(test, feature = "peer")
+        all(test, feature = "peer", feature = "link-tcp")
     ))]
     pub(crate) fn row(&self) -> EntityRow {
         EntityRow::from_bits(self.row.get())
@@ -251,7 +251,7 @@ mod tests {
 
     /// A subscriber declared on an open session, through its door, with a closure that calls
     /// nothing, on `key`; the code its door answered.
-    #[cfg(feature = "peer")]
+    #[cfg(all(feature = "peer", feature = "link-tcp"))]
     fn declare_subscriber(
         session: &crate::session::z_owned_session_t,
         out: &mut crate::pubsub::z_owned_subscriber_t,
@@ -286,6 +286,7 @@ mod tests {
     /// reaches the engine again for a null block.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_handle_names_its_row_and_its_release_undeclares_it_once() {
         use crate::pubsub::{
             z_owned_subscriber_t, z_subscriber_drop, z_subscriber_loan, z_subscriber_move,
@@ -360,6 +361,7 @@ mod tests {
         feature = "config-policy"
     ))]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_refused_declaration_leaves_the_block_null() {
         use crate::session::{listening_on_loopback_with, z_session_drop, z_session_move};
 
@@ -395,6 +397,7 @@ mod tests {
     /// written anywhere but the row, or a loan lent past its entity.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_key_loan_stands_while_its_row_does() {
         use crate::pubsub::{
             z_owned_subscriber_t, z_subscriber_drop, z_subscriber_loan, z_subscriber_move,

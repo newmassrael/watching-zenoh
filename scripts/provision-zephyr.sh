@@ -233,7 +233,7 @@ provision_west() {
             echo "provision-zephyr: FAIL - $ZEPHYR has uncommitted changes and is not at the pin; not moving it" >&2
             return 1
         fi
-        run git -C "$ZEPHYR" fetch --filter=blob:none origin "$REF"
+        run git -C "$ZEPHYR" fetch --refmap= --filter=blob:none origin "$REF"
         run git -C "$ZEPHYR" checkout "$REF"
     fi
     if [[ ! -d "$HOME_DIR/.west" ]]; then

@@ -17,6 +17,7 @@ impl RowCallbacks for Kept {
     type LivelinessSubscriber = u32;
     type Matching = u32;
     type Reply = u32;
+    type Latch = crate::row_callback::NoCalls;
     type QueryablePresence = Present;
     type LivelinessPresence = Present;
     type FilterPresence = Present;
@@ -35,6 +36,7 @@ impl RowCallbacks for NotKept {
     type LivelinessSubscriber = u32;
     type Matching = u32;
     type Reply = u32;
+    type Latch = crate::row_callback::NoCalls;
     type QueryablePresence = Present;
     type LivelinessPresence = Present;
     type FilterPresence = Present;

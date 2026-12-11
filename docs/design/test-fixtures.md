@@ -77,8 +77,8 @@ consequences:
 | `pico-forms` | cargo store | `pico-additional-forms.sh` (default feature list), `artifact-root.sh`, `wz_config.py` | `crates/target/pico-forms/{single,split}/...`, `crates/target/pico-forms/include` | `pico_additional_split_wire.rs`; lane Epico |
 | `wz-capi-c-oracle` | cargo store, located (`build-wz-fixture.sh capi-c oracle --where`) | `build-wz-fixture.sh capi-c oracle`: the arm read from the oracle's header (`WZ_ZENOH_C_PREFIX`, else the `zenoh-c` fixture, made first) by `wz_config.py --drop-in-features c`, the engine `WZ_CAPI_C_ENGINE` (coop unless named), the observation plane; `wz-builds.sh` | `crates/target/fixtures/wz-capi-c-oracle/<engine>-<digest of the cargo words>/debug/libwz_capi_c.{so,a}` and `capabilities-on` beside the profile | `wz_capi_c_cdylib`, `wz_capi_c_staticlib`, `wz_capi_c_capabilities_on`; lanes C1cc (coop, and tokio for the capability doors), C1ce, C1cd, M (tokio) |
 | `wz-capi-c-default`, `wz-capi-c-lifecycle` | cargo store | `build-wz-fixture.sh capi-c default|lifecycle` | `crates/target/fixtures/wz-capi-c-{default,lifecycle}/debug/libwz_capi_c.so` | `wz_capi_c_default_cdylib`, `wz_capi_c_lifecycle_cdylib` (a named `WZ_CAPI_C_LIFECYCLE_LIB` first); lanes C1cc, Z |
-| the example cdylibs of `built_fixture.rs` | cargo | builds its own | `crates/target/...` | not yet a fixture |
-| the release `libwz_capi_c.so` of the throughput differential | cargo, lane P | the lane builds it | `crates/target/release/libwz_capi_c.so` | `wz_capi_c_release_cdylib`; not yet a fixture |
+| `wz-plugin-example`, `wz-volume-example` | cargo store, located (`build-wz-fixture.sh cdylib <package> --where`) | `build-wz-fixture.sh cdylib <package>` | `crates/target/fixtures/<package>/debug/lib<package>.so` (`.dylib` on macOS) | the plugin and volume host tests of wz-runtime-tokio and wz-storage-volumes, `wz_plugin_dynamic_loading_pico.rs`, `apfull_dynamic_volume_pico_interop.rs`; lanes C1bp, C1bv, E14 |
+| `wz-capi-c-release` | cargo store | `build-wz-fixture.sh capi-c release`: the default features, release profile | `crates/target/fixtures/wz-capi-c-release/release/libwz_capi_c.so` | `wz_capi_c_release_cdylib` (the throughput differential); lane P |
 
 ## What is left, in order
 
@@ -92,10 +92,13 @@ consequences:
    pico library forms (store `cargo`): the recipe is `scripts/build-wz-fixture.sh`, which runs the
    build `scripts/lib/wz-builds.sh` states and `run-ci.sh` sources, so a lane and a test build one
    thing in one target directory and cargo's fingerprint is the key. Each fixture has a target
-   directory of its own, so a test's build never waits on the `cargo test` that runs it. Left: a
+   directory of its own, so a test's build never waits on the `cargo test` that runs it. A
    test that needs a binary at a non-default feature set declares that form as a fixture of its
-   own (done: a package fixture is built in the form a test names, above, and Layer M's seven demo
-   builds are gone), and `built_fixture.rs` moves onto the store (left).
+   own (a package fixture is built in the form a test names, above, and Layer M's seven demo
+   builds are gone). The example plugin and volume a test loads are fixtures too, so the tests
+   that load them no longer step over their subject on a tree where nobody built it. Such a
+   library is linked by nothing, so its sources are in no dep-info: the test declares them
+   (`data_dir`) beside the fixture it asks for.
 3. **Decline classes.** Done for `_runci_skip`: its first word is the class, and the helper and
    `lane_decline_read --audit` (the static gate, script and port) both refuse any other word.
    - environment: hardware, a kernel module, a privilege, a host tool of the machine;
@@ -111,11 +114,11 @@ consequences:
    the `pico-forms` fixture, so `WZ_PICO_FORMS_REQUIRE` is gone. An in-tree recipe (oracle,
    cargo) runs under a lock of its name in the tree, since it replaces its products in place.
 4. **The zenoh-c ABI's library.** Done for the oracle form (the oracle's arm and the named
-   engine), the default form and the lifecycle form, each in a target directory of its own, so
-   the lanes no longer restore a shared path after them. Left: the release form the throughput
-   differential reads (lane P, `wz_capi_c_release_cdylib`), after the network steps below.
+   engine), the default form, the lifecycle form and the release form the throughput
+   differential reads (lane P), each in a target directory of its own, so the lanes no longer
+   restore a shared path after them.
 5. **What a C library leaves its program.** Done: each recipe of wz's C libraries (the zenoh-c
-   ABI's oracle, default and lifecycle forms, the pico library's reference, default and arm forms)
+   ABI's oracle, default, lifecycle and release forms, the pico library's reference, default and arm forms)
    reads the library it made with `shipped_names.py --imports`, and a shipped ELF is held to the
    same rule by `--check`. A strong symbol the library leaves undefined must be bound to a symbol
    version of a library it needs (`elf_facts.unbound_imports`); any other refuses every program
@@ -560,12 +563,18 @@ is one leg: `row_table.leg_part`, the package and twelve hex digits of the SHA-2
 name, which stays when the leg's rows change. `nondefault_legs.py parts` lists them and
 `--only-part` plans that one leg; run-ci.sh hands the part key to the gate as `WZ_LEGS_PART`,
 which refuses it with shards. `lane_digest._leg_narrow` (and `Digester::leg_narrow` in wz-plan)
-keys a part by its package's closure, as a member's part, and by the leg's name and row in place
-of the table's blob (`LEG_ROWS`), so a row of one leg moves that leg alone; a source of a package
-moves every leg whose package's closure holds it. Two steps narrower are left: the closure under
-the leg's own features (`feature_closure`, which drops the optional dependencies the form does
-not turn on), and the crate's sources a cfg of a feature outside the form leaves out. Both are
-selections the night sweep holds, as the C1bzr part's are.
+keys a part by the leg's name and row in place of the table's blob (`LEG_ROWS`), so a row of one
+leg moves that leg alone, and by what the leg's build reads (`_leg_reach`): the packages its
+form compiles (`feature_closure`, which drops the optional dependencies the form does not turn
+on), a dependency without its tests (`test_free`), the package's own tests, and the files a test
+declares it reads at run time, whatever package holds them. So a change to a crate's tests moves
+the legs of that crate and of no crate that depends on it. Of those packages' sources it leaves
+out the modules a `cfg` of a feature the form leaves off gates (`gated_off`): the file a
+`#[cfg(feature = "..")] mod name;` loads and the files below it, and a file that opens with such a
+`#![cfg]`, as most test files do. It errs to keeping: a feature counts as on when any edge of the
+build asks for it (`feature_sets`), a `cfg` this reader cannot decide is met, and a file another
+source loads or names stays. A `mod` only a macro's expansion spells is not seen, so this is a
+selection the night sweep holds, as the C1bzr part's is.
 
 ### How it fits the current pieces
 

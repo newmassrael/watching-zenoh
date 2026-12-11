@@ -95,6 +95,8 @@ const SOURCES: &[(&str, &[&str])] = &[
     (
         "socket",
         &[
+            // Each type of the host's is read after the variants that bear its name go
+            // ([`SOCKET_VARIANT`]).
             r"\bUdpSocket\b",
             r"\bTcpListener\b",
             r"\bTcpStream\b",
@@ -165,6 +167,17 @@ static NEEDLES: LazyLock<Vec<Vec<(String, Re)>>> = LazyLock::new(|| {
                 .collect()
         })
         .collect()
+});
+
+/// An enum's variant that bears the name of one of the host's socket types (`Framing::TcpStream`):
+/// a path through a type ends in it, where a module's path, which begins in lower case, ends in
+/// the host's type (`net::TcpStream`). A path that goes on past the name (`Net::UdpSocket::bind`)
+/// is the type's.
+static SOCKET_VARIANT: LazyLock<Re> = LazyLock::new(|| {
+    re(
+        r"\b[A-Z][A-Za-z0-9_]*::(?:Udp|Tcp|Unix)(?:Socket|Listener|Stream|Datagram)\b(?!::)",
+        pyre::NONE,
+    )
 });
 
 /// What joins a product file's path to the inline modules that hold an inline test module.
@@ -245,6 +258,8 @@ fn source_names(set: Sources) -> Vec<&'static str> {
 
 /// The sources whose needles the text names.
 fn direct(text: &str) -> Sources {
+    let plain = SOCKET_VARIANT.sub_str(text, "");
+    let text = plain.as_str();
     let mut set = 0;
     for (i, needles) in NEEDLES.iter().enumerate() {
         if needles
@@ -1638,8 +1653,16 @@ fn fixtures() -> Vec<(&'static str, &'static str)> {
             "// Instant::now() in prose\n#[test]\nfn t() {\n    let _ = \"std::thread::spawn\";\n}\n",
         ),
         (
+            "src/tests/variant.rs",
+            "fn t() {\n    let _ = (crate::Framing::TcpStream, crate::Framing::UdpSocket);\n}\n",
+        ),
+        (
             "tests/integration.rs",
-            "use std::net::UdpSocket;\n\nfn t() {\n    let _ = UdpSocket::bind;\n}\n",
+            "use std::net::UdpSocket;\n\nfn t(_: &UdpSocket) {\n    let _ = std::net::TcpStream::connect;\n}\n",
+        ),
+        (
+            "tests/qualified.rs",
+            "fn t() {\n    let _ = std::net::UdpSocket::bind;\n}\n",
         ),
     ]
 }
@@ -1813,6 +1836,16 @@ fn reach_cases() -> Vec<Case> {
             at("tests/integration.rs"),
             Py::strs(&["socket"]),
         ),
+        (
+            "a socket type a path goes on past is a socket",
+            at("tests/qualified.rs"),
+            Py::strs(&["socket"]),
+        ),
+        (
+            "a variant that bears a socket type's name is no socket",
+            at("src/tests/variant.rs"),
+            Py::strs::<&str>(&[]),
+        ),
     ]
 }
 
@@ -1832,6 +1865,10 @@ const FIXTURE_ROWS: &[(&str, &str)] = &[
     ("src/tests/pathed.rs", "pending\tclock\tthrough the root"),
     (
         "tests/integration.rs",
+        "system\tsocket\tthe host's sockets are its subject",
+    ),
+    (
+        "tests/qualified.rs",
         "system\tsocket\tthe host's sockets are its subject",
     ),
 ];
@@ -2353,6 +2390,41 @@ fn manifest_cases() -> Vec<Case> {
 fn needle_cases() -> Vec<Case> {
     let of = |text: &str| Py::strs(&source_names(direct(text)));
     vec![
+        (
+            "a socket type's constructor is a socket",
+            of("fn t() {\n    let _ = TcpStream::connect(\"a\");\n}\n"),
+            Py::strs(&["socket"]),
+        ),
+        (
+            "a socket type a path goes on past is a socket",
+            of("fn t() {\n    let _ = std::os::unix::net::UnixStream::pair();\n}\n"),
+            Py::strs(&["socket"]),
+        ),
+        (
+            "a socket type named in a signature is a socket",
+            of("fn t(link: &TcpListener) {}\n"),
+            Py::strs(&["socket"]),
+        ),
+        (
+            "a socket type in a use list is a socket",
+            of("use std::net::{TcpListener, UdpSocket};\n"),
+            Py::strs(&["socket"]),
+        ),
+        (
+            "a socket type at the end of a module's path is a socket",
+            of("fn t(host: &Host<host::UdpSocket>) {}\n"),
+            Py::strs(&["socket"]),
+        ),
+        (
+            "a socket type imported under another name is a socket",
+            of("use std::net::UdpSocket as PeerSocket;\n"),
+            Py::strs(&["socket"]),
+        ),
+        (
+            "CONTROL: a variant that bears a socket type's name is no socket",
+            of("fn t() {\n    let _ = frame_unit(Framing::TcpStream, &[]);\n}\n"),
+            Py::strs::<&str>(&[]),
+        ),
         (
             "a write of the process's environment is state every test of the process shares",
             of("fn t() {\n    std::env::set_var(\"K\", \"v\");\n}\n"),

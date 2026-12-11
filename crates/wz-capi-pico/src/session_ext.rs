@@ -350,19 +350,9 @@ impl NodeClockHold {
     }
 }
 
-/// The place the session's arena lays out for the one value of this ABI's its engine keeps for its
-/// life: its connectivity hub ([`Connectivity::keep_in`]), which the session's handle, each
-/// listener's handle and the engine's watch of its faces reach through the engine.
-#[cfg(feature = "connectivity")]
-pub(crate) const fn held_hub(
-    held: wz_capi_coop::arena::HeldPlaces,
-) -> wz_capi_coop::arena::HeldPlaces {
-    held.with_abi_value(core::alloc::Layout::new::<Connectivity>())
-}
-
 /// The watch of the session's faces its connectivity hub is told through: the hub, borrowed with
-/// nothing counted, since the engine that keeps it lets no copy of its sinks outlive it
-/// (`wz_capi_port::SessionApi::keep_abi_value`).
+/// nothing counted, since the engine drops the watchers of its faces, every copy of their sinks
+/// with them, before this ABI's places (`wz_capi_port::AbiPlaces`), which drop the hub.
 #[cfg(feature = "connectivity")]
 fn hub_watch(hub: &Connectivity) -> FaceRowSink {
     // SAFETY: the hub is reached from any thread through its own locks, and stands while the

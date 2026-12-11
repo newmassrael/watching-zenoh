@@ -305,13 +305,13 @@ import gc
 import multiprocessing
 import os
 import posixpath
-import queue
 import re
 import signal
 import subprocess
 import sys
 import tempfile
 import time
+import weakref
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, NamedTuple
 
@@ -1909,8 +1909,18 @@ def _is_main_guard(stmt: ast.stmt) -> bool:
 _INERT_BUILDERS = frozenset({"dict", "frozenset", "list", "set", "tuple"})
 
 
-@functools.lru_cache(maxsize=None)
+#: `_inert_bindings` of each module some reader still holds.
+_INERT: weakref.WeakKeyDictionary[ast.Module, dict[str, list[ast.stmt]]] = weakref.WeakKeyDictionary()
+
+
 def _inert_bindings(module: ast.Module) -> dict[str, list[ast.stmt]]:
+    """`_read_inert_bindings` of a module, once while the module lives."""
+    if module not in _INERT:
+        _INERT[module] = _read_inert_bindings(module)
+    return _INERT[module]
+
+
+def _read_inert_bindings(module: ast.Module) -> dict[str, list[ast.stmt]]:
     """The module's top-level assignments of an inert value to plain names, by the names they bind.
 
     A value is inert when evaluating it runs no code of the tree and opens nothing: a literal, a
@@ -2083,12 +2093,25 @@ class _PyText(NamedTuple):
     nodes: list[ast.AST]
     #: the node each node is a child of, by the child's id
     parents: dict[int, ast.AST]
+    #: the nodes its runs and importers reach, by the question (`_lib_reached_of`, `_py_reached_of`):
+    #: what reads them compares them with `nodes` by identity, so they are this parse's
+    reached: dict[tuple[str, frozenset[str]], list[ast.AST] | None]
 
 
-@functools.lru_cache(maxsize=None)
+#: The parses of the python texts read last, up to `_PARSED_CHARS` characters of text. A parse
+#: takes some 200 times its text, and what is read of it is kept in the store (`TEXTS_STORE`),
+#: so it is held while one text is read and not for the life of the process.
+_PARSED_CHARS = 1 << 20
+_PARSED = git_tree.Bounded(_PARSED_CHARS, lambda text, _parsed: len(text))
+
+
 def _py_text(text: str) -> _PyText | None:
-    """The parse of a python text and what of it no call site changes, once per text; None when
-    it does not parse."""
+    """The parse of a python text and what of it no call site changes; None when it does not
+    parse."""
+    return _PARSED.take(text, lambda: _parse_py(text))
+
+
+def _parse_py(text: str) -> _PyText | None:
     try:
         module = ast.parse(text)
     except (SyntaxError, ValueError):
@@ -2097,7 +2120,7 @@ def _py_text(text: str) -> _PyText | None:
     bare = frozenset(id(n.value) for n in nodes if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)
                      and isinstance(n.value.value, str))
     parents = {id(child): node for node in nodes for child in ast.iter_child_nodes(node)}
-    return _PyText(module, text.splitlines(), _module_constants(module), bare, nodes, parents)
+    return _PyText(module, text.splitlines(), _module_constants(module), bare, nodes, parents, {})
 
 
 #: What a value of the environment is read by: a method of `os.environ` given its name.
@@ -2157,7 +2180,7 @@ def _environ_reads(nodes: list[ast.AST], parents: dict[int, ast.AST], consts: di
     return out
 
 
-#: Where `python_refs` and `py_options` keep what they read of a text, one file per text and
+#: Where `python_refs`, `py_options` and `_reached_code` keep what they read of a text, one file per text and
 #: question, under the reader's version: what they read is the text's syntax alone, so a text read
 #: at one commit reads alike at every other, and a plan whose analyses the store cannot carry (a
 #: manifest moved) parses only the texts no plan read before. None keeps them in this process
@@ -2628,7 +2651,7 @@ class _Reads:
         return out
 
 
-@functools.lru_cache(maxsize=None)
+@functools.lru_cache(maxsize=512)
 def python_refs(text: str, given: frozenset[str] | None = None,
                 used: frozenset[str] | None = None) -> PyRefs | None:
     """What a python text names, read by its syntax: a docstring, a bare string statement and a
@@ -2685,9 +2708,9 @@ def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[s
     module, lines, consts, bare = parsed.module, parsed.lines, parsed.consts, parsed.bare
     reached = None
     if used is not None:
-        reached = _lib_reached_of(text, used)
+        reached = _lib_reached_of(parsed, used)
     elif given is not None:
-        reached = _py_reached_of(text, given)
+        reached = _py_reached_of(parsed, py_options(text), given)
     consumed: set[int] = set()
     imports: list[str] = []
     found: list[tuple[str, bool]] = []
@@ -2853,7 +2876,7 @@ def _dest(names: list[str], kw: dict[str, ast.expr]) -> str:
     return (longs or names)[0].lstrip("-").replace("-", "_")
 
 
-@functools.lru_cache(maxsize=None)
+@functools.lru_cache(maxsize=512)
 def py_options(text: str) -> PyOptions | None:
     """What of a script's command line its call sites decide: its `store_true` options of argparse
     when it parses its own command line once and nothing else can set one (`_UNREAD_OPTIONS`, a
@@ -3697,7 +3720,7 @@ def call_modes(text: str, path: str, opts: PyOptions | None, shell: str | None =
 
 
 #: `names_in` of a tree that is a commit, by the tree, its directory set and the arguments.
-_NAMED: dict[tuple, tuple[Named, frozenset[tuple]]] = {}
+_NAMED: dict[tuple, tuple[Named, tuple]] = {}
 #: What `_names_in` reads of a tree that is a commit, by the commit: its paths and which of them
 #: are gitlinks.
 _NAMED_TREES: dict[str, tuple[str, tuple[str, ...]]] = {}
@@ -4860,9 +4883,10 @@ class Analysis(NamedTuple):
     why: dict[str, list] = {}
     #: the text that first ran, imported or declared each text the analysis read
     via: dict[str, str] = {}
-    #: what the analysis asked of the tree's paths (`git_tree.probe`): a tree that adds or removes
-    #: a path changes the analysis only where it answers one of them otherwise (`_carried`)
-    probes: frozenset[tuple] = frozenset()
+    #: what the analysis asked of the tree's paths, by its name (`git_tree.gather`): a tree that
+    #: adds or removes a path changes the analysis only where it answers one of the questions
+    #: otherwise (`_carried`)
+    probes: str = ""
 
 
 def _split_id(lane_id: str) -> tuple[str, str | None]:
@@ -5038,17 +5062,29 @@ class _CrateReach(NamedTuple):
     facts: dict
 
 
-def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis,
-                 member: str | None = None) -> tuple[_CrateReach, str]:
+def _locally(ctx: Ctx) -> Callable[[str], bool]:
+    """Whether a path is a local package's: it or a directory above it is one's directory."""
+    owned = {d for space in ctx.spaces.values() for p in space.packages.values() if not p.source for d in p.dirs}
+
+    def local(path: str) -> bool:
+        if path in owned:
+            return True
+        at = path.rfind("/")
+        while at > 0:
+            if path[:at] in owned:
+                return True
+            at = path.rfind("/", 0, at)
+        return False
+
+    return local
+
+
+def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> tuple[_CrateReach, str]:
     """The crate's `_CrateReach` and the part's feature, none for a lane of
-    `runci_plan.CRATE_PARTED`, whose part is a member alone, or for a `member` given (the package
-    of a leg of a lane of `runci_plan.LEG_TABLE_PARTED`); DigestError for a part that is no
+    `runci_plan.CRATE_PARTED`, whose part is a member alone; DigestError for a part that is no
     `<crate>.<feature>` (no `<crate>` for such a lane) of one member of `crates/`."""
-    by_member = member is not None or lane in runci_plan.CRATE_PARTED
-    if member is not None:
-        crate, plus, feature = member, "", ""
-    else:
-        crate, plus, feature = part.partition(runci_plan.FEATURE_PART_SEP)
+    by_member = lane in runci_plan.CRATE_PARTED
+    crate, plus, feature = part.partition(runci_plan.FEATURE_PART_SEP)
     shaped = not plus if by_member else bool(plus and feature)
     tree = ctx.tree
     memo = (tree.commit, lane, canon, crate)
@@ -5061,19 +5097,7 @@ def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis,
                           f"of one member of crates/")
     root, key = found[0]
     reach, reach_links, reach_lock = lane_graph.inputs(tree, ctx.spaces[root], {key})
-    owned = {d for space in ctx.spaces.values() for p in space.packages.values() if not p.source for d in p.dirs}
-
-    def local(path: str) -> bool:
-        # A path is a local package's when it or a directory above it is one's directory.
-        if path in owned:
-            return True
-        at = path.rfind("/")
-        while at > 0:
-            if path[:at] in owned:
-                return True
-            at = path.rfind("/", 0, at)
-        return False
-
+    local = _locally(ctx)
     dirs = ctx.spaces[root].packages[key].dirs
     sources = frozenset(p for p in reach if p.endswith(".rs") and any(p.startswith(d + "/src/") for d in dirs))
     # A member's part keeps every source, so what each says is never asked.
@@ -5085,15 +5109,77 @@ def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis,
     return made, feature
 
 
-def _leg_narrow(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> Analysis:
+class _LegReach(NamedTuple):
+    """What the build of a leg's package reads, the package's own tests run: the files it
+    compiles and the ones those name, what it lists a dependency's source with in place of its
+    blob (`lane_graph.test_free`), its gitlinks and its lock entries. `sources` are the Rust
+    sources among them of each package the form compiles, by its key, and `named` those a source
+    names (`lane_graph.named_sources`): what `lane_graph.gated_off` narrows by the features."""
+    files: frozenset[str]
+    views: dict[str, str]
+    links: frozenset[str]
+    lock: list[str]
+    sources: dict[str, list[str]]
+    named: frozenset[str]
+
+
+#: `_LegReach` by (commit, workspace root, package, the packages the leg's form compiles): two
+#: forms that compile the same packages read the same files.
+_LEG_REACH: dict[tuple[str, str, str, frozenset[str]], _LegReach] = {}
+#: What `lane_graph.gated_off` leaves out of a package of a `_LegReach`, by that one's key, the
+#: package and those of its features on that some source of it asks for.
+_GATED_OFF: dict[tuple[tuple, str, frozenset[str]], set[str]] = {}
+
+
+def _leg_ask(leg: row_table.Leg) -> lane_graph.Ask:
+    """What a leg asks of its package: every feature token of its row, and the default set unless
+    the token `-default` leaves it out. A token `@env:` is no feature (`leg_feature_args`)."""
+    names = frozenset(t for t in leg.tokens if t != "-default" and not t.startswith("@env:"))
+    return lane_graph.Ask(names, "-default" not in leg.tokens)
+
+
+def _leg_reach(ctx: Ctx, root: str, key: str, ask: lane_graph.Ask) -> tuple[_LegReach, set[str]]:
+    """(the `_LegReach` of a test of the package `key` in the form `ask`: the packages that form
+    compiles (`lane_graph.feature_sets`), a dependency without its tests, and what they name
+    outside themselves, a run-time read a test declares among it; the sources of those packages
+    the form's features leave out, `lane_graph.gated_off`)."""
+    tree = ctx.tree
+    asks = {key: ask}
+    sets = lane_graph.feature_sets(tree, ctx.spaces[root], asks)
+    memo = (tree.commit, root, key, frozenset(sets))
+    if memo not in _LEG_REACH:
+        paths, links, lock = lane_graph.inputs(tree, ctx.spaces[root], {key}, asks)
+        dropped, views = lane_graph.test_free(tree, ctx.spaces, {root: {key}}, paths, {root: asks})
+        kept = paths - dropped
+        named, named_links = lane_graph.named_reach(tree, ctx.spaces, kept, views)
+        _LEG_REACH[memo] = _LegReach(frozenset(kept | named), views, frozenset(links) | frozenset(named_links),
+                                     sorted({f"{root}: {e}" for e in lock}),
+                                     lane_graph.package_sources(ctx.spaces, root, sets, kept),
+                                     frozenset(lane_graph.named_sources(tree, ctx.spaces, kept | named, views)))
+    reach = _LEG_REACH[memo]
+    left_out: set[str] = set()
+    for k, files in reach.sources.items():
+        features = sets[k]
+        if features is None:
+            continue
+        on = features & lane_graph.cfg_features(tree, files)
+        held = (memo, k, on)
+        if held not in _GATED_OFF:
+            _GATED_OFF[held] = lane_graph.gated_off(tree, files, on, reach.named)
+        left_out |= _GATED_OFF[held]
+    return reach, left_out
+
+
+def _leg_narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> Analysis:
     """The analysis of a part of a lane of `runci_plan.LEG_TABLE_PARTED`: one leg of the table of
     legs its entry declares (`legs`), the leg whose part `row_table.leg_part` names. The part
-    builds the leg's package alone, so of the files of local packages it keeps that package's
-    closure, as a member's part does (`_crate_reach`), and it reads the table for that leg's rows
-    alone: the table is listed with them (`LEG_ROWS` and their hash) in place of its blob, so a
-    row another leg owns moves no other part. Everything else of the lane's key (its scripts,
-    its definitions, the files outside every local package) is the whole lane's. DigestError for
-    a part no leg of the table is."""
+    builds the leg's package alone, in the leg's form, so of the files of local packages it keeps
+    what that build reads (`_leg_reach`: no module a `cfg` of a feature the form leaves off
+    gates, which is a selection the night's whole run of the lane holds), and it reads the table for that leg's rows alone: the
+    table is listed with them (`LEG_ROWS` and their hash) in place of its blob, so a row another
+    leg owns moves no other part. Everything else of the lane's key (its scripts, its
+    definitions, the files outside every local package) is the whole lane's. DigestError for a
+    part no leg of the table is, or of a package that is no one member of `crates/`."""
     entry = ctx.decls.get(lane)
     table = entry.legs if entry is not None else ""
     try:
@@ -5104,15 +5190,20 @@ def _leg_narrow(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -
     if leg is None:
         raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} is no leg of {table or 'its table'} "
                           "(row_table.leg_part)")
-    crate, _ = _crate_reach(ctx, lane, canon, part, whole, member=leg.package)
-    files = set(crate.files)
+    found = lane_graph.resolve(ctx.spaces, f"crates:{leg.package}")
+    if len(found) != 1:
+        raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} is a leg of {leg.package}, "
+                          "which is no one member of crates/")
+    reach, left_out = _leg_reach(ctx, *found[0], _leg_ask(leg))
+    local = _locally(ctx)
+    files = {p for p in whole.files if (p in reach.files and p not in left_out) or not local(p)}
     scripts = dict(whole.scripts)
     rows = "\0".join((leg.name, leg.row))
     scripts[table] = LEG_ROWS + hashlib.sha256(rows.encode("utf-8")).hexdigest()
     files.discard(table)
-    return Analysis(whole.runci, scripts, files, dict(crate.links), list(crate.lock), whole.opaque,
-                    {p: v for p, v in whole.views.items() if p in files}, whole.reads, whole.why, whole.via,
-                    whole.probes)
+    views = {p: v for p, v in (*whole.views.items(), *reach.views.items()) if p in files}
+    return Analysis(whole.runci, scripts, files, {p: c for p, c in whole.links.items() if p in reach.links},
+                    list(reach.lock), whole.opaque, views, whole.reads, whole.why, whole.via, whole.probes)
 
 
 def _narrow(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> Analysis:
@@ -5124,7 +5215,7 @@ def _narrow(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> An
     closure's. Everything else of the lane's key (its scripts, its definitions, the files outside
     every local package) is the whole lane's."""
     if lane in runci_plan.LEG_TABLE_PARTED:
-        return _leg_narrow(ctx, lane, canon, part, whole)
+        return _leg_narrow(ctx, lane, part, whole)
     crate, feature = _crate_reach(ctx, lane, canon, part, whole)
     left_out = (frozenset() if lane in runci_plan.CRATE_PARTED
                 else crate.sources - doc_part_sources.selected(crate.facts, feature))
@@ -5196,6 +5287,10 @@ _POOL_FLOOR = 8
 #: touches, copied, and what it makes. The census of 2026-12-10 measured 29 workers of one check
 #: at 7.4 GB beyond their parent, 260 MB each; twice that.
 _WORKER_MB = 512
+#: Past this many MB of its own after an analysis, a worker of `_forked` ends and a fresh one is
+#: forked in its place: what analyses leave in a process's caches grows with the analyses it made
+#: (one process making every analysis of a tree came to 7 GB), and a fresh fork holds none of it.
+_RETIRE_MB = 2 * _WORKER_MB
 
 
 def _make_all(ctx: Ctx, wanted: list[tuple[str, str | None]], jobs: int | None = None) -> list[Analysis | None]:
@@ -5203,14 +5298,15 @@ def _make_all(ctx: Ctx, wanted: list[tuple[str, str | None]], jobs: int | None =
     `_POOL_FLOOR` of them on, the Rust sources not yet scanned are scanned side by side first
     (`_prescan`), the first analysis is made here and the rest in `jobs` forked processes
     (`wz_jobs.jobs` unless given), each starting from this process's tree and caches and taking
-    the next one in turn, as many as the tool's budget has room for (`_WORKER_MB` each). What a
-    worker that dies held is made here; what is made is the same for any `jobs`."""
-    if jobs is None:
-        jobs = wz_jobs.jobs() if len(wanted) >= _POOL_FLOOR else 1
-    jobs = min(jobs, len(wanted) - 1)
-    # The workers share this tool's budget (`tool_memory.hold`): as many as it has room for.
+    the next one in turn, as many as the tool's budget has room for (`_WORKER_MB` each), at least
+    one. What a worker that dies held is made here; what is made is the same for any `jobs`."""
+    pooled = len(wanted) >= _POOL_FLOOR if jobs is None else jobs > 1
+    jobs = min(wz_jobs.jobs() if jobs is None else jobs, len(wanted) - 1)
+    # The workers share this tool's budget (`tool_memory.hold`): as many as it has room for. A pool
+    # of one, on one core or in little room, is still a pool: its one worker at a time keeps what
+    # the analyses leave behind out of this process, which makes only the first (`_RETIRE_MB`).
     jobs = min(jobs, tool_memory.pool_size(jobs, _WORKER_MB))
-    if jobs < 2 or "fork" not in multiprocessing.get_all_start_methods():
+    if not pooled or jobs < 1 or "fork" not in multiprocessing.get_all_start_methods():
         started = time.monotonic()
         made = [_timed(ctx, lane, part, 0)[0] for lane, part in wanted]
         _spent_making(len(wanted), started)
@@ -5225,7 +5321,7 @@ def _make_all(ctx: Ctx, wanted: list[tuple[str, str | None]], jobs: int | None =
         return tuple(_analyse(ctx, *wanted[i]))
 
     for i, (fields, pid, seconds) in _forked(work, 1, len(wanted), jobs).items():
-        out[i] = None if fields is None else Analysis(*fields)
+        out[i] = None if fields is None else _shared(Analysis(*fields))
         _note(wanted[i], seconds, pid)
     made = [out[i] if i in out else _timed(ctx, *wanted[i], 0)[0] for i in range(len(wanted))]
     _spent_making(len(wanted), started)
@@ -5266,76 +5362,18 @@ def _prescan(ctx: Ctx, jobs: int, floor: int = _POOL_FLOOR) -> None:
     SPENT["scanning"] += time.monotonic() - started
 
 
-def _forked(work: Callable[[int], object], start: int, stop: int, jobs: int) -> dict[int, tuple[object, int, float]]:
-    """`work(i)` for each i from `start` to `stop` in `jobs` forked processes, each taking the next i
-    in turn: {i: (what it returned, or None where it raised; the worker's pid; the seconds it
-    took)}. Each value goes back pickled, so it is plain data, which any process reads whatever
-    module this one was loaded as. An i whose worker died is missing."""
-    # A worker flushes the streams it was forked with as it ends: what this process holds unwritten
-    # would be written twice.
-    sys.stdout.flush()
-    sys.stderr.flush()
-    forked = multiprocessing.get_context("fork")
-    turn = forked.Value("i", start)
-    results = forked.Queue()
-    planned = min(jobs, stop - start)
-    workers: list = []
+def _forked(work: Callable[[int], object], start: int, stop: int, jobs: int) -> dict[int, wz_jobs.Made]:
+    """`wz_jobs.forked` of `work` in `jobs` workers. One worker starts first: what it holds once it
+    has made an analysis is what one analysis costs. A worker holds at most `_RETIRE_MB` and one
+    analysis more before it ends and a fresh fork takes its place, so the rest start as many as the
+    tool's room holds of that (`tool_memory.room_for`)."""
+    def room(more: int, pids: list[int]) -> int:
+        return tool_memory.room_for(more, _RETIRE_MB + max([tool_memory.pss_mb(p) for p in pids] + [1]))
 
-    def add(n: int) -> None:
-        for _ in range(n):
-            w = forked.Process(target=_work, args=(work, stop, turn, results, os.getpid()), daemon=True)
-            w.start()
-            workers.append(w)
-
-    # What this process made before the fork is left out of the workers' collections: a collection
-    # writes the header of every object it walks, and each page it writes a worker holds a copy of.
-    gc.freeze()
-    # One worker first: what it holds once it has made an analysis is what each other costs, and
-    # the rest start as many as the tool's room holds of that (`tool_memory.room_for`).
-    add(1)
-    sized = planned <= 1
-    out: dict[int, tuple[object, int, float]] = {}
-    try:
-        while len(out) < stop - start:
-            if not sized and out:
-                sized = True
-                each = max([tool_memory.pss_mb(w.pid) for w in workers if w.is_alive()] + [1])
-                add(tool_memory.room_for(planned - 1, each))
-            try:
-                i, value, pid, seconds = results.get(timeout=1.0 if any(w.is_alive() for w in workers) else 0.2)
-            except queue.Empty:
-                if any(w.is_alive() for w in workers):
-                    continue
-                # Every worker has ended and what was put is read: a worker died holding the rest.
-                break
-            out[i] = (value, pid, seconds)
-    finally:
-        POOLS.append(len(workers))
-        gc.unfreeze()
-        for w in workers:
-            w.join(timeout=10)
-            if w.is_alive():
-                w.terminate()
-                w.join()
+    out, started = wz_jobs.forked(work, start, stop, jobs, room=room,
+                                  full=lambda: tool_memory.pss_mb(os.getpid()) > _RETIRE_MB)
+    POOLS.append(started)
     return out
-
-
-def _work(work: Callable[[int], object], stop: int, turn, results, parent: int) -> None:
-    """A worker of `_forked`: it ends with `parent`, the process that forked it, rather than run on
-    under init when that one is killed."""
-    tool_memory.die_with_parent(parent)
-    while True:
-        with turn.get_lock():
-            i = turn.value
-            turn.value += 1
-        if i >= stop:
-            return
-        start = time.monotonic()
-        try:
-            value = work(i)
-        except Exception:  # noqa: BLE001 -- the caller makes it again itself, and raises there
-            value = None
-        results.put((i, value, os.getpid(), time.monotonic() - start))
 
 
 #: The analyses made, by the process that made them (0 for this one), and the slowest ones made
@@ -5384,6 +5422,8 @@ def _try_analyse(ctx: Ctx, lane: str, part: str | None) -> Analysis | None:
 #: Where analyses are kept between runs, one file per (lane, entry, part) holding the latest; None
 #: keeps them in this process only. In the clone's plan store (`plan_store.py`).
 STORE: Path | None = plan_store.store("lane-digest/analyses")
+#: Where what the analyses asked of their trees' paths is kept, for all of them once.
+git_tree.PROBES_STORE = plan_store.store("lane-digest/probes")
 
 
 class Delta(NamedTuple):
@@ -5441,14 +5481,23 @@ def _carried(root: Path, then: str | None, now: str, a: Analysis) -> bool:
     if d is None or d.context or not d.shifted.isdisjoint(a.reads):
         return False
     # A path added or removed leaves the analysis as it was where it answers nothing the analysis
-    # asked of the tree's paths otherwise (`git_tree.moved`).
-    if d.shifted and git_tree.moved(a.probes, _tree(root, then), _tree(root, now), d.shifted):
+    # asked of the tree's paths otherwise (`git_tree.Shift`).
+    if d.shifted and _shift(root, then, now).moves_gathered(a.probes):
         return False
     # A Rust source of a package the lane builds is read through its scan alone (`test_free`):
     # one whose scan reads alike leaves the analysis as it was, as a line of a test body does.
     return all(p.endswith(".rs") and p not in a.scripts
                and lane_graph.reads_alike(_tree(root, then), _tree(root, now), p, p in a.views)
                for p in d.paths & a.reads)
+
+
+@functools.lru_cache(maxsize=16)
+def _shift(root: Path, then: str, now: str) -> git_tree.Shift:
+    """What the paths added and removed between two commits answer otherwise, once for all the
+    analyses of `then`: each gathered reading is asked once (`git_tree.Shift`)."""
+    d = delta(root, then, now)
+    assert d is not None
+    return git_tree.Shift(_tree(root, then), _tree(root, now), d.shifted)
 
 
 _TREES: dict[tuple[str, str], GitTree] = {}
@@ -5552,8 +5601,9 @@ def _store_file(lane: str, canon: bytes, part: str | None) -> Path | None:
 #: How many analyses of one (lane, entry, part) the store keeps, the latest first: a plan reads a
 #: base and a changed tree, and the next plan reads both again.
 _STORE_DEPTH = 4
-#: The store's files read in this process, by path: [(commit, analysis)], the latest first.
-_STORED: dict[Path, list[tuple[str, Analysis]]] = {}
+#: The store's files read last, by path: [(commit, analysis)], the latest first. What a plan takes
+#: of one it keeps (`_ANALYSIS`); the analyses of other commits beside it are not held.
+_STORED = git_tree.Bounded(8, lambda _path, _kept: 1)
 
 
 def _stored(lane: str, canon: bytes, part: str | None) -> list[tuple[str, Analysis]]:
@@ -5562,25 +5612,41 @@ def _stored(lane: str, canon: bytes, part: str | None) -> list[tuple[str, Analys
     path = _store_file(lane, canon, part)
     if path is None:
         return []
-    if path not in _STORED:
-        out: list[tuple[str, Analysis]] = []
-        try:
-            doc = json.loads(plan_store.read_text(path))
-            if isinstance(doc, dict) and doc.get("lane") == lane and doc.get("part") == part:
-                for e in doc["entries"]:
-                    a = e["analysis"]
-                    out.append((e["commit"], Analysis(a["runci"], dict(a["scripts"]), set(a["files"]),
-                                                      dict(a["links"]), list(a["lock"]), list(a["opaque"]),
-                                                      dict(a["views"]), frozenset(a["reads"]),
-                                                      dict(a["why"]), dict(a["via"]),
-                                                      frozenset(tuple(p) for p in a["probes"]))))
-        except FileNotFoundError:
-            out = []
-        except (OSError, ValueError, KeyError, TypeError):
-            COUNTS["unreadable"] += 1
-            out = []
-        _STORED[path] = out
-    return _STORED[path]
+    return _STORED.take(path, lambda: _read_stored(path, lane, part))
+
+
+def _read_stored(path: Path, lane: str, part: str | None) -> list[tuple[str, Analysis]]:
+    out: list[tuple[str, Analysis]] = []
+    try:
+        doc = json.loads(plan_store.read_text(path))
+        if isinstance(doc, dict) and doc.get("lane") == lane and doc.get("part") == part:
+            for e in doc["entries"]:
+                a = e["analysis"]
+                out.append((e["commit"], _shared(Analysis(
+                    a["runci"], dict(a["scripts"]), set(a["files"]), dict(a["links"]), list(a["lock"]),
+                    list(a["opaque"]), dict(a["views"]), frozenset(a["reads"]), dict(a["why"]), dict(a["via"]),
+                    str(a["probes"])))))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, KeyError, TypeError):
+        COUNTS["unreadable"] += 1
+        return []
+    return out
+
+
+def _shared(a: Analysis) -> Analysis:
+    """An analysis read from the store or made by another process, each string of it the one every
+    other analysis holds: the analyses of a tree's lanes name the same files, thousands each."""
+    def of(value):
+        if isinstance(value, str):
+            return sys.intern(value)
+        if isinstance(value, dict):
+            return {of(k): of(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple, set, frozenset)):
+            return type(value)(map(of, value))
+        return value
+
+    return Analysis(*map(of, a))
 
 
 def _store(lane: str, canon: bytes, part: str | None, commit: str, a: Analysis) -> None:
@@ -5593,7 +5659,7 @@ def _store(lane: str, canon: bytes, part: str | None, commit: str, a: Analysis) 
            "entries": [{"commit": c, "analysis": {"runci": e.runci, "scripts": e.scripts, "files": sorted(e.files),
                                                   "links": e.links, "lock": e.lock, "opaque": e.opaque,
                                                   "views": e.views, "reads": sorted(e.reads),
-                                                  "why": e.why, "via": e.via, "probes": sorted(e.probes)}}
+                                                  "why": e.why, "via": e.via, "probes": e.probes}}
                        for c, e in kept]}
     try:
         plan_store.write_text(path, json.dumps(doc, sort_keys=True))
@@ -5799,24 +5865,34 @@ def _lines_of(node: ast.AST) -> tuple[int, int] | None:
     return None if first is None or last is None else (first, last)
 
 
-@functools.lru_cache(maxsize=None)
-def _lib_reached_of(text: str, used: frozenset[str]) -> list[ast.AST] | None:
-    """`_lib_reached` of a text, once per text and names: what it says and what the key holds of
-    it (`_reached_code`) read the same nodes."""
-    parsed = _py_text(text)
-    return None if parsed is None else _lib_reached(parsed.module, used, parsed.lines)
+def _lib_reached_of(parsed: _PyText, used: frozenset[str]) -> list[ast.AST] | None:
+    """`_lib_reached` of a parse, once per names: what it says and what the key holds of it
+    (`_reached_code`) read the same nodes."""
+    asked = ("lib", used)
+    if asked not in parsed.reached:
+        parsed.reached[asked] = _lib_reached(parsed.module, used, parsed.lines)
+    return parsed.reached[asked]
 
 
-@functools.lru_cache(maxsize=None)
-def _py_reached_of(text: str, given: frozenset[str]) -> list[ast.AST] | None:
-    """`_py_reached` of a text, once per text and run (None where its options cannot be read)."""
-    parsed = _py_text(text)
-    opts = py_options(text)
-    return None if parsed is None or opts is None else _py_reached(parsed.module, opts, given)
+def _py_reached_of(parsed: _PyText, opts: PyOptions | None, given: frozenset[str]) -> list[ast.AST] | None:
+    """`_py_reached` of a parse, once per run (None where its options cannot be read)."""
+    asked = ("run", given)
+    if asked not in parsed.reached:
+        parsed.reached[asked] = None if opts is None else _py_reached(parsed.module, opts, given)
+    return parsed.reached[asked]
 
 
-@functools.lru_cache(maxsize=None)
+@functools.lru_cache(maxsize=4096)
 def _reached_code(text: str, runs: tuple[frozenset[str], ...], names: tuple[frozenset[str], ...]) -> str | None:
+    """`_read_reached_code` of a python text, kept by the text (`TEXTS_STORE`)."""
+    if not (runs or names):
+        return None
+    return _kept_text(_text_file(f"reached by {len(runs)} run(s)", text, *runs, *names),
+                      lambda: _read_reached_code(text, runs, names), lambda code: code,
+                      lambda doc: None if doc is None else str(doc))
+
+
+def _read_reached_code(text: str, runs: tuple[frozenset[str], ...], names: tuple[frozenset[str], ...]) -> str | None:
     """What of a python text the runs `runs` and the importers' names `names` reach, as the key
     holds it: "code:" and SHA-256 over its reached lines in order, without their numbers, so an
     edit of a definition none of them reaches, or a line added above, keeps it. A line is reached
@@ -5825,17 +5901,17 @@ def _reached_code(text: str, runs: tuple[frozenset[str], ...], names: tuple[froz
     it and what it takes. None, the blob, when the text does not parse, a run's options cannot be
     read, or any of them reaches the whole text."""
     parsed = _py_text(text)
-    if parsed is None or not (runs or names):
+    if parsed is None:
         return None
     module, lines = parsed.module, parsed.lines
     nodes: list[ast.AST] = []
     for given in runs:
-        got = _py_reached_of(text, given)
+        got = _py_reached_of(parsed, py_options(text), given)
         if got is None:
             return None
         nodes.extend(got)
     for used in names:
-        got = _lib_reached_of(text, used)
+        got = _lib_reached_of(parsed, used)
         if got is None:
             return None
         nodes.extend(got)
@@ -6291,7 +6367,7 @@ def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     """`_analysis` with what it asked of the tree's paths (`Analysis.probes`)."""
     with git_tree.recording() as asked:
         made = _analysis(ctx, lane, part)
-    return made._replace(probes=frozenset(asked))
+    return made._replace(probes=git_tree.gather(asked))
 
 
 def _analysis(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
@@ -8026,6 +8102,7 @@ def selftest() -> int:
     global PROGRAM_KEYS_STORE, TEXTS_STORE
     # The selftest's trees are its own; it keeps no analysis of them beyond the process but where
     # a case says so.
+    git_tree.PROBES_STORE = None
     STORE = PARTS_STORE = READER_STORE = CONTEXT_STORE = DIGEST_STORE = PROGRAMS_STORE = EXPLAIN_STORE = None
     PROGRAM_KEYS_STORE = TEXTS_STORE = None
     lane_graph.SPACES_STORE = lane_graph.SCAN_STORE = None
@@ -9001,12 +9078,15 @@ def selftest() -> int:
             expect(f"a part that is no <crate> of a member has no digest ({bad})", refused)
     # Red if a part of a lane parted by its table of legs (`runci_plan.LEG_TABLE_PARTED`) reads
     # another leg's rows (a form's own change would run every leg), stops reading its own (a form
-    # changed would land unjudged), or reads another package than its leg's closure. The fixture's
-    # lane W becomes C1bnl, whose entry declares a table of three legs: two of core, one of app.
+    # changed would land unjudged), reads another package than its leg's closure, or reads of that
+    # closure what its leg's build does not compile: an optional dependency its features leave off,
+    # a dependency's tests, a module they gate off. The fixture's lane W becomes C1bnl, whose entry declares a table of
+    # four legs: two of core, and two of app, whose feature `x` turns on its dependency on leaf.
     table_of = "scripts/lib/legs.toml"
+    app_manifest, graph_lock = "crates/app/Cargo.toml", "crates/Cargo.lock"
 
     def legs_table(core_tokens: str) -> str:
-        return row_table.legs_text(["core|lane|x||", f"core|lane|{core_tokens}|m::|", "app|lane|x||"])
+        return row_table.legs_text(["core|lane|x||", f"core|lane|{core_tokens}|m::|", "app|lane|x||", "app|lane|||"])
 
     leg_files = {**parted_files,
                  RUNCI: _RUNCI_FIXTURE.replace("run_layer W layer_w_workspace", "run_layer C1bnl layer_w_workspace"),
@@ -9014,34 +9094,62 @@ def selftest() -> int:
                      'id = "W"\nfn = "layer_w_workspace"\nclass = "E"\n',
                      f'id = "C1bnl"\nfn = "layer_w_workspace"\nclass = "E"\nlegs = "{table_of}"\n'),
                  WORKFLOWS[0]: _CI_FIXTURE.replace("--layer W", "--layer C1bnl"),
+                 app_manifest: FIXTURE[app_manifest].replace(
+                     "[dev-dependencies]", 'leaf = { path = "../leaf", optional = true }\n\n[dev-dependencies]')
+                 + '\n[features]\nx = ["dep:leaf"]\n',
+                 graph_lock: FIXTURE[graph_lock].replace(' "core",\n "support",\n', ' "core",\n "leaf",\n "support",\n'),
                  table_of: legs_table("-default,y")}
     one_leg = {leg.name: row_table.leg_part(leg.name)
                for leg in row_table.legs(row_table.parse(leg_files[table_of]))}
     expect("the leg fixture renames lane W, declares its table and C1bnl is parted by its legs",
            f'legs = "{table_of}"' in leg_files[lane_decl.DECL_PATH]
-           and "C1bnl" in runci_plan.LEG_TABLE_PARTED and set(one_leg) == {"core:*:0", "core:m:::1", "app:*:2"},
-           one_leg)
+           and 'x = ["dep:leaf"]' in leg_files[app_manifest] and ' "leaf",\n "support"' in leg_files[graph_lock]
+           and "C1bnl" in runci_plan.LEG_TABLE_PARTED
+           and set(one_leg) == {"core:*:0", "core:m:::1", "app:*:2", "app:*:3"}, one_leg)
     with Fixture() as fx6:
         start = fx6.commit(leg_files, lane_graph.FIXTURE_LINKS)
         form = fx6.commit({table_of: legs_table("-default,y,z")}, None)
         app_src = fx6.commit({"crates/app/src/main.rs": "fn main() { 4; }\n"}, None)
         core_src = fx6.commit({"crates/core/src/b.rs": "pub fn plain() { 5; }\n"}, None)
+        leaf_src = fx6.commit({"crates/leaf/src/lib.rs": "pub fn g() { 6; }\n"}, None)
+        unit_test = "pub fn plain() { 5; }\n#[cfg(test)]\nmod t {\n    #[test]\n    fn u() { %s }\n}\n"
+        core_test = fx6.commit({"crates/core/src/b.rs": unit_test % 1, "crates/core/tests/it.rs": "// 1\n"}, None)
+        core_tests = fx6.commit({"crates/core/src/b.rs": unit_test % 2, "crates/core/tests/it.rs": "// 2\n"}, None)
+        declared = fx6.commit({"crates/app/src/main.rs": 'fn main() {}\n#[cfg(test)]\nmod t {\n    #[test]\n    fn d() '
+                                                         '{ wz_codegen_build::data_dir("crates/leaf/src"); }\n}\n'}, None)
+        leaf_again = fx6.commit({"crates/leaf/src/lib.rs": "pub fn g() { 7; }\n"}, None)
+        gated = fx6.commit({"crates/app/src/main.rs": '#[cfg(feature = "x")]\nmod late;\nfn main() {}\n',
+                            "crates/app/src/late.rs": "// 1\n"}, None)
+        gated_again = fx6.commit({"crates/app/src/late.rs": "// 2\n"}, None)
+        opened = fx6.commit({"crates/app/src/main.rs": "mod late;\nfn main() {}\n"}, None)
+        open_again = fx6.commit({"crates/app/src/late.rs": "// 3\n"}, None)
 
         def dl(rev: str, leg: str | None) -> str:
             return digest(fx6.root, rev, "C1bnl" if leg is None else f"C1bnl:{one_leg[leg]}", env_reader=reader)
 
         def moved(a: str, b: str) -> list[str | None]:
-            return [leg for leg in (None, "core:*:0", "core:m:::1", "app:*:2") if dl(a, leg) != dl(b, leg)]
+            return [leg for leg in (None, "core:*:0", "core:m:::1", "app:*:2", "app:*:3") if dl(a, leg) != dl(b, leg)]
 
         got = {
             "a change of one leg's form moves the lane and that leg's part alone":
                 moved(start, form) == [None, "core:m:::1"],
             "a source of a package moves the legs of that package and none of another":
-                moved(form, app_src) == [None, "app:*:2"],
+                moved(form, app_src) == [None, "app:*:2", "app:*:3"],
             "a source of a dependency moves the legs of every package whose closure holds it":
-                moved(app_src, core_src) == [None, "core:*:0", "core:m:::1", "app:*:2"],
+                moved(app_src, core_src) == [None, "core:*:0", "core:m:::1", "app:*:2", "app:*:3"],
+            "a source of an optional dependency moves no leg whose features leave it off":
+                moved(core_src, leaf_src) == [None, "core:*:0", "core:m:::1", "app:*:2"],
+            "a test of a dependency moves the legs of its own package alone":
+                moved(core_test, core_tests) == [None, "core:*:0", "core:m:::1"],
+            "a file a leg's test declares it reads moves that leg, whatever package holds it":
+                moved(declared, leaf_again) == [None, "core:*:0", "core:m:::1", "app:*:2", "app:*:3"],
+            "a module a feature gates moves the legs whose form may turn that feature on":
+                moved(gated, gated_again) == [None, "app:*:2"],
+            "and, gated no more, every leg of its package":
+                moved(gated_again, opened) == [None, "app:*:2", "app:*:3"]
+                and moved(opened, open_again) == [None, "app:*:2", "app:*:3"],
         }
-        expect("a leg's part reads its leg's rows and its package's closure and nothing else", all(got.values()),
+        expect("a leg's part reads its leg's rows and its form's build and nothing else", all(got.values()),
                [name for name, held in got.items() if not held])
         for bad in ("core", one_leg["core:*:0"].replace("core.", "app."), "core.000000000000"):
             try:
@@ -9254,10 +9362,10 @@ def selftest() -> int:
                analyse(context(fx3.root, read), "G") is not carried)
         at_read = analyse(context(fx3.root, read), "G")
         # Red if an analysis is made again at a tree that adds a path it asked nothing about
-        # (`Analysis.probes`, `git_tree.moved`).
+        # (`Analysis.probes`, `git_tree.Shift`).
         expect("an analysis is carried to a tree with a path it asked nothing about",
-               analyse(context(fx3.root, added), "G") is at_read and ("at", "docs/new.md") not in at_read.probes,
-               sorted(at_read.probes)[:20])
+               analyse(context(fx3.root, added), "G") is at_read
+               and not git_tree.asks(at_read.probes, ("at", "docs/new.md")), at_read.probes)
         kept = {lane: digest(fx3.root, quiet, lane, env_reader=reader) for lane in ("C", "G", "W")}
         _ANALYSIS.clear()
         _LATEST.clear()
@@ -9313,8 +9421,8 @@ def selftest() -> int:
                     # Red if an analysis is carried over an added or removed path to a tree where
                     # it is not the analysis made afresh (a probe a reading made and did not record).
                     expect(f"an analysis carried over a shifted path is the one made there ({lane})",
-                           _analyse(context(fx3.root, now), lane)._replace(probes=frozenset())
-                           == was._replace(probes=frozenset()))
+                           _analyse(context(fx3.root, now), lane)._replace(probes="")
+                           == was._replace(probes=""))
         expect("some analyses are carried over a shifted path, so the case above holds something",
                len(stood_shift) >= 2, stood_shift)
         built_now = _analyse(context(fx3.root, table_back), "W")
@@ -9332,8 +9440,24 @@ def selftest() -> int:
             # cache (`git_tree.kept`): every lane reads the code outside the functions, and the second
             # takes its reading made by the first, which looked for a path the tree adds next.
             expect("a lane whose reading came from a cache is not carried to a tree that adds a path it named",
-                   all(("at", "docs/absent.md") in a.probes and not _carried(fx_absent.root, absent, present, a)
-                       for a in made_in_turn), [sorted(p for p in a.probes if "absent" in str(p)) for a in made_in_turn])
+                   all(git_tree.asks(a.probes, ("at", "docs/absent.md"))
+                       and not _carried(fx_absent.root, absent, present, a) for a in made_in_turn), made_in_turn)
+        with Fixture() as fx_said, tempfile.TemporaryDirectory(prefix="wz-lane-digest-said-") as store:
+            said_rs = "pub const SAID: &[&str] = &[" + ", ".join(f'"no such file {i}"' for i in range(3000)) + "];\n"
+            said_at = fx_said.commit({**FIXTURE, "crates/core/src/said.rs": said_rs}, lane_graph.FIXTURE_LINKS)
+            said_then = fx_said.commit({"crates/core/no such file 2999": "here\n"}, None)
+            STORE = Path(store)
+            said = analyse(context(fx_said.root, said_at), "W")
+            said_file = _store_file("W", _entry_key(context(fx_said.root, said_at), "W", None)[1], None)
+            STORE = None
+            # Red if an analysis holds each question its sources' strings ask of the tree's paths (9000
+            # of them here, a million and a half of a real lane) in place of the name they are kept
+            # under, or the questions are lost with them.
+            expect("an analysis of sources of many strings is small, and what they ask is asked",
+                   said_file is not None and said_file.stat().st_size < 64 << 10
+                   and git_tree.asks(said.probes, ("at", "crates/core/no such file 2999"))
+                   and not _carried(fx_said.root, said_at, said_then, said),
+                   None if said_file is None else said_file.stat().st_size)
         # Red if analyses made side by side differ from the ones made one by one, or a lane whose
         # analysis fails is given one.
         ctx3 = context(fx3.root, noted)
@@ -9343,13 +9467,18 @@ def selftest() -> int:
         try:
             # The selftest's own budget has no room for a worker of a real tree's size.
             tool_memory.pool_size = lambda most, per_mb: most
-            pools = len(POOLS)
-            pooled = _make_all(ctx3, wanted3, jobs=2)
-            pooled3 = _make_all(ctx3, wanted3, jobs=3)
-            started = POOLS[pools:]
+            held_room = tool_memory.room_for
+            tool_memory.room_for = lambda most, per_mb: most
+            try:
+                pools = len(POOLS)
+                pooled = _make_all(ctx3, wanted3, jobs=2)
+                pooled3 = _make_all(ctx3, wanted3, jobs=3)
+                started = POOLS[pools:]
+            finally:
+                tool_memory.room_for = held_room
             tool_memory.pool_size = lambda most, per_mb: asked.append((most, per_mb)) or 1
-            one_room = _make_all(ctx3, wanted3, jobs=3)
-            narrow_pools = len(POOLS)
+            roomed = _make_all(ctx3, wanted3, jobs=3)
+            narrow_pools = POOLS[pools + len(started):]
             # Room for no worker beside the first: one worker makes every analysis.
             tool_memory.pool_size = lambda most, per_mb: most
             held_room = tool_memory.room_for
@@ -9362,6 +9491,15 @@ def selftest() -> int:
             finally:
                 tool_memory.room_for = held_room
             dying = _forked(lambda i: tool_memory.death_signal(), 0, 2, 2)
+            global _RETIRE_MB
+            held_retire = _RETIRE_MB
+            _RETIRE_MB = 0
+            try:
+                before = len(POOLS)
+                retired = _forked(lambda i: os.getpid(), 0, 5, 2)
+                retired_pools = POOLS[before:]
+            finally:
+                _RETIRE_MB = held_retire
         finally:
             tool_memory.pool_size = held_pool
         alone = [_try_analyse(ctx3, lane, part) for lane, part in wanted3]
@@ -9369,19 +9507,25 @@ def selftest() -> int:
                "workers, and a failing one is none",
                pooled == pooled3 == alone and pooled[-1] is None and any(a is not None for a in pooled)
                and started[-2:] == [2, 3], (pooled, pooled3, alone, started))
-        # Red if the workers after the first started without asking the room for what the first
-        # measured, or more than the room holds.
+        # Red if the workers after the first started without asking the room for what each comes to
+        # hold before it retires (what the first measured past `_RETIRE_MB`), or more than it holds.
         expect("the workers after the first fit the room by what the first holds",
                lone == alone and lone_pools == [1] and len(measured) == 1 and measured[0][0] == 2
-               and measured[0][1] >= 1, (lone_pools, measured))
+               and measured[0][1] > _RETIRE_MB, (lone_pools, measured))
         # Red if a worker did not ask to end with this process: killed, it would leave them running.
         expect("each worker ends with the process that forked it",
                tool_memory.death_signal() is None or {v for v, _, _ in dying.values()} == {signal.SIGKILL},
                dying)
-        # Red if the workers' number were not asked of the room the tool's budget leaves.
-        expect("a tool whose budget has room for one worker makes its analyses here, the same ones",
-               one_room == alone and narrow_pools == pools + len(started) and asked == [(3, _WORKER_MB)],
-               (one_room, POOLS, asked))
+        # Red if a worker past its own size went on making analyses: one process making every
+        # analysis of a tree keeps what each leaves behind.
+        expect("a worker past its size ends after its analysis and a fresh fork takes the next",
+               sorted(retired) == [0, 1, 2, 3, 4] and len({v for v, _, _ in retired.values()}) == 5
+               and len(retired_pools) == 1 and retired_pools[0] >= 5, (retired, retired_pools))
+        # Red if the workers' number were not asked of the room the tool's budget leaves, or a room
+        # for one worker made the analyses in this process.
+        expect("a tool whose budget has room for one worker makes its analyses in one, the same ones",
+               roomed == alone and narrow_pools == [1] and asked == [(3, _WORKER_MB)],
+               (roomed, POOLS, asked))
         # Red if an analysis is carried to a commit where it is not the analysis made there: each
         # step of revs3 changes one Rust source, a test body, a test module or a kept line.
         stood = []
@@ -9580,9 +9724,35 @@ def selftest() -> int:
         expect("a kept reading is what a plan reads, and a file that does not read back is read again",
                doctored is not None and doctored.imports == ["kept"] and again == made[0]
                and COUNTS["unreadable"] == unreadable + 1, (doctored, again))
+        questions = [((frozenset({"a"}),), ()), ((), (frozenset({"a"}),)), ((frozenset({"a"}), frozenset({"b"})), ())]
+
+        def read_code() -> list:
+            _reached_code.cache_clear()
+            return [_reached_code(moded, *q) for q in questions]
+
+        before = COUNTS["texts made"]
+        code = read_code()
+        once = COUNTS["texts made"] - before
+        # Red if what runs and importers reach of a text is parsed for again in the next process, or
+        # a run's question and an importer's share a file.
+        expect("what is reached of a text is read back from the store as made",
+               read_code() == code == [_read_reached_code(moded, *q) for q in questions]
+               and COUNTS["texts made"] - before == once == len(questions), (code, once))
         TEXTS_STORE = None
         python_refs.cache_clear()
         py_options.cache_clear()
+        _reached_code.cache_clear()
+    parses = []
+    for i in range(6):
+        text = f"def f{i}():\n    return 1\n\n\nNAMED = 'docs/{i}.md'\n# " + "x" * (_PARSED_CHARS // 2)
+        python_refs(text, None, frozenset({f"f{i}"}))
+        python_refs(text, frozenset())
+        parses.append(weakref.ref(_py_text(text).module))
+    gc.collect()
+    # Red if the parse of a text read, or a table of one module's names, is held for the life of the
+    # process: the parses of this directory's tools are gigabytes.
+    expect("a parse is let go once later texts are read", [m() is None for m in parses] == [True] * 5 + [False]
+           and _PARSED.held <= _PARSED_CHARS, ([m() is None for m in parses], _PARSED.held))
 
     def moded_reads(text: str, given: frozenset[str]) -> list[str]:
         refs = python_refs(text, given)

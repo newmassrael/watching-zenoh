@@ -29,7 +29,19 @@ path that reaches the import. A finding is
   when another statement that puts a path on sys.path covers it, the finding names that line, to be
   written as the one form;
 - a module that does not parse;
-- a population of no file: the gate lost its subject.
+- a population of no file: the gate lost its subject;
+- a sparse checkout that holds a module and not one it imports (below).
+
+## A sparse checkout
+
+A hosted job that only reads the API checks out the few files it runs (`sparse-checkout: |` of a
+workflow's checkout step). A module those files import, and the list does not name, is not on that
+runner: the script dies with ModuleNotFoundError there and runs everywhere else. One import added
+to every tool's entry ended the dispatch of the nights, the range's verdict and the readers of the
+runs that way, in each run, with no gate red before it landed. So each `scripts/lib/*.py` a sparse
+list names is held to it: each sibling it imports as it is loaded or entered (a statement outside
+every function, its `__main__` block's included), and what those import in turn, is in the list too,
+by name or by a directory above it. A list in a form the gate does not read is a finding.
 
 A module whose gate tools/wz-verify/PORTING.md marks `wired` is not read: the port is the gate,
 and the script stays only for the modules that import it, which put the directory on sys.path
@@ -39,6 +51,8 @@ before they do.
 
 - An import by a name held in a string (`importlib.import_module(name)`).
 - That the module runs: only that its own directory is on sys.path before it imports from it.
+- An import inside a function, or a data file, of a script a sparse checkout runs: which of its
+  functions a job's arguments reach is not read.
 
     python3 scripts/lib/sibling_import_path_gate.py --check       the checkout's tracked modules
     python3 scripts/lib/sibling_import_path_gate.py --check :     the index (the pre-commit hook)
@@ -56,6 +70,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 LIB = "scripts/lib/"
 PORTING = "tools/wz-verify/PORTING.md"
+GITHUB = ".github/"
 LINE = "sys.path.insert(0, str(Path(__file__).resolve().parent))"
 
 #: A row of the PORTING.md work list: the module in the first cell, its status in the last.
@@ -192,32 +207,129 @@ def grade(files: dict[str, str], porting: str | None) -> list[str]:
     return out
 
 
+def _entered(body: list[ast.stmt]) -> list[ast.stmt]:
+    """The statements that run when a module is loaded or run as the program: every one outside a
+    function, those nested in a block or a class included."""
+    out: list[ast.stmt] = []
+    for stmt in body:
+        out.append(stmt)
+        if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for block in _blocks(stmt):
+                out.extend(_entered(block))
+    return out
+
+
+def entry_imports(text: str, siblings: set[str]) -> set[str]:
+    """The siblings a module imports as it is loaded or run; none of one that does not parse, which
+    `file_findings` names."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return set()
+    return {name for stmt in _entered(tree.body) for name in _imported(stmt, siblings)}
+
+
+#: The key of a checkout step that names what it checks out, and its value.
+_SPARSE = re.compile(r"^(\s*)sparse-checkout:(.*)$")
+
+
+def sparse_lists(text: str) -> list[tuple[int, list[str] | None]]:
+    """(line, paths) of each sparse checkout of a workflow: a literal block's lines, or the one path
+    on the key's own line; None for a value in another form."""
+    out: list[tuple[int, list[str] | None]] = []
+    lines = text.splitlines()
+    for at, line in enumerate(lines):
+        key = _SPARSE.match(line)
+        if key is None:
+            continue
+        value = key.group(2).split(" #")[0].strip()
+        if value in ("|", "|-", "|+"):
+            paths: list[str] = []
+            for below in lines[at + 1:]:
+                if not below.strip():
+                    continue
+                if len(below) - len(below.lstrip()) <= len(key.group(1)):
+                    break
+                paths.append(below.strip())
+            out.append((at + 1, paths))
+        elif re.fullmatch(r"[A-Za-z0-9_./-]+", value):
+            out.append((at + 1, [value]))
+        else:
+            out.append((at + 1, None))
+    return out
+
+
+def _held(path: str, paths: list[str]) -> bool:
+    """True when a sparse list names `path` or a directory above it."""
+    return any(path == p.strip("/") or path.startswith(p.strip("/") + "/") for p in paths)
+
+
+def sparse_findings(workflows: dict[str, str], files: dict[str, str]) -> list[str]:
+    """The findings for the sparse checkouts of `workflows` (path to text), over the modules `files`."""
+    modules = {Path(p).stem: p for p in files if in_population(p)}
+    names = set(modules)
+    out: list[str] = []
+    for where, text in sorted(workflows.items()):
+        for line, paths in sparse_lists(text):
+            if paths is None:
+                out.append(f"{where}:{line}: a sparse-checkout in a form this gate does not read; write a `|` "
+                           f"block of paths, or one path")
+                continue
+            held = {stem for stem, path in modules.items() if _held(path, paths)}
+            # What the job runs is what the list names; a module reached twice is named once, by the
+            # first that imports it.
+            todo = sorted(held)
+            seen = set(held)
+            while todo:
+                stem = todo.pop(0)
+                for name in sorted(entry_imports(files[modules[stem]], names - {stem}) - seen):
+                    seen.add(name)
+                    todo.append(name)
+                    out.append(f"{where}:{line}: the sparse checkout leaves out {modules[name]}, which "
+                               f"{modules[stem]} imports as it starts: the job ends there with "
+                               f"ModuleNotFoundError")
+    return out
+
+
 def _git(*args: str, data: bytes | None = None) -> bytes:
     return subprocess.run(["git", "-C", str(ROOT), *args], input=data, check=True, capture_output=True).stdout
 
 
-def _checkout() -> tuple[dict[str, str], str | None]:
-    files: dict[str, str] = {}
-    for raw in _git("ls-files", "-z", "--", LIB).split(b"\0"):
+def is_workflow(path: str) -> bool:
+    return path.startswith(GITHUB) and path.endswith((".yml", ".yaml"))
+
+
+#: The modules, the workflows and the PORTING.md text a check reads.
+Tree = tuple[dict[str, str], dict[str, str], "str | None"]
+
+
+def _checkout() -> Tree:
+    texts: dict[str, str] = {}
+    for raw in _git("ls-files", "-z", "--", LIB, GITHUB).split(b"\0"):
         path = raw.decode()
-        if not in_population(path):
+        if not (in_population(path) or is_workflow(path)):
             continue
         try:
-            files[path] = (ROOT / path).read_text(encoding="utf-8")
+            texts[path] = (ROOT / path).read_text(encoding="utf-8")
         except FileNotFoundError:
             continue
     porting = ROOT / PORTING
-    return files, porting.read_text(encoding="utf-8") if porting.is_file() else None
+    return _split(texts, porting.read_text(encoding="utf-8") if porting.is_file() else None)
 
 
-def _index() -> tuple[dict[str, str], str | None]:
-    """The staged blobs of the population and of PORTING.md, read through one cat-file."""
+def _split(texts: dict[str, str], porting: str | None) -> Tree:
+    return ({p: t for p, t in texts.items() if in_population(p)},
+            {p: t for p, t in texts.items() if is_workflow(p)}, porting)
+
+
+def _index() -> Tree:
+    """The staged blobs of the modules, the workflows and PORTING.md, read through one cat-file."""
     wanted: list[tuple[str, str]] = []
-    for raw in _git("ls-files", "-s", "-z", "--", LIB, PORTING).split(b"\0"):
+    for raw in _git("ls-files", "-s", "-z", "--", LIB, GITHUB, PORTING).split(b"\0"):
         if not raw:
             continue
         meta, path = raw.decode().split("\t", 1)
-        if in_population(path) or path == PORTING:
+        if in_population(path) or is_workflow(path) or path == PORTING:
             wanted.append((path, meta.split()[1]))
     blob = _git("cat-file", "--batch", data="".join(f"{sha}\n" for _, sha in wanted).encode())
     texts: dict[str, str] = {}
@@ -228,12 +340,12 @@ def _index() -> tuple[dict[str, str], str | None]:
         texts[path] = blob[head_end + 1:head_end + 1 + size].decode("utf-8")
         at = head_end + 1 + size + 1
     porting = texts.pop(PORTING, None)
-    return texts, porting
+    return _split(texts, porting)
 
 
 def check(spec: str | None) -> int:
-    files, porting = _index() if spec == ":" else _checkout()
-    findings = grade(files, porting)
+    files, workflows, porting = _index() if spec == ":" else _checkout()
+    findings = grade(files, porting) + sparse_findings(workflows, files)
     if findings:
         for f in findings:
             print(f"  sibling-import-path: {f}", file=sys.stderr)
@@ -241,7 +353,8 @@ def check(spec: str | None) -> int:
         return 1
     where = "the index" if spec == ":" else "the checkout"
     print(f"  sibling-import-path OK: {len(files)} module(s) of {where} read; each import of a sibling "
-          f"comes after the line that puts its directory on sys.path")
+          f"comes after the line that puts its directory on sys.path, and each of "
+          f"{sum(len(sparse_lists(t)) for t in workflows.values())} sparse checkout(s) holds what its modules import")
     return 0
 
 
@@ -317,6 +430,41 @@ def selftest() -> int:
     ok = findings == ["the population is empty: no tracked scripts/lib/*.py the gate reads"]
     print(f"  selftest {'ok  ' if ok else 'BAD '} an empty population")
     bad += 0 if ok else 1
+    # A sparse checkout, over the shape that ended the night dispatch: each tool imports `held` in
+    # its __main__ block, `held` imports `base` as it loads, and `lazy` inside a function.
+    main = head + "def f():\n    import lazy\n\n\nif __name__ == '__main__':\n    " + line + "    import held\n"
+    tree = {"scripts/lib/tool.py": main, "scripts/lib/held.py": head + line + "try:\n    import base\nexcept OSError:\n    raise\n",
+            "scripts/lib/base.py": "X = 1\n", "scripts/lib/lazy.py": "Y = 1\n", "scripts/lib/plain.py": "Z = 1\n"}
+    step = "    steps:\n      - uses: actions/checkout@v4\n        with:\n          sparse-checkout: "
+    end = "\n          sparse-checkout-cone-mode: false\n"
+
+    def block(*paths: str) -> str:
+        return step + "|\n" + "".join(f"            {p}\n" for p in paths) + end.lstrip("\n")
+
+    sparse = [
+        ("a sparse checkout without what its script imports", block("scripts/lib/tool.py", "deploy/a.json"),
+         ["w.yml:4: the sparse checkout leaves out scripts/lib/held.py, which scripts/lib/tool.py imports",
+          "leaves out scripts/lib/base.py, which scripts/lib/held.py imports"]),
+        ("one without what an import of its script imports", block("scripts/lib/tool.py", "scripts/lib/held.py"),
+         ["leaves out scripts/lib/base.py"]),
+        ("one with both", block("scripts/lib/tool.py", "", "scripts/lib/held.py", "scripts/lib/base.py"), []),
+        ("one of the directory", block("scripts/lib/"), []),
+        ("one path on the key's line", step + "scripts/lib/tool.py" + end,
+         ["leaves out scripts/lib/held.py", "leaves out scripts/lib/base.py"]),
+        ("one of a script that imports no sibling", block("scripts/lib/plain.py"), []),
+        ("a list in another form", step + "[scripts/lib/tool.py]" + end, ["in a form this gate does not read"]),
+        ("a whole checkout", "    steps:\n      - uses: actions/checkout@v4\n", []),
+        ("the list ends where the block does", block("scripts/lib/tool.py") + "          scripts/lib/held.py\n",
+         ["leaves out scripts/lib/held.py", "leaves out scripts/lib/base.py"]),
+    ]
+    for name, text, needles in sparse:
+        findings = sparse_findings({"w.yml": text}, tree)
+        ok = len(findings) == len(needles) and all(any(n in f for f in findings) for n in needles)
+        print(f"  selftest {'ok  ' if ok else 'BAD '} {name}")
+        if not ok:
+            bad += 1
+            for f in findings:
+                print(f"      {f}", file=sys.stderr)
     if bad:
         print(f"  sibling-import-path selftest FAIL: {bad} row(s)", file=sys.stderr)
         return 1

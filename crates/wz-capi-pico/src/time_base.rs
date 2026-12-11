@@ -496,6 +496,7 @@ mod tests {
     /// A session that listens on a port of the loopback, opened from a config given `time_base`
     /// when there is one: it opens without a peer, so the test needs no other node.
     #[cfg(feature = "peer")]
+    #[cfg(feature = "link-tcp")]
     unsafe fn listening(
         time_base: Option<&zext_owned_time_base_t>,
     ) -> crate::session::z_owned_session_t {
@@ -549,6 +550,7 @@ mod tests {
     /// exactly as far as the program's time does.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_session_opened_on_a_time_base_runs_on_the_programs_time() {
         let program = Program::default();
         program.now_ns.store(5_000_000_000, Ordering::SeqCst);
@@ -584,6 +586,7 @@ mod tests {
     /// moves.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_session_given_no_time_base_runs_on_the_systems_clock() {
         unsafe {
             let session = listening(None);

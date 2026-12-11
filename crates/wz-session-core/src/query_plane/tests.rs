@@ -10,8 +10,7 @@ use crate::plane_lock::StdLocks;
 use crate::query_rows::tests::holds;
 use crate::session_tables::{Absent, Present};
 use core::sync::atomic::AtomicUsize;
-use std::sync::{mpsc, Arc};
-use std::time::Duration;
+use std::sync::Arc;
 
 /// A plane over `holds`, made in a box of its own.
 fn plane<C: PlaneCalls>(
@@ -101,38 +100,20 @@ impl Calls {
     }
 }
 
-/// Run `body` on a thread of its own and wait at most five seconds for what it returns: a take
-/// that waits on the lock it holds fails here by name instead of holding the run for ever.
-fn within_five_seconds<R: Send + 'static>(
-    what: &str,
-    body: impl FnOnce() -> R + Send + 'static,
-) -> R {
-    let (done, outcome) = mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = done.send(body());
-    });
-    outcome
-        .recv_timeout(Duration::from_secs(5))
-        .unwrap_or_else(|_| panic!("{what} did not return within five seconds"))
-}
-
 /// A table of one row refuses a second get's row and returns at once, leaving the first row
 /// held; once the first is let go of, the row takes the next. The CONTROL is the first take.
 /// Turned red by a refused take that hands back a hold, whose drop gives back the row the first
 /// holds.
 #[test]
 fn a_full_table_refuses_the_row_and_keeps_the_one_held() {
-    let (first, refused, still_full, next) = within_five_seconds("a refused take", || {
-        let plane = plane::<Local>(holds(1));
-        let first = OwnFinalHold::take(&plane, 1);
-        let refused = OwnFinalHold::take(&plane, 2).is_none();
-        let still_full = OwnFinalHold::take(&plane, 3).is_none();
-        let held = first.is_some();
-        drop(first);
-        let next = OwnFinalHold::take(&plane, 4).is_some();
-        (held, refused, still_full, next)
-    });
-    assert!(first, "CONTROL: the one row is taken");
+    let plane = plane::<Local>(holds(1));
+    let first = OwnFinalHold::take(&plane, 1);
+    let refused = OwnFinalHold::take(&plane, 2).is_none();
+    let still_full = OwnFinalHold::take(&plane, 3).is_none();
+    let held = first.is_some();
+    drop(first);
+    let next = OwnFinalHold::take(&plane, 4).is_some();
+    assert!(held, "CONTROL: the one row is taken");
     assert!(refused, "every row taken: refused");
     assert!(still_full, "the refusal gave back no row it never took");
     assert!(next, "the row the first let go of takes the next");

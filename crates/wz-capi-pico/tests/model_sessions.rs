@@ -151,6 +151,7 @@ mod models {
     ///
     /// # Safety
     /// Called on a thread of a model's run, with `streams` alive while the session is.
+    #[cfg(feature = "link-tcp")]
     unsafe fn open(streams: &Arc<Streams>, key: u8) -> z_owned_session_t {
         // SAFETY: each object is the test's own, made here before it is used.
         unsafe {
@@ -1289,6 +1290,7 @@ mod models {
     /// clock runs three times past it, and it ends once the program's time passes it and the
     /// program says so, at once, not at the read task's next wake of its own.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_get_on_a_time_base_ends_only_when_the_programs_time_passes_its_timeout() {
         model::check_with(LONG, || {
             let streams = Streams::new();
@@ -1559,6 +1561,7 @@ mod models {
     /// session publishes reaches it only through its own steps, a step is refused while its read
     /// task runs and taken again once the task is stopped, and a closed session refuses one.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_session_opened_without_its_read_task_is_stepped_by_the_program() {
         model::check_with(LONG, || {
             let streams = Streams::new();

@@ -132,6 +132,7 @@ unsafe fn config_targeted(mode: Option<&CStr>) -> z_owned_config_t {
 
 /// A peer of `world` that dials the listener of `streams` and answers on [`KEY`], counting the
 /// queries into `asked`.
+#[cfg(feature = "link-tcp")]
 unsafe fn answering_peer(
     world: &World,
     streams: &Arc<Streams>,
@@ -256,6 +257,7 @@ unsafe fn control(world: &World, asker: &z_owned_session_t, asked: &[&AtomicUsiz
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_get_addressed_to_one_peer_asks_that_peer_alone_or_is_refused_while_the_policy_is_off() {
     let _program = crate::programs::admit();
     let policy_on = SessionPolicy::from_build().targeted_query();
@@ -351,6 +353,7 @@ fn a_get_addressed_to_one_peer_asks_that_peer_alone_or_is_refused_while_the_poli
 /// to a node with no link to the others.
 #[cfg(feature = "config-policy")]
 #[test]
+#[cfg(feature = "link-tcp")]
 fn with_the_policy_on_a_get_to_one_peer_asks_that_peer_alone() {
     let _program = crate::programs::admit();
     let world = World::new();
@@ -435,6 +438,7 @@ fn with_the_policy_on_a_get_to_one_peer_asks_that_peer_alone() {
 /// that asks the peer for a node it does not name.
 #[cfg(feature = "config-policy")]
 #[test]
+#[cfg(feature = "link-tcp")]
 fn a_dialling_session_asks_the_one_node_its_get_is_addressed_to() {
     let _program = crate::programs::admit();
     for mode in [c"peer", c"client"] {

@@ -22,6 +22,8 @@
 //! scenarios whose subject is the threads around one door, under every schedule with at most two
 //! preemptions.
 
+#![cfg(feature = "link-tcp")]
+#![cfg(feature = "link-udp")]
 #![cfg(all(
     feature = "app-transport",
     feature = "peer",

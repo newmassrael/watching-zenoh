@@ -176,6 +176,70 @@ fn under_link_a_plain_put_reaches_only_the_face_whose_peer_subscribed() {
     }
 }
 
+/// A filter its entity lifted holds no write back and sends each to every face, under `link` as
+/// under `session`: with neither router subscribed, bare writes and one with options reach both,
+/// while the filter still answers that nothing matches. CONTROL: before it is lifted it holds the
+/// write back. Turned red by a verdict that holds a lifted filter's writes
+/// (`Declarations::publish_verdicts`), or by one sent only to the faces that declared a match
+/// (`Session::row_match`).
+#[test]
+fn a_lifted_filter_sends_every_write_to_every_face() {
+    let params = PublishOptions::put()
+        .plain_put_params()
+        .expect("a plain put");
+    for scope in [WriteFilterScope::Link, WriteFilterScope::Session] {
+        let first = Router::start(CatchAll::None);
+        let second = Router::start_as(SECOND_ROUTER_ZID, CatchAll::None);
+        let engine = on_two_faces(&first, &second, under(scope));
+        let filter = publisher_filter(&engine);
+        engine.keep_write_filter_plain(filter, Some((params, WireKey::literal().declared())));
+        let bare = wz_capi_port::FilteredWrite::Bare(wz_capi_port::BareWrite::of_plain(&params));
+        assert_eq!(
+            engine.publish_filtered(filter, b"x", bare),
+            FilteredPut::Suppressed,
+            "CONTROL: {scope:?}: a filter not lifted holds it back"
+        );
+        assert!(engine.lift_write_filter(filter), "{scope:?}: lifted");
+        for _ in 0..3 {
+            assert_eq!(
+                engine.publish_filtered(filter, b"x", bare),
+                FilteredPut::Sent(Ok(0)),
+                "{scope:?}"
+            );
+        }
+        let put = engine.publish_filtered(
+            filter,
+            b"x",
+            wz_capi_port::FilteredWrite::Options(&PublishOptions::put()),
+        );
+        assert!(
+            matches!(put, FilteredPut::Sent(Ok(_))),
+            "{scope:?}: {put:?}"
+        );
+        assert!(
+            engine.write_filter_active(filter),
+            "{scope:?}: its answer is as it was"
+        );
+        barrier(&engine);
+        until(&engine, "both routers to receive every put", || {
+            first.seen(|s| s.pushes) == 5 && second.seen(|s| s.pushes) == 5
+        });
+        SessionDrive::close(&*engine);
+    }
+}
+
+/// A filter the session does not hold is not lifted. Turned red by `Session::lift_write_filter`
+/// answering for a row that went.
+#[test]
+fn a_filter_that_went_is_not_lifted() {
+    let router = Router::start(CatchAll::None);
+    let engine = super::open(&router);
+    let filter = publisher_filter(&engine);
+    engine.undeclare_write_filter(filter);
+    assert!(!engine.lift_write_filter(filter));
+    SessionDrive::close(&*engine);
+}
+
 /// Under `off` a write filter asks its face's peer nothing and holds no put back: a peer that
 /// declares nothing is sent the put, and the filter's own answer, which a matching status reports,
 /// still says nothing matches. Under `session`, the CONTROL, the face is asked an Interest and

@@ -19,7 +19,7 @@ pub(crate) struct CoopCalls<Abi>(
 
 impl<Abi: EngineCallbacks> RoundCalls for CoopCalls<Abi> {
     #[cfg(feature = "queryable")]
-    type Queryable = QueryableCall<Abi::Queryable>;
+    type Queryable = QueryableCall<Abi>;
     #[cfg(not(feature = "queryable"))]
     type Queryable = core::convert::Infallible;
     type TablePolicy = crate::StatePolicy;

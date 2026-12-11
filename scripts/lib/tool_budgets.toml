@@ -3,8 +3,8 @@
 #
 # [tool."<script>"] holds every run of the tool whose flag has no table of its own;
 # [tool."<script> <flag>"] holds that run. mem_mb is the most MB the run may hold: its own
-# process and every process it starts, forks and programs alike, each page once, as a bx grant
-# counts them; the tool ends past it, or past its share of a smaller grant (tool_memory.hold).
+# process and its forks, each page once; the programs it runs (a build's compilers) are not
+# counted; the tool ends past it, or past its share of a smaller grant (tool_memory.hold).
 # A --selftest table is also measured by `tool_memory.py --check`. where = "bx" sends the run to
 # bx: a session does not run it on its own machine.
 #
@@ -427,6 +427,15 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+# Not in the census of 2026-12-10, so at the floor until a census measures them.
+[tool."derive_inputs.py"]
+mem_mb = 512
+where = "local"
+
+[tool."derive_inputs.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."derive_outputs_gate.py"]
 mem_mb = 512
 where = "local"
@@ -570,6 +579,15 @@ mem_mb = 512
 where = "local"
 
 [tool."feature_public_surface_census.py --selftest"]
+mem_mb = 128
+where = "local"
+
+# Not in the census of 2026-12-10, so at the floor until a census measures them.
+[tool."fetch_ref_gate.py"]
+mem_mb = 512
+where = "local"
+
+[tool."fetch_ref_gate.py --selftest"]
 mem_mb = 128
 where = "local"
 
@@ -822,6 +840,14 @@ mem_mb = 512
 where = "local"
 
 [tool."layer_e_oracle_scope_gate.py --selftest"]
+mem_mb = 128
+where = "local"
+
+[tool."leg_filter_gate.py"]
+mem_mb = 512
+where = "local"
+
+[tool."leg_filter_gate.py --selftest"]
 mem_mb = 128
 where = "local"
 
@@ -1181,8 +1207,10 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+# Its build runs cmake's compilers, which the budget counts: four of them held 712 MB in the first
+# seconds of a hosted build and passed 512. The build's jobs are fitted to this figure.
 [tool."rocksdb_engine.py"]
-mem_mb = 512
+mem_mb = 6144
 where = "local"
 
 [tool."round_descriptor.py"]

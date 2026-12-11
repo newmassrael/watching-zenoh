@@ -72,7 +72,9 @@ use coop_engine as engine;
 #[cfg(all(feature = "os-host", feature = "scout"))]
 pub(crate) use coop_engine::survey;
 #[cfg(feature = "os-host")]
-pub(crate) use coop_engine::{own_publication, Engine, EngineHold, SessionHandle};
+pub(crate) use coop_engine::{
+    own_publication, stamps_publications, Engine, EngineHold, SessionHandle,
+};
 /// Where a session's listeners can be dialled, the one path either engine answers it on.
 pub use engine::info_locators;
 /// The link schemes a session of this build opens a link of, as its engine carries them.

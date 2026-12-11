@@ -17,13 +17,14 @@
 //! asker undeclares it.
 
 use wz_capi_port::cancellation::TokenLink;
-use wz_capi_port::{GetOutcome, PortReply};
+use wz_capi_port::{EngineCallbacks, GetOutcome, PortReply};
+use wz_session_core::callbacks::GetCallback;
 use wz_session_core::reply_sink::ReplyRef;
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use super::{LatchedRow, RowCall};
-use crate::form::Latch;
+use super::RowRecord;
+use wz_session_core::row_callback::RowCall;
 
 /// What a get's callback is shown beside what it is handed, and the one end of the get its calls
 /// read: whether a reply keeps its timestamp (`entity-timestamp-opt-in`, read once as the get is
@@ -121,16 +122,15 @@ impl super::RowShown for GetShown {
 /// it is shown. A get keeps no key of the ABI's (its gate is the tables' copy), so its row keeps
 /// no anchor.
 pub(crate) type ReplyRow<Abi> =
-    LatchedRow<<Abi as wz_session_core::callbacks::AbiCallbacks>::Reply, GetShown, ()>;
+    RowRecord<<Abi as wz_session_core::callbacks::AbiCallbacks>::Reply, GetShown, ()>;
 
-impl<R: PortReply> LatchedRow<R, GetShown, ()> {
+impl<R: PortReply> RowRecord<R, GetShown, ()> {
     /// A get handing its replies to `callback`, shown `shown`.
     pub(crate) fn for_get(callback: R, shown: GetShown) -> Self {
         Self {
             _anchor: (),
             sink: callback,
             shown,
-            latch: Latch::new(),
         }
     }
 
@@ -171,13 +171,13 @@ impl<R: PortReply> LatchedRow<R, GetShown, ()> {
 /// through, a reply the get held back, or its timeout. Neither copied nor dropped unended: each is
 /// ended once ([`Self::end`]), or the get's row would keep its slot for good.
 #[must_use = "a call is ended, or its get's row is never let go of"]
-pub(crate) struct GetCall<R> {
-    call: RowCall<R, GetShown, ()>,
+pub(crate) struct GetCall<Abi: EngineCallbacks> {
+    call: RowCall<super::GetLatched<Abi>>,
 }
 
-impl<R: PortReply> GetCall<R> {
+impl<Abi: EngineCallbacks> GetCall<Abi> {
     /// `call`, begun on a get's row.
-    pub(crate) fn new(call: RowCall<R, GetShown, ()>) -> Self {
+    pub(crate) fn new(call: RowCall<super::GetLatched<Abi>>) -> Self {
         Self { call }
     }
 
@@ -190,7 +190,7 @@ impl<R: PortReply> GetCall<R> {
         // SAFETY: the row lies where the call began until its last call ended, and this one has
         // not; nothing writes a get's callback or what it is shown after it is begun but its
         // cancellation, which is atomic.
-        let row = unsafe { self.call.0.as_ref() };
+        let row = unsafe { self.call.row() }.callback();
         if row.shown.cancelled.load(Ordering::Acquire) {
             return;
         }
@@ -206,7 +206,7 @@ impl<R: PortReply> GetCall<R> {
     pub(crate) fn end(self) -> super::CallEnd {
         // SAFETY: the row lies where the call began (the tables never move a row) and keeps its
         // slot until its last call ended, which this one is not yet; a call ends with no lock held.
-        unsafe { self.call.finish() }
+        unsafe { super::finish(self.call) }
     }
 }
 
@@ -218,19 +218,22 @@ mod tests {
 
     use wz_capi_port::ReplyCallback;
     use wz_session_core::reply_sink::timeout_reply;
-    use wz_session_core::row_callback::RowCallback;
+    use wz_session_core::row_callback::Latched;
 
     use super::{GetCall, GetShown, ReplyRow};
-    use crate::engine::CallEnd;
+    use crate::engine::{CallEnd, GetLatched};
 
     /// A get's row whose callback counts what it is handed in `handed`.
-    fn counting(handed: &Arc<AtomicUsize>) -> ReplyRow<wz_capi_port::PortCallbacks> {
+    fn counting(handed: &Arc<AtomicUsize>) -> GetLatched<wz_capi_port::PortCallbacks> {
         let seen = handed.clone();
         let callback =
             ReplyCallback::shared(move |_reply: &wz_session_core::reply_sink::ReplyRef<'_>| {
                 seen.fetch_add(1, Ordering::Relaxed);
             });
-        ReplyRow::<wz_capi_port::PortCallbacks>::for_get(callback, GetShown::new(true))
+        Latched::new(ReplyRow::<wz_capi_port::PortCallbacks>::for_get(
+            callback,
+            GetShown::new(true),
+        ))
     }
 
     /// A get ended by its answer still hands the calls the deliveries began before they retired
@@ -240,7 +243,9 @@ mod tests {
     fn a_get_ended_by_its_answer_hands_the_calls_begun_before_its_row_was_retired() {
         let handed = Arc::new(AtomicUsize::new(0));
         let row = counting(&handed);
-        let call = GetCall::new(row.begin().expect("a standing get begins a call"));
+        let call = GetCall::<wz_capi_port::PortCallbacks>::new(
+            row.begin().expect("a standing get begins a call"),
+        );
         assert!(
             !row.retire(),
             "a call runs, so the row is not let go of yet"
@@ -263,8 +268,12 @@ mod tests {
     fn a_reply_racing_a_cancellation_never_reaches_the_callback_after_it() {
         let handed = Arc::new(AtomicUsize::new(0));
         let row = counting(&handed);
-        let before = GetCall::new(row.begin().expect("a standing get begins a call"));
-        let racing = GetCall::new(row.begin().expect("a standing get begins a call"));
+        let before = GetCall::<wz_capi_port::PortCallbacks>::new(
+            row.begin().expect("a standing get begins a call"),
+        );
+        let racing = GetCall::<wz_capi_port::PortCallbacks>::new(
+            row.begin().expect("a standing get begins a call"),
+        );
         before.hand(&timeout_reply(7));
         assert_eq!(handed.load(Ordering::Relaxed), 1);
         row.cancel();

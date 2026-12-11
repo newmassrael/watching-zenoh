@@ -705,6 +705,8 @@ mod against_the_open {
     /// the door (`a_name_the_reader_hands_on_is_the_resolvers_to_judge`). Turned red by a door
     /// that reads a dial by another policy than the open's.
     #[test]
+    #[cfg(feature = "link-udp")]
+    #[cfg(feature = "link-tcp")]
     fn a_dial_the_open_refuses_is_refused_with_its_code() {
         for endpoint in ["vsock/2:7447", "udp/127.0.0.1:0", "tcp/127.0.0.1:7447#tout"] {
             let entries = [(Z_CONFIG_CONNECT_KEY, endpoint)];
@@ -867,6 +869,7 @@ mod against_the_open {
         )
     ))]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_config_refused_for_its_transport_is_refused_before_its_tls_material_is_read() {
         use crate::config::Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY;
         use crate::config_policy::zext_config_apply_document;

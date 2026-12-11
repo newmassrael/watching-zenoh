@@ -11,6 +11,7 @@
 //! The open is a session of a simulated world (`world`) over streams of the program's transport
 //! (`streams`): the pools are the subject, and no socket of the host is opened.
 
+#![cfg(feature = "link-tcp")]
 #![cfg(all(
     feature = "object-pool",
     feature = "peer",

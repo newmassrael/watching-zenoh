@@ -551,7 +551,7 @@ mod tests {
             let mut kept: Vec<(KeyexprIndex<u32>, HashMap<u32, String>)> = Vec::new();
             for step in 0..600 {
                 let member = (draw.next() % 48) as u32;
-                if draw.next() % 3 == 0 {
+                if draw.next().is_multiple_of(3) {
                     let held = model.remove(&member);
                     let keyexpr = held.clone().unwrap_or_else(|| draw.keyexpr());
                     assert_eq!(index.remove(&keyexpr, &member), held.is_some());

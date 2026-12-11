@@ -11,6 +11,7 @@
 //! RED reproduction: with a stop that returns at once for a task of the program's, the stopping
 //! thread of the second test finishes before the run is made.
 
+#![cfg(feature = "link-tcp")]
 #![cfg(all(
     feature = "session-step",
     feature = "config-drive",

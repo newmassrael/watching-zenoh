@@ -1556,6 +1556,7 @@ pinning-lock = [
     "gossip",
     "multi-thread",
     "single-thread",
+    "model",
     "transport-link-unixpipe",
     "transport-link-quic",
     "host-std",
