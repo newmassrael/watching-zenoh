@@ -87,11 +87,11 @@ workspace_dir = "crates"
 # that includes a run placed on the machine a session types on, so a python probe there was held
 # to qemu and refused. One of the eight packages listed here before, `qemu-user`, is used by no
 # file of the tree. Each requirement is now declared on the lane that has it, as a unit of
-# `[checks.ci]` carries it (`scripts/lib/runci_plan.py`, `LANE_COMMANDS` and `LANE_PACKAGES`,
-# each with the lane's own failure sentence): Layer 0 asks shellcheck and actionlint; C2m and G
-# the ARM cross C compiler; Q and Qa that and qemu-system-arm; Qz and Qza qemu-system-arm; C1st
-# strace and bwrap; each lane that provisions the Kconfig interpreter the kconfiglib tool, read off
-# its function as above. A lane run by itself outside the set
+# `[checks.ci]` carries it (`scripts/lib/runci_plan.py`, `LANE_COMMANDS`, `LANE_PACKAGES` and
+# `LANE_MODULES`, each with the lane's own failure sentence): Layer 0 asks shellcheck and
+# actionlint; C2m and G the ARM cross C compiler; Q and Qa that and qemu-system-arm; Qz and Qza
+# qemu-system-arm; C1st strace and bwrap; Z the `vsock_loopback` kernel module; each lane that
+# provisions the Kconfig interpreter the kconfiglib tool, read off its function as above. A lane run by itself outside the set
 # (`bx -- bash scripts/run-ci.sh --layer Q`) asks nothing and refuses by name where the machine
 # lacks its program; run it as `bx --checks ci -- python3 scripts/lib/runci_plan.py --only Q` to
 # have it placed on a machine that has it.
