@@ -104,19 +104,26 @@ z_result_t zext_tls_memory_release(void);
 ```
 
 `zext_tls_memory_place` hands the library `len` bytes at `base`; the first `tls/` link of the
-process starts the library on them instead of the heap. A second call before that replaces the
-first, which is the program's again. `zext_tls_memory_release` gives the memory back while the
-library has not started on it. A program that calls neither keeps today's behaviour.
+process starts the library on them instead of the heap. A place and its release are a pair: a
+second place while memory is placed is refused and the first block stays placed, so no place drops
+a block the program has not been told is its own again, and a release with nothing placed gives
+nothing back and is refused. `zext_tls_memory_release` gives the memory back while the library has
+not started on it, or after a start the program made itself, which left it unused. A program that
+calls neither keeps today's behaviour. Neither zenoh nor zenoh-pico has a door to the TLS library's
+memory: the pair is wz's own.
 
 **Answers.** `zext_tls_memory_place`: `Z_OK`; `Z_ERR_NULL` for a NULL `base`; `Z_EINVAL` for a
-`len` of 0, or once the library has started (on the heap's block, or on memory placed before).
-`zext_tls_memory_release`: `Z_OK`, also with nothing placed; `Z_EINVAL` once the library has
-started on the placed memory, which it keeps.
+`len` of 0, while memory is placed (release it first), or once the library has started (on the
+heap's block, or on memory placed before). `zext_tls_memory_release`: `Z_OK`; `Z_EINVAL` with no
+memory placed, and once the library has started on the placed memory, which it keeps. Each
+refusal takes and gives back nothing. `Z_EINVAL` is zenoh-pico's code for a call its object's
+state cannot take.
 
 **Tests.** Placed memory is what the library starts on (its peak lies in it); a second place before
-the start replaces the first; release before the start gives it back and the next start takes the
-heap's block; a place and a release after the start are refused; a NULL base and a length of 0 are
-refused.
+the start is refused and the library starts on the first block, not on the refused one; a release
+with nothing placed, and a second release, are refused; release before the start gives it back and
+the next start takes the heap's block; a place and a release after the start are refused; a NULL
+base and a length of 0 are refused (`wz-capi-pico` `tls_memory_door`, `tls_memory` unit tests).
 
 ## 3. A session's arena over memory the program hands over
 

@@ -278,6 +278,12 @@ pub const ZEXT_ERR_NO_OWNED_ADDRESS: ZResult = -22;
 /// get's end or a query's Final: the session was not closed and stays open.
 pub const ZEXT_ERR_CLOSE_PENDING: ZResult = -23;
 
+/// A read task was asked of a session opened prepared (`zext_open` with `ZEXT_OPEN_START_LATER`)
+/// and not started yet (`zext_session_start`): the start of the library's task
+/// (`zp_start_read_task`) or the run of the program's (`zext_session_task_run`, which stays
+/// armed). Nothing was started or read.
+pub const ZEXT_ERR_SESSION_NOT_STARTED: ZResult = -24;
+
 // -25 to -32: the program's own transport.
 
 /// A call of the program's into its transport (`zext_transport_*`) named a link the transport
