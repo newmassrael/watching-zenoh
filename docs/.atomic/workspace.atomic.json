@@ -11369,6 +11369,26 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5367": {
+      "decision_summary": "A transfer agrees on its piece size, bounds a sample by put_bytes and ends a receiver that takes nothing within stall_ms as stalled; the release carries the endpoint.",
+      "changes_bullets": [
+        "build(capi-pico): Carry the transfer endpoint in the release.",
+        "feat(app-frame): Join pieces in the order they arrive.",
+        "feat(app-frame): Agree on a piece's size and bound a sample's bytes.",
+        "feat(session-core): Let a transfer's receiver end stalled.",
+        "chore(codegen): Regenerate the transfer peer with its stalled end.",
+        "feat(app-frame): Give up a receiver none of whose puts is taken."
+      ],
+      "verification_bullets": [
+        "size-verdict 47b2ed65a3 vs f07b494115: nostd 0, api 0, pdef 0; capi_abi_baseline_gate --check PASS (38 baselines); worker ran app-frame 46, capi-pico 16, session-core 13, capture 5 tests, clippy in six forms. out/ regenerated from the chart by the coordinator."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

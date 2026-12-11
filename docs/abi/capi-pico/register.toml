@@ -1041,6 +1041,25 @@ destination where the protocol says so (zext_transfer_binding_options_t names th
 bound endpoint the doors that hand it samples, puts or a time are refused with Z_EINVAL.
 '''
 
+[[revision]]
+revision = 65
+major = 1
+records = ["transfer-endpoint-put-bytes", "transfer-endpoint-stall"]
+summary = '''
+zext_transfer_endpoint_options_t grows by put_bytes, the most bytes of one sample the endpoint puts
+(0 or absent: 1400), and by stall_ms, to 80 bytes. piece_bytes 0 now means as long as a piece in
+such a sample can be; a sender offers its piece_bytes and cuts its pieces as its receivers answer, a
+receiver answers no more than its own and takes no longer piece. A piece_bytes longer than a piece
+can be, other than a size the protocol states, or a put_bytes shorter than a message of the protocol
+refuses the endpoint with Z_ERR_CONFIG_INVALID_VALUE.
+
+A receiver of a message sent can end stalled (ZEXT_TRANSFER_END_STALLED): none of its puts was taken
+by the session for the options' stall_ms (0: the default, 500), so it is told the transfer is given
+up and the other receivers of the message go on. A program says a put the session could not take
+now with ZEXT_TRANSFER_PUT_LATER; it is asked for again after the next poll, and a bound endpoint
+puts one dropped for congestion again at its next drive.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
