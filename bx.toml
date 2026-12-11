@@ -464,20 +464,6 @@ alone_on_starve = "retry"
 alone_starve_backoff = "15m"
 alone_starve_cycles = 4
 
-# What a received message costs on each engine of the zenoh-c ABI (`subprofile-c-engines`): the subscriber's legs of
-# `pico-subprofile` run on the engine pair `parity c-engines` builds, so a cell of an engine swap the cooperative
-# engine loses (deploy/engine_swap_perf.json) is read by the functions each engine spends a message in.
-[commands.subprofile-c-engines]
-run = "bash scripts/pico-compare.sh subprofile-c-engines 8 12000 10000"
-alone = true
-tolerates = ["measure"]
-capabilities = ["quiet-measurement"]
-alone_uncovered = { wait_s = 900 }
-alone_quiet_within = "15m"
-alone_on_starve = "retry"
-alone_starve_backoff = "15m"
-alone_starve_cycles = 4
-
 # What one operation costs in instructions (`opprofile`: put, get with its queryable, declare and undeclare,
 # open and close, the paced loop), and the host side of the parity matrix for each family
 # (docs/upstream-parity.md section 5b, 24 boots of each arm). callgrind counts instructions and is not disturbed
@@ -525,37 +511,6 @@ alone_starve_cycles = 4
 
 [commands.pico-parity-c]
 run = "bash scripts/pico-compare.sh parity c 24"
-alone = true
-tolerates = ["measure"]
-capabilities = ["quiet-measurement"]
-alone_uncovered = { wait_s = 900 }
-alone_quiet_within = "15m"
-alone_on_starve = "retry"
-alone_starve_backoff = "15m"
-alone_starve_cycles = 4
-
-[commands.pico-parity-c-engines]
-run = "bash scripts/pico-compare.sh parity c-engines 24"
-alone = true
-tolerates = ["measure"]
-capabilities = ["quiet-measurement"]
-alone_uncovered = { wait_s = 900 }
-alone_quiet_within = "15m"
-alone_on_starve = "retry"
-alone_starve_backoff = "15m"
-alone_starve_cycles = 4
-
-# The router's engine swap (docs/design/tokio-engine-exit.md, A5): the cells of the router swap of
-# deploy/engine_swap_perf.json, read off the router pair of the AP matrix with a router node of each
-# engine in place of zenohd and the wz router (`ap_matrix.py run --router-engines`), both on the
-# document the matrix gives its routers and checked to have read it. The cells land in the run's
-# engine_swap.json, which `engine_swap_perf_gate.py --fill` puts in the table, and the command prints
-# that file into its log too, since a run placed on a build machine leaves its files there. It names no CPUs: the
-# client, server and router sides are derived from the machine's topology by the one rule
-# (scripts/host-bench/cpu_layout.py, plan routed), a machine no tier of it fits is refused before the
-# build, and the reading records the layout. It holds the machine as the measurements above do.
-[commands.ap-router-engines]
-run = "R=target/ap-matrix/router-engines/$(date -u +%Y%m%dT%H%M%SZ) && python3 -I scripts/host-bench/ap_matrix.py run --router-engines --cells 'router/fanout/r1/1,router/fanout/r1/16,router/thr/r1/8,router/multihop/r2/8,router/scaling/r1/*,router/heap/r1/1024' --run $R; rc=$? && cat $R/engine_swap.json && exit $rc"
 alone = true
 tolerates = ["measure"]
 capabilities = ["quiet-measurement"]

@@ -368,7 +368,7 @@ owners.
   Its size by job says what the face's own holds cost today; its cells say which cells the faces'
   parallelism wins, which are the cells the owners must keep.
 - **Size**: the twin's explain by job (system, tasks, sessions, doors), both forms.
-- **Linux performance**: the engine pair's matrix (`bx.toml` @ `[commands.pico-parity-c-engines]`),
+- **Linux performance**: the engine pair's matrix (wz-capi-c on each engine, read while it had two),
   both forms.
 - **Windows**: the release package and the same package built with `WZ_COOP_VALUE_LOCKS=off`, each
   planned by `perf_matrix.py windows-plan` and run by `scripts/host-bench/windows/perf_matrix.ps1` on
@@ -377,7 +377,7 @@ owners.
 
 ### 6.2 O0's Linux bar, the release form
 
-Measured 2026-12-07 at tree `c7c018e604` by `bx.toml` @ `[commands.pico-parity-c-engines]`:
+Measured 2026-12-07 at tree `c7c018e604` by the engine pair's matrix:
 `wz-capi-c` on the cooperative engine (`os-host`, arm W) against the same library on the tokio
 engine (`engine-tokio`, arm P), both with `peer,interest-answer` and zenoh-c's stable API, 24 boots
 of each image alternating, client threads on CPUs 2 to 5 and server threads on 6 to 9 of a 32-thread

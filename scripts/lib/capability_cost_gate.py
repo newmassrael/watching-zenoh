@@ -419,13 +419,8 @@ def v0_method(type_path: str, names: str) -> str:
     return rf"^<{type_path}\b.*>::(?:{names})\b"
 
 
-ACCEPT = r"accept_loop::(accept_any|accept_loop_|AcceptEvent|SpawnedFaces|next_spawned)"
-RESPONDER = r"scouting_responder|ScoutingResponder"
-SCOUTING = r"scouting_glue|scouting_fanout|ScoutFanOut"
-GOSSIP = r"gossip_plane|GossipPlane"
-# The tokio engine's datagram pipeline and writer, and the cooperative engine's datagram link
-# (`udp_link::DatagramFlow`, `UdpDriver` until 0cd23d17df named it as the flow of a link's body).
-UDP = r"udp_pipeline|udp_writer|udp_link::DatagramFlow"
+# The engine's datagram link, named as the flow of a link's body.
+UDP = r"udp_link::DatagramFlow"
 CLOCK = r"uhlc|NodeClock"
 # The declaration's table of limits names every limit whatever the build has (`limit_binding`'s
 # `held_at` and `select_at` for `MaxAdvancedPublishers`, `SessionLimits::max_advanced_publishers`,
@@ -451,22 +446,19 @@ SINGLE_THREADED = r"^(zp_spin_once|zp_read)$"
 # pico's connectivity plane (`connectivity`), which the default build has and a build of
 # upstream's default header does not.
 CONNECTIVITY = r"^(z_info_transports|z_declare_transport_events_listener)$"
-# The multicast transport (`multicast-transport`, open-debt item 913): the group face and its
-# pipeline, which pico's default build has (`Z_FEATURE_MULTICAST_TRANSPORT`) and zenoh-c's too.
-MULTICAST = r"multicast_glue|multicast_pipeline|MulticastLinkDriver"
 # The standard library's own runtime: its panic hook's backtrace symbolizer and the demangler and
 # decompressor it reads debug information with, which a library built with `std` links whatever its
 # panic strategy, and one built without it (`os-host`, docs/c-abi-engine-and-memory.md P4) has none
 # of.
 STD_RUNTIME = r"std::backtrace_rs::|rustc_demangle::|addr2line::"
 # The Keccak permutation of zenoh's SHAKE128 derivation of a session's initial sequence number,
-# which the tokio engine announces by and the cooperative pico client does not
+# which the zenoh-c ABI announces by and the pico ABI's base does not
 # (`wz-session-core`'s `initial-sn-compact`, zenoh-pico drawing that origin at random).
 KECCAK = r"keccak::"
 # The `log` facade's logger call, which a diagnostic of the session core links where its `log`
-# feature is on (`wz-session-core`'s `diag`): the tokio engine's runtime takes the crate with its
-# defaults and so has it, and the cooperative library without `std` takes it without them and
-# installs no logger, so it has none, as zenoh-pico built without a log level has no log call. A
+# feature is on (`wz-session-core`'s `diag`): the zenoh-c library turns it on, and the pico library
+# without `std` installs no logger and leaves it off, so it has none, as zenoh-pico built without a
+# log level has no log call. A
 # module whose name ends in `log` (`event_log::`) is not the facade.
 LOG_FACADE = r"(?<![\w])log::"
 # The allocator's abort on a refused request: what an allocation that cannot fail answers a full
@@ -697,9 +689,9 @@ def removed_defined(definition: str, within: str | None = None,
                   if held.search(path.read_text(encoding="utf-8", errors="replace")))
 
 
-# The two engines: the tokio engine, which the zenoh-c ABI's cases run on and no pico case may link, and
-# the cooperative one every pico case runs on (docs/capi-pico-on-coop-engine.md).
-TOKIO_ENGINE = r"wz_capi_core::|wz_runtime_tokio::"
+# The engine every case runs on (docs/capi-pico-on-coop-engine.md). That no library links another is
+# held at its manifest (`tokio_exit_ratchet.py`): a pattern of a crate in no case's graph would be
+# a check that cannot fail.
 COOP_ENGINE = r"wz_capi_coop::"
 # The cooperative engine's listening role (`wz-capi-coop`'s `listen`): the listeners its links open
 # on a port, which the session's driver holds (`wz_runtime_coop::faces::LinkSupervisor::listen`)
@@ -712,25 +704,19 @@ COOP_ENGINE = r"wz_capi_coop::"
 COOP_LISTEN = (r"wz_runtime_coop::ip_stack::(?:Stream|Datagram|Link)Port<"
                r"|as wz_runtime_coop::stream_link::StreamListen>::accept")
 # The cooperative engine's scouting window (`wz_capi_coop::scout`) and the session's window it
-# pumps: what a cooperative build that scouts has and the tokio engine's `SCOUTING` is not.
+# pumps, which a build that scouts links.
 COOP_SCOUT = r"wz_capi_coop::scout|scouting_host"
-# The node a session of the C ABI can hold behind its handle (`router-node`): the router data
-# plane run as a session, which a build without the feature opens none of. The pattern is the
-# module only the feature compiles and not `RouterForwarder`, whose accept loop a default build
-# instantiates too (capic-default's note).
-ROUTER_NODE = r"drive::router_node::"
-# The same role on the cooperative engine (`router-node` on `os-host`): the session's own router,
+# The router role a session of the C ABI can hold (`router-node`): the session's own router,
 # `wz-router-core`'s `FaceRouter` over the engine's faces (`wz_capi_coop`'s `CoopRouter`), which a
-# cooperative build without the feature does not instantiate. The witness names the cooperative
-# face as its first argument, so the tokio engine's router, the same type over its own face, is not.
+# build without the feature does not instantiate.
 COOP_ROUTER = r"\bwz_router_core::router_forward::FaceRouter<wz_capi_coop::engine::router_role::CoopFace<"
-# The sans-I/O gossip core both engines run (`wz-router-core`'s `gossip`), held as its table over
+# The sans-I/O gossip core (`wz-router-core`'s `gossip`), held as its table over
 # a store of rows (`gossip::rows::GossipTable`, 708f21c070), which a build with `gossip` holds and
 # one without it does not link.
 GOSSIP_CORE = r"\bwz_router_core::gossip::rows::GossipTable<"
 # The cooperative engine's groups joined on the host's sockets (`wz-capi-coop`'s `group-host`),
-# named wherever a group's drive is instantiated over them: what a cooperative build with
-# `multicast-transport` has and the tokio engine's `MULTICAST` is not.
+# named wherever a group's drive is instantiated over them, as in a build with
+# `multicast-transport`.
 COOP_GROUP = r"wz_capi_coop::host_group::Host(Groups|GroupTransport)<"
 # The acceptor half of the unicast handshake (`session-unicast-accept`): the cookie an InitAck
 # carries, which only a session that takes another's Init writes. A build that listens has it; a
@@ -1066,8 +1052,7 @@ CASES: tuple[Case, ...] = (
          # 2026-11-25 -- the crate's default and the pico base name the cooperative engine (P1 of
          # docs/c-abi-engine-and-memory.md): this case builds on it, and its budget and row are the
          # tokio engine's until the first reading on it moves them.
-         forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED,
-                 CONNECTIVITY, MULTICAST, TOKIO_ENGINE, COOP_LISTEN, KECCAK, STD_RUNTIME,
+         forbid=(CLOCK, ADVANCED, THREADED, CONNECTIVITY, COOP_LISTEN, KECCAK, STD_RUNTIME,
                  *COOP_REMOVED),
          require=(SINGLE_THREADED, COOP_ENGINE),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
@@ -1101,9 +1086,7 @@ CASES: tuple[Case, ...] = (
          # 2026-11-25 -- the crate's default and the pico base name the cooperative engine (P1 of
          # docs/c-abi-engine-and-memory.md): this case builds on it, and its budget and row are the
          # tokio engine's until the first reading on it moves them.
-         forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED,
-                 CONNECTIVITY, MULTICAST, TOKIO_ENGINE, COOP_LISTEN, KECCAK,
-                 *COOP_REMOVED),
+         forbid=(CLOCK, ADVANCED, THREADED, CONNECTIVITY, COOP_LISTEN, KECCAK, *COOP_REMOVED),
          require=(SINGLE_THREADED, COOP_ENGINE), profile="capi-small",
          note="the pico-client build with panics aborting: the like-for-like of zenoh-pico's C. "
               "1,468,134 measured against pico-client's 1,790,361 (-18.0%). Read 1,498,558 on "
@@ -1137,8 +1120,7 @@ CASES: tuple[Case, ...] = (
          # 2026-11-25 -- the crate's default and the pico base name the cooperative engine (P1 of
          # docs/c-abi-engine-and-memory.md): this case builds on it, and its budget and row are the
          # tokio engine's until the first reading on it moves them.
-         forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
-                 MULTICAST, TOKIO_ENGINE, COOP_LISTEN, KECCAK, STD_RUNTIME,
+         forbid=(CLOCK, ADVANCED, THREADED, CONNECTIVITY, COOP_LISTEN, KECCAK, STD_RUNTIME,
                  *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
@@ -1268,10 +1250,9 @@ CASES: tuple[Case, ...] = (
          # declared in one take, each link's own transmit ring, close turns drained, a walk's
          # first unit taken ahead, the endpoints an open cannot read passed over.
          253_900,
-         forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
-                 MULTICAST, TOKIO_ENGINE, COOP_LISTEN, STD_RUNTIME, KECCAK, LOG_FACADE, HEAP_ABORT,
-                 CONFIG_LIMITS, POOL_COUNTS, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER,
-                 PORT_SINKS, HANDSHAKE_SIEVE, *COOP_REMOVED),
+         forbid=(CLOCK, ADVANCED, THREADED, CONNECTIVITY, COOP_LISTEN, STD_RUNTIME, KECCAK,
+                 LOG_FACADE, HEAP_ABORT, CONFIG_LIMITS, POOL_COUNTS, REFUSAL_EXCLUDES,
+                 REASSEMBLY_ROUTER, PORT_SINKS, HANDSHAKE_SIEVE, *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, TRANSFER),
          # 443 exports: `zext_callbacks_refused` (d80d315d1).
          exports=443, **NOSTD_RELEASE_FORM,
@@ -1303,9 +1284,9 @@ CASES: tuple[Case, ...] = (
          # 2026-12-10 -- its build host reading at `9026cc8cb8`, 258,491, to the hundred, with
          # no margin as pico-client-coop-nostd's of this day; its growth is that case's.
          "os-host,link-udp,link-tcp,single-thread,tables-on-use", 258_500,
-         forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
-                 MULTICAST, TOKIO_ENGINE, COOP_LISTEN, STD_RUNTIME, KECCAK, LOG_FACADE, HEAP_ABORT,
-                 CONFIG_LIMITS, POOL_COUNTS, REASSEMBLY_ROUTER, HANDSHAKE_SIEVE, *COOP_REMOVED),
+         forbid=(CLOCK, ADVANCED, THREADED, CONNECTIVITY, COOP_LISTEN, STD_RUNTIME, KECCAK,
+                 LOG_FACADE, HEAP_ABORT, CONFIG_LIMITS, POOL_COUNTS, REASSEMBLY_ROUTER,
+                 HANDSHAKE_SIEVE, *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, ON_USE_ROWS),
          exports=443, **NOSTD_RELEASE_FORM,
          note="pico-client-coop-nostd with its tables on use: each allocation of the form answers "
@@ -1325,9 +1306,7 @@ CASES: tuple[Case, ...] = (
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,159,413 hosted, +9,488 on one machine.
          "os-host,link-udp,link-tcp,unstable-api", 1_172_500,
-         forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
-                 MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
-                 *COOP_REMOVED),
+         forbid=(CLOCK, ADVANCED, THREADED, CONNECTIVITY, COOP_LISTEN, *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
          note="the pico-client-coop build with the unstable API: 894,893 measured against its "
@@ -1350,9 +1329,7 @@ CASES: tuple[Case, ...] = (
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,054,174 hosted, +9,592 on one machine.
          "os-host,link-udp,link-tcp,locality-options-sub", 1_067_300,
-         forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
-                 MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
-                 *COOP_REMOVED),
+         forbid=(CLOCK, ADVANCED, THREADED, CONNECTIVITY, COOP_LISTEN, *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
          note="the pico-client-coop build that delivers a put to its own subscribers: 898,019 "
@@ -1373,9 +1350,7 @@ CASES: tuple[Case, ...] = (
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,229,265 hosted, +9,580 on one machine.
          "os-host,link-udp,link-tcp,unstable-api,connectivity", 1_242_400,
-         forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, MULTICAST,
-                 TOKIO_ENGINE, COOP_LISTEN,
-                 *COOP_REMOVED),
+         forbid=(CLOCK, ADVANCED, THREADED, COOP_LISTEN, *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, CONNECTIVITY),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
          note="the pico-client-coop build with the unstable API and the connectivity plane: "
@@ -1397,9 +1372,7 @@ CASES: tuple[Case, ...] = (
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,420,192 hosted, +10,054 on one machine.
          "os-host,link-udp,link-tcp,admin-space", 1_433_800,
-         forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
-                 MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
-                 *COOP_REMOVED),
+         forbid=(CLOCK, ADVANCED, THREADED, CONNECTIVITY, COOP_LISTEN, *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
          note="the pico-client-coop build with the answering end, the unstable API and the "
@@ -1437,9 +1410,7 @@ CASES: tuple[Case, ...] = (
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,373,248 hosted, +10,300 on one machine.
          "os-host,link-udp,link-tcp,query,queryable", 1_387_100,
-         forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
-                 MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
-                 *COOP_REMOVED),
+         forbid=(CLOCK, ADVANCED, THREADED, CONNECTIVITY, COOP_LISTEN, *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
          note="the pico-client-coop build with the requesting and answering ends of a query: "
@@ -1468,9 +1439,7 @@ CASES: tuple[Case, ...] = (
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,389,476 hosted, +10,324 on one machine.
          "os-host,link-udp,link-tcp,query,queryable,locality-options-query", 1_403_300,
-         forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
-                 MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
-                 *COOP_REMOVED),
+         forbid=(CLOCK, ADVANCED, THREADED, CONNECTIVITY, COOP_LISTEN, *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
          note="the pico-client-coop-query build with the get delivered to the session's own "
@@ -1495,9 +1464,7 @@ CASES: tuple[Case, ...] = (
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,131,749 hosted, +9,444 on one machine.
          "os-host,link-udp,link-tcp,scout", 1_144_700,
-         forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
-                 MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
-                 *COOP_REMOVED),
+         forbid=(CLOCK, ADVANCED, THREADED, CONNECTIVITY, COOP_LISTEN, *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, COOP_SCOUT),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
          note="the pico-client-coop build with the scouting window: 961,479 measured against "
@@ -1526,9 +1493,8 @@ CASES: tuple[Case, ...] = (
          "os-host,link-udp,link-tcp,peer", 1_208_400,
          # The listening role without `accept-cookie`, as the zenoh-pico preset's peer listens:
          # each accept held with an empty cookie, so no cookie codec and no MAC is linked.
-         forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
-                 MULTICAST, TOKIO_ENGINE, ACCEPT_HANDSHAKE, COOKIE_MAC, CONFIG_LIMITS,
-                 HANDSHAKE_SIEVE, *COOP_REMOVED),
+         forbid=(CLOCK, ADVANCED, THREADED, CONNECTIVITY, ACCEPT_HANDSHAKE, COOKIE_MAC,
+                 CONFIG_LIMITS, HANDSHAKE_SIEVE, *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
          note="the pico-client-coop-scout build with the listening role, which `peer` brings "
@@ -1564,8 +1530,7 @@ CASES: tuple[Case, ...] = (
          # Nor the subscriber's one job from its declaration: the door hands one for each source.
          # Nor `handshake-sieve`: a handshake message longer than a link's buffer ends the link,
          # as zenoh-pico's does, so no sieve is linked.
-         forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
-                 STD_RUNTIME, COOKIE_MAC, CONFIG_LIMITS, CONCURRENT_READS,
+         forbid=(SINGLE_THREADED, KECCAK, STD_RUNTIME, COOKIE_MAC, CONFIG_LIMITS, CONCURRENT_READS,
                  REFUSAL_EXCLUDES, REASSEMBLY_ROUTER, ZENOH_ADV_ARMS, PERIODIC_AT_DECLARE,
                  PORT_SINKS, HANDSHAKE_SIEVE, *COOP_REMOVED),
          require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, TRANSFER,
@@ -1612,8 +1577,7 @@ CASES: tuple[Case, ...] = (
          # docs/c-abi-engine-and-memory.md): this case builds on it, and its budget and row are the
          # tokio engine's until the first reading on it moves them.
          # Without `accept-cookie`, as pico-peer-coop: no cookie codec and no MAC.
-         forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
-                 MULTICAST, TOKIO_ENGINE, KECCAK, ACCEPT_HANDSHAKE, COOKIE_MAC,
+         forbid=(CLOCK, ADVANCED, THREADED, CONNECTIVITY, KECCAK, ACCEPT_HANDSHAKE, COOKIE_MAC,
                  *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
@@ -1628,13 +1592,10 @@ CASES: tuple[Case, ...] = (
          # No extension of wz's is on, so none of the planes `pico-peer-all` is the control of is
          # linked, nor the port's shared callbacks and the paced transfer, which the like-for-like
          # library leaves out with more on than this one; nor the advanced plane and the
-         # connectivity doors, switches of zenoh-pico's own that its default build leaves off. The
-         # tokio engine's planes (its accept loop, responder, scouting glue and gossip plane) are
-         # in no library of this ABI.
-         forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
-                 STD_RUNTIME, ADVANCED, CONNECTIVITY, COOKIE_MAC, CONFIG_LIMITS, CONCURRENT_READS,
-                 POOL_COUNTS, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER, PORT_SINKS,
-                 HANDSHAKE_SIEVE, *COOP_REMOVED),
+         # connectivity doors, switches of zenoh-pico's own that its default build leaves off.
+         forbid=(SINGLE_THREADED, KECCAK, STD_RUNTIME, ADVANCED, CONNECTIVITY, COOKIE_MAC,
+                 CONFIG_LIMITS, CONCURRENT_READS, POOL_COUNTS, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER,
+                 PORT_SINKS, HANDSHAKE_SIEVE, *COOP_REMOVED),
          # Its tables take their memory at their first row, as zenoh-pico's do (`tables-on-use`).
          require=(UDP, THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, ON_USE_ROWS),
          exports=612, profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
@@ -1650,11 +1611,7 @@ CASES: tuple[Case, ...] = (
          # 2026-12-08 -- set from its first reading at `79fcd320b2` (GNU ld 2.42), 2,267,046
          # against zenoh-pico's 1,507,594 as the same build with its TLS link, by `budget_for`.
          2_312_400,
-         # The tokio engine's planes are in no library of this ABI: the gossip this build runs is
-         # the cooperative engine's, over the sans-I/O core, not that engine's plane.
-         forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
-                 STD_RUNTIME,
-                 *COOP_REMOVED),
+         forbid=(SINGLE_THREADED, KECCAK, STD_RUNTIME, *COOP_REMOVED),
          # A session's limits stated through the key (`config-limits`), read from several threads
          # at once (`concurrent-reads`), fragments rejoined in each face's Router
          # (`reassembly-router`), a destination that refuses a change excluded
@@ -1677,238 +1634,51 @@ CASES: tuple[Case, ...] = (
               "on, resolved when it is built, and the limits of the ABI's own preset as every "
               "size case. Its first reading is 1.5038 times zenoh-pico's text with its TLS link, "
               "held as a ratchet that refuses growth"),
-    # 2026-11-21 -- step 4b rounds 2 to 4, as pico-client's note of this day says: +18,362 on
-    # one machine.
-    # 2026-11-23 -- one session drive, dial and open for every caller, as pico-client's note of
-    # this day says: +3,448 on one machine; the budget moves by it and keeps its headroom.
-    # The engine is named, as the base of the zenoh-c ABI names it (`deploy/wz-config.toml`): a
-    # build that names no capability names no engine otherwise, and is refused (`src/lib.rs`).
-    Case("capic-client","wz-capi-c", "libwz_capi_c.so", "engine-tokio", 3_021_848,
-         forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, UDP, CLOCK, ADVANCED, MULTICAST,
-                 ROUTER_NODE, ACCEPT_HANDSHAKE, CONFIG_VERDICT),
-         # The tokio engine's own marks, which the pico client required while its default was that
-         # engine: the zenoh-c drop-in still runs on it, with zenoh's derivation of the initial
-         # sequence number and the runtime's `log` facade. It links `std`, so it is the control of
-         # the standard library's runtime and of the allocator's abort, which every pico case forbids
-         # or leaves out now that the pico C library has no `std` form.
-         require=(TOKIO_ENGINE, KECCAK, LOG_FACADE, STD_RUNTIME, HEAP_ABORT)),
-    # 2026-11-03, the SCE pins -- 1,974,779 on hosted run 41589047498 (1,973,891 on hkl001 at the
-    # head), the growth pico-client-coop's note of this day attributes; that and 3,500.
-    # 2026-11-21 -- step 4b rounds 2 to 4, as pico-client's note of this day says: +19,522 on
-    # one machine.
-    # 2026-11-23 -- one session drive, dial and open for every caller, as pico-client's note of
-    # this day says: +2,828 on one machine; the budget moves by it and keeps its headroom.
-    Case("capic-client-small", "wz-capi-c", "libwz_capi_c.so", "engine-tokio", 2_009_228,
-         forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, UDP, CLOCK, ADVANCED, MULTICAST,
-                 ROUTER_NODE, ACCEPT_HANDSHAKE, CONFIG_VERDICT),
+    # The zenoh-c ABI's cases (docs/design/tokio-engine-exit.md, 3.6). The client, small, scout and
+    # peer budgets are each case's build host reading at `9026cc8cb8` (2026-12-10) and 176, to the
+    # hundred: 176 the most a hosted run was read above a build host at one commit (the client at
+    # `6f3cf01b2a`), and no margin else. A build names its engine's base (`os-host`), since one
+    # without it is refused (`src/lib.rs`).
+    Case("capic-client", "wz-capi-c", "libwz_capi_c.so", "os-host", 1_507_400,
+         forbid=(COOP_LISTEN, COOP_ROUTER, ADVANCED, CONFIG_VERDICT, *COOP_REMOVED),
+         # It links `std`, so it is the control of the standard library's runtime and of the
+         # allocator's abort, which every pico case forbids or leaves out, and it announces
+         # zenoh's derivation of the initial sequence number and calls the runtime's `log` facade.
+         require=(COOP_ENGINE, KECCAK, LOG_FACADE, STD_RUNTIME, HEAP_ABORT),
+         note="the client of the C ABI"),
+    Case("capic-client-small", "wz-capi-c", "libwz_capi_c.so", "os-host", 1_376_600,
+         forbid=(COOP_LISTEN, COOP_ROUTER, ADVANCED, CONFIG_VERDICT, *COOP_REMOVED),
+         require=(COOP_ENGINE,),
          profile="capi-small",
-         note="the capic-client build with panics aborting: 1,797,992 measured against "
-              "capic-client's 2,172,515 (-17.2%). 1,839,572 on hosted CI on 2026-10-27 (head "
-              "`f4bdeaee5`), over the earlier budget of 1,834,000 by 5,572. 1,875,160 on hosted "
-              "CI (run 40482567212, head `36f037a6b`) and 1,874,448 on pc2: +35,588 over "
-              "`f4bdeaee5` while no pico lane moved, so it is the C ABI's own growth in "
-              "between (the accept bounds, `dc42cd9a7`, and the lifecycle verbs served on the "
-              "fixed node, `c0e98be2d` to `bcb8c1c57`) and not a build that changed. "
-              "1,921,843 on hosted CI at `23c300730` (571 exports against 570), +46,683 in the "
-              "step that added the door that answers what a configuration asks of the "
-              "operating system (`wz_capi_c_config_device_requires`, `0a85b8692`: the plan "
-              "`z_open` runs and the requirement derived from it, linked into a client "
-              "build); 1,923,539 at `bbd53d1ea` and 1,923,619 on hosted CI at `e6d953fc2`. "
-              "The attribution is from the hosted readings of those heads, not a symbol diff. "
-              "The budget follows the hosted reading and 3,500 of margin. "
-              "1,938,355 measured on a local checkout at `d8995bc4f1` (the gateway/south key "
-              "honoured on a peer and a router hat: +13,606 over its parent's 1,924,749, the "
-              "config reader a client links), and 1,939,048 with the receive of a reply on "
-              "arrival (`dd83d5f01`) and the forwarders' route record behind it (+693). The "
-              "budget is that reading and 3,500, rounded up to the hundred. Whether to shrink the "
-              "reader instead of accepting the growth was not put to the owner of `d8995bc4f1`, "
-              "whom no session could name: the budget moves so that the gate says something "
-              "else, and the question stays open. 1,954,049 measured locally with the QoS "
-              "overwrite of `qos/network` (the interceptor, the reader of the key and the "
-              "rewrite the session applies): +11,880 over the 1,942,169 the parent measured. "
-              "The budget is that reading and 3,500, rounded up to the hundred. 1,959,369 "
-              "with the mutual-TLS and server-name keys of the tls link read and the quic "
-              "link taking them (+5,320): 1,962,900 with the margin. 1,965,443 measured "
-              "locally on 2026-10-30 (+6,074 since, 2,543 of it past that margin): the "
-              "`region_name` key a client reads and announces in its Init, and the partition "
-              "of `gateway/south` the plan now carries to the stance, which the node "
-              "applies and a client only holds. The budget is that reading and 3,500, "
-              "rounded up to the hundred: 1,969,000. 1,970,277 measured locally on the head "
-              "of the round that ends the queries pending on a face with it (1,277 over): "
-              "the head under it was not measured here, so what is that round's and what the "
-              "earlier rounds' is not separated, and the budget is that reading and 3,500, "
-              "rounded up to the hundred. 1,979,119 measured on a build machine (hkl002) on "
-              "2026-11-04 at `b01d6bc9dd` (819 over 1,978,300, +4,340 over the hosted reading "
-              "of 1,974,779 the budget was set from): the session handle of the C ABI, which "
-              "holds the registry of faces or a node and which every operation of this ABI "
-              "reads through, is in every build that holds a session, and is the likely "
-              "growth; it was not bisected, and a symbol diff would be needed to say so. The "
-              "budget is that reading and 3,500, rounded up to the hundred."),
-    # 2026-11-21 -- step 4b rounds 2 to 4, as pico-client's note of this day says: +20,209 on
-    # one machine.
-    # 2026-11-23 -- one session drive, dial and open for every caller, as pico-client's note of
-    # this day says: +13,988 on one machine; the budget moves by it and keeps its headroom.
-    # Its scout selects neither engine, so the case names the tokio one it was measured on.
-    Case("capic-scout", "wz-capi-c", "libwz_capi_c.so", "engine-tokio,scout", 3_309_288,
-         forbid=(ACCEPT, RESPONDER, GOSSIP, CLOCK, ADVANCED, MULTICAST, ROUTER_NODE),
-         require=(SCOUTING, UDP)),
-    # 2026-11-21 -- step 4b rounds 2 to 4, as pico-client's note of this day says: +20,448 on
-    # one machine.
-    # 2026-11-23 -- one session drive, dial and open for every caller, as pico-client's note of
-    # this day says: -23,996 on one machine; the budget moves by it and keeps its headroom.
-    # Its peer selects neither engine, so the case names the tokio one it was measured on.
-    Case("capic-peer", "wz-capi-c", "libwz_capi_c.so", "engine-tokio,peer", 4_061_504,
-         forbid=(GOSSIP, CLOCK, ADVANCED, MULTICAST, ROUTER_NODE),
-         require=(ACCEPT, RESPONDER, SCOUTING, UDP)),
+         note="the capic-client build with panics aborting"),
+    Case("capic-scout", "wz-capi-c", "libwz_capi_c.so", "os-host,scout", 1_575_500,
+         forbid=(COOP_LISTEN, COOP_ROUTER, ADVANCED, *COOP_REMOVED),
+         require=(COOP_ENGINE, COOP_SCOUT),
+         note="the scouting client of the C ABI"),
+    Case("capic-peer", "wz-capi-c", "libwz_capi_c.so", "os-host,peer", 1_730_300,
+         forbid=(COOP_ROUTER, ADVANCED, GOSSIP_CORE, COOP_GROUP, *COOP_REMOVED),
+         require=(COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, UDP),
+         note="the peer of the C ABI"),
     # The C ABI as a node (`router-node`, which implies `peer` and the query and liveliness
-    # planes): the router data plane behind a session handle, which no build without the feature
-    # links (the forbid of the cases above and of capic-default). 5,735,886 text and 743 exports
-    # measured on a build machine (hkl002) on 2026-11-04 at `b01d6bc9dd`, the first reading of
-    # it: against capic-peer's 3,425,868 and 591, the node, the query and liveliness planes the
-    # feature implies, and their doors. The budget is that reading and 3,500, rounded up to the
-    # hundred. The first build of this case did not compile: the node used the interceptors'
-    # `install_on` and the gossip policy's autoconnect fields without their features.
-    # 2026-11-05 -- 5,795,873 text and 743 exports on a build machine (hkl002) at `0c7298a48d`,
-    # 56,473 over the budget and 59,987 over its first reading (5,735,886, 2026-11-04). The growth
-    # was NOT split: the build at the one commit between the two SCE pin moves of the day and the
-    # node's engine (`900984dbf2`) does not compile (`session_state` is unused in this feature
-    # set there; `b67b3440cf` made it conditional), so no reading stands between them, and
-    # `capic-default`'s note shows what the pin moves alone put into a build that links the
-    # generated codec. What the node added since the first reading: the engine port
-    # (`SessionEngine` for the node, `PeriodicJob`), the face source of the listings and listeners,
-    # the shared-memory provider and the clock a node holds, and the doors read through the
-    # session handle. Chosen growth, so the budget is that reading and 3,500, to the hundred.
-    # The same day, 29,492 more on the same machine from `0c7298a48d` to `6dc6c68d9c` (5,825,365),
-    # which `capic-default` grew by the same amount (29,412) over the same commits: the only commit
-    # of them that changes code is `2274c65e57` (a record read in the lent form at the heap's
-    # capacity, another session's), so the growth is its, by that and not by a reading at that
-    # commit. The budget is the reading of `6dc6c68d9c` and 3,500, to the hundred.
-    # 2026-11-06, later -- hosted run 42161910521 (`b65f96aff6`) read 5,894,781, 86,681 over, and
-    # `capic-default` 86,141 over, while `capic-default-lean`, which has no node, stayed inside:
-    # the growth is the node's. The commits between the last budget and that run that change
-    # this crate's dependencies are the router session's, the persistent hash map the tables'
-    # stores are held in (`446ee33ef7`, `2788076e9a`) and the declaration log (`fe6f3ac205`);
-    # the keyexpr index of the faces' subscriptions (`51279e5529`) came after it. At
-    # `a7331c59ea` on pc3: 5,961,373 here and 11,048,057 for `capic-default` (the lean case
-    # 9,543,617, unchanged). Chosen growth, the tables' sharing is the owner's decision of
-    # 2026-11-05; the budget is that reading, 3,600 for the hosted lane and 3,500, to the
-    # hundred.
-    # 2026-11-07 -- 5,988,284 on pc3 at `a250c2ff26`, 26,911 over the reading above. SPLIT by
-    # reading on pc3 at the commits between: `5de08a3373` (where the next commits branched)
-    # 5,961,373, +0; the client store of the broker hat's subscriptions, queryables and tokens,
-    # the gated token reconciliation and the persistent map of the advertised tokens on it
-    # (`9fc9f7106e`) 5,988,113, +26,740; the peers' commits to `9bf10ad6e8` alone 5,961,544,
-    # +171 and one export (the conformance digest). The two add up to the reading after the
-    # rebase. Chosen growth (`docs/router-table-snapshots.md` section 6.5); the budget is that
-    # reading, 3,600 and 3,500, to the hundred.
-    # 2026-11-07, later -- 6,002,476 on pc3 on the face table's branch rebased on `e18b0b27e2`,
-    # 14,192 over the reading above. SPLIT on pc3: `e18b0b27e2` alone 5,993,040, +4,756, the
-    # peers' commits (`capic-default-lean`'s note of this day splits the same commits); the
-    # router's faces held by id and by tier, a persistent map and a set per tier (the commit
-    # "Hold the router's faces by id and by tier"), +9,436. Chosen growth
-    # (`docs/router-table-snapshots.md` section 6.6); the budget is that reading, 3,600 and
-    # 3,500, to the hundred.
-    # 2026-11-15 -- the loops' heartbeats and their watcher (`pico-peer`'s note of this day), and
-    # the router's probe of its tables' lock: 6,048,928 -> 6,075,734 on pc2 (+26,806). Chosen;
-    # the hosted reading at `c42ab17ced` (6,052,832) and that growth, 6,079,638, and 3,500, to
-    # the hundred.
-    # 2026-11-15, later -- a fragment chain is sent off the router's threads, where it waited for
-    # room with the tables held; the send queue's wait is parking_lot's condition variable. The
-    # symbol diff on pc2 against `eb14784d20` (6,075,734 -> 6,082,094): `send_chain_off_thread`
-    # and its blocking task about +5,700, the condition variable about +2,500, the std mutex and
-    # condition variable paths that left about -2,800. Chosen; that reading, the 3,904 the hosted
-    # lane read over pc2 at `c42ab17ced`, and 3,500, to the hundred.
-    # 2026-11-17 -- the 8e integration read 6,202,708 on pc5, 36,408 over. TAKEN APART on pc5
-    # against `0a230c587c` built there (6,288,528; `nm -C -S`, text symbols): the face loop
-    # compiled once gave back 112,939 in `accept_loop`; the daemon reading of a config file linked
-    # 25,416 into every build that reads a document, because recording a replaced value cloned and
-    # compared the whole configuration and so pulled in the equality of every section. Each
-    # override now answers for the one value it writes, and that build reads 6,167,768. What
-    # stays is chosen: the config reader's new keys +3,618 (`read_over`), the C ABI's drive
-    # +4,365, router forwarding's per-key stats filters +2,780, the receive pool sized by the
-    # negotiated batch +1,162. pc5 reads the MCU images byte for byte as pc2 does, so the
-    # reading stands for pc2's; that reading, the 1,012 of the 2026-11-16 note, and 3,500, to the
-    # hundred.
-    # 2026-11-18 -- 6,189,972 on hosted run 44032688827 (`d8f187dddc`), 18,148 over its reading
-    # at `65ec9acd16`. The symbol diff of the two trees (one host, +17,016): a publisher asks for
-    # its subscribers at its declaration under its `aggregation/publishers` aggregate, as
-    # upstream's does (`7340af9967`): `SharedSession::declare_write_filter` +6,016,
-    # `undeclare_write_filter` +3,832, the BTree of the filter's Interest holds (+2,066, +1,921 and
-    # its rebalancing +2,455), `FilterAsk::hold` +348, `z_declare_publisher` +351. Chosen, and
-    # with it the egress-policy answer of pico-client's note of this day (+284 on pc2): that
-    # reading and that growth, and 3,500, to the hundred.
-    # 2026-11-19 -- step 3b (pico-client's note of this day): +31,620 on pc2; by symbol the same
-    # publish legs and `publish_declared_all` +3,980; the udp writer's pacing is now chosen by
-    # the snapshot (`ByPolicy` replaces `Unpaced`, the same size), and the unicast send moved
-    # into the dispatch (-4,715 / +1,379).
-    # 2026-11-20 -- step 4b round 2a, as pico-client's note of this day says: +1,680 on pc2
-    # (+810 of symbols, the same parts as pico-default's).
-    # 2026-11-20 -- step 4b round 2b, as pico-client's note of this day says: +2,900 on pc2
-    # (+1,471 of text symbols on one machine, pico-default's parts and the local face's).
-    # 2026-11-20 -- the hosted reading again, as pico-client's note of this day says: 6,331,248
-    # at `cd240d4b4` and +30,148 since.
-    # 2026-11-21 -- step 4b rounds 2 to 4, as pico-client's note of this day says: +20,420 on
-    # one machine.
-    # 2026-11-23 -- one session drive, dial and open for every caller, as pico-client's note of
-    # this day says: -49,636 on one machine; the budget moves by it and keeps its headroom.
-    # 2026-11-23, later -- the no-heap integration of this day read 6,404,412 in Layer C1cs on a
-    # build machine, 3,132 over: the cooperative engine's lent tables in place of heap ones, the
-    # receive lane on a queue of the SCE document, the send gate's atomics and the dial of the
-    # tcp and tls links begun without waiting. Not taken apart by symbol. Chosen with those
-    # changes; the budget is that reading.
-    Case("capic-router-node", "wz-capi-c", "libwz_capi_c.so", "engine-tokio,router-node", 6_404_412,
-         # 2026-11-22, alias -- an aliased Put fanned out to clients is encoded once and its key re-
-         # written per face in place (`LeafPush`, `docs/router-fanout-cost.md` row 6): 6,449,020 on
-         # the fleet (+1,432 over the budget, router builds only; the pico and MCU cases held at main's).
-         # 2026-11-22, latest -- the router stops writing a face's frames on the routing thread
-         # and routes a frame's Puts under one table read, lending the key and the literal Put, with
-         # a route kept per face alias (`docs/router-fanout-cost.md` rows 1 and 4): 6,437,908 at
-         # main `85330b9e0` -> 6,445,692 on hkl002 (+7,784). By symbol: the alias route table
-         # (`AliasRoutes` keep +1,181, get +482, its hashbrown rehash +1,570, Arc and drop glue
-         # +731), `deliver_to_client_subscribers` +755, `register` +302, `client_leg_for` +296,
-         # `client_carrier` +212; the writer queue's inline write paths shrank (-345). Chosen: the
-         # forward of one literal Put to one client fell from 7 allocations and 233 B to 3 and 139.
-         # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
-         # 6,407,956 hosted, +20,566 on one machine.
-         # 2026-11-22, later -- a fan-out to the client faces encodes its carrier once and frames
-         # those bytes on every face (`docs/router-fanout-cost.md`): 6,425,764 at main `087427170`
-         # -> 6,433,468 on hkl002 (+7,704). By symbol: `EncodedPush::of` +3,898 (the Push encoder
-         # inlined into it), `deliver_to_client_subscribers` +1,638, the `ExtEntryWire` and
-         # `TimestampWire` `write_source` instances +573 and +400, `credited_send` +547,
-         # `SharedCarrier`'s drop +173, the `OnceCell` init +116, `egress_through` -556 and
-         # -700, `LiteralPush`'s drop -114. Chosen: a forward to sixteen subscribers allocates 22
-         # times and 893 B, where it allocated 85 times and 7,262 B
-         # (`crates/wz-runtime-tokio/tests/router_hot_path_cost.rs`); the budget moves by that
-         # growth and keeps its headroom.
-         # What the declaration says the capability implies (`deploy/wz-config.toml`): the peer
-         # role and the scouting and UDP link under it, and the multicast transport.
-         require=(ROUTER_NODE, ACCEPT, RESPONDER, SCOUTING, UDP, MULTICAST),
+    # planes): the session itself routes between its faces (docs/design/t5-router-on-coop.md). Its
+    # budget, and the two defaults' below, are the sizes the engine it replaced was held to, as
+    # ceilings and not readings: the first reading of each sets the budget it grows from.
+    Case("capic-router-node", "wz-capi-c", "libwz_capi_c.so", "os-host,router-node", 6_404_412,
+         forbid=(*COOP_REMOVED,),
+         require=(COOP_ENGINE, COOP_ROUTER, COOP_LISTEN, COOP_SCOUT, UDP, COOP_GROUP),
          note="router-node: the C ABI that opens a router, and a peer or client that keeps its "
-              "south apart, as the router data plane"),
-    # The same capability on the cooperative engine (docs/design/t5-router-on-coop.md, R8d): the
-    # session itself routes between its faces, the twin that stands beside capic-router-node in the
-    # router's swap (`deploy/engine_swap_perf.json`) until the swap's cells move the default. Not
-    # read yet: its budget is capic-router-node's, as a ceiling and not a reading, since the node
-    # on the cooperative engine is to replace the tokio engine's and must not be larger than it.
-    # The first reading sets the budget it grows from.
-    Case("capic-router-node-coop", "wz-capi-c", "libwz_capi_c.so", "os-host,router-node",
-         6_404_412,
-         forbid=(TOKIO_ENGINE, ROUTER_NODE, *COOP_REMOVED),
-         require=(COOP_ENGINE, COOP_ROUTER),
-         note="router-node on the cooperative engine: the C ABI that opens a router as a session "
-              "of the engine its program steps, its budget capic-router-node's until read"),
+              "south apart"),
     # The crate's default: zenoh-c's own default build and nothing beyond it (owner, 2026-12-07;
-    # `wz_config.default_build_findings` holds the manifest to it), on the tokio engine.
+    # `wz_config.default_build_findings` holds the manifest to it).
     Case("capic-default", "wz-capi-c", "libwz_capi_c.so", None,
-         # 2026-12-08 -- set from its first reading at `79fcd320b2` (GNU ld 2.42), 10,469,152,
-         # by `budget_for`; hosted run of `e940ec1b2a` read 10,463,780.
          10_678_600,
          # No extension of wz's is on: no door that judges a configuration (`config-verdict`), and
          # no advanced plane, which zenoh-c's own default build leaves off, so neither side's arms
          # of its rules nor the subscriber's job from its declaration is linked.
-         forbid=(PICO_ADV_ARMS, ADVANCED, ZENOH_ADV_ARMS, PERIODIC_AT_DECLARE, CONFIG_VERDICT),
-         require=(ROUTER_NODE, ACCEPT, RESPONDER, SCOUTING, GOSSIP, UDP, CLOCK, MULTICAST,
-                  ACCEPT_HANDSHAKE, COOKIE_MAC),
+         forbid=(PICO_ADV_ARMS, ADVANCED, ZENOH_ADV_ARMS, PERIODIC_AT_DECLARE, CONFIG_VERDICT,
+                 *COOP_REMOVED),
+         require=(COOP_ENGINE, COOP_ROUTER, COOP_LISTEN, COOP_SCOUT, GOSSIP_CORE, COOP_GROUP, UDP,
+                  CLOCK, ACCEPT_HANDSHAKE, COOKIE_MAC),
          # 714 exports: the config surface (`wz_capi_c_config_honoured_count`,
          # `wz_capi_c_config_honoured`, `wz_capi_c_config_disposition`) is behind the default-off
          # `config-surface` (a break), 717 before; the layout report (`wz_capi_c_layout`,
@@ -1919,292 +1689,34 @@ CASES: tuple[Case, ...] = (
     # The control of the extensions the crate's default carried until it became zenoh-c's own: the
     # advanced plane with the subscriber's one job from its declaration, the group, the end-to-end
     # sender and the doors that judge a configuration, over the default. Without it each `forbid`
-    # of those planes would be held to no symbol that exists. The dated notes below call the case
-    # `capic-default`, its id while the default was this build.
-    # 2026-11-03, the SCE pins -- 9,456,022 on hosted run 41589047498 and 9,458,478 on hkl001 at
-    # the head (the larger), the growth pico-client-coop's note of this day attributes; that and
-    # 3,500.
-    # 2026-11-05 -- 9,497,241 on hosted run 41884918361 (`82d5bf1e71`), 33,739 over its reading at
-    # `d20e5e2bd2`; on pc3 9,458,362 -> 9,492,273 from the crates of the two. The symbol diff:
-    # wz-capi-core's multicast faces from `5f69859f65` (pico-default's note: the group liveliness
-    # subscriber on the wire, `mcast_face_up`, `listen_on`, their maps), the drop-in's node doors
-    # of `436683e036` and the node series before it (`query::HeldRoute`, `PublisherHandle`,
-    # `QuerierHandle`, `bytes::install_external`, the accept loop's face set), and the runtime
-    # pool's shutdown; the open handoff that replaced an mpsc channel takes some of it back
-    # (`Sender::send` -3,239, `open_blocking` -1,546). Chosen growth, so the budget is the hosted
-    # reading and 3,500, to the hundred.
-    # 2026-11-05 -- 9,605,829 on a build machine (hkl002) at `0c7298a48d`, 111,772 over its
-    # reading at `c179611fc9` (9,494,057, the commit the budget above was set at, on the same
-    # machine). SPLIT by building the same case at the commits between, each on hkl002:
-    #   `814859ddf2`  9,544,741  (+50,684, before any commit of the node's operations: the SCE pin
-    #                 moved to `07cb8c5020`, the one-pass lent decode, with the census fixes)
-    #   `f532f5051f`  9,544,741  (+0, the node's timestamp and declared key)
-    #   `081395adab`  9,544,901  (+160, the node's peers, transports, links and listeners)
-    #   `685e6b1f89`  9,544,901  (+0)
-    #   `900984dbf2`  9,600,117  (+55,216, the SCE pin moved to `0907db47a2`, reserved Rust
-    #                 destinations: generated code, no commit of the node's)
-    #   `8ef208ab60`  9,600,117  (+0, the node's shared-memory provider)
-    #   `0c7298a48d`  9,605,829  (+5,712, from the node's advanced publisher and subscriber and its
-    #                 group, with the session refactors of the same hours, not split further)
-    # So 105,900 of the 111,772 are the two moves of the SCE pin, which the generated codec of every
-    # build that links it carries, and at most 5,872 are the node's operations, which live behind
-    # `router-node` and reach this build only through the session handle's second arm and the
-    # shared group rules. Chosen growth. The budget is the reading, 3,184 for the hosted run's
-    # difference from this machine at the previous budget (9,497,241 against 9,494,057), and
-    # 3,500, to the hundred.
-    # Then 29,412 more, 9,635,241 at `6dc6c68d9c` (the commits `0c7298a48d` to there are docs, tests
-    # and a build profile but for `2274c65e57`, a record read in the lent form at the heap's
-    # capacity, another session's: its growth, by that and not by a reading at that commit, and
-    # `capic-router-node` grew by the same 29,492). The budget is that reading, 3,184 and 3,500, to
-    # the hundred.
-    # 2026-11-05 -- `router-node` is on in the default (the owner's decision of that day: the
-    # default of this ABI is zenoh-c's preset, and zenoh-c opens a router in its default build), so
-    # this case holds the node and the forbid of its symbols is gone. The build without it is
-    # `capic-default-lean`, the same features but that one, whose budget is the one this case had
-    # before the node was linked in. Read on a build machine (hkl002) at `0f06557ed6` with the
-    # change: 10,921,145 text and 836 exports, against 9,635,241 and 836 for the lean case on the
-    # same tree, so the node is 1,285,904 bytes (13.3 percent) and adds no export of its own (the
-    # doors it reads through are the ABI's, in both). The budget is that reading, 3,184 for the
-    # hosted lane's difference from this machine and 3,500, to the hundred.
-    # 2026-11-06, later -- the node's growth `capic-router-node`'s note gives (86,141 over on
-    # hosted run 42161910521): 11,048,057 on pc3 at `a7331c59ea`, and the budget is that reading,
-    # 3,600 and 3,500, to the hundred.
-    # 2026-11-07 -- the router tables' growth `capic-router-node`'s note of this day splits:
-    # 11,074,936 on pc3 at `a250c2ff26`, of which 26,792 the client store and the tokens' changes
-    # and 87 the peers' commits (the lean case 9,543,776, inside); the budget is that reading,
-    # 3,600 and 3,500, to the hundred.
-    # 2026-11-07, later -- 11,097,952 on pc3 on the face table's branch rebased on `e18b0b27e2`,
-    # 23,016 over the reading above; `e18b0b27e2` alone read 11,089,160, 7,060 over the budget
-    # already. SPLIT on pc3: the peers' commits +14,224 (the same commits as
-    # `capic-default-lean`'s +14,156, split in its note), the face table +8,792
-    # (`capic-router-node`'s note of this day). Chosen growth; the budget is that reading, 3,600
-    # and 3,500, to the hundred.
-    # 2026-11-09, after that -- the table above is not chosen growth but a link-in. The envelope
-    # of every document asked at run time which revision it writes and which planes it declares
-    # by walking the whole document history, so the history (every key set and value family of
-    # every revision) was a run-time structure of each build that writes a document, though only
-    # the audit and the tests read it. The envelope now reads a table of the newest row of each
-    # document made when the library is compiled (`EMITTED` in `doc_revision.rs`), and the
-    # history left the image: `pc2` reads 10,843,648, which is 335,056 UNDER the reading before
-    # the growth (11,161,472) and 335,056 under the reading of `7e94c0a7fd`'s window taken apart
-    # above. A gain taken, so the budget comes back down: the reading, the +1,012 offset over
-    # `pc2` and 3,500, to the hundred.
-    # 2026-11-10 -- hosted run 42628697148 (`80a88aae4e`) read 10,859,740 (11,540 over) and the
-    # next (`e0461bff3f`) 10,859,888. SPLIT on `pc2`: `0265c3a66f` 10,846,072, `efe34452e1`
-    # 10,846,076, `80a88aae4e` 10,854,632, so the step is the value range round alone (+8,556,
-    # `.text` +7,872). TAKEN APART by `nm -S`: +7,808 in eleven names, every one the proto
-    # encoder's (`Encoder::message` +2,128, the nanopb option merge `Merged::merge` +2,059 and
-    # `Merged::set` +1,249, `proto_range::field_range` +582 and `value_range` +482, the rest the
-    # encoder's refusal and its phrase). The frame writer of `e2e-sender` encodes a payload by
-    # its `.proto`, and it now refuses a value the field's `int_size` cannot hold instead of
-    # writing what nanopb would truncate: the growth is that check, chosen. The hosted lane read
-    # 5,108 over `pc2` on the same commit, not the 1,012 above; the budget is the hosted reading
-    # of `e0461bff3f` and 3,500, to the hundred.
-    # 2026-11-15 -- the loops' heartbeats and their watcher (`pico-peer`'s note of this day):
-    # 10,856,404 -> 10,881,977 on pc2 (+25,573). Chosen; the hosted reading at `c42ab17ced`
-    # (10,861,512) and that growth, 10,887,085, and 3,500, to the hundred.
-    # 2026-11-15, later -- the chain sent off the router's threads and the send queue's condition
-    # variable, as `capic-router-node`'s note of this day takes apart: 10,881,977 -> 10,887,773 on
-    # pc2. Chosen; that reading, the 5,108 the hosted lane read over pc2 at `c42ab17ced`, and
-    # 3,500, to the hundred.
-    # 2026-11-17 -- the 8e integration, as `capic-router-node`'s note of this day takes apart:
-    # 11,210,541 on pc5 with the daemon reading's whole-configuration compare removed (11,239,389
-    # with it). Chosen; that reading, the 1,012 of the 2026-11-16 note, and 3,500, to the hundred.
-    # 2026-11-18 -- 11,214,893 hosted at `d8f187dddc` and +468 on pc2, the publisher's ask of
-    # `capic-router-node`'s note and the egress-policy answer of pico-client's, and 3,500.
-    # 2026-11-19 -- step 3b, as `capic-router-node`'s note of this day says: +29,940 on pc2.
-    # 2026-11-20 -- Rounds 4541 to this one (the program transport, the session policies, the
-    # shared key ids, end-to-end protection on the pico ABI and the application plane): on pc2
-    # 11,285,921 at `8593d2f86` -> 11,319,761 (+33,840). By symbol, the end-to-end sender's
-    # profile rules (`wz_app_frame::e2e_profile` read_rules/read_cell/read_derive and
-    # `e2e_frame::resolve`, +11,621; `e2e-sender` is on in this ABI's default build), the
-    # session link's held handshake answer, declaration-progress watch and per-link key forms
-    # (`SessionLinkActions`, +4,360, each a policy domain a host build leaves open), the open
-    # (`drive::open_blocking`, +2,231) and the zid derivation (+466); the `.proto` reader moved
-    # from `wz_capture` to `wz_app_frame` and nets to nothing (-323); the rest is their read-only
-    # data. Chosen; that reading and 3,500, to the hundred.
-    # 2026-11-20 -- step 4b round 2a, as pico-client's note of this day says: +1,028 on pc2.
-    # 2026-11-20 -- step 4b round 2b, as pico-client's note of this day says: +3,272 on pc2
-    # (+2,042 of text symbols on one machine, capic-router-node's parts).
-    # 2026-11-20 -- the hosted reading again, as pico-client's note of this day says:
-    # 11,398,161 at `cd240d4b4` and +32,660 since.
-    # 2026-11-21 -- step 4b rounds 2 to 4, as pico-client's note of this day says: +21,424 on
-    # one machine.
-    # 2026-11-22 -- the fan-out's shared carrier, as `capic-router-node`'s note of this day takes
-    # apart: 11,483,973 at main `087427170` -> 11,491,513 on hkl002 (+7,540). Chosen for the
-    # same reason; the budget moves by that growth and keeps its headroom.
-    # 2026-11-22, latest -- the router changes `capic-router-node`'s note of this day names:
-    # 11,495,937 at main `85330b9e0` -> 11,503,677 on hkl002 (+7,740). Main itself already read
-    # 297 over the earlier budget on that host; the budget keeps 4,127 over the new reading.
-    # 2026-11-22, after it -- the face loop made once on the heap for its node (one `Box::pin` of
-    # the loop's state machine and its drop): 11,495,965 at main `85330b9e0` -> 11,496,805 on one
-    # machine (+840), both trees built there; the budget moves by that growth and keeps the
-    # headroom the note above states.
-    # 2026-11-23 -- one session drive, dial and open for every caller, as pico-client's note of
-    # this day says: -262,136 on one machine (11,506,377 -> 11,244,241). The hosted run of main
-    # `634d1b7ba` read this case at 11,511,533, 2,889 over the budget; the budget is that reading less
-    # this change, and 3,500, to the hundred.
-    # 2026-11-27 -- hosted run 45798145950 read 11,348,893 at `72ce26dae` (95,993 over); a build
-    # host reads 11,332,677 on main `f5a045229` with S6 steps 3 to 5. Taken apart by symbol against
-    # `9eeb13832`, the commit that set the budget (11,247,697 there): wz-capi-core +76,869 (the
-    # faces' fan and undo, `fan_query`, `fan_undo::record`, the publish loops), wz-capi-c +35,161
-    # (the config ACL verdict door's document reader +30,142, the advanced subscriber's state
-    # +8,977), wz-runtime-tokio +30,863 and wz-session-core +22,440 (the direct delivery's
-    # dispatch and the reply stage moved out of the observer, the group send stage), and the
-    # proto schema's move from wz-app-frame to wz-app-schema -57,219 net. Chosen growth; the
-    # budget is that reading and 3,500, to the hundred.
+    # of those planes would be held to no symbol that exists.
     Case("capic-default-ext", "wz-capi-c", "libwz_capi_c.so",
          "default,advanced,advanced-periodic-at-declare,group,e2e-sender,config-verdict",
          11_336_200,
          # zenoh's arms of the advanced rules and none of zenoh-pico's: the door hands zenoh's.
          # The subscriber's one job from its declaration, which this build hands.
-         forbid=(PICO_ADV_ARMS,),
-         require=(ROUTER_NODE, ACCEPT, RESPONDER, SCOUTING, GOSSIP, UDP, CLOCK, ADVANCED,
-                  MULTICAST, ACCEPT_HANDSHAKE, COOKIE_MAC, CONFIG_VERDICT, ZENOH_ADV_ARMS,
+         forbid=(PICO_ADV_ARMS, *COOP_REMOVED),
+         require=(COOP_ENGINE, COOP_ROUTER, COOP_LISTEN, COOP_SCOUT, GOSSIP_CORE, COOP_GROUP, UDP,
+                  CLOCK, ADVANCED, ACCEPT_HANDSHAKE, COOKIE_MAC, CONFIG_VERDICT, ZENOH_ADV_ARMS,
                   PERIODIC_AT_DECLARE),
          exports=833,
-         note="833 exports with the config surface's three doors behind the default-off "
-              "`config-surface`, 836 before. "
-              "836 exports with the layout report's two doors behind the default-off "
-              "`layout-doors` (fbd05d14a4), 838 before. "
-              "838 exports with the door that answers what a config's access control decides "
-              "(`wz_capi_c_config_acl_verdicts`, c87d823ca, `config-verdict` with `interceptors`), "
-              "837 before. 837 with the conformance digest's door (`wz_capi_c_conformance_digest`, "
-              "decision C15), 836 before. "
-              "zenoh-c's default links and pubkey auth (rustls on ring, quinn, tungstenite, "
-              "rsa): 8,866,359 measured, up from about 5.1 MB without them; 9,029,823 with "
-              "the multicast transport (open-debt item 913). 9,214,622 and 836 exports on "
-              "hosted CI on 2026-10-27 (head `e6d953fc2`), 4,622 over the earlier budget with "
-              "the door `wz_capi_c_config_device_requires` (the pin's revision 7). 9,246,262 "
-              "measured locally with the QoS overwrite, and 9,306,189 with the router node "
-              "carrying an authentication and the quic link taking the mutual-TLS and "
-              "server-name keys of the tls link (+59,927, nearly all of it in the peer and "
-              "router roles: the client builds moved by about 5,300). The accept loop is "
-              "instantiated for the router forwarder, which handed it no authentication "
-              "before and so had none of that code to carry. 9,316,459 measured locally on "
-              "2026-10-30 (+10,270 since): the band and class a link negotiated, and the "
-              "multihop gossip key, which the graph's ingest, reflood and link-added delta "
-              "read, the gossip core renders as text, and the engine port lists for a node's "
-              "admin space. 9,327,578 measured locally on 2026-10-30 (+11,119 since): the "
-              "router node's multicast group and the peer as a node, which carries the "
-              "peer hat, the autoconnect intents, the whole sample and query a hosted "
-              "subscriber or queryable is shown, and the shared memory of the node's "
-              "session. 9,331,648 measured locally on 2026-10-30 (+4,070 since): the "
-              "region_name key, whose reader, name check and offer link the region "
-              "extension's emit into every build that holds a session. The growth is the "
-              "features', chosen. The budget is that reading and 3,500, rounded up to the "
-              "hundred. 9,336,873 measured locally on the head of the round that ends the "
-              "queries pending on a face with it (1,673 over 9,335,200), the growth "
-              "capic-client-small's note states: the budget is that reading and 3,500, "
-              "rounded up to the hundred. The local readings above run about 80,000 under "
-              "the hosted ones: hosted CI read 9,416,742 at `017e3c711`, whose local reading "
-              "was 9,331,648, and a build machine reads the hosted figure within a thousand "
-              "bytes. 9,420,262 on a build machine on the tree of round 3939: the budget is "
-              "that reading and 3,500, to the hundred. Hosted CI read 9,470,386 at `7f04bea6a7` "
-              "(8,386 over 9,462,000) and 9,463,502 at `d46109c70a` (1,502 over); the lean "
-              "get (`5893b87a10`) lies between the two and the fall of 6,884 was not bisected "
-              "to it. The growth that remains over the earlier budget is not attributed to "
-              "one commit: the budget moves to the hosted reading of `d46109c70a` and 3,500, "
-              "rounded up to the hundred"),
+         note="the default with every plane of wz's and of zenoh-c's beyond it that the cases above "
+              "leave out"),
     # `capic-default-ext`'s build with `router-node` and the subscriber's job from its declaration
     # left out: what a build that says so (a client, a small peer, `CONFIG_WZ_CAP_ROUTER_NODE=n`)
     # pays, kept graded so that the node being on in the default does not make the build without
-    # it free to grow. Its features are written out and read as cargo resolves them. Its first
-    # reading is the budget `capic-default` had at 6dc6c68d9c, while that id named the build with
-    # these extensions.
-    # 2026-11-07 -- 9,557,932 on pc3 at `e18b0b27e2`, 9,632 over the budget and 14,156 over the
-    # reading `capic-default`'s note of this day gives (9,543,776). SPLIT by reading on pc3 at the
-    # commits between: `b65c1bbdf`, `0f68d04ea7` and `9655f33d54` each 9,543,776, +0; the bound
-    # on the size of a query a node runs (`0d8b5d8242`) 9,551,516, +7,740; the paced fragments of
-    # a UDP link (`a584247f7e`) 9,556,256, +4,740; the commits after it to `e18b0b27e2` +1,676.
-    # The face table does not reach this build (its reading on the branch is the same). Chosen
-    # growth; the budget is that reading, 3,600 and 3,500, to the hundred.
-    # 2026-11-09 -- hosted run 42505060630 read 9,602,204 (11,604 over); `capic-default`'s note of
-    # this day gives the cause and the cure, which reach this build the same way: `pc2` reads
-    # 9,266,124 now, 335,056 UNDER the reading before the growth. The budget is that reading, the
-    # 1,100 this image reads over `pc2` on the hosted lane (9,602,204 against 9,601,116) and
-    # 3,500, to the hundred.
-    # 2026-11-10 -- hosted run 42638072176 (`e0461bff3f`) read 9,282,528 (11,728 over); the step
-    # is the proto encoder's range check `capic-default`'s note of this day takes apart, which
-    # reaches this build by the same `e2e-sender` frame writer. Chosen; the budget is that
-    # reading and 3,500, to the hundred.
-    # 2026-11-15 -- the loops' heartbeats and their watcher (`pico-peer`'s note of this day):
-    # 9,278,968 -> 9,302,557 on pc2 (+23,589). Chosen; the hosted reading at `c42ab17ced`
-    # (9,284,152) and that growth, 9,307,741, and 3,500, to the hundred.
-    # 2026-11-19 -- step 3b, as `capic-router-node`'s note of this day says: +29,164 on pc2.
-    # 2026-11-20 -- Rounds 4541 to this one, as `capic-default`'s note of this day takes apart:
-    # 9,531,881 -> 9,566,045 on pc2 (+34,164). Chosen; that reading and 3,500, to the hundred.
-    # 2026-11-21 -- step 4b rounds 2 to 4, as pico-client's note of this day says: +21,732 on
-    # one machine.
-    # 2026-11-23 -- one session drive, dial and open for every caller, as pico-client's note of
-    # this day says: -244,452 on one machine; the budget moves by it and keeps its headroom.
+    # it free to grow. Its features are written out and read as cargo resolves them. Its budget is
+    # what its build host reading of 2026-12-06 sets, 5,936,993 (`budget_for`).
     Case("capic-default-lean", "wz-capi-c", "libwz_capi_c.so",
-         "engine-tokio,link-udp,timestamping,peer,scout,query,queryable,liveliness,liveliness-get,advanced,"
-         "group,gossip,transport_tls,transport_quic,transport_quic_datagram,transport_ws,"
-         "transport_unixsock-stream,transport_multilink,auth_pubkey,e2e-sender,config-verdict,"
-         "transport_compression,auth_usrpwd,interceptors,multicast-transport",
-         # 2026-11-18 -- 9,488,445 hosted at `d8f187dddc` (2,545 over) and +896 on pc2: the
-         # publisher's ask of `capic-router-node`'s note and the egress-policy answer of
-         # pico-client's, chosen; that reading and that growth, and 3,500, to the hundred.
-         # 2026-11-20 -- step 4b round 2a, as pico-client's note of this day says: +516 on pc2.
-         # 2026-11-20 -- step 4b round 2b, as pico-client's note of this day says: +1,796 on pc2.
-         # 2026-11-20 -- the hosted reading again, as pico-client's note of this day says:
-         # 9,618,897 at `cd240d4b4` and +30,560 since.
-         # 2026-11-21 -- the gates' batch over main 8d9b0e530: +1,372 on one host, every moved symbol a
-         # renamed monomorph of equal size but +497 (std's thread packet drop); the build host reads this
-         # case about 1 percent over that host, which put main at its budget and this batch 3,469 over.
-         # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
-         # 9,691,657 hosted, +3,561 on one machine.
-         # 2026-11-27 -- hosted run 45798145950 read 9,530,941 at `72ce26dae` (76,593 over); a
-         # build host reads 9,509,921 on main `f5a045229` with S6 steps 3 to 5. The growth is
-         # capic-default's of this day less the router node's share. Chosen; that reading and
-         # 3,500, to the hundred.
-         9_513_500,
-         forbid=(ROUTER_NODE,),
-         require=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, UDP, CLOCK, ADVANCED, MULTICAST),
-         note="the default of the C ABI without the router node"),
-    # The cooperative twins of the zenoh-c ABI's cases without the router node
-    # (docs/design/tokio-engine-exit.md, 3.6): each the same capabilities on `os-host`, beside its
-    # partner in the client and peer swap (`deploy/engine_swap_perf.json`) until the swap's cells
-    # move the default. Each budget is what its first reading sets (`budget_for`), read on one
-    # build host on 2026-12-06: capic-client-coop 1,422,561, capic-client-small-coop 1,297,430,
-    # capic-scout-coop 1,477,889, capic-peer-coop 1,646,023 and capic-default-lean-coop 5,936,993.
-    # 2026-12-10 -- the client, small, scout and peer budgets are each case's build host reading
-    # at `9026cc8cb8` and 176, to the hundred: 176 the most a hosted run was read above a build
-    # host at one commit (capic-client-coop at `6f3cf01b2a`), and no margin else. Read by symbol
-    # and section from `3cd93e51f1`: +40.2K of code (the send ring and paced batch, the fragment
-    # receive in place, blocked sends by generation, stream socket and endpoint options, the
-    # link's interface list, the config doors) with +29K of unwind, relocation and constant data
-    # in proportion; +21.6K after `e714d4b6f1`, 9.6K of it the log door's std output. The config
-    # doors behind `config-surface` and the log door's output without std took 13K back.
-    # capic-default-lean-coop keeps its budget until a hosted reading sets it, its host gap unread.
-    Case("capic-client-coop", "wz-capi-c", "libwz_capi_c.so", "os-host", 1_507_400,
-         forbid=(TOKIO_ENGINE, ROUTER_NODE, COOP_LISTEN, ADVANCED, CONFIG_VERDICT, *COOP_REMOVED),
-         require=(COOP_ENGINE,),
-         note="the client of the C ABI on the cooperative engine"),
-    Case("capic-client-small-coop", "wz-capi-c", "libwz_capi_c.so", "os-host", 1_376_600,
-         forbid=(TOKIO_ENGINE, ROUTER_NODE, COOP_LISTEN, ADVANCED, CONFIG_VERDICT, *COOP_REMOVED),
-         require=(COOP_ENGINE,),
-         profile="capi-small",
-         note="the capic-client-small build on the cooperative engine"),
-    Case("capic-scout-coop", "wz-capi-c", "libwz_capi_c.so", "os-host,scout", 1_575_500,
-         forbid=(TOKIO_ENGINE, ROUTER_NODE, COOP_LISTEN, ADVANCED, *COOP_REMOVED),
-         require=(COOP_ENGINE, COOP_SCOUT),
-         note="the scouting client of the C ABI on the cooperative engine"),
-    Case("capic-peer-coop", "wz-capi-c", "libwz_capi_c.so", "os-host,peer", 1_730_300,
-         forbid=(TOKIO_ENGINE, ROUTER_NODE, ADVANCED, GOSSIP_CORE, COOP_GROUP, *COOP_REMOVED),
-         require=(COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, UDP),
-         note="the peer of the C ABI on the cooperative engine"),
-    Case("capic-default-lean-coop", "wz-capi-c", "libwz_capi_c.so",
          "os-host,link-udp,timestamping,peer,scout,query,queryable,liveliness,liveliness-get,advanced,"
          "group,gossip,transport_tls,transport_quic,transport_quic_datagram,transport_ws,"
          "transport_unixsock-stream,transport_multilink,auth_pubkey,e2e-sender,config-verdict,"
          "transport_compression,auth_usrpwd,interceptors,multicast-transport",
          6_055_800,
-         forbid=(TOKIO_ENGINE, ROUTER_NODE, COOP_ROUTER, *COOP_REMOVED),
+         forbid=(COOP_ROUTER, *COOP_REMOVED),
          require=(COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, GOSSIP_CORE, COOP_GROUP, UDP, CLOCK,
                   ADVANCED),
-         note="the default of the C ABI without the router node on the cooperative engine"),
+         note="the default of the C ABI without the router node"),
 )
 
 
@@ -2270,7 +1782,7 @@ def core_statement(case: Case | StatementCase, features: set[str]) -> dict[str, 
     """What the session core's build script states to the ABI crate that links it, which that
     crate's conformance statement reads beside its own features: that the core was built for a
     zenoh preset (`wz_config.ZENOH_LIMITS_STATED_BY`), where one of the case's features turns the
-    core's `limits-zenoh` on (the zenoh-c ABI's cooperative engine). Cargo hands the build script
+    core's `limits-zenoh` on (the zenoh-c ABI's base). Cargo hands the build script
     that statement, not the environment a case is built under, so it is no limit of
     `case_limits`."""
     zenoh = {f"{wz_config.SESSION_CORE}{sep}/{wz_config.ZENOH_LIMITS_FEATURE}" for sep in ("", "?")}
@@ -4069,15 +3581,17 @@ def cmd_selftest() -> int:
             bad += 1
             print(f"  capability-cost selftest FAIL: {name}", file=sys.stderr)
 
-    case = Case("t", "p", "l", "", 1000, forbid=(ACCEPT,), require=(UDP,), exports=3)
-    clean = Measured(text=900, symbols=["wz::udp_pipeline::wire", "wz::other"], exports=3)
+    case = Case("t", "p", "l", "", 1000, forbid=(COOP_LISTEN,), require=(UDP,),
+                exports=3)
+    clean = Measured(text=900, symbols=["wz_runtime_coop::udp_link::DatagramFlow::wire", "wz::other"], exports=3)
     expect("a build inside every bound passes", grade(case, clean) == [])
     expect("a size over budget is a finding",
            len(grade(case, Measured(1001, clean.symbols, 3))) == 1)
     expect("a size AT the budget passes", grade(case, Measured(1000, clean.symbols, 3)) == [])
-    leaked = Measured(900, clean.symbols + ["wz::accept_loop::accept_any"], 3)
-    expect("a DialIntent a scouting build keeps is not the accept loop",
-           grade(case, Measured(900, clean.symbols + ["wz::accept_loop::DialIntent"], 3)) == [])
+    leaked = Measured(900, clean.symbols + ["wz_runtime_coop::ip_stack::LinkPort<S>::open"], 3)
+    expect("a name beside the forbidden plane's is not it",
+           grade(case, Measured(900, clean.symbols + ["wz_runtime_coop::ip_stack::IpStack::new"], 3))
+           == [])
     expect("a forbidden plane that is present is a finding", len(grade(case, leaked)) == 1)
     lost = Measured(900, ["wz::other"], 3)
     expect("a required plane that is absent is a finding", len(grade(case, lost)) == 1)
@@ -4591,14 +4105,9 @@ def cmd_selftest() -> int:
     # its type (`<a::T<..>>::f`, `<a::T as b::Tr>::f`), never by the module its impl block is in,
     # and no name carries a legacy hash. A pattern written against the legacy form matches none.
     v0_names = (
-        (ACCEPT, "wz_runtime_tokio::accept_loop::accept_loop_offering_spawned"),
-        (RESPONDER, "<wz_runtime_tokio::scouting_responder::ScoutingResponder>::new"),
-        (SCOUTING, "wz_runtime_tokio::scouting_glue::drive"),
-        (GOSSIP, "<wz_runtime_tokio::gossip_plane::GossipPlane>::run"),
-        (UDP, "wz_runtime_tokio::udp_pipeline::wire_udp_socket"),
         (UDP, "<wz_runtime_coop::udp_link::DatagramFlow<P, C>>::with_peer_in"),
         (CLOCK, "<uhlc::HLC>::new_timestamp"),
-        (ADVANCED, "wz_runtime_tokio::advanced_publisher::put"),
+        (ADVANCED, "wz_ext_pubsub::advanced_publisher::put"),
         (ZENOH_ADV_ARMS, "wz_ext_pubsub::advanced_subscriber::plans::parse_zenoh_adv_key"),
         (PICO_ADV_ARMS, "wz_ext_pubsub::advanced_subscriber::plans::parse_pico_adv_key"),
         (PICO_ADV_ARMS, "wz_ext_pubsub::pico_time_range::age_seconds_text"),
@@ -4606,17 +4115,14 @@ def cmd_selftest() -> int:
         (THREADED, "z_mutex_init"),
         (SINGLE_THREADED, "zp_spin_once"),
         (CONNECTIVITY, "z_info_transports"),
-        (MULTICAST, "wz_runtime_tokio::multicast_glue::open"),
         (STD_RUNTIME, "std::backtrace_rs::symbolize::gimli::resolve"),
         (KECCAK, "keccak::f1600"),
-        (TOKIO_ENGINE, "<wz_capi_core::faces::SharedSession>::publish_on_wire_all"),
         (COOP_ENGINE, "<wz_capi_coop::engine::Session<L, C>>::open"),
         (COOP_LISTEN, "<wz_runtime_posix::stream::PosixTcpListener as "
                       "wz_runtime_coop::stream_link::StreamListen>::accept"),
         (COOP_LISTEN, "wz_session_core::bounded::drop_row::<wz_runtime_coop::faces::Listening<"
                       "wz_runtime_coop::ip_stack::StreamPort<S, T, P, N, X>>>"),
         (COOP_SCOUT, "wz_session_core::scouting_host::read_hello"),
-        (ROUTER_NODE, "wz_capi_core::drive::router_node::run"),
         (COOP_ROUTER, "<wz_router_core::router_forward::FaceRouter<wz_capi_coop::engine::"
                       "router_role::CoopFace<L, C, A>, wz_router_core::host_router::HostRouter<"
                       "wz_capi_coop::engine::router_role::CoopHost<L, C>>>>::publish_shm_with"),
@@ -4894,15 +4400,13 @@ def cmd_selftest() -> int:
            != stated_digest(by_id["pico-default"], case_features(by_id["pico-default"]), {})
            and stated_digest(by_id["capic-client"], case_features(by_id["capic-client"]), {})
            != stated_digest(by_id["pico-client"], case_features(by_id["pico-client"]), {}))
-    coop_client = case_features(by_id["capic-client-coop"])
-    expect("a zenoh-c case on the cooperative engine is stated with the zenoh preset's limits its "
-           "session core is built with, and one on the tokio engine without them",
-           core_statement(by_id["capic-client-coop"], coop_client)
-           == {wz_config.ZENOH_LIMITS_STATED_BY: "1"}
-           and stated_digest(by_id["capic-client-coop"], coop_client, {})
-           == wz_config.env_statement(wz_config.load_decl(), "c", sorted(coop_client),
+    client = case_features(by_id["capic-client"])
+    expect("a zenoh-c case is stated with the zenoh preset's limits its session core is built "
+           "with, and a pico one without them",
+           core_statement(by_id["capic-client"], client) == {wz_config.ZENOH_LIMITS_STATED_BY: "1"}
+           and stated_digest(by_id["capic-client"], client, {})
+           == wz_config.env_statement(wz_config.load_decl(), "c", sorted(client),
                                       {wz_config.ZENOH_LIMITS_STATED_BY: "1"}, {})["digest"]
-           and core_statement(by_id["capic-client"], case_features(by_id["capic-client"])) == {}
            and core_statement(by_id["pico-client-coop-nostd"],
                               case_features(by_id["pico-client-coop-nostd"])) == {})
     nostd_case = by_id["pico-client-coop-nostd"]

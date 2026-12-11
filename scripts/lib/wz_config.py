@@ -11206,13 +11206,15 @@ Close early.
     expect("a limit a crate below the session core reads is a capacity, read from no snapshot",
            limit_refused(SAMPLE.replace(none_block, 'crate = "wz-host-sync"\n' + none_block),
                          "a capacity of the build, read from no snapshot"))
-    expect("the zenoh-c ABI's cooperative engine builds the core for a zenoh preset (the control)",
+    expect("the zenoh-c ABI builds the core for a zenoh preset and the zenoh-pico one does not (the "
+           "control)",
            (SESSION_CORE, ZENOH_LIMITS_FEATURE) in reached_features("wz-capi-c", ["os-host"])
-           and (SESSION_CORE, ZENOH_LIMITS_FEATURE) not in reached_features("wz-capi-c", ["default"]))
+           and (SESSION_CORE, ZENOH_LIMITS_FEATURE)
+           not in reached_features("wz-capi-pico", ["default"]))
     expect("a zenoh preset's build turns on the zenoh feature of each crate below the core that "
            "reads a limit, and a build that is no zenoh preset's does not",
            all((crate, feature) in reached_features("wz-capi-c", ["os-host"])
-               and (crate, feature) not in reached_features("wz-capi-c", ["default"])
+               and (crate, feature) not in reached_features("wz-capi-pico", ["default"])
                for crate, (_, feature) in LIMIT_CRATES.items() if feature is not None))
     expect("no pico image of the size lane builds the core for a zenoh preset",
            size_lane_zenoh_limits_findings() == [])

@@ -230,14 +230,6 @@ where = "local"
 mem_mb = 512
 where = "local"
 
-[tool."capi_c_engine_symbol_gate.py"]
-mem_mb = 512
-where = "local"
-
-[tool."capi_c_engine_symbol_gate.py --selftest"]
-mem_mb = 128
-where = "local"
-
 [tool."capi_c_opaque_arms.py"]
 mem_mb = 512
 where = "local"
@@ -1495,14 +1487,6 @@ mem_mb = 512
 where = "local"
 
 [tool."tokio_exit_ratchet.py --selftest"]
-mem_mb = 128
-where = "local"
-
-[tool."tokio_share_gate.py"]
-mem_mb = 512
-where = "local"
-
-[tool."tokio_share_gate.py --selftest"]
 mem_mb = 128
 where = "local"
 

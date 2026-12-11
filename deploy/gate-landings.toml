@@ -8,7 +8,6 @@
 
 "api_trace_check.py" = "4980"
 "bash-floor.sh" = "4988"
-"capi_c_engine_symbol_gate.py" = "4975"
 "capi_headers.py" = "5043"
 "capi_manual.py" = "4979"
 "config_reader_source.py" = "4974"
@@ -49,7 +48,6 @@
 "test_legs.py" = "4988"
 "test_sets.py" = "4988"
 "tokio_exit_ratchet.py" = "4974"
-"tokio_share_gate.py" = "4974"
 "tool_memory.py" = "5142"
 "tool_memory_gate.py" = "5219"
 "tree_root.py" = "5004"
