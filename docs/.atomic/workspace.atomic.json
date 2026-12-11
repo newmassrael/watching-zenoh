@@ -10646,6 +10646,26 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5325": {
+      "decision_summary": "Where a link holds one batch the session keeps one record of it.",
+      "changes_bullets": [
+        "docs(size): Start the session's send over the link's ring.",
+        "docs(size): Plan the session's send over the link's ring.",
+        "refactor(session-core): Keep one record where a link holds one batch.",
+        "test(session-core): Gate the record reader with the tests that read it.",
+        "docs(census): Place the ring's two books in the transport's slice.",
+        "docs(size): Name the ring's slot kept back and follow T9 in a row."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
