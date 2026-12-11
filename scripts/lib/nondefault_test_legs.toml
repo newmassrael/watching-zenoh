@@ -1378,6 +1378,11 @@
 "wz-capi-coop:tests::compression:::259c0c9b listen" = ""
 "wz-capi-coop:tests::compression:::259c0c9b transport-compression" = ""
 
+# The rooms of a session's faces (`engine::LinkRooms`) where it holds more than its dial role's:
+# a build of neither `listen` nor `group` holds that one face alone.
+"wz-capi-coop:tests::congestion:::c22467fd" = "wz-capi-coop|hook|tests::congestion::|"
+"wz-capi-coop:tests::congestion:::c22467fd listen" = ""
+
 # A publish that states a bounded retry (`admission-retry`), carried out where each face's legs
 # are sent apart (`listen` beside the default `threads`, `wz_face_places`): the retried
 # publishes of `tests::congestion::stalled_link::retried::`, and the retry a session carries
