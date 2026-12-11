@@ -4581,6 +4581,9 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
     // The transfers a capture's declarations describe, one row each: the
     // field document says of each message which transfer it is of, and a
     // consumer that lists the transfers would otherwise fold every row of it.
+    // The `id`, `receiver`, `target`, `time_ns`, `longest_silence_ns` and a
+    // role's `value` take the integer rule: a number of a declared layout is up
+    // to eight bytes wide, and nanoseconds since 1970 are past the line.
     DocumentShape {
         document: TRANSFERS,
         revision: 1,
