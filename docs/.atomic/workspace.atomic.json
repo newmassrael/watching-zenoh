@@ -11354,6 +11354,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5366": {
+      "decision_summary": "Both sides of a perf pair are read by one run-text layout, and a record whose sides used different layouts is refused.",
+      "changes_bullets": [
+        "build(perf): Read both sides of a pair by one run-text layout."
+      ],
+      "verification_bullets": [
+        "bash -n, pico-compare selftest and perf_matrix --selftest pass; scripts only, no crate, so no image moves."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
