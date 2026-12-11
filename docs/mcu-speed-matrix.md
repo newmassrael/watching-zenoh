@@ -104,8 +104,10 @@ perf/thr, a sequence number in the first eight bytes):
   payload block the preset holds for a program at once (128 payloads of 48 bytes, 8 of 1,024 and 4 of
   4,096, each the most its block holds past its head) and a config besides the open's
   (`run_hold` of src/main.c; a build assertion ties the counts to arm W's `CONFIG_WZ_LIMIT_HELD_*`).
-  Arm W reserves room for that promise at its open whatever the program does, and zenoh-pico takes from
-  its heap what the program holds, so this cell reads the two libraries' RAM under the same promise. The
+  Arm W reserves room for what its build says a program holds, whatever the program does, and zenoh-pico
+  takes from its heap what the program holds, so this cell reads the two libraries' RAM under the same
+  promise. Arm W runs it on an image of its own, of the pico preset's held values
+  (`arm_w_preset.conf`, `W-<threads>-preset.elf`); no other cell's program holds them. The
   image's command line says so in the sub workload's last argument (1). No sample is kept: a kept
   sample's payload takes a block of the same pools, all held already. `--sizes` does not apply.
 
@@ -157,7 +159,17 @@ heap's pool, the threads' stacks and the network's buffers, configured alike in 
 heap and stack figures read. One image runs every cell, so the RAM it needs is its worst cell's: the row
 held is the image's, `<machine>/<threads>/image/worst/ram_bytes`. A cell's own heap and RAM compare the
 reservations one library makes at its open with what the other took for that cell alone, so they are
-read and not held, but in the hold cell, whose program holds what arm W reserves for.
+read and not held, but in the hold cell, whose program holds what its image of arm W reserves for.
+
+The values a program holds apart from its session (`CONFIG_WZ_LIMIT_HELD_*`: payloads, samples, replies,
+configs, ...) are in arm W's image a number the build states and a pool it reserves, and in zenoh-pico a
+heap block each while one is held. So the two images are of the same program only where arm W states what
+that program holds: arm_w.conf states one config and one payload, which is all src/main.c holds at once in
+every cell but hold. The pico preset states more (a hundred and forty payloads, five samples, ...), the
+held-values contract it ships with, and that reservation is read too and hidden nowhere: the hold cell runs
+the image of it against a zenoh-pico whose program holds as much, and every run and every judgement of one
+says each image's RAM beside the rows, the preset's among them, compared with nothing
+(`image W-st-preset: static RAM ... B`).
 
 ## 3. Running it
 
@@ -186,7 +198,7 @@ lost cell can then be read only by the lines the run printed.
 | `WZ_ZENOHD_BIN` | the oracle under the artifact root | the router |
 
 The script builds everything it runs under target/mcu-speed of the artifact root: the host probe (zenoh-pico
-from a copy of the submodule, so the submodule is only read), then the four images (`west build -p always`);
+from a copy of the submodule, so the submodule is only read), then the images, the four and arm W's two of the preset's held values (`west build -p always`);
 it runs the cells and ends with the gate, whose exit is its own. The selftest of the reader and the gate
 runs anywhere and builds nothing:
 

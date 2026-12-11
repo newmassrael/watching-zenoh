@@ -21,7 +21,8 @@
  * printed while a cell is measured.
  *
  * A sub cell whose last argument is 1 first holds every payload block and config the preset holds for
- * a program at once (run_hold), and holds them over the whole cell.
+ * a program at once (run_hold), and holds them over the whole cell; only an image with their room runs
+ * it.
  */
 
 #include <stdatomic.h>
@@ -386,12 +387,14 @@ static int run_sub(uint32_t size, uint32_t window_ms, uint32_t warm_ms)
 /* ---- hold: the program holds at once what the preset holds for it ------------------------------- */
 
 /* The payload blocks the pico preset holds for a program at once, and a config besides the one the
- * open took (CONFIG_WZ_LIMIT_HELD_* of arm_w.conf): arm W reserves room for them at its open whatever
- * the program holds, and zenoh-pico takes from its heap what the program holds, so a cell whose
- * program holds them all reads the two libraries' RAM under the same promise. Each payload is the
+ * open took (CONFIG_WZ_LIMIT_HELD_* of arm_w_preset.conf): that image of arm W reserves room for them
+ * whatever the program holds, and zenoh-pico takes from its heap what the program holds, so a cell
+ * whose program holds them all reads the two libraries' RAM under the same promise. Arm W's image of
+ * this program's own values has not their room and refuses the cell (MCU_SPEED_HOLDS). Each payload is the
  * most its block holds past the block's 16-byte head, the largest one the largest message a session
  * rejoins (CONFIG_WZ_LIMIT_PICO_FRAG_MAX_BYTES).
  */
+#if MCU_SPEED_HOLDS
 #define HOLD_SMALL 128
 #define HOLD_SMALL_BYTES 48
 #define HOLD_MEDIUM 8
@@ -401,7 +404,7 @@ static int run_sub(uint32_t size, uint32_t window_ms, uint32_t warm_ms)
 #define HOLD_CONFIGS 1
 
 /* The counts above are the one statement both arms read; only arm W's build states the preset's
- * held values (arm_w.conf), so only there are they held to them. Arm P sources the same Kconfig of
+ * held values (arm_w_preset.conf), so only there are they held to them. Arm P sources the same Kconfig of
  * limits (Kconfig) and so defines every CONFIG_WZ_LIMIT_HELD_* at its default, which is no value of
  * its own: the symbols' presence does not tell the arms apart, the arm's own definition does.
  */
@@ -452,6 +455,15 @@ static int run_hold(uint32_t size, uint32_t window_ms, uint32_t warm_ms)
 	}
 	return rc;
 }
+#else
+static int run_hold(uint32_t size, uint32_t window_ms, uint32_t warm_ms)
+{
+	ARG_UNUSED(size);
+	ARG_UNUSED(window_ms);
+	ARG_UNUSED(warm_ms);
+	return fail("image_holds_no_preset");
+}
+#endif
 
 /* ---- rtt: the program pings, the host's pong answers -------------------------------------------- */
 

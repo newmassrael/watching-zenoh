@@ -10,22 +10,32 @@
 #                        deploy/zephyr-capi-pico/rust, compiled against zenoh-pico's own headers
 #
 # and in pico's two threading arms (WZ_MCU_SPEED_THREADS=st, the program steps the session; mt, the
-# session's own read task does). Both arms take their feature switches from the one list below, so the
+# session's own read task does). Arm W is built for one of two programs (WZ_MCU_SPEED_HELD): `program`,
+# the one in src/main.c, whose values held at once arm_w.conf states, or `preset`, a program that holds
+# at once what the pico preset holds for one (arm_w_preset.conf), which the hold cell runs. Both arms take their feature switches from the one list below, so the
 # program compiles to the same header in both.
 #
 #   west build -b mps2/an385 deploy/zephyr-mcu-speed -- -DWZ_MCU_SPEED_ARM=W -DWZ_MCU_SPEED_THREADS=st
 #
-# scripts/mcu-speed.sh builds the four images and runs them under QEMU.
+# scripts/mcu-speed.sh builds the images and runs them under QEMU.
 
 cmake_minimum_required(VERSION 3.20.0)
 
 set(WZ_MCU_SPEED_ARM "" CACHE STRING "The library under the program: P (zenoh-pico) or W (wz)")
 set(WZ_MCU_SPEED_THREADS "st" CACHE STRING "pico's threading arm: st or mt")
+set(WZ_MCU_SPEED_HELD "program" CACHE STRING "The values arm W holds for a program: program or preset")
 if(NOT WZ_MCU_SPEED_ARM MATCHES "^(P|W)$")
   message(FATAL_ERROR "wz: WZ_MCU_SPEED_ARM is P or W, not '${WZ_MCU_SPEED_ARM}'.")
 endif()
 if(NOT WZ_MCU_SPEED_THREADS MATCHES "^(st|mt)$")
   message(FATAL_ERROR "wz: WZ_MCU_SPEED_THREADS is st or mt, not '${WZ_MCU_SPEED_THREADS}'.")
+endif()
+
+if(NOT WZ_MCU_SPEED_HELD MATCHES "^(program|preset)$")
+  message(FATAL_ERROR "wz: WZ_MCU_SPEED_HELD is program or preset, not '${WZ_MCU_SPEED_HELD}'.")
+endif()
+if(WZ_MCU_SPEED_ARM STREQUAL "P" AND WZ_MCU_SPEED_HELD STREQUAL "preset")
+  message(FATAL_ERROR "wz: WZ_MCU_SPEED_HELD=preset is arm W's: zenoh-pico reserves for no held value.")
 endif()
 
 set(pico_src ${CMAKE_CURRENT_SOURCE_DIR}/../../vendor/zenoh-pico)
@@ -81,6 +91,9 @@ else()
   if(WZ_MCU_SPEED_THREADS STREQUAL "mt")
     list(APPEND EXTRA_CONF_FILE ${CMAKE_CURRENT_SOURCE_DIR}/arm_w_mt.conf)
   endif()
+  if(WZ_MCU_SPEED_HELD STREQUAL "preset")
+    list(APPEND EXTRA_CONF_FILE ${CMAKE_CURRENT_SOURCE_DIR}/arm_w_preset.conf)
+  endif()
 endif()
 
 find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
@@ -94,7 +107,7 @@ if(WZ_MCU_SPEED_ARM STREQUAL "P")
   if(NOT CONFIG_ZENOH_PICO)
     message(FATAL_ERROR "wz: arm P has no zenoh-pico (CONFIG_ZENOH_PICO is off).")
   endif()
-  target_compile_definitions(app PRIVATE MCU_SPEED_ARM_W=0)
+  target_compile_definitions(app PRIVATE MCU_SPEED_ARM_W=0 MCU_SPEED_HOLDS=1)
 else()
   if(NOT CONFIG_WZ_OS OR NOT CONFIG_WZ_PICO_OS)
     message(FATAL_ERROR "wz: the pico C ABI without std needs the kernel's answers to its host "
@@ -114,7 +127,11 @@ else()
   include(${pico_src}/cmake/feature_config.cmake)
   zephyr_include_directories(${pico_src}/include ${CMAKE_CURRENT_BINARY_DIR}/include)
   zephyr_compile_definitions(ZENOH_ZEPHYR)
-  target_compile_definitions(app PRIVATE MCU_SPEED_ARM_W=1)
+  if(WZ_MCU_SPEED_HELD STREQUAL "preset")
+    target_compile_definitions(app PRIVATE MCU_SPEED_ARM_W=1 MCU_SPEED_HOLDS=1)
+  else()
+    target_compile_definitions(app PRIVATE MCU_SPEED_ARM_W=1 MCU_SPEED_HOLDS=0)
+  endif()
   # The pins that hold the Rust layer to the header the program compiles against.
   target_sources(app PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../../crates/wz-capi-pico/csrc/pico_layout_pins.c)

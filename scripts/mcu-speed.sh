@@ -11,11 +11,13 @@
 #                        [--zephyr-queue none|apply] [--no-build] [-- <more options of mcu_speed.py run>]
 #   scripts/mcu-speed.sh --images-only [--arms P,W] [--board mps2/an385] [--zephyr-queue none|apply]
 #
-# It builds what it runs into target/mcu-speed under the artifact root: the four images (west), and the
+# It builds what it runs into target/mcu-speed under the artifact root: the images (west), one of each arm
+# and threading arm and arm W's two of the pico preset's held values, which the hold cells run, and the
 # host probe (scripts/host-bench/perf_probe.c against zenoh-pico from a copy of vendor/zenoh-pico, so the
 # submodule is only read). With --no-build it runs what is there. With --images-only it builds the images
 # of the arms --arms names (both by default), in both threading arms, and runs nothing: Layer Qzp of
-# scripts/run-ci.sh builds arm W this way, so the lane and the matrix build the image one way.
+# scripts/run-ci.sh builds arm W this way, so the lane and the matrix build the image one way. The hold
+# cells' images are not among those: they differ from arm W's in the limits of one more Kconfig file.
 #
 # THE ZEPHYR TREE. The images are built from one of two trees, which --zephyr-queue names: `none`
 # (the default), the workspace's tree as provisioned, the pin; or `apply`, the pin with the patch queue
@@ -169,11 +171,12 @@ check_modules() {
     fi
 }
 
-# build_image <arm> <threads>: the image of one arm and threading arm, built from nothing, its ELF kept
-# under the name the run looks for.
+# build_image <arm> <threads> [preset]: the image of one arm and threading arm, built from nothing, its
+# ELF kept under the name the run looks for (image_name of scripts/host-bench/mcu_speed.py). With
+# `preset`, arm W's image of the pico preset's held values, which the hold cells run.
 build_image() {
-    local arm="$1" threads="$2"
-    local dir="$out/build-$arm-$threads" log="$logs/west-$arm-$threads.log"
+    local arm="$1" threads="$2" held="${3:-program}" name="$1-$2${3:+-$3}"
+    local dir="$out/build-$name" log="$logs/west-$name.log"
     if ! (
         # shellcheck source=/dev/null  # the Zephyr workspace's own venv
         source "$venv/bin/activate"
@@ -182,25 +185,25 @@ build_image() {
         cd "$west_topdir" || exit 1
         west -z "$zephyr_base" build -p always -b "$board" -d "$dir" "$ROOT/deploy/zephyr-mcu-speed" -- \
             -DWEST_TOPDIR="$west_topdir" -DZEPHYR_MODULES="$zephyr_modules" \
-            -DWZ_MCU_SPEED_ARM="$arm" -DWZ_MCU_SPEED_THREADS="$threads"
+            -DWZ_MCU_SPEED_ARM="$arm" -DWZ_MCU_SPEED_THREADS="$threads" -DWZ_MCU_SPEED_HELD="$held"
     ) >"$log" 2>&1; then
         tail -n 60 "$log" >&2
-        refuse "the image of arm $arm ($threads) did not build (see $log)"
+        refuse "the image $name did not build (see $log)"
     fi
     check_modules "$arm" "$threads" "$dir"
-    cp "$dir/zephyr/zephyr.elf" "$images/$arm-$threads.elf" || refuse "the image of arm $arm ($threads) has no ELF"
+    cp "$dir/zephyr/zephyr.elf" "$images/$name.elf" || refuse "the image $name has no ELF"
     # Arm W's frames and its chain under `z_open` are held to the main stack (row zephyr-mcu-speed-w of
     # scripts/lib/stack_frame_gate.py): an image that would overflow it at the open is refused here,
     # by the frame that does it, and not left to a cell that never answers.
     if [[ "$arm" == W ]]; then
-        local stack_log="$logs/stack-$arm-$threads.log"
+        local stack_log="$logs/stack-$name.log"
         if ! python3 "$ROOT/scripts/lib/stack_frame_gate.py" --check zephyr-mcu-speed-w \
-            --elf "$images/$arm-$threads.elf" >"$stack_log" 2>&1; then
+            --elf "$images/$name.elf" >"$stack_log" 2>&1; then
             cat "$stack_log" >&2
-            refuse "the image of arm W ($threads) has a frame or a chain over its stack (see $stack_log)"
+            refuse "the image $name has a frame or a chain over its stack (see $stack_log)"
         fi
     fi
-    echo "mcu-speed: built arm $arm ($threads) for $board"
+    echo "mcu-speed: built $name for $board"
 }
 
 # build_peer: zenoh-pico for the host from a copy of the submodule (its CMake writes a header into the
@@ -274,6 +277,8 @@ if ((build)); then
     for arm in "${build_arms[@]}"; do
         for threads in st mt; do
             build_image "$arm" "$threads"
+            # A run's hold cells; a build of the images alone runs none.
+            [[ "$arm" != W ]] || ((images_only)) || build_image W "$threads" preset
         done
     done
 fi

@@ -15,8 +15,9 @@ deploy/pico_perf_ceiling_mcu.json.
                      [--warmup-ms 500] [--offer-rate 1000] [--offer-bytes 128000] [--round-trips 500]
                      [--warmup-round-trips 50] [--timeout-ms 200] [--router-log FILTER] [--zephyr-tree TEXT]
                      [--zephyr-modules FILE] [--trace exec|alloc]
-        the matrix; DIR (--images) holds <arm>-<threads>.elf for each arm and threading arm asked, --peer the
-        host probe (scripts/host-bench/perf_probe.c built against zenoh-pico on the host), --pacer the host
+        the matrix; DIR (--images) holds <arm>-<threads>.elf for each arm and threading arm asked, and for the
+        hold cell W-<threads>-preset.elf (image_name), --peer the host probe
+        (scripts/host-bench/perf_probe.c built against zenoh-pico on the host), --pacer the host
         publisher that offers a stated rate (scripts/host-bench/paced_pub.c, built the same way), --zenohd the
         router both images dial. --qemu-machine, when given, must be the board's own machine. --router-log
         hands the router a log filter (its RUST_LOG), by default ROUTER_LOG_DEFAULT, which says when it
@@ -34,8 +35,8 @@ deploy/pico_perf_ceiling_mcu.json.
     mcu_speed.py --gate RESULT [--table TABLE] [--images DIR]
         the gate over a run's mcu-speed.json: every cell of W over P held to its row of TABLE (by default the
         committed deploy/pico_perf_ceiling_mcu.json). The images' static RAM is the run's record of it, or
-        read from DIR's <arm>-<threads>.elf for a run that recorded none (a DIR whose images differ from
-        what the run recorded is refused). Exit 0 every row held, 1 a row failed, 2 an input refused, 3
+        read from DIR's images for a run that recorded none (a DIR whose images differ from what the
+        run recorded is refused). Exit 0 every row held, 1 a row failed, 2 an input refused, 3
         nothing failed but a row was not measured
     mcu_speed.py --check-table TABLE
         the committed table's shape, and that its rows are the population of the default matrix of its
@@ -77,6 +78,8 @@ QEMU's user network and runs the workload against the host probe, which is a pee
          wz's reserved at the open. The --sizes list does not apply to them.
   * hold the frag-rel workload run by a program that first holds every payload block and config the
          preset holds for a program at once (HOLD), held by its RAM alone: the same promise in both arms.
+         Arm W runs it on an image of its own (image_name), which reserves the preset's values; every
+         other cell's image reserves what this matrix's program holds, as zenoh-pico's heap does.
   * rtt  the probe answers perf/ping on perf/pong; the image times --round-trips after
          --warmup-round-trips, each waited for up to --timeout-ms: the percentiles in microseconds and the
          instructions per round trip.
@@ -109,7 +112,8 @@ cell's: the gate holds one row per image, <machine>/<threads>/image/worst/ram_by
 ram_bytes of each repetition that ran every cell of the run on that threading arm but the hold cell. A
 cell's heap and RAM are read and reported, not held, since a cell compares the reservations one library
 makes at its open with what the other took for that cell alone; the hold cell, whose program holds what
-arm W reserves for, holds its RAM.
+its image of arm W reserves for, holds its RAM. Every image's own RAM is said beside them (image_lines),
+the preset's among them, compared with nothing.
 """
 
 from __future__ import annotations
@@ -161,6 +165,8 @@ FRAG_SIZE = 3072
 #: (deploy/zephyr-mcu-speed/src/main.c, run_hold), so the two libraries' RAM is read under the
 #: promise arm W reserves for at its open.
 HOLD = "hold"
+#: What the name of arm W's image of the pico preset's held values ends in (image_name).
+PRESET = "preset"
 #: How a run may have QEMU log its cells (--trace): not at all, or a mode of mcu_profile.py.
 TRACE_MODES = ("", "exec", "alloc")
 #: The samples a second the pacer offers when a run states none: the matrix's, and a traced run's. The
@@ -226,6 +232,14 @@ SHF_WRITE, SHF_ALLOC, SHF_TLS = 0x1, 0x2, 0x400
 def image_workload(workload: str) -> str:
     """The workload the image runs for a cell of `workload`: a fragmenting cell is its `sub`."""
     return "sub" if workload in FRAG_WORKLOADS or workload == HOLD else workload
+
+
+def image_name(arm: str, threads: str, workload: str) -> str:
+    """The image a cell runs: its arm's of its threading arm, and for arm W's hold cell the one that
+    reserves the pico preset's held values, which its program holds at once (deploy/zephyr-mcu-speed,
+    arm_w_preset.conf). Zenoh-pico reserves for no held value, so arm P's one image runs every cell."""
+    name = f"{arm}-{threads}"
+    return f"{name}-{PRESET}" if arm == "W" and workload == HOLD else name
 
 
 def sizes_of(workload: str, sizes) -> tuple[int, ...]:
@@ -426,18 +440,33 @@ def image_static_ram(path: pathlib.Path) -> int:
 
 
 def with_ram(cells: list[dict], statics: dict[str, int]) -> list[dict]:
-    """The cells, each measured one whose image's static RAM is known (by <arm>-<threads>) with its
+    """The cells, each measured one whose image's static RAM is known (by image_name) with its
     ram_bytes: that static RAM plus its heap's peak. The cells given are not changed."""
     out = []
     for cell in cells:
         figures = cell.get("figures")
-        static = statics.get(f"{cell.get('arm')}-{cell.get('threads')}")
+        static = statics.get(image_name(cell.get("arm"), cell.get("threads"), cell.get("workload")))
         heap = figures.get("heap_peak_bytes") if isinstance(figures, dict) else None
         if (cell.get("status") == "measured" and isinstance(static, int) and not isinstance(static, bool)
                 and isinstance(heap, (int, float)) and not isinstance(heap, bool)):
             cell = dict(cell, figures=dict(figures, ram_bytes=float(static + heap)))
         out.append(cell)
     return out
+
+
+def image_lines(cells: list[dict], statics: dict[str, int]) -> list[str]:
+    """Each image's RAM, said and compared with nothing: its static RAM, and the largest ram_bytes of the
+    cells it ran, where it ran one (`cells` as with_ram gives them)."""
+    worst: dict[str, float] = {}
+    for cell in cells:
+        ram = (cell.get("figures") or {}).get("ram_bytes")
+        if isinstance(ram, (int, float)) and not isinstance(ram, bool):
+            name = image_name(cell["arm"], cell["threads"], cell["workload"])
+            worst[name] = max(worst.get(name, 0.0), ram)
+    return [f"image {name}: static RAM {statics[name]} B"
+            + (f", at most {worst[name]:.0f} B with a cell's heap" if name in worst else "")
+            + (" (the pico preset's held values)" if name.endswith(f"-{PRESET}") else "")
+            for name in sorted(statics)]
 
 
 def put_figures(result: dict[str, int], memory: dict[str, int] | None, delivered: int | None,
@@ -1127,12 +1156,16 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"mcu-speed: refused: {', '.join(bad) or 'an empty list or no repetition'}", file=sys.stderr)
         return 2
     images = pathlib.Path(args.images)
-    missing = [f"{a}-{t}.elf" for a in ARMS for t in threads if not (images / f"{a}-{t}.elf").is_file()]
+    wanted = {image_name(a, t, w) for a in ARMS for t in threads for w in workloads}
+    missing = [f"{name}.elf" for name in sorted(wanted) if not (images / f"{name}.elf").is_file()]
     if missing:
         print(f"mcu-speed: refused: {images} holds no {', '.join(missing)}", file=sys.stderr)
         return 2
     statics: dict[str, int] = {}
-    for name in (f"{a}-{t}" for a in ARMS for t in threads):
+    for name in sorted(wanted | {image_name("W", t, HOLD) for t in threads}):
+        # The preset's image is read whether a cell of this run is its or not, and is not asked for.
+        if name not in wanted and not (images / f"{name}.elf").is_file():
+            continue
         try:
             statics[name] = image_static_ram(images / f"{name}.elf")
         except (OSError, ValueError) as why:
@@ -1204,8 +1237,9 @@ def cmd_run(args: argparse.Namespace) -> int:
                                         cell["offered_rate"] = offered_rate(plan, size)
                                     stem = name if number == 1 else f"{name}-a{number}"
                                     try:
+                                        image = image_name(arm, thread_arm, workload)
                                         cell["figures"], cell["layers"] = run_cell(
-                                            plan, images / f"{arm}-{thread_arm}.elf", workload, size,
+                                            plan, images / f"{image}.elf", workload, size,
                                             run / stem, side)
                                         cell["status"] = "measured"
                                     except Invalid as why:
@@ -1235,11 +1269,13 @@ def cmd_run(args: argparse.Namespace) -> int:
     finally:
         stop_process(router)
     record["end"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    rows = summarize(with_ram(cells, statics))
+    read = with_ram(cells, statics)
+    rows = summarize(read)
+    lines = report_lines(rows) + image_lines(read, statics)
     doc = {"schema": SCHEMA, "record": record, "metrics": METRICS, "cells": cells, "summary": rows}
     (run / "mcu-speed.json").write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    (run / "report.txt").write_text("\n".join(report_lines(rows)) + "\n", encoding="utf-8")
-    print("\n".join(report_lines(rows)), flush=True)
+    (run / "report.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("\n".join(lines), flush=True)
     print(f"mcu-speed: {sum(c['status'] == 'measured' for c in cells)} of {len(cells)} cell(s) measured; "
           f"{run / 'mcu-speed.json'}", flush=True)
     return 0
@@ -1469,7 +1505,7 @@ def load_table(path: pathlib.Path) -> tuple[dict, float, dict]:
 
 
 def run_statics(doc: dict, images: pathlib.Path | None) -> dict[str, int]:
-    """The static RAM of a run's images by <arm>-<threads>: its record's, or read from `images` for a run
+    """The static RAM of a run's images by image_name: its record's, or read from `images` for a run
     that recorded none; images that differ from what the run recorded are refused."""
     recorded = doc.get("record", {}).get("static_ram_bytes")
     if recorded is not None and not (isinstance(recorded, dict) and all(
@@ -1478,7 +1514,7 @@ def run_statics(doc: dict, images: pathlib.Path | None) -> dict[str, int]:
     if images is None:
         return dict(recorded or {})
     given = {}
-    for name in sorted({f"{c['arm']}-{c['threads']}" for c in doc["cells"]}):
+    for name in sorted({image_name(c["arm"], c["threads"], c["workload"]) for c in doc["cells"]}):
         path = images / f"{name}.elf"
         try:
             given[name] = image_static_ram(path)
@@ -1503,9 +1539,12 @@ def gate(doc: dict, table: pathlib.Path, images: pathlib.Path | None = None) -> 
     if ran_on != platform:
         raise pm.Refused(f"the run was made on {json.dumps(ran_on)}, and {table} holds rows read on "
                          f"{json.dumps(platform)}: judge it against a table of its own platform")
-    cells = with_ram(doc["cells"], run_statics(doc, images))
+    statics = run_statics(doc, images)
+    cells = with_ram(doc["cells"], statics)
     judged = pm.judge(readings(cells, platform["qemu_machine"]), held_rows(rows), tolerance)
     outcome = pm.print_pair(f"{PAIR} on {platform['board']}", str(table), tolerance, judged)
+    for line in image_lines(cells, statics):
+        print(f"mcu-speed-gate: {line}", flush=True)
     edits = {j.key: j.edit for j in judged if j.edit is not None}
     if edits:
         print("mcu-speed-gate: the same rows in this table's shape, each with its debt:", flush=True)
@@ -1931,6 +1970,24 @@ def cmd_selftest() -> int:
     expect("a lost cell, and a cell of an image whose static RAM is unknown, get no RAM",
            ram[1] == cells[1] and "ram_bytes" not in ram[2]["figures"])
     expect("the cells given are not changed", "ram_bytes" not in cells[0]["figures"])
+    expect("arm W's hold cell runs the image of the preset's held values, and no other cell does",
+           image_name("W", "mt", HOLD) == "W-mt-preset" and image_name("P", "mt", HOLD) == "P-mt"
+           and {image_name("W", "st", w) for w in WORKLOADS if w != HOLD} == {"W-st"})
+    held_cells = [{"arm": arm, "threads": "st", "workload": w, "size": FRAG_SIZE, "rep": 1, "status": "measured",
+                   "figures": {"heap_peak_bytes": 10.0}} for arm in ARMS for w in ("frag-rel", HOLD)]
+    statics = {"P-st": 100, "W-st": 200, "W-st-preset": 700}
+    ram = with_ram(held_cells, statics)
+    expect("each cell's RAM is that of the image it ran",
+           [c["figures"]["ram_bytes"] for c in ram] == [110.0, 110.0, 210.0, 710.0])
+    expect("every image's RAM is said, the preset's by what it is",
+           image_lines(ram, statics) == ["image P-st: static RAM 100 B, at most 110 B with a cell's heap",
+                                         "image W-st: static RAM 200 B, at most 210 B with a cell's heap",
+                                         "image W-st-preset: static RAM 700 B, at most 710 B with a cell's heap "
+                                         "(the pico preset's held values)"])
+    expect("an image no cell ran is said by its static RAM alone",
+           image_lines([], {"W-st-preset": 700}) == ["image W-st-preset: static RAM 700 B (the pico preset's held values)"])
+    expect("a cell of an image whose static RAM is unknown gets no other image's",
+           "ram_bytes" not in with_ram(held_cells, {"W-st": 200})[3]["figures"])
 
     def image_cells(wz: list[dict], ref: list[dict]) -> list[dict]:
         """Cells of the st image: per arm, a list of repetitions, each {(workload, size): ram or a reason}."""
