@@ -3675,6 +3675,12 @@ pub fn handles_of(config: &CoopConfig<impl EndpointList>) -> Option<usize> {
         .checked_add(config.groups.len().checked_mul(2)?)
 }
 
+/// The ports a session `config` opens over its links: each endpoint it listens on and each group
+/// it joins, each a row of a stack that keeps one for each (`SessionLinks::count_rows`).
+pub fn ports_of(config: &CoopConfig<impl EndpointList>) -> usize {
+    config.listen.count().saturating_add(config.groups.len())
+}
+
 /// [`links_of`] of a session by its numbers: whether it dials, the faces it admits besides, the
 /// endpoints it listens on and the handshakes it admits at once while it listens.
 const fn links_for(

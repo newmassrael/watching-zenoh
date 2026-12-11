@@ -294,6 +294,9 @@ pub(in crate::engine) fn lend_session<
         addr_of_mut!((*core).holds._state).write(state);
         addr_of_mut!((*core).holds.arena).write(arena);
     }
+    // The links are told the rows the session takes before they are lent anything, so a stack
+    // that keeps a table of them takes its room once.
+    links.count_rows(plan.links(), crate::arena::ports_of(config));
     lend_links(links, records);
     #[cfg(feature = "udp-listen")]
     ports_at.write(ports);

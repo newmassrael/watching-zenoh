@@ -2095,6 +2095,11 @@ where
     /// The group the program joins for `endpoint`: a `udp/` listen locator naming an interface,
     /// which is what the table opens as a group. Any other endpoint is no group the program's
     /// transport carries, and is refused before the program is asked.
+    // The room of the program's table for every row the session takes, taken once at its open.
+    fn count_rows(&mut self, links: usize, ports: usize) {
+        self.transport.count_rows(links, ports);
+    }
+
     /// Every link opened from now on, and every one a listener opened after this takes, claims its
     /// buffers from `tables`, and its row of the program's transport is taken now, one for each
     /// link the tables hold.

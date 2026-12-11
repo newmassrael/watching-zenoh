@@ -263,12 +263,14 @@ mod app {
     }
 
     /// The open takes the room of the program's table for every row the session holds at once,
-    /// a row for each link it may hold and one for each port it listens on, so neither its
-    /// listener nor a link the program accepts after it, up to the links the session may hold,
-    /// grows the table past that room. The CONTROL is the open listening on the port, the room
-    /// taken, and each stream accepted. Turned red by an open that takes room for the links' rows
-    /// alone (`AppLinkTable::provision`), which the listener's row grows past, or for none, where
-    /// the tables take their memory on use, which the accepted links grow past.
+    /// a row for each link it may hold and one for each port it listens on
+    /// (`SessionLinks::count_rows`), so neither its listener nor a link the program accepts after
+    /// it, up to the links the session may hold, grows the table past that room. The CONTROL is
+    /// the open listening on the port, the room taken, and each stream accepted. Turned red by an
+    /// open that does not tell the links the rows it takes (`count_rows` left out of
+    /// `lend_session`): its table takes room for the links' rows alone where the tables are lent
+    /// (`AppLinkTable::provision`), which the listener's row grows past, and none where they take
+    /// their memory on use, which the accepted links grow past.
     #[test]
     fn the_open_takes_room_for_the_rows_of_its_links_and_ports_at_once() {
         each_seed(|seed| {

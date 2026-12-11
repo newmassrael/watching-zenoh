@@ -1212,6 +1212,17 @@ impl AppLinkTable {
         self.rows.capacity()
     }
 
+    /// Take now the room for every row a session's `links` links and `ports` ports (each
+    /// endpoint it listens on, each group it joins) take, told at its open before its links' rows
+    /// are provisioned ([`Self::provision`]), so no link or port it opens later grows the table
+    /// and moves every row of it. Free rows count toward the room, so a session opened again over
+    /// the transport takes no more.
+    pub fn count_rows(&mut self, links: usize, ports: usize) {
+        let free = self.rows.iter().filter(|row| row.handle == 0).count();
+        self.rows
+            .reserve_exact(links.saturating_add(ports).saturating_sub(free));
+    }
+
     fn at(&self, handle: LinkHandle) -> Option<usize> {
         if handle == 0 {
             return None;
@@ -3599,6 +3610,48 @@ mod tests {
     /// The rows the table holds, free or not.
     fn rows(table: &AppLinkTable) -> usize {
         table.rows.len()
+    }
+
+    /// A table told the rows of a session's links and ports at its open takes their room once:
+    /// neither the provisioned links' rows, nor a listener's and a group's rows of their own, nor
+    /// the links accepted on the listener grow it, and a session opened again over it counts the
+    /// rows left free and takes no more. A table told no row takes no room. Turned red by a count
+    /// that takes no room (`AppLinkTable::count_rows` reserving nothing) or that leaves the ports
+    /// out, which the listener's and the group's rows then grow past.
+    #[test]
+    fn rows_counted_at_the_open_take_their_room_once() {
+        let mut idle = AppLinkTable::new();
+        idle.count_rows(0, 0);
+        assert_eq!(idle.room(), 0, "no row counted, no room taken");
+
+        let mut table = AppLinkTable::new();
+        let queue = Quota::at_most(64);
+        table.count_rows(2, 2);
+        let room = table.room();
+        assert!(room >= 4, "room for two links and two ports: {room}");
+        table.provision(2, queue);
+        let listener = table.reserve(AppLinkKind::StreamListen, queue);
+        let _group = table.reserve(AppLinkKind::Group, queue);
+        let _ = table.opened(listener, ProgramOpen::Up);
+        let (first, _) = table.accepted(listener, "tcp/198.51.100.9:40005").unwrap();
+        let (second, _) = table.accepted(listener, "tcp/198.51.100.9:40006").unwrap();
+        assert_eq!(
+            rows(&table),
+            4,
+            "CONTROL: two links and two ports, a row each"
+        );
+        assert_eq!(table.room(), room, "no row of them grew the table");
+        for link in [first, second] {
+            let effects = table.release(link);
+            let _ = perform(&mut table, effects);
+            let _ = table.close_done(link);
+        }
+        table.count_rows(2, 0);
+        assert_eq!(
+            table.room(),
+            room,
+            "a session opened again counts the rows left free"
+        );
     }
 
     #[test]
