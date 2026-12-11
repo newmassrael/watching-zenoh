@@ -27,7 +27,7 @@ use core::ops::{Deref, DerefMut};
 use core::ptr::{addr_of_mut, NonNull};
 use core::sync::atomic::Ordering;
 
-use portable_atomic::AtomicUsize;
+use crate::atomic::portable::AtomicUsize;
 
 use wz_runtime_coop::sync::{HoldRank, RankHeld};
 

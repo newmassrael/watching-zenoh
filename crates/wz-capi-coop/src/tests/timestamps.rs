@@ -4,18 +4,18 @@
 //! `entity-timestamp-opt-in` on this engine: the policy the session was opened under decides
 //! whether a subscriber that states no choice, and a get that states none, see the timestamp the
 //! router stamped, and a get's own choice wins over it, as the tokio engine resolves them. Each
-//! value the build's domain excludes is passed over, as the tokio engine's tests pass it over.
+//! value the build's domain excludes is passed over, as the tokio engine's tests pass it over. The
+//! sessions are the simulated world's (`tests::sim`).
 
 use std::sync::{Arc, Mutex};
 
-use crate::tests::host_links;
 use wz_capi_port::{SubscriberSink, WireKey};
-use wz_runtime_posix::host;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{EntityTimestampOptIn, SessionPolicy};
 use wz_session_core::sink::SampleRef;
 
-use super::{config, until, CatchAll, Command, Engine, Router, LOOPBACK};
+use super::sim::{each_seed, IpEngine, Sim};
+use super::{CatchAll, Command};
 use crate::EngineHold;
 
 /// What the session is opened under, and whether an entity that states nothing sees a timestamp
@@ -25,65 +25,59 @@ const CASES: [(EntityTimestampOptIn, bool); 2] = [
     (EntityTimestampOptIn::Off, true),
 ];
 
-/// A session to `router` opened under the build's policies with `entity-timestamp-opt-in` set
-/// to `opt_in`; `None` when the build's domain excludes that value.
-fn opened_under(router: &Router, opt_in: EntityTimestampOptIn) -> Option<EngineHold<Engine>> {
+/// A session of `sim` to its stand-in, opened under the build's policies with
+/// `entity-timestamp-opt-in` set to `opt_in`; `None` when the build's domain excludes that value.
+fn opened_under(sim: &Sim, opt_in: EntityTimestampOptIn) -> Option<EngineHold<IpEngine>> {
     let mut policy = SessionPolicy::defaults();
     policy.select_entity_timestamp_opt_in(opt_in).ok()?;
-    Some(
-        Engine::open_with_policy(
-            host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
-            host::Clock,
-            host::Entropy,
-            config(router),
-            policy,
-        )
-        .expect("the session opens"),
-    )
+    Some(sim.open_ip_under(sim.config(), policy))
 }
 
 /// A subscriber declared through the port states no choice, so it sees the stamped sample's
 /// timestamp exactly when the session's policy leaves taking part on.
 #[test]
 fn a_subscriber_sees_the_timestamp_as_the_sessions_policy_says() {
-    for (opt_in, shown) in CASES {
-        let router = Router::start(CatchAll::None);
-        let Some(engine) = opened_under(&router, opt_in) else {
-            continue;
-        };
-        let seen = Arc::new(Mutex::new(Vec::<bool>::new()));
-        let into = seen.clone();
-        engine
-            .declare_entity_on_wire(
-                "demo/ts/**",
-                WireKey::literal(),
-                None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
-                    let into = into.clone();
-                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                        // Read as the pico ABI reads it (`wz-capi-pico`'s `with_metadata`): where the
-                        // view holds it first, since a sample of the delivery lane carries its
-                        // timestamp as parts and no hint.
-                        let stamped =
-                            sample.timestamp.is_some() || sample.timestamp_hint().is_some();
-                        into.lock().unwrap().push(stamped);
-                    })
-                }),
-            )
-            .expect("the session declares the subscriber");
-        until(&engine, "the router to see the subscriber", || {
-            router.seen(|s| s.declares) >= 1
-        });
-        router.send(Command::PushStamped("demo/ts/a", b"v"));
-        until(&engine, "the stamped sample", || {
-            !seen.lock().unwrap().is_empty()
-        });
-        assert_eq!(
-            *seen.lock().unwrap(),
-            [shown],
-            "opened under {opt_in:?}, the subscriber sees the timestamp when it is {shown}"
-        );
-    }
+    each_seed(|seed| {
+        for (opt_in, shown) in CASES {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let Some(engine) = opened_under(&sim, opt_in) else {
+                continue;
+            };
+            let seen = Arc::new(Mutex::new(Vec::<bool>::new()));
+            let into = seen.clone();
+            engine
+                .declare_entity_on_wire(
+                    "demo/ts/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                        let into = into.clone();
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                            // Read as the pico ABI reads it (`wz-capi-pico`'s `with_metadata`): where the
+                            // view holds it first, since a sample of the delivery lane carries its
+                            // timestamp as parts and no hint.
+                            let stamped =
+                                sample.timestamp.is_some() || sample.timestamp_hint().is_some();
+                            into.lock().unwrap().push(stamped);
+                        })
+                    }),
+                )
+                .expect("the session declares the subscriber");
+            sim.reads_until(&engine, "the router to see the subscriber", || {
+                router.seen(|s| s.declares) >= 1
+            });
+            router.send(Command::PushStamped("demo/ts/a", b"v"));
+            sim.reads_until(&engine, "the stamped sample", || {
+                !seen.lock().unwrap().is_empty()
+            });
+            assert_eq!(
+                *seen.lock().unwrap(),
+                [shown],
+                "opened under {opt_in:?}, the subscriber sees the timestamp when it is {shown}"
+            );
+        }
+    });
 }
 
 /// A get that states no choice sees the stamped reply's timestamp as the session's policy says,
@@ -91,48 +85,55 @@ fn a_subscriber_sees_the_timestamp_as_the_sessions_policy_says() {
 #[cfg(feature = "query")]
 #[test]
 fn a_get_sees_the_reply_timestamp_as_the_policy_says_unless_it_chooses() {
-    use wz_capi_port::ReplyCallback;
-    use wz_session_core::reply_sink::ReplyRef;
+    each_seed(|seed| {
+        use wz_capi_port::ReplyCallback;
+        use wz_session_core::reply_sink::ReplyRef;
 
-    use super::get::remote_get;
-    use super::settle;
+        use super::get::{remote_get, settle};
 
-    for (opt_in, shown) in CASES {
-        let router = Router::start(CatchAll::None);
-        let Some(engine) = opened_under(&router, opt_in) else {
-            continue;
-        };
-        settle(&router, &engine, Command::AnswerStamped("demo/ts/**", b"r"));
-        for (opts, want) in [
-            (remote_get(), shown),
-            (remote_get().with_expose_timestamp(!shown), !shown),
-        ] {
-            let seen = Arc::new(Mutex::new(Vec::<bool>::new()));
-            let into = seen.clone();
-            let callback = ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
-                let stamped = reply.timestamp.is_some();
-                into.lock().unwrap().push(stamped);
-            });
-            let issued = engine.get(
-                wz_capi_port::GetAsk {
-                    keyexpr: "demo/ts/a",
-                    wire: &WireKey::literal(),
-                    of: wz_capi_port::GetOf::Query(&opts.ask()),
-                },
-                None,
-                callback,
+        for (opt_in, shown) in CASES {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let Some(engine) = opened_under(&sim, opt_in) else {
+                continue;
+            };
+            settle(
+                &sim,
+                &router,
+                &engine,
+                Command::AnswerStamped("demo/ts/**", b"r"),
             );
-            assert_eq!(issued, Ok(1), "one leg, to the router");
-            until(&engine, "the stamped reply", || {
-                !seen.lock().unwrap().is_empty()
-            });
-            assert_eq!(
-                *seen.lock().unwrap(),
-                [want],
-                "opened under {opt_in:?}, the get sees the reply's timestamp when it is {want}"
-            );
+            for (opts, want) in [
+                (remote_get(), shown),
+                (remote_get().with_expose_timestamp(!shown), !shown),
+            ] {
+                let seen = Arc::new(Mutex::new(Vec::<bool>::new()));
+                let into = seen.clone();
+                let callback = ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                    let stamped = reply.timestamp.is_some();
+                    into.lock().unwrap().push(stamped);
+                });
+                let issued = engine.get(
+                    wz_capi_port::GetAsk {
+                        keyexpr: "demo/ts/a",
+                        wire: &WireKey::literal(),
+                        of: wz_capi_port::GetOf::Query(&opts.ask()),
+                    },
+                    None,
+                    callback,
+                );
+                assert_eq!(issued, Ok(1), "one leg, to the router");
+                sim.reads_until(&engine, "the stamped reply", || {
+                    !seen.lock().unwrap().is_empty()
+                });
+                assert_eq!(
+                    *seen.lock().unwrap(),
+                    [want],
+                    "opened under {opt_in:?}, the get sees the reply's timestamp when it is {want}"
+                );
+            }
         }
-    }
+    });
 }
 
 /// A Put the session receives bare is handed to its subscriber stamped off the session's clock,
@@ -143,64 +144,63 @@ fn a_get_sees_the_reply_timestamp_as_the_policy_says_unless_it_chooses() {
 #[cfg(feature = "stamp-received")]
 #[test]
 fn a_bare_put_received_is_stamped_where_the_sessions_role_stamps() {
-    use wz_node_time::node_clock::{NodeClockLimits, TimestampingEnabled};
-    use wz_session_core::sample::TimestampHint;
+    each_seed(|seed| {
+        use wz_node_time::node_clock::{NodeClockLimits, TimestampingEnabled};
+        use wz_session_core::sample::TimestampHint;
 
-    for (enabled, stamps) in [
-        (TimestampingEnabled::all(true), true),
-        (TimestampingEnabled::default(), false),
-    ] {
-        let mut policy = SessionPolicy::defaults();
-        if policy
-            .select_entity_timestamp_opt_in(EntityTimestampOptIn::Off)
-            .is_err()
-        {
-            return;
-        }
-        let router = Router::start(CatchAll::None);
-        let engine = Engine::open_with_policy(
-            host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
-            host::Clock,
-            host::Entropy,
-            crate::CoopConfig {
-                node_clock: Some(crate::NodeClockAsk {
-                    enabled,
-                    limits: NodeClockLimits::BUILD,
-                    max_delta_ms: None,
-                    drop_future_timestamp: false,
-                }),
-                ..config(&router)
-            },
-            policy,
-        )
-        .expect("the session opens");
-        let seen = Arc::new(Mutex::new(Vec::<Option<TimestampHint>>::new()));
-        let into = seen.clone();
-        engine
-            .declare_entity_on_wire(
-                "demo/ts/**",
-                WireKey::literal(),
-                None,
-                wz_capi_port::EntityOrder::subscriber(
-                    Locality::Any,
-                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                        into.lock().unwrap().push(sample.timestamp_hint());
+        for (enabled, stamps) in [
+            (TimestampingEnabled::all(true), true),
+            (TimestampingEnabled::default(), false),
+        ] {
+            let mut policy = SessionPolicy::defaults();
+            if policy
+                .select_entity_timestamp_opt_in(EntityTimestampOptIn::Off)
+                .is_err()
+            {
+                return;
+            }
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip_under(
+                crate::CoopConfig {
+                    node_clock: Some(crate::NodeClockAsk {
+                        enabled,
+                        limits: NodeClockLimits::BUILD,
+                        max_delta_ms: None,
+                        drop_future_timestamp: false,
                     }),
-                ),
-            )
-            .expect("the session declares the subscriber");
-        until(&engine, "the router to see the subscriber", || {
-            router.seen(|s| s.declares) >= 1
-        });
-        router.send(Command::Push("demo/ts/a", b"v"));
-        until(&engine, "the sample", || !seen.lock().unwrap().is_empty());
-        let handed = seen.lock().unwrap()[0].clone();
-        if stamps {
-            let zid = wz_capi_port::SessionApi::zid(&*engine);
-            let stamp = handed.expect("a bare Put is stamped where the role stamps");
-            assert_eq!(stamp.zid_prefix(), &zid[..], "with the session's id");
-        } else {
-            assert_eq!(handed, None, "CONTROL: a role that does not stamp");
+                    ..sim.config()
+                },
+                policy,
+            );
+            let seen = Arc::new(Mutex::new(Vec::<Option<TimestampHint>>::new()));
+            let into = seen.clone();
+            engine
+                .declare_entity_on_wire(
+                    "demo/ts/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                            into.lock().unwrap().push(sample.timestamp_hint());
+                        }),
+                    ),
+                )
+                .expect("the session declares the subscriber");
+            sim.reads_until(&engine, "the router to see the subscriber", || {
+                router.seen(|s| s.declares) >= 1
+            });
+            router.send(Command::Push("demo/ts/a", b"v"));
+            sim.reads_until(&engine, "the sample", || !seen.lock().unwrap().is_empty());
+            let handed = seen.lock().unwrap()[0].clone();
+            if stamps {
+                let zid = wz_capi_port::SessionApi::zid(&*engine);
+                let stamp = handed.expect("a bare Put is stamped where the role stamps");
+                assert_eq!(stamp.zid_prefix(), &zid[..], "with the session's id");
+            } else {
+                assert_eq!(handed, None, "CONTROL: a role that does not stamp");
+            }
         }
-    }
+    });
 }

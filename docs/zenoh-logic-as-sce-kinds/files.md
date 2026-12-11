@@ -208,6 +208,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/admin_space/entities.rs` | S7 | |
 | `crates/wz-capi-coop/src/advertised.rs` | S7 | |
 | `crates/wz-capi-coop/src/arena.rs` | S7 | |
+| `crates/wz-capi-coop/src/atomic.rs` | S7 | |
 | `crates/wz-capi-coop/src/calls.rs` | S7 | |
 | `crates/wz-capi-coop/src/dep_statements.rs` | S7 | |
 | `crates/wz-capi-coop/src/endpoint_tails.rs` | S7 | |

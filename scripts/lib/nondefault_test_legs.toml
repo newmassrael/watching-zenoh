@@ -1240,6 +1240,19 @@
 "wz-capi-coop:scout_answer:8b2bc525 open-plan" = ""
 "wz-capi-coop:scout_answer:8b2bc525 scout-answer" = ""
 
+# The engine's sessions on two threads under the model checker, in the simulated world
+# (`model`): the tests of the modules named `searches`.
+"wz-capi-coop:searches:::ef0eca03" = "wz-capi-coop|hook|searches::|"
+"wz-capi-coop:searches:::ef0eca03 advanced" = ""
+"wz-capi-coop:searches:::ef0eca03 listen" = ""
+"wz-capi-coop:searches:::ef0eca03 liveliness" = ""
+"wz-capi-coop:searches:::ef0eca03 local-queryable" = ""
+"wz-capi-coop:searches:::ef0eca03 local-subscriber" = ""
+"wz-capi-coop:searches:::ef0eca03 model" = ""
+"wz-capi-coop:searches:::ef0eca03 query" = ""
+"wz-capi-coop:searches:::ef0eca03 queryable" = ""
+"wz-capi-coop:searches:::ef0eca03 ticker" = ""
+
 # The access control of a session's faces (`interceptors`): a put the ingress rules deny is
 # handed nowhere, a rule naming a peer governs that peer's face alone, a put the egress rules
 # deny leaves nothing on the link, and a key declared before the link is up is read by its gate.

@@ -53,14 +53,14 @@
 use super::*;
 use wz_capi_port::EngineCallbacks;
 
+use crate::atomic::AtomicBool;
+#[cfg(wz_face_joins)]
+use crate::atomic::{AtomicPtr, AtomicUsize};
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::mem::MaybeUninit;
 use core::ops::ControlFlow;
 use core::ptr::addr_of_mut;
-use core::sync::atomic::AtomicBool;
-#[cfg(wz_face_joins)]
-use core::sync::atomic::{AtomicPtr, AtomicUsize};
 
 use crate::form::{lock_ranked, try_lock_ranked, RankedGuard};
 
@@ -1867,7 +1867,7 @@ pub(super) struct TransmitKept<
     Abi: EngineCallbacks,
 > {
     /// The word of the thread that keeps the hold (`os::current_word`), `0` while none is kept.
-    by: core::sync::atomic::AtomicUsize,
+    by: crate::atomic::AtomicUsize,
     /// The hold, reached only by the thread whose word `by` holds.
     send: core::cell::UnsafeCell<Option<DirectSend<'static, L, C, Abi>>>,
 }
@@ -1895,7 +1895,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
     /// No hold kept.
     fn new() -> Self {
         Self {
-            by: core::sync::atomic::AtomicUsize::new(0),
+            by: crate::atomic::AtomicUsize::new(0),
             send: core::cell::UnsafeCell::new(None),
         }
     }
@@ -4981,7 +4981,7 @@ fn build_answered_join<
 /// A word of a face row's read half (`ReadHalf`): the atomic word where the read task and the
 /// program's reads load it from several threads, and a cell where one thread makes every read.
 #[cfg(feature = "threads")]
-type ReadWord = wz_session_core::runtime_cell::AtomicWord;
+type ReadWord = LinkWord;
 #[cfg(not(feature = "threads"))]
 type ReadWord = core::cell::Cell<u64>;
 
@@ -8869,7 +8869,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         read: Result<(), SessionClosed>,
     ) -> Result<(), SessionClosed> {
         #[cfg(wz_leaders)]
-        core::sync::atomic::fence(Ordering::SeqCst);
+        crate::atomic::fence(Ordering::SeqCst);
         if !self.closed.load(Ordering::Acquire) {
             return read;
         }
@@ -14415,7 +14415,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         #[cfg(wz_leaders)]
-        core::sync::atomic::fence(Ordering::SeqCst);
+        crate::atomic::fence(Ordering::SeqCst);
         for face in self.direct.iter() {
             #[cfg(wz_leaders)]
             let Some(mut held) = face.try_slot() else {

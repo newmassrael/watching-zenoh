@@ -22,10 +22,10 @@
 //! one hold, as the one-lock form does: this module is the form's where a read task beside the
 //! program's calls steps the faces (`wz_plans`).
 
+use crate::atomic::{AtomicU64, AtomicUsize, Ordering};
 use core::cell::{Cell, UnsafeCell};
 use core::mem::MaybeUninit;
 use core::ptr::{addr_of_mut, NonNull};
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use wz_platform::os::{self, Condvar, Mutex};
 use wz_session_core::caps;

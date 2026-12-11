@@ -30,10 +30,10 @@
 //! addresses has no count to pay with. A yield is no call of the port's (`wz_platform::os`),
 //! whose lock and condition every image has, so the writer sleeps on those.
 
+use crate::atomic::{AtomicBool, AtomicUsize, Ordering};
 use core::cell::UnsafeCell;
 use core::ptr::addr_of_mut;
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use wz_platform::os;
 use wz_session_core::session_tables::RowsPublished;

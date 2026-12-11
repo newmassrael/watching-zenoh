@@ -200,6 +200,28 @@ pub(super) fn each_seed(test: impl Fn(u64)) {
     }
 }
 
+/// Search the schedules of `test`, a test of a world whose threads call a session beside one
+/// another: every schedule of one preemption, then a drawn sample of those of three orderings
+/// (`wz_host_sync::model::Sampled`). A call of a session passes some hundred points of the model,
+/// so the schedules of two preemptions are a hundredfold those of one; a wait that returns early or
+/// is never woken, what these tests are of, is a fault of one. The world is the first seed's: what
+/// the seeds draw is the links' delivery, which the threads do not wait on.
+#[cfg(all(feature = "threads", feature = "model"))]
+pub(super) fn every_schedule(test: impl Fn(&Sim) + Sync + Send + 'static) {
+    use wz_host_sync::model::{check_with, Sampled, Search};
+
+    let search = Search {
+        preemptions: 1,
+        sampled: Some(Sampled {
+            seed: SEEDS[0],
+            runs: 256,
+            depth: 3,
+        }),
+        ..Search::default()
+    };
+    check_with(search, move || test(&Sim::new(SEEDS[0])));
+}
+
 /// The engine a simulated test opens.
 pub(super) type SimEngine = Session<SimLinks, SetClock>;
 
@@ -2229,6 +2251,35 @@ impl Sim {
             .expect("the session opens")
     }
 
+    /// [`Self::open_ip`] under `policy`, the snapshot of the session's policies a test selected.
+    pub(super) fn open_ip_under(
+        &self,
+        config: CoopConfig,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> EngineHold<IpEngine> {
+        self.open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
+            .expect("the session opens")
+    }
+
+    /// [`Self::open_ip`] under `tests::delivering_locally`: a session whose own put and get reach
+    /// its own subscribers and queryables.
+    #[cfg(any(feature = "local-subscriber", feature = "local-queryable"))]
+    pub(super) fn open_delivering(&self) -> EngineHold<IpEngine> {
+        self.open_delivering_on(SESSION_HOST, self.config())
+    }
+
+    /// [`Self::open_delivering`] on `host`, of `config`.
+    #[cfg(any(feature = "local-subscriber", feature = "local-queryable"))]
+    pub(super) fn open_delivering_on(
+        &self,
+        host: IpAddr,
+        config: CoopConfig,
+    ) -> EngineHold<IpEngine> {
+        let policy = super::delivering_locally(&config);
+        self.open_ip_keyed(host, config, policy, crate::OpenKeyIds::none())
+            .expect("the session opens")
+    }
+
     /// [`Self::open_ip_on`] under `policy`, holding the key ids `key_ids` names
     /// (`Session::open_with_key_ids`): its answer handed back, so a test holds an open to its
     /// refusal as well as to the session it opens.
@@ -2240,10 +2291,7 @@ impl Sim {
         key_ids: crate::OpenKeyIds,
     ) -> Result<EngineHold<IpEngine>, crate::OpenError> {
         Session::open_with_key_ids(
-            IpLinks::new(host, SimTcpDial::on(host))
-                .counted_by::<crate::LinkCount>()
-                .waited_by_owner()
-                .closed(),
+            self.ip_links(host),
             self.clock(),
             self.entropy_on(host),
             config,
@@ -2251,6 +2299,15 @@ impl Sim {
             key_ids,
         )
         .inspect(|engine| opened_on(engine, host))
+    }
+
+    /// The engine's own IP links over the world's sockets, bound on `host`, waited on by their
+    /// owner, as [`Self::open_ip`] opens a session over.
+    pub(super) fn ip_links(&self, host: IpAddr) -> SimIpLinks {
+        IpLinks::new(host, SimTcpDial::on(host))
+            .counted_by::<crate::LinkCount>()
+            .waited_by_owner()
+            .closed()
     }
 
     /// What the open of `config` over the engine's own IP links on the session's host was

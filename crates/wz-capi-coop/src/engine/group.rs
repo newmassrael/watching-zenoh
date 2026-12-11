@@ -74,7 +74,7 @@ use wz_session_core::transport_tx::OutboundMessage;
 use wz_session_core::tx_deadline::PushOutcome;
 use {
     super::direct::LinkWord,
-    core::sync::atomic::{AtomicBool, Ordering},
+    crate::atomic::{AtomicBool, Ordering},
     wz_runtime_coop::CoopTime,
     wz_session_core::driver_loop::EventSink,
     wz_session_core::due_word::DueLend,

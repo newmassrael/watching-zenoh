@@ -2061,27 +2061,6 @@ fn delivering_locally(opening: &CoopConfig) -> wz_session_core::policy::SessionP
     policy
 }
 
-/// [`open`] under [`delivering_locally`]: a session whose own put and get reach its own
-/// subscribers and queryables.
-#[cfg(any(feature = "local-subscriber", feature = "local-queryable"))]
-fn open_delivering(router: &Router) -> EngineHold<Engine> {
-    open_delivering_with(config(router))
-}
-
-/// [`open_with`] under [`delivering_locally`].
-#[cfg(any(feature = "local-subscriber", feature = "local-queryable"))]
-fn open_delivering_with(config: CoopConfig) -> EngineHold<Engine> {
-    let policy = delivering_locally(&config);
-    Engine::open_with_policy(
-        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
-        host::Clock,
-        host::Entropy,
-        config,
-        policy,
-    )
-    .expect("the session opens")
-}
-
 /// A session open on the host's links to `router` under `limits`: what the modules still on the
 /// host open a session of lowered limits with (`tests::entity_tables` opens the world's).
 fn open_under(
@@ -2188,6 +2167,26 @@ impl Drop for Stages {
         let now = *self.now.lock().unwrap_or_else(|held| held.into_inner());
         self.told(now);
     }
+}
+
+/// `plain_put::way_with` over the host's links, the filter opened by the subscriber the stand-in
+/// declares once it saw the filter's Interest.
+#[cfg(any(target_os = "linux", all(wz_send_lock, feature = "listen")))]
+fn way_on_host(
+    engine: &Engine,
+    router: &Router,
+    key: &str,
+    params: wz_session_core::publish_options::PlainPutParams,
+) -> (wz_capi_port::KeyHold, wz_capi_port::FilterId) {
+    plain_put::way_with(engine, key, params, |filter| {
+        until(engine, "the router to see the Interest", || {
+            router.seen(|s| s.interests) > 0
+        });
+        router.send(Command::DeclareSubscriber(1, "demo/**"));
+        until(engine, "the filter to open", || {
+            !engine.write_filter_active(filter)
+        });
+    })
 }
 
 /// Have the host's stand-in carry out `command` and read `engine` until it has: what the modules

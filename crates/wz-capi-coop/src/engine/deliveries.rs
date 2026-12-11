@@ -33,7 +33,7 @@ use core::sync::atomic::Ordering;
 use core::ptr::addr_of_mut;
 
 #[cfg(feature = "threads")]
-use portable_atomic::AtomicUsize;
+use crate::atomic::portable::AtomicUsize;
 use wz_capi_port::{DeferredLetGo, EngineDeliveries};
 #[cfg(feature = "threads")]
 use wz_platform::os;

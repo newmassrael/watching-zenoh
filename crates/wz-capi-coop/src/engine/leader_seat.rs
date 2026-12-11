@@ -24,7 +24,7 @@
 //! What the leader owns rides in the seat with the buffer of its waits (`direct::ReaderOwn`), so
 //! whichever read sits next reads what the last left.
 
-use core::sync::atomic::{fence, AtomicBool, AtomicU64, Ordering};
+use crate::atomic::{fence, AtomicBool, AtomicU64, Ordering};
 
 use wz_runtime_coop::faces::{LentRows, RowsLent};
 

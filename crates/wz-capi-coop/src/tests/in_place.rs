@@ -3,7 +3,8 @@
 
 //! The session reads each inbound datagram where its link holds it: a Push reaches the subscriber,
 //! and a Response the get that asked for it, from the frame's own bytes, each record lent for its
-//! dispatch.
+//! dispatch. The session's links are the engine's own over the simulated world's sockets
+//! (`Sim::open_ip`), which lend the buffers of its arena as a host's links do.
 
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -11,40 +12,44 @@ use wz_capi_port::{SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleRef;
 
-use super::{open, until, CatchAll, Command, Engine, Router};
+use super::sim::{each_seed, IpEngine, Sim};
+use super::{CatchAll, Command};
 use crate::{EngineHandle, EngineHold};
 
 /// A Push the router sends is read in place and reaches the subscriber with its key and payload.
 #[test]
 fn a_push_read_in_place_reaches_the_subscriber() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let got = Arc::new(Mutex::new(Vec::new()));
-    let into = got.clone();
-    engine
-        .declare_entity_on_wire(
-            "demo/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
-                let into = into.clone();
-                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    into.lock()
-                        .unwrap()
-                        .push((sample.keyexpr.to_owned(), sample.payload.to_vec()));
-                })
-            }),
-        )
-        .expect("the session declares the subscriber");
-    until(&engine, "the router to see the subscriber", || {
-        router.seen(|s| s.declares >= 1)
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let into = got.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                    let into = into.clone();
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock()
+                            .unwrap()
+                            .push((sample.keyexpr.to_owned(), sample.payload.to_vec()));
+                    })
+                }),
+            )
+            .expect("the session declares the subscriber");
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares >= 1)
+        });
+        router.send(Command::Push("demo/in-place", b"lent"));
+        sim.reads_until(&engine, "the sample", || !got.lock().unwrap().is_empty());
+        assert_eq!(
+            *got.lock().unwrap(),
+            [("demo/in-place".to_owned(), b"lent".to_vec())]
+        );
     });
-    router.send(Command::Push("demo/in-place", b"lent"));
-    until(&engine, "the sample", || !got.lock().unwrap().is_empty());
-    assert_eq!(
-        *got.lock().unwrap(),
-        [("demo/in-place".to_owned(), b"lent".to_vec())]
-    );
 }
 
 /// A Push naming the router's alias of a key with no suffix is handed its key where the session's
@@ -57,51 +62,56 @@ fn a_push_read_in_place_reaches_the_subscriber() {
 /// one that never lets go of the alias's block.
 #[test]
 fn a_key_named_by_an_alias_the_peer_undeclares_is_read_where_the_alias_kept_it() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let watched: Arc<OnceLock<EngineHandle<Engine>>> = Arc::default();
-    let got = Arc::new(Mutex::new(Vec::new()));
-    let sink = {
-        let (watched, got) = (watched.clone(), got.clone());
-        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-            // Called with no lock of the session held (decision D8), so the arena can be read.
-            let used = watched
-                .get()
-                .and_then(EngineHandle::upgrade)
-                .map(|engine| engine.key_counts().used);
-            got.lock()
-                .unwrap()
-                .push((sample.keyexpr.to_owned(), sample.payload.to_vec(), used));
-        })
-    };
-    let _ = watched.set(EngineHold::downgrade(&engine));
-    engine
-        .declare_entity_on_wire(
-            "demo/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, sink),
-        )
-        .expect("the session declares the subscriber");
-    until(&engine, "the router to see the subscriber", || {
-        router.seen(|s| s.declares >= 1)
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let watched: Arc<OnceLock<EngineHandle<IpEngine>>> = Arc::default();
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let sink = {
+            let (watched, got) = (watched.clone(), got.clone());
+            SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                // Called with no lock of the session held (decision D8), so the arena can be read.
+                let used = watched
+                    .get()
+                    .and_then(EngineHandle::upgrade)
+                    .map(|engine| engine.key_counts().used);
+                got.lock().unwrap().push((
+                    sample.keyexpr.to_owned(),
+                    sample.payload.to_vec(),
+                    used,
+                ));
+            })
+        };
+        let _ = watched.set(EngineHold::downgrade(&engine));
+        engine
+            .declare_entity_on_wire(
+                "demo/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink),
+            )
+            .expect("the session declares the subscriber");
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares >= 1)
+        });
+        let before = engine.key_counts().used;
+        router.send(Command::DeclareKeyexpr(9, "demo/alias"));
+        sim.reads_until(&engine, "the alias in the session's key arena", || {
+            engine.key_counts().used > before
+        });
+        let declared = engine.key_counts().used;
+        router.send(Command::PushAliasThenUndeclare(9, b"v"));
+        sim.reads_until(&engine, "the sample", || !got.lock().unwrap().is_empty());
+        sim.reads_until(&engine, "the alias's block back", || {
+            engine.key_counts().used == before
+        });
+        assert_eq!(
+            *got.lock().unwrap(),
+            [("demo/alias".to_owned(), b"v".to_vec(), Some(declared))],
+            "the key read where the alias kept it, after the alias was undeclared"
+        );
     });
-    let before = engine.key_counts().used;
-    router.send(Command::DeclareKeyexpr(9, "demo/alias"));
-    until(&engine, "the alias in the session's key arena", || {
-        engine.key_counts().used > before
-    });
-    let declared = engine.key_counts().used;
-    router.send(Command::PushAliasThenUndeclare(9, b"v"));
-    until(&engine, "the sample", || !got.lock().unwrap().is_empty());
-    until(&engine, "the alias's block back", || {
-        engine.key_counts().used == before
-    });
-    assert_eq!(
-        *got.lock().unwrap(),
-        [("demo/alias".to_owned(), b"v".to_vec(), Some(declared))],
-        "the key read where the alias kept it, after the alias was undeclared"
-    );
 }
 
 /// A batch of many samples reaches the subscriber whole and in order, each sample once and with
@@ -110,67 +120,72 @@ fn a_key_named_by_an_alias_the_peer_undeclares_is_read_where_the_alias_kept_it()
 /// is the session's count of the samples it handed out.
 #[test]
 fn a_batch_of_many_samples_reaches_the_subscriber_in_order() {
-    const SAMPLES: u8 = 24;
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let got = Arc::new(Mutex::new(Vec::new()));
-    let into = got.clone();
-    let session = EngineHold::downgrade(&engine);
-    engine
-        .declare_entity_on_wire(
-            "demo/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::EntityOrder::subscriber(
-                Locality::Any,
-                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    let free = session.upgrade().map(|engine| engine.session_is_free());
-                    into.lock().unwrap().push((sample.payload.to_vec(), free));
-                }),
-            ),
-        )
-        .expect("the session declares the subscriber");
-    until(&engine, "the router to see the subscriber", || {
-        router.seen(|s| s.declares >= 1)
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        const SAMPLES: u8 = 24;
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let into = got.clone();
+        let session = EngineHold::downgrade(&engine);
+        engine
+            .declare_entity_on_wire(
+                "demo/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        let free = session.upgrade().map(|engine| engine.session_is_free());
+                        into.lock().unwrap().push((sample.payload.to_vec(), free));
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares >= 1)
+        });
+        let handed = engine.samples_handed();
+        router.send(Command::PushBatch("demo/batch", SAMPLES));
+        sim.reads_until(&engine, "every sample", || {
+            got.lock().unwrap().len() >= usize::from(SAMPLES)
+        });
+        let sent: Vec<(Vec<u8>, Option<bool>)> = (0..SAMPLES)
+            .map(|index| (vec![index], Some(true)))
+            .collect();
+        assert_eq!(
+            *got.lock().unwrap(),
+            sent,
+            "each sample once, in the order sent, to a callback that found the session free"
+        );
+        assert_eq!(
+            engine.samples_handed() - handed,
+            usize::from(SAMPLES),
+            "the session handed each sample of the batch once"
+        );
     });
-    let handed = engine.samples_handed();
-    router.send(Command::PushBatch("demo/batch", SAMPLES));
-    until(&engine, "every sample", || {
-        got.lock().unwrap().len() >= usize::from(SAMPLES)
-    });
-    let sent: Vec<(Vec<u8>, Option<bool>)> = (0..SAMPLES)
-        .map(|index| (vec![index], Some(true)))
-        .collect();
-    assert_eq!(
-        *got.lock().unwrap(),
-        sent,
-        "each sample once, in the order sent, to a callback that found the session free"
-    );
-    assert_eq!(
-        engine.samples_handed() - handed,
-        usize::from(SAMPLES),
-        "the session handed each sample of the batch once"
-    );
 }
 
 /// A get the router's queryable answers ends with its reply, read in place, and its Final.
 #[cfg(feature = "query")]
 #[test]
 fn a_reply_read_in_place_answers_its_get() {
-    use super::get::{ask, remote_get};
-    use super::settle;
-    use wz_session_core::reply_sink::ReplyKind;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        use super::get::{ask, remote_get, settle};
+        use wz_session_core::reply_sink::ReplyKind;
 
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    settle(&router, &engine, Command::Answer("demo/g/**", b"r"));
-    let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None);
-    assert_eq!(issued, Ok(1), "one leg: the link's peer");
-    until(&engine, "the leg to end", || leg.lock().unwrap().ended);
-    assert_eq!(
-        leg.lock().unwrap().replies,
-        vec![(ReplyKind::Put, "demo/g/a".to_owned(), b"r".to_vec())]
-    );
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        settle(&sim, &router, &engine, Command::Answer("demo/g/**", b"r"));
+        let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None);
+        assert_eq!(issued, Ok(1), "one leg: the link's peer");
+        sim.reads_until(&engine, "the leg to end", || leg.lock().unwrap().ended);
+        assert_eq!(
+            leg.lock().unwrap().replies,
+            vec![(ReplyKind::Put, "demo/g/a".to_owned(), b"r".to_vec())]
+        );
+    });
 }
 
 /// The records a frame's outcome carries are a list of no size in every build that is not the

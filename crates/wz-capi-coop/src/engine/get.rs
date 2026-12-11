@@ -21,7 +21,7 @@ use wz_capi_port::{EngineCallbacks, GetOutcome, PortReply};
 use wz_session_core::callbacks::GetCallback;
 use wz_session_core::reply_sink::ReplyRef;
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use crate::atomic::{AtomicBool, Ordering};
 
 use super::RowRecord;
 use wz_session_core::row_callback::RowCall;

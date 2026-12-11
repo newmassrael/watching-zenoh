@@ -18,8 +18,7 @@ use std::time::{Duration, Instant};
 use wz_capi_port::{BareWrite, FilteredPut, FilteredWrite};
 use wz_session_core::publish_options::PublishOptions;
 
-use super::plain_put::way_with;
-use super::{open, CatchAll, Router};
+use super::{open, way_on_host, CatchAll, Router};
 
 /// The datagrams the host's stack dropped on the loopback socket bound to `port`, for want of
 /// room in its receive buffer: the last column of its row of `/proc/net/udp`.
@@ -79,7 +78,7 @@ fn a_datagram_links_loss_is_what_its_receivers_socket_dropped() {
     let params = PublishOptions::put()
         .plain_put_params()
         .expect("a plain put");
-    let (_hold, filter) = way_with(&engine, &router, "demo/x", params);
+    let (_hold, filter) = way_on_host(&engine, &router, "demo/x", params);
     let put = || {
         assert_eq!(
             engine.publish_filtered(

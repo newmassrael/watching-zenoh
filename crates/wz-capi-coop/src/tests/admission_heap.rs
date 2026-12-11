@@ -16,7 +16,8 @@ use wz_session_core::session_zid::SessionZid;
 use wz_session_core::WhatAmI;
 
 use super::redial_heap::counted;
-use super::{client_config, config_zid, open_with};
+use super::sim::{Sim, SESSION_HOST};
+use super::{client_config, config_zid};
 use crate::CoopConfig;
 
 /// A node whose zid is lower than the session's (`0xa1` four times) in either `link-tie-order`.
@@ -36,11 +37,11 @@ fn dialler(at: usize) -> [u8; 4] {
 /// whose rows grow when a link takes one, by a judgement that collects the links it supersedes
 /// in memory of its own, or by a lease that copies the node it names out of the handshake.
 #[test]
-#[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
 fn a_listening_sessions_admission_takes_no_memory_once_it_is_open() {
+    let sim = Sim::new(0x5eed_ad01);
     let config = listening();
     let rows = crate::arena::links_of(&config).expect("a session the build admits");
-    let engine = open_with(config);
+    let engine = sim.open_ip(config);
     let admission = engine.link_admission();
     let spelled = |bytes: &[u8]| SessionZid::new(bytes).expect("a zid");
     let zids: Vec<SessionZid> = (0..rows).map(|at| spelled(&dialler(at))).collect();
@@ -92,12 +93,12 @@ fn a_listening_sessions_admission_takes_no_memory_once_it_is_open() {
     );
 }
 
-/// A session that listens on the host's loopback, at a port the host picks.
+/// A session that listens on a port of the simulated world.
 fn listening() -> CoopConfig {
     CoopConfig {
         whatami: WhatAmI::Peer,
         zid: config_zid(0xa1),
-        listen: vec!["tcp/127.0.0.1:0".to_owned()],
+        listen: vec![format!("tcp/{SESSION_HOST}:7447")],
         ..client_config()
     }
 }
@@ -107,9 +108,9 @@ fn listening() -> CoopConfig {
 /// on use reserves no arena, and holds the admission in an allocation of its own.
 #[cfg(not(wz_on_use))]
 #[test]
-#[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
 fn a_listening_sessions_admission_lies_in_its_own_arena() {
-    let engine = open_with(listening());
+    let sim = Sim::new(0x5eed_ad02);
+    let engine = sim.open_ip(listening());
     let admission = engine.link_admission();
     let at = core::ptr::from_ref::<dyn LinkAdmission>(&*admission).cast::<u8>();
     assert!(engine.arena_holds(at), "the admission lies in the arena");

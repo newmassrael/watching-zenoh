@@ -47,13 +47,11 @@
 //! owner is in a turn one more is made, as upstream's `block_in_place` hands a worker's other
 //! tasks to a thread of their own while the caller blocks.
 
+use crate::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::num::NonZeroUsize;
-use core::sync::atomic::{
-    AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering,
-};
 use core::time::Duration;
 
 #[cfg(feature = "driven-reader")]

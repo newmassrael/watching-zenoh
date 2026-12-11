@@ -199,24 +199,24 @@ fn a_state_refused_by_its_region_or_its_memory_reserves_nothing() {
 /// region, the engine, the rows or a table apart from the block, by a plan that counts the rows
 /// again, or a block sized by anything but the three.
 #[test]
-#[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
 fn an_open_reserves_one_block_of_its_region_and_its_plan() {
-    use super::{host_links, CatchAll, Engine, Router, LOOPBACK};
+    use super::sim::{IpEngine, Sim, SESSION_HOST};
+    use super::CatchAll;
     use crate::arena::{HeldPlaces, OpenRegion, OpenStorage, PlanFrom};
-    use wz_runtime_posix::host;
     use wz_session_core::bounded::ARENA_ALIGN;
 
     static BLOCK: Counted = Counted::new();
-    let router = Router::start(CatchAll::None);
+    let sim = Sim::new(0x5eed_9e61);
+    let _router = sim.stand_in(CatchAll::None);
     let region: &'static OpenRegion = Box::leak(Box::new(
-        Engine::open_region(region_of(&super::config(&router)), HeldPlaces::NONE)
+        IpEngine::open_region(region_of(&sim.config()), HeldPlaces::NONE)
             .expect("the engine's places lay out"),
     ));
-    let engine = Engine::open_made_in(
-        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
-        host::Clock,
-        host::Entropy,
-        || super::config(&router),
+    let engine = IpEngine::open_made_in(
+        sim.ip_links(SESSION_HOST),
+        sim.clock(),
+        sim.entropy(),
+        || sim.config(),
         wz_session_core::policy::SessionPolicy::defaults(),
         crate::OpenKeyIds::none(),
         OpenStorage {
@@ -230,7 +230,7 @@ fn an_open_reserves_one_block_of_its_region_and_its_plan() {
         (1, 0),
         "one block for the image and its arena"
     );
-    let head = Arena::span(Engine::IMAGE_BYTES).expect("an image in the space");
+    let head = Arena::span(IpEngine::IMAGE_BYTES).expect("an image in the space");
     let rows = Arena::span(crate::engine::app_row_bytes::<wz_capi_port::PortCallbacks>())
         .expect("rows in the space");
     assert!(rows > 0, "CONTROL: the half lays rows out");

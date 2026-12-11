@@ -20,7 +20,8 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 
-use super::{open, open_delivering, until, CatchAll, Command, Engine, Router};
+use super::sim::{each_seed, IpEngine, Sim};
+use super::{CatchAll, Command};
 use crate::EngineHold;
 
 /// What each subscriber of [`subscribe_putting`] was handed: its index and the payload.
@@ -30,7 +31,7 @@ type Handed = Arc<Mutex<Vec<(usize, Vec<u8>)>>>;
 type InnerPut = Arc<Mutex<Option<Result<usize, FanoutError>>>>;
 
 /// A subscriber that counts what it is handed.
-fn subscribe(engine: &Engine, key: &str, origin: Locality) -> (EntityRow, Arc<AtomicUsize>) {
+fn subscribe(engine: &IpEngine, key: &str, origin: Locality) -> (EntityRow, Arc<AtomicUsize>) {
     let count = Arc::new(AtomicUsize::new(0));
     let into = count.clone();
     let id = engine
@@ -50,7 +51,7 @@ fn subscribe(engine: &Engine, key: &str, origin: Locality) -> (EntityRow, Arc<At
     (id, count)
 }
 
-fn put(engine: &Engine, key: &str, destination: Locality) {
+fn put(engine: &IpEngine, key: &str, destination: Locality) {
     let opts = PublishOptions::put().with_locality(destination);
     engine
         .publish_on_wire_all(key, &WireKey::literal(), b"v", &opts)
@@ -63,56 +64,59 @@ fn put(engine: &Engine, key: &str, destination: Locality) {
 /// session alone reaches no router, a peer alone reaches no subscriber of the session.
 #[test]
 fn a_put_reaches_the_sessions_own_subscribers_by_destination_and_origin() {
-    let router = Router::start(CatchAll::Held);
-    let engine = open_delivering(&router);
-    let (_, any) = subscribe(&engine, "demo/l/**", Locality::Any);
-    let (_, own) = subscribe(&engine, "demo/l/**", Locality::SessionLocal);
-    let (_, remote) = subscribe(&engine, "demo/l/**", Locality::Remote);
-    until(&engine, "the router to hold the subscribers", || {
-        router.seen(|s| s.declares) >= 3
-    });
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open_delivering();
+        let (_, any) = subscribe(&engine, "demo/l/**", Locality::Any);
+        let (_, own) = subscribe(&engine, "demo/l/**", Locality::SessionLocal);
+        let (_, remote) = subscribe(&engine, "demo/l/**", Locality::Remote);
+        sim.reads_until(&engine, "the router to hold the subscribers", || {
+            router.seen(|s| s.declares) >= 3
+        });
 
-    put(&engine, "demo/l/a", Locality::Any);
-    assert_eq!(
-        (
-            any.load(Ordering::SeqCst),
-            own.load(Ordering::SeqCst),
-            remote.load(Ordering::SeqCst)
-        ),
-        (1, 1, 0),
-        "the callbacks ran inside the put: the session's own subscribers, not a peer-only one"
-    );
-    until(&engine, "the router to hear the put", || {
-        router.seen(|s| s.samples.len()) == 1
-    });
+        put(&engine, "demo/l/a", Locality::Any);
+        assert_eq!(
+            (
+                any.load(Ordering::SeqCst),
+                own.load(Ordering::SeqCst),
+                remote.load(Ordering::SeqCst)
+            ),
+            (1, 1, 0),
+            "the callbacks ran inside the put: the session's own subscribers, not a peer-only one"
+        );
+        sim.reads_until(&engine, "the router to hear the put", || {
+            router.seen(|s| s.samples.len()) == 1
+        });
 
-    put(&engine, "demo/l/b", Locality::SessionLocal);
-    assert_eq!(
-        (any.load(Ordering::SeqCst), own.load(Ordering::SeqCst)),
-        (2, 2)
-    );
-    put(&engine, "demo/l/c", Locality::Remote);
-    assert_eq!(
-        (
-            any.load(Ordering::SeqCst),
-            own.load(Ordering::SeqCst),
-            remote.load(Ordering::SeqCst)
-        ),
-        (2, 2, 0),
-        "CONTROL: a put made for peers reaches none of the session's own"
-    );
-    until(&engine, "the router to hear the peer-only put", || {
-        router.seen(|s| s.samples.len()) == 2
+        put(&engine, "demo/l/b", Locality::SessionLocal);
+        assert_eq!(
+            (any.load(Ordering::SeqCst), own.load(Ordering::SeqCst)),
+            (2, 2)
+        );
+        put(&engine, "demo/l/c", Locality::Remote);
+        assert_eq!(
+            (
+                any.load(Ordering::SeqCst),
+                own.load(Ordering::SeqCst),
+                remote.load(Ordering::SeqCst)
+            ),
+            (2, 2, 0),
+            "CONTROL: a put made for peers reaches none of the session's own"
+        );
+        sim.reads_until(&engine, "the router to hear the peer-only put", || {
+            router.seen(|s| s.samples.len()) == 2
+        });
+        assert_eq!(
+            router.seen(|s| s
+                .samples
+                .iter()
+                .map(|(key, _)| key.clone())
+                .collect::<Vec<_>>()),
+            ["demo/l/a", "demo/l/c"],
+            "CONTROL: the session-only put went to no router"
+        );
     });
-    assert_eq!(
-        router.seen(|s| s
-            .samples
-            .iter()
-            .map(|(key, _)| key.clone())
-            .collect::<Vec<_>>()),
-        ["demo/l/a", "demo/l/c"],
-        "CONTROL: the session-only put went to no router"
-    );
 }
 
 /// A put lends the session's own subscribers its key, its payload and its options: the put
@@ -123,50 +127,53 @@ fn a_put_reaches_the_sessions_own_subscribers_by_destination_and_origin() {
 /// (`PublishOptions::loopback_record`).
 #[test]
 fn a_put_to_the_sessions_own_subscribers_allocates_nothing() {
-    let router = Router::start(CatchAll::Held);
-    let engine = open_delivering(&router);
-    let counted = |destination: Locality| {
-        let opts = PublishOptions::put().with_locality(destination);
-        let publish = || {
-            engine
-                .publish_on_wire_all("demo/n/k", &WireKey::literal(), b"payload", &opts)
-                .expect("the publish is accepted");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open_delivering();
+        let counted = |destination: Locality| {
+            let opts = PublishOptions::put().with_locality(destination);
+            let publish = || {
+                engine
+                    .publish_on_wire_all("demo/n/k", &WireKey::literal(), b"payload", &opts)
+                    .expect("the publish is accepted");
+            };
+            // What the first put of a key sets up once is no put's own.
+            publish();
+            super::redial_heap::counted(publish)
         };
-        // What the first put of a key sets up once is no put's own.
-        publish();
-        super::redial_heap::counted(publish)
-    };
-    assert_eq!(
-        counted(Locality::SessionLocal),
-        0,
-        "a put no subscriber of the session hears allocated"
-    );
-    assert_eq!(
-        counted(Locality::Any),
-        0,
-        "a put to the session and its peers that no subscriber of the session hears allocated"
-    );
-    let (_, heard) = subscribe(&engine, "demo/n/**", Locality::Any);
-    assert_eq!(
-        counted(Locality::SessionLocal),
-        0,
-        "a put a subscriber of the session hears allocated"
-    );
-    assert_eq!(
-        heard.load(Ordering::SeqCst),
-        2,
-        "CONTROL: it heard both puts"
-    );
-    assert_eq!(
-        counted(Locality::Any),
-        0,
-        "a put to the session and its peers that a subscriber of the session hears allocated"
-    );
-    assert_eq!(
-        heard.load(Ordering::SeqCst),
-        4,
-        "CONTROL: it heard every put"
-    );
+        assert_eq!(
+            counted(Locality::SessionLocal),
+            0,
+            "a put no subscriber of the session hears allocated"
+        );
+        assert_eq!(
+            counted(Locality::Any),
+            0,
+            "a put to the session and its peers that no subscriber of the session hears allocated"
+        );
+        let (_, heard) = subscribe(&engine, "demo/n/**", Locality::Any);
+        assert_eq!(
+            counted(Locality::SessionLocal),
+            0,
+            "a put a subscriber of the session hears allocated"
+        );
+        assert_eq!(
+            heard.load(Ordering::SeqCst),
+            2,
+            "CONTROL: it heard both puts"
+        );
+        assert_eq!(
+            counted(Locality::Any),
+            0,
+            "a put to the session and its peers that a subscriber of the session hears allocated"
+        );
+        assert_eq!(
+            heard.load(Ordering::SeqCst),
+            4,
+            "CONTROL: it heard every put"
+        );
+    });
 }
 
 /// With the session's `local-subscriber` policy off, as zenoh-pico's default build, a put reaches
@@ -176,22 +183,25 @@ fn a_put_to_the_sessions_own_subscribers_allocates_nothing() {
 /// delivery read off the build rather than the session's policy.
 #[test]
 fn with_the_policy_off_a_put_reaches_no_subscriber_of_the_session() {
-    let router = Router::start(CatchAll::Held);
-    let engine = open(&router);
-    let (_, any) = subscribe(&engine, "demo/l/**", Locality::Any);
-    let (_, own) = subscribe(&engine, "demo/l/**", Locality::SessionLocal);
-    until(&engine, "the router to hold the subscribers", || {
-        router.seen(|s| s.declares) >= 2
-    });
-    put(&engine, "demo/l/a", Locality::Any);
-    put(&engine, "demo/l/b", Locality::SessionLocal);
-    assert_eq!(
-        (any.load(Ordering::SeqCst), own.load(Ordering::SeqCst)),
-        (0, 0),
-        "no subscriber of the session is handed its own put"
-    );
-    until(&engine, "the router to hear the put", || {
-        router.seen(|s| s.samples.len()) == 1
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open_ip(sim.config());
+        let (_, any) = subscribe(&engine, "demo/l/**", Locality::Any);
+        let (_, own) = subscribe(&engine, "demo/l/**", Locality::SessionLocal);
+        sim.reads_until(&engine, "the router to hold the subscribers", || {
+            router.seen(|s| s.declares) >= 2
+        });
+        put(&engine, "demo/l/a", Locality::Any);
+        put(&engine, "demo/l/b", Locality::SessionLocal);
+        assert_eq!(
+            (any.load(Ordering::SeqCst), own.load(Ordering::SeqCst)),
+            (0, 0),
+            "no subscriber of the session is handed its own put"
+        );
+        sim.reads_until(&engine, "the router to hear the put", || {
+            router.seen(|s| s.samples.len()) == 1
+        });
     });
 }
 
@@ -204,54 +214,59 @@ fn with_the_policy_off_a_put_reaches_no_subscriber_of_the_session() {
 #[cfg(feature = "key-matching-listener")]
 #[test]
 fn with_the_policy_off_a_filter_and_a_listener_count_none_of_the_sessions_own() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let matched = Arc::new(Mutex::new(Vec::new()));
-    let into = matched.clone();
-    engine
-        .declare_matching_listener(
-            FilterPlane::Subscribers,
-            "demo/l/x",
-            wz_capi_port::MatchingSink::shared(move |matching| into.lock().unwrap().push(matching)),
-            true,
-        )
-        .expect("a session with rows left declares");
-    let filter = engine
-        .declare_write_filter(
-            FilterPlane::Subscribers,
-            "demo/l/x",
-            &WireKey::literal(),
-            Some(InterestAsk {
-                mapping_id: 0,
-                suffix: Some("demo/l/x"),
-                aggregate: false,
-            }),
-            Locality::Any,
-            None,
-        )
-        .expect("a session with ids left declares")
-        .id;
-    until(&engine, "the router to see the Interest", || {
-        router.seen(|s| s.interests) >= 1
-    });
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let matched = Arc::new(Mutex::new(Vec::new()));
+        let into = matched.clone();
+        engine
+            .declare_matching_listener(
+                FilterPlane::Subscribers,
+                "demo/l/x",
+                wz_capi_port::MatchingSink::shared(move |matching| {
+                    into.lock().unwrap().push(matching)
+                }),
+                true,
+            )
+            .expect("a session with rows left declares");
+        let filter = engine
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "demo/l/x",
+                &WireKey::literal(),
+                Some(InterestAsk {
+                    mapping_id: 0,
+                    suffix: Some("demo/l/x"),
+                    aggregate: false,
+                }),
+                Locality::Any,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        sim.reads_until(&engine, "the router to see the Interest", || {
+            router.seen(|s| s.interests) >= 1
+        });
 
-    let (_, _) = subscribe(&engine, "demo/l/**", Locality::Any);
-    assert!(
-        matched.lock().unwrap().is_empty(),
-        "a listener counting the session's own is told no match"
-    );
-    assert!(
-        engine.write_filter_active(filter),
-        "a filter counting the session's own is opened by none of them"
-    );
-    let params = PublishOptions::put()
-        .plain_put_params()
-        .expect("a plain put");
-    assert_eq!(
-        engine.put_plain_filtered(filter, b"v", &params),
-        FilteredPut::Suppressed,
-        "a plain put nothing the filter counts wants is held back"
-    );
+        let (_, _) = subscribe(&engine, "demo/l/**", Locality::Any);
+        assert!(
+            matched.lock().unwrap().is_empty(),
+            "a listener counting the session's own is told no match"
+        );
+        assert!(
+            engine.write_filter_active(filter),
+            "a filter counting the session's own is opened by none of them"
+        );
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        assert_eq!(
+            engine.put_plain_filtered(filter, b"v", &params),
+            FilteredPut::Suppressed,
+            "a plain put nothing the filter counts wants is held back"
+        );
+    });
 }
 
 /// Each matching listener owed a verdict is told it once, by the one hand-out, one pin at a time:
@@ -264,49 +279,52 @@ fn with_the_policy_off_a_filter_and_a_listener_count_none_of_the_sessions_own() 
 #[cfg(feature = "key-matching-listener")]
 #[test]
 fn the_one_hand_out_tells_each_owed_listener_its_verdict_once() {
-    let router = Router::start(CatchAll::None);
-    let engine = open_delivering(&router);
-    let listen = |key: &str| {
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let into = log.clone();
-        engine
-            .declare_matching_listener(
-                FilterPlane::Subscribers,
-                key,
-                wz_capi_port::MatchingSink::shared(move |matching| {
-                    into.lock().unwrap().push(matching)
-                }),
-                true,
-            )
-            .expect("a session with rows left declares");
-        log
-    };
-    let heard = |log: &Arc<Mutex<Vec<bool>>>| log.lock().unwrap().clone();
-    let first = listen("demo/l/v");
-    let second = listen("demo/l/v");
-    let other = listen("demo/l/elsewhere");
-    assert_eq!(
-        (heard(&first), heard(&second), heard(&other)),
-        (vec![], vec![], vec![]),
-        "CONTROL: nothing matches before the subscriber"
-    );
-    let (id, count) = subscribe(&engine, "demo/l/v", Locality::Any);
-    assert_eq!(
-        (heard(&first), heard(&second), heard(&other)),
-        (vec![true], vec![true], vec![]),
-        "each listener on the key is told the match once"
-    );
-    engine.undeclare_entity(id);
-    assert_eq!(
-        (heard(&first), heard(&second), heard(&other)),
-        (vec![true, false], vec![true, false], vec![]),
-        "each listener on the key is told the end once"
-    );
-    assert_eq!(
-        count.load(Ordering::SeqCst),
-        0,
-        "the verdicts' walk hands the subscriber nothing"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_delivering();
+        let listen = |key: &str| {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let into = log.clone();
+            engine
+                .declare_matching_listener(
+                    FilterPlane::Subscribers,
+                    key,
+                    wz_capi_port::MatchingSink::shared(move |matching| {
+                        into.lock().unwrap().push(matching)
+                    }),
+                    true,
+                )
+                .expect("a session with rows left declares");
+            log
+        };
+        let heard = |log: &Arc<Mutex<Vec<bool>>>| log.lock().unwrap().clone();
+        let first = listen("demo/l/v");
+        let second = listen("demo/l/v");
+        let other = listen("demo/l/elsewhere");
+        assert_eq!(
+            (heard(&first), heard(&second), heard(&other)),
+            (vec![], vec![], vec![]),
+            "CONTROL: nothing matches before the subscriber"
+        );
+        let (id, count) = subscribe(&engine, "demo/l/v", Locality::Any);
+        assert_eq!(
+            (heard(&first), heard(&second), heard(&other)),
+            (vec![true], vec![true], vec![]),
+            "each listener on the key is told the match once"
+        );
+        engine.undeclare_entity(id);
+        assert_eq!(
+            (heard(&first), heard(&second), heard(&other)),
+            (vec![true, false], vec![true, false], vec![]),
+            "each listener on the key is told the end once"
+        );
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            0,
+            "the verdicts' walk hands the subscriber nothing"
+        );
+    });
 }
 
 /// A matching listener is named by the word of its own row, and a subscriber stands in a row of
@@ -317,36 +335,39 @@ fn the_one_hand_out_tells_each_owed_listener_its_verdict_once() {
 #[cfg(feature = "key-matching-listener")]
 #[test]
 fn retracting_a_matching_listener_leaves_the_subscriber_of_its_number() {
-    let router = Router::start(CatchAll::None);
-    let engine = open_delivering(&router);
-    let (subscriber, count) = subscribe(&engine, "demo/l/same", Locality::SessionLocal);
-    let id = u64::from(
-        engine
-            .entity_id_of(subscriber)
-            .expect("the subscriber stands"),
-    );
-    let row = wz_session_core::session_tables::DeclaredRow::from_bits(subscriber.bits())
-        .expect("the subscriber's word names its row");
-    let row_word = u64::from(row.row.get());
-    let listener = engine
-        .declare_matching_listener(
-            FilterPlane::Subscribers,
-            "demo/l/other",
-            wz_capi_port::MatchingSink::shared(|_: bool| {}),
-            false,
-        )
-        .expect("a session with rows left declares");
-    assert_ne!(listener, row_word, "the listener holds a row of its own");
-    engine.undeclare_matching_listener(row_word);
-    engine.undeclare_matching_listener(id);
-    engine.undeclare_matching_listener(listener);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_delivering();
+        let (subscriber, count) = subscribe(&engine, "demo/l/same", Locality::SessionLocal);
+        let id = u64::from(
+            engine
+                .entity_id_of(subscriber)
+                .expect("the subscriber stands"),
+        );
+        let row = wz_session_core::session_tables::DeclaredRow::from_bits(subscriber.bits())
+            .expect("the subscriber's word names its row");
+        let row_word = u64::from(row.row.get());
+        let listener = engine
+            .declare_matching_listener(
+                FilterPlane::Subscribers,
+                "demo/l/other",
+                wz_capi_port::MatchingSink::shared(|_: bool| {}),
+                false,
+            )
+            .expect("a session with rows left declares");
+        assert_ne!(listener, row_word, "the listener holds a row of its own");
+        engine.undeclare_matching_listener(row_word);
+        engine.undeclare_matching_listener(id);
+        engine.undeclare_matching_listener(listener);
 
-    put(&engine, "demo/l/same", Locality::SessionLocal);
-    assert_eq!(
-        count.load(Ordering::SeqCst),
-        1,
-        "the subscriber's callback is still held"
-    );
+        put(&engine, "demo/l/same", Locality::SessionLocal);
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            1,
+            "the subscriber's callback is still held"
+        );
+    });
 }
 
 /// A write filter and a matching listener that count the session's own subscribers match
@@ -360,120 +381,123 @@ fn retracting_a_matching_listener_leaves_the_subscriber_of_its_number() {
 #[cfg(feature = "key-matching-listener")]
 #[test]
 fn a_filter_and_a_listener_count_the_sessions_own_subscribers_when_asked() {
-    let router = Router::start(CatchAll::None);
-    let engine = open_delivering(&router);
-    let heard = |log: &Arc<Mutex<Vec<bool>>>| log.lock().unwrap().clone();
-    let listen = |count_local: bool| {
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let into = log.clone();
-        let id = engine
-            .declare_matching_listener(
-                FilterPlane::Subscribers,
-                "demo/l/x",
-                wz_capi_port::MatchingSink::shared(move |matching| {
-                    into.lock().unwrap().push(matching)
-                }),
-                count_local,
-            )
-            .expect("a session with rows left declares");
-        (id, log)
-    };
-    let (_, counting) = listen(true);
-    let (_, blind) = listen(false);
-    let filter = |count_local: bool| {
-        engine
-            .declare_write_filter(
-                FilterPlane::Subscribers,
-                "demo/l/x",
-                &WireKey::literal(),
-                Some(InterestAsk {
-                    mapping_id: 0,
-                    suffix: Some("demo/l/x"),
-                    aggregate: false,
-                }),
-                if count_local {
-                    Locality::Any
-                } else {
-                    Locality::Remote
-                },
-                None,
-            )
-            .expect("a session with ids left declares")
-            .id
-    };
-    let counting_filter = filter(true);
-    let blind_filter = filter(false);
-    // Each listener and each filter asks an Interest of its own on the key.
-    until(&engine, "the router to see the Interest", || {
-        router.seen(|s| s.interests) >= 1
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_delivering();
+        let heard = |log: &Arc<Mutex<Vec<bool>>>| log.lock().unwrap().clone();
+        let listen = |count_local: bool| {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let into = log.clone();
+            let id = engine
+                .declare_matching_listener(
+                    FilterPlane::Subscribers,
+                    "demo/l/x",
+                    wz_capi_port::MatchingSink::shared(move |matching| {
+                        into.lock().unwrap().push(matching)
+                    }),
+                    count_local,
+                )
+                .expect("a session with rows left declares");
+            (id, log)
+        };
+        let (_, counting) = listen(true);
+        let (_, blind) = listen(false);
+        let filter = |count_local: bool| {
+            engine
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    "demo/l/x",
+                    &WireKey::literal(),
+                    Some(InterestAsk {
+                        mapping_id: 0,
+                        suffix: Some("demo/l/x"),
+                        aggregate: false,
+                    }),
+                    if count_local {
+                        Locality::Any
+                    } else {
+                        Locality::Remote
+                    },
+                    None,
+                )
+                .expect("a session with ids left declares")
+                .id
+        };
+        let counting_filter = filter(true);
+        let blind_filter = filter(false);
+        // Each listener and each filter asks an Interest of its own on the key.
+        sim.reads_until(&engine, "the router to see the Interest", || {
+            router.seen(|s| s.interests) >= 1
+        });
+        assert!(
+            engine.write_filter_active(counting_filter),
+            "nothing matches yet"
+        );
+
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        let (id, _) = subscribe(&engine, "demo/l/**", Locality::Any);
+        assert_eq!(
+            heard(&counting),
+            [true],
+            "the session's own subscriber matches"
+        );
+        assert!(
+            heard(&blind).is_empty(),
+            "one that does not count it hears nothing"
+        );
+        assert!(!engine.write_filter_active(counting_filter));
+        assert!(
+            engine.write_filter_active(blind_filter),
+            "CONTROL: a filter that does not count it still suppresses"
+        );
+        let takes = engine.takes.core.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            engine.put_plain_filtered(counting_filter, b"v", &params),
+            FilteredPut::NotPlain,
+            "a put the session's own subscriber wants is the general publish's"
+        );
+        assert_eq!(
+            engine.takes.core.load(std::sync::atomic::Ordering::SeqCst),
+            takes,
+            "its filter's word answers it, nothing taken"
+        );
+
+        engine.undeclare_entity(id);
+        assert_eq!(heard(&counting), [true, false]);
+        assert!(engine.write_filter_active(counting_filter));
+        assert!(heard(&blind).is_empty());
+
+        // A subscriber that admits only a peer's put hears none of the session's own, so the
+        // entity's filter, which reads what its put would reach, stays shut, as zenoh-pico's counts
+        // a local subscriber only where its origin admits the session
+        // (`vendor/zenoh-pico/src/net/filtering.c` @ `if (_z_locality_allows_local(sub->_allowed_origin) &&`).
+        // A listener on the key reads the session's own subscribers whatever their origin, as
+        // zenoh's matching status does (`zenoh/src/api/session.rs` @ `fn matching_status_local(`),
+        // so it matches again.
+        let (remote_only, _) = subscribe(&engine, "demo/l/**", Locality::Remote);
+        assert_eq!(
+            heard(&counting),
+            [true, false, true],
+            "a listener on the key counts the session's own subscriber of any origin"
+        );
+        assert!(
+            heard(&blind).is_empty(),
+            "one that does not count the session's own hears nothing"
+        );
+        assert!(
+            engine.write_filter_active(counting_filter),
+            "the entity's filter counts only a subscriber its put reaches"
+        );
+        engine.undeclare_entity(remote_only);
+        assert_eq!(
+            heard(&counting),
+            [true, false, true, false],
+            "the listener is told the end of the session's own subscriber of any origin"
+        );
     });
-    assert!(
-        engine.write_filter_active(counting_filter),
-        "nothing matches yet"
-    );
-
-    let params = PublishOptions::put()
-        .plain_put_params()
-        .expect("a plain put");
-    let (id, _) = subscribe(&engine, "demo/l/**", Locality::Any);
-    assert_eq!(
-        heard(&counting),
-        [true],
-        "the session's own subscriber matches"
-    );
-    assert!(
-        heard(&blind).is_empty(),
-        "one that does not count it hears nothing"
-    );
-    assert!(!engine.write_filter_active(counting_filter));
-    assert!(
-        engine.write_filter_active(blind_filter),
-        "CONTROL: a filter that does not count it still suppresses"
-    );
-    let takes = engine.takes.core.load(std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(
-        engine.put_plain_filtered(counting_filter, b"v", &params),
-        FilteredPut::NotPlain,
-        "a put the session's own subscriber wants is the general publish's"
-    );
-    assert_eq!(
-        engine.takes.core.load(std::sync::atomic::Ordering::SeqCst),
-        takes,
-        "its filter's word answers it, nothing taken"
-    );
-
-    engine.undeclare_entity(id);
-    assert_eq!(heard(&counting), [true, false]);
-    assert!(engine.write_filter_active(counting_filter));
-    assert!(heard(&blind).is_empty());
-
-    // A subscriber that admits only a peer's put hears none of the session's own, so the
-    // entity's filter, which reads what its put would reach, stays shut, as zenoh-pico's counts
-    // a local subscriber only where its origin admits the session
-    // (`vendor/zenoh-pico/src/net/filtering.c` @ `if (_z_locality_allows_local(sub->_allowed_origin) &&`).
-    // A listener on the key reads the session's own subscribers whatever their origin, as
-    // zenoh's matching status does (`zenoh/src/api/session.rs` @ `fn matching_status_local(`),
-    // so it matches again.
-    let (remote_only, _) = subscribe(&engine, "demo/l/**", Locality::Remote);
-    assert_eq!(
-        heard(&counting),
-        [true, false, true],
-        "a listener on the key counts the session's own subscriber of any origin"
-    );
-    assert!(
-        heard(&blind).is_empty(),
-        "one that does not count the session's own hears nothing"
-    );
-    assert!(
-        engine.write_filter_active(counting_filter),
-        "the entity's filter counts only a subscriber its put reaches"
-    );
-    engine.undeclare_entity(remote_only);
-    assert_eq!(
-        heard(&counting),
-        [true, false, true, false],
-        "the listener is told the end of the session's own subscriber of any origin"
-    );
 }
 
 /// A write filter whose entity sends to its own session alone is opened by no peer's subscriber,
@@ -485,58 +509,63 @@ fn a_filter_and_a_listener_count_the_sessions_own_subscribers_when_asked() {
 /// asks the row to count the peers whatever its destination (`RowOrder::WriteFilter`).
 #[test]
 fn a_filter_for_the_sessions_own_alone_is_opened_by_no_peers_subscriber() {
-    let router = Router::start(CatchAll::None);
-    let engine = open_delivering(&router);
-    let filter = |destination: Locality| {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_delivering();
+        let filter = |destination: Locality| {
+            engine
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    "demo/l/own",
+                    &WireKey::literal(),
+                    Some(InterestAsk {
+                        mapping_id: 0,
+                        suffix: Some("demo/l/own"),
+                        aggregate: false,
+                    }),
+                    destination,
+                    None,
+                )
+                .expect("a session with ids left declares")
+                .id
+        };
+        let any = filter(Locality::Any);
+        let own = filter(Locality::SessionLocal);
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let into = told.clone();
         engine
-            .declare_write_filter(
-                FilterPlane::Subscribers,
-                "demo/l/own",
-                &WireKey::literal(),
-                Some(InterestAsk {
-                    mapping_id: 0,
-                    suffix: Some("demo/l/own"),
-                    aggregate: false,
+            .declare_filter_matching_listener(
+                own,
+                wz_capi_port::MatchingSink::shared(move |matching| {
+                    into.lock().unwrap().push(matching)
                 }),
-                destination,
-                None,
             )
-            .expect("a session with ids left declares")
-            .id
-    };
-    let any = filter(Locality::Any);
-    let own = filter(Locality::SessionLocal);
-    let told = Arc::new(Mutex::new(Vec::new()));
-    let into = told.clone();
-    engine
-        .declare_filter_matching_listener(
-            own,
-            wz_capi_port::MatchingSink::shared(move |matching| into.lock().unwrap().push(matching)),
-        )
-        .expect("a session with rows left declares");
-    router.send(Command::DeclareSubscriber(1, "demo/l/own"));
-    until(
-        &engine,
-        "the router's subscriber to open the filter that counts it",
-        || !engine.write_filter_active(any),
-    );
-    assert!(
-        engine.write_filter_active(own),
-        "no peer's subscriber opens it"
-    );
-    assert!(
-        told.lock().unwrap().is_empty(),
-        "its listener is told of none"
-    );
-    let (_, _) = subscribe(&engine, "demo/l/own", Locality::Any);
-    assert!(
-        !engine.write_filter_active(own),
-        "the session's own subscriber opens it"
-    );
-    until(&engine, "the listener to be told", || {
-        !told.lock().unwrap().is_empty()
+            .expect("a session with rows left declares");
+        router.send(Command::DeclareSubscriber(1, "demo/l/own"));
+        sim.reads_until(
+            &engine,
+            "the router's subscriber to open the filter that counts it",
+            || !engine.write_filter_active(any),
+        );
+        assert!(
+            engine.write_filter_active(own),
+            "no peer's subscriber opens it"
+        );
+        assert!(
+            told.lock().unwrap().is_empty(),
+            "its listener is told of none"
+        );
+        let (_, _) = subscribe(&engine, "demo/l/own", Locality::Any);
+        assert!(
+            !engine.write_filter_active(own),
+            "the session's own subscriber opens it"
+        );
+        sim.reads_until(&engine, "the listener to be told", || {
+            !told.lock().unwrap().is_empty()
+        });
+        assert_eq!(*told.lock().unwrap(), [true]);
     });
-    assert_eq!(*told.lock().unwrap(), [true]);
 }
 
 /// A put a subscriber's callback makes from inside itself on its own subscriber's key reaches it
@@ -546,101 +575,107 @@ fn a_filter_for_the_sessions_own_alone_is_opened_by_no_peers_subscriber() {
 /// the innermost first. The CONTROL is each put's answer: it reached both subscribers.
 #[test]
 fn a_put_made_inside_a_callback_reaches_it_again_to_depth_three() {
-    let router = Router::start(CatchAll::None);
-    let engine = open_delivering(&router);
-    let handed = Arc::new(Mutex::new(Vec::<(usize, Vec<u8>)>::new()));
-    let answers = Arc::new(Mutex::new(Vec::new()));
-    let session = EngineHold::downgrade(&engine);
-    let (into, said) = (handed.clone(), answers.clone());
-    engine
-        .declare_entity_on_wire(
-            "demo/l/deep",
-            WireKey::literal(),
-            None,
-            wz_capi_port::EntityOrder::subscriber(
-                Locality::SessionLocal,
-                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    let depth = sample.payload.first().copied().unwrap_or(0);
-                    into.lock().unwrap().push((0, sample.payload.to_vec()));
-                    if depth < 3 {
-                        if let Some(engine) = session.upgrade() {
-                            let sent = put_own(&engine, "demo/l/deep", &[depth + 1]);
-                            said.lock().unwrap().push(sent);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_delivering();
+        let handed = Arc::new(Mutex::new(Vec::<(usize, Vec<u8>)>::new()));
+        let answers = Arc::new(Mutex::new(Vec::new()));
+        let session = EngineHold::downgrade(&engine);
+        let (into, said) = (handed.clone(), answers.clone());
+        engine
+            .declare_entity_on_wire(
+                "demo/l/deep",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::SessionLocal,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        let depth = sample.payload.first().copied().unwrap_or(0);
+                        into.lock().unwrap().push((0, sample.payload.to_vec()));
+                        if depth < 3 {
+                            if let Some(engine) = session.upgrade() {
+                                let sent = put_own(&engine, "demo/l/deep", &[depth + 1]);
+                                said.lock().unwrap().push(sent);
+                            }
                         }
-                    }
-                }),
-            ),
-        )
-        .expect("a session with ids left declares");
-    let into = handed.clone();
-    engine
-        .declare_entity_on_wire(
-            "demo/l/*",
-            WireKey::literal(),
-            None,
-            wz_capi_port::EntityOrder::subscriber(
-                Locality::SessionLocal,
-                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    into.lock().unwrap().push((1, sample.payload.to_vec()));
-                }),
-            ),
-        )
-        .expect("a session with ids left declares");
+                    }),
+                ),
+            )
+            .expect("a session with ids left declares");
+        let into = handed.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/l/*",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::SessionLocal,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().unwrap().push((1, sample.payload.to_vec()));
+                    }),
+                ),
+            )
+            .expect("a session with ids left declares");
 
-    assert_eq!(put_own(&engine, "demo/l/deep", &[0]), Ok(2));
-    assert_eq!(
-        *handed.lock().unwrap(),
-        [
-            (0, vec![0]),
-            (0, vec![1]),
-            (0, vec![2]),
-            (0, vec![3]),
-            (1, vec![3]),
-            (1, vec![2]),
-            (1, vec![1]),
-            (1, vec![0]),
-        ],
-        "each nested put is handed out before the one around it goes on"
-    );
-    assert_eq!(*answers.lock().unwrap(), [Ok(2), Ok(2), Ok(2)]);
+        assert_eq!(put_own(&engine, "demo/l/deep", &[0]), Ok(2));
+        assert_eq!(
+            *handed.lock().unwrap(),
+            [
+                (0, vec![0]),
+                (0, vec![1]),
+                (0, vec![2]),
+                (0, vec![3]),
+                (1, vec![3]),
+                (1, vec![2]),
+                (1, vec![1]),
+                (1, vec![0]),
+            ],
+            "each nested put is handed out before the one around it goes on"
+        );
+        assert_eq!(*answers.lock().unwrap(), [Ok(2), Ok(2), Ok(2)]);
+    });
 }
 
 /// A put a callback makes from inside itself that does not reach that callback's subscriber is
 /// handed to the others inside the call, as zenoh-pico's is.
 #[test]
 fn a_put_made_inside_a_callback_reaches_the_other_subscribers_inside_it() {
-    let router = Router::start(CatchAll::None);
-    let engine = open_delivering(&router);
-    let handed = Arc::new(Mutex::new(Vec::<(usize, Vec<u8>)>::new()));
-    let inner = Arc::new(Mutex::new(None));
-    subscribe_putting(&engine, &handed, &inner, "demo/l/side");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_delivering();
+        let handed = Arc::new(Mutex::new(Vec::<(usize, Vec<u8>)>::new()));
+        let inner = Arc::new(Mutex::new(None));
+        subscribe_putting(&engine, &handed, &inner, "demo/l/side");
 
-    put_own(&engine, "demo/l/fan", b"outer").expect("the publish is accepted");
-    assert_eq!(
-        *inner.lock().unwrap(),
-        Some(Ok(2)),
-        "the inner put reached the two others"
-    );
-    let outer = b"outer".to_vec();
-    let nested = b"inner".to_vec();
-    assert_eq!(
-        *handed.lock().unwrap(),
-        [
-            (0, outer.clone()),
-            (1, nested.clone()),
-            (2, nested),
-            (1, outer.clone()),
-            (2, outer)
-        ],
-        "the others are handed the inner put inside the first callback"
-    );
+        put_own(&engine, "demo/l/fan", b"outer").expect("the publish is accepted");
+        assert_eq!(
+            *inner.lock().unwrap(),
+            Some(Ok(2)),
+            "the inner put reached the two others"
+        );
+        let outer = b"outer".to_vec();
+        let nested = b"inner".to_vec();
+        assert_eq!(
+            *handed.lock().unwrap(),
+            [
+                (0, outer.clone()),
+                (1, nested.clone()),
+                (2, nested),
+                (1, outer.clone()),
+                (2, outer)
+            ],
+            "the others are handed the inner put inside the first callback"
+        );
+    });
 }
 
 /// Three subscribers of the session's own, each recording what it is handed in `handed`: the
 /// first on `demo/l/fan`, the other two on `demo/l/*`. The first, handed `outer`, puts `inner`
 /// on `inner_key` from inside its callback and records the put's answer.
 fn subscribe_putting(
-    engine: &EngineHold<Engine>,
+    engine: &EngineHold<IpEngine>,
     handed: &Handed,
     inner: &InnerPut,
     inner_key: &'static str,
@@ -680,7 +715,7 @@ fn subscribe_putting(
 }
 
 /// A put of `payload` on `key` for the session's own subscribers alone.
-fn put_own(engine: &Engine, key: &str, payload: &[u8]) -> Result<usize, FanoutError> {
+fn put_own(engine: &IpEngine, key: &str, payload: &[u8]) -> Result<usize, FanoutError> {
     let opts = PublishOptions::put().with_locality(Locality::SessionLocal);
     engine.publish_on_wire_all(key, &WireKey::literal(), payload, &opts)
 }
@@ -694,198 +729,60 @@ impl Drop for Dropped {
     }
 }
 
-/// An undeclaration made on another thread while a put's call of the subscriber's callback runs
-/// returns only once that call has returned and the callback was let go of (P11), as zenoh-pico's
-/// undeclare waits for the entity's lock. The CONTROL is the undeclaration while the callback is
-/// held inside its call: not returned, and the callback standing. Only a build of threads has a
-/// call on another thread to wait for.
-#[cfg(feature = "threads")]
-#[test]
-fn an_undeclare_on_another_thread_waits_for_the_running_call() {
-    use std::sync::atomic::AtomicBool;
-    use std::sync::mpsc::channel;
-    use std::time::Duration;
-
-    let router = Router::start(CatchAll::Held);
-    let engine = open_delivering(&router);
-    let dropped = Arc::new(AtomicUsize::new(0));
-    let (entered, inside) = channel::<()>();
-    let (release, released) = channel::<()>();
-    let (entered, released) = (Mutex::new(entered), Mutex::new(released));
-    let guard = Dropped(dropped.clone());
-    let id = engine
-        .declare_entity_on_wire(
-            "demo/wait/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::EntityOrder::subscriber(
-                Locality::Any,
-                SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                    let _held = &guard;
-                    let _ = entered.lock().unwrap().send(());
-                    let _ = released.lock().unwrap().recv();
-                }),
-            ),
-        )
-        .expect("declared")
-        .id;
-    let putting = {
-        let engine = engine.clone();
-        std::thread::spawn(move || put_own(&engine, "demo/wait/a", b"v"))
-    };
-    inside
-        .recv_timeout(Duration::from_secs(5))
-        .expect("the put calls the callback");
-    let returned = Arc::new(AtomicBool::new(false));
-    let undeclaring = {
-        let (engine, returned, dropped) =
-            (engine.clone(), Arc::clone(&returned), Arc::clone(&dropped));
-        std::thread::spawn(move || {
-            engine.undeclare_entity(id);
-            returned.store(true, Ordering::SeqCst);
-            dropped.load(Ordering::SeqCst)
-        })
-    };
-    std::thread::sleep(Duration::from_millis(200));
-    assert!(
-        !returned.load(Ordering::SeqCst),
-        "CONTROL: the undeclaration waits while the call runs"
-    );
-    assert_eq!(
-        dropped.load(Ordering::SeqCst),
-        0,
-        "CONTROL: the callback stands"
-    );
-    release
-        .send(())
-        .expect("the callback waits for its release");
-    let dropped_when_returned = undeclaring.join().expect("the undeclaration returns");
-    assert_eq!(
-        dropped_when_returned, 1,
-        "the callback was let go of before the undeclaration returned"
-    );
-    assert_eq!(
-        putting.join().expect("the put returns"),
-        Ok(1),
-        "the put reached the subscriber once"
-    );
-    assert_eq!(dropped.load(Ordering::SeqCst), 1, "let go of once");
-}
-
-/// An undeclaration waiting on another thread for a running call is woken by the end of that
-/// call, not by a turn of a clock: it returns as soon as the released call has ended. Turned red,
-/// as a wait that never returns, by a joined row's last call that tells no waiter
-/// (`CallEnd::Joined` handled as `CallEnd::Running`), now that the wait asks again only when
-/// told.
-#[cfg(feature = "threads")]
-#[test]
-fn an_undeclare_waiting_for_a_running_call_is_woken_by_its_let_go() {
-    use std::sync::mpsc::channel;
-    use std::time::Duration;
-
-    let router = Router::start(CatchAll::Held);
-    let engine = open_delivering(&router);
-    let (entered, inside) = channel::<()>();
-    let (release, released) = channel::<()>();
-    let (entered, released) = (Mutex::new(entered), Mutex::new(released));
-    let id = engine
-        .declare_entity_on_wire(
-            "demo/woken/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::EntityOrder::subscriber(
-                Locality::Any,
-                SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                    let _ = entered.lock().unwrap().send(());
-                    let _ = released.lock().unwrap().recv();
-                }),
-            ),
-        )
-        .expect("declared")
-        .id;
-    let putting = {
-        let engine = engine.clone();
-        std::thread::spawn(move || put_own(&engine, "demo/woken/a", b"v"))
-    };
-    inside
-        .recv_timeout(Duration::from_secs(5))
-        .expect("the put calls the callback");
-    let (returned, undeclared) = channel::<()>();
-    let undeclaring = {
-        let engine = engine.clone();
-        std::thread::spawn(move || {
-            engine.undeclare_entity(id);
-            let _ = returned.send(());
-        })
-    };
-    assert_eq!(
-        undeclared.recv_timeout(Duration::from_millis(100)),
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout),
-        "CONTROL: the undeclaration waits while the call runs"
-    );
-    release
-        .send(())
-        .expect("the callback waits for its release");
-    assert_eq!(
-        undeclared.recv_timeout(Duration::from_secs(5)),
-        Ok(()),
-        "the let-go of the row woke the undeclaration"
-    );
-    undeclaring.join().expect("the undeclaration returns");
-    assert_eq!(putting.join().expect("the put returns"), Ok(1));
-}
-
 /// A callback that undeclares its own subscriber from inside a put's call of it does not wait for
 /// itself: the undeclaration returns inside the call, and the row is let go of once the call has
 /// returned, before the put does. A put after it reaches nothing; the CONTROL is the first put,
 /// which reached the subscriber.
 #[test]
 fn a_callback_that_undeclares_its_own_subscriber_does_not_wait_for_itself() {
-    let router = Router::start(CatchAll::Held);
-    let engine = open_delivering(&router);
-    let dropped = Arc::new(AtomicUsize::new(0));
-    let calls = Arc::new(AtomicUsize::new(0));
-    let own: Arc<Mutex<Option<EntityRow>>> = Arc::default();
-    let guard = Dropped(dropped.clone());
-    let session = EngineHold::downgrade(&engine);
-    let id = engine
-        .declare_entity_on_wire(
-            "demo/self/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
-                let (calls, own) = (Arc::clone(&calls), Arc::clone(&own));
-                SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                    let _held = &guard;
-                    calls.fetch_add(1, Ordering::SeqCst);
-                    let id = own.lock().unwrap().take();
-                    if let (Some(id), Some(engine)) = (id, session.upgrade()) {
-                        engine.undeclare_entity(id);
-                    }
-                })
-            }),
-        )
-        .expect("declared")
-        .id;
-    *own.lock().unwrap() = Some(id);
-    assert_eq!(
-        put_own(&engine, "demo/self/a", b"v"),
-        Ok(1),
-        "CONTROL: the put reached the subscriber"
-    );
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        dropped.load(Ordering::SeqCst),
-        1,
-        "let go of once its own call returned, before the put did"
-    );
-    assert_eq!(
-        put_own(&engine, "demo/self/b", b"v"),
-        Ok(0),
-        "nothing is left to reach"
-    );
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert_eq!(dropped.load(Ordering::SeqCst), 1, "let go of once");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open_delivering();
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let own: Arc<Mutex<Option<EntityRow>>> = Arc::default();
+        let guard = Dropped(dropped.clone());
+        let session = EngineHold::downgrade(&engine);
+        let id = engine
+            .declare_entity_on_wire(
+                "demo/self/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                    let (calls, own) = (Arc::clone(&calls), Arc::clone(&own));
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        let _held = &guard;
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        let id = own.lock().unwrap().take();
+                        if let (Some(id), Some(engine)) = (id, session.upgrade()) {
+                            engine.undeclare_entity(id);
+                        }
+                    })
+                }),
+            )
+            .expect("declared")
+            .id;
+        *own.lock().unwrap() = Some(id);
+        assert_eq!(
+            put_own(&engine, "demo/self/a", b"v"),
+            Ok(1),
+            "CONTROL: the put reached the subscriber"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            1,
+            "let go of once its own call returned, before the put did"
+        );
+        assert_eq!(
+            put_own(&engine, "demo/self/b", b"v"),
+            Ok(0),
+            "nothing is left to reach"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(dropped.load(Ordering::SeqCst), 1, "let go of once");
+    });
 }
 
 /// Records the thread its drop ran on: what the callback of a subscriber holds, to tell who let it
@@ -898,189 +795,6 @@ impl Drop for DroppedOn {
     }
 }
 
-/// An undeclaration made on a thread no call of the session runs on returns after the call that
-/// runs on another thread has returned and after the callback's drop, which it makes itself: the
-/// call that ends last wakes it and leaves the row to it, as zenoh-pico's undeclare waits on its
-/// row's sync group. The CONTROL is the undeclaration while the call is held inside: not returned,
-/// the callback standing. Turned red by a last call that lets the joined row go itself (the drop
-/// then runs on the put's thread), or by an undeclaration that returns before the drop.
-#[cfg(feature = "threads")]
-#[test]
-fn an_undeclare_returns_after_its_call_on_another_thread_and_the_drop() {
-    use std::sync::mpsc::channel;
-    use std::time::Duration;
-
-    let router = Router::start(CatchAll::Held);
-    let engine = open_delivering(&router);
-    let dropped_on: Arc<Mutex<Option<std::thread::ThreadId>>> = Arc::default();
-    let (entered, inside) = channel::<()>();
-    let (release, released) = channel::<()>();
-    let (entered, released) = (Mutex::new(entered), Mutex::new(released));
-    let guard = DroppedOn(Arc::clone(&dropped_on));
-    let id = engine
-        .declare_entity_on_wire(
-            "demo/joined/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::EntityOrder::subscriber(
-                Locality::Any,
-                SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                    let _held = &guard;
-                    let _ = entered.lock().unwrap().send(());
-                    let _ = released
-                        .lock()
-                        .unwrap()
-                        .recv_timeout(Duration::from_secs(5));
-                }),
-            ),
-        )
-        .expect("declared")
-        .id;
-    let putting = {
-        let engine = engine.clone();
-        std::thread::spawn(move || put_own(&engine, "demo/joined/a", b"v"))
-    };
-    inside
-        .recv_timeout(Duration::from_secs(5))
-        .expect("the put calls the callback");
-    let (returned, undeclared) = channel::<Option<std::thread::ThreadId>>();
-    let undeclaring = {
-        let (engine, dropped_on) = (engine.clone(), Arc::clone(&dropped_on));
-        std::thread::spawn(move || {
-            engine.undeclare_entity(id);
-            let _ = returned.send(*dropped_on.lock().unwrap());
-            std::thread::current().id()
-        })
-    };
-    assert_eq!(
-        undeclared.recv_timeout(Duration::from_millis(200)),
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout),
-        "CONTROL: the undeclaration waits while the call runs"
-    );
-    assert_eq!(
-        *dropped_on.lock().unwrap(),
-        None,
-        "CONTROL: the callback stands"
-    );
-    release
-        .send(())
-        .expect("the callback waits for its release");
-    let dropped_at_return = undeclared
-        .recv_timeout(Duration::from_secs(5))
-        .expect("the end of the call woke the undeclaration");
-    let undeclarer = undeclaring.join().expect("the undeclaration returns");
-    assert_eq!(
-        dropped_at_return,
-        Some(undeclarer),
-        "the undeclaration dropped the callback itself, before it returned"
-    );
-    assert_eq!(
-        putting.join().expect("the put returns"),
-        Ok(1),
-        "the put reached the subscriber once"
-    );
-    assert_eq!(
-        put_own(&engine, "demo/joined/b", b"v"),
-        Ok(0),
-        "the row went with its undeclaration"
-    );
-}
-
-/// A column's let-go deferred behind a delivery in flight on another thread is joined by the
-/// engine's join of its let-goes (`wz_capi_port::SessionApi::join_let_gos`), made on a third thread as a
-/// teardown makes it after its retractions: it returns once the delivery returned and the let-go
-/// ran where it did. The CONTROL is the undeclaration of the column's row, which returns with the
-/// let-go deferred. Turned red by a join that counts no deferred let-go (`Deliveries::defer`
-/// owing nothing), or by `join_let_gos` left to the port's answer.
-#[cfg(all(feature = "threads", feature = "advanced"))]
-#[test]
-fn the_join_of_the_let_goes_waits_for_one_deferred_behind_a_delivery_on_another_thread() {
-    use std::sync::mpsc::{channel, RecvTimeoutError};
-    use std::time::Duration;
-
-    let router = Router::start(CatchAll::Held);
-    let engine = open_delivering(&router);
-    let (entered, inside) = channel::<()>();
-    let (release, released) = channel::<()>();
-    let (entered, released) = (Mutex::new(entered), Mutex::new(released));
-    engine
-        .declare_entity_on_wire(
-            "demo/deferred/held/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::EntityOrder::subscriber(
-                Locality::Any,
-                SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                    let _ = entered.lock().unwrap().send(());
-                    let _ = released
-                        .lock()
-                        .unwrap()
-                        .recv_timeout(Duration::from_secs(5));
-                }),
-            ),
-        )
-        .expect("declared");
-    let row = engine
-        .declare_entity_on_wire(
-            "demo/deferred/column",
-            WireKey::literal(),
-            None,
-            wz_capi_port::EntityOrder::subscriber(
-                Locality::Any,
-                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            ),
-        )
-        .expect("declared")
-        .id;
-    let (life, runs) = super::column::counted_life();
-    // SAFETY: the machine and the life are leaked.
-    unsafe { engine.attach_column(row, super::column::leaked_column(), life) }
-        .expect("a subscriber of the session holds a column");
-    let putting = {
-        let engine = engine.clone();
-        std::thread::spawn(move || put_own(&engine, "demo/deferred/held/a", b"v"))
-    };
-    inside
-        .recv_timeout(Duration::from_secs(5))
-        .expect("the put calls the callback");
-    engine.undeclare_entity(row);
-    assert_eq!(
-        runs.load(Ordering::SeqCst),
-        0,
-        "CONTROL: the let-go waits behind the delivery in flight"
-    );
-    let (returned, joined) = channel::<usize>();
-    let joining = {
-        let engine = engine.clone();
-        std::thread::spawn(move || {
-            engine.join_let_gos();
-            let _ = returned.send(runs.load(Ordering::SeqCst));
-        })
-    };
-    assert_eq!(
-        joined.recv_timeout(Duration::from_millis(200)),
-        Err(RecvTimeoutError::Timeout),
-        "the join waits while the delivery runs"
-    );
-    release
-        .send(())
-        .expect("the callback waits for its release");
-    assert_eq!(
-        joined
-            .recv_timeout(Duration::from_secs(5))
-            .expect("the delivery's return woke the join"),
-        1,
-        "the let-go ran before the join returned"
-    );
-    joining.join().expect("the join returns");
-    assert_eq!(
-        putting.join().expect("the put returns"),
-        Ok(1),
-        "the put reached the held subscriber once"
-    );
-    wz_capi_port::SessionDrive::close(&*engine);
-}
-
 /// An undeclaration made from inside its own subscriber's call, in either form, returns inside
 /// that call with the callback standing, and the callback is dropped once the call has returned,
 /// by its end on the call's own thread, before the put that made it returns. The CONTROL is the
@@ -1089,157 +803,56 @@ fn the_join_of_the_let_goes_waits_for_one_deferred_behind_a_delivery_on_another_
 /// that holds the callback still runs.
 #[test]
 fn an_undeclare_in_its_own_callback_returns_and_the_drop_follows_the_call() {
-    let router = Router::start(CatchAll::Held);
-    let engine = open_delivering(&router);
-    let dropped_on: Arc<Mutex<Option<std::thread::ThreadId>>> = Arc::default();
-    let seen_at_return: Arc<Mutex<Option<Option<std::thread::ThreadId>>>> = Arc::default();
-    let own: Arc<Mutex<Option<EntityRow>>> = Arc::default();
-    let guard = DroppedOn(Arc::clone(&dropped_on));
-    let session = EngineHold::downgrade(&engine);
-    let id = engine
-        .declare_entity_on_wire(
-            "demo/own/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
-                let (own, seen, dropped_on) = (
-                    Arc::clone(&own),
-                    Arc::clone(&seen_at_return),
-                    Arc::clone(&dropped_on),
-                );
-                SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                    let _held = &guard;
-                    let id = own.lock().unwrap().take();
-                    if let (Some(id), Some(engine)) = (id, session.upgrade()) {
-                        engine.undeclare_entity(id);
-                        *seen.lock().unwrap() = Some(*dropped_on.lock().unwrap());
-                    }
-                })
-            }),
-        )
-        .expect("declared")
-        .id;
-    *own.lock().unwrap() = Some(id);
-    assert_eq!(put_own(&engine, "demo/own/a", b"v"), Ok(1));
-    assert_eq!(
-        *seen_at_return.lock().unwrap(),
-        Some(None),
-        "CONTROL: the undeclaration returned inside its own call, the callback standing"
-    );
-    assert_eq!(
-        *dropped_on.lock().unwrap(),
-        Some(std::thread::current().id()),
-        "dropped once the call returned, by its end on this thread, before the put returned"
-    );
-    assert_eq!(
-        put_own(&engine, "demo/own/b", b"v"),
-        Ok(0),
-        "nothing is left to reach"
-    );
-}
-
-/// An undeclare made inside a subscriber callback of another session waits for the subscriber's
-/// call on another thread to end, and returns with the callback let go of (P11): a thread
-/// delivering for one session is no delivery of another. Turned red by one delivery mark for
-/// every engine, or an undeclare that skips its wait inside any callback.
-#[cfg(feature = "threads")]
-#[test]
-fn an_undeclare_inside_another_sessions_callback_waits_for_the_call() {
-    use std::sync::atomic::AtomicBool;
-    use std::sync::mpsc::channel;
-    use std::time::Duration;
-
-    let (router, other_router) = (Router::start(CatchAll::Held), Router::start(CatchAll::Held));
-    let (one, other) = (open_delivering(&router), open_delivering(&other_router));
-    let dropped = Arc::new(AtomicUsize::new(0));
-    let let_go = Arc::new(AtomicBool::new(false));
-    let (entered, inside) = channel::<()>();
-    let (release, released) = channel::<()>();
-    let (entered, released) = (Mutex::new(entered), Mutex::new(released));
-    let guard = Dropped(dropped.clone());
-    let id = one
-        .declare_entity_on_wire(
-            "demo/across/sub",
-            WireKey::literal(),
-            None,
-            wz_capi_port::EntityOrder::subscriber(
-                Locality::Any,
-                SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                    let _held = &guard;
-                    let _ = entered.lock().unwrap().send(());
-                    let _ = released
-                        .lock()
-                        .unwrap()
-                        .recv_timeout(Duration::from_secs(5));
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open_delivering();
+        let dropped_on: Arc<Mutex<Option<std::thread::ThreadId>>> = Arc::default();
+        let seen_at_return: Arc<Mutex<Option<Option<std::thread::ThreadId>>>> = Arc::default();
+        let own: Arc<Mutex<Option<EntityRow>>> = Arc::default();
+        let guard = DroppedOn(Arc::clone(&dropped_on));
+        let session = EngineHold::downgrade(&engine);
+        let id = engine
+            .declare_entity_on_wire(
+                "demo/own/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                    let (own, seen, dropped_on) = (
+                        Arc::clone(&own),
+                        Arc::clone(&seen_at_return),
+                        Arc::clone(&dropped_on),
+                    );
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        let _held = &guard;
+                        let id = own.lock().unwrap().take();
+                        if let (Some(id), Some(engine)) = (id, session.upgrade()) {
+                            engine.undeclare_entity(id);
+                            *seen.lock().unwrap() = Some(*dropped_on.lock().unwrap());
+                        }
+                    })
                 }),
-            ),
-        )
-        .expect("declared")
-        .id;
-    let putting = {
-        let one = one.clone();
-        std::thread::spawn(move || put_own(&one, "demo/across/sub", b"v"))
-    };
-    inside
-        .recv_timeout(Duration::from_secs(5))
-        .expect("the put calls the callback");
-
-    let undeclared: Arc<Mutex<Option<(bool, usize)>>> = Arc::default();
-    let session = EngineHold::downgrade(&one);
-    let (into, seen_let_go, seen_dropped) = (undeclared.clone(), let_go.clone(), dropped.clone());
-    other
-        .declare_entity_on_wire(
-            "demo/across/other",
-            WireKey::literal(),
-            None,
-            wz_capi_port::EntityOrder::subscriber(
-                Locality::Any,
-                SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                    if let Some(engine) = session.upgrade() {
-                        engine.undeclare_entity(id);
-                        let at_return = (
-                            seen_let_go.load(Ordering::SeqCst),
-                            seen_dropped.load(Ordering::SeqCst),
-                        );
-                        *into.lock().unwrap() = Some(at_return);
-                    }
-                }),
-            ),
-        )
-        .expect("declared");
-    let releasing = {
-        let let_go = let_go.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(200));
-            let_go.store(true, Ordering::SeqCst);
-            let _ = release.send(());
-        })
-    };
-    assert_eq!(
-        put_own(&other, "demo/across/other", b"v"),
-        Ok(1),
-        "CONTROL: the other session's subscriber was reached"
-    );
-    releasing.join().expect("the releasing thread");
-    assert_eq!(
-        putting.join().expect("the put returns"),
-        Ok(1),
-        "the put reached the subscriber once"
-    );
-
-    let (released_first, dropped_at_return) = undeclared
-        .lock()
-        .unwrap()
-        .take()
-        .expect("the other session's callback ran inside its put");
-    assert!(
-        released_first,
-        "the undeclare returned before the call it retracts was released"
-    );
-    assert_eq!(
-        dropped_at_return, 1,
-        "the callback was let go of when the undeclare returned"
-    );
+            )
+            .expect("declared")
+            .id;
+        *own.lock().unwrap() = Some(id);
+        assert_eq!(put_own(&engine, "demo/own/a", b"v"), Ok(1));
+        assert_eq!(
+            *seen_at_return.lock().unwrap(),
+            Some(None),
+            "CONTROL: the undeclaration returned inside its own call, the callback standing"
+        );
+        assert_eq!(
+            *dropped_on.lock().unwrap(),
+            Some(std::thread::current().id()),
+            "dropped once the call returned, by its end on this thread, before the put returned"
+        );
+        assert_eq!(
+            put_own(&engine, "demo/own/b", b"v"),
+            Ok(0),
+            "nothing is left to reach"
+        );
+    });
 }
 
 /// A subscriber a callback declares while a sample is handed out is handed the samples after it
@@ -1250,69 +863,72 @@ fn an_undeclare_inside_another_sessions_callback_waits_for_the_call() {
 /// for the rows after a call in the tables as the call left them.
 #[test]
 fn a_subscriber_declared_inside_a_callback_is_handed_the_next_sample_and_not_that_one() {
-    let router = Router::start(CatchAll::Held);
-    let engine = open_delivering(&router);
-    let (first, late) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-    let declared: Arc<Mutex<Option<EntityRow>>> = Arc::default();
-    let session = EngineHold::downgrade(&engine);
-    engine
-        .declare_entity_on_wire(
-            "demo/snap/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
-                let (first, late, declared) = (first.clone(), late.clone(), declared.clone());
-                SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                    first.fetch_add(1, Ordering::SeqCst);
-                    let mut declared = declared.lock().unwrap();
-                    if declared.is_some() {
-                        return;
-                    }
-                    if let Some(engine) = session.upgrade() {
-                        let late = late.clone();
-                        let id = engine
-                            .declare_entity_on_wire(
-                                "demo/snap/**",
-                                WireKey::literal(),
-                                None,
-                                wz_capi_port::EntityOrder::subscriber(
-                                    Locality::Any,
-                                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                                        late.fetch_add(1, Ordering::SeqCst);
-                                    }),
-                                ),
-                            )
-                            .expect("a callback declares a subscriber")
-                            .id;
-                        *declared = Some(id);
-                    }
-                })
-            }),
-        )
-        .expect("declared");
-    assert_eq!(
-        put_own(&engine, "demo/snap/a", b"v"),
-        Ok(1),
-        "the put reached the one subscriber there was"
-    );
-    assert!(
-        declared.lock().unwrap().is_some(),
-        "the callback declared the second"
-    );
-    assert_eq!(
-        late.load(Ordering::SeqCst),
-        0,
-        "the subscriber declared inside the call was not handed that sample"
-    );
-    assert_eq!(
-        put_own(&engine, "demo/snap/b", b"v"),
-        Ok(2),
-        "CONTROL: the next put reaches both"
-    );
-    assert_eq!(
-        (first.load(Ordering::SeqCst), late.load(Ordering::SeqCst)),
-        (2, 1)
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open_delivering();
+        let (first, late) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let declared: Arc<Mutex<Option<EntityRow>>> = Arc::default();
+        let session = EngineHold::downgrade(&engine);
+        engine
+            .declare_entity_on_wire(
+                "demo/snap/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                    let (first, late, declared) = (first.clone(), late.clone(), declared.clone());
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        first.fetch_add(1, Ordering::SeqCst);
+                        let mut declared = declared.lock().unwrap();
+                        if declared.is_some() {
+                            return;
+                        }
+                        if let Some(engine) = session.upgrade() {
+                            let late = late.clone();
+                            let id = engine
+                                .declare_entity_on_wire(
+                                    "demo/snap/**",
+                                    WireKey::literal(),
+                                    None,
+                                    wz_capi_port::EntityOrder::subscriber(
+                                        Locality::Any,
+                                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                                            late.fetch_add(1, Ordering::SeqCst);
+                                        }),
+                                    ),
+                                )
+                                .expect("a callback declares a subscriber")
+                                .id;
+                            *declared = Some(id);
+                        }
+                    })
+                }),
+            )
+            .expect("declared");
+        assert_eq!(
+            put_own(&engine, "demo/snap/a", b"v"),
+            Ok(1),
+            "the put reached the one subscriber there was"
+        );
+        assert!(
+            declared.lock().unwrap().is_some(),
+            "the callback declared the second"
+        );
+        assert_eq!(
+            late.load(Ordering::SeqCst),
+            0,
+            "the subscriber declared inside the call was not handed that sample"
+        );
+        assert_eq!(
+            put_own(&engine, "demo/snap/b", b"v"),
+            Ok(2),
+            "CONTROL: the next put reaches both"
+        );
+        assert_eq!(
+            (first.load(Ordering::SeqCst), late.load(Ordering::SeqCst)),
+            (2, 1)
+        );
+    });
 }
 
 /// A subscriber a callback undeclares while a sample is handed out is still handed it, by its own
@@ -1323,98 +939,102 @@ fn a_subscriber_declared_inside_a_callback_is_handed_the_next_sample_and_not_tha
 /// subscriber's callback is called in the place of the undeclared one's.
 #[test]
 fn a_subscriber_undeclared_inside_a_callback_is_handed_that_sample_and_keeps_its_slot() {
-    let router = Router::start(CatchAll::Held);
-    let engine = open_delivering(&router);
-    let (first, gone, late) = (
-        Arc::new(AtomicUsize::new(0)),
-        Arc::new(AtomicUsize::new(0)),
-        Arc::new(AtomicUsize::new(0)),
-    );
-    let dropped = Arc::new(AtomicUsize::new(0));
-    let undeclared: Arc<Mutex<Option<EntityRow>>> = Arc::default();
-    let session = EngineHold::downgrade(&engine);
-    engine
-        .declare_entity_on_wire(
-            "demo/slot/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
-                let (first, late, undeclared) = (first.clone(), late.clone(), undeclared.clone());
-                SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                    first.fetch_add(1, Ordering::SeqCst);
-                    let Some(id) = undeclared.lock().unwrap().take() else {
-                        return;
-                    };
-                    if let Some(engine) = session.upgrade() {
-                        engine.undeclare_entity(id);
-                        let late = late.clone();
-                        engine
-                            .declare_entity_on_wire(
-                                "demo/slot/**",
-                                WireKey::literal(),
-                                None,
-                                wz_capi_port::EntityOrder::subscriber(
-                                    Locality::Any,
-                                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                                        late.fetch_add(1, Ordering::SeqCst);
-                                    }),
-                                ),
-                            )
-                            .expect("a callback declares a subscriber");
-                    }
-                })
-            }),
-        )
-        .expect("declared");
-    let guard = Dropped(dropped.clone());
-    let id = engine
-        .declare_entity_on_wire(
-            "demo/slot/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
-                let gone = gone.clone();
-                SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                    let _held = &guard;
-                    gone.fetch_add(1, Ordering::SeqCst);
-                })
-            }),
-        )
-        .expect("declared")
-        .id;
-    *undeclared.lock().unwrap() = Some(id);
-    assert_eq!(
-        put_own(&engine, "demo/slot/a", b"v"),
-        Ok(2),
-        "the put reached both subscribers it found"
-    );
-    assert_eq!(
-        (
-            first.load(Ordering::SeqCst),
-            gone.load(Ordering::SeqCst),
-            late.load(Ordering::SeqCst)
-        ),
-        (1, 1, 0),
-        "the undeclared subscriber's own callback was handed the sample, the new one's was not"
-    );
-    assert_eq!(
-        dropped.load(Ordering::SeqCst),
-        1,
-        "the undeclared subscriber was let go of once its call ended, before the put returned"
-    );
-    assert_eq!(
-        put_own(&engine, "demo/slot/b", b"v"),
-        Ok(2),
-        "CONTROL: the next put reaches the first and the new subscriber"
-    );
-    assert_eq!(
-        (
-            first.load(Ordering::SeqCst),
-            gone.load(Ordering::SeqCst),
-            late.load(Ordering::SeqCst)
-        ),
-        (2, 1, 1)
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open_delivering();
+        let (first, gone, late) = (
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicUsize::new(0)),
+        );
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let undeclared: Arc<Mutex<Option<EntityRow>>> = Arc::default();
+        let session = EngineHold::downgrade(&engine);
+        engine
+            .declare_entity_on_wire(
+                "demo/slot/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                    let (first, late, undeclared) =
+                        (first.clone(), late.clone(), undeclared.clone());
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        first.fetch_add(1, Ordering::SeqCst);
+                        let Some(id) = undeclared.lock().unwrap().take() else {
+                            return;
+                        };
+                        if let Some(engine) = session.upgrade() {
+                            engine.undeclare_entity(id);
+                            let late = late.clone();
+                            engine
+                                .declare_entity_on_wire(
+                                    "demo/slot/**",
+                                    WireKey::literal(),
+                                    None,
+                                    wz_capi_port::EntityOrder::subscriber(
+                                        Locality::Any,
+                                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                                            late.fetch_add(1, Ordering::SeqCst);
+                                        }),
+                                    ),
+                                )
+                                .expect("a callback declares a subscriber");
+                        }
+                    })
+                }),
+            )
+            .expect("declared");
+        let guard = Dropped(dropped.clone());
+        let id = engine
+            .declare_entity_on_wire(
+                "demo/slot/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                    let gone = gone.clone();
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        let _held = &guard;
+                        gone.fetch_add(1, Ordering::SeqCst);
+                    })
+                }),
+            )
+            .expect("declared")
+            .id;
+        *undeclared.lock().unwrap() = Some(id);
+        assert_eq!(
+            put_own(&engine, "demo/slot/a", b"v"),
+            Ok(2),
+            "the put reached both subscribers it found"
+        );
+        assert_eq!(
+            (
+                first.load(Ordering::SeqCst),
+                gone.load(Ordering::SeqCst),
+                late.load(Ordering::SeqCst)
+            ),
+            (1, 1, 0),
+            "the undeclared subscriber's own callback was handed the sample, the new one's was not"
+        );
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            1,
+            "the undeclared subscriber was let go of once its call ended, before the put returned"
+        );
+        assert_eq!(
+            put_own(&engine, "demo/slot/b", b"v"),
+            Ok(2),
+            "CONTROL: the next put reaches the first and the new subscriber"
+        );
+        assert_eq!(
+            (
+                first.load(Ordering::SeqCst),
+                gone.load(Ordering::SeqCst),
+                late.load(Ordering::SeqCst)
+            ),
+            (2, 1, 1)
+        );
+    });
 }
 
 /// A put to the session's own subscribers takes the session's lock as often for three subscribers
@@ -1423,33 +1043,36 @@ fn a_subscriber_undeclared_inside_a_callback_is_handed_that_sample_and_keeps_its
 /// call to find the next row.
 #[test]
 fn a_put_takes_the_session_as_often_for_three_subscribers_as_for_one() {
-    let router = Router::start(CatchAll::Held);
-    let engine = open_delivering(&router);
-    let (_, one) = subscribe(&engine, "demo/takes/one", Locality::Any);
-    let three: Vec<Arc<AtomicUsize>> = (0..3)
-        .map(|_| subscribe(&engine, "demo/takes/three", Locality::Any).1)
-        .collect();
-    let takes = || engine.takes.core.load(Ordering::SeqCst);
-    let before = takes();
-    assert_eq!(
-        put_own(&engine, "demo/takes/one", b"v"),
-        Ok(1),
-        "CONTROL: one subscriber reached"
-    );
-    let for_one = takes() - before;
-    let before = takes();
-    assert_eq!(
-        put_own(&engine, "demo/takes/three", b"v"),
-        Ok(3),
-        "CONTROL: three subscribers reached"
-    );
-    let for_three = takes() - before;
-    assert_eq!(one.load(Ordering::SeqCst), 1);
-    assert!(three.iter().all(|count| count.load(Ordering::SeqCst) == 1));
-    assert_eq!(
-        for_three, for_one,
-        "the subscribers a put reaches add no take of the session"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open_delivering();
+        let (_, one) = subscribe(&engine, "demo/takes/one", Locality::Any);
+        let three: Vec<Arc<AtomicUsize>> = (0..3)
+            .map(|_| subscribe(&engine, "demo/takes/three", Locality::Any).1)
+            .collect();
+        let takes = || engine.takes.core.load(Ordering::SeqCst);
+        let before = takes();
+        assert_eq!(
+            put_own(&engine, "demo/takes/one", b"v"),
+            Ok(1),
+            "CONTROL: one subscriber reached"
+        );
+        let for_one = takes() - before;
+        let before = takes();
+        assert_eq!(
+            put_own(&engine, "demo/takes/three", b"v"),
+            Ok(3),
+            "CONTROL: three subscribers reached"
+        );
+        let for_three = takes() - before;
+        assert_eq!(one.load(Ordering::SeqCst), 1);
+        assert!(three.iter().all(|count| count.load(Ordering::SeqCst) == 1));
+        assert_eq!(
+            for_three, for_one,
+            "the subscribers a put reaches add no take of the session"
+        );
+    });
 }
 
 /// A callback that closes its session leaves the subscribers after its own unhanded, though every
@@ -1458,44 +1081,47 @@ fn a_put_takes_the_session_as_often_for_three_subscribers_as_for_one() {
 /// pinned without asking whether the session is still open.
 #[test]
 fn a_callback_that_closes_its_session_leaves_the_subscribers_after_it_unhanded() {
-    use wz_capi_port::SessionDrive;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        use wz_capi_port::SessionDrive;
 
-    let router = Router::start(CatchAll::Held);
-    let engine = open_delivering(&router);
-    let closing = Arc::new(AtomicUsize::new(0));
-    let session = EngineHold::downgrade(&engine);
-    engine
-        .declare_entity_on_wire(
-            "demo/close/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
-                let closing = closing.clone();
-                SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                    closing.fetch_add(1, Ordering::SeqCst);
-                    if let Some(engine) = session.upgrade() {
-                        SessionDrive::close(&*engine);
-                    }
-                })
-            }),
-        )
-        .expect("declared");
-    let (_, after) = subscribe(&engine, "demo/close/**", Locality::Any);
-    assert_eq!(
-        put_own(&engine, "demo/close/a", b"v"),
-        Ok(1),
-        "the put handed the one subscriber before the close"
-    );
-    assert_eq!(
-        closing.load(Ordering::SeqCst),
-        1,
-        "CONTROL: the first subscriber ran and closed the session"
-    );
-    assert_eq!(
-        after.load(Ordering::SeqCst),
-        0,
-        "no callback after the close"
-    );
+        let _router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open_delivering();
+        let closing = Arc::new(AtomicUsize::new(0));
+        let session = EngineHold::downgrade(&engine);
+        engine
+            .declare_entity_on_wire(
+                "demo/close/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                    let closing = closing.clone();
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        closing.fetch_add(1, Ordering::SeqCst);
+                        if let Some(engine) = session.upgrade() {
+                            SessionDrive::close(&*engine);
+                        }
+                    })
+                }),
+            )
+            .expect("declared");
+        let (_, after) = subscribe(&engine, "demo/close/**", Locality::Any);
+        assert_eq!(
+            put_own(&engine, "demo/close/a", b"v"),
+            Ok(1),
+            "the put handed the one subscriber before the close"
+        );
+        assert_eq!(
+            closing.load(Ordering::SeqCst),
+            1,
+            "CONTROL: the first subscriber ran and closed the session"
+        );
+        assert_eq!(
+            after.load(Ordering::SeqCst),
+            0,
+            "no callback after the close"
+        );
+    });
 }
 
 /// A Push the router sends, read where its frame lies, and a put of the session's own, the sample
@@ -1506,52 +1132,55 @@ fn a_callback_that_closes_its_session_leaves_the_subscribers_after_it_unhanded()
 /// the one hand-out's calls short of the callbacks run) or in another order.
 #[test]
 fn a_held_and_a_lent_push_reach_the_same_callbacks_in_one_order() {
-    const SUBSCRIBERS: usize = 3;
-    let router = Router::start(CatchAll::None);
-    let engine = open_delivering(&router);
-    let handed: Handed = Arc::default();
-    for index in 0..SUBSCRIBERS {
-        let into = handed.clone();
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        const SUBSCRIBERS: usize = 3;
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_delivering();
+        let handed: Handed = Arc::default();
+        for index in 0..SUBSCRIBERS {
+            let into = handed.clone();
+            engine
+                .declare_entity_on_wire(
+                    "demo/both/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                            into.lock().unwrap().push((index, sample.payload.to_vec()));
+                        }),
+                    ),
+                )
+                .expect("a session with ids left declares");
+        }
+        sim.reads_until(&engine, "the router to hold the subscribers", || {
+            router.seen(|s| s.declares) >= SUBSCRIBERS
+        });
+        let calls = engine.takes.pinned_calls.load(Ordering::SeqCst);
+        router.send(Command::Push("demo/both/lent", b"lent"));
+        sim.reads_until(&engine, "the Push at every subscriber", || {
+            handed.lock().unwrap().len() >= SUBSCRIBERS
+        });
+        let own = PublishOptions::put().with_locality(Locality::SessionLocal);
         engine
-            .declare_entity_on_wire(
-                "demo/both/**",
-                WireKey::literal(),
-                None,
-                wz_capi_port::EntityOrder::subscriber(
-                    Locality::Any,
-                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                        into.lock().unwrap().push((index, sample.payload.to_vec()));
-                    }),
-                ),
-            )
-            .expect("a session with ids left declares");
-    }
-    until(&engine, "the router to hold the subscribers", || {
-        router.seen(|s| s.declares) >= SUBSCRIBERS
+            .publish_on_wire_all("demo/both/held", &WireKey::literal(), b"held", &own)
+            .expect("the publish is accepted");
+        let expected: Vec<(usize, Vec<u8>)> = [b"lent".as_slice(), b"held".as_slice()]
+            .into_iter()
+            .flat_map(|payload| (0..SUBSCRIBERS).map(move |index| (index, payload.to_vec())))
+            .collect();
+        assert_eq!(
+            *handed.lock().unwrap(),
+            expected,
+            "each sample handed to every subscriber in the order they were declared"
+        );
+        assert_eq!(
+            engine.takes.pinned_calls.load(Ordering::SeqCst) - calls,
+            2 * SUBSCRIBERS,
+            "every callback of both samples run by the subscribers' one hand-out"
+        );
     });
-    let calls = engine.takes.pinned_calls.load(Ordering::SeqCst);
-    router.send(Command::Push("demo/both/lent", b"lent"));
-    until(&engine, "the Push at every subscriber", || {
-        handed.lock().unwrap().len() >= SUBSCRIBERS
-    });
-    let own = PublishOptions::put().with_locality(Locality::SessionLocal);
-    engine
-        .publish_on_wire_all("demo/both/held", &WireKey::literal(), b"held", &own)
-        .expect("the publish is accepted");
-    let expected: Vec<(usize, Vec<u8>)> = [b"lent".as_slice(), b"held".as_slice()]
-        .into_iter()
-        .flat_map(|payload| (0..SUBSCRIBERS).map(move |index| (index, payload.to_vec())))
-        .collect();
-    assert_eq!(
-        *handed.lock().unwrap(),
-        expected,
-        "each sample handed to every subscriber in the order they were declared"
-    );
-    assert_eq!(
-        engine.takes.pinned_calls.load(Ordering::SeqCst) - calls,
-        2 * SUBSCRIBERS,
-        "every callback of both samples run by the subscribers' one hand-out"
-    );
 }
 
 /// A buffer of shared memory put to the session's own subscribers is handed to them as the buffer:
@@ -1563,66 +1192,69 @@ fn a_held_and_a_lent_push_reach_the_same_callbacks_in_one_order() {
 #[cfg(feature = "transport-shm")]
 #[test]
 fn a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer() {
-    use wz_session_core::link::RxBytes;
-    use wz_shm_host::shm_buffer::IssuedBuffer;
-    /// What the subscriber kept of each sample: its bytes, and the share of a buffer it took.
-    type Kept = Mutex<Vec<(Vec<u8>, Option<RxBytes>)>>;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        use wz_session_core::link::RxBytes;
+        use wz_shm_host::shm_buffer::IssuedBuffer;
+        /// What the subscriber kept of each sample: its bytes, and the share of a buffer it took.
+        type Kept = Mutex<Vec<(Vec<u8>, Option<RxBytes>)>>;
 
-    let router = Router::start(CatchAll::Held);
-    let engine = open_delivering(&router);
-    let kept: Arc<Kept> = Arc::default();
-    let into = kept.clone();
-    engine
-        .declare_entity_on_wire(
-            "demo/shm/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::EntityOrder::subscriber(
-                Locality::SessionLocal,
-                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    into.lock()
-                        .unwrap()
-                        .push((sample.payload.to_vec(), sample.payload_shared_owned()));
-                }),
-            ),
-        )
-        .expect("a session with ids left declares");
-    let mut issued = IssuedBuffer::alloc(3).expect("the host gives a buffer");
-    issued.write(b"own");
-    let issued = Arc::new(issued);
-    let own = PublishOptions::put().with_locality(Locality::SessionLocal);
-    let heard = |kept: &Kept| -> Vec<Vec<u8>> {
-        kept.lock()
-            .unwrap()
-            .iter()
-            .map(|(bytes, _)| bytes.clone())
-            .collect()
-    };
+        let _router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open_delivering();
+        let kept: Arc<Kept> = Arc::default();
+        let into = kept.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/shm/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::SessionLocal,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock()
+                            .unwrap()
+                            .push((sample.payload.to_vec(), sample.payload_shared_owned()));
+                    }),
+                ),
+            )
+            .expect("a session with ids left declares");
+        let mut issued = IssuedBuffer::alloc(3).expect("the host gives a buffer");
+        issued.write(b"own");
+        let issued = Arc::new(issued);
+        let own = PublishOptions::put().with_locality(Locality::SessionLocal);
+        let heard = |kept: &Kept| -> Vec<Vec<u8>> {
+            kept.lock()
+                .unwrap()
+                .iter()
+                .map(|(bytes, _)| bytes.clone())
+                .collect()
+        };
 
-    engine
-        .publish_shm_on_wire_all(
-            "demo/shm/a",
-            &WireKey::literal(),
-            issued.send_handle(),
-            &own,
-        )
-        .expect("the publish is accepted");
-    assert_eq!(heard(&kept), [b"own".to_vec()]);
-    assert!(
-        !issued.is_unique(),
-        "the subscriber that keeps the payload holds a share of the buffer"
-    );
-    kept.lock().unwrap().clear();
-    assert!(issued.is_unique(), "the share goes back with its drop");
+        engine
+            .publish_shm_on_wire_all(
+                "demo/shm/a",
+                &WireKey::literal(),
+                issued.send_handle(),
+                &own,
+            )
+            .expect("the publish is accepted");
+        assert_eq!(heard(&kept), [b"own".to_vec()]);
+        assert!(
+            !issued.is_unique(),
+            "the subscriber that keeps the payload holds a share of the buffer"
+        );
+        kept.lock().unwrap().clear();
+        assert!(issued.is_unique(), "the share goes back with its drop");
 
-    engine
-        .publish_on_wire_all("demo/shm/a", &WireKey::literal(), issued.bytes(), &own)
-        .expect("the publish is accepted");
-    assert_eq!(heard(&kept), [b"own".to_vec()]);
-    assert!(
-        issued.is_unique(),
-        "CONTROL: the bytes put as bytes are kept as a copy"
-    );
+        engine
+            .publish_on_wire_all("demo/shm/a", &WireKey::literal(), issued.bytes(), &own)
+            .expect("the publish is accepted");
+        assert_eq!(heard(&kept), [b"own".to_vec()]);
+        assert!(
+            issued.is_unique(),
+            "CONTROL: the bytes put as bytes are kept as a copy"
+        );
+    });
 }
 
 /// A buffer its owner gave up, put to the session's own subscriber, is that subscriber's one
@@ -1633,54 +1265,57 @@ fn a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer() {
 #[cfg(feature = "transport-shm")]
 #[test]
 fn a_buffer_given_up_is_its_own_subscribers_one_holder() {
-    use wz_shm_host::shm_buffer::IssuedBuffer;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        use wz_shm_host::shm_buffer::IssuedBuffer;
 
-    let router = Router::start(CatchAll::Held);
-    let engine = open_delivering(&router);
-    let alone: Arc<Mutex<Vec<bool>>> = Arc::default();
-    let into = alone.clone();
-    engine
-        .declare_entity_on_wire(
-            "demo/shm/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::EntityOrder::subscriber(
-                Locality::SessionLocal,
-                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    let unique = sample
-                        .payload_shared
-                        .and_then(|bytes| bytes.shm_chunk().map(|view| view.is_unique()))
-                        .unwrap_or(false);
-                    into.lock().unwrap().push(unique);
-                }),
-            ),
-        )
-        .expect("a session with ids left declares");
-    let buffer = || {
-        let mut issued = IssuedBuffer::alloc(3).expect("the host gives a buffer");
-        issued.write(b"own");
-        Arc::new(issued)
-    };
-    let own = PublishOptions::put().with_locality(Locality::SessionLocal);
+        let _router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open_delivering();
+        let alone: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let into = alone.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/shm/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::SessionLocal,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        let unique = sample
+                            .payload_shared
+                            .and_then(|bytes| bytes.shm_chunk().map(|view| view.is_unique()))
+                            .unwrap_or(false);
+                        into.lock().unwrap().push(unique);
+                    }),
+                ),
+            )
+            .expect("a session with ids left declares");
+        let buffer = || {
+            let mut issued = IssuedBuffer::alloc(3).expect("the host gives a buffer");
+            issued.write(b"own");
+            Arc::new(issued)
+        };
+        let own = PublishOptions::put().with_locality(Locality::SessionLocal);
 
-    engine
-        .publish_shm_on_wire_all(
-            "demo/shm/a",
-            &WireKey::literal(),
-            IssuedBuffer::into_send_handle(buffer()),
-            &own,
-        )
-        .expect("the publish is accepted");
-    let kept = buffer();
-    engine
-        .publish_shm_on_wire_all("demo/shm/a", &WireKey::literal(), kept.send_handle(), &own)
-        .expect("the publish is accepted");
-    assert_eq!(
-        *alone.lock().unwrap(),
-        [true, false],
-        "the one holder of a buffer given up; CONTROL: not of one its owner holds"
-    );
-    drop(kept);
+        engine
+            .publish_shm_on_wire_all(
+                "demo/shm/a",
+                &WireKey::literal(),
+                IssuedBuffer::into_send_handle(buffer()),
+                &own,
+            )
+            .expect("the publish is accepted");
+        let kept = buffer();
+        engine
+            .publish_shm_on_wire_all("demo/shm/a", &WireKey::literal(), kept.send_handle(), &own)
+            .expect("the publish is accepted");
+        assert_eq!(
+            *alone.lock().unwrap(),
+            [true, false],
+            "the one holder of a buffer given up; CONTROL: not of one its owner holds"
+        );
+        drop(kept);
+    });
 }
 
 /// A publisher's reach changed under its write filter (`Session::reach_write_filter`) moves what
@@ -1694,82 +1329,327 @@ fn a_buffer_given_up_is_its_own_subscribers_one_holder() {
 /// tells no listener, or a put judged by the row's reach rather than its own.
 #[test]
 fn a_reach_changed_under_a_filter_moves_its_count_and_a_put_goes_by_its_own() {
-    let router = Router::start(CatchAll::None);
-    let engine = open_delivering(&router);
-    let filter = engine
-        .declare_write_filter(
-            FilterPlane::Subscribers,
-            "demo/l/r",
-            &WireKey::literal(),
-            Some(InterestAsk {
-                mapping_id: 0,
-                suffix: Some("demo/l/r"),
-                aggregate: false,
-            }),
-            Locality::Remote,
-            None,
-        )
-        .expect("a session with ids left declares")
-        .id;
-    let told = Arc::new(Mutex::new(Vec::new()));
-    let into = told.clone();
-    engine
-        .declare_filter_matching_listener(
-            filter,
-            wz_capi_port::MatchingSink::shared(move |matching| into.lock().unwrap().push(matching)),
-        )
-        .expect("a session with rows left declares");
-    let (_, heard) = subscribe(&engine, "demo/l/**", Locality::Any);
-    let params = |destination| {
-        PublishOptions::put()
-            .with_locality(destination)
-            .plain_put_params()
-            .expect("a plain put")
-    };
-    let remote = params(Locality::Remote);
-    assert!(
-        engine.write_filter_active(filter),
-        "for the peers alone, none declares"
-    );
-    assert_eq!(
-        engine.put_plain_filtered(filter, b"v", &remote),
-        wz_capi_port::FilteredPut::Suppressed,
-        "CONTROL: held back by the reach the filter was declared with"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_delivering();
+        let filter = engine
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "demo/l/r",
+                &WireKey::literal(),
+                Some(InterestAsk {
+                    mapping_id: 0,
+                    suffix: Some("demo/l/r"),
+                    aggregate: false,
+                }),
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let into = told.clone();
+        engine
+            .declare_filter_matching_listener(
+                filter,
+                wz_capi_port::MatchingSink::shared(move |matching| {
+                    into.lock().unwrap().push(matching)
+                }),
+            )
+            .expect("a session with rows left declares");
+        let (_, heard) = subscribe(&engine, "demo/l/**", Locality::Any);
+        let params = |destination| {
+            PublishOptions::put()
+                .with_locality(destination)
+                .plain_put_params()
+                .expect("a plain put")
+        };
+        let remote = params(Locality::Remote);
+        assert!(
+            engine.write_filter_active(filter),
+            "for the peers alone, none declares"
+        );
+        assert_eq!(
+            engine.put_plain_filtered(filter, b"v", &remote),
+            wz_capi_port::FilteredPut::Suppressed,
+            "CONTROL: held back by the reach the filter was declared with"
+        );
 
-    engine.reach_write_filter(filter, Locality::Any);
-    assert!(
-        !engine.write_filter_active(filter),
-        "the session's own subscriber opens it"
-    );
-    until(&engine, "the listener to be told the match", || {
-        told.lock().unwrap().last() == Some(&true)
-    });
-    assert_eq!(
-        engine.put_plain_filtered(filter, b"v", &remote),
-        wz_capi_port::FilteredPut::Suppressed,
-        "a put made with the reach before is judged by it"
-    );
-    assert_ne!(
-        engine.put_plain_filtered(filter, b"v", &params(Locality::Any)),
-        wz_capi_port::FilteredPut::Suppressed,
-        "a put made with the new reach goes"
-    );
-    assert_eq!(
-        heard.load(Ordering::SeqCst),
-        0,
-        "a plain put hands nothing to the session"
-    );
+        engine.reach_write_filter(filter, Locality::Any);
+        assert!(
+            !engine.write_filter_active(filter),
+            "the session's own subscriber opens it"
+        );
+        sim.reads_until(&engine, "the listener to be told the match", || {
+            told.lock().unwrap().last() == Some(&true)
+        });
+        assert_eq!(
+            engine.put_plain_filtered(filter, b"v", &remote),
+            wz_capi_port::FilteredPut::Suppressed,
+            "a put made with the reach before is judged by it"
+        );
+        assert_ne!(
+            engine.put_plain_filtered(filter, b"v", &params(Locality::Any)),
+            wz_capi_port::FilteredPut::Suppressed,
+            "a put made with the new reach goes"
+        );
+        assert_eq!(
+            heard.load(Ordering::SeqCst),
+            0,
+            "a plain put hands nothing to the session"
+        );
 
-    engine.reach_write_filter(filter, Locality::Remote);
-    assert!(engine.write_filter_active(filter), "changed back");
-    until(&engine, "the listener to be told the end", || {
-        told.lock().unwrap().last() == Some(&false)
+        engine.reach_write_filter(filter, Locality::Remote);
+        assert!(engine.write_filter_active(filter), "changed back");
+        sim.reads_until(&engine, "the listener to be told the end", || {
+            told.lock().unwrap().last() == Some(&false)
+        });
+        engine.undeclare_write_filter(filter);
+        engine.reach_write_filter(filter, Locality::Any);
+        assert!(
+            !engine.write_filter_addressed(filter),
+            "a filter gone is no one's"
+        );
     });
-    engine.undeclare_write_filter(filter);
-    engine.reach_write_filter(filter, Locality::Any);
-    assert!(
-        !engine.write_filter_addressed(filter),
-        "a filter gone is no one's"
-    );
+}
+
+/// What one thread ends while another thread's call of a callback runs, every schedule of the two
+/// run by the model checker: a wait nothing ends is a deadlock, which the checker reports with the
+/// schedule that led there.
+#[cfg(all(feature = "threads", feature = "model"))]
+mod searches {
+    use super::super::sim::every_schedule;
+    use super::*;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::sync::atomic::AtomicBool;
+    use wz_host_sync::model::{scope, switch_point};
+    use wz_host_sync::Parker;
+
+    /// Where the second session of a test runs, and where its stand-in accepts.
+    const OTHER_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4));
+    const OTHER_STAND_IN_AT: SocketAddr =
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)), 7447);
+
+    /// An undeclaration made on a thread no call of the session runs on, while a put's call of the
+    /// subscriber's callback runs on another, returns only once that call has returned and the
+    /// callback was let go of, which it does itself: the call that ends last wakes it and leaves the
+    /// row to it, as zenoh-pico's undeclare waits on its row's sync group (P11). The CONTROL is the
+    /// put, which reaches the subscriber once, and reaches none after. Turned red by an undeclaration
+    /// that returns before the drop, by a last call that lets the joined row go itself (the drop then
+    /// runs on the put's thread), and, as a deadlock, by a joined row's last call that tells no waiter
+    /// (`CallEnd::Joined` handled as `CallEnd::Running`).
+    #[test]
+    fn an_undeclare_waits_for_the_running_call_and_drops_the_callback_itself() {
+        every_schedule(|sim| {
+            let _router = sim.stand_in(CatchAll::Held);
+            let engine = sim.open_delivering();
+            let dropped_on: Arc<Mutex<Option<std::thread::ThreadId>>> = Arc::default();
+            let (entered, ended) = (Arc::new(Parker::new()), Arc::new(AtomicBool::new(false)));
+            let sink = {
+                let guard = DroppedOn(Arc::clone(&dropped_on));
+                let (entered, ended) = (entered.clone(), ended.clone());
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                    let _held = &guard;
+                    entered.unpark();
+                    switch_point();
+                    ended.store(true, Ordering::SeqCst);
+                })
+            };
+            let id = engine
+                .declare_entity_on_wire(
+                    "demo/wait/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::subscriber(Locality::Any, sink),
+                )
+                .expect("declared")
+                .id;
+            scope(|threads| {
+                let undeclaring = threads.spawn(|| {
+                    entered.park();
+                    engine.undeclare_entity(id);
+                    let at_return = (ended.load(Ordering::SeqCst), *dropped_on.lock().unwrap());
+                    (at_return, std::thread::current().id())
+                });
+                assert_eq!(
+                    put_own(&engine, "demo/wait/a", b"v"),
+                    Ok(1),
+                    "CONTROL: the put reached the subscriber once"
+                );
+                let ((call_ended, dropped_at_return), undeclarer) = undeclaring.join();
+                assert!(call_ended, "the undeclaration waits while the call runs");
+                assert_eq!(
+                    dropped_at_return,
+                    Some(undeclarer),
+                    "the undeclaration dropped the callback itself, before it returned"
+                );
+            });
+            assert_eq!(
+                put_own(&engine, "demo/wait/b", b"v"),
+                Ok(0),
+                "the row went with its undeclaration"
+            );
+        });
+    }
+
+    /// A column's let-go deferred behind a delivery in flight on another thread is joined by the
+    /// engine's join of its let-goes (`wz_capi_port::SessionApi::join_let_gos`), made as a teardown
+    /// makes it after its retractions: it returns once the delivery returned and the let-go ran where
+    /// it did. The CONTROL is a schedule in which the undeclaration of the column's row returned with
+    /// the let-go deferred. Turned red by a join that counts no deferred let-go (`Deliveries::defer`
+    /// owing nothing), or by `join_let_gos` left to the port's answer.
+    #[cfg(feature = "advanced")]
+    #[test]
+    fn the_join_of_the_let_goes_waits_for_one_deferred_behind_a_delivery_on_another_thread() {
+        let deferred = Arc::new(AtomicBool::new(false));
+        let seen_deferred = deferred.clone();
+        every_schedule(move |sim| {
+            let _router = sim.stand_in(CatchAll::Held);
+            let engine = sim.open_delivering();
+            let (entered, ended) = (Arc::new(Parker::new()), Arc::new(AtomicBool::new(false)));
+            let sink = {
+                let (entered, ended) = (entered.clone(), ended.clone());
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                    entered.unpark();
+                    switch_point();
+                    ended.store(true, Ordering::SeqCst);
+                })
+            };
+            engine
+                .declare_entity_on_wire(
+                    "demo/deferred/held/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::subscriber(Locality::Any, sink),
+                )
+                .expect("declared");
+            let row = engine
+                .declare_entity_on_wire(
+                    "demo/deferred/column",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                    ),
+                )
+                .expect("declared")
+                .id;
+            let (life, runs) = super::super::column::counted_life();
+            // SAFETY: the machine and the life are leaked.
+            unsafe { engine.attach_column(row, super::super::column::leaked_column(), life) }
+                .expect("a subscriber of the session holds a column");
+            scope(|threads| {
+                let joining = threads.spawn(|| {
+                    entered.park();
+                    engine.undeclare_entity(row);
+                    if runs.load(Ordering::SeqCst) == 0 {
+                        seen_deferred.store(true, Ordering::SeqCst);
+                    }
+                    engine.join_let_gos();
+                    (ended.load(Ordering::SeqCst), runs.load(Ordering::SeqCst))
+                });
+                assert_eq!(
+                    put_own(&engine, "demo/deferred/held/a", b"v"),
+                    Ok(1),
+                    "the put reached the held subscriber once"
+                );
+                assert_eq!(
+                    joining.join(),
+                    (true, 1),
+                    "the delivery returned and the let-go ran before the join returned"
+                );
+            });
+            wz_capi_port::SessionDrive::close(&*engine);
+        });
+        assert!(
+            deferred.load(Ordering::SeqCst),
+            "CONTROL: in some schedule the let-go waited behind the delivery in flight"
+        );
+    }
+
+    /// An undeclare made inside a subscriber callback of another session waits for the subscriber's
+    /// call on another thread to end, and returns with the callback let go of (P11): a thread
+    /// delivering for one session is no delivery of another. Turned red by one delivery mark for
+    /// every engine, or an undeclare that skips its wait inside any callback.
+    #[test]
+    fn an_undeclare_inside_another_sessions_callback_waits_for_the_call() {
+        every_schedule(|sim| {
+            let _router = sim.stand_in(CatchAll::Held);
+            let _other_router = sim.stand_in_as(OTHER_STAND_IN_AT, 0xc4, CatchAll::Held);
+            let one = sim.open_delivering();
+            let other = sim.open_delivering_on(
+                OTHER_HOST,
+                crate::CoopConfig {
+                    endpoints: vec![format!("udp/{OTHER_STAND_IN_AT}")],
+                    ..sim.config()
+                },
+            );
+            let dropped = Arc::new(AtomicUsize::new(0));
+            let (entered, ended) = (Arc::new(Parker::new()), Arc::new(AtomicBool::new(false)));
+            let sink = {
+                let guard = Dropped(dropped.clone());
+                let (entered, ended) = (entered.clone(), ended.clone());
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                    let _held = &guard;
+                    entered.unpark();
+                    switch_point();
+                    ended.store(true, Ordering::SeqCst);
+                })
+            };
+            let id = one
+                .declare_entity_on_wire(
+                    "demo/across/sub",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::subscriber(Locality::Any, sink),
+                )
+                .expect("declared")
+                .id;
+
+            let undeclared: Arc<Mutex<Option<(bool, usize)>>> = Arc::default();
+            let session = EngineHold::downgrade(&one);
+            let into = undeclared.clone();
+            other
+                .declare_entity_on_wire(
+                    "demo/across/other",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                            if let Some(engine) = session.upgrade() {
+                                engine.undeclare_entity(id);
+                                let at_return =
+                                    (ended.load(Ordering::SeqCst), dropped.load(Ordering::SeqCst));
+                                *into.lock().unwrap() = Some(at_return);
+                            }
+                        }),
+                    ),
+                )
+                .expect("declared");
+            scope(|threads| {
+                let putting = threads.spawn(|| {
+                    entered.park();
+                    put_own(&other, "demo/across/other", b"v")
+                });
+                assert_eq!(
+                    put_own(&one, "demo/across/sub", b"v"),
+                    Ok(1),
+                    "the put reached the subscriber once"
+                );
+                assert_eq!(
+                    putting.join(),
+                    Ok(1),
+                    "CONTROL: the other session's subscriber was reached"
+                );
+            });
+            assert_eq!(
+                undeclared.lock().unwrap().take(),
+                Some((true, 1)),
+                "the undeclare returned after the call it retracts, its callback let go of"
+            );
+        });
+    }
 }
