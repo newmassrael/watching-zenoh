@@ -110,7 +110,6 @@ use wz_session_core::row_link::{RowGate, RowPlace};
 use wz_session_core::session_timers::RowTimers;
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_session_core::session_timers::{SessionTimers, NEVER};
-use wz_session_core::transport_refusal::LinkOpenError;
 
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
 use wz_session_core::bounded::BoundedVec;
@@ -4638,7 +4637,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// that ended or was asked to, a dial the network answered, the node its link reached, the
     /// departure of the link it lost, or only the time, as the supervisor reads every face's link
     /// (`LinkSupervisor::read_face`). A dial that answered hands its link to the face's record, or
-    /// why it was refused to the face's place ([`Self::dial_answered`]).
+    /// why it was refused to the face's place (`LinkSupervisor::place_answer`).
     fn next_input(&self, core: &mut EngineState<L, C, Abi>, now_us: u64) -> LinkInput {
         // A lookup under way is the dial of the walk's first row, and holds no link yet.
         #[cfg(feature = "lookup-walk")]
@@ -4647,21 +4646,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let at = self.at();
         let id = self.face_id(core).unwrap_or_default();
-        let (mut answer, mut dialled) = (None, None);
         let transport = &mut core.engine.transport;
-        let read = transport.links.read_face(
-            &mut core.faces,
-            at,
-            id,
-            now_us,
-            &mut answer,
-            &mut dialled,
-            &transport.endpoints,
-        );
-        match (answer, dialled) {
-            (Some(answer), Some(endpoint)) => self.dial_answered(core, answer, endpoint),
-            _ => read.input,
-        }
+        transport
+            .links
+            .read_face(&mut core.faces, at, id, now_us, &transport.endpoints)
+            .input
     }
 
     /// Dial the session's endpoint at `row` for the face, as the life asked: what the dial came to
@@ -4694,14 +4683,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return LinkInput::DialRefused;
             }
         };
-        let answered =
-            transport
-                .links
-                .ask_dial(&mut state.faces, at, begun, row, &transport.endpoints);
-        match answered {
-            Some(answer) => self.dial_answered(state, answer, DialEndpoint::Listed(row)),
-            None => LinkInput::DialPending,
-        }
+        transport
+            .links
+            .ask_dial(&mut state.faces, at, begun, row, &transport.endpoints)
     }
 
     /// Begin the lookup of the node of the dial role's walk, where the session looks it up
@@ -4780,39 +4764,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             place.row.life.walk_over(rows);
         }
         Some(self.dial_endpoint(state, 0))
-    }
-
-    /// What the answer of the face's dial, which dialled `endpoint`, is to its life: the link it
-    /// made, kept in the face's record for its handshake, or why the network refused it, kept in
-    /// the face's place. Out of line and cold: a dial answered at once and one answered under way
-    /// come here, and no look once a link is made reaches it.
-    #[cold]
-    #[inline(never)]
-    fn dial_answered(
-        &self,
-        state: &mut EngineState<L, C, Abi>,
-        answer: Result<OpenedLink<L::Pump, LinkCount>, LinkOpenError>,
-        endpoint: DialEndpoint,
-    ) -> LinkInput {
-        let at = self.at();
-        match answer {
-            // The made link waits in the face's record for its handshake.
-            Ok(opened) => {
-                if let Some(record) = state.engine.transport.links.face_mut(&mut state.faces, at) {
-                    record.opened = Some((opened, endpoint.into_named()));
-                }
-                LinkInput::DialMade
-            }
-            Err(refused) => {
-                keep_refusal(
-                    state,
-                    at,
-                    EndpointAt::from(&endpoint),
-                    Refusal::Link(refused),
-                );
-                LinkInput::DialRefused
-            }
-        }
     }
 }
 

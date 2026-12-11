@@ -8272,6 +8272,11 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
         Some(&mut row.life)
     }
 
+    /// The made link waits in the record for its handshake.
+    fn hold_made(&mut self, opened: OpenedLink<L::Pump, LinkCount>, named: DialNamed) {
+        self.opened = Some((opened, named));
+    }
+
     /// A departure is held only where the session's watchers of its faces are told them.
     #[cfg(feature = "connectivity")]
     fn owes_departure(&self, told: &registry::Told) -> bool {
