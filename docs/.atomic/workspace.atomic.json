@@ -12137,6 +12137,24 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5408": {
+      "decision_summary": "Hold a told slot by its write answer and keep a retraction once owed; images 0/-314/-290 against the empty-gone form, Ir to follow.",
+      "changes_bullets": [
+        "docs(size): Register the verdicts' and owing walk's share after S2.",
+        "refactor(session-core): Hold a told slot as its write answers.",
+        "refactor(session-core): Keep telling a row again out of line.",
+        "refactor(session-core): Hand back a retraction only of a row told none."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
