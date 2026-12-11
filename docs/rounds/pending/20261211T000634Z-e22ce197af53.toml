@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Measure the codec catalog on the facade probe and count a footprint lane with no number as unmeasured.
+'''
+changes = '''
+- fix(ci): Count a footprint lane with no number as unmeasured.
+- docs(design): Measure the footprint lanes on a probe of the facade.
+- fix(ci): Settle reduced doc builds against the crates' own guards.
+- feat(footprint): Add a probe of the facade for Layer F to measure.
+- build(ci): Measure the codec catalog on the facade probe.
+- fix(footprint): Re-read Layer F's pins on the facade probe.
+'''
+verification = '''
+- 9 named tests passed on the same files.
+'''
+carry = '''
+- None.
+'''
