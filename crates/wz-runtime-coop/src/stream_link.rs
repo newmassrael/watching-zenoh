@@ -3308,9 +3308,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // clock of the time its waits took, each wait counted at least a tick of the link's service
     // so a stream whose answer of room its writes do not bear out still runs the clock on. A
     // close another closer began and left owing is given its whole wait again on this clock. Once
-    // all is written it waits for its peer's input a tick at a time, each tick counted whole
-    // whether input ended it or not, so the close takes no longer than its wait however its peer
-    // sends.
+    // all is written each turn waits for its peer's input a tick itself (`Self::read_to_peer_end`),
+    // each tick counted whole whether input ended it or not, so the close takes no longer than its
+    // wait however its peer sends.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn close_blocking(&self) {
         {
@@ -3321,17 +3321,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
         let mut now_us = 0u64;
         loop {
-            let waited_us = match self.close_turn(now_us) {
+            let waited_us = match self.close_turn_in(now_us, true) {
                 CloseTurn::Owes { due_us } => {
                     self.socket.wait_writable(due_us.saturating_sub(now_us)).1
                 }
-                // Never asked of a stream whose close resets nothing (`Self::close_turn`), which
-                // carries no wait for its peer's input here.
-                CloseTurn::Reads { .. } if self.socket.close_with_unread_resets() => {
-                    self.socket.wait_readable(SERVICE_WAIT_MS);
-                    0
-                }
-                CloseTurn::Reads { .. } | CloseTurn::Ended | CloseTurn::Held => return,
+                CloseTurn::Reads { .. } => 0,
+                CloseTurn::Ended | CloseTurn::Held => return,
             };
             now_us = now_us.saturating_add(waited_us.max(SERVICE_WAIT_US));
         }
@@ -3353,8 +3348,15 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // `Self::read_to_peer_end`), so its stack does not reset the connection over unread input and
     // throw away what it had not delivered; a stream whose close resets nothing
     // (`StreamSocket::CLOSE_WITH_UNREAD_RESETS`) is let go of then.
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    #[inline(always)]
     pub(crate) fn close_turn(&self, now_us: u64) -> CloseTurn {
+        self.close_turn_in(now_us, false)
+    }
+
+    // [`Self::close_turn`], a turn of a closer that blocks (`Self::close_blocking`) waiting for its
+    // peer's input itself where it found none to read (`waits`).
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    fn close_turn_in(&self, now_us: u64, waits: bool) -> CloseTurn {
         let tx = self.tx.hold();
         let due_us = tx.close_due_us();
         if due_us == CLOSE_ENDED {
@@ -3373,7 +3375,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             self.socket.shutdown();
         }
         let owes = !wrote.done || !self.socket.delivered();
-        let reads = !owes && self.socket.close_with_unread_resets() && !self.read_to_peer_end();
+        let reads = !owes
+            && now_us < due_us
+            && self.socket.close_with_unread_resets()
+            && !self.read_to_peer_end(waits);
         if (owes || reads) && now_us < due_us {
             // Never one of the two marks: a due at the end of the clock waits as long.
             tx.set_close_due_us(due_us.min(CLOSE_ENDED - 1));
@@ -3399,15 +3404,22 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // left as they are. A stream whose reads complete into the buffer reads in the call as well
     // (`Self::read_room` of a pooled buffer), and its peer's end is read by either. A turn reads
     // at most `CLOSE_READS_PER_TURN` times, so a peer that sends without pause still leaves the
-    // close its clock. Out of line, so a close's turn carries a call of it and not its loop.
+    // close its clock. A closer that blocks (`waits`) waits here a tick for the peer's input it
+    // found none of, so its own loop waits for nothing more. Out of line, so a close's turn carries
+    // a call of it and not its loop.
     #[inline(never)]
-    fn read_to_peer_end(&self) -> bool {
+    fn read_to_peer_end(&self, waits: bool) -> bool {
         let mut scratch = [0u8; CLOSE_SCRATCH_BYTES];
         for _ in 0..CLOSE_READS_PER_TURN {
             match self.socket.try_read(&mut scratch) {
                 Ok(Some(0)) | Err(_) => return true,
                 Ok(Some(_)) => {}
-                Ok(None) => return false,
+                Ok(None) => {
+                    if waits {
+                        self.socket.wait_readable(SERVICE_WAIT_MS);
+                    }
+                    return false;
+                }
             }
         }
         false
@@ -5190,14 +5202,14 @@ mod tests {
         );
         let held = link.rx.held.get();
         queue(&link, &[1; 150]);
-        assert!(!link.read_to_peer_end(), "the peer has not ended");
+        assert!(!link.read_to_peer_end(false), "the peer has not ended");
         assert!(
             link.pipe().pieces.borrow().is_empty(),
             "all the peer sent was read"
         );
         queue(&link, &[2; 10]);
         link.pipe().ends.set(true);
-        assert!(link.read_to_peer_end(), "read to the peer's end");
+        assert!(link.read_to_peer_end(false), "read to the peer's end");
         assert!(link.pipe().pieces.borrow().is_empty());
         assert_eq!(link.rx.held.get(), held, "the part held stays as it was");
     }
@@ -5212,9 +5224,42 @@ mod tests {
             queue(&link, &[4]);
         }
         link.pipe().ends.set(true);
-        assert!(!link.read_to_peer_end(), "the turn's reads ran out");
+        assert!(!link.read_to_peer_end(false), "the turn's reads ran out");
         assert_eq!(link.pipe().pieces.borrow().len(), 1, "one piece left");
-        assert!(link.read_to_peer_end(), "the next turn reads to the end");
+        assert!(
+            link.read_to_peer_end(false),
+            "the next turn reads to the end"
+        );
+    }
+
+    /// A closer that blocks waits a tick for its peer's input where a turn found none to read, and
+    /// waits for nothing once it read the peer's end; a turn of a closer that does not block never
+    /// waits. Turned red by a blocking close whose turn leaves that wait to its loop, or by a turn
+    /// of one that does not block that waits (`StreamFlow::read_to_peer_end`).
+    #[test]
+    fn a_blocking_close_waits_for_its_peers_input_where_it_found_none() {
+        let link = link();
+        let waits = link.pipe().waits.get();
+        assert!(!link.read_to_peer_end(false), "the peer has not ended");
+        assert_eq!(
+            link.pipe().waits.get(),
+            waits,
+            "CONTROL: a turn that does not block waits for nothing"
+        );
+        assert!(!link.read_to_peer_end(true), "the peer has not ended");
+        assert_eq!(
+            link.pipe().waits.get(),
+            waits + 1,
+            "a blocking turn waits a tick for its peer's input"
+        );
+        queue(&link, &[3; 4]);
+        link.pipe().ends.set(true);
+        assert!(link.read_to_peer_end(true), "read to the peer's end");
+        assert_eq!(
+            link.pipe().waits.get(),
+            waits + 1,
+            "and waits for nothing once it has"
+        );
     }
 
     /// A closing link whose reads are posted into its buffer reads its peer in the call, as it
@@ -5231,7 +5276,7 @@ mod tests {
             .arriving
             .borrow_mut()
             .extend([batch(b"one"), batch(b"two")].concat());
-        assert!(!link.read_to_peer_end(), "the peer has not ended");
+        assert!(!link.read_to_peer_end(false), "the peer has not ended");
         assert!(
             link.held::<Posting>().arriving.borrow().is_empty(),
             "all the peer sent was read"

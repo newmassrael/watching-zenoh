@@ -4517,24 +4517,24 @@ impl<
                 .placed()
                 .filter_map(|(_, place)| place.face.link().wire())
             {
-                match wire.close_turn(now) {
-                    CloseTurn::Owes { due_us } => {
+                let turn = wire.close_turn(now);
+                match turn {
+                    CloseTurn::Owes { due_us } | CloseTurn::Reads { due_us } => {
                         first_due = Some(first_due.map_or(due_us, |first: u64| first.min(due_us)));
-                        match wire.room_wait() {
-                            Some(room) if on.push(LinkWait::room(room)).is_ok() => {}
+                        // One that reads its peer is waited on for the input it reads next.
+                        let wait = if let CloseTurn::Reads { .. } = turn {
+                            wire.input_wait().map(LinkWait::input)
+                        } else {
+                            wire.room_wait().map(LinkWait::room)
+                        };
+                        match wait {
+                            Some(wait) if on.push(wait).is_ok() => {}
                             _ => look = true,
                         }
                         #[cfg(all(feature = "quic", not(feature = "session-slot")))]
                         if let Some(ms) = wire.step_due_ms() {
                             let us = ms.saturating_mul(1_000);
                             step_us = Some(step_us.map_or(us, |first: u64| first.min(us)));
-                        }
-                    }
-                    CloseTurn::Reads { due_us } => {
-                        first_due = Some(first_due.map_or(due_us, |first: u64| first.min(due_us)));
-                        match wire.input_wait() {
-                            Some(input) if on.push(LinkWait::input(input)).is_ok() => {}
-                            _ => look = true,
                         }
                     }
                     CloseTurn::Held => look = true,
