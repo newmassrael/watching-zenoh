@@ -23,7 +23,7 @@ repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
 # The statechart/buffer-pool regen leg shells the vendored sce-codegen binary
-# (the codec leg uses sce-build in-process). Ensure it is built AT THE PIN THIS
+# (the codec leg runs codec-gen, below). Ensure it is built AT THE PIN THIS
 # TREE CARRIES — an existence test was not enough: a binary left over from an
 # older vendor/sce rev regenerates out/** from that rev's templates, and the
 # result is committed. See scripts/lib/sce-codegen-oracle.sh.
@@ -34,11 +34,20 @@ sce_codegen_ensure "regen-codegen" || {
     exit 1
 }
 
+# The codec leg runs `codec-gen`, the xtask's one module that links SCE's library, kept built for the
+# pin (scripts/build-codec-gen.sh), so the xtask below is compiled without that library, whose
+# compile was most of a regeneration's time.
+if ! WZ_CODEC_GEN="$(bash scripts/build-codec-gen.sh)"; then
+    echo "regen-codegen: refusing to regenerate — codec-gen could not be built" >&2
+    exit 1
+fi
+export WZ_CODEC_GEN
+
 echo "regen-codegen: regenerating out/** via xtask (codegen SSOT)"
 # Cargo's own lines are left in: they are the progress of a build that takes long enough on one
 # core for a remote run that prints nothing to be ended as hung. `--release`, because a release
 # build is not incremental and so is the one a compiler cache serves.
-cargo run --release --manifest-path xtask/Cargo.toml -- regen
+cargo run --release --no-default-features --manifest-path xtask/Cargo.toml -- regen
 
 # No list of what changed: asking git for one reads the tree's ignore and attribute files, which
 # what is generated does not depend on, and a run under bx names its own changes.

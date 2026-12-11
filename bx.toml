@@ -765,10 +765,12 @@ run = "python3 scripts/lib/dll_lanes.py --check"
 memory = { floor_mb = 4096, want_mb = 4096 }
 
 # THE GENERATED RUST under `out/**`, derived from the SCXML sources (`scripts/regen-codegen.sh`: the
-# pinned `sce-codegen` and the xtask). The landing queue derives it on every candidate that changes
-# what it reads, so a commit carries the sources alone and two branches never meet in a generated
-# file; one that does carry `out/**` and meets another's is settled by deriving it again. A branch
-# that wants the new code before that, to build against it, runs `bx --action regen-codegen`.
+# xtask, and the pinned `sce-codegen` and codec generator `codec-gen`, each of those two built once
+# per machine for the SCE pin and kept in the oracle store). The landing queue derives it on every
+# candidate that changes what it reads, so a commit carries the sources alone and two branches never
+# meet in a generated file; one that does carry `out/**` and meets another's is settled by deriving
+# it again. A branch that wants the new code before that, to build against it, runs
+# `bx --action regen-codegen`.
 #
 # `cache = true`: the run is kept under its inputs, so a candidate whose inputs a branch already ran
 # it on takes that result, and `scripts/lib/land_preflight.py` asks whether one is kept to say,
@@ -796,6 +798,7 @@ inputs = [
     "deploy/mcu-noheap-probe/sources/**",
     "deploy/mcu-noheap-probe/wz-switchboard.yaml",
     "rust-toolchain.toml",
+    "scripts/build-codec-gen.sh",
     "scripts/build-sce.sh",
     "scripts/lib/artifact-root-bin/**",
     "scripts/lib/artifact-root.sh",
@@ -1062,6 +1065,9 @@ local = "never"
 #   own ("The store" in scripts/lib/sce-codegen-oracle.sh). Unshared, every slot built the pin
 #   again, one core for most of an hour. This is the store's default place; a run that sets
 #   WZ_ORACLE_STORE or XDG_CACHE_HOME keeps it where those name.
+# - .cache/watching-zenoh/oracles/codec-gen: the codec generator of scripts/build-codec-gen.sh, kept
+#   beside sce-codegen by the same rules. Unshared, every slot compiled SCE's library again in the
+#   landing's regeneration.
 # - .cache/watching-zenoh/rocksdb-engine: the shared RocksDB engine the non-default test legs link
 #   (scripts/lib/rocksdb_engine.py), an entry per source, recipe and compiler, built under a lock of
 #   its own and published by rename; a valid entry is never removed.
@@ -1073,8 +1079,8 @@ local = "never"
 #   (python_selftest_determinism), one per digest of what a selftest reads, each linked into place
 #   whole. Unshared, every run ran all two hundred twice again.
 shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/sce-codegen",
-          ".cache/watching-zenoh/rocksdb-engine", ".cache/watching-zenoh/oracles/fixtures",
-          ".cache/watching-zenoh/selftest-twice"]
+          ".cache/watching-zenoh/oracles/codec-gen", ".cache/watching-zenoh/rocksdb-engine",
+          ".cache/watching-zenoh/oracles/fixtures", ".cache/watching-zenoh/selftest-twice"]
 
 [land]
 remote         = "origin"
