@@ -332,6 +332,20 @@ stage's end (D6).
 A publisher's declaration also sends its write filter's Interest and reads the peer's answer
 (DeclareFinal) on the read task; both arms do, and the probe counts it on both.
 
+Owed after S2-3 (read 2026-12-11 on the told rows' span, opprofile, `zenoh-pico_defconfig`,
+peer; Ir per declare and retract, publisher, subscriber, queryable), lane D-AFTER:
+
+- `publish_verdicts_at` (`crates/wz-capi-coop/src/engine.rs`), 574, 264, 264: each hold that
+  moved a verdict input lays every write filter's verdict again (`FilterVerdicts::publish`,
+  `lay_words`), whether that row's verdict moved or not. A write filter's verdict is a fact of
+  the entity tables, so its decision moves into `crates/wz-session-core/src/filter_verdicts.rs`
+  and lays only the rows whose verdict changed. It waits on S2-3
+  (`docs/size/steps/s2-s3-declare-and-put.md`), which moves the declaration's step, the caller
+  of this one, into the core.
+- the faces owing changes, found twice per take: `Replays::owing_changes` 344 with
+  `tell_owed_faces` 250, then `note_owing` 144 (738 in all, the same on the three).
+  One walk of the owing faces, after S2 lands its changes to `engine.rs` and `engine/direct.rs`.
+
 ### 4.4 Open and close (peer, one connect endpoint, TCP)
 
 | stage | now | pico | target | structure | files | lane |
