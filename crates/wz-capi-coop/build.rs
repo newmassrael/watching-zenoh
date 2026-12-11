@@ -42,6 +42,10 @@
 //! form, whose places are flags no thread takes but under the session's lock, and the send-lock
 //! form, whose places a send tries under the session's send lock. A build whose only face is the
 //! dial role's has neither.
+//! Where each face's place is a flag, whether a send's holder may be asked a change of it
+//! meanwhile (the link's close, or its parts let go of), which it then makes as it lets go, as the
+//! cfg `wz_place_carries` reads it: one thread over a transport of the program's, whose calls a
+//! send makes. Elsewhere every change finds the flag free and the place keeps none.
 //! A bare put whose plan stands is sent from what the take that found it standing prepared, with
 //! nothing of the session taken but the place it is sent under, as the cfg `wz_prepared_puts`
 //! reads it: where each face's place is apart, and in the send-lock form.
@@ -141,6 +145,7 @@ fn main() {
     }
     println!("cargo:rustc-check-cfg=cfg(wz_one_lock)");
     println!("cargo:rustc-check-cfg=cfg(wz_place_waits)");
+    println!("cargo:rustc-check-cfg=cfg(wz_place_carries)");
     println!("cargo:rustc-check-cfg=cfg(wz_send_lock)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_joins)");
     println!("cargo:rustc-check-cfg=cfg(wz_joins_apart)");
@@ -224,6 +229,14 @@ fn main() {
     // thread no take finds it held: a placing puts the link's parts in at once.
     if threads && !one_lock {
         println!("cargo:rustc-cfg=wz_place_waits");
+    }
+    // A face's close or let go is asked under the session's lock, and in the one-lock form every
+    // hold of the face's place lies under that lock: no hold is ever found by one. With no other
+    // thread only the program's own code, run inside a send that holds the place and not the
+    // session, could ask one, and a send runs such code over a transport of the program's alone.
+    // Between the faces' own locks the place is the host's lock, which says so itself.
+    if !threads && set("CARGO_FEATURE_APP_TRANSPORT") {
+        println!("cargo:rustc-cfg=wz_place_carries");
     }
     // zenoh-pico's locks where a read task steps faces past the dial role's under the face's locks
     // and no face keeps a send place of its own: the session's, one transmit lock for every face

@@ -513,7 +513,7 @@ macro_rules! holders_of {
 /// (`crate::faces::FaceSite`): where a take of the lock can wait for another thread's hold, a word
 /// another thread writes beside the holder; where it is a flag, which one holder at a time takes,
 /// a plain byte, read and written by whichever holder reaches the place, the change left there by
-/// the holder's own thread inside its hold.
+/// the holder's own thread inside its hold; nothing where no change is asked inside a hold.
 #[cfg(feature = "session-unicast")]
 pub trait PlaceNext: wz_host_sync::ConstRawMutex {
     /// The word the change is kept in.
@@ -532,10 +532,61 @@ impl PlaceNext for wz_host_sync::Flag {
     type Next = OneHolderByte;
 }
 
+/// A flag that locks a face's place no change of which is asked inside a hold of it: the owner
+/// asks each under the lock every hold lies under, or on the one thread of a build whose holds run
+/// none of the program's code. Every change finds the place free, so none is kept for its next
+/// holder; a debug build fails one asked inside a hold.
+#[cfg(feature = "session-unicast")]
+#[repr(transparent)]
+pub struct UnnestedFlag(wz_host_sync::Flag);
+
+// SAFETY: every method is the flag's own, and the flag is this one's one field, at its place.
+#[cfg(feature = "session-unicast")]
+unsafe impl wz_host_sync::RawMutex for UnnestedFlag {
+    #[inline]
+    unsafe fn init_at(place: core::ptr::NonNull<Self>) {
+        // SAFETY: `place` is valid for writes of a `Self` (the caller's contract), which is a
+        // flag's bytes.
+        unsafe { <wz_host_sync::Flag as wz_host_sync::RawMutex>::init_at(place.cast()) }
+    }
+
+    const WAITS: bool = <wz_host_sync::Flag as wz_host_sync::RawMutex>::WAITS;
+
+    #[inline]
+    fn lock(&self) {
+        self.0.lock();
+    }
+
+    #[inline]
+    fn try_lock(&self) -> bool {
+        self.0.try_lock()
+    }
+
+    #[inline]
+    unsafe fn unlock(&self) {
+        // SAFETY: the caller holds the flag (the trait's contract).
+        unsafe { self.0.unlock() }
+    }
+}
+
+// SAFETY: as the flag's own.
+#[cfg(feature = "session-unicast")]
+unsafe impl wz_host_sync::ConstRawMutex for UnnestedFlag {
+    const INIT: Self = Self(wz_host_sync::Flag::new());
+}
+
+#[cfg(feature = "session-unicast")]
+impl PlaceNext for UnnestedFlag {
+    type Next = NoNext;
+}
+
 /// The word a face's place keeps its next change in ([`PlaceNext`]): bits a holder carries out as
 /// it takes the place and as it lets go.
 #[cfg(feature = "session-unicast")]
 pub trait NextWord: Send + Sync + 'static {
+    /// Whether the word keeps a change at all: false where none is ever left to a next holder.
+    const KEEPS: bool = true;
+
     /// A word with no change in it.
     fn new() -> Self;
 
@@ -642,6 +693,46 @@ impl NextWord for OneHolderByte {
     #[inline]
     fn clear(&self, bits: u8) -> u8 {
         self.0.replace(self.0.get() & !bits)
+    }
+}
+
+/// The next change of a place no change of which is asked inside a hold ([`UnnestedFlag`]): none.
+#[cfg(feature = "session-unicast")]
+pub struct NoNext;
+
+#[cfg(feature = "session-unicast")]
+impl NextWord for NoNext {
+    const KEEPS: bool = false;
+
+    #[inline]
+    fn new() -> Self {
+        Self
+    }
+
+    #[inline]
+    fn get(&self) -> u8 {
+        0
+    }
+
+    #[inline]
+    fn get_ordered(&self) -> u8 {
+        0
+    }
+
+    #[inline]
+    fn set(&self, _word: u8) {}
+
+    #[inline]
+    fn add(&self, _bits: u8) {}
+
+    #[inline]
+    fn take(&self) -> u8 {
+        0
+    }
+
+    #[inline]
+    fn clear(&self, _bits: u8) -> u8 {
+        0
     }
 }
 

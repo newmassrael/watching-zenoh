@@ -717,6 +717,18 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
 
     /// Leave `bits` of the next change to the place, and carry them out now where it is free.
     fn leave(&self, bits: u8) {
+        if !NextOf::<K>::KEEPS {
+            // No change is asked inside a hold of such a place (`UnnestedFlag`), so this try
+            // finds it free.
+            let made = self
+                .place
+                .try_with_place(|place| self.carry_out(place, bits));
+            debug_assert!(
+                made.is_some(),
+                "a change of a place that keeps none is asked inside a hold of it"
+            );
+            return;
+        }
         self.next.add(bits);
         // Made by this try where the place is free, else by its holder as it lets go: the fence
         // of each orders this try against the holder's look after it let go
@@ -788,6 +800,12 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     #[inline(never)]
     fn carry_late(&self, place: &mut Option<FaceHeld<P>>) {
         let next = self.next.clear(NEXT_CARRIED);
+        self.carry_out(place, next);
+    }
+
+    /// Carry out the change `next` on the parts `place` holds, if any.
+    #[inline(always)]
+    fn carry_out(&self, place: &mut Option<FaceHeld<P>>, next: u8) {
         let Some(held) = place.as_mut() else {
             return;
         };
@@ -7525,6 +7543,68 @@ mod tests {
             NEXT_EMPTY,
             "a clear leaves the bits it was not given"
         );
+    }
+
+    /// The owner of what a place no change of which is asked inside a hold holds in the tests
+    /// below: one test's thread.
+    struct UnnestedOwner;
+
+    // SAFETY: as `TestOwner`'s.
+    unsafe impl crate::sync::ConfinedOwner for UnnestedOwner {
+        type PlaceLock = crate::sync::UnnestedFlag;
+        type Holders = crate::sync::HeldByOneTask;
+    }
+
+    /// A place no change of which is asked inside a hold keeps no word for one: a close and a let
+    /// go are made as they are asked, and a send held before them writes while one after the let go
+    /// finds no parts to write on. Turned red by a change left for a holder that never looks
+    /// (`FaceSite::leave` adding to `NoNext`), or by a place that keeps a word for one.
+    #[test]
+    fn a_place_no_change_of_which_is_asked_inside_a_hold_makes_each_at_once() {
+        let (aborted, ended, sent) = (Rc::new(Cell::new(0)), Ended::default(), Ended::default());
+        let site = FaceSite::<crate::sync::Confined<UnnestedOwner>, ApartParts>::empty();
+        assert_eq!(core::mem::size_of_val(&site.next), 0, "no word kept");
+        assert!(site.hold(sent_parts(&aborted, &ended, &sent)).is_none());
+        {
+            // SAFETY: the test keeps no handle of the parts past a send.
+            let mut send = unsafe { site.hold_send() }.expect("a free place is held");
+            send.tx()
+                .expect("the held parts' send part")
+                .fetch_add(10, Ordering::SeqCst);
+            assert_eq!(site.try_lend(|_| ()), Lend::Held, "held by the send");
+        }
+        site.close_or_next();
+        assert_eq!(ended.load(Ordering::SeqCst), 1, "the close told at once");
+        assert!(holds_parts(&site), "CONTROL: a close lets no parts go");
+        site.empty_or_next();
+        // SAFETY: as above.
+        assert!(
+            unsafe { site.hold_send() }.is_none(),
+            "no send reaches the parts let go of"
+        );
+        assert_eq!(
+            sent.load(Ordering::SeqCst),
+            10,
+            "and nothing more is written"
+        );
+        assert!(site.hold(sent_parts(&aborted, &ended, &sent)).is_none());
+        assert!(
+            holds_parts(&site),
+            "the next link's parts are not let go of"
+        );
+        assert_eq!(ended.load(Ordering::SeqCst), 1, "nor closed");
+    }
+
+    /// A debug build fails a change asked inside a hold of a place that keeps none, which would
+    /// otherwise be lost. Turned red by a change dropped there in silence (`FaceSite::leave`).
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "a change of a place that keeps none is asked inside a hold of it")]
+    fn a_change_asked_inside_a_hold_of_a_place_that_keeps_none_fails() {
+        let site = FaceSite::<crate::sync::Confined<UnnestedOwner>, ApartParts>::empty();
+        let parts = held_parts(&Rc::new(Cell::new(0)), &Ended::default());
+        assert!(site.hold(parts).is_none());
+        let _ = site.lend(|_| site.empty_or_next());
     }
 
     /// The parts of a face's link in a face's place: its wire, while it holds one, and the count a

@@ -1778,7 +1778,7 @@ pub(super) enum DirectOwner {}
 // while a lend of it is under way.
 #[cfg(not(feature = "threads"))]
 unsafe impl ConfinedOwner for DirectOwner {
-    type PlaceLock = wz_host_sync::Flag;
+    type PlaceLock = crate::form::OneHolderPlace;
     type Holders = wz_runtime_coop::sync::HeldByOneTask;
 }
 
