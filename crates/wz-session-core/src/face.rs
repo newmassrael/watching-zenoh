@@ -60,13 +60,23 @@ pub type LinkLocator = PlacedText<LINK_LOCATOR_BYTES>;
 /// longest endpoint the build joins a group by.
 pub type GroupText = PlacedText<GROUP_ROW_LEN>;
 
-/// `text` held in place. Every text a snapshot or a row is handed was held to the bound of its
-/// place by the door it came in by (a locator a program states, a group it joins, the ends a link
-/// writes), so it fits whole; a text past it would be a door that let it in, and is left empty
-/// rather than cut.
+/// The place of a link's end holds each text that reaches it: the longest locator of a link a
+/// session stands on, whose named ends its engine held to [`crate::caps::MAX_LOCATOR_LEN`] as it
+/// admitted it ([`LinkEnds::held_whole`]), the widest IP end, and a group's endpoint.
+const _: () = assert!(
+    LINK_LOCATOR_BYTES >= crate::locator_directory::LOCATOR_TEXT_BYTES
+        && LINK_LOCATOR_BYTES >= crate::link::LONGEST_IP_LOCATOR_LEN
+        && LINK_LOCATOR_BYTES >= GROUP_ROW_LEN,
+    "a link's end is held whole"
+);
+
+/// `text` held in place, whole: every text a snapshot or a row is handed was held to the bound of
+/// its place before it, by the engine that admitted the link (`LinkEnds::held_whole`) or by the
+/// join of the group, each of which refuses a longer one.
 fn held<const N: usize>(text: &str) -> PlacedText<N> {
     let mut held = PlacedText::new();
-    let _ = held.push_str(text);
+    let whole = held.push_str(text).is_ok();
+    debug_assert!(whole, "a text past the bound its door held it to: {text}");
     held
 }
 
@@ -2029,8 +2039,8 @@ mod tests {
 
     /// A text held in place is a copy of its bytes: a copy of it reads the same text and is equal
     /// to it, for every length up to the bound, the empty text included, and two texts are equal
-    /// exactly when they read the same; a text past its room is left empty, never cut. Turned red
-    /// by a text that reads or compares by bytes past its length, or keeps a part of a longer one.
+    /// exactly when they read the same. Turned red by a text that reads or compares by bytes past
+    /// its length.
     #[test]
     fn a_text_held_in_place_is_copied_and_compared_by_its_text() {
         for len in [0, 1, LINK_LOCATOR_BYTES] {
@@ -2044,7 +2054,6 @@ mod tests {
             held::<LINK_LOCATOR_BYTES>("udp/10.0.0.1:1"),
             held::<LINK_LOCATOR_BYTES>("udp/10.0.0.1:10")
         );
-        assert_eq!(held::<4>("abcde").as_str(), "", "left empty, not cut");
         assert_eq!(
             alloc::format!("{:?}", held::<8>("ab")),
             alloc::format!("{:?}", "ab")

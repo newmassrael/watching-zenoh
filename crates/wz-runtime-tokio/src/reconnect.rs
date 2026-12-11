@@ -554,6 +554,8 @@ impl ReconnectingSession {
                     &self.actions.params.policy,
                     &self.actions.params.limits,
                 );
+                // A reconnected link is an IP one ([`ReconnectLocator`]), whose ends the readers of
+                // a session's links always hold, so none is refused for its ends here.
                 // A reconnect is a placement: the session sends by the new link and reads its
                 // facts from here on, copied once, as the first link's were where the bundle was
                 // made.
