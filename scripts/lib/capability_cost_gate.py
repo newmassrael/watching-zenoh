@@ -2975,10 +2975,25 @@ def case_lib(case: Case, triple: str, target_dir: pathlib.Path | None = None) ->
     return target / triple / case.profile / case.lib
 
 
+#: The configuration that lays a library's run out by wz's committed list (`capi_library_build.RUN_TEXT`), which a
+#: case's first link leaves out and a list of the case's own trace takes the place of (`first_link`, `case_build`).
+RUN_TEXT_CONFIG = f".cargo/{capi_library_build.RUN_TEXT}.toml"
+
+
+def first_link(case: Case) -> Case:
+    """`case` linked without a list, its RUN_TEXT_CONFIG left out: the link a trace of the case's own run is made on,
+    whose compilation the link by that trace's list keeps (`case_build`'s `run_text_list`). A case that lays out
+    no run is refused (ValueError)."""
+    if RUN_TEXT_CONFIG not in case.cargo_configs:
+        raise ValueError(f"case {case.id} lays no run out by a list ({RUN_TEXT_CONFIG})")
+    return replace(case, cargo_configs=tuple(c for c in case.cargo_configs if c != RUN_TEXT_CONFIG))
+
+
 def case_build(case: Case, env: Mapping[str, str], triple: str | None = None,
                cfg: set[str] | None = None, limits: Mapping[str, str] | None = None,
                prefixes: build_normalization.Prefixes | None = None,
-               target_dir: pathlib.Path | None = None, ship: ShipRule | None = None) -> CaseBuild:
+               target_dir: pathlib.Path | None = None, ship: ShipRule | None = None,
+               run_text_list: pathlib.Path | None = None) -> CaseBuild:
     """The build of `case` in `env` (the gate's, `build_env`), under `limits` (`case_limits` when
     not given) and none of the limits and policies `env` states (`limit_env`), with its line
     tables as the shipping entry builds a release (`wz_package.ship_debug_env` of the case's
@@ -2994,11 +3009,23 @@ def case_build(case: Case, env: Mapping[str, str], triple: str | None = None,
     directory is given where builds run one after another and would otherwise each build every
     dependency again (the size ledger's `--per-feature` steps). The library is the one that ships:
     the compiler reads the ship rule's argument file last (`ship`, `case_ship_rule` when not
-    given), and the plan carries that rule read back (`names`), for a reader of its line tables."""
+    given), and the plan carries that rule read back (`names`), for a reader of its line tables.
+    With `run_text_list` the library's run is laid out by that list in the place of the committed one: the case's
+    first link (`first_link`) in the same environment, so no dependency is compiled again, and the list handed to
+    the library's own compile alone by `cargo rustc` (`capi_library_build.laid_out_args`); a list that lists
+    nothing, and a case that lays no run out, are refused (ValueError)."""
+    if run_text_list is not None:
+        case = first_link(case)
     stated = case_limits(case) if limits is None else dict(limits)
     target = case_target(case) if target_dir is None else target_dir
-    cmd = ["cargo", "build", "--profile", case.profile, "-p", artifact_package(case.package), "--quiet",
-           "--target-dir", str(target)]
+    laid: tuple[str, ...] = ()
+    if run_text_list is not None:
+        try:
+            laid = capi_library_build.laid_out_args(run_text_list, target / "run-text")
+        except capi_library_build.Refusal as why:
+            raise ValueError(str(why)) from None
+    cmd = ["cargo", "rustc" if laid else "build", "--profile", case.profile, "-p", artifact_package(case.package),
+           "--quiet", "--target-dir", str(target)]
     flags = list(GATE_RUSTFLAGS)
     linker: dict[str, str] = {}
     # Named for every case, the host's own target too, as a shipped C library's build names it, so
@@ -3020,13 +3047,15 @@ def case_build(case: Case, env: Mapping[str, str], triple: str | None = None,
         cmd += ["--no-default-features"]
         if features:
             cmd += ["--features", artifact_features(case.package, features)]
+    if laid:
+        cmd += ["--lib", "--", *laid]
     gate = build_normalization.resolve_prefixes() if prefixes is None else prefixes
     placed = build_normalization.relocated_env(limit_env(env, stated), str(target), str(TARGET), gate)
     rule = case_ship_rule(case, triple, target) if ship is None else ship
     # After the gate's own maps, so each source file's entry is the one that applies.
     return CaseBuild(tuple(cmd), {**with_rustflags(placed, [*flags, ship_flag(rule)]),
                                   **wz_package.ship_debug_env(case.profile), **linker},
-                     case_lib(case, triple, target), tuple(link_args(flags)), rule,
+                     case_lib(case, triple, target), tuple(link_args([*flags, *laid])), rule,
                      build_normalization.ShipNames(list(rule.maps), gate, (str(target), str(TARGET))),
                      tuple(f"{k}={v}" for k, v in stated.items()))
 
@@ -4408,6 +4437,42 @@ def cmd_selftest() -> int:
            plain.ship == selftest_ship
            and plain.env[build_normalization.ENCODED_RUSTFLAGS].split("\x1f")[-1] == f"@{selftest_ship.args}"
            and not any("@" in arg for arg in plain.link_args))
+    # A case laid out by a list of its own run: its first link, and that list's link of the same compilation.
+    linux_cfg = {"unix", 'target_family="unix"', 'target_os="linux"', 'panic="abort"'}
+    released = Case("t", "wz-capi-pico", "libt.so", "a", 1, **NOSTD_RELEASE_FORM)
+    with tempfile.TemporaryDirectory() as tmp:
+        own, empty, target = (pathlib.Path(tmp) / name for name in ("own.ld", "empty.ld", "t"))
+        listed = capi_library_build.run_text
+        own.write_text(listed.run_text_body([listed.section_patterns("z_put")]), encoding="utf-8")
+        empty.write_text(listed.run_text_body([]), encoding="utf-8")
+
+        def linked(case: Case, run_text_list: pathlib.Path | None = None) -> CaseBuild:
+            return built(case, {}, "x86_64-unknown-linux-gnu", cfg=linux_cfg, limits={}, prefixes=here,
+                         target_dir=target, run_text_list=run_text_list)
+
+        def refused_link(case: Case, run_text_list: pathlib.Path) -> bool:
+            try:
+                linked(case, run_text_list)
+            except ValueError:
+                return True
+            return False
+
+        whole, first, laid = linked(released), linked(first_link(released)), linked(released, own)
+        script = laid.cmd[-1].rsplit("-T,", 1)[-1]
+        committed = [arg for arg in whole.link_args if arg.endswith("link/run-text.ld")]
+        expect("a case's first link leaves the committed list out, and the link by a list of its own is that "
+               "link's build, its environment the same so no dependency is compiled again, with the list kept by "
+               "its content and handed to the library's own compile alone",
+               str(CRATES / RUN_TEXT_CONFIG) in whole.cmd and str(CRATES / RUN_TEXT_CONFIG) not in first.cmd
+               and len(committed) == 1 and committed[0] not in first.link_args
+               and laid.env == first.env and laid.lib == first.lib == whole.lib
+               and laid.cmd[:2] == ("cargo", "rustc") and laid.cmd[2:-4] == first.cmd[2:]
+               and laid.cmd[-4:-1] == ("--lib", "--", "-C")
+               and pathlib.Path(script).read_text(encoding="utf-8") == own.read_text(encoding="utf-8")
+               and f"-Wl,-T,{script}" in laid.link_args and committed[0] not in laid.link_args)
+        expect("a list that lists nothing, and a case that lays no run out by a list, are refused",
+               refused_link(released, empty) and refused_link(first_link(released), own)
+               and refused_link(released, pathlib.Path(tmp) / "none.ld"))
     unshipped = CaseBuild(plain.cmd, {**plain.env, build_normalization.ENCODED_RUSTFLAGS: "\x1f".join(
         plain.env[build_normalization.ENCODED_RUSTFLAGS].split("\x1f")[:-1])}, plain.lib, plain.link_args,
         plain.ship, plain.names)

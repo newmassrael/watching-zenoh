@@ -654,6 +654,16 @@ def ordered_link_args(target: str, run_text_list: pathlib.Path, link_map: pathli
     return "-C", f"link-arg=/ORDER:@{order}"
 
 
+def laid_out_args(run_text_list: pathlib.Path, out_dir: pathlib.Path) -> tuple[str, str]:
+    """The arguments of a library's own compile that lay its code out by the list `run_text_list` (`run_text.py`)
+    at its GNU/Linux link, the list kept in `out_dir` by its content (`kept_by_content`), so a link is made again
+    when the list moves and only then. One rule for the release build of a library (`release_command`) and the
+    builds the size gate plans (`capability_cost_gate.case_build`), which the performance matrix times."""
+    text, _ = run_text_lines(run_text_list)
+    script = kept_by_content(text, out_dir, ".ld").resolve()
+    return "-C", f"link-arg=-Wl,-T,{script.as_posix()}"
+
+
 def release_command(manifest: pathlib.Path, crate: str, target: str, feature_args: list[str],
                     out_dir: pathlib.Path, *, without: Iterable[str] = (),
                     run_text_list: pathlib.Path | None = None, configs: Iterable[pathlib.Path | str] = (),
@@ -671,9 +681,7 @@ def release_command(manifest: pathlib.Path, crate: str, target: str, feature_arg
     if RUN_TEXT not in form_items(target, left_out):
         raise Refusal(f"the release form lays no code out by a list on {target}" if RUN_TEXT not in left_out
                       else f"a list is given, and {RUN_TEXT} is left out of the form")
-    text, _ = run_text_lines(run_text_list)
-    script = kept_by_content(text, out_dir, ".ld").resolve()
-    laid_out = ("-C", f"link-arg=-Wl,-T,{script.as_posix()}")
+    laid_out = laid_out_args(run_text_list, out_dir)
     if options.pop("tool", "rustc") != "rustc":
         raise Refusal("a list of its own reaches the library's link by `cargo rustc` alone")
     return cargo_command(manifest, crate, target,
@@ -979,7 +987,8 @@ def selftest() -> int:
                by_own == cargo_command(*asked[:3], [*release_configs(linux, where / "form", [RUN_TEXT]), "k=1"],
                                        asked[3], tool="rustc", target_dir=where / "t",
                                        rustc_args=("-C", laid_out[0], "-C", "x"))
-               and pathlib.Path(laid_out[0].split(",")[-1]).read_text("utf-8") == own_list.read_text("utf-8"))
+               and pathlib.Path(laid_out[0].split(",")[-1]).read_text("utf-8") == own_list.read_text("utf-8")
+               and laid_out_args(own_list, where / "form") == ("-C", laid_out[0]))
         moved = release_command(*asked, run_text_list=own_list, target_dir=where / "t")
         own_list.write_text(own_list.read_text("utf-8").replace("/* own */", "/* moved */"), encoding="utf-8")
         expect("another list is another link", moved != release_command(*asked, run_text_list=own_list,

@@ -239,7 +239,12 @@ Status: design, 2026-12-08, on `origin/main` `cbfe28f219`. Nothing was built or 
 section; every byte figure is one of section 6's. Landed of it, 2026-12-11: the plan is a module a
 build outside the matrix calls (`scripts/lib/run_text.py`), a library is linked by a list of its own
 at its link alone (`capi_library_build.release_command`, `--run-text`), and the Windows package orders
-its second link (L4-3). Left: the matrix's arm W still reads the committed list (L4-2).
+its second link (L4-3). Landed 2026-12-11 (L4-2, matrix half): `scripts/pico-compare.sh perf`
+links each wz arm twice by default (`PICO_CMP_RUN_TEXT=own`): link A, a short trace of it, the
+plan, link B, placed only where `run_text.py same` holds; the plan is kept by its key (link A's
+bytes and the trace's words, `run_text.plan_key`), so a library traced before is relinked without
+a trace. `PICO_CMP_RUN_TEXT=committed` keeps the committed list as the baseline of the earlier
+layout. Left: the committed list and the fixed path of `capi-run-text.toml` (the release's half).
 
 ### 7.1 Why a committed list does not hold
 
@@ -323,7 +328,9 @@ before any design:
   `perf_matrix.py`; selftests of link B's command (only the library crate's arguments differ
   from link A's) and of the symbol assertion.
 - **L4-2**: `crates/wz-capi-pico/link/run-text.ld` and the fixed path of `capi-run-text.toml`
-  go; `capi_library_build.py`'s `capi-run-text` names the plan of the build.
+  go; `capi_library_build.py`'s `capi-run-text` names the plan of the build. The matrix's half
+  landed (`perf_matrix.py wz-arm --first-link`, `--run-text`, `lay-out`); the list stays while
+  `PICO_CMP_RUN_TEXT=committed` reads the baseline and the release package has no plan of its own.
 - **L4-3** (Windows): the package build links the order file.
 - **Reading** (the main session): the run of 6.5 with `PERF_SMAPS=1` on link B, tcp and
   multicast, Linux and Windows; then P1. The debt is paid when no `rss_kib` row reads LOSS on

@@ -27,13 +27,23 @@ committed rows.
         configuration) to DIR/reference.json, the engine (`wz_engine`) and the standard library
         (`wz_stdlib`) among it, which the run's record and the gate read
     perf_matrix.py wz-arm --out DIR --arm ARM --engine ENGINE --stdlib STDLIB [--features F,...]
+                          [--first-link | --run-text LIST]
         arm ARM (W, Wapp with app-transport, or Wudp with udp-listen), wz-capi-pico-lib: zenoh-pico's preset on ENGINE with STDLIB
         and the capabilities F over it (`wz_config.preset_named_features`), built as the size gate builds
         the case of that form
         (SHAPE_CASES, `capability_cost_gate.case_build` in the gate's `build_env`: its profile, its cargo
         configuration files, its linker), its library copied to DIR/lib-ARM and pico's headers to
         DIR/include-ARM: the reference export's (`reference` first), with the config.h of the build's
-        feature list (`wz_config.pico_config_header`) in place of the reference's
+        feature list (`wz_config.pico_config_header`) in place of the reference's. --first-link builds it without
+        the committed run-text list, kept in DIR/first-ARM too; --run-text LIST links that compilation again laid
+        out by LIST, put in DIR/lib-ARM only where it holds the first link's functions at their sizes
+        (`run_text.same`) and LIST lays it out (docs/design/rss-parity.md section 7, L4-2)
+    perf_matrix.py lay-out --out DIR --store STORE [--client-cpus CPUS] [--server-cpus CPUS]
+        each of the arms W, Wudp and Wapp laid out by a list of its own run (LAID_ARMS): the list of its first
+        link (DIR/first-ARM) kept in STORE by its key, the library's bytes and what its trace runs
+        (`run_text.plan_key`, `trace_words`), and made, where none is kept, from one short traced run of the
+        arms' cells over the probes in DIR/bin (TRACE_RUN, `run --trace-text --arms W`); each list copied to
+        DIR/run-text-ARM.ld and what laid them out to DIR/run-text.json; exit 2 when a list was not had
     perf_matrix.py preset-arm --out DIR --original ORIGINAL --stdlib STDLIB
         arm W of the parity matrix's pico family (scripts/pico-compare.sh parity pico): wz-capi-pico-lib for
         configs/ORIGINAL_defconfig alone, its features and its limits and policies from the one resolver
@@ -77,7 +87,8 @@ committed rows.
                        [--batching off,on] [--workloads rtt,thr] [--client-cpus CPUS] [--server-cpus CPUS]
                        [--pings 20000] [--warmup-ms 3000] [--window-s 5] [--timeout-ms 100]
                        [--reference-record FILE] [--external-record FILE] [--base-record FILE]
-                       [--trace-text DIR] [--cells CELL,... | --only-debts RESULT] [--sequential]
+                       [--trace-text DIR] [--arms ARM,...] [--run-text-record FILE]
+                       [--cells CELL,... | --only-debts RESULT] [--sequential]
         the matrix; DIR (--bin-dir) holds perf_probe_P, perf_probe_W, perf_probe_Wapp and perf_probe_Wudp, and perf_probe_X
         when the external record says arm X was built. With --base-record FILE (the reference.json of the build
         before, with its `commit`: `scripts/pico-compare.sh perf-base-arms`) it also holds perf_probe_B, perf_probe_Bapp
@@ -85,7 +96,9 @@ committed rows.
         `base_package`; a build before on another engine or standard library is refused (`base_refusal`), and the
         gate reports W over B (`base_report`). With --trace-text every probe runs under callgrind
         (TEXT_TRACE_TOOL), its profile written to DIR by cell, role and pid, for `run-text`: the figures of
-        such a run are the tracer's, its record says so (`text_trace`) and the gate refuses it. The cells are the
+        such a run are the tracer's, its record says so (`text_trace`) and the gate refuses it; --arms narrows such a
+        run to the arms named (`traced_arms`). --run-text-record puts what laid arm W out (`lay-out`'s
+        run-text.json) in the run's record (`run_text`). The cells are the
         product of the four axes unless a selection narrows them: --cells the cells named, each
         <transport>/<off|on>/<workload>/<size> (tcp/on/thr/64), one outside the axes refused (exit 64); --only-debts
         the cells of the earlier run RESULT (a perf.json) that are not WIN (`debt_cells`: a row of W over P, or of
@@ -1659,7 +1672,18 @@ def cmd_run(args: argparse.Namespace) -> int:
             print(f"perf-matrix: NOT-MEASURED, the build before (--base-record) {why}", flush=True)
             return 2
     absent = not_applicable(w_udp_features, before.get("wz_udp_features") if before is not None else None)
-    arms = run_arms(record["external"], before is not None)
+    try:
+        arms = traced_arms(run_arms(record["external"], before is not None),
+                           [a for a in args.arms.split(",") if a], bool(args.trace_text))
+    except Refused as why:
+        print(f"perf-matrix: {why}", flush=True)
+        return 64
+    if args.run_text_record:
+        try:
+            record["run_text"] = json.loads(pathlib.Path(args.run_text_record).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as why:
+            print(f"perf-matrix: NOT-MEASURED, --run-text-record {args.run_text_record} refused: {why}", flush=True)
+            return 2
     wanted = {binary_name(arm, t, absent) for arm in arms for t in transports} - {None}
     missing = sorted(b for b in wanted if not os.access(pathlib.Path(args.bin_dir) / b, os.X_OK))
     if missing:
@@ -1913,13 +1937,20 @@ def cmd_reference(out: pathlib.Path, engine: str, stdlib: str) -> int:
     return 0
 
 
-def cmd_wz_arm(out: pathlib.Path, arm: str, engine: str, stdlib: str, asked: list[str]) -> int:
+def cmd_wz_arm(out: pathlib.Path, arm: str, engine: str, stdlib: str, asked: list[str], first: bool = False,
+               run_text_list: pathlib.Path | None = None) -> int:
     """Arm `arm`, wz-capi-pico-lib: zenoh-pico's preset on `engine` with `stdlib` and the capabilities `asked`,
     built as the size gate builds the case of its form (`bench_case`, `capability_cost_gate.case_build` in the
     gate's `build_env`), its library copied to OUT/lib-ARM and pico's headers to OUT/include-ARM. The headers are
     the reference export's (`reference` writes OUT/include-P first), the pinned pico's own, with the config.h of
     this build's feature list in the place of the reference's: a program compiled against another config.h
-    allocates the option structs of another build."""
+    allocates the option structs of another build.
+
+    `first` builds the arm's first link (`capability_cost_gate.first_link`: no list lays its run out), kept besides
+    in OUT/first-ARM for its trace and its second link (`cmd_lay_out`). `run_text_list` builds its second link,
+    laid out by that list, the first's compilation (`capability_cost_gate.case_build`), and puts it in OUT/lib-ARM
+    only where it holds the first link's functions at their sizes (`run_text.same`) and the list lays it out
+    (`run_text.check`): the headers and the first link stay as the first build left them."""
     import capability_cost_gate as cost
     import wz_config
 
@@ -1930,8 +1961,10 @@ def cmd_wz_arm(out: pathlib.Path, arm: str, engine: str, stdlib: str, asked: lis
         named = wz_config.preset_named_features(engine, asked, table, stdlib, decl, kconf)
         header = wz_config.pico_config_header(decl, wz_config.enabled_features(table, named), dict(os.environ))
         case = bench_case(arm, engine, stdlib, named)
+        if first:
+            case = cost.first_link(case)
         env, _ = cost.build_env()
-        plan = cost.case_build(case, env)
+        plan = cost.case_build(case, env, run_text_list=run_text_list)
     except (wz_config.PresetError, KeyError, ValueError, OSError, Refused) as error:
         print(f"perf-matrix: NOT-MEASURED, arm {arm}: {error}", flush=True)
         return 2
@@ -1945,13 +1978,15 @@ def cmd_wz_arm(out: pathlib.Path, arm: str, engine: str, stdlib: str, asked: lis
         print(f"perf-matrix: NOT-MEASURED, {reference_include} holds no headers of the reference: run "
               "`reference` first", flush=True)
         return 2
-    log = out / f"build-wz-{arm}.log"
+    log = out / f"build-wz-{arm}{'-laid-out' if run_text_list is not None else ''}.log"
     with log.open("w", encoding="utf-8") as stream:
         built = subprocess.run(list(plan.cmd), cwd=cost.CRATES, env=dict(plan.env), stdout=stream,
                                stderr=subprocess.STDOUT)
     if built.returncode != 0:
         print(f"perf-matrix: NOT-MEASURED, arm {arm} ({built_as(case)}) did not build (see {log})", flush=True)
         return 2
+    if run_text_list is not None:
+        return second_link(out, arm, plan.lib, run_text_list)
     lib = out / f"lib-{arm}"
     inc = out / f"include-{arm}"
     for stale in (lib, inc):
@@ -1959,12 +1994,126 @@ def cmd_wz_arm(out: pathlib.Path, arm: str, engine: str, stdlib: str, asked: lis
             shutil.rmtree(stale)
     lib.mkdir(parents=True)
     shutil.copy2(plan.lib, lib / plan.lib.name)
+    # A first link left by an earlier build is not this build's, which lay-out would trace in its place.
+    kept = first_dir(out, arm)
+    if kept.exists():
+        shutil.rmtree(kept)
+    if first:
+        kept.mkdir(parents=True)
+        shutil.copy2(plan.lib, kept / plan.lib.name)
     shutil.copytree(reference_include, inc, symlinks=True)
     (inc / "zenoh-pico" / "config.h").write_text(header, encoding="utf-8")
     print(f"perf-matrix: arm {arm}: {built_as(case)} on the {engine} engine, {stdlib}, built as the size gate's "
           f"{shape_name(engine, stdlib)} (profile {case.profile}, {list(case.cargo_configs) or 'no'} cargo "
           f"configuration, linker arguments {list(plan.link_args)}), {len(named)} feature(s) named, under "
-          f"{len(plan.limits)} limit and policy value(s) of its ABI's own preset", flush=True)
+          f"{len(plan.limits)} limit and policy value(s) of its ABI's own preset"
+          f"{', its first link' if first else ''}", flush=True)
+    return 0
+
+
+def second_link(out: pathlib.Path, arm: str, laid: pathlib.Path, run_text_list: pathlib.Path) -> int:
+    """The library `laid`, arm `arm`'s link by `run_text_list`, put in OUT/lib-ARM where it holds the functions of
+    the arm's first link (OUT/first-ARM) at their sizes and the list lays it out: exit 0 put, 2 not."""
+    first = first_dir(out, arm) / laid.name
+    if not first.is_file():
+        print(f"perf-matrix: NOT-MEASURED, arm {arm} has no first link at {first} to hold its second to "
+              "(`wz-arm --first-link` first)", flush=True)
+        return 2
+    if run_text.same(first, laid) != 0:
+        print(f"perf-matrix: NOT-MEASURED, arm {arm}'s link by {run_text_list} is not its first link's compilation "
+              "(run-text same said how above)", flush=True)
+        return 2
+    if run_text.check(laid, run_text_list) != 0:
+        print(f"perf-matrix: NOT-MEASURED, {run_text_list} does not lay out arm {arm}'s link by it (run-text check "
+              "said why above)", flush=True)
+        return 2
+    shutil.copy2(laid, out / f"lib-{arm}" / laid.name)
+    print(f"perf-matrix: arm {arm}: its first link laid out by {run_text_list}", flush=True)
+    return 0
+
+
+#: The arms whose libraries a run lays out by a trace of their own (`cmd_lay_out`), each by the transports of the
+#: cells its library runs (`binary_name`): arm W's library its tcp and multicast cells, Wudp's its udp cells, Wapp's
+#: the program transport's.
+LAID_ARMS = {"W": ("tcp", "multicast"), "Wudp": ("udp",), "Wapp": ("program",)}
+#: The traced run a list is made from, short: what runs once (the open, the declarations, the close) and what a
+#: message runs both run in it, and nothing is timed (`run_stands`).
+TRACE_RUN = (("--reps", "1"), ("--sizes", "8,64,1024"), ("--batching", "off,on"), ("--workloads", "rtt,thr"),
+             ("--pings", "500"), ("--warmup-ms", "500"), ("--window-s", "2"), ("--timeout-ms", "1000"))
+
+
+def first_dir(out: pathlib.Path, arm: str) -> pathlib.Path:
+    """Where a run's arm `arm` keeps its first link (`cmd_wz_arm`)."""
+    return out / f"first-{arm}"
+
+
+def laid_list(out: pathlib.Path, arm: str) -> pathlib.Path:
+    """The list a run's arm `arm` is laid out by (`cmd_lay_out`), which its link and its check read."""
+    return out / f"run-text-{arm}.ld"
+
+
+def trace_words(arm: str, probe: bytes) -> list[str]:
+    """What a trace of arm `arm` runs besides its library, as the words of its list's key (`run_text.plan_key`): the
+    transports of its cells, the traced run's arguments and the probe's source `probe`."""
+    return [f"transports={','.join(LAID_ARMS[arm])}", *(f"{flag}={value}" for flag, value in TRACE_RUN),
+            f"probe={hashlib.sha256(probe).hexdigest()}"]
+
+
+def arm_traces(profiles: list[pathlib.Path], transports: tuple[str, ...]) -> list[pathlib.Path]:
+    """Of a traced run's `profiles` (named as `run_text.TRACE_NAME` reads them), those of cells on `transports`,
+    sorted: one library's, where each transport's cells run one arm's library."""
+    return sorted(path for path in profiles
+                  if (found := run_text.TRACE_NAME.fullmatch(path.name)) is not None
+                  and found["transport"] in transports)
+
+
+def cmd_lay_out(out: pathlib.Path, store: pathlib.Path, client_cpus: str, server_cpus: str) -> int:
+    """Each arm of LAID_ARMS laid out by a list of its own trace, its derivation an action addressed by its content:
+    the list of a first link (OUT/first-ARM) is kept in STORE under its key (`run_text.plan_key` of the library and
+    `trace_words`), so a library traced before is linked again by the list kept and not traced again. The arms whose
+    lists are not kept are traced in one run (`run --trace-text --arms W`, TRACE_RUN, of the probes in OUT/bin over
+    their first links), each list made of its own cells' profiles (`arm_traces`). Each list is copied to
+    OUT/run-text-ARM.ld (`laid_list`), and what laid each out to OUT/run-text.json, which the run's record takes.
+    Exit 0 every arm's list there, 2 not."""
+    try:
+        probe = PROBE_SOURCE.read_bytes()
+        keys = {arm: run_text.plan_key((first_dir(out, arm) / "libwz_capi_pico.so").read_bytes(),
+                                       trace_words(arm, probe)) for arm in LAID_ARMS}
+        store.mkdir(parents=True, exist_ok=True)
+    except OSError as why:
+        print(f"perf-matrix: NOT-MEASURED, the arms' first links were not read (`wz-arm --first-link` first): {why}",
+              flush=True)
+        return 2
+    missing = [arm for arm in LAID_ARMS if not (store / f"{keys[arm]}.ld").is_file()]
+    if missing:
+        trace = out / f"trace-{time.strftime('%Y%m%dT%H%M%S', time.gmtime())}-{os.getpid()}"
+        traced = subprocess.run([sys.executable, "-I", str(pathlib.Path(__file__).resolve()), "run",
+                                 "--bin-dir", str(out / "bin"), "--run", str(trace / "run"),
+                                 "--transports", ",".join(t for arm in missing for t in LAID_ARMS[arm]),
+                                 *(word for pair in TRACE_RUN for word in pair),
+                                 "--client-cpus", client_cpus, "--server-cpus", server_cpus,
+                                 "--reference-record", str(out / "reference.json"),
+                                 "--trace-text", str(trace / "profiles"), "--arms", "W"])
+        if traced.returncode != 0:
+            print("perf-matrix: NOT-MEASURED, the traced run of the arms' first links was refused (run said why "
+                  "above)", flush=True)
+            return 2
+        profiles = list((trace / "profiles").iterdir()) if (trace / "profiles").is_dir() else []
+        for arm in missing:
+            own = arm_traces(profiles, LAID_ARMS[arm])
+            made = store / f"{keys[arm]}.ld.{os.getpid()}"
+            if not own or run_text.make(first_dir(out, arm) / "libwz_capi_pico.so", made, own) != 0:
+                made.unlink(missing_ok=True)
+                print(f"perf-matrix: NOT-MEASURED, no list was made of arm {arm}'s first link from the "
+                      f"{len(own)} profile(s) of its cells under {trace / 'profiles'}", flush=True)
+                return 2
+            os.replace(made, store / f"{keys[arm]}.ld")
+    for arm in LAID_ARMS:
+        shutil.copy2(store / f"{keys[arm]}.ld", laid_list(out, arm))
+        print(f"perf-matrix: arm {arm} is laid out by the list of its own trace {keys[arm][:16]}, "
+              f"{'traced now' if arm in missing else 'kept from an earlier trace of the same library'}", flush=True)
+    said = {"layout": "own", "arms": {arm: {"key": keys[arm], "traced": arm in missing} for arm in LAID_ARMS}}
+    (out / "run-text.json").write_text(json.dumps(said, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     return 0
 
 
@@ -2068,6 +2217,20 @@ def rotation(arms: tuple[str, ...], rep: int) -> tuple[str, ...]:
     (`plan_arms`); with two arms that is their alternation."""
     turn = (rep - 1) % len(arms)
     return (*arms[turn:], *arms[:turn])
+
+
+def traced_arms(arms: tuple[str, ...], asked: list[str], tracing: bool) -> tuple[str, ...]:
+    """The arms a run measures (`run_arms`) narrowed to `asked` (--arms), which a traced run alone narrows: its
+    figures are judged by no one, while a run whose figures are judged reads every arm in each cell. An arm the run
+    does not build, and a narrowed run that is not traced, are refused (Refused)."""
+    if not asked:
+        return arms
+    if not tracing:
+        raise Refused("--arms narrows a run with --trace-text alone: a measured run reads every arm of a cell")
+    unknown = [arm for arm in asked if arm not in arms]
+    if unknown:
+        raise Refused(f"--arms names {', '.join(unknown)}, which this run does not build ({', '.join(arms)})")
+    return tuple(arm for arm in arms if arm in asked)
 
 
 def cmd_external_record(out: pathlib.Path, why: str) -> int:
@@ -4219,6 +4382,56 @@ def cmd_selftest() -> int:
            and run_arms({"status": "not-measured", "why": "unset"}) == ("P", "W") and run_arms({}) == ("P", "W"))
     expect("arm X with a reason is a record of that reason, never a build",
            external_record({}, "unset") == {"status": "not-measured", "why": "unset"})
+
+    def narrowed(arms: tuple[str, ...], asked: list[str], tracing: bool) -> tuple[str, ...] | None:
+        try:
+            return traced_arms(arms, asked, tracing)
+        except Refused:
+            return None
+    expect("a traced run narrows to the arms it names, a run named none reads every arm, and a measured run that "
+           "names arms or a run that names an arm it does not build is refused",
+           narrowed(("P", "W", "X"), ["W"], True) == ("W",) and narrowed(("P", "W"), [], False) == ("P", "W")
+           and narrowed(("P", "W"), [], True) == ("P", "W") and narrowed(("P", "W"), ["W"], False) is None
+           and narrowed(("P", "W"), ["X"], True) is None and narrowed(("P", "W"), ["W", "Q"], True) is None)
+    expect("each wz arm's list is keyed by the transports of its own cells, the traced run and the probe's source, "
+           "so a list is not taken for another arm's, another trace's or another probe's",
+           len({tuple(trace_words(arm, b"probe")) for arm in LAID_ARMS}) == len(LAID_ARMS)
+           and trace_words("W", b"probe") != trace_words("W", b"probe, changed")
+           and trace_words("W", b"probe") == trace_words("W", b"probe")
+           and all(binary_name("W", transport, {}) == f"perf_probe_{arm}" for arm in LAID_ARMS
+                   for transport in LAID_ARMS[arm]))
+    profiles = [pathlib.Path(name) for name in ("r1-W-tcp-b-rtt-8.ping.11", "r1-W-udp-n-thr-64.pub.12",
+                                                "r1-W-multicast-b-thr-8.sub.13", "r1-W-program-n-rtt-8.pong.14",
+                                                "notes.txt")]
+    expect("an arm is laid out by the profiles of its own transports' cells alone",
+           [p.name for p in arm_traces(profiles, LAID_ARMS["W"])] == ["r1-W-multicast-b-thr-8.sub.13",
+                                                                       "r1-W-tcp-b-rtt-8.ping.11"]
+           and [p.name for p in arm_traces(profiles, LAID_ARMS["Wudp"])] == ["r1-W-udp-n-thr-64.pub.12"]
+           and [p.name for p in arm_traces(profiles, LAID_ARMS["Wapp"])] == ["r1-W-program-n-rtt-8.pong.14"])
+    with tempfile.TemporaryDirectory() as scratch:
+        out, store = pathlib.Path(scratch) / "perf", pathlib.Path(scratch) / "store"
+        with contextlib.redirect_stdout(io.StringIO()):
+            unlinked = cmd_lay_out(out, store, "", "")
+            refused_second = second_link(out, "W", pathlib.Path(scratch) / "libwz_capi_pico.so",
+                                         pathlib.Path(scratch) / "list.ld")
+        kept = {}
+        for arm in LAID_ARMS:
+            first_dir(out, arm).mkdir(parents=True)
+            (first_dir(out, arm) / "libwz_capi_pico.so").write_bytes(f"first link of {arm}".encode())
+            key = run_text.plan_key(f"first link of {arm}".encode(), trace_words(arm, PROBE_SOURCE.read_bytes()))
+            kept[arm] = f"list kept for {arm}\n"
+            (store / f"{key}.ld").parent.mkdir(parents=True, exist_ok=True)
+            (store / f"{key}.ld").write_text(kept[arm], encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            hit = cmd_lay_out(out, store, "", "")
+        said = json.loads((out / "run-text.json").read_text(encoding="utf-8")) if hit == 0 else {}
+        expect("a run lays out no arm before its first links are there, and a library whose list is kept under its "
+               "key takes that list and is not traced again",
+               unlinked == 2 and refused_second == 2 and hit == 0
+               and all(laid_list(out, arm).read_text(encoding="utf-8") == kept[arm] for arm in LAID_ARMS)
+               and said.get("layout") == "own"
+               and all(said["arms"][arm]["traced"] is False for arm in LAID_ARMS)
+               and not any(out.glob("trace-*")))
     with tempfile.TemporaryDirectory() as scratch:
         base = pathlib.Path(scratch)
         (base / "inc" / "zenoh-pico").mkdir(parents=True)
@@ -5236,11 +5449,23 @@ def main(argv: list[str]) -> int:
         if argv[1] == "wz-arm":
             build.add_argument("--arm", required=True)
             build.add_argument("--features", default="")
+            linked = build.add_mutually_exclusive_group()
+            linked.add_argument("--first-link", action="store_true")
+            linked.add_argument("--run-text", default="")
         asked = build.parse_args(argv[2:])
         if argv[1] == "reference":
             return cmd_reference(pathlib.Path(asked.out), asked.engine, asked.stdlib)
         return cmd_wz_arm(pathlib.Path(asked.out), asked.arm, asked.engine, asked.stdlib,
-                          [f for f in asked.features.split(",") if f])
+                          [f for f in asked.features.split(",") if f], first=asked.first_link,
+                          run_text_list=pathlib.Path(asked.run_text) if asked.run_text else None)
+    if len(argv) >= 2 and argv[1] == "lay-out":
+        lay = argparse.ArgumentParser(prog="perf_matrix.py lay-out")
+        lay.add_argument("--out", required=True)
+        lay.add_argument("--store", required=True)
+        lay.add_argument("--client-cpus", default="")
+        lay.add_argument("--server-cpus", default="")
+        asked = lay.parse_args(argv[2:])
+        return cmd_lay_out(pathlib.Path(asked.out), pathlib.Path(asked.store), asked.client_cpus, asked.server_cpus)
     if len(argv) >= 2 and argv[1] == "preset-arm":
         preset = argparse.ArgumentParser(prog="perf_matrix.py preset-arm")
         preset.add_argument("--out", required=True)
@@ -5277,6 +5502,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--external-record", default="")
     parser.add_argument("--base-record", default="")
     parser.add_argument("--trace-text", default="")
+    parser.add_argument("--arms", default="")
+    parser.add_argument("--run-text-record", default="")
     narrowed = parser.add_mutually_exclusive_group()
     narrowed.add_argument("--cells", default="")
     narrowed.add_argument("--only-debts", default="")

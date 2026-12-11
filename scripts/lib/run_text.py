@@ -9,6 +9,8 @@ the library's link (docs/size/win-budget/rss.md section 5.4, docs/design/rss-par
     run_text.py make LIBRARY SCRIPT TRACE...
     run_text.py check LIBRARY [SCRIPT]
     run_text.py order SCRIPT LISTING OUT [--underscored]
+    run_text.py same FIRST SECOND
+    run_text.py key LIBRARY WORD...
     run_text.py --selftest
 
 A read fault on a library's text maps the whole fault-around window, so functions a process runs, spread
@@ -23,6 +25,9 @@ process's pid. `make` writes into SCRIPT the list of the functions of LIBRARY th
 OUT lld-link's order file (`/ORDER:@OUT`) of the functions SCRIPT lists, by the names LISTING holds: a map
 of the library's first link (`/lldmap` with `/demangle:no`), or `nm`'s output. A 32-bit x86 link writes
 each name behind one underscore and reads an order file without it, which `--underscored` says.
+`same` says whether SECOND, a library linked again by a list, holds the functions of FIRST, the link it was made
+from, at their sizes: the second link moves where code lies and never what it is. `key` prints the key a list made
+from a trace of LIBRARY is kept by, the WORDs saying what the trace ran (`plan_key`).
 
 The list is of one set of features: a library with others runs other functions, so a repository that
 builds a library of its own makes its own list, from its own programs' run of it
@@ -33,6 +38,7 @@ from __future__ import annotations
 
 import contextlib
 import fnmatch
+import hashlib
 import io
 import os
 import pathlib
@@ -627,6 +633,68 @@ def check(library: pathlib.Path, script: pathlib.Path) -> int:
     return 0
 
 
+def symbol_shapes(listing: str) -> dict[str, list[int]]:
+    """The text symbols of `nm --defined-only -S` output `listing`, each under what of its name holds across builds
+    (the patterns a list places it by, `section_patterns`; the name itself where none does), with the sorted sizes of
+    the functions under it: two links of one compilation agree on these whatever hash a name carries."""
+    out: dict[str, list[int]] = {}
+    for _, size, name in text_symbols(listing):
+        out.setdefault(section_patterns(name) or name, []).append(size)
+    return {key: sorted(sizes) for key, sizes in out.items()}
+
+
+def shape_changes(first: dict[str, list[int]], second: dict[str, list[int]]) -> list[str]:
+    """Where `second` (`symbol_shapes`) differs from `first`, a line a name, sorted: none where the second link holds
+    the first's functions at their sizes and nothing else."""
+    out = []
+    for key in sorted(set(first) | set(second)):
+        before, after = first.get(key, []), second.get(key, [])
+        if before != after:
+            out.append(f"{key}: {before or 'none'} then {after or 'none'}")
+    return out
+
+
+def same(first: pathlib.Path, second: pathlib.Path) -> int:
+    """Whether `second`, a library linked again by a list, holds the functions of `first`, the link the list was made
+    from, at their sizes (`symbol_shapes`): a list moves where code lies and never what it is, so a difference is a
+    compilation that changed between the two links, and the list would place another library's code. Exit 0 the
+    same, 1 not (the first differences printed), 2 an input refused."""
+    try:
+        shapes = [symbol_shapes(subprocess.run(["nm", "--defined-only", "-S", str(library)], capture_output=True,
+                                               text=True, check=True).stdout) for library in (first, second)]
+    except (OSError, subprocess.CalledProcessError) as why:
+        print(f"run-text same: refused: {why}", file=sys.stderr, flush=True)
+        return 2
+    if not shapes[0]:
+        print(f"run-text same: refused: {first} defines no text symbol", file=sys.stderr, flush=True)
+        return 2
+    changes = shape_changes(*shapes)
+    if changes:
+        print(f"run-text same: {second} is not {first} laid out: {len(changes)} name(s) differ, first "
+              f"{'; '.join(changes[:5])}", flush=True)
+        return 1
+    print(f"run-text same: {second} holds the {sum(map(len, shapes[0].values()))} function(s) of {first} at their "
+          "sizes", flush=True)
+    return 0
+
+
+#: The form of a list's key (`plan_key`), moved when what the key is made of changes.
+PLAN_KEY_FORM = b"run-text plan key 1"
+
+
+def plan_key(library: bytes, words: list[str]) -> str:
+    """The key a list made from a trace of the library `library` is kept by, a derivation being an action addressed
+    by its content: the library's bytes, the `words` that say what the trace ran (its cells, its programs' sources),
+    and this module's own text, which makes the list from the trace. Each part is counted before it is read, so no
+    two lists of words are one key."""
+    digest = hashlib.sha256()
+    for part in (PLAN_KEY_FORM, hashlib.sha256(library).digest(), pathlib.Path(__file__).read_bytes(),
+                 *(word.encode() for word in words)):
+        digest.update(len(part).to_bytes(8, "little"))
+        digest.update(part)
+    return digest.hexdigest()
+
+
 def order(script: pathlib.Path, listing: pathlib.Path, out: pathlib.Path, underscored: bool = False) -> int:
     """lld-link's order file of the functions the run-text list of `script` places, of the names the link listing
     `listing` holds (`link_names`), one a line, written to `out` (rss.md section 5.4): exit 0 when written, 2
@@ -863,6 +931,23 @@ def selftest() -> int:
            == (0, 48)
            and run_section(elf_facts.build_elf([code])) is None
            and refused_call(lambda: run_section(b"MZ" + bytes(80))))
+    hashed = "0000000000001000 0000000000000010 T _ZN3foo3bar17h0123456789abcdefE\n"
+    rehashed = "0000000000002000 0000000000000010 T _ZN3foo3bar17hfedcba9876543210E\n"
+    c_name = "0000000000003000 0000000000000008 t z_put\n"
+    first = symbol_shapes(hashed + c_name)
+    expect("a second link holds the first's functions where only the hashes of their names and their places moved",
+           shape_changes(first, symbol_shapes(rehashed + c_name.replace("3000", "1000"))) == [])
+    expect("a function whose size moved, one gone and one added are each a difference",
+           len(shape_changes(first, symbol_shapes(hashed.replace("0010 T", "0011 T") + c_name))) == 1
+           and shape_changes(first, symbol_shapes(hashed)) == [f"{section_patterns('z_put')}: [8] then none"]
+           and len(shape_changes(first, symbol_shapes(hashed + c_name + "0000000000004000 0000000000000004 T z_get\n")))
+           == 1
+           and symbol_shapes("0000000000001000 0000000000000010 D data\n") == {})
+    key = plan_key(b"lib", ["cells tcp", "probe 1"])
+    expect("a list's key is the library's bytes and the trace's words, every byte and word and its place counted",
+           key == plan_key(b"lib", ["cells tcp", "probe 1"]) and len(key) == 64
+           and len({key, plan_key(b"lib!", ["cells tcp", "probe 1"]), plan_key(b"lib", ["cells udp", "probe 1"]),
+                    plan_key(b"lib", ["probe 1", "cells tcp"]), plan_key(b"lib", ["cells tcpprobe 1"])}) == 5)
     print(f"  run-text selftest: {passed}/{passed + failed} arm(s) pass")
     return 1 if failed else 0
 
@@ -877,6 +962,16 @@ def main(argv: list[str]) -> int:
         return make(pathlib.Path(words[1]), pathlib.Path(words[2]), [pathlib.Path(w) for w in words[3:]])
     if len(words) in (2, 3) and words[0] == "check":
         return check(pathlib.Path(words[1]), pathlib.Path(words[2]) if len(words) == 3 else RUN_TEXT_SCRIPT)
+    if len(words) == 3 and words[0] == "same":
+        return same(pathlib.Path(words[1]), pathlib.Path(words[2]))
+    if len(words) >= 2 and words[0] == "key":
+        try:
+            library = pathlib.Path(words[1]).read_bytes()
+        except OSError as why:
+            print(f"run-text key: refused: {why}", file=sys.stderr, flush=True)
+            return 2
+        print(plan_key(library, words[2:]))
+        return 0
     underscored = words[-1:] == ["--underscored"]
     if underscored:
         words = words[:-1]
