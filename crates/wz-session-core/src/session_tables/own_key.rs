@@ -19,9 +19,12 @@ use crate::link_restriction::RowLinks;
 use crate::registry_error::RegisterError;
 use crate::wire_id::{EntityId, ExprId};
 
+#[cfg(doc)]
+use super::EntityAsk;
 use super::{
-    DeclaredEntity, EntityAsk, HeldKeyexprs, InterestName, KeyexprDeclared, KeyexprGone,
-    KeyexprHandle, KeyexprRef, Plane, Retraction, RowCallbacks, SessionTables, TakenRow,
+    DeclaredEntity, FilterAsk, HeldKeyexprs, InterestName, KeyexprDeclared, KeyexprGone,
+    KeyexprHandle, KeyexprRef, ListenerAsk, ListenerCallback, Plane, Retraction, RowCallbacks,
+    SessionTables,
 };
 use crate::bounded::Storage;
 use crate::session_init_params::OutboundKeyGate;
@@ -212,6 +215,23 @@ pub struct OwnMade {
     pub evicted: Option<KeyexprGone>,
 }
 
+/// What a declaration's row keeps beside its key ([`SessionTables::declare`]).
+pub enum RowAsk<'k, C> {
+    /// An entity whose row keeps a callback, or the session's own token: its facts and the order
+    /// its door made, which the row's callback is made of once, at the row's write.
+    Listener(ListenerAsk<C>),
+    /// A write filter, as [`EntityAsk::WriteFilter`] states one: what it counts, whether the
+    /// session's own entities and the peers' declarations count, how its Interest is named
+    /// (`None` for none), and the schema of its entity's encoding.
+    WriteFilter {
+        plane: Plane,
+        count_local: bool,
+        count_peers: bool,
+        ask: Option<InterestName<'k>>,
+        schema: Option<&'k [u8]>,
+    },
+}
+
 /// A declaration refused ([`SessionTables::declare`]): the step that refused it, and the
 /// declarations that went on the way, whose retractions the caller tells: a retired one a full
 /// table evicted for room, and each the give-back let go of last.
@@ -362,26 +382,30 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Declare the entity `ask` names, whose row keeps what `entity` asks, in one take: its key
-    /// step ([`Self::name_key`]), written to `named`, then its row ([`Self::declare_entity_on`]),
-    /// its key named and owned as the step left it and retracted as its kind names. Refused at
+    /// step ([`Self::name_key`]), written to `named`, then its row, its key named and owned as the
+    /// step left it and retracted as its kind names. An entity's row callback is made of its
+    /// order by `make` once, where the row is written ([`Self::declare_listener_on`]). Refused at
     /// either, what the step took is given back ([`Self::give_back_named`]), nothing is left
-    /// declared, and what the entity's ask handed is put in `taken`; the caller tells the
-    /// retractions the refusal answers and lets go of `taken` where it holds no lock. Made,
-    /// nothing of it is told yet: the caller tells the step's rows, then the entity's, and takes
-    /// the row back where a client's one link refuses one ([`Self::untell_named`]).
+    /// declared, and an entity's order is put back in `back` as the door made it, for the caller
+    /// to let go of where it holds no lock; the caller tells the retractions the refusal answers.
+    /// Made, nothing of it is told yet: the caller tells the step's rows, then the entity's, and
+    /// takes the row back where a client's one link refuses one ([`Self::untell_named`]).
     // Out of line, every kind's declaration this one body: what it takes and hands back is
     // written where the caller keeps it, so no value of it is laid out twice between the frames.
     #[inline(never)]
-    pub fn declare<'k>(
+    pub fn declare<'k, C>(
         &mut self,
         ask: &NameAsk<'k>,
-        mut entity: EntityAsk<'k, F>,
+        entity: RowAsk<'k, C>,
+        make: impl FnOnce(C) -> ListenerCallback<F>,
         named: &mut KeyNamed,
-        taken: &mut Option<TakenRow<F>>,
+        back: &mut Option<ListenerAsk<C>>,
         usable: impl Fn(ExprId) -> bool,
     ) -> Result<DeclaredEntity, DeclareRefused> {
         if let Err(refused) = self.name_key(ask, named, usable) {
-            *taken = Some(entity.taken());
+            if let RowAsk::Listener(order) = entity {
+                *back = Some(order);
+            }
             return Err(DeclareRefused {
                 at: refused.at,
                 gone: [refused.evicted, None, None, None],
@@ -391,31 +415,47 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let form = self
             .key_form_at(declared, ask.retraction(named.own))
             .owning(self.own_at(own, handed));
-        // A write filter counts the session's own entities only where the session delivers to
-        // them, and asks nothing of the peers under `write-filter-scope = off`.
-        if let EntityAsk::WriteFilter {
-            plane,
-            count_local,
-            ask: name,
-            ..
-        } = &mut entity
-        {
-            let rules = self.declare_rules;
-            *count_local &= match plane {
-                Plane::Subscribers => rules.own_subscribers,
-                Plane::Queryables { .. } => rules.own_queryables,
-            };
-            *name = name
-                .filter(|_| !rules.filters_ask_none)
-                .map(|name| ask.interest_name(named, name));
-        }
-        match self.declare_entity_on(ask.key, form, entity, ask.links) {
+        let written = match entity {
+            RowAsk::Listener(order) => self
+                .declare_listener_on(ask.key, form, order, make, ask.links)
+                .map_err(|refused| {
+                    *back = Some(refused.callback);
+                    (refused.why, refused.kept)
+                }),
+            // A write filter counts the session's own entities only where the session delivers
+            // to them, and asks nothing of the peers under `write-filter-scope = off`.
+            RowAsk::WriteFilter {
+                plane,
+                count_local,
+                count_peers,
+                ask: name,
+                schema,
+            } => {
+                let rules = self.declare_rules;
+                let filter = FilterAsk {
+                    plane,
+                    key: ask.key,
+                    count_local: count_local
+                        && match plane {
+                            Plane::Subscribers => rules.own_subscribers,
+                            Plane::Queryables { .. } => rules.own_queryables,
+                        },
+                    count_peers,
+                    schema,
+                };
+                let name = name
+                    .filter(|_| !rules.filters_ask_none)
+                    .map(|name| ask.interest_name(named, name));
+                self.put_entity_filter(filter, name, form, ask.links)
+                    .map_err(|why| (why, (None, None)))
+            }
+        };
+        match written {
             Ok(row) => Ok(row),
-            Err(refused) => {
-                *taken = Some(refused.callback);
-                let [prefix, held, own] = self.give_back_named(named, refused.kept);
+            Err((why, kept)) => {
+                let [prefix, held, own] = self.give_back_named(named, kept);
                 Err(DeclareRefused {
-                    at: RefusedAt::Entity(Unnamed::Table(refused.why)),
+                    at: RefusedAt::Entity(Unnamed::Table(why)),
                     gone: [named.evicted, prefix, held, own],
                 })
             }

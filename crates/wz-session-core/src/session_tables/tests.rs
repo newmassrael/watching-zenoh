@@ -13048,11 +13048,19 @@ struct StepMade {
     named: own_key::KeyNamed,
 }
 
-/// A declaration refused: why, the retractions it answers, and what its ask handed back.
+/// The order a door hands for an entity whose row keeps a callback, as the tables' tests make it.
+type OrderOf<F> = EntityCallback<
+    <F as RowCallbacks>::Subscriber,
+    <F as RowCallbacks>::LivelinessSubscriber,
+    (),
+    <F as RowCallbacks>::Queryable,
+>;
+
+/// A declaration refused: why, the retractions it answers, and the order it handed back.
 struct StepRefused<F: RowCallbacks> {
     at: own_key::RefusedAt,
     gone: [Option<KeyexprGone>; 4],
-    taken: Option<TakenRow<F>>,
+    back: Option<ListenerAsk<OrderOf<F>>>,
 }
 
 impl<F: RowCallbacks> fmt::Debug for StepRefused<F> {
@@ -13064,20 +13072,27 @@ impl<F: RowCallbacks> fmt::Debug for StepRefused<F> {
     }
 }
 
-/// The one declaration of `entity` as `ask` names it, under every id.
+/// The one declaration of `entity` as `ask` names it, under every id, its row's callback made
+/// of its order as the order states it.
 fn declare_in<'k, F: RowCallbacks, P: Storage>(
     tables: &mut SessionTables<F, P>,
     ask: own_key::NameAsk<'k>,
-    entity: EntityAsk<'k, F>,
+    entity: own_key::RowAsk<'k, OrderOf<F>>,
 ) -> Result<StepMade, StepRefused<F>> {
     let mut named = own_key::KeyNamed::default();
-    let mut taken = None;
-    match tables.declare(&ask, entity, &mut named, &mut taken, |_| true) {
+    let mut back = None;
+    let make = |order: OrderOf<F>| {
+        order
+            .into_listener(|()| <F::LivelinessPresence as Presence>::uncalled().ok_or(()))
+            .ok()
+            .expect("a kind the tables keep")
+    };
+    match tables.declare(&ask, entity, make, &mut named, &mut back, |_| true) {
         Ok(row) => Ok(StepMade { row, named }),
         Err(refused) => Err(StepRefused {
             at: refused.at,
             gone: refused.gone,
-            taken,
+            back,
         }),
     }
 }
@@ -13230,7 +13245,7 @@ fn a_declaration_takes_its_key_and_row_in_one_step() {
         retract: RetractAs::Named,
     };
     let subscriber =
-        |callback| EntityAsk::Listener(ListenerAsk::subscriber(Locality::Any, callback));
+        |callback| own_key::RowAsk::Listener(ListenerAsk::subscriber(Locality::Any, callback));
     tables.limit_to(&TableRows {
         subscribers: 0,
         ..rows()
@@ -13248,8 +13263,11 @@ fn a_declaration_takes_its_key_and_row_in_one_step() {
         "its key goes with nothing to retract"
     );
     assert!(
-        matches!(refused.taken, Some(TakenRow::Subscriber(7))),
-        "what the ask handed comes back"
+        matches!(
+            refused.back.map(ListenerAsk::into_callback),
+            Some(EntityCallback::Samples(7))
+        ),
+        "the order comes back as it was handed, nothing made of it"
     );
     assert!(tables.keyexprs().is_empty(), "nothing left declared");
 
@@ -13286,7 +13304,7 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
     use crate::link_restriction::RowLinks;
     use crate::session_tables::own_key::{NameAsk, OwnKey, RetractAs};
     let mut tables = of_build::<Calls>();
-    let filter = |ask| EntityAsk::WriteFilter {
+    let filter = |ask| own_key::RowAsk::WriteFilter {
         plane: Plane::Subscribers,
         count_local: false,
         count_peers: true,
@@ -13362,7 +13380,7 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
         own_subscribers: true,
         ..DeclareRules::default()
     });
-    let counting = |count_local| EntityAsk::WriteFilter {
+    let counting = |count_local| own_key::RowAsk::WriteFilter {
         plane: Plane::Subscribers,
         count_local,
         count_peers: true,

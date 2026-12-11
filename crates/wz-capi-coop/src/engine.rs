@@ -95,13 +95,14 @@ use wz_session_core::row_callback::{
 };
 use wz_session_core::session_state::{MatchingRead, SessionParts};
 use wz_session_core::session_tables::own_key::{
-    KeyNamed, NameAsk, OwnKey, RefusedAt, RetractAs, Unnamed,
+    KeyNamed, NameAsk, OwnKey, RefusedAt, RetractAs, RowAsk, Unnamed,
 };
+#[cfg(feature = "open-plan")]
+use wz_session_core::session_tables::EntityAsk;
 use wz_session_core::session_tables::{
-    kind, DeclaredRow, DeclaredTable, EntityAsk, FilterInterest, FilterJudging, InterestKind,
-    InterestName, KeyexprHandle, KeyexprRef, ListenerAsk, MatchingListenerHandle, Plane, Refused,
-    Retracting, RowCallbacks, RowKey, SessionTables, Watching, WriteFilterHandle,
-    WRITE_FILTERS_KEEP_PEERS,
+    kind, DeclaredRow, DeclaredTable, FilterInterest, FilterJudging, InterestKind, InterestName,
+    KeyexprHandle, KeyexprRef, ListenerAsk, MatchingListenerHandle, Plane, Refused, Retracting,
+    RowCallbacks, RowKey, SessionTables, Watching, WriteFilterHandle, WRITE_FILTERS_KEEP_PEERS,
 };
 use wz_session_core::slot_map::Handle;
 #[cfg(any(
@@ -20607,6 +20608,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What a refused declaration hands back, the program's callback among it, and the row of
         // one that failed whole once made: let go of after the lock.
         let mut refused = None;
+        // An entity's order the tables refused, as the door made it: let go of after the lock.
+        let mut returned = None;
         // A token's key the ABI named it by, which the token's row does not keep: held to the end
         // of the call, past the lock, as what a key keeps may re-enter the session as it goes.
         #[cfg(feature = "liveliness")]
@@ -20720,11 +20723,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     RowOrder::Entity { ask, .. }
                         if ask.kind() == ListenerKind::Tokens && !ask.history()
                 );
-                // What the tables write as the row, the row's callback made of the program's by
-                // its kind before the take: the key it names keeps nothing the row needs but what
-                // the key kept alive, its anchor. The declaration states no choice about the
-                // timestamp, so a subscriber takes the session's `entity-timestamp-opt-in`, as
-                // the policy the session was opened under resolves it.
+                // What the tables write as the row beside its key. An entity's order goes as the door
+                // made it: its row's callback is made of it by `make` where the tables write the row,
+                // and a refusal puts it back in `returned` whole, nothing made.
                 let entity = match order {
                     RowOrder::Entity { ask } => {
                         // One an aggregate includes is told to no peer: the aggregate's row is.
@@ -20736,32 +20737,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             }
                             _ => ask,
                         };
-                        EntityAsk::Listener(ask.map(|(wire, callback)| match callback {
-                            EntityCallback::Samples(sink) => EntityCallback::Samples(
-                                SubscriberRow::<Abi>::new(wire.into_anchor(), sink, exposed),
-                            ),
-                            #[cfg(feature = "liveliness")]
-                            EntityCallback::Tokens(sink) => EntityCallback::Tokens(
-                                LivelinessRow::<Abi>::new(wire.into_anchor(), sink),
-                            ),
-                            // The token's row holds the declaration its key is named by, so the
-                            // key the ABI named it by is not kept.
-                            #[cfg(feature = "liveliness")]
-                            EntityCallback::Token(()) => {
-                                unkept = Some(wire);
-                                EntityCallback::Token(())
-                            }
-                            #[cfg(not(feature = "liveliness"))]
-                            EntityCallback::Tokens(none) | EntityCallback::Token(none) => {
-                                match none {}
-                            }
-                            #[cfg(feature = "queryable")]
-                            EntityCallback::Queries(sink) => EntityCallback::Queries(
-                                QueryableRow::<Abi>::new(wire.into_anchor(), sink),
-                            ),
-                            #[cfg(not(feature = "queryable"))]
-                            EntityCallback::Queries(none) => match none {},
-                        }))
+                        RowAsk::Listener(ask)
                     }
                     // A full table, a plane at its own bound (a publisher's MAX_PUBLISHERS, a
                     // querier's MAX_QUERIERS, in the one table lent for both), a key the session
@@ -20799,7 +20775,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         };
                         // It counts the session's own entities where they are its destination
                         // and the session delivers to them, which the tables' rules say.
-                        EntityAsk::WriteFilter {
+                        RowAsk::WriteFilter {
                             plane: plane_of(plane),
                             count_local: destination.allows_local(),
                             count_peers: destination.allows_remote(),
@@ -20812,11 +20788,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         }
                     }
                 };
+                // The row's callback of the program's, by its kind: the key it names keeps nothing
+                // the row needs but what the key kept alive, its anchor. The declaration states no
+                // choice about the timestamp, so a subscriber takes the session's
+                // `entity-timestamp-opt-in`, as the policy the session was opened under resolves
+                // it.
+                let make =
+                    |(wire, callback): (WireKey, BuiltCallback<Abi>)| match callback {
+                        EntityCallback::Samples(sink) => Listener::Samples(
+                            SubscriberRow::<Abi>::new(wire.into_anchor(), sink, exposed),
+                        ),
+                        #[cfg(feature = "liveliness")]
+                        EntityCallback::Tokens(sink) => {
+                            Listener::Tokens(LivelinessRow::<Abi>::new(wire.into_anchor(), sink))
+                        }
+                        // The token's row holds the declaration its key is named by, so the key the
+                        // ABI named it by is not kept.
+                        #[cfg(feature = "liveliness")]
+                        EntityCallback::Token(()) => {
+                            unkept = Some(wire);
+                            Listener::Token(())
+                        }
+                        #[cfg(not(feature = "liveliness"))]
+                        EntityCallback::Tokens(none) | EntityCallback::Token(none) => match none {},
+                        #[cfg(feature = "queryable")]
+                        EntityCallback::Queries(sink) => {
+                            Listener::Queries(QueryableRow::<Abi>::new(wire.into_anchor(), sink))
+                        }
+                        #[cfg(not(feature = "queryable"))]
+                        EntityCallback::Queries(none) => match none {},
+                    };
                 // The key step and the row in one take of the tables, every kind written by the
                 // tables' one declaration. Refused at either, what the step took is given back
-                // there and what the ask handed is let go of after the lock.
+                // there and what the order handed is let go of after the lock.
                 let declared = match key_step(core, |tables, usable| {
-                    tables.declare(&ask, entity, &mut stepped, &mut refused, usable)
+                    tables.declare(&ask, entity, make, &mut stepped, &mut returned, usable)
                 }) {
                     Ok(declared) => declared,
                     // What the give-back let go of last, and a retired declaration a full table
@@ -20937,6 +20943,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
         );
         drop(unmade);
+        drop(returned);
         drop(refused);
         let (declared, refused_at_write) = match declared {
             Some((Ok(declared), refused_at_write)) => (declared, refused_at_write),

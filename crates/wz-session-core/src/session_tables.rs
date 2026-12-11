@@ -3488,23 +3488,6 @@ pub enum EntityAsk<'a, F: RowCallbacks> {
     },
 }
 
-impl<F: RowCallbacks> EntityAsk<'_, F> {
-    /// What the ask handed, as a refused declaration hands it back for its caller to let go of.
-    pub fn taken(self) -> TakenRow<F> {
-        match self {
-            Self::Listener(ask) => match ask.callback {
-                EntityCallback::Samples(callback) => TakenRow::Subscriber(callback),
-                EntityCallback::Tokens(callback) => TakenRow::LivelinessSubscriber(callback),
-                EntityCallback::Token(()) => TakenRow::Token,
-                EntityCallback::Queries(callback) => TakenRow::Queryable(callback),
-            },
-            #[cfg(feature = "declaration-aggregation")]
-            Self::Aggregate => TakenRow::Aggregate,
-            Self::WriteFilter { .. } => TakenRow::WriteFilter,
-        }
-    }
-}
-
 /// The ask of an entity of the build's tables whose row keeps a callback, of the callback types
 /// the tables' rows keep.
 pub type ListenerAskOf<F> = ListenerAsk<
@@ -3612,16 +3595,6 @@ impl<C> ListenerAsk<C> {
             self.facts.untold = true;
         }
         self
-    }
-
-    /// The ask with its callback made into `make`'s, the facts as they were: the row's callback
-    /// made of the program's before the take that writes the row.
-    pub fn map<D>(self, make: impl FnOnce(C) -> D) -> ListenerAsk<D> {
-        let Self { facts, callback } = self;
-        ListenerAsk {
-            facts,
-            callback: make(callback),
-        }
     }
 
     /// The ask with `with` beside its callback, the facts as they were: what the maker of the row's
@@ -5844,19 +5817,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     schema,
                 };
                 return self
-                    .put_filter(
-                        filter,
-                        ask.map_or(FilterNumber::Spends, FilterNumber::Asks),
-                        // A filter's own declaration is the one its key is named by, its hold the
-                        // caller's where the caller hands that one.
-                        form.prefix.map(|prefix| OwnDeclaration {
-                            handle: prefix,
-                            handed: form.handed() == Some(prefix),
-                        }),
-                        FilterOwner::Entity,
-                        links,
-                    )
-                    .map(Declared::entity)
+                    .put_entity_filter(filter, ask, form, links)
                     .map_err(|why| Refused::new(why, TakenRow::WriteFilter));
             }
         };
@@ -5867,6 +5828,29 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 .map_err(|refused| refused.taking(TakenRow::of_listener)),
             Err(why) => Err(Refused::new(why, TakenRow::of_listener(callback))),
         }
+    }
+
+    /// The write filter `filter` put as an entity's ([`EntityAsk::WriteFilter`]), its Interest
+    /// named as `ask` says, numbered by an id it spends where it asks none, its key named by the
+    /// declaration `form` names, whose hold is the caller's where the caller hands that one.
+    fn put_entity_filter(
+        &mut self,
+        filter: FilterAsk<'_>,
+        ask: Option<InterestName<'_>>,
+        form: KeyForm,
+        links: RowLinks,
+    ) -> Result<DeclaredEntity, RegisterError> {
+        self.put_filter(
+            filter,
+            ask.map_or(FilterNumber::Spends, FilterNumber::Asks),
+            form.prefix.map(|prefix| OwnDeclaration {
+                handle: prefix,
+                handed: form.handed() == Some(prefix),
+            }),
+            FilterOwner::Entity,
+            links,
+        )
+        .map(Declared::entity)
     }
 
     /// [`Self::declare_entity_on`] of an entity whose row's callback `make` makes of what `ask`
