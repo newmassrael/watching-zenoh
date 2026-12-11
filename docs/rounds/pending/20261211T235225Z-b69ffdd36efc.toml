@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Declarations have one writer in the session core, a group send part leaves its own row due as a link does, the zenoh-pico preset drops a held put on every face as zenoh-pico does, and a look with no listen or group reads its place again so a paced replay ends.
+'''
+changes = '''
+- docs(size): Read S2 at the level of code, one declaration writer.
+- docs(size): Set S2's target at pico's job plus wz-only features.
+- docs(size): Say why S2's link sets are a wz-only remainder.
+- refactor(session-core): Make a declaration's key step one body.
+- docs(size): Read the S2 declare unit at its base by one rule.
+- docs(size): Bind S2's targets to the one-rule reading.
+- refactor(capi-coop): Name an entity's own key by the tables' step.
+- refactor(session-core): Declare an entity's key and row in one take.
+- test(session-core): Read an untold give-back as gone with nothing told.
+- docs(size): Name the merges S2 meets with perfdecl and rxcpu.
+- refactor(session-core): Judge a write filter's verdict in the tables.
+- refactor(session-core): Write every declaration's row in the tables.
+'''
+verification = '''
+- size vs b0838fb11d before the replay fix nostd -564, pdef -1,457, api -759 (the replay fix adds nostd +102); explain client -564, peer -339, api -759; MCU text and frt2 chain 6,080 equal; pc5 receive net 3,947.5 against zenoh-pico 4,042.6, multicast put 3,106.5 unchanged, tcp put 2,841.8 against 2,834.9 (every-face word read); S2 tests 66, group 90, session-core 7; replay default 14 and listen 22; every_face FP 12, SL 10, OL 9; clippy per crate and form
+'''
+carry = '''
+- tcp put +6.9 Ir from the every-face word read is the put lane 1a to repay; GK2c lock order next; C1bnl nightly shards cancelled since 12-09 under attribution.
+'''
