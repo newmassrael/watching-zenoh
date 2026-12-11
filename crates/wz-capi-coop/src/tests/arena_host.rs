@@ -602,7 +602,7 @@ mod resident {
                     lease_ms: 60_000,
                     ..listening_under(limits)
                 };
-                let (batch_size, held) = (config.batch_size, config.limits);
+                let batch_size = config.batch_size;
                 let batch = usize::from(batch_size);
                 let plan = host_plan(&config).expect("the limits lay an arena out");
                 let policy = crate::engine::resolve_policy(&config);
@@ -634,12 +634,13 @@ mod resident {
                         ),
                     )
                     .expect("the listener declares the subscriber");
+                // The peer opens at the build's limits, whose faces the preset's ceilings refuse, on
+                // the listener's batch.
                 let peer = open_with(CoopConfig {
                     endpoints: std::vec![endpoint],
                     zid: config_zid(0xc1),
                     lease_ms: 60_000,
                     batch_size,
-                    limits: held,
                     ..client_config()
                 });
                 SessionDrive::start_read_task(&*peer).expect("the read task starts");
