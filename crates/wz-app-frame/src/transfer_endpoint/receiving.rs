@@ -7,7 +7,9 @@ use wz_session_core::duty_outbox::Duties;
 use wz_session_core::transfer_procedure::{Receiving, ReceivingEvent, ReceivingState};
 
 use super::runs::{Added, Runs};
-use super::{Admission, Endpoint, Event, Node, Offer, Refusal, Unjudged, Verdict, Written};
+use super::{
+    Admission, Endpoint, Event, Node, Offer, Options, Refusal, Unjudged, Verdict, Written,
+};
 use crate::transfer_message::{
     self, AbortReason, Class, Cut, Message, NoPlace, OfferResult, PieceOrder, PieceSize, Role, To,
 };
@@ -114,6 +116,20 @@ struct Terms {
     lease_ms: u64,
 }
 
+impl Terms {
+    /// How long a place still names the transfer once it is over, since the last message of it
+    /// heard: what the transfer's lease holds its sender's asking and a message's way to, or the
+    /// node's own time where that is longer.
+    const fn linger_ms(&self, options: &Options) -> u64 {
+        let quiet = self.lease_ms.saturating_mul(2);
+        if quiet > options.linger_ms {
+            quiet
+        } else {
+            options.linger_ms
+        }
+    }
+}
+
 /// A place a message is received in.
 pub struct PlaceSlot {
     receiving: Receiving,
@@ -137,6 +153,13 @@ pub struct PlaceSlot {
     reason: u64,
     /// The reason its sender gave it up for.
     said: Option<u64>,
+    /// When a word of its transfer was last heard. A place lingers from then, not from when it
+    /// came to linger: no word of the transfer is on its way longer than the lease after it, by
+    /// which the time a sender made again keeps quiet is reckoned.
+    heard_ms: u64,
+    /// The transfer the place remembered there when it was given to another, and until when an
+    /// offer of it may still come: one sent before its first piece, late, which opens nothing.
+    former: Option<(Offer, u64)>,
     /// Whether the program was told of what it holds.
     told: bool,
     /// Whether the program is still to be told of a transfer that opened with its first piece.
@@ -171,6 +194,8 @@ impl PlaceSlot {
             why: Failure::Broken,
             reason: 0,
             said: None,
+            heard_ms: 0,
+            former: None,
             told: false,
             opened: false,
             refusal: Refusal::Busy,
@@ -196,18 +221,12 @@ impl PlaceSlot {
 
     /// Whether it names the transfer `called`.
     fn names(&self, called: &Called) -> bool {
-        let offer = &self.terms.offer;
-        // A number one side does not state tells nothing apart.
-        let same = |one: Option<u64>, other: Option<u64>| match (one, other) {
-            (Some(one), Some(other)) => one == other,
-            _ => true,
-        };
-        self.state() != ReceivingState::Free
-            && !self.renamed
-            && offer.id == called.id
-            && same(offer.sender, called.sender)
-            && same(offer.target, called.target)
-            && same(offer.key, called.key)
+        !self.renamed && self.named(called)
+    }
+
+    /// Whether its terms are those of the transfer `called`, the place renamed or not.
+    fn named(&self, called: &Called) -> bool {
+        self.state() != ReceivingState::Free && called.is(&self.terms.offer)
     }
 }
 
@@ -222,6 +241,19 @@ pub(super) struct Called {
 }
 
 impl Called {
+    /// Whether it is the transfer `offer` offers.
+    fn is(&self, offer: &Offer) -> bool {
+        // A number one side does not state tells nothing apart.
+        let same = |one: Option<u64>, other: Option<u64>| match (one, other) {
+            (Some(one), Some(other)) => one == other,
+            _ => true,
+        };
+        offer.id == self.id
+            && same(offer.sender, self.sender)
+            && same(offer.target, self.target)
+            && same(offer.key, self.key)
+    }
+
     fn of(message: &Message<'_, '_>) -> Self {
         Self {
             id: message.role(Role::Id).unwrap_or(0),
@@ -305,7 +337,7 @@ impl Endpoint<'_, '_> {
         }
     }
 
-    /// A reply of `class` to `message`, whose transfer no place names.
+    /// A reply of `class` to `message`, whose transfer no place names; its result is the caller's.
     fn reply_to(&self, message: &Message<'_, '_>, from: Option<Node>, class: Class) -> Reply {
         Reply {
             class,
@@ -315,7 +347,6 @@ impl Endpoint<'_, '_> {
             sender: message.role(Role::Sender).unwrap_or(0),
             receiver: self.options.me,
             node: from,
-            result: self.plan.refused.unwrap_or(0),
             room: self.place_bytes as u64,
             ..Reply::NONE
         }
@@ -327,6 +358,16 @@ impl Endpoint<'_, '_> {
         message.role(Role::Receiver).is_some() || row.is_some_and(|row| row.to == To::Node)
     }
 
+    /// The place renamed by the pieces of another message that holds `message`'s name.
+    fn renamed_place_of(&self, message: &Message<'_, '_>) -> Option<usize> {
+        let called = Called::of(message);
+        let renamed = |slot: &Option<PlaceSlot>| {
+            slot.as_ref()
+                .is_some_and(|place| place.renamed && place.named(&called))
+        };
+        self.places.iter().position(renamed)
+    }
+
     /// The place that names the transfer `message` is of.
     fn place_of(&self, message: &Message<'_, '_>) -> Option<usize> {
         let called = Called::of(message);
@@ -335,6 +376,19 @@ impl Endpoint<'_, '_> {
     }
 
     /// Tell the machine of the place at `at` that `event` happened, and do what it asks for.
+    /// A message of the transfer the place at `at` names was heard: a place that lingers counts
+    /// its time again from now, as the transfer's sender is still there to ask.
+    fn heard(&mut self, at: usize, now_ms: u64) {
+        let Some(place) = &mut self.places[at] else {
+            return;
+        };
+        place.heard_ms = place.heard_ms.max(now_ms);
+        if clock_of(place.state()) == Some(Clock::Linger) {
+            let linger_ms = place.terms.linger_ms(&self.options);
+            place.due = Some(place.heard_ms.saturating_add(linger_ms));
+        }
+    }
+
     fn drive_place(&mut self, at: usize, event: ReceivingEvent, now_ms: u64) {
         let Some(place) = &mut self.places[at] else {
             return;
@@ -351,10 +405,14 @@ impl Endpoint<'_, '_> {
                 Some(Clock::Decision) => Some(self.options.decide_ms),
                 Some(Clock::Judgement) => Some(self.options.judge_ms),
                 Some(Clock::Lease) => Some(place.terms.lease_ms).filter(|ms| *ms != 0),
-                Some(Clock::Linger) => Some(self.options.linger_ms),
+                Some(Clock::Linger) => Some(place.terms.linger_ms(&self.options)),
                 None => None,
             };
-            place.due = wait.map(|ms| now_ms.saturating_add(ms));
+            let from = match clock_of(state) {
+                Some(Clock::Linger) => place.heard_ms,
+                _ => now_ms,
+            };
+            place.due = wait.map(|ms| from.saturating_add(ms));
         }
         if asked.has(Receiving::TELL_PROGRAM) {
             match told_of(state) {
@@ -385,7 +443,7 @@ impl Endpoint<'_, '_> {
         if asked.has(Receiving::ANSWER_END) {
             let result = match end_word_of(state) {
                 Some(EndWord::There) => Some(accepted),
-                Some(EndWord::NotThere) => Some(self.plan.refused.unwrap_or(0)),
+                Some(EndWord::NotThere) => self.plan.result(OfferResult::NotHeld),
                 None => None,
             };
             if let Some(result) = result {
@@ -448,6 +506,7 @@ impl Endpoint<'_, '_> {
                 Again::Other => Err(Refusal::Busy),
                 Again::Over => self.open(offer, message, from, now_ms),
             },
+            None if self.offered_late(message, now_ms) => return,
             None => self.open(offer, message, from, now_ms),
         };
         let Err(refusal) = refused else {
@@ -469,6 +528,22 @@ impl Endpoint<'_, '_> {
         });
     }
 
+    /// Whether `message` offers a transfer a place remembered there when it was given to another,
+    /// within a lease of its last word heard: an offer of it sent before its first piece, late.
+    /// Given a place, it would open a message the program has had, and its end be answered not
+    /// there. A protocol with no id cannot tell it from the next message, and passes none over.
+    fn offered_late(&self, message: &Message<'_, '_>, now_ms: u64) -> bool {
+        if self.plan.id_count.is_none() {
+            return false;
+        }
+        let called = Called::of(message);
+        let late = |(offer, until): (Offer, u64)| now_ms < until && called.is(&offer);
+        self.places
+            .iter()
+            .flatten()
+            .any(|place| place.former.is_some_and(late))
+    }
+
     /// A transfer offered is named by the place at `at` already.
     fn offered_again(&mut self, at: usize, offer: &Offer, now_ms: u64) -> Again {
         let Some(place) = &mut self.places[at] else {
@@ -483,13 +558,25 @@ impl Endpoint<'_, '_> {
             // What has no id and is whole is not what is offered now.
             _ if held && (!same || self.plan.id_count.is_none()) => return Again::Other,
             ReceivingState::Receiving if !same => return Again::Other,
-            ReceivingState::Lingering if !same || self.plan.id_count.is_none() => {
+            ReceivingState::Returned if !same || self.plan.id_count.is_none() => {
+                self.drive_place(at, ReceivingEvent::LingerOver, now_ms);
+                return Again::Over;
+            }
+            // An offer under the id of a transfer that failed is late while the place lingers: the
+            // sender takes the id up again only after it, by its quiet time. Answered, it would
+            // start the failed message again under a sender that was told it is not there.
+            ReceivingState::Lost if self.plan.id_count.is_some() => {
+                self.heard(at, now_ms);
+                return Again::Same;
+            }
+            ReceivingState::Lost => {
                 self.drive_place(at, ReceivingEvent::LingerOver, now_ms);
                 return Again::Over;
             }
             _ => {}
         }
         place.again = true;
+        self.heard(at, now_ms);
         self.drive_place(at, ReceivingEvent::OfferRepeated, now_ms);
         Again::Same
     }
@@ -516,9 +603,24 @@ impl Endpoint<'_, '_> {
         {
             return Err(Refusal::InvalidSize);
         }
-        let at = self.place_in(ReceivingState::Free);
-        let at = at.or_else(|| self.place_in(ReceivingState::Lingering));
+        // A place that remembers a message there may be taken: a late end of it, once forgotten,
+        // is answered done as it was, and a late offer of it is passed over (`offered_late`).
+        // One that remembers a message not held is kept until it stops lingering, or that end
+        // would be answered done too.
+        let gives_way = |slot: &Option<PlaceSlot>| {
+            slot.as_ref()
+                .is_some_and(|place| place.state() == ReceivingState::Returned && !place.renamed)
+        };
+        let free = self.place_in(ReceivingState::Free);
+        let at = free.or_else(|| self.places.iter().position(gives_way));
         let at = at.ok_or(Refusal::Busy)?;
+        let former = match free {
+            Some(_) => None,
+            None => self.places[at].as_ref().map(|place| {
+                let until = place.heard_ms.saturating_add(place.terms.lease_ms);
+                (place.terms.offer, until)
+            }),
+        };
         let lease_ms = message.role(Role::LeaseMs).filter(|ms| *ms != 0);
         let terms = Terms {
             offer,
@@ -535,6 +637,7 @@ impl Endpoint<'_, '_> {
         self.take(at, terms, event, now_ms);
         if let Some(place) = &mut self.places[at] {
             place.opened = self.options.decides && !offered;
+            place.former = former;
         }
         Ok(())
     }
@@ -622,6 +725,7 @@ impl Endpoint<'_, '_> {
         place.terms = terms;
         place.again = false;
         place.renamed = false;
+        place.heard_ms = now_ms;
         place.empty();
         self.drive_place(at, event, now_ms);
     }
@@ -643,11 +747,18 @@ impl Endpoint<'_, '_> {
             | ReceivingState::Judging
             | ReceivingState::Quiet
             | ReceivingState::EndAsked => place.renamed = true,
-            ReceivingState::Lingering if offered => {
+            ReceivingState::Lingering | ReceivingState::Returned if offered => {
                 let terms = place.terms;
                 self.take(at, terms, ReceivingEvent::OfferTaken, now_ms);
             }
-            ReceivingState::Lingering => self.drive_place(at, ReceivingEvent::LingerOver, now_ms),
+            // A piece of a transfer that failed is late, whatever its place: joined, it would
+            // revive a message its sender was told is not there. Another message under the id
+            // comes with an offer, which frees the place. With no offer a first piece is all that
+            // starts the next message, which cannot be told from a late one.
+            ReceivingState::Lost if offered => {}
+            ReceivingState::Lingering | ReceivingState::Returned | ReceivingState::Lost => {
+                self.drive_place(at, ReceivingEvent::LingerOver, now_ms)
+            }
             ReceivingState::Free | ReceivingState::Deciding | ReceivingState::Failed => {}
         }
     }
@@ -682,12 +793,21 @@ impl Endpoint<'_, '_> {
             }
         }
         let Some(at) = self.place_of(message) else {
+            if let Some(at) = self.renamed_place_of(message) {
+                self.heard(at, now_ms);
+            }
             return;
         };
+        self.heard(at, now_ms);
         match self.join(at, message) {
             Joined::Nothing => {}
             Joined::Part => self.drive_place(at, ReceivingEvent::PieceTaken, now_ms),
             Joined::Whole => {
+                // An offer heard before the message was whole was of it; one heard after is
+                // another's under the id (`offered_since_whole`).
+                if let Some(place) = &mut self.places[at] {
+                    place.again = false;
+                }
                 let event = match self.options.judges {
                     true => ReceivingEvent::MessageAsked,
                     false => ReceivingEvent::MessageWhole,
@@ -776,14 +896,51 @@ impl Endpoint<'_, '_> {
         from: Option<Node>,
         now_ms: u64,
     ) {
+        let renamed = self.renamed_place_of(message);
         match self.place_of(message) {
-            Some(at) => self.fail(at, ReceivingEvent::EndAsked, Failure::Incomplete, 0, now_ms),
-            None if self.is_addressed(message) => {
-                let reply = self.reply_to(message, from, Class::EndAnswer);
-                self.reply(reply);
+            // The end may be another message's under the id, overtaking its first piece: the
+            // sender asks again, and by then a piece has said which. An offer of the message held
+            // that is late past all its pieces costs its sender the word on it.
+            Some(at) if self.offered_since_whole(at) => self.heard(at, now_ms),
+            Some(at) => {
+                self.heard(at, now_ms);
+                self.fail(at, ReceivingEvent::EndAsked, Failure::Incomplete, 0, now_ms);
             }
-            None => {}
+            None if !self.is_addressed(message) => {}
+            // Under the name of the message a place holds, whose pieces were another's and were
+            // not kept: that one is not there.
+            None if renamed.is_some() => {
+                if let Some(at) = renamed {
+                    self.heard(at, now_ms);
+                }
+                if let Some(result) = self.plan.result(OfferResult::NotHeld) {
+                    let reply = self.reply_to(message, from, Class::EndAnswer);
+                    self.reply(Reply { result, ..reply });
+                }
+            }
+            // A transfer this side has let go of, or never held: there is nothing more to say of
+            // it, so its sender may end it as done.
+            None => {
+                let reply = self.reply_to(message, from, Class::EndAnswer);
+                let result = self.plan.result(OfferResult::Accepted).unwrap_or(0);
+                let moved = message.role(Role::Moved).unwrap_or(0);
+                self.reply(Reply {
+                    result,
+                    moved,
+                    ..reply
+                });
+            }
         }
+    }
+
+    /// Whether the place at `at` holds or remembers a message whole and its id was offered again
+    /// since, by a sender made again whose quiet time ended while the program held the message.
+    fn offered_since_whole(&self, at: usize) -> bool {
+        self.places[at].as_ref().is_some_and(|place| {
+            let state = place.state();
+            let whole = holding_of(state).is_some() || end_word_of(state) == Some(EndWord::There);
+            place.again && whole
+        })
     }
 
     /// A sender gives a transfer up.
@@ -794,6 +951,9 @@ impl Endpoint<'_, '_> {
         now_ms: u64,
     ) {
         let Some(at) = self.place_of(message) else {
+            if let Some(at) = self.renamed_place_of(message) {
+                self.heard(at, now_ms);
+            }
             if self.is_addressed(message) {
                 let reply = self.reply_to(message, from, Class::AbortAnswer);
                 let result = self.plan.result(OfferResult::Accepted).unwrap_or(0);
@@ -922,8 +1082,12 @@ impl Endpoint<'_, '_> {
                     reason: place.said,
                     bytes: place.arrived.bytes() as u64,
                 };
-                // What it comes to is told, not timed.
-                self.drive_place(at, ReceivingEvent::FailureTold, 0);
+                // It is remembered for as long as one returned is, from the last word heard.
+                let (heard_ms, lingers) = (place.heard_ms, place.terms.linger_ms(&self.options));
+                self.drive_place(at, ReceivingEvent::FailureTold, heard_ms);
+                if lingers == 0 {
+                    self.drive_place(at, ReceivingEvent::LingerOver, heard_ms);
+                }
                 Some(event)
             }
             _ => None,
@@ -950,8 +1114,12 @@ impl Endpoint<'_, '_> {
             return false;
         }
         self.drive_place(place, ReceivingEvent::MessageReturned, now_ms);
-        let renamed = self.places[place].as_ref().is_some_and(|p| p.renamed);
-        if renamed || self.options.linger_ms == 0 {
+        // A place renamed lingers too: the transfer that took its name is not there, and is
+        // answered so while it lingers rather than as a stranger.
+        let lingers = self.places[place]
+            .as_ref()
+            .map_or(0, |slot| slot.terms.linger_ms(&self.options));
+        if lingers == 0 {
             self.drive_place(place, ReceivingEvent::LingerOver, now_ms);
         }
         true
@@ -1055,8 +1223,9 @@ pub(super) const fn offer_word_of(state: ReceivingState) -> Option<OfferWord> {
         | ReceivingState::Judging
         | ReceivingState::Quiet
         | ReceivingState::EndAsked
-        | ReceivingState::Lingering => Some(OfferWord::Taken),
-        ReceivingState::Deciding | ReceivingState::Failed => None,
+        | ReceivingState::Lingering
+        | ReceivingState::Returned => Some(OfferWord::Taken),
+        ReceivingState::Deciding | ReceivingState::Failed | ReceivingState::Lost => None,
     }
 }
 
@@ -1069,7 +1238,7 @@ pub(super) enum Clock {
     Lease,
     /// The program's time to judge the message received whole.
     Judgement,
-    /// The time the place still names the transfer of a message given back.
+    /// The time the place still names a transfer that is over.
     Linger,
 }
 
@@ -1081,7 +1250,9 @@ pub(super) const fn clock_of(state: ReceivingState) -> Option<Clock> {
         ReceivingState::Judging | ReceivingState::Quiet | ReceivingState::EndAsked => {
             Some(Clock::Judgement)
         }
-        ReceivingState::Lingering => Some(Clock::Linger),
+        ReceivingState::Lingering | ReceivingState::Returned | ReceivingState::Lost => {
+            Some(Clock::Linger)
+        }
         ReceivingState::Free
         | ReceivingState::Held
         | ReceivingState::Kept
@@ -1110,7 +1281,11 @@ pub(super) const fn told_of(state: ReceivingState) -> Option<Told> {
         | ReceivingState::Quiet
         | ReceivingState::EndAsked => Some(Told::Message),
         ReceivingState::Failed => Some(Told::Failure),
-        ReceivingState::Free | ReceivingState::Receiving | ReceivingState::Lingering => None,
+        ReceivingState::Free
+        | ReceivingState::Receiving
+        | ReceivingState::Lingering
+        | ReceivingState::Returned
+        | ReceivingState::Lost => None,
     }
 }
 
@@ -1126,10 +1301,11 @@ pub(super) enum EndWord {
 /// What `answer_end` answers in `state`; `None` where it means nothing.
 pub(super) const fn end_word_of(state: ReceivingState) -> Option<EndWord> {
     match state {
-        ReceivingState::Held | ReceivingState::Kept | ReceivingState::Lingering => {
-            Some(EndWord::There)
-        }
-        ReceivingState::Failed => Some(EndWord::NotThere),
+        ReceivingState::Held
+        | ReceivingState::Kept
+        | ReceivingState::Lingering
+        | ReceivingState::Returned => Some(EndWord::There),
+        ReceivingState::Failed | ReceivingState::Lost => Some(EndWord::NotThere),
         // Not yet there: the question is kept in the state, and answered once the program takes it.
         ReceivingState::Free
         | ReceivingState::Deciding
@@ -1161,6 +1337,8 @@ pub(super) const fn holding_of(state: ReceivingState) -> Option<Holding> {
         | ReceivingState::Deciding
         | ReceivingState::Receiving
         | ReceivingState::Lingering
+        | ReceivingState::Returned
+        | ReceivingState::Lost
         | ReceivingState::Failed => None,
     }
 }

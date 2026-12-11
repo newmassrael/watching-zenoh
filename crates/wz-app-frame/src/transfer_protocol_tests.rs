@@ -274,8 +274,8 @@ fn a_protocol_and_its_plan_read_and_write_alike() {
     let piece = plan.class(Class::Piece).expect("a piece");
     assert_eq!((piece.channel, piece.to), (2, To::Node));
     let said = OfferResult::ALL.map(|result| plan.result(result));
-    let wanted = [Some(20), Some(40), Some(30), None, None, None];
-    assert_eq!((said, plan.refused), (wanted, Some(40)));
+    let wanted = [Some(20), Some(40), Some(30), None, None, None, None];
+    assert_eq!(said, wanted);
     assert_eq!(plan.result_of(40), Some(OfferResult::NoRoom));
     assert_eq!(plan.result_of(41), None);
     assert_eq!(
@@ -306,10 +306,8 @@ fn a_protocol_and_its_plan_read_and_write_alike() {
     let text = text.replace(r#""late":1"#, r#""broken":8,"lease":9"#);
     let bare = protocol(&text);
     let plan = bare.plan();
-    assert_eq!(
-        (plan.result(OfferResult::Busy), plan.refused),
-        (Some(30), None)
-    );
+    let said = OfferResult::ALL.map(|result| plan.result(result));
+    assert_eq!(said, [Some(20), None, Some(30), None, None, None, None]);
     let said = AbortReason::ALL.map(|reason| plan.reason(reason));
     assert_eq!(said, [Some(8), Some(9), None]);
     assert_eq!(AbortReason::of_word("lease"), Some(AbortReason::Lease));
@@ -320,7 +318,8 @@ fn a_protocol_and_its_plan_read_and_write_alike() {
 /// stands. Turned red by `read_results` in `transfer_protocol.rs` letting a word through.
 #[test]
 fn the_results_of_an_answer_are_the_words_of_one_table() {
-    let every = r#","no_room":40,"unsupported":41,"invalid_size":42,"invalid_parameter":43"#;
+    let every = r#","no_room":40,"unsupported":41,"invalid_size":42,"invalid_parameter":43,
+        "not_held":44"#;
     let all = protocol(&but(r#","no_room":40"#, every));
     let plan = all.plan();
     for (n, result) in OfferResult::ALL.into_iter().enumerate() {

@@ -394,7 +394,7 @@ mod tests {
         assert!(only(asked, Receiving::TELL_PROGRAM));
         let returned = [Re::OfferTaken, Re::MessageWhole, Re::MessageReturned];
         let (state, asked) = after!(Receiving, returned);
-        assert_eq!(state, ReceivingState::Lingering);
+        assert_eq!(state, ReceivingState::Returned);
         assert!(only(asked, Receiving::COUNT_TIME));
         let (state, asked) = after!(Receiving, returned.into_iter().chain([Re::LingerOver]));
         assert_eq!(state, ReceivingState::Free);
@@ -449,7 +449,21 @@ mod tests {
                 place.drive(Re::OfferTaken).is_empty(),
                 "the place is not free"
             );
-            assert!(place.drive(Re::FailureTold).is_empty());
+            // Told, it is remembered as lost while it lingers: its end is not there, an offer
+            // again is not answered, and the place is free once that time is over.
+            assert!(only(place.drive(Re::FailureTold), Receiving::COUNT_TIME));
+            assert_eq!(place.state(), ReceivingState::Lost);
+            for _ in 0..2 {
+                assert!(only(place.drive(Re::EndAsked), Receiving::ANSWER_END));
+                assert!(only(
+                    place.drive(Re::SenderAborted),
+                    Receiving::ANSWER_ABORT
+                ));
+                assert!(place.drive(Re::OfferRepeated).is_empty());
+                assert!(place.drive(Re::OfferTaken).is_empty());
+                assert_eq!(place.state(), ReceivingState::Lost);
+            }
+            assert!(place.drive(Re::LingerOver).is_empty());
             assert_eq!(place.state(), ReceivingState::Free);
             assert!(only(
                 place.drive(Re::OfferTaken),
@@ -546,7 +560,7 @@ mod tests {
             place.drive(Re::MessageReturned),
             Receiving::COUNT_TIME
         ));
-        assert_eq!(place.state(), ReceivingState::Lingering);
+        assert_eq!(place.state(), ReceivingState::Returned);
 
         for given_up in [Re::MessageRejected, Re::JudgeOver] {
             for before in [&[][..], &[Re::EndAsked][..]] {

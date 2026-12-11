@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: c12546bcaa49ba5250c928357166610df42079dbdd34da8ac14de44a4e94e452
+// source-hash: 1e872afc167c5e8f1181fb759e9ded647494066a423f87e39810af5b2101f128
 // source: transfer_receiving.scxml
 
 
@@ -81,7 +81,7 @@
 // bytes). A machine of `ap` keeps its collections on the heap and stays held
 // to the lint.
 
-// SCE-MAP: transfer_receiving.scxml:85 :: _machine
+// SCE-MAP: transfer_receiving.scxml:89 :: _machine
 
 use core::time::Duration;
 use sce_rust_runtime::{Engine, StatePolicy};
@@ -119,7 +119,9 @@ pub enum TransferReceivingState {
     Quiet = 6,
     EndAsked = 7,
     Lingering = 8,
-    Failed = 9,
+    Returned = 9,
+    Lost = 10,
+    Failed = 11,
 }
 
 /// Each state's number, as the document's tables and the policy's behaviour
@@ -137,6 +139,8 @@ impl TransferReceivingState {
     pub const ID_Quiet: ::sce_rust_runtime::StateId = ::sce_rust_runtime::StateId(Self::Quiet as u16);
     pub const ID_EndAsked: ::sce_rust_runtime::StateId = ::sce_rust_runtime::StateId(Self::EndAsked as u16);
     pub const ID_Lingering: ::sce_rust_runtime::StateId = ::sce_rust_runtime::StateId(Self::Lingering as u16);
+    pub const ID_Returned: ::sce_rust_runtime::StateId = ::sce_rust_runtime::StateId(Self::Returned as u16);
+    pub const ID_Lost: ::sce_rust_runtime::StateId = ::sce_rust_runtime::StateId(Self::Lost as u16);
     pub const ID_Failed: ::sce_rust_runtime::StateId = ::sce_rust_runtime::StateId(Self::Failed as u16);
 }
 
@@ -291,9 +295,13 @@ pub const TRANSFER_RECEIVING_TABLES: ::sce_rust_runtime::DocumentTables<'static>
             // 7: EndAsked
             StateRow::new(Some(StateId(5)), StateKind::Atomic, StateId(7), None),
             // 8: Lingering
-            StateRow::new(None, StateKind::Atomic, StateId(8), None),
-            // 9: Failed
-            StateRow::new(None, StateKind::Atomic, StateId(9), None),
+            StateRow::new(None, StateKind::Compound, StateId(10), Some(TransitionId(35))),
+            // 9: Returned
+            StateRow::new(Some(StateId(8)), StateKind::Atomic, StateId(9), None),
+            // 10: Lost
+            StateRow::new(Some(StateId(8)), StateKind::Atomic, StateId(10), None),
+            // 11: Failed
+            StateRow::new(None, StateKind::Atomic, StateId(11), None),
         ],
         histories: &[
         ],
@@ -321,15 +329,15 @@ pub const TRANSFER_RECEIVING_TABLES: ::sce_rust_runtime::DocumentTables<'static>
             // 10: Receiving, transition 3
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(5)), false, false),
             // 11: Receiving, transition 4
-            TransitionRow::new(Some(StateId(2)), Target::state(StateId(9)), false, true),
+            TransitionRow::new(Some(StateId(2)), Target::state(StateId(11)), false, true),
             // 12: Receiving, transition 5
-            TransitionRow::new(Some(StateId(2)), Target::state(StateId(9)), false, true),
+            TransitionRow::new(Some(StateId(2)), Target::state(StateId(11)), false, true),
             // 13: Receiving, transition 6
-            TransitionRow::new(Some(StateId(2)), Target::state(StateId(9)), false, true),
+            TransitionRow::new(Some(StateId(2)), Target::state(StateId(11)), false, true),
             // 14: Receiving, transition 7
-            TransitionRow::new(Some(StateId(2)), Target::state(StateId(9)), false, true),
+            TransitionRow::new(Some(StateId(2)), Target::state(StateId(11)), false, true),
             // 15: Receiving, transition 8
-            TransitionRow::new(Some(StateId(2)), Target::state(StateId(9)), false, true),
+            TransitionRow::new(Some(StateId(2)), Target::state(StateId(11)), false, true),
             // 16: Held, transition 0
             TransitionRow::new(Some(StateId(3)), Target::NONE, false, true),
             // 17: Held, transition 1
@@ -339,9 +347,9 @@ pub const TRANSFER_RECEIVING_TABLES: ::sce_rust_runtime::DocumentTables<'static>
             // 19: Kept, transition 0
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(8)), false, false),
             // 20: Judging, transition 0
-            TransitionRow::new(Some(StateId(5)), Target::state(StateId(9)), false, true),
+            TransitionRow::new(Some(StateId(5)), Target::state(StateId(11)), false, true),
             // 21: Judging, transition 1
-            TransitionRow::new(Some(StateId(5)), Target::state(StateId(9)), false, true),
+            TransitionRow::new(Some(StateId(5)), Target::state(StateId(11)), false, true),
             // 22: Quiet, transition 0
             TransitionRow::new(Some(StateId(6)), Target::state(StateId(7)), false, false),
             // 23: Quiet, transition 1
@@ -355,37 +363,39 @@ pub const TRANSFER_RECEIVING_TABLES: ::sce_rust_runtime::DocumentTables<'static>
             // 27: Lingering, transition 1
             TransitionRow::new(Some(StateId(8)), Target::NONE, false, true),
             // 28: Lingering, transition 2
-            TransitionRow::new(Some(StateId(8)), Target::NONE, false, true),
-            // 29: Lingering, transition 3
             TransitionRow::new(Some(StateId(8)), Target::state(StateId(0)), false, false),
+            // 29: Returned, transition 0
+            TransitionRow::new(Some(StateId(9)), Target::NONE, false, true),
             // 30: Failed, transition 0
-            TransitionRow::new(Some(StateId(9)), Target::NONE, false, true),
+            TransitionRow::new(Some(StateId(11)), Target::NONE, false, true),
             // 31: Failed, transition 1
-            TransitionRow::new(Some(StateId(9)), Target::NONE, false, true),
+            TransitionRow::new(Some(StateId(11)), Target::NONE, false, true),
             // 32: Failed, transition 2
-            TransitionRow::new(Some(StateId(9)), Target::state(StateId(0)), false, false),
+            TransitionRow::new(Some(StateId(11)), Target::state(StateId(10)), false, false),
             // 33: Held, initial
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(4)), false, false),
             // 34: Judging, initial
             TransitionRow::new(Some(StateId(5)), Target::state(StateId(6)), false, false),
-            // 35: the document's initial transition
+            // 35: Lingering, initial
+            TransitionRow::new(Some(StateId(8)), Target::state(StateId(9)), false, false),
+            // 36: the document's initial transition
             TransitionRow::new(None, Target::state(StateId(0)), false, false),
         ],
         targets: &[],
-        initial: TransitionId(35),
+        initial: TransitionId(36),
         default_state: ::sce_rust_runtime::StateId(TransferReceivingState::Free as u16),
         null_event: ::sce_rust_runtime::EventId(19),
         error_events: &[],
         walk: &::sce_rust_runtime::ROW_WALK,
-        entry_rows: &[EntryRow::at(0), EntryRow::at(2), EntryRow::at(0), EntryRow::at(4), EntryRow::at(4), EntryRow::NONE, EntryRow::at(4), EntryRow::NONE, EntryRow::at(0), EntryRow::at(6), EntryRow::at(9), EntryRow::at(13), EntryRow::at(13), EntryRow::at(13), EntryRow::at(13), EntryRow::at(13), EntryRow::NONE, EntryRow::NONE, EntryRow::NONE, EntryRow::at(15), EntryRow::at(13), EntryRow::at(13), EntryRow::at(17), EntryRow::at(19), EntryRow::NONE, EntryRow::at(19), EntryRow::NONE, EntryRow::NONE, EntryRow::NONE, EntryRow::at(4), EntryRow::NONE, EntryRow::NONE, EntryRow::at(4), EntryRow::NONE, EntryRow::NONE, EntryRow::at(4)],
-        entry_paths: &[EntryStep::count(1), EntryStep::new(StateId(2), false), EntryStep::count(1), EntryStep::new(StateId(1), false), EntryStep::count(1), EntryStep::new(StateId(0), false), EntryStep::count(2), EntryStep::new(StateId(3), true), EntryStep::new(StateId(4), false), EntryStep::count(3), EntryStep::new(StateId(3), false), EntryStep::new(StateId(5), true), EntryStep::new(StateId(6), false), EntryStep::count(1), EntryStep::new(StateId(9), false), EntryStep::count(1), EntryStep::new(StateId(8), false), EntryStep::count(1), EntryStep::new(StateId(7), false), EntryStep::count(1), EntryStep::new(StateId(4), false)],
+        entry_rows: &[EntryRow::at(0), EntryRow::at(2), EntryRow::at(0), EntryRow::at(4), EntryRow::at(4), EntryRow::NONE, EntryRow::at(4), EntryRow::NONE, EntryRow::at(0), EntryRow::at(6), EntryRow::at(9), EntryRow::at(13), EntryRow::at(13), EntryRow::at(13), EntryRow::at(13), EntryRow::at(13), EntryRow::NONE, EntryRow::NONE, EntryRow::NONE, EntryRow::at(15), EntryRow::at(13), EntryRow::at(13), EntryRow::at(18), EntryRow::at(20), EntryRow::NONE, EntryRow::at(20), EntryRow::NONE, EntryRow::NONE, EntryRow::at(4), EntryRow::NONE, EntryRow::NONE, EntryRow::NONE, EntryRow::at(22), EntryRow::NONE, EntryRow::NONE, EntryRow::NONE, EntryRow::at(4)],
+        entry_paths: &[EntryStep::count(1), EntryStep::new(StateId(2), false), EntryStep::count(1), EntryStep::new(StateId(1), false), EntryStep::count(1), EntryStep::new(StateId(0), false), EntryStep::count(2), EntryStep::new(StateId(3), true), EntryStep::new(StateId(4), false), EntryStep::count(3), EntryStep::new(StateId(3), false), EntryStep::new(StateId(5), true), EntryStep::new(StateId(6), false), EntryStep::count(1), EntryStep::new(StateId(11), false), EntryStep::count(2), EntryStep::new(StateId(8), true), EntryStep::new(StateId(9), false), EntryStep::count(1), EntryStep::new(StateId(7), false), EntryStep::count(1), EntryStep::new(StateId(4), false), EntryStep::count(2), EntryStep::new(StateId(8), false), EntryStep::new(StateId(10), false)],
         history: None,
         parallel: None,
         selection: None,
         candidates: Some(CandidateRows {
-            first_cell: &[0, 2, 7, 16, 16, 20, 20, 26, 32, 36, 39],
-            cells: &[CandidateCell::new(EventId(11), 0), CandidateCell::new(EventId(14), 2), CandidateCell::new(EventId(0), 4), CandidateCell::new(EventId(12), 6), CandidateCell::new(EventId(13), 8), CandidateCell::new(EventId(14), 10), CandidateCell::new(EventId(18), 12), CandidateCell::new(EventId(1), 14), CandidateCell::new(EventId(4), 16), CandidateCell::new(EventId(6), 18), CandidateCell::new(EventId(10), 20), CandidateCell::new(EventId(13), 22), CandidateCell::new(EventId(15), 24), CandidateCell::new(EventId(16), 26), CandidateCell::new(EventId(17), 28), CandidateCell::new(EventId(18), 30), CandidateCell::new(EventId(1), 32), CandidateCell::new(EventId(9), 34), CandidateCell::new(EventId(13), 36), CandidateCell::new(EventId(18), 38), CandidateCell::new(EventId(1), 40), CandidateCell::new(EventId(3), 43), CandidateCell::new(EventId(7), 45), CandidateCell::new(EventId(8), 47), CandidateCell::new(EventId(13), 36), CandidateCell::new(EventId(18), 38), CandidateCell::new(EventId(1), 49), CandidateCell::new(EventId(3), 43), CandidateCell::new(EventId(7), 52), CandidateCell::new(EventId(8), 47), CandidateCell::new(EventId(13), 36), CandidateCell::new(EventId(18), 38), CandidateCell::new(EventId(1), 54), CandidateCell::new(EventId(5), 56), CandidateCell::new(EventId(13), 58), CandidateCell::new(EventId(18), 60), CandidateCell::new(EventId(1), 62), CandidateCell::new(EventId(2), 64), CandidateCell::new(EventId(18), 66)],
-            candidates: &[Candidate::count(1), Candidate::new(TransitionId(1)), Candidate::count(1), Candidate::new(TransitionId(0)), Candidate::count(1), Candidate::new(TransitionId(4)), Candidate::count(1), Candidate::new(TransitionId(3)), Candidate::count(1), Candidate::new(TransitionId(5)), Candidate::count(1), Candidate::new(TransitionId(2)), Candidate::count(1), Candidate::new(TransitionId(6)), Candidate::count(1), Candidate::new(TransitionId(12)), Candidate::count(1), Candidate::new(TransitionId(14)), Candidate::count(1), Candidate::new(TransitionId(10)), Candidate::count(1), Candidate::new(TransitionId(9)), Candidate::count(1), Candidate::new(TransitionId(7)), Candidate::count(1), Candidate::new(TransitionId(8)), Candidate::count(1), Candidate::new(TransitionId(11)), Candidate::count(1), Candidate::new(TransitionId(15)), Candidate::count(1), Candidate::new(TransitionId(13)), Candidate::count(1), Candidate::new(TransitionId(17)), Candidate::count(1), Candidate::new(TransitionId(19)), Candidate::count(1), Candidate::new(TransitionId(16)), Candidate::count(1), Candidate::new(TransitionId(18)), Candidate::count(2), Candidate::new(TransitionId(22)), Candidate::new(TransitionId(17)), Candidate::count(1), Candidate::new(TransitionId(21)), Candidate::count(1), Candidate::new(TransitionId(23)), Candidate::count(1), Candidate::new(TransitionId(20)), Candidate::count(2), Candidate::new(TransitionId(24)), Candidate::new(TransitionId(17)), Candidate::count(1), Candidate::new(TransitionId(25)), Candidate::count(1), Candidate::new(TransitionId(27)), Candidate::count(1), Candidate::new(TransitionId(29)), Candidate::count(1), Candidate::new(TransitionId(26)), Candidate::count(1), Candidate::new(TransitionId(28)), Candidate::count(1), Candidate::new(TransitionId(30)), Candidate::count(1), Candidate::new(TransitionId(32)), Candidate::count(1), Candidate::new(TransitionId(31))],
+            first_cell: &[0, 2, 7, 16, 16, 20, 20, 26, 32, 32, 36, 39, 42],
+            cells: &[CandidateCell::new(EventId(11), 0), CandidateCell::new(EventId(14), 2), CandidateCell::new(EventId(0), 4), CandidateCell::new(EventId(12), 6), CandidateCell::new(EventId(13), 8), CandidateCell::new(EventId(14), 10), CandidateCell::new(EventId(18), 12), CandidateCell::new(EventId(1), 14), CandidateCell::new(EventId(4), 16), CandidateCell::new(EventId(6), 18), CandidateCell::new(EventId(10), 20), CandidateCell::new(EventId(13), 22), CandidateCell::new(EventId(15), 24), CandidateCell::new(EventId(16), 26), CandidateCell::new(EventId(17), 28), CandidateCell::new(EventId(18), 30), CandidateCell::new(EventId(1), 32), CandidateCell::new(EventId(9), 34), CandidateCell::new(EventId(13), 36), CandidateCell::new(EventId(18), 38), CandidateCell::new(EventId(1), 40), CandidateCell::new(EventId(3), 43), CandidateCell::new(EventId(7), 45), CandidateCell::new(EventId(8), 47), CandidateCell::new(EventId(13), 36), CandidateCell::new(EventId(18), 38), CandidateCell::new(EventId(1), 49), CandidateCell::new(EventId(3), 43), CandidateCell::new(EventId(7), 52), CandidateCell::new(EventId(8), 47), CandidateCell::new(EventId(13), 36), CandidateCell::new(EventId(18), 38), CandidateCell::new(EventId(1), 54), CandidateCell::new(EventId(5), 56), CandidateCell::new(EventId(13), 58), CandidateCell::new(EventId(18), 60), CandidateCell::new(EventId(1), 54), CandidateCell::new(EventId(5), 56), CandidateCell::new(EventId(18), 60), CandidateCell::new(EventId(1), 62), CandidateCell::new(EventId(2), 64), CandidateCell::new(EventId(18), 66)],
+            candidates: &[Candidate::count(1), Candidate::new(TransitionId(1)), Candidate::count(1), Candidate::new(TransitionId(0)), Candidate::count(1), Candidate::new(TransitionId(4)), Candidate::count(1), Candidate::new(TransitionId(3)), Candidate::count(1), Candidate::new(TransitionId(5)), Candidate::count(1), Candidate::new(TransitionId(2)), Candidate::count(1), Candidate::new(TransitionId(6)), Candidate::count(1), Candidate::new(TransitionId(12)), Candidate::count(1), Candidate::new(TransitionId(14)), Candidate::count(1), Candidate::new(TransitionId(10)), Candidate::count(1), Candidate::new(TransitionId(9)), Candidate::count(1), Candidate::new(TransitionId(7)), Candidate::count(1), Candidate::new(TransitionId(8)), Candidate::count(1), Candidate::new(TransitionId(11)), Candidate::count(1), Candidate::new(TransitionId(15)), Candidate::count(1), Candidate::new(TransitionId(13)), Candidate::count(1), Candidate::new(TransitionId(17)), Candidate::count(1), Candidate::new(TransitionId(19)), Candidate::count(1), Candidate::new(TransitionId(16)), Candidate::count(1), Candidate::new(TransitionId(18)), Candidate::count(2), Candidate::new(TransitionId(22)), Candidate::new(TransitionId(17)), Candidate::count(1), Candidate::new(TransitionId(21)), Candidate::count(1), Candidate::new(TransitionId(23)), Candidate::count(1), Candidate::new(TransitionId(20)), Candidate::count(2), Candidate::new(TransitionId(24)), Candidate::new(TransitionId(17)), Candidate::count(1), Candidate::new(TransitionId(25)), Candidate::count(1), Candidate::new(TransitionId(26)), Candidate::count(1), Candidate::new(TransitionId(28)), Candidate::count(1), Candidate::new(TransitionId(29)), Candidate::count(1), Candidate::new(TransitionId(27)), Candidate::count(1), Candidate::new(TransitionId(30)), Candidate::count(1), Candidate::new(TransitionId(32)), Candidate::count(1), Candidate::new(TransitionId(31))],
         }),
     }
 };
@@ -736,6 +746,8 @@ impl<A: TransferReceivingActions + 'static> StatePolicy for TransferReceivingPol
         TransferReceivingState::Quiet,
         TransferReceivingState::EndAsked,
         TransferReceivingState::Lingering,
+        TransferReceivingState::Returned,
+        TransferReceivingState::Lost,
         TransferReceivingState::Failed,
     ];
     const HISTORIES: &'static [Self::History] = &[];
@@ -791,7 +803,9 @@ impl<A: TransferReceivingActions + 'static> StatePolicy for TransferReceivingPol
             6 => TransferReceivingState::Quiet,
             7 => TransferReceivingState::EndAsked,
             8 => TransferReceivingState::Lingering,
-            9 => TransferReceivingState::Failed,
+            9 => TransferReceivingState::Returned,
+            10 => TransferReceivingState::Lost,
+            11 => TransferReceivingState::Failed,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -831,7 +845,7 @@ impl<A: TransferReceivingActions + 'static> StatePolicy for TransferReceivingPol
     // W3C SCXML 3.4: what this document's state tree bounds, read by the
     // generator and written here so every buffer of the runtime's microstep is
     // this document's size and no larger, in both profiles. Every set of states
-    // the runtime keeps is a bit vector of this document's 10 state(s); a
+    // the runtime keeps is a bit vector of this document's 12 state(s); a
     // configuration holds 3 state(s) at most, the capacity of the
     // `Configuration` a host reads; a selection enables 1 transition(s) at most, one from each atomic state
     // of one configuration; a microstep owes 0 history default(s) at most;
@@ -846,7 +860,7 @@ impl<A: TransferReceivingActions + 'static> StatePolicy for TransferReceivingPol
     // of its tables, which builds no set of states and walks no stack, so the
     // workspace holds the enabled set alone.
     type Workspace = ::sce_rust_runtime::Workspace<0, 1, 0, 0>;
-    type RunStore = ::sce_rust_runtime::RunStore<{ ::sce_rust_runtime::state_words(10) }, { ::sce_rust_runtime::record_words(10, 0) }, 0>;
+    type RunStore = ::sce_rust_runtime::RunStore<{ ::sce_rust_runtime::state_words(12) }, { ::sce_rust_runtime::record_words(12, 0) }, 0>;
     type Configuration = TransferReceivingConfiguration;
     // docs/adr/0096: what refuses this machine's start. One with a script
     // engine is refused when its script session cannot be established; one
@@ -941,8 +955,10 @@ impl<A: TransferReceivingActions + 'static> StatePolicy for TransferReceivingPol
             TransferReceivingState::Judging => "Judging",
             TransferReceivingState::Kept => "Kept",
             TransferReceivingState::Lingering => "Lingering",
+            TransferReceivingState::Lost => "Lost",
             TransferReceivingState::Quiet => "Quiet",
             TransferReceivingState::Receiving => "Receiving",
+            TransferReceivingState::Returned => "Returned",
         }
     }
 
@@ -959,8 +975,10 @@ impl<A: TransferReceivingActions + 'static> StatePolicy for TransferReceivingPol
             "Judging" => Some(TransferReceivingState::Judging),
             "Kept" => Some(TransferReceivingState::Kept),
             "Lingering" => Some(TransferReceivingState::Lingering),
+            "Lost" => Some(TransferReceivingState::Lost),
             "Quiet" => Some(TransferReceivingState::Quiet),
             "Receiving" => Some(TransferReceivingState::Receiving),
+            "Returned" => Some(TransferReceivingState::Returned),
             _ => None,
         }
     }
@@ -979,8 +997,8 @@ impl<A: TransferReceivingActions + 'static> StatePolicy for TransferReceivingPol
 
 
     // W3C SCXML 3.7: Execute <onentry> actions for a state
-    #[doc = "SCE-MAP: transfer_receiving.scxml:85 :: _machine"]
-// SCE-MAP: transfer_receiving.scxml:85 :: _machine
+    #[doc = "SCE-MAP: transfer_receiving.scxml:89 :: _machine"]
+// SCE-MAP: transfer_receiving.scxml:89 :: _machine
     fn execute_entry_actions(&mut self, state: ::sce_rust_runtime::StateId, sce_event_data: Self::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
         match state {
             TransferReceivingState::ID_Deciding => self.sce_on_entry_Deciding(sce_event_data, engine, is_default_entry),
@@ -1000,8 +1018,8 @@ impl<A: TransferReceivingActions + 'static> StatePolicy for TransferReceivingPol
     // recorded runs nothing.
 
     // W3C SCXML 3.8: Execute <onexit> actions for a state
-    #[doc = "SCE-MAP: transfer_receiving.scxml:85 :: _machine"]
-// SCE-MAP: transfer_receiving.scxml:85 :: _machine
+    #[doc = "SCE-MAP: transfer_receiving.scxml:89 :: _machine"]
+// SCE-MAP: transfer_receiving.scxml:89 :: _machine
     fn execute_exit_actions(
         &mut self,
         state: ::sce_rust_runtime::StateId,
@@ -1021,8 +1039,8 @@ impl<A: TransferReceivingActions + 'static> StatePolicy for TransferReceivingPol
     // W3C SCXML 3.13: a transition's executable content, run by the engine
     // between the microstep's exits and its entries. `transition` is a
     // written transition's row, one whose row says it has content.
-    #[doc = "SCE-MAP: transfer_receiving.scxml:85 :: _machine"]
-// SCE-MAP: transfer_receiving.scxml:85 :: _machine
+    #[doc = "SCE-MAP: transfer_receiving.scxml:89 :: _machine"]
+// SCE-MAP: transfer_receiving.scxml:89 :: _machine
     fn execute_transition_content(
         &mut self,
         transition: ::sce_rust_runtime::TransitionId,
@@ -1060,8 +1078,6 @@ impl<A: TransferReceivingActions + 'static> StatePolicy for TransferReceivingPol
             26 => self.sce_transition_content_26(sce_event_data, engine),
             // Lingering, transition 1
             27 => self.sce_transition_content_27(sce_event_data, engine),
-            // Lingering, transition 2
-            28 => self.sce_transition_content_28(sce_event_data, engine),
             // Receiving, transition 0
             7 => self.sce_transition_content_7(sce_event_data, engine),
             // Receiving, transition 4
@@ -1074,6 +1090,8 @@ impl<A: TransferReceivingActions + 'static> StatePolicy for TransferReceivingPol
             14 => self.sce_transition_content_14(sce_event_data, engine),
             // Receiving, transition 8
             15 => self.sce_transition_content_15(sce_event_data, engine),
+            // Returned, transition 0
+            29 => self.sce_transition_content_29(sce_event_data, engine),
             _ => {}
         }
     }
@@ -1096,7 +1114,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // W3C SCXML 3.7: what entering `Deciding` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_Deciding(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
-                // SCE-MAP: transfer_receiving.scxml:104 :: Deciding :: _state_body
+                // SCE-MAP: transfer_receiving.scxml:108 :: Deciding :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -1114,7 +1132,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // W3C SCXML 3.7: what entering `Failed` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_Failed(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
-                // SCE-MAP: transfer_receiving.scxml:222 :: Failed :: _state_body
+                // SCE-MAP: transfer_receiving.scxml:236 :: Failed :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -1128,7 +1146,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // W3C SCXML 3.7: what entering `Held` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_Held(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
-                // SCE-MAP: transfer_receiving.scxml:158 :: Held :: _state_body
+                // SCE-MAP: transfer_receiving.scxml:162 :: Held :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -1142,7 +1160,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // W3C SCXML 3.7: what entering `Judging` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_Judging(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
-                // SCE-MAP: transfer_receiving.scxml:180 :: Judging :: _state_body
+                // SCE-MAP: transfer_receiving.scxml:184 :: Judging :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -1156,7 +1174,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // W3C SCXML 3.7: what entering `Lingering` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_Lingering(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
-                // SCE-MAP: transfer_receiving.scxml:206 :: Lingering :: _state_body
+                // SCE-MAP: transfer_receiving.scxml:213 :: Lingering :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -1170,7 +1188,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // W3C SCXML 3.7: what entering `Receiving` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_Receiving(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
-                // SCE-MAP: transfer_receiving.scxml:125 :: Receiving :: _state_body
+                // SCE-MAP: transfer_receiving.scxml:129 :: Receiving :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -1187,7 +1205,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_2(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_receiving.scxml:109 :: Deciding :: _transition_0
+                // SCE-MAP: transfer_receiving.scxml:113 :: Deciding :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1202,7 +1220,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_3(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_receiving.scxml:112 :: Deciding :: _transition_1
+                // SCE-MAP: transfer_receiving.scxml:116 :: Deciding :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1217,7 +1235,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_4(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_receiving.scxml:116 :: Deciding :: _transition_2
+                // SCE-MAP: transfer_receiving.scxml:120 :: Deciding :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1232,7 +1250,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_6(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_receiving.scxml:120 :: Deciding :: _transition_4
+                // SCE-MAP: transfer_receiving.scxml:124 :: Deciding :: _transition_4
                 // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1247,7 +1265,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_25(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_receiving.scxml:199 :: EndAsked :: _transition_1
+                // SCE-MAP: transfer_receiving.scxml:203 :: EndAsked :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1262,7 +1280,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_30(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_receiving.scxml:226 :: Failed :: _transition_0
+                // SCE-MAP: transfer_receiving.scxml:240 :: Failed :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1277,7 +1295,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_31(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_receiving.scxml:229 :: Failed :: _transition_1
+                // SCE-MAP: transfer_receiving.scxml:243 :: Failed :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1292,7 +1310,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_0(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_receiving.scxml:96 :: Free :: _transition_0
+                // SCE-MAP: transfer_receiving.scxml:100 :: Free :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1307,7 +1325,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_16(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_receiving.scxml:162 :: Held :: _transition_0
+                // SCE-MAP: transfer_receiving.scxml:166 :: Held :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1322,7 +1340,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_17(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_receiving.scxml:165 :: Held :: _transition_1
+                // SCE-MAP: transfer_receiving.scxml:169 :: Held :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1337,7 +1355,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_18(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_receiving.scxml:168 :: Held :: _transition_2
+                // SCE-MAP: transfer_receiving.scxml:172 :: Held :: _transition_2
                 // W3C SCXML 3.13: Transition 2 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1352,7 +1370,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_20(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_receiving.scxml:184 :: Judging :: _transition_0
+                // SCE-MAP: transfer_receiving.scxml:188 :: Judging :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1367,7 +1385,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_21(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_receiving.scxml:187 :: Judging :: _transition_1
+                // SCE-MAP: transfer_receiving.scxml:191 :: Judging :: _transition_1
                 // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1382,23 +1400,8 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_26(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_receiving.scxml:210 :: Lingering :: _transition_0
+                // SCE-MAP: transfer_receiving.scxml:217 :: Lingering :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
-                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
-                'action_block: {
-
-            // W3C SCXML G.7: <sce:action name="answer_offer">
-            self.actions.answer_offer();
-
-                }
-    }
-
-    // Lingering, transition 1: its content, a
-    // function of its own (docs/adr/0175, D8).
-    #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_27(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_receiving.scxml:213 :: Lingering :: _transition_1
-                // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -1408,12 +1411,12 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
                 }
     }
 
-    // Lingering, transition 2: its content, a
+    // Lingering, transition 1: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_28(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_receiving.scxml:216 :: Lingering :: _transition_2
-                // W3C SCXML 3.13: Transition 2 actions
+    fn sce_transition_content_27(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: transfer_receiving.scxml:220 :: Lingering :: _transition_1
+                // W3C SCXML 3.13: Transition 1 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -1427,7 +1430,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_7(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_receiving.scxml:130 :: Receiving :: _transition_0
+                // SCE-MAP: transfer_receiving.scxml:134 :: Receiving :: _transition_0
                 // W3C SCXML 3.13: Transition 0 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1442,7 +1445,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_11(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_receiving.scxml:137 :: Receiving :: _transition_4
+                // SCE-MAP: transfer_receiving.scxml:141 :: Receiving :: _transition_4
                 // W3C SCXML 3.13: Transition 4 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1457,7 +1460,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_12(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_receiving.scxml:141 :: Receiving :: _transition_5
+                // SCE-MAP: transfer_receiving.scxml:145 :: Receiving :: _transition_5
                 // W3C SCXML 3.13: Transition 5 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1472,7 +1475,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_13(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_receiving.scxml:144 :: Receiving :: _transition_6
+                // SCE-MAP: transfer_receiving.scxml:148 :: Receiving :: _transition_6
                 // W3C SCXML 3.13: Transition 6 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1487,7 +1490,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_14(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_receiving.scxml:147 :: Receiving :: _transition_7
+                // SCE-MAP: transfer_receiving.scxml:151 :: Receiving :: _transition_7
                 // W3C SCXML 3.13: Transition 7 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
@@ -1502,13 +1505,28 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_15(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_receiving.scxml:150 :: Receiving :: _transition_8
+                // SCE-MAP: transfer_receiving.scxml:154 :: Receiving :: _transition_8
                 // W3C SCXML 3.13: Transition 8 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
             // W3C SCXML G.7: <sce:action name="send_abort">
             self.actions.send_abort();
+
+                }
+    }
+
+    // Returned, transition 0: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_29(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: transfer_receiving.scxml:226 :: Returned :: _transition_0
+                // W3C SCXML 3.13: Transition 0 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="answer_offer">
+            self.actions.answer_offer();
 
                 }
     }
@@ -1588,7 +1606,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
         }
     }
 
-    fn sce_enter_9(&mut self) {
+    fn sce_enter_11(&mut self) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="tell_program">
@@ -1753,8 +1771,8 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     fn sce_content_26(&mut self) {
         'action_block: {
 
-            // W3C SCXML G.7: <sce:action name="answer_offer">
-            self.actions.answer_offer();
+            // W3C SCXML G.7: <sce:action name="answer_end">
+            self.actions.answer_end();
 
         }
     }
@@ -1762,17 +1780,17 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingPolicy<A> {
     fn sce_content_27(&mut self) {
         'action_block: {
 
-            // W3C SCXML G.7: <sce:action name="answer_end">
-            self.actions.answer_end();
+            // W3C SCXML G.7: <sce:action name="answer_abort">
+            self.actions.answer_abort();
 
         }
     }
 
-    fn sce_content_28(&mut self) {
+    fn sce_content_29(&mut self) {
         'action_block: {
 
-            // W3C SCXML G.7: <sce:action name="answer_abort">
-            self.actions.answer_abort();
+            // W3C SCXML G.7: <sce:action name="answer_offer">
+            self.actions.answer_offer();
 
         }
     }
@@ -2090,25 +2108,43 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingCompiled<A> {
                 }
                 _ => {}
             },
-            TransferReceivingState::Lingering => match event {
+            TransferReceivingState::Returned => match event {
                 TransferReceivingEvent::EndAsked => {
-                    self.run.observe(TransferReceivingState::Lingering, 1);
+                    self.run.observe(TransferReceivingState::Lingering, 0);
                     self.sce_effect_29();
                     return;
                 }
                 TransferReceivingEvent::LingerOver => {
-                    self.run.observe(TransferReceivingState::Lingering, 3);
+                    self.run.observe(TransferReceivingState::Lingering, 2);
                     self.sce_effect_30();
                     return;
                 }
                 TransferReceivingEvent::OfferRepeated => {
-                    self.run.observe(TransferReceivingState::Lingering, 0);
+                    self.run.observe(TransferReceivingState::Returned, 0);
                     self.sce_effect_31();
                     return;
                 }
                 TransferReceivingEvent::SenderAborted => {
-                    self.run.observe(TransferReceivingState::Lingering, 2);
+                    self.run.observe(TransferReceivingState::Lingering, 1);
                     self.sce_effect_32();
+                    return;
+                }
+                _ => {}
+            },
+            TransferReceivingState::Lost => match event {
+                TransferReceivingEvent::EndAsked => {
+                    self.run.observe(TransferReceivingState::Lingering, 0);
+                    self.sce_effect_33();
+                    return;
+                }
+                TransferReceivingEvent::LingerOver => {
+                    self.run.observe(TransferReceivingState::Lingering, 2);
+                    self.sce_effect_30();
+                    return;
+                }
+                TransferReceivingEvent::SenderAborted => {
+                    self.run.observe(TransferReceivingState::Lingering, 1);
+                    self.sce_effect_34();
                     return;
                 }
                 _ => {}
@@ -2116,17 +2152,17 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingCompiled<A> {
             TransferReceivingState::Failed => match event {
                 TransferReceivingEvent::EndAsked => {
                     self.run.observe(TransferReceivingState::Failed, 0);
-                    self.sce_effect_33();
+                    self.sce_effect_35();
                     return;
                 }
                 TransferReceivingEvent::FailureTold => {
                     self.run.observe(TransferReceivingState::Failed, 2);
-                    self.sce_effect_30();
+                    self.sce_effect_36();
                     return;
                 }
                 TransferReceivingEvent::SenderAborted => {
                     self.run.observe(TransferReceivingState::Failed, 1);
-                    self.sce_effect_34();
+                    self.sce_effect_37();
                     return;
                 }
                 _ => {}
@@ -2241,7 +2277,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingCompiled<A> {
 
     fn sce_effect_17(&mut self) {
         self.sce_entries_5();
-        self.run.enter(TransferReceivingState::Lingering);
+        self.run.enter(TransferReceivingState::Returned);
     }
 
     fn sce_effect_18(&mut self) {
@@ -2300,8 +2336,8 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingCompiled<A> {
     }
 
     fn sce_effect_29(&mut self) {
-        self.policy.sce_content_27();
-        self.run.enter(TransferReceivingState::Lingering);
+        self.policy.sce_content_26();
+        self.run.enter(TransferReceivingState::Returned);
     }
 
     fn sce_effect_30(&mut self) {
@@ -2309,21 +2345,36 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingCompiled<A> {
     }
 
     fn sce_effect_31(&mut self) {
-        self.policy.sce_content_26();
-        self.run.enter(TransferReceivingState::Lingering);
+        self.policy.sce_content_29();
+        self.run.enter(TransferReceivingState::Returned);
     }
 
     fn sce_effect_32(&mut self) {
-        self.policy.sce_content_28();
-        self.run.enter(TransferReceivingState::Lingering);
+        self.policy.sce_content_27();
+        self.run.enter(TransferReceivingState::Returned);
     }
 
     fn sce_effect_33(&mut self) {
+        self.policy.sce_content_26();
+        self.run.enter(TransferReceivingState::Lost);
+    }
+
+    fn sce_effect_34(&mut self) {
+        self.policy.sce_content_27();
+        self.run.enter(TransferReceivingState::Lost);
+    }
+
+    fn sce_effect_35(&mut self) {
         self.policy.sce_content_30();
         self.run.enter(TransferReceivingState::Failed);
     }
 
-    fn sce_effect_34(&mut self) {
+    fn sce_effect_36(&mut self) {
+        self.sce_entries_5();
+        self.run.enter(TransferReceivingState::Lost);
+    }
+
+    fn sce_effect_37(&mut self) {
         self.policy.sce_content_31();
         self.run.enter(TransferReceivingState::Failed);
     }
@@ -2337,7 +2388,7 @@ impl<A: TransferReceivingActions + 'static> TransferReceivingCompiled<A> {
     }
 
     fn sce_entries_2(&mut self) {
-        self.policy.sce_enter_9();
+        self.policy.sce_enter_11();
     }
 
     fn sce_entries_3(&mut self) {

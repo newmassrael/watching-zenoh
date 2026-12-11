@@ -91,8 +91,8 @@ typedef uint8_t zext_transfer_end_t;
  * revision @abi-revision(transfer-endpoint-stall) */
 #define ZEXT_TRANSFER_END_STALLED ((zext_transfer_end_t)8)
 
-/* What a receiver answered an offer, by the protocol's word for it
- * (zext_transfer_endpoint_event_t's answer). Since revision
+/* What a receiver answered an offer, or the end of a transfer, by the
+ * protocol's word for it (zext_transfer_endpoint_event_t's answer). Since revision
  * @abi-revision(transfer-endpoint-answers). */
 typedef uint8_t zext_transfer_answer_t;
 /* it answered none, or none the protocol names */
@@ -109,6 +109,10 @@ typedef uint8_t zext_transfer_answer_t;
 #define ZEXT_TRANSFER_ANSWER_INVALID_SIZE ((zext_transfer_answer_t)5)
 /* "invalid_parameter": the offer broke the protocol */
 #define ZEXT_TRANSFER_ANSWER_INVALID_PARAMETER ((zext_transfer_answer_t)6)
+/* "not_held": asked the end of a transfer, it does not hold the message
+ * whole; an answer to an end, never to an offer. Since revision
+ * @abi-revision(transfer-endpoint-not-held) */
+#define ZEXT_TRANSFER_ANSWER_NOT_HELD ((zext_transfer_answer_t)7)
 
 /* What ended a message being received before it was whole. */
 typedef uint8_t zext_transfer_failure_t;
@@ -222,8 +226,8 @@ typedef struct zext_transfer_endpoint_shape_t {
   size_t place_bytes; /* the longest message received, in bytes */
 } zext_transfer_endpoint_shape_t;
 
-/* How an endpoint conducts its transfers: 88 bytes on every target, with no
- * padding. A time is in milliseconds. */
+/* How an endpoint conducts its transfers: 104 bytes on every target, with
+ * no padding. A time is in milliseconds. */
 typedef struct zext_transfer_endpoint_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -243,11 +247,20 @@ typedef struct zext_transfer_endpoint_options_t {
   uint32_t retry_min_ms; /* the least time before it is asked again */
   uint32_t retry_max_ms; /* the most time before it is asked again */
   uint32_t end_ms;       /* how long a word on the end is awaited */
-  uint32_t ends;         /* how often it is asked for in all */
-  uint32_t lease_ms;     /* how long a transfer received may be silent where
-                            its sender states no time; 0 for ever */
-  uint32_t linger_ms;    /* how long a place still names the transfer of a
-                            message given back */
+  uint32_t ends;         /* how often it is asked for in all; end_ms times
+                            ends past a lease_ms not 0 is refused, so a
+                            sender asks no longer than a receiver
+                            remembers */
+  uint32_t lease_ms;     /* how long a transfer may be silent where its
+                            sender states no time; 0 for ever. A message
+                            of the transfer is taken to arrive within it,
+                            or never */
+  uint32_t linger_ms;    /* how long a place still names a transfer that
+                            is over, at least: it does for twice the
+                            transfer's lease since the last message of it
+                            heard where that is longer, and one that
+                            remembers a message not held is not given to
+                            another transfer before then */
   uint32_t put_bytes;    /* the most bytes of one sample it puts; 0 the
                             default, 1400. Since revision
                             @abi-revision(transfer-endpoint-put-bytes) */
@@ -275,6 +288,19 @@ typedef struct zext_transfer_endpoint_options_t {
                             is given up and its sender told the reason
                             lease; 0 the default, 500. Since revision
                             @abi-revision(transfer-endpoint-judges) */
+  uint32_t continues;    /* nonzero: first goes on from the ids an endpoint
+                            this node had before sent under, and it sends
+                            at once; 0 it puts nothing of what it sends,
+                            and takes nothing it hears for an answer to
+                            it, for three times lease_ms since it is
+                            first told the time (by
+                            zext_transfer_endpoint_poll or another call
+                            that says it), by when every word on the
+                            former endpoint's transfers has come or
+                            never will. Since revision
+                            @abi-revision(transfer-endpoint-continues) */
+  uint32_t reserved;     /* zero. Since revision
+                            @abi-revision(transfer-endpoint-continues) */
 } zext_transfer_endpoint_options_t;
 
 /* One receiver of a message sent: 24 bytes on every target. An element of
@@ -392,8 +418,10 @@ ZEXT_API void ZEXT_CALL zext_transfer_endpoint_options_default(
  * size refuses, or a storage shorter than it says; ZEXT_ERR_UNSUPPORTED for
  * a reserved byte of the options set; ZEXT_ERR_CONFIG_INVALID_VALUE (-89)
  * for a protocol refused, one with no piece, a piece_bytes longer than a
- * piece can be or other than the size the protocol states, or a put_bytes
- * shorter than a message of the protocol, refusal saying why. */
+ * piece can be or other than the size the protocol states, a put_bytes
+ * shorter than a message of the protocol, an end_ms times ends past a
+ * lease_ms not 0, or a decide_ms or judge_ms the program judges by past it,
+ * refusal saying why. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_new_in(
     zext_owned_transfer_endpoint_t *this_, uint8_t *storage, size_t len,
     const zext_transfer_endpoint_shape_t *shape, const char *protocol_json,
@@ -523,7 +551,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_next_event(
  * ZEXT_TRANSFER_ANSWER_NO_ROOM and unread otherwise, and the place is free
  * again. An endpoint bound to a session acts at its binding's time, now_ms
  * unread. Z_OK; ZEXT_ERR_NULL for a NULL or dropped endpoint; Z_EINVAL for
- * ZEXT_TRANSFER_ANSWER_NONE or a value no ZEXT_TRANSFER_ANSWER_* is;
+ * ZEXT_TRANSFER_ANSWER_NONE, ZEXT_TRANSFER_ANSWER_NOT_HELD (an answer to an
+ * end) or a value no ZEXT_TRANSFER_ANSWER_* is;
  * ZEXT_ERR_NOT_FOUND for a place no transfer awaits the program's word in
  * (none is offered there, the program has said, or its time is over). Since
  * revision @abi-revision(transfer-endpoint-decides). */

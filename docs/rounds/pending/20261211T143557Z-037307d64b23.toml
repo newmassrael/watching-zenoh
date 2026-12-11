@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The transfer endpoint and its chart close four faults the model checker found: a late piece or offer reopening a lost transfer, an end answered for a held message offered again, and a slot handed on while its former transfer can still be offered (kept for a lease, as TCP TIME-WAIT); the model and its seven configurations are recorded.
+'''
+changes = '''
+- feat(app-frame): Answer a refused offer with the result of its cause.
+- test(capi-pico): Compile zext.h whole in the transfer-endpoint leg.
+- feat(session-core): Hold a transfer offered while the program judges it.
+- chore(codegen): Regenerate the receiving chart with its deciding state.
+- feat(app-frame): Let the program judge a transfer offered.
+- build(abi): Read reserved bytes given names as an addition.
+- test(capi-pico): Keep the whole-header compile apart as host-layer.
+- feat(session-core): Hold a message whole while the program judges it.
+- chore(codegen): Regenerate the receiving chart with its judging state.
+- feat(app-frame): Let the program judge a message received whole.
+- feat(capi-pico): Judge a message received whole through the C door.
+- feat(session-core): Remember a failed transfer while it lingers.
+'''
+verification = '''
+- TLC 5th run on the model at 4d073f6932 (tla2tools 932d35ec2b9f, -workers 1 -deadlock): three configs hold (261,380 / 298,061 / 298,061 distinct), four drop-one variants fail as expected; app-frame transfer_ 112, capi-pico transfer_endpoint 21, capture 5, session-core transfer_procedure 15 passed; clippy -D app-frame, capi-pico, capture, session-core, app-schema; size vs 4a674fb211 0/0/0; capi_abi_baseline, prose_feature, facade_forward PASS
+'''
+carry = '''
+- None.
+'''

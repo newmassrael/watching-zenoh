@@ -124,6 +124,7 @@ impl Loopback {
                 me: number,
                 piece_bytes: 10,
                 decides: true,
+                continues: true,
                 ..Options::default()
             };
             Peer {

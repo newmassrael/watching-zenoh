@@ -1,0 +1,13 @@
+summary = '''
+An endpoint keeps a quiet time unless its ids go on from a former one's:
+zext_transfer_endpoint_options_t grows to 104 bytes with continues and a reserved word (zero).
+With continues 0, the default, an endpoint puts nothing of the messages it sends, and takes
+nothing it hears for an answer to them, for three times lease_ms since it is first told the
+time; a message
+sent meanwhile waits, and zext_transfer_endpoint_get_next_due says to poll at once and then when the
+quiet time is over. With continues nonzero, first goes on from the ids a former endpoint of the
+node sent under and it sends at once. zext_transfer_endpoint_new_in also refuses with
+ZEXT_ERR_CONFIG_INVALID_VALUE an end_ms times ends past a lease_ms not 0, and a decide_ms or
+judge_ms the program judges by past it.
+'''
+change = "addition"
