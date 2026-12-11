@@ -16,6 +16,7 @@
 \* for each atomic state in document order. The
 \* module TransportChartLeaseClose instantiates AppendixD.tla over the same tables and checks
 \* that every step of this one is Appendix D's (Refines).
+\* sce-semantics-sha256: b135a2c24e23627ca1c48a99351588678106e02e5dcb2e1bf380838b42abc4c9
 EXTENDS DocumentTables, Effects, TransportChartLeaseCloseAssumptions
 
 (*
@@ -435,6 +436,9 @@ DocData0 == [heard_ms |-> 0, sent_ms |-> 0, armed_heard_ms |-> 0, armed_sent_ms 
 \* @type: Str;
 DocBindData == "datamodel"
 
+\* @type: (Bool, $data) => Set($data);
+DocSample(start, d) == {d}
+
 \* @type: $data => Bool;
 DocDataOK(d) == InWidth("uint64", d.heard_ms) /\ InWidth("uint64", d.sent_ms) /\ InWidth("uint64", d.armed_heard_ms) /\ InWidth("uint64", d.armed_sent_ms) /\ InWidth("uint64", d.dial_ms) /\ InWidth("uint64", d.open_bound_ms) /\ InWidth("uint64", d.init_ack_step_ms) /\ InWidth("uint64", d.open_ack_step_ms) /\ InWidth("uint64", d.accept_bound_ms) /\ InWidth("uint64", d.init_syn_step_ms) /\ InWidth("uint64", d.open_syn_step_ms) /\ InWidth("uint64", d.closing_ms) /\ InWidth("uint64", d.backoff_ms) /\ InWidth("uint64", d.lease_ms) /\ InWidth("uint64", d.keepalive_ms) /\ InWidth("uint64", d.join_interval_ms) /\ InWidth("uint8", d.close_reason)
 
@@ -692,8 +696,8 @@ QueueSeq(q) == SubSeq(<<q.s1>>, 1, IF q.len > QueueCapacity THEN QueueCapacity E
 DelayedEmpty ==
     [len |-> 0,
      over |-> FALSE,
-     s1 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE],
-     s2 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE]]
+     s1 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s2 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>]]
 
 \* The sends s in the slots of q, with over where q was or where the most
 \* held at once while they were made, peak, are more than the capacity
@@ -702,15 +706,15 @@ DelayedEmpty ==
 DelayedOf(q, s, peak) ==
     [len |-> Len(s),
      over |-> q.over \/ peak > DelayedCapacity,
-     s1 |-> IF 1 <= Len(s) THEN s[1] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE],
-     s2 |-> IF 2 <= Len(s) THEN s[2] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE]]
+     s1 |-> IF 1 <= Len(s) THEN s[1] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>],
+     s2 |-> IF 2 <= Len(s) THEN s[2] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>]]
 
 \* The event at the place i of q.
 \* @type: ($fdelayed, Int) => $pending;
 DelayedAt(q, i) ==
     CASE i = 1 -> q.s1
       [] i = 2 -> q.s2
-      [] OTHER -> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE]
+      [] OTHER -> [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>]
 
 \* The events of q but the one at the place i.
 \* @type: ($fdelayed, Int) => $fdelayed;
@@ -718,7 +722,7 @@ DelayedRemove(q, i) ==
     [len |-> q.len - 1,
      over |-> q.over,
      s1 |-> IF 1 < i THEN q.s1 ELSE q.s2,
-     s2 |-> IF 2 < i THEN q.s2 ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE]]
+     s2 |-> IF 2 < i THEN q.s2 ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0, internal |-> FALSE, out |-> <<>>]]
 
 \* The events q holds, as the sequence AppendixD.tla holds.
 \* @type: $fdelayed => Seq($pending);
@@ -1414,6 +1418,10 @@ MacrostepDone(m) ==
 \* @type: Bool;
 Settled == phase = "loop" /\ MacrostepDone(Machine) /\ invoking = {} /\ externalQueue.len = 0
 
+\* AppendixD.tla's TurnOpened.
+\* @type: Set($data);
+TurnOpened == IF Settled THEN DocSample(FALSE, datamodel) ELSE {datamodel}
+
 \* @type: $fresult => Bool;
 Becomes(r) ==
     /\ active' = r.m.conf
@@ -1433,7 +1441,7 @@ Becomes(r) ==
 Init ==
     /\ active = Unstarted.conf
     /\ recorded = Unstarted.hist
-    /\ datamodel = Unstarted.data
+    /\ datamodel \in DocSample(TRUE, Unstarted.data)
     /\ internalQueue = Unstarted.intq
     /\ externalQueue = Unstarted.extq
     /\ delayed = Unstarted.delayed
@@ -1636,20 +1644,22 @@ DueReady(i) ==
     /\ DelayedAt(delayed, i).internal => (MacrostepDone(Machine) /\ invoking = {})
 
 \* AppendixD.tla's Due, of a place i the delayed sends hold: its event onto
-\* the internal queue where the send was made to it, else onto the external
-\* queue.
+\* the internal queue where the send was made to it, onto the external queue
+\* where it was made to the session itself, and one made out of the session
+\* told as the output it is.
 \* @type: Int => Bool;
 Due(i) ==
     LET du_send == DelayedAt(delayed, i)
     IN  /\ DueReady(i)
         /\ internalQueue' = IF du_send.internal THEN QueueCat(internalQueue, <<du_send.event>>)
                             ELSE internalQueue
-        /\ externalQueue' = IF du_send.internal THEN externalQueue
+        /\ externalQueue' = IF du_send.internal \/ du_send.out # <<>> THEN externalQueue
                             ELSE QueueCat(externalQueue, <<du_send.event>>)
         /\ delayed' = DelayedRemove(delayed, i)
-        /\ told' = NoTold
-        /\ UNCHANGED <<active, recorded, datamodel, currentEvent, phase, arrived, outcome,
-                       invoking, services>>
+        /\ datamodel' \in IF du_send.out = <<>> THEN TurnOpened ELSE {datamodel}
+        /\ told' = [NoTold EXCEPT !.called = du_send.out]
+        /\ UNCHANGED <<active, recorded, currentEvent, phase, arrived, outcome, invoking,
+                       services>>
 
 \* AppendixD.tla's Arrive.
 \* @type: $event => Bool;
@@ -1658,8 +1668,9 @@ Arrive(e) ==
     /\ IF ArriveSettled THEN Settled ELSE arrived < MaxOutside
     /\ externalQueue' = QueueCat(externalQueue, <<e>>)
     /\ arrived' = IF ArriveSettled THEN arrived ELSE arrived + 1
+    /\ datamodel' \in TurnOpened
     /\ told' = NoTold
-    /\ UNCHANGED <<active, recorded, datamodel, internalQueue, delayed,
+    /\ UNCHANGED <<active, recorded, internalQueue, delayed,
                    currentEvent, phase, outcome, invoking, services>>
 
 \* The machine's own steps, which LiveSpec's fairness is of.
@@ -1772,12 +1783,14 @@ FlatConfigurations == [s_Idle: BOOLEAN, s_Dialing: BOOLEAN, s_Opening: BOOLEAN,
 FlatHistoryValues == [FlatHistories -> FlatConfigurations]
 
 \* A send pending: an event of the document, the id it was made under or
-\* none, and its mark.
+\* none, its mark, and the output it tells when due, a call of the
+\* document's, or none.
 \* @type: $pending => Bool;
 PendingTyped(p) ==
     /\ DocEventOK(p.event)
     /\ VariantTag(p.id) \in {"Absent", "Present"}
     /\ p.mark \in Nat
+    /\ \A k \in DOMAIN p.out : DocCallOK(p.out[k])
 
 \* A queue of events: the count it holds, whether it was ever given more
 \* than its capacity, and an event of the document in each slot.

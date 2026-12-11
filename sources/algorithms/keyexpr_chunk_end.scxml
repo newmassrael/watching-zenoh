@@ -15,9 +15,10 @@
        name="keyexpr_chunk_end"
        version="1.0">
   <sce:signature>
-    <sce:param name="k" type="bytes"/>
+    <sce:param name="k" type="bytes[key_text=4294967295]"/>
     <sce:param name="s" type="uint32"/>
     <sce:return type="uint32"/>
+    <sce:budget ticks="16 * key_text=4294967295 + 256"/>
   </sce:signature>
   <sce:body>
     <sce:var name="n" type="uint32" init="len(k)"/>
@@ -25,7 +26,7 @@
       <sce:return expr="n"/>
     </sce:if>
     <sce:var name="i" type="uint32" init="s"/>
-    <sce:while cond="i &lt; n &amp;&amp; k[i] !== 47">
+    <sce:while cond="i &lt; n &amp;&amp; k[i] !== 47" max-iter="key_text=4294967295">
       <sce:assign target="i" expr="i + 1"/>
     </sce:while>
     <sce:return expr="i"/>

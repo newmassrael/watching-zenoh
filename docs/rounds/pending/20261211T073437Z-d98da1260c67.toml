@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The SCE pin moves to 3924 and out/ is regenerated at that pin, with the keyexpr match it brings.
+'''
+changes = '''
+- test(keyexpr-match): Hold the relation's match code to the glob walk.
+- feat(keyexpr-match): Relate keys by one programme and one chunk step.
+- test(keyexpr-match): Draw the switches of the generated pairs.
+- test(keyexpr-match): Time each relation of the matcher.
+- build(sce): Move the SCE pin to 79f43ab829e, stop policy (ADR 0219).
+- build(sce): Regenerate at the moved pin, loops and inputs bounded.
+- chore(deploy): Drop the inline rule's wait, which the new pin ends.
+- fix(session-core): Remember a heap node's resets in small tables.
+- fix(scripts): Build the generator alone, not SCE's workspace.
+- build(sce): Move the SCE pin to be19906af40f.
+- fix(session-core): Take a heap node's reset without a panic site.
+- fix(formal): Take TLC and its JDK from SCE's own installer.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''

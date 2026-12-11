@@ -21,7 +21,7 @@
 (*     `fn with<R>(&self, f: impl FnOnce(&mut Tables) -> R) -> R {`, and on  *)
 (*     the heap profile under the table's RefCell,                         *)
 (*     `crates/wz-session-core/src/lifecycle_query.rs` @                   *)
-(*     `resets: RefCell<ResetGenerations<HEAP_RESET_PEERS, Heap>>,`.        *)
+(*     `resets: RefCell<HeapResetGenerations>,`.                         *)
 (*   One peer is one key: the zid read as the 128-bit number zenoh         *)
 (*     compares, so two spellings of one zid are one peer,                 *)
 (*     `crates/wz-session-core/src/reset_generations.rs` @ `fn peer(zid: &Zid) -> Peer {`. *)
@@ -35,7 +35,7 @@
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS Peers, Generations,
-          Room,        \* the peers the table holds: MAX_PEER_NODES, or HEAP_RESET_PEERS
+          Room,        \* the peers the table holds: MAX_PEER_NODES, or every peer on the heap
           Remember,    \* a later generation is written in place (take_generation.scxml, the put)
           Latest,      \* a duplicate is one the held generation is as late as (the `>=` guard)
           NeverEvict,  \* a new peer of a full table is refused, nothing held is evicted

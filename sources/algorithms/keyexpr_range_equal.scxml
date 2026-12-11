@@ -16,13 +16,14 @@
        name="keyexpr_range_equal"
        version="1.0">
   <sce:signature>
-    <sce:param name="a" type="bytes"/>
+    <sce:param name="a" type="bytes[key_text=4294967295]"/>
     <sce:param name="a_start" type="uint32"/>
     <sce:param name="a_end" type="uint32"/>
-    <sce:param name="b" type="bytes"/>
+    <sce:param name="b" type="bytes[key_text=4294967295]"/>
     <sce:param name="b_start" type="uint32"/>
     <sce:param name="b_end" type="uint32"/>
     <sce:return type="bool"/>
+    <sce:budget ticks="32 * key_text=4294967295 + 256"/>
   </sce:signature>
   <sce:body>
     <sce:if cond="a_end &gt; len(a)">
@@ -33,7 +34,7 @@
     </sce:if>
     <sce:var name="i" type="uint32" init="a_start"/>
     <sce:var name="j" type="uint32" init="b_start"/>
-    <sce:while cond="i &lt; a_end &amp;&amp; j &lt; b_end">
+    <sce:while cond="i &lt; a_end &amp;&amp; j &lt; b_end" max-iter="key_text=4294967295">
       <sce:if cond="a[i] !== b[j]">
         <sce:return expr="false"/>
       </sce:if>

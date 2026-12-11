@@ -18,7 +18,6 @@ pub const SCE_DOCUMENT_DIGEST: u64 = 0x2169650ac71d5eb7;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
-#[inline]
 pub fn e2e_counter_verdict(step: u64, max_gap: u64) -> u8 {
     if step == 0 {
         return 1;

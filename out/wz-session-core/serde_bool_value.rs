@@ -18,7 +18,6 @@ pub const SCE_DOCUMENT_DIGEST: u64 = 0x1a3d26d0fbc0d3cc;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
-#[inline]
 pub fn serde_bool_value(byte: u8) -> Result<bool, sce_forge_runtime::algorithm::AlgorithmError> {
     if !(byte < 2) {
         return Err(sce_forge_runtime::algorithm::AlgorithmError::Precondition);

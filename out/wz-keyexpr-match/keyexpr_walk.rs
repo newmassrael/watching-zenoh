@@ -1,7 +1,7 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 3be2e8f6efb4540b74d26a6480862d83ca6821aae693b539bfc38f788199efe5
+// source-hash: f2eb1ee6d22fca4f6f9dcd9c2fc201abbae9b8c5f68543089ad5773a0e955c47
 // source: keyexpr_walk.scxml
-// SCE-MAP: keyexpr_walk.scxml:37 :: _forge_body
+// SCE-MAP: keyexpr_walk.scxml:43 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="algorithm")
 // Runtime: sce_forge_runtime
@@ -13,20 +13,20 @@
 
 use super::keyexpr_chunk_end;
 use super::keyexpr_chunk_kind;
-use super::keyexpr_chunk_matches;
-use super::keyexpr_chunk_intersects;
-use super::keyexpr_chunk_includes;
+use super::keyexpr_chunk_relate;
 
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x3be2e8f6efb4540b;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xf2eb1ee6d22fca4f;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
 pub fn keyexpr_walk(p: &[u8], t: &[u8], relation: u8, wild_single: bool, wild_double: bool, wild_dsl: bool) -> u8 {
     let pn: u32 = p.len() as u32;
+    let _ = &pn;
     let tn: u32 = t.len() as u32;
+    let _ = &tn;
     let t_stops: bool = relation != 0 && wild_double;
     let mut ts: u32 = 0;
     let mut te: u32 = keyexpr_chunk_end::keyexpr_chunk_end(t, 0);
@@ -57,22 +57,10 @@ pub fn keyexpr_walk(p: &[u8], t: &[u8], relation: u8, wild_single: bool, wild_do
             let mut take: bool = false;
             let star_star: bool = wild_double && pkind == 2;
             if !star_star {
-                if relation == 1 {
-                    take = keyexpr_chunk_intersects::keyexpr_chunk_intersects(p, ps, pe, t, ts, te, wild_single, wild_dsl);
-                } else {
-                    if relation == 2 {
-                        take = keyexpr_chunk_includes::keyexpr_chunk_includes(p, ps, pe, t, ts, te, wild_single, wild_dsl);
-                    } else {
-                        if wild_single && pkind == 1 {
-                            take = keyexpr_chunk_kind::keyexpr_chunk_kind(t, ts, te) != 3;
-                        } else {
-                            take = keyexpr_chunk_matches::keyexpr_chunk_matches(p, ps, pe, t, ts, te, wild_dsl);
-                        }
-                    }
-                }
+                take = keyexpr_chunk_relate::keyexpr_chunk_relate(p, ps, pe, t, ts, te, relation, wild_single, wild_dsl);
             }
             if star_star || take {
-                if pe < pn {
+                if (pe as usize) < p.len() {
                     ps = sce_forge_runtime::algorithm::proven::add::<u32>(pe, 1);
                     pe = keyexpr_chunk_end::keyexpr_chunk_end(p, ps);
                     if ps == pe {
@@ -93,7 +81,7 @@ pub fn keyexpr_walk(p: &[u8], t: &[u8], relation: u8, wild_single: bool, wild_do
                 frame_ts = ts;
             }
             if take {
-                if te < tn {
+                if (te as usize) < t.len() {
                     t_next = sce_forge_runtime::algorithm::proven::add::<u32>(te, 1);
                 } else {
                     t_more = false;
@@ -108,7 +96,7 @@ pub fn keyexpr_walk(p: &[u8], t: &[u8], relation: u8, wild_single: bool, wild_do
             if keyexpr_chunk_kind::keyexpr_chunk_kind(t, frame_ts, fe) == 3 {
                 return 0;
             }
-            if fe < tn {
+            if (fe as usize) < t.len() {
                 frame_ts = sce_forge_runtime::algorithm::proven::add::<u32>(fe, 1);
                 t_next = frame_ts;
             } else {
@@ -134,7 +122,7 @@ pub fn keyexpr_walk(p: &[u8], t: &[u8], relation: u8, wild_single: bool, wild_do
         if !(wild_double && pkind == 2) {
             return 0;
         }
-        if pe < pn {
+        if (pe as usize) < p.len() {
             ps = sce_forge_runtime::algorithm::proven::add::<u32>(pe, 1);
             pe = keyexpr_chunk_end::keyexpr_chunk_end(p, ps);
             if ps == pe {

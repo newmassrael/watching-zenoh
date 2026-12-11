@@ -658,8 +658,8 @@ fn regen_statecharts_and_pools(root: &Path) {
     codegen.emit_union("take_generation_result", &algorithms, &sc_out);
     let std_collection = repo_relative(root, &root.join("vendor/sce/stdlib/collection"));
     codegen.emit_enum("put_outcome", &std_collection, &sc_out);
-    // The keyexpr wildcard matcher (wz-keyexpr-match): the three relations over two key texts,
-    // the chunk steps they share, and the facts of a key's text read once
+    // The keyexpr wildcard matcher (wz-keyexpr-match): the three relations over two key texts as
+    // one programme over their chunks and one chunk step, and the facts of a key's text read once
     // (docs/query-answer-path.md L0). A set of its own, in the matcher's crate, which reads no
     // build configuration. Each document names those it calls, and the records it returns, as
     // sibling modules (`super::<name>`), so they are emitted into one directory and included as
@@ -670,12 +670,9 @@ fn regen_statecharts_and_pools(root: &Path) {
         &[
             "key_facts",
             "keyexpr_relation",
-            "keyexpr_matches",
             "keyexpr_walk",
             "keyexpr_relation_dp",
-            "keyexpr_chunk_intersects",
-            "keyexpr_chunk_includes",
-            "keyexpr_chunk_matches",
+            "keyexpr_chunk_relate",
             "keyexpr_dsl_matches",
             "keyexpr_range_equal",
             "keyexpr_has_dsl",

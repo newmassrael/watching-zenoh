@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 4197a45a412fd20785b51fdf846ef25d4ab650a2c830c9c950da4ef8bfba6a51
+// source-hash: 5d9b35fe4f81cb23a2c2b39ad376fd72d57b39f45a9f4d74010ecb4a6c04ba49
 // source: keyexpr_range_equal.scxml
 // SCE-MAP: keyexpr_range_equal.scxml:11 :: _forge_body
 
@@ -14,16 +14,15 @@
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x4197a45a412fd207;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x5d9b35fe4f81cb23;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
-#[inline]
 pub fn keyexpr_range_equal(a: &[u8], a_start: u32, a_end: u32, b: &[u8], b_start: u32, b_end: u32) -> bool {
-    if a_end > a.len() as u32 {
+    if a_end as usize > a.len() {
         return false;
     }
-    if b_end > b.len() as u32 {
+    if b_end as usize > b.len() {
         return false;
     }
     let mut i: u32 = a_start;

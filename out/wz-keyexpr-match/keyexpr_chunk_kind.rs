@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 9e8abcb33733cb475c5ded547c9d4a53c5f1a97286c1f87db18b1866bcc2c8fd
+// source-hash: ebdf1babfc02e05f73a04f3a196f37c023f64c3975eeb77023ebd15db11c27f2
 // source: keyexpr_chunk_kind.scxml
 // SCE-MAP: keyexpr_chunk_kind.scxml:12 :: _forge_body
 
@@ -14,13 +14,12 @@
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x9e8abcb33733cb47;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xebdf1babfc02e05f;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
-#[inline]
 pub fn keyexpr_chunk_kind(k: &[u8], s: u32, e: u32) -> u8 {
-    if e > k.len() as u32 {
+    if e as usize > k.len() {
         return 0;
     }
     if s >= e {

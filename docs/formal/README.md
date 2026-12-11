@@ -451,7 +451,7 @@ Carried:
 
 ## 5. What the models stand on
 
-- TLC 1.7.4, as SCE's judge pins it, and the Java that runs it.
+- TLC at the commit SCE's judge pins, built from its source, and the Java that runs it.
 - The bounds of a configuration: two queries, two queryables, one row, one reply. An error past
   them is not found.
 - The lines under "Taken as given" in `QueryFinals.tla`: which lock each step holds, read from the
@@ -464,9 +464,10 @@ Carried:
 `layer_fm_formal_models` in `scripts/run-ci.sh` runs the pinned judge on `docs/formal/models.json`
 and on every `docs/formal/*/models.json`. Exit 0 passes, 1 is a verdict, and 15 (a pinned tool
 missing) is a FAIL. The lane has the judge install TLC and Apalache first, each with the Java it
-runs on, into `~/.cache/sce-formal`, fetching only what is not already the pinned one; `scripts/lib/formal_tools.py` keeps the same cache for the one other
-reader of a module here, `api_trace_check.py`. Each call of the judge takes one run and its time is
-printed; `WZ_FM_SHARDS=N` with `WZ_FM_SHARD=K` takes one of every N runs of each manifest.
+runs on, under `~/.local`, fetching only what is not already the pinned one;
+`scripts/lib/formal_tools.py` finds TLC and Java there for the one other reader of a module here,
+`api_trace_check.py`. Each call of the judge takes one run and its time is printed;
+`WZ_FM_SHARDS=N` with `WZ_FM_SHARD=K` takes one of every N runs of each manifest.
 
 The hosted job `formal-models` of `.github/workflows/nightly.yml` builds the pinned `sce-codegen`
 (`scripts/build-sce.sh`) and runs the layer in three shards, armed and installing. On a machine of

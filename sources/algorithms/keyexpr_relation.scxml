@@ -5,35 +5,42 @@
 -->
 <!--
   Whether the key expressions a and b relate, read over the two texts.
-  `relation` names the relation, with the codes keyexpr_walk reads:
+  `relation` names the relation:
+  * 0 - the pattern a matches the key b read as a literal key (a `*` in b is a
+    byte, not a wildcard): the glob of a subscriber's pattern over a published
+    key.
   * 1 - a and b share a key: zenoh's `intersects`. Either may be a pattern;
     the answer is symmetric.
   * 2 - a covers every key b covers: zenoh's `includes`. It is not
     symmetric.
-  The two relations read the texts the same way and differ only in which
-  side's `**` stretches and which chunk step relates two chunks, so they are
-  one document, built once for both.
+  The three read the texts the same way and differ only in which side's `**`
+  stretches and in the last step of relating two chunks, so they are one
+  document over one programme (keyexpr_relation_dp) and one chunk step
+  (keyexpr_chunk_relate), built once for all three.
 
   * A text with an empty chunk (the empty text, a leading or trailing `/`,
     `//`) relates to nothing, and on a build whose key buffer is fixed
     (`bounded`) neither does one of more than `chunk_bound` chunks.
   * Two texts without a `*` are literal keys: they relate when they are the
-    same text, for both relations.
-  * A `**` of b with none in a: they intersect when the walk from b over a's
-    chunks says so; a does not cover b, since a chunk that is not `**` does
-    not cover any number of chunks.
-  * With `**` in a alone, or nowhere, keyexpr_walk walks b's chunks from a
-    (keyexpr_chunk_intersects or keyexpr_chunk_includes at each step).
-  * With `**` on both sides, keyexpr_relation_dp fills the table of their
-    prefixes, its bits over b when b has at most 63 chunks and over a
-    otherwise; two such texts of more than 63 chunks each are refused, the
-    bound of a uint64 row. For the intersection a `**` stretches on either
-    side; for the inclusion only a's, so the side a is on (rows or bits) is
-    the one whose `**` the table lets stretch.
+    same text, for every relation.
+  * Any other pair is the programme's, its bits over b when b has at most 63
+    chunks and over a otherwise. On the fixed buffer that is every pair, as
+    `chunk_bound` is below 63 there, so nothing else is built.
+  * Where the buffer grows, the walk from a (keyexpr_walk) answers first, in
+    one pass, every pair but one whose b holds a `**` it reads as a wildcard;
+    of those, a pair whose a holds no `**` is the walk's from b for the
+    intersection, and is no inclusion, since a chunk that is not `**` does
+    not cover any number of chunks. Two keys of more than 63 chunks each that
+    both hold `**` are refused, the bound of a uint64 row.
 
   `wild_single`, `wild_double` and `wild_dsl` are the build's wildcard switches
   (`keyexpr-wildcard-single`, `keyexpr-wildcard-double`, `keyexpr-dollar-star`):
   a wildcard whose switch is off is a literal chunk.
+
+  `key_text` bounds a key's text by what its positions, uint32 here and in
+  every algorithm this one calls, can count: nothing shorter holds, since a key
+  resolved from a mapping of a mapping is as long as its peer makes it. A build
+  that knows its keys are shorter gives the name a smaller number.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -48,8 +55,8 @@
   <sce:import kind="algorithm" src="keyexpr_walk.scxml" as="keyexpr_walk"/>
   <sce:import kind="algorithm" src="keyexpr_relation_dp.scxml" as="keyexpr_relation_dp"/>
   <sce:signature>
-    <sce:param name="a" type="bytes"/>
-    <sce:param name="b" type="bytes"/>
+    <sce:param name="a" type="bytes[key_text=4294967295]"/>
+    <sce:param name="b" type="bytes[key_text=4294967295]"/>
     <sce:param name="relation" type="uint8"/>
     <sce:param name="wild_single" type="bool"/>
     <sce:param name="wild_double" type="bool"/>
@@ -57,11 +64,12 @@
     <sce:param name="bounded" type="bool"/>
     <sce:param name="chunk_bound" type="uint32"/>
     <sce:return type="bool"/>
+    <sce:exempt obligation="cost" reason="two keys compare in up to the product of their lengths, and a key is as long as its peer makes it"/>
   </sce:signature>
   <sce:body>
     <!-- Where no chunk bound applies, the walk from a judges both texts as it
-         goes and answers unless b holds a `**`; only then are the two shapes
-         read. -->
+         goes and answers unless b holds a `**` it reads as a wildcard; only
+         then are the two shapes read. -->
     <sce:if cond="!bounded">
       <sce:var name="quick" type="uint8" init="keyexpr_walk(a, b, relation, wild_single, wild_double, wild_dsl)"/>
       <sce:if cond="quick !== 2">
@@ -71,7 +79,7 @@
     <sce:var name="sa" type="record:Shape" init="keyexpr_shape(a)"/>
     <sce:var name="sb" type="record:Shape" init="keyexpr_shape(b)"/>
     <!-- A `$*` chunk is spelled with a `$`: without one in either text the
-         chunk steps need not look for it. -->
+         chunk step need not look for it. -->
     <sce:var name="dsl" type="bool" init="wild_dsl &amp;&amp; (sa.dollar || sb.dollar)"/>
     <sce:if cond="sa.chunks === 0 || sb.chunks === 0">
       <sce:return expr="false"/>
@@ -82,25 +90,19 @@
     <sce:if cond="!sa.star &amp;&amp; !sb.star">
       <sce:return expr="keyexpr_range_equal(a, 0, len(a), b, 0, len(b))"/>
     </sce:if>
-    <sce:var name="includes" type="bool" init="relation === 2"/>
-    <sce:var name="da" type="bool" init="wild_double &amp;&amp; sa.double_star"/>
-    <sce:var name="db" type="bool" init="wild_double &amp;&amp; sb.double_star"/>
-    <sce:if cond="db">
-      <sce:if cond="!da">
-        <sce:if cond="includes">
-          <sce:return expr="false"/>
-        </sce:if>
-        <!-- `**` on b alone: the walk runs over a's chunks from b. -->
-        <sce:return expr="keyexpr_walk(b, a, 1, wild_single, wild_double, dsl) === 1"/>
+    <sce:if cond="!bounded">
+      <!-- The walk from a stopped at a `**` of b. With none in a, the walk
+           from b answers the intersection, and a does not cover b. -->
+      <sce:if cond="!(wild_double &amp;&amp; sa.double_star)">
+        <sce:return expr="relation === 1 &amp;&amp; keyexpr_walk(b, a, 1, wild_single, wild_double, dsl) === 1"/>
       </sce:if>
-      <sce:if cond="sb.chunks &lt;= 63">
-        <sce:return expr="keyexpr_relation_dp(a, b, true, !includes, includes, wild_single, dsl)"/>
-      </sce:if>
-      <sce:if cond="sa.chunks &lt;= 63">
-        <sce:return expr="keyexpr_relation_dp(b, a, !includes, true, includes, wild_single, dsl)"/>
-      </sce:if>
-      <sce:return expr="false"/>
     </sce:if>
-    <sce:return expr="keyexpr_walk(a, b, relation, wild_single, wild_double, dsl) === 1"/>
+    <sce:if cond="sb.chunks &lt;= 63">
+      <sce:return expr="keyexpr_relation_dp(a, b, true, relation, wild_single, wild_double, dsl)"/>
+    </sce:if>
+    <sce:if cond="sa.chunks &lt;= 63">
+      <sce:return expr="keyexpr_relation_dp(b, a, false, relation, wild_single, wild_double, dsl)"/>
+    </sce:if>
+    <sce:return expr="false"/>
   </sce:body>
 </scxml>

@@ -18,7 +18,6 @@ pub const SCE_DOCUMENT_DIGEST: u64 = 0xdbf51d73db241f94;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
-#[inline]
 pub fn serde_leb128_byte(value: u64, k: u32) -> u8 {
     if k < 10 {
         let low: u8 = (sce_forge_runtime::algorithm::proven::shr::<u64, _>(value, sce_forge_runtime::algorithm::proven::mul::<u32>(7, k)) & 127) as u8;
