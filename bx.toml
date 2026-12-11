@@ -1058,12 +1058,8 @@ local = "never"
 #   digest of a fixture's inputs, built in place under a lock of its key and read only once its
 #   marker holds that key. Unshared, every slot built the zenoh-pico fixture again, and a test run by
 #   name in a slot that had not built it could not run.
-# - .cache/watching-zenoh/selftest-twice: the receipts of the Python selftests run twice
-#   (python_selftest_determinism), one per digest of what a selftest reads, each linked into place
-#   whole. Unshared, every run ran all two hundred twice again.
 shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/sce-codegen",
-          ".cache/watching-zenoh/rocksdb-engine", ".cache/watching-zenoh/oracles/fixtures",
-          ".cache/watching-zenoh/selftest-twice"]
+          ".cache/watching-zenoh/rocksdb-engine", ".cache/watching-zenoh/oracles/fixtures"]
 
 [land]
 remote         = "origin"
