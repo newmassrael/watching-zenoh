@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The declaration watch against the router stand-in: what the router declares and retracts is
+//! The declaration watch against the simulated world's router stand-in (`tests::sim`): what the router declares and retracts is
 //! told to the watches of its kind, what it held before a watch came is told to that watch first,
 //! and a watch undeclared or a session closed lets go of its sink. A build with neither
 //! `remote-declaration-watch` nor `declarations-synced-event` refuses a watch by name rather than
@@ -17,7 +17,8 @@ use wz_capi_port::{DeclWatchSink, EntityRow, Refusal, Retraction};
 use wz_session_core::decl_watch::DeclPhase;
 use wz_session_core::decl_watch::{DeclPlane, DeclWatchEvent, DeclWatchKey};
 
-use super::{open, CatchAll, Router};
+use super::sim::{each_seed, Sim};
+use super::CatchAll;
 
 /// A Rust closure a watch's sink shares, so a test reads from its count whether the engine still
 /// holds the sink.
@@ -29,36 +30,39 @@ type SharedCall = Arc<dyn Fn(DeclWatchEvent<'_>) + Send + Sync>;
 )))]
 #[test]
 fn a_declaration_watch_is_refused_by_name_and_holds_nothing() {
-    let router = Router::start(CatchAll::Held);
-    let engine = open(&router);
-    let sink: SharedCall = Arc::new(|_: DeclWatchEvent<'_>| {});
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open_ip(sim.config());
+        let sink: SharedCall = Arc::new(|_: DeclWatchEvent<'_>| {});
 
-    for plane in [
-        DeclPlane::Subscribers,
-        DeclPlane::Queryables,
-        DeclPlane::Tokens,
-    ] {
+        for plane in [
+            DeclPlane::Subscribers,
+            DeclPlane::Queryables,
+            DeclPlane::Tokens,
+        ] {
+            assert_eq!(
+                wz_capi_port::SessionApi::declare_decl_watch(
+                    &*engine,
+                    plane,
+                    DeclWatchKey::default(),
+                    DeclWatchSink::Shared(Arc::clone(&sink))
+                ),
+                Err(Refusal::NotBuilt),
+                "{plane:?}"
+            );
+        }
         assert_eq!(
-            wz_capi_port::SessionApi::declare_decl_watch(
-                &*engine,
-                plane,
-                DeclWatchKey::default(),
-                DeclWatchSink::Shared(Arc::clone(&sink))
-            ),
-            Err(Refusal::NotBuilt),
-            "{plane:?}"
+            Arc::strong_count(&sink),
+            1,
+            "the engine kept no sink of a watch it refused"
         );
-    }
-    assert_eq!(
-        Arc::strong_count(&sink),
-        1,
-        "the engine kept no sink of a watch it refused"
-    );
-    assert_eq!(
-        engine.undeclare_entity(EntityRow::of_decl_watch(1)),
-        Retraction::Unknown,
-        "no watch is held to undeclare"
-    );
+        assert_eq!(
+            engine.undeclare_entity(EntityRow::of_decl_watch(1)),
+            Retraction::Unknown,
+            "no watch is held to undeclare"
+        );
+    });
 }
 
 #[cfg(any(
@@ -70,7 +74,8 @@ mod watched {
 
     use wz_capi_port::SessionDrive;
 
-    use super::super::{until, Command, Engine, ROUTER_ZID};
+    use super::super::sim::IpEngine;
+    use super::super::{Command, ROUTER_ZID};
     use super::*;
 
     /// One event as a watch was told it.
@@ -176,12 +181,12 @@ mod watched {
         cfg!(feature = "remote-declaration-watch").then(|| vec![ROUTER_ZID; 4])
     }
 
-    fn watch(engine: &Engine, plane: DeclPlane, log: &Log) -> EntityRow {
+    fn watch(engine: &IpEngine, plane: DeclPlane, log: &Log) -> EntityRow {
         watch_on(engine, plane, None, log)
     }
 
     /// A watch of `plane` narrowed to `key`, every key with none.
-    fn watch_on(engine: &Engine, plane: DeclPlane, key: Option<&str>, log: &Log) -> EntityRow {
+    fn watch_on(engine: &IpEngine, plane: DeclPlane, key: Option<&str>, log: &Log) -> EntityRow {
         engine
             .declare_decl_watch(
                 plane,
@@ -191,82 +196,81 @@ mod watched {
             .expect("a watch of a kind this build hears")
     }
 
-    /// Step the session a while, for a CONTROL that waits for something that must not come.
-    fn settle(engine: &Engine) {
-        let quiet = std::time::Instant::now() + std::time::Duration::from_millis(300);
-        while std::time::Instant::now() < quiet {
-            let _ = SessionDrive::read(engine, false);
-        }
-    }
-
     /// A catch-up of several declarations is told whole, in the order the peer's table hands it,
     /// with nothing lost, and a sample its link brought before the watch came is handed after it:
     /// the read walks the catch-up a declaration at a time and reads the link no further while it
     /// is owed. Turned red by a catch-up told in part or as a loss, or one a sample overtakes.
     #[test]
     fn a_catch_up_is_told_whole_and_in_order_before_what_follows() {
-        use wz_capi_port::{SubscriberSink, WireKey};
-        use wz_session_core::locality::Locality;
-        use wz_session_core::sink::SampleRef;
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            use wz_capi_port::{SubscriberSink, WireKey};
+            use wz_session_core::locality::Locality;
+            use wz_session_core::sink::SampleRef;
 
-        const KEYS: [&str; 4] = ["demo/w/a", "demo/w/b", "demo/w/c", "demo/w/d"];
-        let router = Router::start(CatchAll::None);
-        let engine = open(&router);
-        let order: Arc<Mutex<Vec<String>>> = Arc::default();
-        let into = Arc::clone(&order);
-        engine
-            .declare_entity_on_wire(
-                "demo/w/push",
-                WireKey::literal(),
-                None,
-                wz_capi_port::EntityOrder::subscriber(
-                    Locality::Any,
-                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                        into.lock().unwrap().push("sample".to_owned());
-                    }),
-                ),
-            )
-            .expect("the session declares the subscriber");
-        let early = Log::new();
-        watch(&engine, DeclPlane::Subscribers, &early);
-        for (id, key) in (1..).zip(KEYS) {
-            router.send(Command::DeclareSubscriber(id, key));
-        }
-        let last = Seen::Declared(4, "demo/w/d".to_owned());
-        until(&engine, "the router's declarations", || early.has(&last));
+            const KEYS: [&str; 4] = ["demo/w/a", "demo/w/b", "demo/w/c", "demo/w/d"];
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            let order: Arc<Mutex<Vec<String>>> = Arc::default();
+            let into = Arc::clone(&order);
+            engine
+                .declare_entity_on_wire(
+                    "demo/w/push",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                            into.lock().unwrap().push("sample".to_owned());
+                        }),
+                    ),
+                )
+                .expect("the session declares the subscriber");
+            let early = Log::new();
+            watch(&engine, DeclPlane::Subscribers, &early);
+            for (id, key) in (1..).zip(KEYS) {
+                router.send(Command::DeclareSubscriber(id, key));
+            }
+            let last = Seen::Declared(4, "demo/w/d".to_owned());
+            sim.reads_until(&engine, "the router's declarations", || early.has(&last));
 
-        // Read by nothing until the late watch is declared, the sample waits in the link.
-        router.send(Command::Push("demo/w/push", b"p"));
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        let into = Arc::clone(&order);
-        let late: SharedCall = Arc::new(move |event: DeclWatchEvent<'_>| {
-            let what = match event {
-                DeclWatchEvent::Declared { id, keyexpr, .. } => format!("declared {id} {keyexpr}"),
-                DeclWatchEvent::Lost { count } => format!("lost {count}"),
-                _ => "other".to_owned(),
-            };
-            into.lock().unwrap().push(what);
+            // Read by nothing until the late watch is declared, the sample waits in the link.
+            router.send(Command::Push("demo/w/push", b"p"));
+            sim.turns_until("the sample to wait in the session's link", || {
+                sim.waiting_for_the_session() > 0
+            });
+            let into = Arc::clone(&order);
+            let late: SharedCall = Arc::new(move |event: DeclWatchEvent<'_>| {
+                let what = match event {
+                    DeclWatchEvent::Declared { id, keyexpr, .. } => {
+                        format!("declared {id} {keyexpr}")
+                    }
+                    DeclWatchEvent::Lost { count } => format!("lost {count}"),
+                    _ => "other".to_owned(),
+                };
+                into.lock().unwrap().push(what);
+            });
+            engine
+                .declare_decl_watch(
+                    DeclPlane::Subscribers,
+                    DeclWatchKey::default(),
+                    DeclWatchSink::Shared(late),
+                )
+                .expect("a watch of a kind this build hears");
+            sim.reads_until(&engine, "the sample", || {
+                order.lock().unwrap().iter().any(|seen| seen == "sample")
+            });
+            let mut told: Vec<String> = (1..)
+                .zip(KEYS)
+                .map(|(id, key): (u64, &str)| format!("declared {id} {key}"))
+                .collect();
+            told.push("sample".to_owned());
+            assert_eq!(
+                *order.lock().unwrap(),
+                told,
+                "every declaration once, in order, none lost, and the sample after them"
+            );
         });
-        engine
-            .declare_decl_watch(
-                DeclPlane::Subscribers,
-                DeclWatchKey::default(),
-                DeclWatchSink::Shared(late),
-            )
-            .expect("a watch of a kind this build hears");
-        until(&engine, "the sample", || {
-            order.lock().unwrap().iter().any(|seen| seen == "sample")
-        });
-        let mut told: Vec<String> = (1..)
-            .zip(KEYS)
-            .map(|(id, key): (u64, &str)| format!("declared {id} {key}"))
-            .collect();
-        told.push("sample".to_owned());
-        assert_eq!(
-            *order.lock().unwrap(),
-            told,
-            "every declaration once, in order, none lost, and the sample after them"
-        );
     }
 
     /// More declarations than the watches' room holds (the events of one message, two), carried by
@@ -276,37 +280,40 @@ mod watched {
     /// loss.
     #[test]
     fn a_frame_of_more_declarations_than_the_room_is_told_whole() {
-        const DECLARED: [(wz_session_core::wire_id::EntityId, &str); 3] =
-            [(1, "demo/w/a"), (2, "demo/w/b"), (3, "demo/w/c")];
-        let router = Router::start(CatchAll::None);
-        let engine = open(&router);
-        let log = Log::new();
-        watch(&engine, DeclPlane::Subscribers, &log);
-        router.send(Command::DeclareSubscriberBatch(&DECLARED));
-        let last = Seen::Declared(3, "demo/w/c".to_owned());
-        until(&engine, "the router's declarations", || log.has(&last));
-        settle(&engine);
-        let events = log.events();
-        assert!(
-            !events.iter().any(|seen| matches!(seen, Seen::Lost(_))),
-            "none lost: {events:?}"
-        );
-        assert!(
-            log.phases()
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            const DECLARED: [(wz_session_core::wire_id::EntityId, &str); 3] =
+                [(1, "demo/w/a"), (2, "demo/w/b"), (3, "demo/w/c")];
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            let log = Log::new();
+            watch(&engine, DeclPlane::Subscribers, &log);
+            router.send(Command::DeclareSubscriberBatch(&DECLARED));
+            let last = Seen::Declared(3, "demo/w/c".to_owned());
+            sim.reads_until(&engine, "the router's declarations", || log.has(&last));
+            sim.rest(&engine);
+            let events = log.events();
+            assert!(
+                !events.iter().any(|seen| matches!(seen, Seen::Lost(_))),
+                "none lost: {events:?}"
+            );
+            assert!(
+                log.phases()
+                    .iter()
+                    .all(|phase| *phase == Some(DeclPhase::Live)),
+                "each declared after the watch: {:?}",
+                log.phases()
+            );
+            let told: Vec<Seen> = events
+                .into_iter()
+                .filter(|seen| matches!(seen, Seen::Declared(..)))
+                .collect();
+            let declared: Vec<Seen> = DECLARED
                 .iter()
-                .all(|phase| *phase == Some(DeclPhase::Live)),
-            "each declared after the watch: {:?}",
-            log.phases()
-        );
-        let told: Vec<Seen> = events
-            .into_iter()
-            .filter(|seen| matches!(seen, Seen::Declared(..)))
-            .collect();
-        let declared: Vec<Seen> = DECLARED
-            .iter()
-            .map(|&(id, key)| Seen::Declared(u64::from(id), key.to_owned()))
-            .collect();
-        assert_eq!(told, declared, "each declaration once, in order");
+                .map(|&(id, key)| Seen::Declared(u64::from(id), key.to_owned()))
+                .collect();
+            assert_eq!(told, declared, "each declaration once, in order");
+        });
     }
 
     /// A watch of queryables is told the router's queryable live, with the router as its peer; a
@@ -315,61 +322,64 @@ mod watched {
     #[cfg(any(feature = "query", feature = "queryable"))]
     #[test]
     fn a_watch_is_told_what_the_peer_held_then_declares_and_retracts_of_its_kind() {
-        let router = Router::start(CatchAll::None);
-        let engine = open(&router);
-        let early = Log::new();
-        let subscribers = Log::new();
-        watch(&engine, DeclPlane::Queryables, &early);
-        watch(&engine, DeclPlane::Subscribers, &subscribers);
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            let early = Log::new();
+            let subscribers = Log::new();
+            watch(&engine, DeclPlane::Queryables, &early);
+            watch(&engine, DeclPlane::Subscribers, &subscribers);
 
-        router.send(Command::DeclareQueryable(5, "demo/w/held", false));
-        let held = Seen::Declared(5, "demo/w/held".to_owned());
-        until(&engine, "the live declaration", || early.has(&held));
+            router.send(Command::DeclareQueryable(5, "demo/w/held", false));
+            let held = Seen::Declared(5, "demo/w/held".to_owned());
+            sim.reads_until(&engine, "the live declaration", || early.has(&held));
 
-        let late = Log::new();
-        watch(&engine, DeclPlane::Queryables, &late);
-        until(&engine, "the held declaration", || late.has(&held));
+            let late = Log::new();
+            watch(&engine, DeclPlane::Queryables, &late);
+            sim.reads_until(&engine, "the held declaration", || late.has(&held));
 
-        router.send(Command::DeclareQueryable(6, "demo/w/live", false));
-        let live = Seen::Declared(6, "demo/w/live".to_owned());
-        until(&engine, "the second declaration", || {
-            early.has(&live) && late.has(&live)
+            router.send(Command::DeclareQueryable(6, "demo/w/live", false));
+            let live = Seen::Declared(6, "demo/w/live".to_owned());
+            sim.reads_until(&engine, "the second declaration", || {
+                early.has(&live) && late.has(&live)
+            });
+            router.send(Command::UndeclareQueryable(5));
+            sim.reads_until(&engine, "the retraction", || {
+                early.has(&Seen::Undeclared(5)) && late.has(&Seen::Undeclared(5))
+            });
+
+            assert_eq!(
+                early.events(),
+                [held.clone(), live.clone(), Seen::Undeclared(5)],
+                "each declaration is told once, in the order the router made them"
+            );
+            assert_eq!(late.events(), [held, live, Seen::Undeclared(5)]);
+            let (initial, live) = (Some(DeclPhase::Initial), Some(DeclPhase::Live));
+            assert_eq!(early.phases(), [live, live, live], "all told as they came");
+            assert_eq!(
+                late.phases(),
+                [initial, live, live],
+                "the held one is told as held when the watch came"
+            );
+            let retracted = vec![Some("demo/w/held".to_owned())];
+            assert_eq!(
+                early.retracted_keys(),
+                retracted,
+                "the key it was declared on"
+            );
+            assert_eq!(late.retracted_keys(), retracted);
+            assert!(
+                early.peers().iter().all(|peer| *peer == router_peer()),
+                "{:?}",
+                early.peers()
+            );
+            assert!(late.peers().iter().all(|peer| *peer == router_peer()));
+            assert!(
+                subscribers.events().is_empty(),
+                "a watch of subscribers hears no queryable"
+            );
         });
-        router.send(Command::UndeclareQueryable(5));
-        until(&engine, "the retraction", || {
-            early.has(&Seen::Undeclared(5)) && late.has(&Seen::Undeclared(5))
-        });
-
-        assert_eq!(
-            early.events(),
-            [held.clone(), live.clone(), Seen::Undeclared(5)],
-            "each declaration is told once, in the order the router made them"
-        );
-        assert_eq!(late.events(), [held, live, Seen::Undeclared(5)]);
-        let (initial, live) = (Some(DeclPhase::Initial), Some(DeclPhase::Live));
-        assert_eq!(early.phases(), [live, live, live], "all told as they came");
-        assert_eq!(
-            late.phases(),
-            [initial, live, live],
-            "the held one is told as held when the watch came"
-        );
-        let retracted = vec![Some("demo/w/held".to_owned())];
-        assert_eq!(
-            early.retracted_keys(),
-            retracted,
-            "the key it was declared on"
-        );
-        assert_eq!(late.retracted_keys(), retracted);
-        assert!(
-            early.peers().iter().all(|peer| *peer == router_peer()),
-            "{:?}",
-            early.peers()
-        );
-        assert!(late.peers().iter().all(|peer| *peer == router_peer()));
-        assert!(
-            subscribers.events().is_empty(),
-            "a watch of subscribers hears no queryable"
-        );
     }
 
     /// A watch narrowed to a key is told, of what the peer held when it came and of what the peer
@@ -380,59 +390,62 @@ mod watched {
     #[cfg(any(feature = "query", feature = "queryable"))]
     #[test]
     fn a_keyed_watch_is_told_only_what_intersects_its_key_and_its_retractions() {
-        let router = Router::start(CatchAll::None);
-        let engine = open(&router);
-        let every = Log::new();
-        watch(&engine, DeclPlane::Queryables, &every);
-        router.send(Command::DeclareQueryable(5, "demo/k/held", false));
-        router.send(Command::DeclareQueryable(6, "demo/w/held", false));
-        let held = Seen::Declared(5, "demo/k/held".to_owned());
-        let other_held = Seen::Declared(6, "demo/w/held".to_owned());
-        until(&engine, "CONTROL: what the router holds", || {
-            every.has(&other_held)
-        });
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            let every = Log::new();
+            watch(&engine, DeclPlane::Queryables, &every);
+            router.send(Command::DeclareQueryable(5, "demo/k/held", false));
+            router.send(Command::DeclareQueryable(6, "demo/w/held", false));
+            let held = Seen::Declared(5, "demo/k/held".to_owned());
+            let other_held = Seen::Declared(6, "demo/w/held".to_owned());
+            sim.reads_until(&engine, "CONTROL: what the router holds", || {
+                every.has(&other_held)
+            });
 
-        let keyed = Log::new();
-        watch_on(&engine, DeclPlane::Queryables, Some("demo/k/*"), &keyed);
-        until(&engine, "the held declaration on the key", || {
-            keyed.has(&held)
-        });
-        router.send(Command::DeclareQueryable(7, "demo/k/live", false));
-        router.send(Command::DeclareQueryable(8, "demo/w/live", false));
-        router.send(Command::UndeclareQueryable(6));
-        router.send(Command::UndeclareQueryable(5));
-        until(&engine, "CONTROL: both retractions", || {
-            every.has(&Seen::Undeclared(6)) && every.has(&Seen::Undeclared(5))
-        });
-        until(&engine, "the retraction on the key", || {
-            keyed.has(&Seen::Undeclared(5))
-        });
-        settle(&engine);
+            let keyed = Log::new();
+            watch_on(&engine, DeclPlane::Queryables, Some("demo/k/*"), &keyed);
+            sim.reads_until(&engine, "the held declaration on the key", || {
+                keyed.has(&held)
+            });
+            router.send(Command::DeclareQueryable(7, "demo/k/live", false));
+            router.send(Command::DeclareQueryable(8, "demo/w/live", false));
+            router.send(Command::UndeclareQueryable(6));
+            router.send(Command::UndeclareQueryable(5));
+            sim.reads_until(&engine, "CONTROL: both retractions", || {
+                every.has(&Seen::Undeclared(6)) && every.has(&Seen::Undeclared(5))
+            });
+            sim.reads_until(&engine, "the retraction on the key", || {
+                keyed.has(&Seen::Undeclared(5))
+            });
+            sim.rest(&engine);
 
-        assert_eq!(
-            keyed.events(),
-            [
-                held,
-                Seen::Declared(7, "demo/k/live".to_owned()),
-                Seen::Undeclared(5)
-            ]
-        );
-        assert_eq!(
-            keyed.phases(),
-            [
-                Some(DeclPhase::Initial),
-                Some(DeclPhase::Live),
-                Some(DeclPhase::Live)
-            ]
-        );
-        assert_eq!(keyed.retracted_keys(), [Some("demo/k/held".to_owned())]);
-        assert_eq!(
-            every.retracted_keys(),
-            [
-                Some("demo/w/held".to_owned()),
-                Some("demo/k/held".to_owned())
-            ]
-        );
+            assert_eq!(
+                keyed.events(),
+                [
+                    held,
+                    Seen::Declared(7, "demo/k/live".to_owned()),
+                    Seen::Undeclared(5)
+                ]
+            );
+            assert_eq!(
+                keyed.phases(),
+                [
+                    Some(DeclPhase::Initial),
+                    Some(DeclPhase::Live),
+                    Some(DeclPhase::Live)
+                ]
+            );
+            assert_eq!(keyed.retracted_keys(), [Some("demo/k/held".to_owned())]);
+            assert_eq!(
+                every.retracted_keys(),
+                [
+                    Some("demo/w/held".to_owned()),
+                    Some("demo/k/held".to_owned())
+                ]
+            );
+        });
     }
 
     /// A keyed watch of tokens is refused by name, its sink let go of: the liveliness plane keeps
@@ -441,31 +454,34 @@ mod watched {
     /// would never be told a retraction.
     #[test]
     fn a_keyed_watch_is_refused_where_its_retractions_cannot_be_keyed() {
-        let router = Router::start(CatchAll::None);
-        let engine = open(&router);
-        let log = Log::new();
-        let too_long = "a".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES + 1);
-        assert_eq!(
-            engine.declare_decl_watch(
-                DeclPlane::Subscribers,
-                DeclWatchKey {
-                    keyexpr: Some(&too_long)
-                },
-                DeclWatchSink::Shared(Arc::clone(&log.sink))
-            ),
-            Err(Refusal::KeyTooLong)
-        );
-        assert_eq!(
-            engine.declare_decl_watch(
-                DeclPlane::Tokens,
-                DeclWatchKey {
-                    keyexpr: Some("demo/**")
-                },
-                DeclWatchSink::Shared(Arc::clone(&log.sink))
-            ),
-            Err(Refusal::NotBuilt)
-        );
-        assert_eq!(Arc::strong_count(&log.sink), 1, "no refused sink is kept");
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let _router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            let log = Log::new();
+            let too_long = "a".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES + 1);
+            assert_eq!(
+                engine.declare_decl_watch(
+                    DeclPlane::Subscribers,
+                    DeclWatchKey {
+                        keyexpr: Some(&too_long)
+                    },
+                    DeclWatchSink::Shared(Arc::clone(&log.sink))
+                ),
+                Err(Refusal::KeyTooLong)
+            );
+            assert_eq!(
+                engine.declare_decl_watch(
+                    DeclPlane::Tokens,
+                    DeclWatchKey {
+                        keyexpr: Some("demo/**")
+                    },
+                    DeclWatchSink::Shared(Arc::clone(&log.sink))
+                ),
+                Err(Refusal::NotBuilt)
+            );
+            assert_eq!(Arc::strong_count(&log.sink), 1, "no refused sink is kept");
+        });
     }
 
     /// A watch undeclared once its link's end ended the session, which dials none again, is let go
@@ -476,28 +492,31 @@ mod watched {
     /// `Session::unreleased`), which leaves the sink to the close.
     #[test]
     fn a_watch_undeclared_after_a_step_ended_the_session_is_let_go_of_at_once() {
-        let router = Router::start(CatchAll::None);
-        let engine = open(&router);
-        let log = Log::new();
-        let id = watch(&engine, DeclPlane::Subscribers, &log);
-        router.send(Command::Close);
-        drop(router);
-        until(&engine, "the link's end to end the session", || {
-            SessionDrive::is_closed(&*engine)
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            let log = Log::new();
+            let id = watch(&engine, DeclPlane::Subscribers, &log);
+            router.send(Command::Close);
+            drop(router);
+            sim.reads_until(&engine, "the link's end to end the session", || {
+                SessionDrive::is_closed(&*engine)
+            });
+            assert_eq!(
+                Arc::strong_count(&log.sink),
+                2,
+                "CONTROL: the ended session still holds the sink"
+            );
+            assert_eq!(engine.undeclare_entity(id), Retraction::Retracted);
+            assert_eq!(Arc::strong_count(&log.sink), 1, "the engine let go of it");
+            assert_ne!(
+                engine.undeclare_entity(id),
+                Retraction::Retracted,
+                "undeclared once only"
+            );
+            SessionDrive::close(&*engine);
         });
-        assert_eq!(
-            Arc::strong_count(&log.sink),
-            2,
-            "CONTROL: the ended session still holds the sink"
-        );
-        assert_eq!(engine.undeclare_entity(id), Retraction::Retracted);
-        assert_eq!(Arc::strong_count(&log.sink), 1, "the engine let go of it");
-        assert_ne!(
-            engine.undeclare_entity(id),
-            Retraction::Retracted,
-            "undeclared once only"
-        );
-        SessionDrive::close(&*engine);
     }
 
     /// An undeclared watch is told nothing more and the engine lets go of its sink; a second
@@ -505,56 +524,62 @@ mod watched {
     /// the undeclared one is not.
     #[test]
     fn an_undeclared_watch_is_told_nothing_more_and_its_sink_is_let_go_of() {
-        let router = Router::start(CatchAll::None);
-        let engine = open(&router);
-        let gone = Log::new();
-        let kept = Log::new();
-        let id = watch(&engine, DeclPlane::Subscribers, &gone);
-        watch(&engine, DeclPlane::Subscribers, &kept);
-        assert_eq!(engine.undeclare_entity(id), Retraction::Retracted);
-        assert_eq!(Arc::strong_count(&gone.sink), 1, "the engine let go of it");
-        assert_eq!(
-            engine.undeclare_entity(id),
-            Retraction::Unknown,
-            "undeclared once only"
-        );
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            let gone = Log::new();
+            let kept = Log::new();
+            let id = watch(&engine, DeclPlane::Subscribers, &gone);
+            watch(&engine, DeclPlane::Subscribers, &kept);
+            assert_eq!(engine.undeclare_entity(id), Retraction::Retracted);
+            assert_eq!(Arc::strong_count(&gone.sink), 1, "the engine let go of it");
+            assert_eq!(
+                engine.undeclare_entity(id),
+                Retraction::Unknown,
+                "undeclared once only"
+            );
 
-        router.send(Command::DeclareSubscriber(3, "demo/w/sub"));
-        let declared = Seen::Declared(3, "demo/w/sub".to_owned());
-        until(&engine, "CONTROL: the kept watch's event", || {
-            kept.has(&declared)
+            router.send(Command::DeclareSubscriber(3, "demo/w/sub"));
+            let declared = Seen::Declared(3, "demo/w/sub".to_owned());
+            sim.reads_until(&engine, "CONTROL: the kept watch's event", || {
+                kept.has(&declared)
+            });
+            sim.rest(&engine);
+            assert!(gone.events().is_empty());
+            assert!(
+                kept.peers().iter().all(|peer| *peer == router_peer()),
+                "{:?}",
+                kept.peers()
+            );
         });
-        settle(&engine);
-        assert!(gone.events().is_empty());
-        assert!(
-            kept.peers().iter().all(|peer| *peer == router_peer()),
-            "{:?}",
-            kept.peers()
-        );
     }
 
     /// A close lets go of every watch's sink, and a closed session refuses a watch by name.
     #[test]
     fn a_close_lets_go_of_every_watch_and_refuses_the_next() {
-        let router = Router::start(CatchAll::None);
-        let engine = open(&router);
-        let log = Log::new();
-        watch(&engine, DeclPlane::Subscribers, &log);
-        SessionDrive::close(&*engine);
-        assert_eq!(Arc::strong_count(&log.sink), 1);
-        assert_eq!(
-            engine.declare_decl_watch(
-                DeclPlane::Subscribers,
-                DeclWatchKey::default(),
-                DeclWatchSink::Shared(Arc::clone(&log.sink))
-            ),
-            Err(Refusal::Closed)
-        );
-        assert_eq!(
-            Arc::strong_count(&log.sink),
-            1,
-            "a refused sink is not kept"
-        );
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let _router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            let log = Log::new();
+            watch(&engine, DeclPlane::Subscribers, &log);
+            SessionDrive::close(&*engine);
+            assert_eq!(Arc::strong_count(&log.sink), 1);
+            assert_eq!(
+                engine.declare_decl_watch(
+                    DeclPlane::Subscribers,
+                    DeclWatchKey::default(),
+                    DeclWatchSink::Shared(Arc::clone(&log.sink))
+                ),
+                Err(Refusal::Closed)
+            );
+            assert_eq!(
+                Arc::strong_count(&log.sink),
+                1,
+                "a refused sink is not kept"
+            );
+        });
     }
 
     /// A watch of tokens is told the router's token and its retraction, and a watch of subscribers
@@ -562,21 +587,24 @@ mod watched {
     #[cfg(feature = "liveliness")]
     #[test]
     fn a_watch_of_tokens_is_told_the_peers_tokens_alone() {
-        let router = Router::start(CatchAll::None);
-        let engine = open(&router);
-        let tokens = Log::new();
-        let subscribers = Log::new();
-        watch(&engine, DeclPlane::Tokens, &tokens);
-        watch(&engine, DeclPlane::Subscribers, &subscribers);
-        router.send(Command::DeclareToken(11, "demo/w/alive"));
-        until(&engine, "the token", || {
-            tokens.has(&Seen::Declared(11, "demo/w/alive".to_owned()))
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            let tokens = Log::new();
+            let subscribers = Log::new();
+            watch(&engine, DeclPlane::Tokens, &tokens);
+            watch(&engine, DeclPlane::Subscribers, &subscribers);
+            router.send(Command::DeclareToken(11, "demo/w/alive"));
+            sim.reads_until(&engine, "the token", || {
+                tokens.has(&Seen::Declared(11, "demo/w/alive".to_owned()))
+            });
+            router.send(Command::UndeclareToken(11));
+            sim.reads_until(&engine, "the token's retraction", || {
+                tokens.has(&Seen::Undeclared(11))
+            });
+            assert!(subscribers.events().is_empty());
         });
-        router.send(Command::UndeclareToken(11));
-        until(&engine, "the token's retraction", || {
-            tokens.has(&Seen::Undeclared(11))
-        });
-        assert!(subscribers.events().is_empty());
     }
 
     /// A build without a querier or a queryable holds no table of the queryables a peer declares,
@@ -584,74 +612,83 @@ mod watched {
     #[cfg(not(any(feature = "query", feature = "queryable")))]
     #[test]
     fn a_build_without_the_queryables_plane_refuses_a_watch_of_queryables() {
-        let router = Router::start(CatchAll::None);
-        let engine = open(&router);
-        let log = Log::new();
-        assert_eq!(
-            engine.declare_decl_watch(
-                DeclPlane::Queryables,
-                DeclWatchKey::default(),
-                DeclWatchSink::Shared(Arc::clone(&log.sink))
-            ),
-            Err(Refusal::NotBuilt)
-        );
-        assert_eq!(Arc::strong_count(&log.sink), 1);
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let _router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            let log = Log::new();
+            assert_eq!(
+                engine.declare_decl_watch(
+                    DeclPlane::Queryables,
+                    DeclWatchKey::default(),
+                    DeclWatchSink::Shared(Arc::clone(&log.sink))
+                ),
+                Err(Refusal::NotBuilt)
+            );
+            assert_eq!(Arc::strong_count(&log.sink), 1);
+        });
     }
 
     #[cfg(not(feature = "liveliness"))]
     #[test]
     fn a_build_without_liveliness_refuses_a_watch_of_tokens() {
-        let router = Router::start(CatchAll::None);
-        let engine = open(&router);
-        let log = Log::new();
-        assert_eq!(
-            engine.declare_decl_watch(
-                DeclPlane::Tokens,
-                DeclWatchKey::default(),
-                DeclWatchSink::Shared(Arc::clone(&log.sink))
-            ),
-            Err(Refusal::NotBuilt)
-        );
-        assert_eq!(Arc::strong_count(&log.sink), 1);
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let _router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            let log = Log::new();
+            assert_eq!(
+                engine.declare_decl_watch(
+                    DeclPlane::Tokens,
+                    DeclWatchKey::default(),
+                    DeclWatchSink::Shared(Arc::clone(&log.sink))
+                ),
+                Err(Refusal::NotBuilt)
+            );
+            assert_eq!(Arc::strong_count(&log.sink), 1);
+        });
     }
 
     /// The router's final of the initial declarations is told once to every watch, whatever its
     /// kind; a second final is not told again, and without `declarations-synced-event` none is.
     #[test]
     fn the_end_of_the_initial_declarations_is_told_once_to_every_watch() {
-        let router = Router::start(CatchAll::None);
-        let engine = open(&router);
-        let subscribers = Log::new();
-        let other = Log::new();
-        watch(&engine, DeclPlane::Subscribers, &subscribers);
-        // A watch of another kind where the build hears one, of the same kind where it does not.
-        let other_plane = if cfg!(any(feature = "query", feature = "queryable")) {
-            DeclPlane::Queryables
-        } else {
-            DeclPlane::Subscribers
-        };
-        watch(&engine, other_plane, &other);
-        router.send(Command::FinishInitial);
-        router.send(Command::FinishInitial);
-        // A declaration after both finals marks where the router's sends have arrived.
-        router.send(Command::DeclareSubscriber(4, "demo/w/after"));
-        let after = Seen::Declared(4, "demo/w/after".to_owned());
-        until(&engine, "the declaration after the finals", || {
-            subscribers.has(&after)
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            let subscribers = Log::new();
+            let other = Log::new();
+            watch(&engine, DeclPlane::Subscribers, &subscribers);
+            // A watch of another kind where the build hears one, of the same kind where it does not.
+            let other_plane = if cfg!(any(feature = "query", feature = "queryable")) {
+                DeclPlane::Queryables
+            } else {
+                DeclPlane::Subscribers
+            };
+            watch(&engine, other_plane, &other);
+            router.send(Command::FinishInitial);
+            router.send(Command::FinishInitial);
+            // A declaration after both finals marks where the router's sends have arrived.
+            router.send(Command::DeclareSubscriber(4, "demo/w/after"));
+            let after = Seen::Declared(4, "demo/w/after".to_owned());
+            sim.reads_until(&engine, "the declaration after the finals", || {
+                subscribers.has(&after)
+            });
+            sim.rest(&engine);
+            let synced = usize::from(cfg!(feature = "declarations-synced-event"));
+            for log in [&subscribers, &other] {
+                assert_eq!(
+                    log.events()
+                        .iter()
+                        .filter(|seen| **seen == Seen::Synced)
+                        .count(),
+                    synced,
+                    "{:?}",
+                    log.events()
+                );
+            }
         });
-        settle(&engine);
-        let synced = usize::from(cfg!(feature = "declarations-synced-event"));
-        for log in [&subscribers, &other] {
-            assert_eq!(
-                log.events()
-                    .iter()
-                    .filter(|seen| **seen == Seen::Synced)
-                    .count(),
-                synced,
-                "{:?}",
-                log.events()
-            );
-        }
     }
 
     /// A watch declared from inside another watch's call, while the watches' calls are handed out,
@@ -659,106 +696,112 @@ mod watched {
     #[cfg(any(feature = "query", feature = "queryable"))]
     #[test]
     fn a_watch_declared_inside_a_call_is_told_what_the_peer_held_by_a_later_hand_out() {
-        use crate::EngineHold;
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            use crate::EngineHold;
 
-        let router = Router::start(CatchAll::None);
-        let engine = open(&router);
-        let first = Log::new();
-        watch(&engine, DeclPlane::Queryables, &first);
-        router.send(Command::DeclareQueryable(5, "demo/w/held", false));
-        let held = Seen::Declared(5, "demo/w/held".to_owned());
-        until(&engine, "CONTROL: the live declaration", || {
-            first.has(&held)
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            let first = Log::new();
+            watch(&engine, DeclPlane::Queryables, &first);
+            router.send(Command::DeclareQueryable(5, "demo/w/held", false));
+            let held = Seen::Declared(5, "demo/w/held".to_owned());
+            sim.reads_until(&engine, "CONTROL: the live declaration", || {
+                first.has(&held)
+            });
+
+            let late = Arc::new(Log::new());
+            let declared_inside: Arc<Mutex<Option<Result<EntityRow, Refusal>>>> = Arc::default();
+            let trigger: SharedCall = {
+                let session = EngineHold::downgrade(&engine);
+                let late = Arc::clone(&late);
+                let into = Arc::clone(&declared_inside);
+                Arc::new(move |event: DeclWatchEvent<'_>| {
+                    if !matches!(event, DeclWatchEvent::Declared { .. }) {
+                        return;
+                    }
+                    let Some(engine) = session.upgrade() else {
+                        return;
+                    };
+                    let mut slot = into.lock().unwrap();
+                    if slot.is_none() {
+                        *slot = Some(engine.declare_decl_watch(
+                            DeclPlane::Queryables,
+                            DeclWatchKey::default(),
+                            DeclWatchSink::Shared(Arc::clone(&late.sink)),
+                        ));
+                    }
+                })
+            };
+            engine
+                .declare_decl_watch(
+                    DeclPlane::Subscribers,
+                    DeclWatchKey::default(),
+                    DeclWatchSink::Shared(trigger),
+                )
+                .expect("a watch of subscribers");
+            router.send(Command::DeclareSubscriber(3, "demo/w/trigger"));
+            sim.reads_until(
+                &engine,
+                "the held declaration, told to the inner watch",
+                || late.has(&held),
+            );
+            assert!(
+                matches!(*declared_inside.lock().unwrap(), Some(Ok(_))),
+                "declared from inside the call, not refused"
+            );
+            assert_eq!(late.events(), [held]);
         });
-
-        let late = Arc::new(Log::new());
-        let declared_inside: Arc<Mutex<Option<Result<EntityRow, Refusal>>>> = Arc::default();
-        let trigger: SharedCall = {
-            let session = EngineHold::downgrade(&engine);
-            let late = Arc::clone(&late);
-            let into = Arc::clone(&declared_inside);
-            Arc::new(move |event: DeclWatchEvent<'_>| {
-                if !matches!(event, DeclWatchEvent::Declared { .. }) {
-                    return;
-                }
-                let Some(engine) = session.upgrade() else {
-                    return;
-                };
-                let mut slot = into.lock().unwrap();
-                if slot.is_none() {
-                    *slot = Some(engine.declare_decl_watch(
-                        DeclPlane::Queryables,
-                        DeclWatchKey::default(),
-                        DeclWatchSink::Shared(Arc::clone(&late.sink)),
-                    ));
-                }
-            })
-        };
-        engine
-            .declare_decl_watch(
-                DeclPlane::Subscribers,
-                DeclWatchKey::default(),
-                DeclWatchSink::Shared(trigger),
-            )
-            .expect("a watch of subscribers");
-        router.send(Command::DeclareSubscriber(3, "demo/w/trigger"));
-        until(
-            &engine,
-            "the held declaration, told to the inner watch",
-            || late.has(&held),
-        );
-        assert!(
-            matches!(*declared_inside.lock().unwrap(), Some(Ok(_))),
-            "declared from inside the call, not refused"
-        );
-        assert_eq!(late.events(), [held]);
     }
 
     /// What a peer declares is told in the order it arrived among the session's other deliveries:
     /// a declaration ahead of the sample the peer sent after it, each handed as it is read.
     #[test]
     fn a_declaration_is_told_ahead_of_the_sample_sent_after_it() {
-        use wz_capi_port::{SubscriberSink, WireKey};
-        use wz_session_core::locality::Locality;
-        use wz_session_core::sink::SampleRef;
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            use wz_capi_port::{SubscriberSink, WireKey};
+            use wz_session_core::locality::Locality;
+            use wz_session_core::sink::SampleRef;
 
-        let router = Router::start(CatchAll::None);
-        let engine = open(&router);
-        let order: Arc<Mutex<Vec<&'static str>>> = Arc::default();
-        let watched: SharedCall = {
-            let order = Arc::clone(&order);
-            Arc::new(move |event: DeclWatchEvent<'_>| {
-                if matches!(event, DeclWatchEvent::Declared { .. }) {
-                    order.lock().unwrap().push("declared");
-                }
-            })
-        };
-        engine
-            .declare_decl_watch(
-                DeclPlane::Subscribers,
-                DeclWatchKey::default(),
-                DeclWatchSink::Shared(watched),
-            )
-            .expect("a watch of subscribers");
-        engine
-            .declare_entity_on_wire(
-                "demo/**",
-                WireKey::literal(),
-                None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
-                    let order = Arc::clone(&order);
-                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                        order.lock().unwrap().push("sample");
-                    })
-                }),
-            )
-            .expect("declared");
-        router.send(Command::DeclareSubscriber(3, "demo/w/order"));
-        router.send(Command::Push("demo/w/order", b"x"));
-        until(&engine, "the declaration and the sample", || {
-            order.lock().unwrap().len() >= 2
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            let order: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+            let watched: SharedCall = {
+                let order = Arc::clone(&order);
+                Arc::new(move |event: DeclWatchEvent<'_>| {
+                    if matches!(event, DeclWatchEvent::Declared { .. }) {
+                        order.lock().unwrap().push("declared");
+                    }
+                })
+            };
+            engine
+                .declare_decl_watch(
+                    DeclPlane::Subscribers,
+                    DeclWatchKey::default(),
+                    DeclWatchSink::Shared(watched),
+                )
+                .expect("a watch of subscribers");
+            engine
+                .declare_entity_on_wire(
+                    "demo/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                        let order = Arc::clone(&order);
+                        SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                            order.lock().unwrap().push("sample");
+                        })
+                    }),
+                )
+                .expect("declared");
+            router.send(Command::DeclareSubscriber(3, "demo/w/order"));
+            router.send(Command::Push("demo/w/order", b"x"));
+            sim.reads_until(&engine, "the declaration and the sample", || {
+                order.lock().unwrap().len() >= 2
+            });
+            assert_eq!(*order.lock().unwrap(), ["declared", "sample"]);
         });
-        assert_eq!(*order.lock().unwrap(), ["declared", "sample"]);
     }
 
     /// A watch's sink is called with the session let go of: it undeclares its own watch from inside
@@ -767,63 +810,66 @@ mod watched {
     /// red by a call made with the session held, which the undeclare inside it waits on.
     #[test]
     fn a_watch_undeclared_from_inside_its_call_is_told_nothing_more() {
-        use crate::EngineHold;
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            use crate::EngineHold;
 
-        let router = Router::start(CatchAll::None);
-        let engine = open(&router);
-        let kept = Log::new();
-        watch(&engine, DeclPlane::Subscribers, &kept);
-        let own: Arc<Mutex<Option<EntityRow>>> = Arc::default();
-        let undeclared: Arc<Mutex<Vec<bool>>> = Arc::default();
-        let told: Arc<Mutex<Vec<Seen>>> = Arc::default();
-        let sink: SharedCall = {
-            let session = EngineHold::downgrade(&engine);
-            let own = Arc::clone(&own);
-            let undeclared = Arc::clone(&undeclared);
-            let told = Arc::clone(&told);
-            Arc::new(move |event: DeclWatchEvent<'_>| {
-                let DeclWatchEvent::Declared { id, keyexpr, .. } = event else {
-                    return;
-                };
-                told.lock()
-                    .unwrap()
-                    .push(Seen::Declared(id, keyexpr.to_owned()));
-                let Some(engine) = session.upgrade() else {
-                    return;
-                };
-                if let Some(own) = own.lock().unwrap().take() {
-                    undeclared
-                        .lock()
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            let kept = Log::new();
+            watch(&engine, DeclPlane::Subscribers, &kept);
+            let own: Arc<Mutex<Option<EntityRow>>> = Arc::default();
+            let undeclared: Arc<Mutex<Vec<bool>>> = Arc::default();
+            let told: Arc<Mutex<Vec<Seen>>> = Arc::default();
+            let sink: SharedCall = {
+                let session = EngineHold::downgrade(&engine);
+                let own = Arc::clone(&own);
+                let undeclared = Arc::clone(&undeclared);
+                let told = Arc::clone(&told);
+                Arc::new(move |event: DeclWatchEvent<'_>| {
+                    let DeclWatchEvent::Declared { id, keyexpr, .. } = event else {
+                        return;
+                    };
+                    told.lock()
                         .unwrap()
-                        .push(engine.undeclare_entity(own) == Retraction::Retracted);
-                }
-            })
-        };
-        let id = engine
-            .declare_decl_watch(
-                DeclPlane::Subscribers,
-                DeclWatchKey::default(),
-                DeclWatchSink::Shared(Arc::clone(&sink)),
-            )
-            .expect("a watch of subscribers");
-        *own.lock().unwrap() = Some(id);
+                        .push(Seen::Declared(id, keyexpr.to_owned()));
+                    let Some(engine) = session.upgrade() else {
+                        return;
+                    };
+                    if let Some(own) = own.lock().unwrap().take() {
+                        undeclared
+                            .lock()
+                            .unwrap()
+                            .push(engine.undeclare_entity(own) == Retraction::Retracted);
+                    }
+                })
+            };
+            let id = engine
+                .declare_decl_watch(
+                    DeclPlane::Subscribers,
+                    DeclWatchKey::default(),
+                    DeclWatchSink::Shared(Arc::clone(&sink)),
+                )
+                .expect("a watch of subscribers");
+            *own.lock().unwrap() = Some(id);
 
-        router.send(Command::DeclareSubscriber(3, "demo/w/first"));
-        until(&engine, "the undeclare from inside the call", || {
-            !undeclared.lock().unwrap().is_empty()
+            router.send(Command::DeclareSubscriber(3, "demo/w/first"));
+            sim.reads_until(&engine, "the undeclare from inside the call", || {
+                !undeclared.lock().unwrap().is_empty()
+            });
+            router.send(Command::DeclareSubscriber(4, "demo/w/second"));
+            let second = Seen::Declared(4, "demo/w/second".to_owned());
+            sim.reads_until(&engine, "CONTROL: the kept watch's second event", || {
+                kept.has(&second)
+            });
+            sim.rest(&engine);
+            assert_eq!(*undeclared.lock().unwrap(), [true]);
+            assert_eq!(
+                *told.lock().unwrap(),
+                [Seen::Declared(3, "demo/w/first".to_owned())],
+                "told nothing after its undeclare"
+            );
+            assert_eq!(Arc::strong_count(&sink), 1, "the engine let go of the sink");
         });
-        router.send(Command::DeclareSubscriber(4, "demo/w/second"));
-        let second = Seen::Declared(4, "demo/w/second".to_owned());
-        until(&engine, "CONTROL: the kept watch's second event", || {
-            kept.has(&second)
-        });
-        settle(&engine);
-        assert_eq!(*undeclared.lock().unwrap(), [true]);
-        assert_eq!(
-            *told.lock().unwrap(),
-            [Seen::Declared(3, "demo/w/first".to_owned())],
-            "told nothing after its undeclare"
-        );
-        assert_eq!(Arc::strong_count(&sink), 1, "the engine let go of the sink");
     }
 }

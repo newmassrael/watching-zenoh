@@ -2239,6 +2239,25 @@ impl Sim {
             .expect("the session opens")
     }
 
+    /// [`Self::open_ip`] under `tests::delivering_locally`: a session whose own put and get reach
+    /// its own subscribers and queryables.
+    #[cfg(any(feature = "local-subscriber", feature = "local-queryable"))]
+    pub(super) fn open_delivering(&self) -> EngineHold<IpEngine> {
+        self.open_delivering_on(SESSION_HOST, self.config())
+    }
+
+    /// [`Self::open_delivering`] on `host`, of `config`.
+    #[cfg(any(feature = "local-subscriber", feature = "local-queryable"))]
+    pub(super) fn open_delivering_on(
+        &self,
+        host: IpAddr,
+        config: CoopConfig,
+    ) -> EngineHold<IpEngine> {
+        let policy = super::delivering_locally(&config);
+        self.open_ip_keyed(host, config, policy, crate::OpenKeyIds::none())
+            .expect("the session opens")
+    }
+
     /// [`Self::open_ip_on`] under `policy`, holding the key ids `key_ids` names
     /// (`Session::open_with_key_ids`): its answer handed back, so a test holds an open to its
     /// refusal as well as to the session it opens.

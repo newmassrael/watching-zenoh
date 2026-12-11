@@ -327,7 +327,8 @@ mod prepared {
     use std::time::{Duration, Instant};
 
     use wz_capi_port::{
-        BareWrite, FilteredPut, FilteredWrite, SessionDrive, SubscriberSink, WireKey,
+        BareWrite, FilterId, FilteredPut, FilteredWrite, KeyHold, SessionDrive, SubscriberSink,
+        WireKey,
     };
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
@@ -336,8 +337,10 @@ mod prepared {
 
     use wz_session_core::WhatAmI;
 
-    use super::super::plain_put::{another_way, prepared, way_with};
-    use super::super::{client_config, config_zid, open, open_with, CatchAll, Engine, Router};
+    use super::super::plain_put::{prepared, way_with};
+    use super::super::{
+        client_config, config_zid, open, open_with, until, way_on_host, CatchAll, Engine, Router,
+    };
     use super::listener::counting;
     use super::{arrives, eventually, quiet, within};
     use crate::{CoopConfig, EngineHold};
@@ -356,6 +359,16 @@ mod prepared {
     /// A bare write that rides as `params` say.
     fn bare(params: &PlainPutParams) -> FilteredWrite<'static> {
         FilteredWrite::Bare(BareWrite::of_plain(params))
+    }
+
+    /// A publisher's way on the declared key `key` under `demo/`, its filter opened by what the
+    /// peer declares of itself: the declaration's hold and the filter.
+    fn another_way(engine: &Engine, key: &str, params: PlainPutParams) -> (KeyHold, FilterId) {
+        way_with(engine, key, params, |filter| {
+            until(engine, "the peer's subscriber to open the filter", || {
+                !engine.write_filter_active(filter)
+            });
+        })
     }
 
     /// A peer that listens on TCP loopback and counts what its subscriber on `demo/**` hears, and
@@ -597,7 +610,7 @@ mod prepared {
             let router = Router::start(CatchAll::None);
             let engine = open(&router);
             let params = blocking();
-            let (_hold, filter) = way_with(&engine, &router, "demo/x", params);
+            let (_hold, filter) = way_on_host(&engine, &router, "demo/x", params);
             SessionDrive::start_read_task(&*engine).expect("a read task");
             let ready = prepared(&engine);
             let closed = AtomicBool::new(false);

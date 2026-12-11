@@ -2190,6 +2190,26 @@ impl Drop for Stages {
     }
 }
 
+/// `plain_put::way_with` over the host's links, the filter opened by the subscriber the stand-in
+/// declares once it saw the filter's Interest.
+#[cfg(any(target_os = "linux", all(wz_send_lock, feature = "listen")))]
+fn way_on_host(
+    engine: &Engine,
+    router: &Router,
+    key: &str,
+    params: wz_session_core::publish_options::PlainPutParams,
+) -> (wz_capi_port::KeyHold, wz_capi_port::FilterId) {
+    plain_put::way_with(engine, key, params, |filter| {
+        until(engine, "the router to see the Interest", || {
+            router.seen(|s| s.interests) > 0
+        });
+        router.send(Command::DeclareSubscriber(1, "demo/**"));
+        until(engine, "the filter to open", || {
+            !engine.write_filter_active(filter)
+        });
+    })
+}
+
 /// Have the host's stand-in carry out `command` and read `engine` until it has: what the modules
 /// that ask gets of a session on the host's links settle their router with (`tests::get` settles
 /// the world's).

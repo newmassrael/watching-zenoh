@@ -3,7 +3,8 @@
 
 //! What a plain put through a publisher's write filter costs the session: the takes of its lock and
 //! the searches of what its peers declared, counted through the engine's test seams
-//! (`Session::takes`, `Session::peer_looks`).
+//! (`Session::takes`, `Session::peer_looks`). Each test runs in the simulated world (`tests::sim`)
+//! under each seed of its list.
 
 use std::sync::atomic::Ordering;
 
@@ -15,11 +16,12 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
 use wz_session_core::reliability::Reliability;
 
-use super::{config, open, open_with, until, CatchAll, Command, Engine, Router};
+use super::sim::{each_seed, IpEngine, Sim, StandIn};
+use super::{CatchAll, Command};
 use crate::CoopConfig;
 
 /// A write filter on `key` that asks the router who subscribes to it.
-fn filter_on(engine: &Engine, key: &str) -> FilterId {
+fn filter_on(engine: &IpEngine, key: &str) -> FilterId {
     engine
         .declare_write_filter(
             FilterPlane::Subscribers,
@@ -40,7 +42,7 @@ fn filter_on(engine: &Engine, key: &str) -> FilterId {
 /// A write filter on `key` as [`filter_on`]'s, whose entity's writes name the declaration `wire`
 /// names: the filter is declared on that wire, so its row holds the declaration and names the key
 /// by it, as a publisher's is declared on its own declaration (`declare_filtered`).
-fn filter_named(engine: &Engine, key: &str, wire: &WireKey) -> FilterId {
+fn filter_named(engine: &impl SessionApi, key: &str, wire: &WireKey) -> FilterId {
     engine
         .declare_write_filter(
             FilterPlane::Subscribers,
@@ -59,7 +61,7 @@ fn filter_named(engine: &Engine, key: &str, wire: &WireKey) -> FilterId {
 }
 
 /// How many times the session's lock was taken since the open.
-fn takes(engine: &Engine) -> usize {
+fn takes(engine: &IpEngine) -> usize {
     engine.takes.core.load(Ordering::SeqCst)
 }
 
@@ -70,51 +72,54 @@ fn takes(engine: &Engine) -> usize {
 /// without. Turned red by a held-back put asked again under a take.
 #[test]
 fn a_plain_put_through_a_write_filter_takes_the_session_once() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let filter = filter_on(&engine, "demo/x");
-    until(&engine, "the router to see the Interest", || {
-        router.seen(|s| s.interests) > 0
-    });
-    let params = PublishOptions::put()
-        .plain_put_params()
-        .expect("a plain put");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let filter = filter_on(&engine, "demo/x");
+        sim.reads_until(&engine, "the router to see the Interest", || {
+            router.seen(|s| s.interests) > 0
+        });
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
 
-    let before = takes(&engine);
-    assert_eq!(
-        engine.put_plain_filtered(filter, b"v", &params),
-        FilteredPut::Suppressed,
-        "no subscriber yet: the put is held back"
-    );
-    assert_eq!(
-        takes(&engine) - before,
-        0,
-        "a held-back put takes it not at all"
-    );
-
-    router.send(Command::DeclareSubscriber(1, "demo/**"));
-    until(&engine, "the filter to open", || {
-        !engine.write_filter_active(filter)
-    });
-    let before = takes(&engine);
-    for _ in 0..10 {
+        let before = takes(&engine);
         assert_eq!(
             engine.put_plain_filtered(filter, b"v", &params),
-            FilteredPut::Sent(Ok(0))
+            FilteredPut::Suppressed,
+            "no subscriber yet: the put is held back"
         );
-    }
-    assert_eq!(takes(&engine) - before, 10, "one take a put that is sent");
-    until(&engine, "the router to receive the puts", || {
-        router.seen(|s| s.pushes) == 10
-    });
+        assert_eq!(
+            takes(&engine) - before,
+            0,
+            "a held-back put takes it not at all"
+        );
 
-    let before = takes(&engine);
-    assert!(!engine.write_filter_holds_back(filter));
-    assert_eq!(
-        takes(&engine) - before,
-        1,
-        "the filter's question takes it once"
-    );
+        router.send(Command::DeclareSubscriber(1, "demo/**"));
+        sim.reads_until(&engine, "the filter to open", || {
+            !engine.write_filter_active(filter)
+        });
+        let before = takes(&engine);
+        for _ in 0..10 {
+            assert_eq!(
+                engine.put_plain_filtered(filter, b"v", &params),
+                FilteredPut::Sent(Ok(0))
+            );
+        }
+        assert_eq!(takes(&engine) - before, 10, "one take a put that is sent");
+        sim.reads_until(&engine, "the router to receive the puts", || {
+            router.seen(|s| s.pushes) == 10
+        });
+
+        let before = takes(&engine);
+        assert!(!engine.write_filter_holds_back(filter));
+        assert_eq!(
+            takes(&engine) - before,
+            1,
+            "the filter's question takes it once"
+        );
+    });
 }
 
 /// A put with options of a publisher reads its write filter's word before any take: held back, it
@@ -126,50 +131,57 @@ fn a_plain_put_through_a_write_filter_takes_the_session_once() {
 /// subscribers its policy does not deliver to.
 #[test]
 fn a_put_with_options_asks_its_filter_under_its_own_take() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let filter = filter_on(&engine, "demo/x");
-    until(&engine, "the router to see the Interest", || {
-        router.seen(|s| s.interests) > 0
-    });
-    let options = PublishOptions::put().with_attachment(b"a");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let filter = filter_on(&engine, "demo/x");
+        sim.reads_until(&engine, "the router to see the Interest", || {
+            router.seen(|s| s.interests) > 0
+        });
+        let options = PublishOptions::put().with_attachment(b"a");
 
-    let before = takes(&engine);
-    assert_eq!(
-        engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&options)),
-        FilteredPut::Suppressed,
-        "no subscriber yet: the put is held back"
-    );
-    assert_eq!(
-        takes(&engine) - before,
-        0,
-        "a held-back put with options takes it not at all"
-    );
-
-    router.send(Command::DeclareSubscriber(1, "demo/**"));
-    until(&engine, "the filter to open", || {
-        !engine.write_filter_active(filter)
-    });
-    let before = takes(&engine);
-    for _ in 0..3 {
-        assert!(matches!(
+        let before = takes(&engine);
+        assert_eq!(
             engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&options)),
-            FilteredPut::Sent(Ok(_))
-        ));
-    }
-    assert_eq!(
-        takes(&engine) - before,
-        3,
-        "one take a put with options that is sent"
-    );
-    until(&engine, "the router to receive the puts", || {
-        router.seen(|s| s.pushes) == 3
+            FilteredPut::Suppressed,
+            "no subscriber yet: the put is held back"
+        );
+        assert_eq!(
+            takes(&engine) - before,
+            0,
+            "a held-back put with options takes it not at all"
+        );
+
+        router.send(Command::DeclareSubscriber(1, "demo/**"));
+        sim.reads_until(&engine, "the filter to open", || {
+            !engine.write_filter_active(filter)
+        });
+        let before = takes(&engine);
+        for _ in 0..3 {
+            assert!(matches!(
+                engine.publish_filtered(
+                    filter,
+                    b"v",
+                    wz_capi_port::FilteredWrite::Options(&options)
+                ),
+                FilteredPut::Sent(Ok(_))
+            ));
+        }
+        assert_eq!(
+            takes(&engine) - before,
+            3,
+            "one take a put with options that is sent"
+        );
+        sim.reads_until(&engine, "the router to receive the puts", || {
+            router.seen(|s| s.pushes) == 3
+        });
+        assert_eq!(
+            router.seen(|s| s.pushes),
+            3,
+            "and the held-back one was not sent"
+        );
     });
-    assert_eq!(
-        router.seen(|s| s.pushes),
-        3,
-        "and the held-back one was not sent"
-    );
 }
 
 /// A put none of whose legs reaches the session, its one link lost, is answered by its filter's
@@ -180,51 +192,54 @@ fn a_put_with_options_asks_its_filter_under_its_own_take() {
 /// session, or by one answered as sent by a filter that holds it back.
 #[test]
 fn a_put_with_no_link_up_is_answered_with_nothing_taken() {
-    let router = Router::start(CatchAll::None);
-    let engine = open_with(CoopConfig {
-        redial_ms: Some(50),
-        open_timeout_ms: 300,
-        ..config(&router)
-    });
-    let hold = engine
-        .acquire_keyexpr("demo/x")
-        .expect("a session with ids left declares");
-    let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
-    let filter = filter_named(&engine, "demo/x", &wire);
-    let params = PublishOptions::put()
-        .plain_put_params()
-        .expect("a plain put");
-    engine.keep_write_filter_plain(filter, Some((params, wire.declared())));
-    until(&engine, "the router to see the Interest", || {
-        router.seen(|s| s.interests) > 0
-    });
-    router.send(Command::Close);
-    drop(router);
-    until(&engine, "the link to be lost", || {
-        engine.peer_identities().is_empty()
-    });
-    assert!(
-        !SessionDrive::is_closed(&*engine),
-        "the session outlives its link"
-    );
-    assert!(
-        engine.write_filter_active(filter),
-        "nothing opened the filter"
-    );
-
-    let options = PublishOptions::put().with_attachment(b"a");
-    for write in [
-        super::bare(),
-        wz_capi_port::FilteredWrite::Options(&options),
-    ] {
-        let before = takes(&engine);
-        assert_eq!(
-            engine.publish_filtered(filter, b"v", write),
-            FilteredPut::Suppressed,
-            "a filter nothing opened holds the put back"
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(CoopConfig {
+            redial_ms: Some(50),
+            open_timeout_ms: 300,
+            ..sim.config()
+        });
+        let hold = engine
+            .acquire_keyexpr("demo/x")
+            .expect("a session with ids left declares");
+        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        let filter = filter_named(&*engine, "demo/x", &wire);
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        engine.keep_write_filter_plain(filter, Some((params, wire.declared())));
+        sim.reads_until(&engine, "the router to see the Interest", || {
+            router.seen(|s| s.interests) > 0
+        });
+        router.send(Command::Close);
+        drop(router);
+        sim.reads_until(&engine, "the link to be lost", || {
+            engine.peer_identities().is_empty()
+        });
+        assert!(
+            !SessionDrive::is_closed(&*engine),
+            "the session outlives its link"
         );
-        assert_eq!(takes(&engine) - before, 0, "its filter's word answers it");
-    }
+        assert!(
+            engine.write_filter_active(filter),
+            "nothing opened the filter"
+        );
+
+        let options = PublishOptions::put().with_attachment(b"a");
+        for write in [
+            super::bare(),
+            wz_capi_port::FilteredWrite::Options(&options),
+        ] {
+            let before = takes(&engine);
+            assert_eq!(
+                engine.publish_filtered(filter, b"v", write),
+                FilteredPut::Suppressed,
+                "a filter nothing opened holds the put back"
+            );
+            assert_eq!(takes(&engine) - before, 0, "its filter's word answers it");
+        }
+    });
 }
 
 /// What a put for the session alone is answered through a filter a peer's subscriber alone opened,
@@ -247,46 +262,49 @@ fn answer_to_the_session_alone() -> (FilteredPut, usize) {
 /// asks.
 #[test]
 fn a_plain_put_for_the_session_alone_reaches_no_link() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let filter = filter_on(&engine, "demo/x");
-    until(&engine, "the router to see the Interest", || {
-        router.seen(|s| s.interests) > 0
-    });
-    router.send(Command::DeclareSubscriber(1, "demo/**"));
-    until(&engine, "the filter to open", || {
-        !engine.write_filter_active(filter)
-    });
-    let local = PublishOptions::put()
-        .with_locality(wz_session_core::locality::Locality::SessionLocal)
-        .plain_put_params()
-        .expect("a plain put");
-    let before = takes(&engine);
-    let (answer, taken) = answer_to_the_session_alone();
-    assert_eq!(engine.put_plain_filtered(filter, b"v", &local), answer);
-    assert_eq!(takes(&engine) - before, taken, "the takes its answer asks");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let filter = filter_on(&engine, "demo/x");
+        sim.reads_until(&engine, "the router to see the Interest", || {
+            router.seen(|s| s.interests) > 0
+        });
+        router.send(Command::DeclareSubscriber(1, "demo/**"));
+        sim.reads_until(&engine, "the filter to open", || {
+            !engine.write_filter_active(filter)
+        });
+        let local = PublishOptions::put()
+            .with_locality(wz_session_core::locality::Locality::SessionLocal)
+            .plain_put_params()
+            .expect("a plain put");
+        let before = takes(&engine);
+        let (answer, taken) = answer_to_the_session_alone();
+        assert_eq!(engine.put_plain_filtered(filter, b"v", &local), answer);
+        assert_eq!(takes(&engine) - before, taken, "the takes its answer asks");
 
-    let any = PublishOptions::put()
-        .plain_put_params()
-        .expect("a plain put");
-    assert_eq!(
-        engine.put_plain_filtered(filter, b"v", &any),
-        FilteredPut::Sent(Ok(0))
-    );
-    until(
-        &engine,
-        "the router to receive the put to any destination",
-        || router.seen(|s| s.pushes) == 1,
-    );
-    assert_eq!(
-        router.seen(|s| s.pushes),
-        1,
-        "CONTROL: only the put to any destination was sent"
-    );
+        let any = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        assert_eq!(
+            engine.put_plain_filtered(filter, b"v", &any),
+            FilteredPut::Sent(Ok(0))
+        );
+        sim.reads_until(
+            &engine,
+            "the router to receive the put to any destination",
+            || router.seen(|s| s.pushes) == 1,
+        );
+        assert_eq!(
+            router.seen(|s| s.pushes),
+            1,
+            "CONTROL: only the put to any destination was sent"
+        );
+    });
 }
 
 /// How many times what the peers declared was searched since the open.
-fn looks(engine: &Engine) -> usize {
+fn looks(engine: &IpEngine) -> usize {
     engine.peer_looks()
 }
 
@@ -298,51 +316,54 @@ fn looks(engine: &Engine) -> usize {
 /// sees a search); the puts after it keep that answer and search nothing.
 #[test]
 fn a_write_filters_answer_is_kept_until_a_face_is_written() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let filter = filter_on(&engine, "demo/x");
-    let other = filter_on(&engine, "other/x");
-    until(&engine, "the router to see the Interests", || {
-        router.seen(|s| s.interests) >= 2
-    });
-    let params = PublishOptions::put()
-        .plain_put_params()
-        .expect("a plain put");
-    router.send(Command::DeclareSubscriber(1, "demo/**"));
-    until(&engine, "the filter to open", || {
-        !engine.write_filter_active(filter)
-    });
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let filter = filter_on(&engine, "demo/x");
+        let other = filter_on(&engine, "other/x");
+        sim.reads_until(&engine, "the router to see the Interests", || {
+            router.seen(|s| s.interests) >= 2
+        });
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        router.send(Command::DeclareSubscriber(1, "demo/**"));
+        sim.reads_until(&engine, "the filter to open", || {
+            !engine.write_filter_active(filter)
+        });
 
-    let before = looks(&engine);
-    for _ in 0..10 {
-        assert_eq!(
-            engine.put_plain_filtered(filter, b"v", &params),
-            FilteredPut::Sent(Ok(0))
-        );
-    }
-    assert_eq!(looks(&engine), before, "no search while no face is written");
+        let before = looks(&engine);
+        for _ in 0..10 {
+            assert_eq!(
+                engine.put_plain_filtered(filter, b"v", &params),
+                FilteredPut::Sent(Ok(0))
+            );
+        }
+        assert_eq!(looks(&engine), before, "no search while no face is written");
 
-    let before = looks(&engine);
-    router.send(Command::DeclareSubscriber(2, "other/**"));
-    until(&engine, "the other filter to open", || {
-        !engine.write_filter_active(other)
-    });
-    let read_again = looks(&engine);
-    assert!(
-        read_again > before,
-        "CONTROL: a face was written since the answer was read, so it is read again"
-    );
-    for _ in 0..10 {
-        assert_eq!(
-            engine.put_plain_filtered(filter, b"v", &params),
-            FilteredPut::Sent(Ok(0))
+        let before = looks(&engine);
+        router.send(Command::DeclareSubscriber(2, "other/**"));
+        sim.reads_until(&engine, "the other filter to open", || {
+            !engine.write_filter_active(other)
+        });
+        let read_again = looks(&engine);
+        assert!(
+            read_again > before,
+            "CONTROL: a face was written since the answer was read, so it is read again"
         );
-    }
-    assert_eq!(looks(&engine), read_again, "and that answer is kept");
+        for _ in 0..10 {
+            assert_eq!(
+                engine.put_plain_filtered(filter, b"v", &params),
+                FilteredPut::Sent(Ok(0))
+            );
+        }
+        assert_eq!(looks(&engine), read_again, "and that answer is kept");
+    });
 }
 
 /// How many sends on a face were marked as the session holder's since the open.
-fn face_marks(engine: &Engine) -> usize {
+fn face_marks(engine: &IpEngine) -> usize {
     engine.takes.face_marks.load(Ordering::SeqCst)
 }
 
@@ -355,45 +376,48 @@ fn face_marks(engine: &Engine) -> usize {
 /// that sends under the session where each face's leg is sent apart.
 #[test]
 fn a_plain_put_through_a_write_filter_marks_its_send_on_each_face() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let filter = filter_on(&engine, "demo/x");
-    until(&engine, "the router to see the Interest", || {
-        router.seen(|s| s.interests) > 0
-    });
-    router.send(Command::DeclareSubscriber(1, "demo/**"));
-    until(&engine, "the filter to open", || {
-        !engine.write_filter_active(filter)
-    });
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let filter = filter_on(&engine, "demo/x");
+        sim.reads_until(&engine, "the router to see the Interest", || {
+            router.seen(|s| s.interests) > 0
+        });
+        router.send(Command::DeclareSubscriber(1, "demo/**"));
+        sim.reads_until(&engine, "the filter to open", || {
+            !engine.write_filter_active(filter)
+        });
 
-    let marked = usize::from(!cfg!(wz_face_places));
-    let before = face_marks(&engine);
-    let published =
-        engine.publish_on_wire_all("demo/x", &WireKey::literal(), b"v", &PublishOptions::put());
-    assert!(published.is_ok(), "the publish is sent");
-    assert_eq!(
-        face_marks(&engine) - before,
-        marked,
-        "CONTROL: the publish marks its one face where it sends under the session"
-    );
+        let marked = usize::from(!cfg!(wz_face_places));
+        let before = face_marks(&engine);
+        let published =
+            engine.publish_on_wire_all("demo/x", &WireKey::literal(), b"v", &PublishOptions::put());
+        assert!(published.is_ok(), "the publish is sent");
+        assert_eq!(
+            face_marks(&engine) - before,
+            marked,
+            "CONTROL: the publish marks its one face where it sends under the session"
+        );
 
-    let params = PublishOptions::put()
-        .plain_put_params()
-        .expect("a plain put");
-    let before = face_marks(&engine);
-    assert_eq!(
-        engine.put_plain_filtered(filter, b"v", &params),
-        FilteredPut::Sent(Ok(0))
-    );
-    assert_eq!(
-        face_marks(&engine) - before,
-        marked,
-        "the filtered put marks its one face where it sends under the session"
-    );
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        let before = face_marks(&engine);
+        assert_eq!(
+            engine.put_plain_filtered(filter, b"v", &params),
+            FilteredPut::Sent(Ok(0))
+        );
+        assert_eq!(
+            face_marks(&engine) - before,
+            marked,
+            "the filtered put marks its one face where it sends under the session"
+        );
+    });
 }
 
 /// How many face sends of a plain put were written from the head its publisher's plain way made.
-fn planned(engine: &Engine) -> usize {
+fn planned(engine: &IpEngine) -> usize {
     engine.takes.planned.load(Ordering::SeqCst)
 }
 
@@ -405,70 +429,73 @@ fn planned(engine: &Engine) -> usize {
 /// that writes the head for a key its link does not name by the declaration.
 #[test]
 fn a_put_on_a_declared_key_is_written_from_its_plain_ways_head() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let hold = engine
-        .acquire_keyexpr("demo/x")
-        .expect("a session with ids left declares");
-    let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
-    let filter = filter_named(&engine, "demo/x", &wire);
-    until(&engine, "the router to see the Interest", || {
-        router.seen(|s| s.interests) > 0
-    });
-    router.send(Command::DeclareSubscriber(1, "demo/**"));
-    until(&engine, "the filter to open", || {
-        !engine.write_filter_active(filter)
-    });
-    let params = PublishOptions::put()
-        .plain_put_params()
-        .expect("a plain put");
-    engine.keep_write_filter_plain(filter, Some((params, wire.declared())));
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let hold = engine
+            .acquire_keyexpr("demo/x")
+            .expect("a session with ids left declares");
+        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        let filter = filter_named(&*engine, "demo/x", &wire);
+        sim.reads_until(&engine, "the router to see the Interest", || {
+            router.seen(|s| s.interests) > 0
+        });
+        router.send(Command::DeclareSubscriber(1, "demo/**"));
+        sim.reads_until(&engine, "the filter to open", || {
+            !engine.write_filter_active(filter)
+        });
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        engine.keep_write_filter_plain(filter, Some((params, wire.declared())));
 
-    let before = planned(&engine);
-    for _ in 0..3 {
+        let before = planned(&engine);
+        for _ in 0..3 {
+            assert_eq!(
+                engine.publish_filtered(filter, b"v", super::bare()),
+                FilteredPut::Sent(Ok(0))
+            );
+        }
+        assert_eq!(
+            planned(&engine) - before,
+            3,
+            "each put is written from its head"
+        );
+        sim.reads_until(&engine, "the router to receive the puts", || {
+            router.seen(|s| s.pushes) == 3
+        });
+
+        let before = planned(&engine);
+        assert_eq!(
+            engine.put_plain_filtered(filter, b"v", &params),
+            FilteredPut::Sent(Ok(0))
+        );
+        assert_eq!(
+            planned(&engine) - before,
+            1,
+            "a way the caller gives on the plan's key is written from its row's head"
+        );
+        let before = planned(&engine);
+        engine.keep_write_filter_plain(
+            filter,
+            Some((
+                params,
+                wz_session_core::session_tables::KeyexprRef::by_id(0),
+            )),
+        );
         assert_eq!(
             engine.publish_filtered(filter, b"v", super::bare()),
             FilteredPut::Sent(Ok(0))
         );
-    }
-    assert_eq!(
-        planned(&engine) - before,
-        3,
-        "each put is written from its head"
-    );
-    until(&engine, "the router to receive the puts", || {
-        router.seen(|s| s.pushes) == 3
-    });
-
-    let before = planned(&engine);
-    assert_eq!(
-        engine.put_plain_filtered(filter, b"v", &params),
-        FilteredPut::Sent(Ok(0))
-    );
-    assert_eq!(
-        planned(&engine) - before,
-        1,
-        "a way the caller gives on the plan's key is written from its row's head"
-    );
-    let before = planned(&engine);
-    engine.keep_write_filter_plain(
-        filter,
-        Some((
-            params,
-            wz_session_core::session_tables::KeyexprRef::by_id(0),
-        )),
-    );
-    assert_eq!(
-        engine.publish_filtered(filter, b"v", super::bare()),
-        FilteredPut::Sent(Ok(0))
-    );
-    assert_eq!(
-        planned(&engine),
-        before,
-        "CONTROL: the literal key has no head"
-    );
-    until(&engine, "the router to receive every put", || {
-        router.seen(|s| s.pushes) == 5
+        assert_eq!(
+            planned(&engine),
+            before,
+            "CONTROL: the literal key has no head"
+        );
+        sim.reads_until(&engine, "the router to receive every put", || {
+            router.seen(|s| s.pushes) == 5
+        });
     });
 }
 
@@ -480,79 +507,86 @@ fn a_put_on_a_declared_key_is_written_from_its_plain_ways_head() {
 #[cfg(not(feature = "shared-key-ids"))]
 #[test]
 fn a_plain_publish_of_a_publisher_is_written_from_its_plan() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let hold = engine
-        .acquire_keyexpr("demo/y")
-        .expect("a session with ids left declares");
-    let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
-    let filter = filter_named(&engine, "demo/y", &wire);
-    until(&engine, "the router to see the Interest", || {
-        router.seen(|s| s.interests) > 0
-    });
-    router.send(Command::DeclareSubscriber(1, "demo/**"));
-    until(&engine, "the filter to open", || {
-        !engine.write_filter_active(filter)
-    });
-    let params = PublishOptions::put()
-        .plain_put_params()
-        .expect("a plain put");
-    engine.keep_write_filter_plain(filter, Some((params, wire.declared())));
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let hold = engine
+            .acquire_keyexpr("demo/y")
+            .expect("a session with ids left declares");
+        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        let filter = filter_named(&*engine, "demo/y", &wire);
+        sim.reads_until(&engine, "the router to see the Interest", || {
+            router.seen(|s| s.interests) > 0
+        });
+        router.send(Command::DeclareSubscriber(1, "demo/**"));
+        sim.reads_until(&engine, "the filter to open", || {
+            !engine.write_filter_active(filter)
+        });
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        engine.keep_write_filter_plain(filter, Some((params, wire.declared())));
 
-    let before = planned(&engine);
-    let options = PublishOptions::put();
-    for _ in 0..2 {
+        let before = planned(&engine);
+        let options = PublishOptions::put();
+        for _ in 0..2 {
+            assert!(matches!(
+                engine.publish_filtered(
+                    filter,
+                    b"v",
+                    wz_capi_port::FilteredWrite::Options(&options)
+                ),
+                FilteredPut::Sent(Ok(_))
+            ));
+        }
+        assert_eq!(
+            planned(&engine) - before,
+            2,
+            "each publish is written from its publisher's plan"
+        );
+
+        let before = planned(&engine);
+        assert!(engine
+            .publish_on_wire_all("demo/y", &wire, b"v", &options)
+            .is_ok());
+        let attached = PublishOptions::put().with_attachment(b"a");
         assert!(matches!(
-            engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&options)),
+            engine.publish_filtered(
+                filter,
+                b"v",
+                wz_capi_port::FilteredWrite::Options(&attached)
+            ),
             FilteredPut::Sent(Ok(_))
         ));
-    }
-    assert_eq!(
-        planned(&engine) - before,
-        2,
-        "each publish is written from its publisher's plan"
-    );
-
-    let before = planned(&engine);
-    assert!(engine
-        .publish_on_wire_all("demo/y", &wire, b"v", &options)
-        .is_ok());
-    let attached = PublishOptions::put().with_attachment(b"a");
-    assert!(matches!(
-        engine.publish_filtered(
-            filter,
-            b"v",
-            wz_capi_port::FilteredWrite::Options(&attached)
-        ),
-        FilteredPut::Sent(Ok(_))
-    ));
-    assert_eq!(
-        planned(&engine),
-        before,
-        "CONTROL: no publisher's plan, and a put that is not plain, take no head"
-    );
-    until(&engine, "the router to receive every publish", || {
-        router.seen(|s| s.pushes) == 4
+        assert_eq!(
+            planned(&engine),
+            before,
+            "CONTROL: no publisher's plan, and a put that is not plain, take no head"
+        );
+        sim.reads_until(&engine, "the router to receive every publish", || {
+            router.seen(|s| s.pushes) == 4
+        });
     });
 }
 
 /// How many plain puts of a write filter's own way were written from its plan.
-fn plans(engine: &Engine) -> usize {
+fn plans(engine: &IpEngine) -> usize {
     engine.takes.plans.load(Ordering::SeqCst)
 }
 
 /// How many keys the session's tables named for a plain put through a write filter.
-fn namings(engine: &Engine) -> usize {
+fn namings(engine: &IpEngine) -> usize {
     engine.takes.namings.load(Ordering::SeqCst)
 }
 
 /// A publisher's way on the declared key `key` under `demo/`, its filter opened by the router's
 /// subscriber: the declaration's hold, the filter and the key as the publisher names it.
-fn way_on(engine: &Engine, router: &Router, key: &str) -> (KeyHold, FilterId) {
+fn way_on(sim: &Sim, engine: &IpEngine, router: &StandIn, key: &str) -> (KeyHold, FilterId) {
     let params = PublishOptions::put()
         .plain_put_params()
         .expect("a plain put");
-    way_with(engine, router, key, params)
+    way_sent_by(sim, engine, router, key, params)
 }
 
 /// `way_on` whose bare put is sent from `params`. The router declares the subscriber that opens
@@ -560,44 +594,38 @@ fn way_on(engine: &Engine, router: &Router, key: &str) -> (KeyHold, FilterId) {
 /// Interest, and its session answers one only with `interest-answer` (`CatchAll`). Where it does,
 /// the filter opens at the first of the two declarations; the other moves what a plan stands on
 /// only at the step that reads it, so the puts made between two steps share one plan.
-pub(super) fn way_with(
-    engine: &Engine,
-    router: &Router,
+fn way_sent_by(
+    sim: &Sim,
+    engine: &IpEngine,
+    router: &StandIn,
     key: &str,
     params: PlainPutParams,
 ) -> (KeyHold, FilterId) {
-    let hold = engine
-        .acquire_keyexpr(key)
-        .expect("a session with ids left declares");
-    let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
-    let filter = filter_named(engine, key, &wire);
-    until(engine, "the router to see the Interest", || {
-        router.seen(|s| s.interests) > 0
-    });
-    router.send(Command::DeclareSubscriber(1, "demo/**"));
-    until(engine, "the filter to open", || {
-        !engine.write_filter_active(filter)
-    });
-    engine.keep_write_filter_plain(filter, Some((params, wire.declared())));
-    (hold, filter)
+    way_with(engine, key, params, |filter| {
+        sim.reads_until(engine, "the router to see the Interest", || {
+            router.seen(|s| s.interests) > 0
+        });
+        router.send(Command::DeclareSubscriber(1, "demo/**"));
+        sim.reads_until(engine, "the filter to open", || {
+            !engine.write_filter_active(filter)
+        });
+    })
 }
 
-/// A second publisher's way, on the declared key `key` under `demo/`, beside one `way_with` made
-/// first: the router's subscriber that opened the first opens this one's filter too.
-#[cfg(all(wz_send_lock, feature = "listen"))]
-pub(super) fn another_way(
-    engine: &Engine,
+/// A publisher's way on the declared key `key` under `demo/`, its bare put sent from `params`
+/// once `opens` had its filter open.
+pub(super) fn way_with(
+    engine: &impl SessionApi,
     key: &str,
     params: PlainPutParams,
+    opens: impl FnOnce(FilterId),
 ) -> (KeyHold, FilterId) {
     let hold = engine
         .acquire_keyexpr(key)
         .expect("a session with ids left declares");
     let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
     let filter = filter_named(engine, key, &wire);
-    until(engine, "the second filter to open", || {
-        !engine.write_filter_active(filter)
-    });
+    opens(filter);
     engine.keep_write_filter_plain(filter, Some((params, wire.declared())));
     (hold, filter)
 }
@@ -608,35 +636,38 @@ pub(super) fn another_way(
 /// that forgets a plan when none moved (`Declarations::publish_verdicts`).
 #[test]
 fn a_bare_put_moves_nothing_its_plan_stands_on() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let (_hold, filter) = way_on(&engine, &router, "demo/x");
-    assert_eq!(
-        engine.publish_filtered(filter, b"v", super::bare()),
-        FilteredPut::Sent(Ok(0))
-    );
-    assert_eq!(
-        engine.plan_state(filter),
-        (true, true, Some(true)),
-        "(the way keeps a head, the first put planned it, the head names the key)"
-    );
-    let before = engine.epoch_parts();
-    for _ in 0..3 {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
         assert_eq!(
             engine.publish_filtered(filter, b"v", super::bare()),
             FilteredPut::Sent(Ok(0))
         );
-    }
-    assert_eq!(
-        engine.epoch_parts(),
-        before,
-        "(links' changes, peers' declarations written, subscribers' epoch)"
-    );
-    assert_eq!(
-        engine.plan_state(filter),
-        (true, true, Some(true)),
-        "the plan stands after the puts"
-    );
+        assert_eq!(
+            engine.plan_state(filter),
+            (true, true, Some(true)),
+            "(the way keeps a head, the first put planned it, the head names the key)"
+        );
+        let before = engine.epoch_parts();
+        for _ in 0..3 {
+            assert_eq!(
+                engine.publish_filtered(filter, b"v", super::bare()),
+                FilteredPut::Sent(Ok(0))
+            );
+        }
+        assert_eq!(
+            engine.epoch_parts(),
+            before,
+            "(links' changes, peers' declarations written, subscribers' epoch)"
+        );
+        assert_eq!(
+            engine.plan_state(filter),
+            (true, true, Some(true)),
+            "the plan stands after the puts"
+        );
+    });
 }
 
 /// The bare puts of a publisher while nothing its plan stands on moves: the first is sent by its
@@ -646,58 +677,65 @@ fn a_bare_put_moves_nothing_its_plan_stands_on() {
 /// reads its filter again, or by a planned put not written from the head.
 #[test]
 fn the_puts_of_a_publisher_are_written_from_its_plan_while_it_stands() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let (_hold, filter) = way_on(&engine, &router, "demo/x");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
 
-    let (plans_before, named_before, heads_before) =
-        (plans(&engine), namings(&engine), planned(&engine));
-    for _ in 0..4 {
+        let (plans_before, named_before, heads_before) =
+            (plans(&engine), namings(&engine), planned(&engine));
+        for _ in 0..4 {
+            assert_eq!(
+                engine.publish_filtered(filter, b"v", super::bare()),
+                FilteredPut::Sent(Ok(0))
+            );
+        }
         assert_eq!(
-            engine.publish_filtered(filter, b"v", super::bare()),
-            FilteredPut::Sent(Ok(0))
+            namings(&engine) - named_before,
+            1,
+            "the first put names its key, and plans"
         );
-    }
-    assert_eq!(
-        namings(&engine) - named_before,
-        1,
-        "the first put names its key, and plans"
-    );
-    assert_eq!(
-        plans(&engine) - plans_before,
-        3,
-        "each put after it is written from the plan"
-    );
-    assert_eq!(
-        planned(&engine) - heads_before,
-        4,
-        "every put is written from the head"
-    );
+        assert_eq!(
+            plans(&engine) - plans_before,
+            3,
+            "each put after it is written from the plan"
+        );
+        assert_eq!(
+            planned(&engine) - heads_before,
+            4,
+            "every put is written from the head"
+        );
 
-    let params = PublishOptions::put()
-        .plain_put_params()
-        .expect("a plain put");
-    let (plans_before, named_before) = (plans(&engine), namings(&engine));
-    for _ in 0..2 {
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        let (plans_before, named_before) = (plans(&engine), namings(&engine));
+        for _ in 0..2 {
+            assert_eq!(
+                engine.put_plain_filtered(filter, b"v", &params),
+                FilteredPut::Sent(Ok(0))
+            );
+        }
         assert_eq!(
-            engine.put_plain_filtered(filter, b"v", &params),
-            FilteredPut::Sent(Ok(0))
+            namings(&engine) - named_before,
+            2,
+            "CONTROL: a given way names its key at each put"
         );
-    }
-    assert_eq!(
-        namings(&engine) - named_before,
-        2,
-        "CONTROL: a given way names its key at each put"
-    );
-    assert_eq!(plans(&engine), plans_before, "and takes no plan");
-    until(&engine, "the router to receive every put", || {
-        router.seen(|s| s.pushes) == 6
+        assert_eq!(plans(&engine), plans_before, "and takes no plan");
+        sim.reads_until(&engine, "the router to receive every put", || {
+            router.seen(|s| s.pushes) == 6
+        });
     });
 }
 
 /// How many puts were sent as their plan prepared them, with nothing of the session taken.
 #[cfg(wz_prepared_puts)]
-pub(super) fn prepared(engine: &Engine) -> usize {
+pub(super) fn prepared<L, C>(engine: &crate::engine::Session<L, C>) -> usize
+where
+    L: crate::CoopLinks + 'static,
+    C: crate::ClockSource + Clone + 'static,
+{
     engine.takes.prepared.load(Ordering::SeqCst)
 }
 
@@ -714,67 +752,70 @@ pub(super) fn prepared(engine: &Engine) -> usize {
 #[cfg(wz_prepared_puts)]
 #[test]
 fn a_bare_put_its_plan_prepared_is_sent_with_nothing_of_the_session_taken() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let (hold, filter) = way_on(&engine, &router, "demo/x");
-    let bare_puts = |count: usize| {
-        for _ in 0..count {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (hold, filter) = way_on(&sim, &engine, &router, "demo/x");
+        let bare_puts = |count: usize| {
+            for _ in 0..count {
+                assert_eq!(
+                    engine.publish_filtered(filter, b"v", super::bare()),
+                    FilteredPut::Sent(Ok(0))
+                );
+            }
+        };
+
+        let (taken, ready) = (takes(&engine), prepared(&engine));
+        bare_puts(5);
+        assert_eq!(
+            takes(&engine) - taken,
+            2,
+            "the put that plans and the one that prepares take the session"
+        );
+        assert_eq!(
+            prepared(&engine) - ready,
+            3,
+            "each put after them is sent as prepared"
+        );
+        sim.reads_until(&engine, "the router to receive the puts", || {
+            router.seen(|s| s.pushes) == 5
+        });
+
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        engine.keep_write_filter_plain(filter, Some((params, wire.declared())));
+        let (taken, ready) = (takes(&engine), prepared(&engine));
+        bare_puts(3);
+        assert_eq!(
+            takes(&engine) - taken,
+            2,
+            "a way stated again is planned and prepared again under takes"
+        );
+        assert_eq!(
+            prepared(&engine) - ready,
+            1,
+            "and the put after them is sent as prepared"
+        );
+
+        let (taken, ready) = (takes(&engine), prepared(&engine));
+        for _ in 0..2 {
             assert_eq!(
-                engine.publish_filtered(filter, b"v", super::bare()),
+                engine.put_plain_filtered(filter, b"v", &params),
                 FilteredPut::Sent(Ok(0))
             );
         }
-    };
-
-    let (taken, ready) = (takes(&engine), prepared(&engine));
-    bare_puts(5);
-    assert_eq!(
-        takes(&engine) - taken,
-        2,
-        "the put that plans and the one that prepares take the session"
-    );
-    assert_eq!(
-        prepared(&engine) - ready,
-        3,
-        "each put after them is sent as prepared"
-    );
-    until(&engine, "the router to receive the puts", || {
-        router.seen(|s| s.pushes) == 5
-    });
-
-    let params = PublishOptions::put()
-        .plain_put_params()
-        .expect("a plain put");
-    let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
-    engine.keep_write_filter_plain(filter, Some((params, wire.declared())));
-    let (taken, ready) = (takes(&engine), prepared(&engine));
-    bare_puts(3);
-    assert_eq!(
-        takes(&engine) - taken,
-        2,
-        "a way stated again is planned and prepared again under takes"
-    );
-    assert_eq!(
-        prepared(&engine) - ready,
-        1,
-        "and the put after them is sent as prepared"
-    );
-
-    let (taken, ready) = (takes(&engine), prepared(&engine));
-    for _ in 0..2 {
         assert_eq!(
-            engine.put_plain_filtered(filter, b"v", &params),
-            FilteredPut::Sent(Ok(0))
+            takes(&engine) - taken,
+            2,
+            "CONTROL: a put that brings its facts takes the session at each put"
         );
-    }
-    assert_eq!(
-        takes(&engine) - taken,
-        2,
-        "CONTROL: a put that brings its facts takes the session at each put"
-    );
-    assert_eq!(prepared(&engine), ready, "and is never sent as prepared");
-    until(&engine, "the router to receive every put", || {
-        router.seen(|s| s.pushes) == 10
+        assert_eq!(prepared(&engine), ready, "and is never sent as prepared");
+        sim.reads_until(&engine, "the router to receive every put", || {
+            router.seen(|s| s.pushes) == 10
+        });
     });
 }
 
@@ -784,38 +825,41 @@ fn a_bare_put_its_plan_prepared_is_sent_with_nothing_of_the_session_taken() {
 #[cfg(wz_prepared_puts)]
 #[test]
 fn a_lifted_filters_bare_puts_are_prepared_with_no_subscriber_declared() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let hold = engine
-        .acquire_keyexpr("demo/x")
-        .expect("a session with ids left declares");
-    let wire = WireKey::aliased_whole(hold.mapping_id()).at_row(hold.row());
-    let filter = filter_named(&engine, "demo/x", &wire);
-    let params = PublishOptions::put()
-        .plain_put_params()
-        .expect("a plain put");
-    engine.keep_write_filter_plain(filter, Some((params, wire.declared())));
-    assert!(engine.lift_write_filter(filter));
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let hold = engine
+            .acquire_keyexpr("demo/x")
+            .expect("a session with ids left declares");
+        let wire = WireKey::aliased_whole(hold.mapping_id()).at_row(hold.row());
+        let filter = filter_named(&*engine, "demo/x", &wire);
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        engine.keep_write_filter_plain(filter, Some((params, wire.declared())));
+        assert!(engine.lift_write_filter(filter));
 
-    let ready = prepared(&engine);
-    for _ in 0..5 {
+        let ready = prepared(&engine);
+        for _ in 0..5 {
+            assert_eq!(
+                engine.publish_filtered(filter, b"v", super::bare()),
+                FilteredPut::Sent(Ok(0))
+            );
+        }
         assert_eq!(
-            engine.publish_filtered(filter, b"v", super::bare()),
-            FilteredPut::Sent(Ok(0))
+            prepared(&engine) - ready,
+            3,
+            "each put after the one that plans and the one that prepares"
         );
-    }
-    assert_eq!(
-        prepared(&engine) - ready,
-        3,
-        "each put after the one that plans and the one that prepares"
-    );
-    until(&engine, "the router to receive the puts", || {
-        router.seen(|s| s.pushes) == 5
+        sim.reads_until(&engine, "the router to receive the puts", || {
+            router.seen(|s| s.pushes) == 5
+        });
     });
 }
 
 /// How often a put looked its write filter's row up since the open.
-fn filter_rows(engine: &Engine) -> usize {
+fn filter_rows(engine: &IpEngine) -> usize {
     engine.filter_rows()
 }
 
@@ -828,63 +872,66 @@ fn filter_rows(engine: &Engine) -> usize {
 /// handed no head by its decision.
 #[test]
 fn a_put_looks_its_write_filters_row_up_once() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let (hold, filter) = way_on(&engine, &router, "demo/x");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (hold, filter) = way_on(&sim, &engine, &router, "demo/x");
 
-    let before = filter_rows(&engine);
-    assert_eq!(
-        engine.publish_filtered(filter, b"v", super::bare()),
-        FilteredPut::Sent(Ok(0))
-    );
-    assert_eq!(
-        filter_rows(&engine) - before,
-        2,
-        "the first bare put looks it up to send, and again to plan its way"
-    );
-
-    let before = filter_rows(&engine);
-    assert_eq!(
-        engine.publish_filtered(filter, b"v", super::bare()),
-        FilteredPut::Sent(Ok(0))
-    );
-    assert_eq!(
-        filter_rows(&engine) - before,
-        1,
-        "a planned put looks it up once"
-    );
-
-    let options = PublishOptions::put();
-    let (before, heads) = (filter_rows(&engine), planned(&engine));
-    assert!(matches!(
-        engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&options)),
-        FilteredPut::Sent(Ok(_))
-    ));
-    assert_eq!(
-        filter_rows(&engine) - before,
-        1,
-        "a put with options looks it up once"
-    );
-    if cfg!(not(feature = "shared-key-ids")) {
+        let before = filter_rows(&engine);
         assert_eq!(
-            planned(&engine) - heads,
-            1,
-            "and is written from the head its decision read"
+            engine.publish_filtered(filter, b"v", super::bare()),
+            FilteredPut::Sent(Ok(0))
         );
-    }
+        assert_eq!(
+            filter_rows(&engine) - before,
+            2,
+            "the first bare put looks it up to send, and again to plan its way"
+        );
 
-    let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
-    let before = filter_rows(&engine);
-    assert!(engine
-        .publish_on_wire_all("demo/x", &wire, b"v", &options)
-        .is_ok());
-    assert_eq!(
-        filter_rows(&engine),
-        before,
-        "CONTROL: a publish no publisher made looks up no row"
-    );
-    until(&engine, "the router to receive every put", || {
-        router.seen(|s| s.pushes) == 4
+        let before = filter_rows(&engine);
+        assert_eq!(
+            engine.publish_filtered(filter, b"v", super::bare()),
+            FilteredPut::Sent(Ok(0))
+        );
+        assert_eq!(
+            filter_rows(&engine) - before,
+            1,
+            "a planned put looks it up once"
+        );
+
+        let options = PublishOptions::put();
+        let (before, heads) = (filter_rows(&engine), planned(&engine));
+        assert!(matches!(
+            engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&options)),
+            FilteredPut::Sent(Ok(_))
+        ));
+        assert_eq!(
+            filter_rows(&engine) - before,
+            1,
+            "a put with options looks it up once"
+        );
+        if cfg!(not(feature = "shared-key-ids")) {
+            assert_eq!(
+                planned(&engine) - heads,
+                1,
+                "and is written from the head its decision read"
+            );
+        }
+
+        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        let before = filter_rows(&engine);
+        assert!(engine
+            .publish_on_wire_all("demo/x", &wire, b"v", &options)
+            .is_ok());
+        assert_eq!(
+            filter_rows(&engine),
+            before,
+            "CONTROL: a publish no publisher made looks up no row"
+        );
+        sim.reads_until(&engine, "the router to receive every put", || {
+            router.seen(|s| s.pushes) == 4
+        });
     });
 }
 
@@ -894,30 +941,33 @@ fn a_put_looks_its_write_filters_row_up_once() {
 /// by anything but its filter's row.
 #[test]
 fn a_filtered_put_goes_on_the_key_its_filters_row_keeps() {
-    let router = Router::start(CatchAll::Held);
-    let engine = open(&router);
-    let (_hold, filter) = way_on(&engine, &router, "demo/x");
-    let options = PublishOptions::put();
-    assert!(matches!(
-        engine.publish_filtered(filter, b"o", wz_capi_port::FilteredWrite::Options(&options)),
-        FilteredPut::Sent(Ok(_))
-    ));
-    assert_eq!(
-        engine.publish_filtered(filter, b"p", super::bare()),
-        FilteredPut::Sent(Ok(0))
-    );
-    assert!(engine
-        .publish_on_wire_all("demo/w", &WireKey::literal(), b"c", &options)
-        .is_ok());
-    until(&engine, "the router to receive every put", || {
-        router.seen(|s| s.samples.len()) == 3
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open_ip(sim.config());
+        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
+        let options = PublishOptions::put();
+        assert!(matches!(
+            engine.publish_filtered(filter, b"o", wz_capi_port::FilteredWrite::Options(&options)),
+            FilteredPut::Sent(Ok(_))
+        ));
+        assert_eq!(
+            engine.publish_filtered(filter, b"p", super::bare()),
+            FilteredPut::Sent(Ok(0))
+        );
+        assert!(engine
+            .publish_on_wire_all("demo/w", &WireKey::literal(), b"c", &options)
+            .is_ok());
+        sim.reads_until(&engine, "the router to receive every put", || {
+            router.seen(|s| s.samples.len()) == 3
+        });
+        let on = |key: &str| router.seen(|s| s.samples.iter().filter(|(k, _)| k == key).count());
+        assert_eq!(
+            (on("demo/x"), on("demo/w")),
+            (2, 1),
+            "each filtered put on its filter's key, the other on its caller's"
+        );
     });
-    let on = |key: &str| router.seen(|s| s.samples.iter().filter(|(k, _)| k == key).count());
-    assert_eq!(
-        (on("demo/x"), on("demo/w")),
-        (2, 1),
-        "each filtered put on its filter's key, the other on its caller's"
-    );
 }
 
 /// A bare put of a publisher whose filter's row keeps no plain way is not plain on this session,
@@ -928,48 +978,51 @@ fn a_filtered_put_goes_on_the_key_its_filters_row_keeps() {
 /// facts by the row's way (`FilterVerdicts::way`).
 #[test]
 fn a_bare_put_of_a_row_with_no_way_is_answered_with_nothing_taken() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let filter = filter_on(&engine, "demo/x");
-    until(&engine, "the router to see the Interest", || {
-        router.seen(|s| s.interests) > 0
-    });
-    assert_eq!(
-        engine.publish_filtered(filter, b"v", super::bare()),
-        FilteredPut::Suppressed,
-        "CONTROL: held back before its way is read"
-    );
-    router.send(Command::DeclareSubscriber(1, "demo/**"));
-    until(&engine, "the filter to open", || {
-        !engine.write_filter_active(filter)
-    });
-    let before = takes(&engine);
-    assert_eq!(
-        engine.publish_filtered(filter, b"v", super::bare()),
-        FilteredPut::NotPlain,
-        "its row keeps no way"
-    );
-    assert_eq!(takes(&engine) - before, 0, "its filter's word answers it");
-    let params = PublishOptions::put()
-        .plain_put_params()
-        .expect("a plain put");
-    let before = takes(&engine);
-    assert_eq!(
-        engine.put_plain_filtered(filter, b"v", &params),
-        FilteredPut::Sent(Ok(0))
-    );
-    assert_eq!(
-        takes(&engine) - before,
-        1,
-        "CONTROL: a put that brings its facts is sent under one take"
-    );
-    until(&engine, "the router to receive the put", || {
-        router.seen(|s| s.pushes) == 1
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let filter = filter_on(&engine, "demo/x");
+        sim.reads_until(&engine, "the router to see the Interest", || {
+            router.seen(|s| s.interests) > 0
+        });
+        assert_eq!(
+            engine.publish_filtered(filter, b"v", super::bare()),
+            FilteredPut::Suppressed,
+            "CONTROL: held back before its way is read"
+        );
+        router.send(Command::DeclareSubscriber(1, "demo/**"));
+        sim.reads_until(&engine, "the filter to open", || {
+            !engine.write_filter_active(filter)
+        });
+        let before = takes(&engine);
+        assert_eq!(
+            engine.publish_filtered(filter, b"v", super::bare()),
+            FilteredPut::NotPlain,
+            "its row keeps no way"
+        );
+        assert_eq!(takes(&engine) - before, 0, "its filter's word answers it");
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        let before = takes(&engine);
+        assert_eq!(
+            engine.put_plain_filtered(filter, b"v", &params),
+            FilteredPut::Sent(Ok(0))
+        );
+        assert_eq!(
+            takes(&engine) - before,
+            1,
+            "CONTROL: a put that brings its facts is sent under one take"
+        );
+        sim.reads_until(&engine, "the router to receive the put", || {
+            router.seen(|s| s.pushes) == 1
+        });
     });
 }
 
 /// How many links a put's plan asked how they name its key since the open.
-fn plan_links(engine: &Engine) -> usize {
+fn plan_links(engine: &IpEngine) -> usize {
     engine.plan_links()
 }
 
@@ -981,29 +1034,32 @@ fn plan_links(engine: &Engine) -> usize {
 /// where a link may name it its own way.
 #[test]
 fn a_plan_asks_the_links_only_where_they_name_keys_their_own_way() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let (_hold, filter) = way_on(&engine, &router, "demo/x");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
 
-    let (asked, plans_before) = (plan_links(&engine), plans(&engine));
-    for _ in 0..2 {
+        let (asked, plans_before) = (plan_links(&engine), plans(&engine));
+        for _ in 0..2 {
+            assert_eq!(
+                engine.publish_filtered(filter, b"v", super::bare()),
+                FilteredPut::Sent(Ok(0))
+            );
+        }
         assert_eq!(
-            engine.publish_filtered(filter, b"v", super::bare()),
-            FilteredPut::Sent(Ok(0))
+            plan_links(&engine) - asked,
+            usize::from(cfg!(feature = "shared-key-ids")),
+            "the one link is asked only where it may name the key its own way"
         );
-    }
-    assert_eq!(
-        plan_links(&engine) - asked,
-        usize::from(cfg!(feature = "shared-key-ids")),
-        "the one link is asked only where it may name the key its own way"
-    );
-    assert_eq!(
-        plans(&engine) - plans_before,
-        1,
-        "CONTROL: the second put is written from the plan"
-    );
-    until(&engine, "the router to receive both puts", || {
-        router.seen(|s| s.pushes) == 2
+        assert_eq!(
+            plans(&engine) - plans_before,
+            1,
+            "CONTROL: the second put is written from the plan"
+        );
+        sim.reads_until(&engine, "the router to receive both puts", || {
+            router.seen(|s| s.pushes) == 2
+        });
     });
 }
 
@@ -1014,35 +1070,38 @@ fn a_plan_asks_the_links_only_where_they_name_keys_their_own_way() {
 /// than its way's in either arm.
 #[test]
 fn a_bare_put_rides_as_its_way_says_named_or_planned() {
-    let router = Router::start(CatchAll::Held);
-    let engine = open(&router);
-    let params = PublishOptions::put()
-        .with_reliability(Reliability::BestEffort)
-        .plain_put_params()
-        .expect("a plain put");
-    assert!(!params.reliable, "the premise: a best-effort way");
-    let (_hold, filter) = way_with(&engine, &router, "demo/x", params);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open_ip(sim.config());
+        let params = PublishOptions::put()
+            .with_reliability(Reliability::BestEffort)
+            .plain_put_params()
+            .expect("a plain put");
+        assert!(!params.reliable, "the premise: a best-effort way");
+        let (_hold, filter) = way_sent_by(&sim, &engine, &router, "demo/x", params);
 
-    let before = plans(&engine);
-    for _ in 0..2 {
+        let before = plans(&engine);
+        for _ in 0..2 {
+            assert_eq!(
+                engine.publish_filtered(filter, b"v", super::bare()),
+                FilteredPut::Sent(Ok(0))
+            );
+        }
         assert_eq!(
-            engine.publish_filtered(filter, b"v", super::bare()),
-            FilteredPut::Sent(Ok(0))
+            plans(&engine) - before,
+            1,
+            "CONTROL: the second put is written from the plan"
         );
-    }
-    assert_eq!(
-        plans(&engine) - before,
-        1,
-        "CONTROL: the second put is written from the plan"
-    );
-    until(&engine, "the router to receive both puts", || {
-        router.seen(|s| s.samples.len()) == 2
+        sim.reads_until(&engine, "the router to receive both puts", || {
+            router.seen(|s| s.samples.len()) == 2
+        });
+        assert_eq!(
+            router.seen(|s| s.reliabilities.clone()),
+            [Reliability::BestEffort; 2],
+            "the named put and the planned one ride as the way says"
+        );
     });
-    assert_eq!(
-        router.seen(|s| s.reliabilities.clone()),
-        [Reliability::BestEffort; 2],
-        "the named put and the planned one ride as the way says"
-    );
 }
 
 /// A plan stands while what it stands on does: once the router retracts the subscriber that
@@ -1052,37 +1111,40 @@ fn a_bare_put_rides_as_its_way_says_named_or_planned() {
 /// would send the put the filter holds back.
 #[test]
 fn a_plan_is_not_taken_once_a_peer_retracts_what_opened_its_filter() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let (_hold, filter) = way_on(&engine, &router, "demo/x");
-    let before = plans(&engine);
-    for _ in 0..2 {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
+        let before = plans(&engine);
+        for _ in 0..2 {
+            assert_eq!(
+                engine.publish_filtered(filter, b"v", super::bare()),
+                FilteredPut::Sent(Ok(0))
+            );
+        }
+        assert_eq!(
+            plans(&engine) - before,
+            1,
+            "CONTROL: the second put is written from the plan"
+        );
+
+        router.send(Command::PushThenUndeclareSubscriber(1, "demo/x", b"v"));
+        sim.reads_until(&engine, "the filter to shut", || {
+            engine.write_filter_active(filter)
+        });
+        let before = plans(&engine);
         assert_eq!(
             engine.publish_filtered(filter, b"v", super::bare()),
-            FilteredPut::Sent(Ok(0))
+            FilteredPut::Suppressed,
+            "no subscriber is left: the put is held back"
         );
-    }
-    assert_eq!(
-        plans(&engine) - before,
-        1,
-        "CONTROL: the second put is written from the plan"
-    );
-
-    router.send(Command::PushThenUndeclareSubscriber(1, "demo/x", b"v"));
-    until(&engine, "the filter to shut", || {
-        engine.write_filter_active(filter)
+        assert_eq!(
+            plans(&engine),
+            before,
+            "the plan made before the retraction is not taken"
+        );
     });
-    let before = plans(&engine);
-    assert_eq!(
-        engine.publish_filtered(filter, b"v", super::bare()),
-        FilteredPut::Suppressed,
-        "no subscriber is left: the put is held back"
-    );
-    assert_eq!(
-        plans(&engine),
-        before,
-        "the plan made before the retraction is not taken"
-    );
 }
 
 /// A plan stands while the link it was made over does: once that link is lost and the router
@@ -1092,59 +1154,61 @@ fn a_plan_is_not_taken_once_a_peer_retracts_what_opened_its_filter() {
 /// again.
 #[test]
 fn a_plan_is_made_again_over_a_link_dialled_again() {
-    let router = Router::start(CatchAll::None);
-    let port = router.port;
-    let engine = open_with(CoopConfig {
-        redial_ms: Some(50),
-        open_timeout_ms: 300,
-        ..config(&router)
-    });
-    let (_hold, filter) = way_on(&engine, &router, "demo/x");
-    let before = plans(&engine);
-    for _ in 0..2 {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(CoopConfig {
+            redial_ms: Some(50),
+            open_timeout_ms: 300,
+            ..sim.config()
+        });
+        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
+        let before = plans(&engine);
+        for _ in 0..2 {
+            assert_eq!(
+                engine.publish_filtered(filter, b"v", super::bare()),
+                FilteredPut::Sent(Ok(0))
+            );
+        }
         assert_eq!(
-            engine.publish_filtered(filter, b"v", super::bare()),
-            FilteredPut::Sent(Ok(0))
+            plans(&engine) - before,
+            1,
+            "CONTROL: the second put is written from the plan"
         );
-    }
-    assert_eq!(
-        plans(&engine) - before,
-        1,
-        "CONTROL: the second put is written from the plan"
-    );
 
-    router.send(Command::Close);
-    drop(router);
-    until(&engine, "the link to be lost", || {
-        engine.peer_identities().is_empty()
-    });
-    let router = Router::start_on(port, CatchAll::None);
-    until(&engine, "the session to ask again", || {
-        router.seen(|s| s.interests) >= 1
-    });
-    router.send(Command::DeclareSubscriber(1, "demo/**"));
-    until(&engine, "the filter to open again", || {
-        !engine.write_filter_active(filter)
-    });
-    let (plans_before, named_before) = (plans(&engine), namings(&engine));
-    for _ in 0..3 {
+        router.send(Command::Close);
+        drop(router);
+        sim.reads_until(&engine, "the link to be lost", || {
+            engine.peer_identities().is_empty()
+        });
+        let router = sim.stand_in(CatchAll::None);
+        sim.steps_with_time(&engine, 10, "the session to ask again", || {
+            router.seen(|s| s.interests) >= 1
+        });
+        router.send(Command::DeclareSubscriber(1, "demo/**"));
+        sim.steps_with_time(&engine, 10, "the filter to open again", || {
+            !engine.write_filter_active(filter)
+        });
+        let (plans_before, named_before) = (plans(&engine), namings(&engine));
+        for _ in 0..3 {
+            assert_eq!(
+                engine.publish_filtered(filter, b"v", super::bare()),
+                FilteredPut::Sent(Ok(0))
+            );
+        }
         assert_eq!(
-            engine.publish_filtered(filter, b"v", super::bare()),
-            FilteredPut::Sent(Ok(0))
+            namings(&engine) - named_before,
+            1,
+            "the first put over the new link names its key, and plans anew"
         );
-    }
-    assert_eq!(
-        namings(&engine) - named_before,
-        1,
-        "the first put over the new link names its key, and plans anew"
-    );
-    assert_eq!(
-        plans(&engine) - plans_before,
-        2,
-        "the puts after it are written from the new plan"
-    );
-    until(&engine, "the new router to receive the puts", || {
-        router.seen(|s| s.pushes) == 3
+        assert_eq!(
+            plans(&engine) - plans_before,
+            2,
+            "the puts after it are written from the new plan"
+        );
+        sim.steps_with_time(&engine, 10, "the new router to receive the puts", || {
+            router.seen(|s| s.pushes) == 3
+        });
     });
 }
 
@@ -1156,57 +1220,61 @@ fn a_plan_is_made_again_over_a_link_dialled_again() {
 /// (`Session::put_on_links`, `Session::way_of`), or that asks it under a take.
 #[test]
 fn a_put_no_face_decides_is_answered_by_its_filters_word() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let filter = filter_on(&engine, "demo/x");
-    until(&engine, "the router to see the Interest", || {
-        router.seen(|s| s.interests) > 0
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let filter = filter_on(&engine, "demo/x");
+        sim.reads_until(&engine, "the router to see the Interest", || {
+            router.seen(|s| s.interests) > 0
+        });
+        let local =
+            PublishOptions::put().with_locality(wz_session_core::locality::Locality::SessionLocal);
+        let before = takes(&engine);
+        assert_eq!(
+            engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&local)),
+            FilteredPut::Suppressed,
+            "no subscriber yet: the put is held back"
+        );
+        assert_eq!(takes(&engine) - before, 0, "its filter's word answers it");
+        router.send(Command::DeclareSubscriber(1, "demo/**"));
+        sim.reads_until(&engine, "the filter to open", || {
+            !engine.write_filter_active(filter)
+        });
+        assert_eq!(
+            engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&local)),
+            answer_to_the_session_alone().0,
+            "by the reach it states"
+        );
+        assert_eq!(router.seen(|s| s.pushes), 0, "no link was sent either put");
+        let any = PublishOptions::put();
+        assert!(
+            matches!(
+                engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&any)),
+                FilteredPut::Sent(Ok(_))
+            ),
+            "CONTROL: the open filter lets one to any destination through"
+        );
     });
-    let local =
-        PublishOptions::put().with_locality(wz_session_core::locality::Locality::SessionLocal);
-    let before = takes(&engine);
-    assert_eq!(
-        engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&local)),
-        FilteredPut::Suppressed,
-        "no subscriber yet: the put is held back"
-    );
-    assert_eq!(takes(&engine) - before, 0, "its filter's word answers it");
-    router.send(Command::DeclareSubscriber(1, "demo/**"));
-    until(&engine, "the filter to open", || {
-        !engine.write_filter_active(filter)
-    });
-    assert_eq!(
-        engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&local)),
-        answer_to_the_session_alone().0,
-        "by the reach it states"
-    );
-    assert_eq!(router.seen(|s| s.pushes), 0, "no link was sent either put");
-    let any = PublishOptions::put();
-    assert!(
-        matches!(
-            engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&any)),
-            FilteredPut::Sent(Ok(_))
-        ),
-        "CONTROL: the open filter lets one to any destination through"
-    );
 }
 
-/// A router stand-in and a session open to it under `aggregate-filter-match` at `rule`.
+/// A router stand-in and a session of `sim` open to it under `aggregate-filter-match` at `rule`.
 fn open_matching_aggregates_by(
+    sim: &Sim,
     rule: wz_session_core::policy::AggregateFilterMatch,
-) -> (Router, crate::EngineHold<Engine>) {
+) -> (StandIn, crate::EngineHold<IpEngine>) {
     let mut policy = wz_session_core::policy::SessionPolicy::defaults();
     policy
         .select_aggregate_filter_match(rule)
         .expect("the test build keeps every value of aggregate-filter-match in its domain");
-    let router = Router::start(CatchAll::None);
-    let engine = super::open_with_policy(config(&router), policy);
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open_ip_under(sim.config(), policy);
     (router, engine)
 }
 
 /// A write filter on `key` whose Interest asks its peers for an aggregated answer, as a zenoh-pico
 /// client's publisher asks, or that asks nothing for `aggregate` `None`.
-fn filter_asking(engine: &Engine, key: &'static str, aggregate: Option<bool>) -> FilterId {
+fn filter_asking(engine: &IpEngine, key: &'static str, aggregate: Option<bool>) -> FilterId {
     engine
         .declare_write_filter(
             FilterPlane::Subscribers,
@@ -1236,46 +1304,49 @@ fn filter_asking(engine: &Engine, key: &'static str, aggregate: Option<bool>) ->
 /// one (`RemoteDeclPeer::interest_named`).
 #[test]
 fn an_aggregated_filter_is_opened_by_a_declaration_on_its_own_key_alone_under_equals() {
-    use wz_session_core::policy::AggregateFilterMatch;
+    each_seed(|seed| {
+        use wz_session_core::policy::AggregateFilterMatch;
 
-    const KEY: &str = "demo/agg/a";
-    for rule in [
-        AggregateFilterMatch::Intersects,
-        AggregateFilterMatch::Equals,
-    ] {
-        let (router, engine) = open_matching_aggregates_by(rule);
-        let aggregated = filter_asking(&engine, KEY, Some(true));
-        let control = filter_asking(&engine, KEY, None);
-        // The filter's Interest, which the initial one of a peer's session is not.
-        let asked = || {
-            router.seen(|s| {
-                s.interest_ids
-                    .iter()
-                    .rev()
-                    .copied()
-                    .find(|&id| id != wz_session_core::extbound::INITIAL_INTEREST_ID)
-            })
-        };
-        until(&engine, "the router to see the filter's Interest", || {
-            asked().is_some()
-        });
-        let interest = asked().expect("the filter's Interest arrived");
-        router.send(Command::AnswerSubscriber(interest, 7, "demo/agg/**"));
-        until(&engine, "the wider subscriber to open the control", || {
-            !engine.write_filter_active(control)
-        });
-        assert_eq!(
-            engine.write_filter_active(aggregated),
-            rule == AggregateFilterMatch::Equals,
-            "{rule:?}: the wider key opens the aggregated filter under intersects alone"
-        );
-        router.send(Command::DeclareSubscriber(8, KEY));
-        until(
-            &engine,
-            "a subscriber on the key to open the filter",
-            || !engine.write_filter_active(aggregated),
-        );
-    }
+        const KEY: &str = "demo/agg/a";
+        for rule in [
+            AggregateFilterMatch::Intersects,
+            AggregateFilterMatch::Equals,
+        ] {
+            let sim = Sim::new(seed);
+            let (router, engine) = open_matching_aggregates_by(&sim, rule);
+            let aggregated = filter_asking(&engine, KEY, Some(true));
+            let control = filter_asking(&engine, KEY, None);
+            // The filter's Interest, which the initial one of a peer's session is not.
+            let asked = || {
+                router.seen(|s| {
+                    s.interest_ids
+                        .iter()
+                        .rev()
+                        .copied()
+                        .find(|&id| id != wz_session_core::extbound::INITIAL_INTEREST_ID)
+                })
+            };
+            sim.reads_until(&engine, "the router to see the filter's Interest", || {
+                asked().is_some()
+            });
+            let interest = asked().expect("the filter's Interest arrived");
+            router.send(Command::AnswerSubscriber(interest, 7, "demo/agg/**"));
+            sim.reads_until(&engine, "the wider subscriber to open the control", || {
+                !engine.write_filter_active(control)
+            });
+            assert_eq!(
+                engine.write_filter_active(aggregated),
+                rule == AggregateFilterMatch::Equals,
+                "{rule:?}: the wider key opens the aggregated filter under intersects alone"
+            );
+            router.send(Command::DeclareSubscriber(8, KEY));
+            sim.reads_until(
+                &engine,
+                "a subscriber on the key to open the filter",
+                || !engine.write_filter_active(aggregated),
+            );
+        }
+    });
 }
 
 /// A write filter that asked for an aggregated answer is opened under `equals` by a subscriber on
@@ -1289,33 +1360,36 @@ fn an_aggregated_filter_is_opened_by_a_declaration_on_its_own_key_alone_under_eq
 #[cfg(not(wz_interest_answer))]
 #[test]
 fn a_peer_that_answers_no_interest_opens_an_aggregated_filter_by_a_wider_key_under_equals() {
-    use wz_session_core::policy::AggregateFilterMatch;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        use wz_session_core::policy::AggregateFilterMatch;
 
-    let (router, engine) = open_matching_aggregates_by(AggregateFilterMatch::Equals);
-    let aggregated = filter_asking(&engine, "demo/agg/a", Some(true));
-    until(&engine, "the router to see the Interest", || {
-        router.seen(|s| s.interests) > 0
-    });
-    let params = PublishOptions::put()
-        .plain_put_params()
-        .expect("a plain put");
-    assert_eq!(
-        engine.put_plain_filtered(aggregated, b"v", &params),
-        FilteredPut::Suppressed,
-        "CONTROL: no subscriber yet, the put is held back"
-    );
-    router.send(Command::DeclareSubscriber(7, "demo/agg/**"));
-    until(
-        &engine,
-        "the pushed wider subscriber to open the filter",
-        || !engine.write_filter_active(aggregated),
-    );
-    assert_eq!(
-        engine.put_plain_filtered(aggregated, b"v", &params),
-        FilteredPut::Sent(Ok(0))
-    );
-    until(&engine, "the router to receive the put", || {
-        router.seen(|s| s.pushes) == 1
+        let (router, engine) = open_matching_aggregates_by(&sim, AggregateFilterMatch::Equals);
+        let aggregated = filter_asking(&engine, "demo/agg/a", Some(true));
+        sim.reads_until(&engine, "the router to see the Interest", || {
+            router.seen(|s| s.interests) > 0
+        });
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        assert_eq!(
+            engine.put_plain_filtered(aggregated, b"v", &params),
+            FilteredPut::Suppressed,
+            "CONTROL: no subscriber yet, the put is held back"
+        );
+        router.send(Command::DeclareSubscriber(7, "demo/agg/**"));
+        sim.reads_until(
+            &engine,
+            "the pushed wider subscriber to open the filter",
+            || !engine.write_filter_active(aggregated),
+        );
+        assert_eq!(
+            engine.put_plain_filtered(aggregated, b"v", &params),
+            FilteredPut::Sent(Ok(0))
+        );
+        sim.reads_until(&engine, "the router to receive the put", || {
+            router.seen(|s| s.pushes) == 1
+        });
     });
 }
 
@@ -1324,35 +1398,38 @@ fn a_peer_that_answers_no_interest_opens_an_aggregated_filter_by_a_wider_key_und
 /// `Session::count_held_back`, or by a count of a put that is sent.
 #[test]
 fn a_put_its_write_filter_holds_back_is_counted() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let filter = filter_on(&engine, "demo/x");
-    until(&engine, "the router to see the Interest", || {
-        router.seen(|s| s.interests) > 0
-    });
-    let params = PublishOptions::put()
-        .plain_put_params()
-        .expect("a plain put");
-    assert_eq!(engine.held_back_puts(), 0);
-    for _ in 0..3 {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let filter = filter_on(&engine, "demo/x");
+        sim.reads_until(&engine, "the router to see the Interest", || {
+            router.seen(|s| s.interests) > 0
+        });
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        assert_eq!(engine.held_back_puts(), 0);
+        for _ in 0..3 {
+            assert_eq!(
+                engine.put_plain_filtered(filter, b"v", &params),
+                FilteredPut::Suppressed
+            );
+        }
+        let options = PublishOptions::put().with_attachment(b"a");
         assert_eq!(
-            engine.put_plain_filtered(filter, b"v", &params),
+            engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&options)),
             FilteredPut::Suppressed
         );
-    }
-    let options = PublishOptions::put().with_attachment(b"a");
-    assert_eq!(
-        engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&options)),
-        FilteredPut::Suppressed
-    );
-    assert_eq!(engine.held_back_puts(), 4, "each held-back put is counted");
-    router.send(Command::DeclareSubscriber(1, "demo/**"));
-    until(&engine, "the filter to open", || {
-        !engine.write_filter_active(filter)
+        assert_eq!(engine.held_back_puts(), 4, "each held-back put is counted");
+        router.send(Command::DeclareSubscriber(1, "demo/**"));
+        sim.reads_until(&engine, "the filter to open", || {
+            !engine.write_filter_active(filter)
+        });
+        assert_eq!(
+            engine.put_plain_filtered(filter, b"v", &params),
+            FilteredPut::Sent(Ok(0))
+        );
+        assert_eq!(engine.held_back_puts(), 4, "a put that is sent is not");
     });
-    assert_eq!(
-        engine.put_plain_filtered(filter, b"v", &params),
-        FilteredPut::Sent(Ok(0))
-    );
-    assert_eq!(engine.held_back_puts(), 4, "a put that is sent is not");
 }
