@@ -743,9 +743,10 @@ impl ByteBuf {
         self.extent & !SEGMENTED
     }
 
-    /// Whether the payload keeps segment ends in its block ([`SEGMENTED`]).
+    /// Whether the payload keeps segment ends in its block ([`SEGMENTED`]): asked of one that holds
+    /// a block, as one that holds none reads the bit as [`STANDING`].
     fn is_segmented(&self) -> bool {
-        self.block.is_some() && self.extent & SEGMENTED != 0
+        self.extent & SEGMENTED != 0
     }
 
     /// Whether the payload's bytes stand for as long as any holder reads them, with no block to
@@ -874,7 +875,7 @@ impl ByteBuf {
         // SAFETY: a new block, of one holder, with room for the payload's bytes below the words of
         // its ends.
         unsafe { block.write(0, self.as_slice()) };
-        if let Some(old) = self.block.as_ref().filter(|_| ends != 0) {
+        if let Some(old) = self.block.as_ref().filter(|_| self.is_segmented()) {
             // SAFETY: the old block holds the count of the payload's ends and each of them in the
             // `ends + 1` words at its top, and the new one, apart from it, has room for as many at
             // its top, above the bytes.
@@ -888,10 +889,6 @@ impl ByteBuf {
         }
         self.start = block_start(&block);
         self.block = Some(block);
-        // Bytes that stood where they lay are the block's now ([`STANDING`]).
-        if ends == 0 {
-            self.extent = self.size();
-        }
         Ok(())
     }
 
@@ -972,13 +969,16 @@ impl ByteBuf {
     /// sees, so it writes nothing.
     #[inline(never)]
     fn append(&mut self, bytes: &[u8], segments: Option<&ByteBuf>) -> Result<(), NoRoom> {
+        // A writer's buffer begins empty and grows only here, so it never stands: the bit a
+        // standing payload is told by would be read as [`SEGMENTED`] once it held a block.
+        debug_assert!(!self.stands());
         // A payload brings a segment exactly when it has bytes, so no bytes write nothing.
         if bytes.is_empty() {
             return Ok(());
         }
         let brought = segments.map_or(0, ByteBuf::segments);
         let had = self.ends();
-        let close = segments.is_some() && had == 0 && self.size() != 0;
+        let close = segments.is_some() && !self.is_segmented() && self.size() != 0;
         self.reserve(bytes.len(), brought.saturating_add(usize::from(close)))?;
         let before = self.size();
         self.put_after(bytes);
@@ -2830,10 +2830,10 @@ mod block_tests {
 
     /// A payload over bytes no deleter releases holds no block of a pool, whichever door made it,
     /// and neither does its clone, and neither counts itself: both read the caller's bytes where
-    /// they lie, and a write copies them first, the clone reading on where it did. CONTROL: the
-    /// same bytes with a deleter are a block's. Turned red by `store_aliased_payload` taking a
-    /// block for them, by a clone that copies them, or by a write that leaves the payload it
-    /// copied standing.
+    /// they lie, and a writer it is appended to copies them as one segment of its own, after the
+    /// writer's bytes or alone. CONTROL: the same bytes with a deleter are a block's. Turned red
+    /// by `store_aliased_payload` taking a block for them, by a clone that copies them, or by
+    /// `ByteBuf::segments` reading the bit they stand by as segment ends.
     #[test]
     fn a_payload_no_deleter_releases_holds_no_block_of_a_pool() {
         let text = c"standing";
@@ -2871,22 +2871,20 @@ mod block_tests {
                 z_bytes_drop(z_bytes_move(owned));
                 assert_eq!(shared.as_slice(), b"standing");
 
-                let mut written = shared.try_clone().expect("no room is asked for");
-                written.write_all(b" on").expect("room to copy it");
-                assert_eq!(written.as_slice(), b"standing on");
-                assert_eq!(written.holders(), 1, "a block of its own");
-                assert_eq!(written.segments(), 1, "which keeps no end");
-                assert!(!written.stands());
-                let mut appended = shared.try_clone().expect("no room is asked for");
-                appended.append_segments(shared).expect("room to copy it");
-                let ends = [
-                    appended.segment(0),
-                    appended.segment(1),
-                    appended.segment(2),
-                ];
-                assert_eq!(ends, [Some(&b"standing"[..]), Some(&b"standing"[..]), None]);
-                let again = written.try_clone().expect("a share takes no room");
-                assert_eq!(start_of(&again), start_of(&written));
+                let mut writer = ByteBuf::new();
+                writer.write_all(b"on").expect("room");
+                writer.append_segments(shared).expect("room to copy it");
+                let ends = [writer.segment(0), writer.segment(1), writer.segment(2)];
+                assert_eq!(ends, [Some(&b"on"[..]), Some(&b"standing"[..]), None]);
+                let mut alone = ByteBuf::new();
+                alone.append_segments(shared).expect("room to copy it");
+                assert_eq!(
+                    (alone.segments(), alone.segment(0)),
+                    (1, Some(&b"standing"[..]))
+                );
+                assert!(!alone.stands(), "a block of its own");
+                let again = alone.try_clone().expect("a share takes no room");
+                assert_eq!(start_of(&again), start_of(&alone));
                 assert_eq!(again.holders(), 2);
                 assert_eq!(shared.as_slice(), b"standing");
                 z_bytes_drop(z_bytes_move(&mut clone));
