@@ -12529,6 +12529,32 @@
       "carry_forward_bullets": [
         "S1R-8: the departure in the link life source and the narrower face capabilities follow."
       ]
+    },
+    "Round 5428": {
+      "decision_summary": "An on-use table takes its rows a page at a time, so a session holds 60,480 B less heap at the end of each role; the owner accepted pdef +1,064 B for it on 2026-12-12.",
+      "changes_bullets": [
+        "build(perf): Name a held block of one size by every frame.",
+        "test(slot-map): Weigh an on-use table's first page and refused pages.",
+        "feat(slot-map): Take an on-use table's rows a page at a time.",
+        "docs(slot-map): Say why a table's rows take pages and what was set aside.",
+        "fix(slot-map): Divide a page by its row size without a side effect.",
+        "refactor(slot-map): Find a table's rows by its columns' layout type.",
+        "test(slot-map): Count the blocks an on-use table's first row takes.",
+        "fix(slot-map): Take a paged table's list with its first page.",
+        "refactor(slot-map): Read a page's rows off a row size without a test.",
+        "test(capi-pico): Hold a build whose tables take memory on use to it.",
+        "test(capi-pico): Name the stack a run's failing allocation came from.",
+        "fix(capi-coop): Refuse an open whose heap has no room for its dial place."
+      ],
+      "verification_bullets": [
+        "size vs b75b370017 nostd -17, pdef +1,064 (owner accepted 2026-12-12), api -99; explain client -17, peer -53, api -99; MCU text and frt2 chain 6,080 equal; pc5 heap held at a role end -60,480 B on every role, blocks equal; allocation_faults at-open form 8/8, on-use form 7 of 8 (z_open points 18, 19, 26 to 31 pre-existing); a_page_holds, a_place_made_ahead; clippy session-core and capi-coop; static gates 16"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Next on held heap: the group member table takes one row per member, then a small first page with doubling pages; z_open faults 18, 19 and 26 to 31 answer -102."
+      ]
     }
   },
   "inventory_entries": {
