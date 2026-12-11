@@ -226,10 +226,17 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
     /// The face at `at` is owed nothing.
     fn settled(&mut self, at: usize);
 
-    /// The face at `at` holds nothing from now on: its link ended, or a new one came up, whose
-    /// peer was told nothing, so every row may be owed to it. What it answers is the rows it left
-    /// told to no face, the only ones whose slot this can let go of.
-    fn forget(&mut self, at: usize) -> RowPlaces;
+    /// The rows whose told set names a face: the only ones a forget of a face changes.
+    fn named(&self) -> RowPlaces;
+
+    /// The face at `at` is told nothing of the row at `place` of `table`: the generation the told
+    /// set was written for where that left it told to no face, the one case whose slot this can
+    /// let go of.
+    fn untell_face(&mut self, table: ToldTable, place: usize, at: usize) -> Option<u16>;
+
+    /// The face at `at` holds nothing from now on ([`Self::untell_face`] of each row): its link
+    /// ended, or a new one came up, whose peer was told nothing, so every row may be owed to it.
+    fn forget(&mut self, at: usize);
 
     /// The generation of the row the told set at `place` of `table` was last written for.
     fn generation(&self, table: ToldTable, place: usize) -> u16;
@@ -335,9 +342,15 @@ unsafe impl<K> ToldState<K> for Untold<K> {
 
     fn settled(&mut self, _: usize) {}
 
-    fn forget(&mut self, _: usize) -> RowPlaces {
+    fn named(&self) -> RowPlaces {
         RowPlaces::default()
     }
+
+    fn untell_face(&mut self, _: ToldTable, _: usize, _: usize) -> Option<u16> {
+        None
+    }
+
+    fn forget(&mut self, _: usize) {}
 
     fn generation(&self, _: ToldTable, _: usize) -> u16 {
         0
@@ -770,22 +783,24 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
         self.owes.clear(at);
     }
 
-    fn forget(&mut self, at: usize) -> RowPlaces {
-        let mut emptied = RowPlaces::default();
-        for (table, place) in self.named.places() {
-            let Some(told) = self.column_mut(table).get_mut(place) else {
-                continue;
-            };
-            if !told.faces.clear(at) || !told.faces.is_empty() {
-                continue;
-            }
-            self.named.mark(table, place, false);
-            emptied.mark(table, place, true);
+    fn named(&self) -> RowPlaces {
+        self.named
+    }
+
+    fn untell_face(&mut self, table: ToldTable, place: usize, at: usize) -> Option<u16> {
+        let told = self.column_mut(table).get_mut(place)?;
+        if !told.faces.clear(at) || !told.faces.is_empty() {
+            return None;
         }
+        let generation = told.generation;
+        self.named.mark(table, place, false);
+        Some(generation)
+    }
+
+    fn forget(&mut self, at: usize) {
         self.owes.set(at);
         self.up.set(at);
         self.owed = 0..usize::MAX;
-        emptied
     }
 
     fn generation(&self, table: ToldTable, place: usize) -> u16 {
@@ -1248,11 +1263,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if !Self::TOLD_KEPT {
             return;
         }
-        let emptied = self.told.forget(at);
-        for (table, place) in emptied.places() {
-            let generation = self.told.generation(table, place);
-            self.hold_told_slot(table, place, generation);
+        // One walk of the rows told: a slot is let go of as its row is found told to no face,
+        // which reads no other row's told set.
+        for (table, place) in self.told.named().places() {
+            if let Some(generation) = self.told.untell_face(table, place, at) {
+                self.hold_told_slot(table, place, generation);
+            }
         }
+        self.told.forget(at);
     }
 
     /// The entity `row` names went, its retraction owed to the faces it was told to: what that
