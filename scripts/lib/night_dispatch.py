@@ -99,6 +99,10 @@ on at once; the hourly net stays.
     night_dispatch.py --verdict <commit> --repo <owner/name>
         one JSON line: the candidate's verdict and each run's; exit 0 green, 1 red, 3 not yet
         (a run missing or in flight), 4 when the runs could not be read
+    night_dispatch.py --ended <run id> --repo <owner/name>
+        one line, `ran=true` or `ran=false`: whether the run whose end started this one ran a job,
+        or another of the table's workflows that ended since this workflow's run before; a read that
+        fails says true
     night_dispatch.py --check
         each workflow of a candidate takes the dispatch the table makes, names its night and a
         candidate's run as they are read, checks the candidate's commit out in every job, saves
@@ -203,6 +207,8 @@ BRANCH = "main"
 PERIOD_H = 24
 #: A run in one of these states has not ended: a dispatch now would queue a second night.
 IN_FLIGHT = ("queued", "in_progress", "requested", "waiting", "pending")
+#: How many of the newest finished runs of a workflow `--ended` reads.
+ENDED_READ = 30
 #: How many of the dispatcher's dispatched runs are read for asks.
 ASKS_READ = 100
 #: How long a night or an asked run due while a push run of `main` is in flight yields to it, at
@@ -718,6 +724,53 @@ def with_jobs(repo: str, runs: list[dict]) -> Runs:
     return out
 
 
+def ran(run: dict, jobs: int | None) -> bool:
+    """Whether a finished run ran a job: one that ended cancelled with none was replaced pending."""
+    return run.get("conclusion") != "cancelled" or bool(jobs)
+
+
+def listened_since(listeners: list[dict]) -> str | None:
+    """When the dispatcher's newest run that a finished run or the net started, and that ran, was
+    made; None when none is read. A run the group replaced read nothing, so what ended for it is
+    for the next to read; a dispatched one may be a dry run."""
+    made = [str(r.get("created_at")) for r in listeners
+            if r.get("status") == "completed" and r.get("conclusion") in ("success", "failure")
+            and r.get("event") in ("workflow_run", "schedule")]
+    return max(made, default=None)
+
+
+def ended_ran(repo: str, run_id: str) -> bool:
+    """`--ended`: whether something a run judged may have changed since the dispatcher last ran."""
+    def jobs(run: dict) -> int | None:
+        if run.get("conclusion") != "cancelled":
+            return None
+        return int(json.loads(gh("api", f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=1&filter=all"))["total_count"])
+
+    run = json.loads(gh("api", f"repos/{repo}/actions/runs/{run_id}"))
+    if ran(run, jobs(run)):
+        return True
+    since = listened_since(json.loads(gh(
+        "api", f"repos/{repo}/actions/workflows/{DISPATCHER}/runs?status=completed&per_page={ENDED_READ}"))["workflow_runs"])
+    if since is None:
+        return True
+    for workflow in dict.fromkeys(night.workflow for night in ASKABLE):
+        got = json.loads(gh("api", f"repos/{repo}/actions/workflows/{workflow}/runs?branch={BRANCH}"
+                            f"&status=completed&per_page={ENDED_READ}"))["workflow_runs"]
+        if any(ran(r, jobs(r)) for r in got if str(r["id"]) != run_id and str(r.get("updated_at")) >= since):
+            return True
+    return False
+
+
+def cmd_ended(repo: str, run_id: str) -> int:
+    try:
+        said = ended_ran(repo, run_id)
+    except (subprocess.CalledProcessError, KeyError, ValueError) as err:
+        print(f"night-dispatch: whether run {run_id} ran could not be read ({err})", file=sys.stderr)
+        said = True
+    print(f"ran={'true' if said else 'false'}")
+    return 0
+
+
 def read_dispatched(repo: str, workflow: str, count: int = 30) -> list[dict]:
     """The runs of `workflow` on the branch made by a dispatch, newest first: the nights, the asked
     runs, and (of the dispatcher) the asks."""
@@ -1216,6 +1269,20 @@ def _selftest_changes(check: Callable[..., None], run: Callable[..., dict], now:
                       head) == [nightly_change, ci_change])
     check("a candidate's push-jobs run there is not the change run",
           ci_change in change_owed(pair, NIGHTS, {"ci.yml": [made(1, "2026-12-08T08:00:00Z", f"CI @ {head}")]}, head))
+    def listener(created: str, event: str, conclusion: str | None, status: str = "completed") -> dict:
+        return {"created_at": created, "event": event, "conclusion": conclusion, "status": status}
+
+    # Red if a listener the group replaced, or one still running, is read as having read what ended.
+    check("what ended is read since the newest listener that ran, not since one replaced or a dry run",
+          listened_since([listener("2026-12-08T06:00:00Z", "workflow_run", None, "in_progress"),
+                          listener("2026-12-08T05:00:00Z", "workflow_run", "cancelled"),
+                          listener("2026-12-08T04:00:00Z", "workflow_dispatch", "success"),
+                          listener("2026-12-08T03:00:00Z", "schedule", "failure"),
+                          listener("2026-12-08T02:00:00Z", "workflow_run", "success")]) == "2026-12-08T03:00:00Z"
+          and listened_since([]) is None)
+    check("a run that ended cancelled with no job ran nothing; any other ran",
+          [ran({"conclusion": c}, n) for c, n in (("cancelled", 0), ("cancelled", 2), ("failure", None))]
+          == [False, True, True])
     # Red if a change run waits behind a night under AGING_H, goes before an ask or before a night
     # past AGING_H, or goes while a run is in flight.
     day_due = [(nights["nightly.yml"], [(run(1, "2026-12-07T07:00:00Z"), None)])]
@@ -1246,7 +1313,7 @@ def main(argv: list[str]) -> int:
         return selftest()
     if argv == ["--check"]:
         return check(Path(__file__).resolve().parents[2])
-    repo, apply, sha, judge, runs = None, False, None, None, None
+    repo, apply, sha, judge, runs, ended = None, False, None, None, None, None
     it = iter(argv)
     for key in it:
         if key == "--repo":
@@ -1259,14 +1326,19 @@ def main(argv: list[str]) -> int:
             runs = next(it, None)
         elif key == "--verdict":
             judge = next(it, None)
+        elif key == "--ended":
+            ended = next(it, None)
         else:
             print(__doc__, file=sys.stderr)
             return 2
     commit = sha if sha is not None else judge
     if not repo or (sha is not None and judge is not None) or (judge is not None and apply) \
-            or (runs is not None and sha is None):
+            or (runs is not None and sha is None) \
+            or (ended is not None and (apply or commit is not None or not ended.isdigit())):
         print(__doc__, file=sys.stderr)
         return 2
+    if ended is not None:
+        return cmd_ended(repo, ended)
     if commit is not None and not SHA.match(commit):
         print(f"night-dispatch: {commit!r} is not a whole commit id (40 lowercase hex digits)", file=sys.stderr)
         return 2

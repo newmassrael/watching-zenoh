@@ -84,6 +84,17 @@ the run and commit that judged it; `scripts/lib/commit_verdict.py` reads a commi
 its runs. `--record --pending` records every finished run of the last `RECORD_DAYS` the manifest has
 not recorded at its attempt (`pending_runs`), so a record that waited and was replaced loses no run.
 
+## The listeners read every run
+
+`--unjudged --pending` and `--sound --pending` are what a workflow listening for a run's end calls:
+its concurrency group keeps one listener running and replaces a waiting one, so a listener reads
+every finished run it has not read and not only the one whose end started it. Each keeps the runs
+it read, at their attempt, in a file of its own (`ReadRuns`); a run it could not read, or whose
+status was not set, stays unread. `--sound` takes its runs from the file `--unjudged` kept, which
+says which of them ran a job: one replaced while it waited has no plan to hold. Holding one fetches
+the commits its plan's passes are from, which a checkout one commit deep lacks, so `--owed` says
+first, from the two files alone, how many there are.
+
     lane_verdicts.py --plan --workflow <file> --out <dir> [--manifest <file>] [--audit] [--rev <rev>]
                      [--table <file>] [--run <id>] [--repo <o/r>] [--apply] [--profile]
                      (--profile: the 40 costliest calls after the plan's seconds by phase)
@@ -95,9 +106,15 @@ not recorded at its attempt (`pending_runs`), so a record that waited and was re
     lane_verdicts.py --unjudged --run <id> --repo <o/r> [--attempt <n>] [--plan-file <file>] [--apply]
                      the jobs of a run its plan meant to run that judged nothing (exit 1 when any);
                      --apply sets the status `jobs judged (<workflow>)` on the commit it judged
+    lane_verdicts.py --unjudged --pending --repo <o/r> --judged-record <file> [--apply]
+                     the same of every finished run not in the file, which it is then written to
     lane_verdicts.py --sound --run <id> --repo <o/r> [--attempt <n>] [--apply]
                      whether the run's plan reused only passes at unmoved inputs and ran the rest
                      (exit 1 when not); --apply sets the status `plan sound (<workflow>)`
+    lane_verdicts.py --sound --pending --repo <o/r> --judged-record <file> --sound-record <file> [--apply]
+                     the same of every run the first file says ran a job and the second does not hold
+    lane_verdicts.py --sound --owed --judged-record <file> --sound-record <file>
+                     how many runs that is, with nothing read but the files
     lane_verdicts.py --simulate <base>   what a night of each workflow at HEAD would run had every unit
                                          passed at <base>, the image and the actions held
     lane_verdicts.py --check      the workflows carry the plan's guards, and why each unit with no
@@ -167,6 +184,15 @@ PASS, FAIL = "pass", "fail"
 #: most it records in one go; the rest are read by the next record.
 RECORD_DAYS = 3
 RECORD_MAX = 40
+#: The most runs one reading of unjudged jobs (`cmd_unjudged_pending`) and of plans
+#: (`cmd_sound_pending`) takes: a run replaced while it waited costs the first one call, and a
+#: plan held to its rule may cost the second the lanes of two commits.
+UNJUDGED_MAX = 100
+SOUND_MAX = 6
+#: The format of the runs a listener has read (`ReadRuns`), and the days it keeps one: past the
+#: days a listing reaches back.
+READ_SCHEMA = "wz-read-runs/1"
+READ_DAYS = RECORD_DAYS + 2
 #: The share of the units a night would reuse that it runs anyway, to find a declaration that
 #: leaves out an input (2.7, "The audit"): first a quarter, raised when an audit red appears.
 AUDIT_SHARE = 0.25
@@ -1134,6 +1160,47 @@ def pending_runs(runs: list[dict], recorded: dict[str, dict], repo: str, limit: 
     return out[:limit]
 
 
+class ReadRuns(NamedTuple):
+    """The runs a listener has read: {run id: {attempt, at, ran}}, `at` when the run last moved and
+    `ran` whether it ran a job."""
+    runs: dict[str, dict]
+
+    @staticmethod
+    def load(path: Path) -> "ReadRuns":
+        """The file's runs; none for a file that is absent or of another format, whose runs are
+        then read again."""
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return ReadRuns({})
+        if not isinstance(doc, dict) or doc.get("schema") != READ_SCHEMA:
+            return ReadRuns({})
+        return ReadRuns(dict(doc.get("runs") or {}))
+
+    def plus(self, run: dict, ran: bool) -> "ReadRuns":
+        return ReadRuns({**self.runs, str(run["id"]): {"attempt": int(run.get("run_attempt") or 1),
+                                                       "at": str(run.get("updated_at") or ""), "ran": ran}})
+
+    def since(self, oldest: str) -> "ReadRuns":
+        """The runs that last moved at or after `oldest`, a time as GitHub writes one."""
+        return ReadRuns({k: v for k, v in self.runs.items() if str(v.get("at") or "") >= oldest})
+
+    def save(self, path: Path) -> None:
+        now = dt.datetime.now(dt.timezone.utc)
+        kept = self.since((now - dt.timedelta(days=READ_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"schema": READ_SCHEMA, "runs": kept.runs}, sort_keys=True) + "\n",
+                        encoding="utf-8")
+
+
+def sound_owed(judged: ReadRuns, held: ReadRuns) -> list[str]:
+    """The runs whose plan is still to be held to its rule, the one that moved longest ago first:
+    each that ran a job, as read for its unjudged jobs, and not held at that attempt."""
+    owed = [(str(got.get("at") or ""), int(run)) for run, got in judged.runs.items()
+            if got.get("ran") and int((held.runs.get(run) or {}).get("attempt") or 0) < int(got.get("attempt") or 1)]
+    return [str(run) for _, run in sorted(owed)]
+
+
 def cmd_record(repo: str, run: str, attempt: int, plan_file: Path, manifest_in: str | None, out: Path) -> int:
     plan = json.loads(plan_file.read_text())
     text = Path(manifest_in).read_text() if manifest_in and Path(manifest_in).exists() else None
@@ -1142,19 +1209,24 @@ def cmd_record(repo: str, run: str, attempt: int, plan_file: Path, manifest_in: 
     return rc
 
 
-def cmd_record_pending(repo: str, manifest_in: str | None, out: Path) -> int:
-    """Records every finished run of `WORKFLOWS` on main of the last `RECORD_DAYS` that the
-    manifest has not recorded (`pending_runs`), oldest first, each as `--record` records one; a run
-    that kept no plan is recorded as read, with nothing in it."""
-    text = Path(manifest_in).read_text() if manifest_in and Path(manifest_in).exists() else None
-    manifest = Manifest.read(text)
+def finished_runs(repo: str) -> list[dict]:
+    """The finished runs of `WORKFLOWS` on main created in the last `RECORD_DAYS`."""
     since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=RECORD_DAYS)).date().isoformat()
     runs: list[dict] = []
     for wf in WORKFLOWS:
         got = gh("api", "--paginate", f"repos/{repo}/actions/workflows/{wf}/runs?branch=main&status=completed"
                  f"&created=%3E%3D{since}&per_page=100", "--jq", ".workflow_runs[]")
         runs += [json.loads(line) for line in got.splitlines() if line.strip()]
-    todo = pending_runs(runs, manifest.recorded, repo)
+    return runs
+
+
+def cmd_record_pending(repo: str, manifest_in: str | None, out: Path) -> int:
+    """Records every finished run of `WORKFLOWS` on main of the last `RECORD_DAYS` that the
+    manifest has not recorded (`pending_runs`), oldest first, each as `--record` records one; a run
+    that kept no plan is recorded as read, with nothing in it."""
+    text = Path(manifest_in).read_text() if manifest_in and Path(manifest_in).exists() else None
+    manifest = Manifest.read(text)
+    todo = pending_runs(finished_runs(repo), manifest.recorded, repo)
     rc = 0
     for run in todo:
         run_id, attempt = str(run["id"]), int(run.get("run_attempt") or 1)
@@ -1993,21 +2065,48 @@ def cmd_unjudged(repo: str, run: str, attempt: int | None, plan_file: Path | Non
     """Names each job of a run its plan meant to run that judged nothing (`unjudged`), reading the
     run's own workflow file, plan and jobs; with `apply`, sets the status `JUDGED_CONTEXT` on the
     commit the run judged. Exit 1 when it names one."""
+    info = json.loads(gh("api", f"repos/{repo}/actions/runs/{run}"))
+    return 1 if read_unjudged(repo, info, attempt, plan_file, apply).found else 0
+
+
+class Reading(NamedTuple):
+    """What reading one finished run came to."""
+    ran: bool
+    #: How many findings it has.
+    found: int
+    #: Whether nothing is left to do of it: its status was set, or none was to be.
+    settled: bool
+
+
+def _set_status(repo: str, commit: str, context: str, found: int, said: str, run: str) -> bool:
+    """Sets the status of a run's reading on the commit it judged; False, said, when refused."""
+    try:
+        gh("api", "-X", "POST", f"repos/{repo}/statuses/{commit}", "-f", f"state={'failure' if found else 'success'}",
+           "-f", f"context={context}", "-f", f"description={said[:STATUS_DESCRIPTION_MAX]}",
+           "-f", f"target_url=https://github.com/{repo}/actions/runs/{run}")
+    except subprocess.CalledProcessError as err:
+        print(f"lane-verdicts: the status was not set ({str(err.stderr or '').strip()})")
+        return False
+    return True
+
+
+def read_unjudged(repo: str, info: dict, attempt: int | None, plan_file: Path | None, apply: bool) -> Reading:
+    """`cmd_unjudged` of the run `info`, as the API gives a run."""
     import base64
 
     import yaml
 
-    info = json.loads(gh("api", f"repos/{repo}/actions/runs/{run}"))
+    run = str(info["id"])
     path = str(info.get("path") or "").split("@", 1)[0]
     workflow = Path(path).name
-    got = json.loads(gh("api", f"repos/{repo}/contents/{path}?ref={info['head_sha']}"))
-    doc = yaml.safe_load(base64.b64decode(got["content"])) or {}
-    plan = json.loads(plan_file.read_text()) if plan_file else _run_plan(repo, run)
     jobs = _run_jobs(repo, run, attempt or int(info.get("run_attempt") or 1))
     if replaced(info, jobs):
         print(f"lane-verdicts: run {run} ({workflow}) was replaced while it waited and ran no job: it meant "
               "to judge nothing, and its commits are judged by the run that ran after it")
-        return 0
+        return Reading(False, 0, True)
+    got = json.loads(gh("api", f"repos/{repo}/contents/{path}?ref={info['head_sha']}"))
+    doc = yaml.safe_load(base64.b64decode(got["content"])) or {}
+    plan = json.loads(plan_file.read_text()) if plan_file else _run_plan(repo, run)
     lines = unjudged(doc, plan, str(info.get("event") or ""), jobs)
     commit = str((plan or {}).get("commit") or info["head_sha"])
     kept = "no plan" if plan is None else ("a plan its planner did not make" if plan.get("failed") else "its plan")
@@ -2015,16 +2114,50 @@ def cmd_unjudged(repo: str, run: str, attempt: int | None, plan_file: Path | Non
         print(line)
     print(f"lane-verdicts: run {run} ({workflow}) at {commit[:12]}, read with {kept}: {len(lines)} job(s) "
           "it meant to run judged nothing")
-    if apply:
-        said = (f"{len(lines)} job(s) meant to run judged nothing" if lines
-                else "every job its plan meant to run gave a verdict")
+    said = (f"{len(lines)} job(s) meant to run judged nothing" if lines
+            else "every job its plan meant to run gave a verdict")
+    settled = not apply or _set_status(repo, commit, f"{JUDGED_CONTEXT} ({workflow})", len(lines), said, run)
+    return Reading(True, len(lines), settled)
+
+
+def read_each(runs: list[dict], record: ReadRuns, read: Callable[[dict], Reading]) -> tuple[ReadRuns, int]:
+    """`read` of each run, and the record with those it settled; 1 when a run has a finding, was
+    not read or was not settled. One run's failure leaves it unread and the rest are read."""
+    rc = 0
+    for run in runs:
         try:
-            gh("api", "-X", "POST", f"repos/{repo}/statuses/{commit}", "-f", f"state={'failure' if lines else 'success'}",
-               "-f", f"context={JUDGED_CONTEXT} ({workflow})", "-f", f"description={said[:STATUS_DESCRIPTION_MAX]}",
-               "-f", f"target_url=https://github.com/{repo}/actions/runs/{run}")
-        except subprocess.CalledProcessError as err:
-            print(f"lane-verdicts: the status was not set ({err.stderr.strip()})")
-    return 1 if lines else 0
+            got = read(run)
+        except (subprocess.CalledProcessError, KeyError, ValueError) as err:
+            print(f"lane-verdicts: run {run.get('id')} could not be read, and the next reading asks it again: "
+                  f"{str(getattr(err, 'stderr', '') or err).strip()}")
+            rc = 1
+            continue
+        if got.found or not got.settled:
+            rc = 1
+        if got.settled:
+            record = record.plus(run, got.ran)
+    return record, rc
+
+
+def cmd_unjudged_pending(repo: str, record_file: Path, apply: bool) -> int:
+    """`read_unjudged` of every finished run `record_file` does not hold, oldest first, which is
+    then written to it."""
+    import yaml
+
+    def read(run: dict) -> Reading:
+        try:
+            return read_unjudged(repo, run, None, None, apply)
+        except yaml.YAMLError as err:
+            raise ValueError(f"its workflow file: {err}") from err
+
+    record = ReadRuns.load(record_file)
+    todo = pending_runs(finished_runs(repo), record.runs, repo, UNJUDGED_MAX)
+    record, rc = read_each(todo, record, read)
+    record.save(record_file)
+    print(f"lane-verdicts: {len(todo)} run(s) read for what they judged nothing of"
+          + (f", at most {UNJUDGED_MAX} at a time: the next reading takes the rest" if len(todo) == UNJUDGED_MAX
+             else ""))
+    return rc
 
 
 def _outcome(jobs: list[dict], unit: dict) -> str:
@@ -2120,18 +2253,61 @@ def soundness(plan: dict | None, jobs: list[dict], source: Source, prints: Print
 def cmd_sound(repo: str, run: str, attempt: int | None, apply: bool) -> int:
     """`--sound`: `soundness` of a finished run, read through the API; with `apply`, the status
     `SOUND_CONTEXT` on the commit it judged. Exit 1 when it finds a violation."""
+    fetch = _kept_fetch()
+    return 1 if read_sound(repo, _run_info(fetch, repo, run), attempt, apply, fetch).found else 0
+
+
+def _kept_fetch() -> Callable[[str], bytes]:
     import commit_verdict
     import plan_store
 
-    fetch = commit_verdict.KeptFetch(commit_verdict.gh_fetch,
-                                     plan_store.store(commit_verdict.API_STORE, checkout=ROOT))
-    info = json.loads(fetch(f"repos/{repo}/actions/runs/{run}"))
+    return commit_verdict.KeptFetch(commit_verdict.gh_fetch,
+                                    plan_store.store(commit_verdict.API_STORE, checkout=ROOT))
+
+
+def _run_info(fetch: Callable[[str], bytes], repo: str, run: str) -> dict:
+    return json.loads(fetch(f"repos/{repo}/actions/runs/{run}"))
+
+
+def with_commits(prints: Prints, held: Callable[[str], bool], fetch: Callable[[str], None]) -> Prints:
+    """`prints`, each commit it reads fetched first when the clone does not hold it."""
+    import functools
+
+    @functools.lru_cache(maxsize=None)
+    def have(commit: str) -> None:
+        if not held(commit):
+            fetch(commit)
+
+    def read(commit: str, workflow: str, uid: str) -> str | None:
+        have(commit)
+        return prints(commit, workflow, uid)
+    return read
+
+
+def _holds(commit: str) -> bool:
+    return subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e", f"{commit}^{{commit}}"],
+                          capture_output=True, check=False).returncode == 0
+
+
+def _fetch_commit(commit: str) -> None:
+    """Fetches one commit's tree into the clone: one commit deep in a shallow clone, and with its
+    history in a whole one, which a depth would cut short."""
+    shallow = git(ROOT, "rev-parse", "--is-shallow-repository").strip() == "true"
+    git(ROOT, "fetch", "--quiet", "--refmap=", "--no-tags", "--no-write-fetch-head",
+        *(["--depth=1"] if shallow else []), "origin", commit)
+
+
+def read_sound(repo: str, info: dict, attempt: int | None, apply: bool, fetch: Callable[[str], bytes]) -> Reading:
+    """`cmd_sound` of the run `info`, as the API gives a run."""
+    import commit_verdict
+
+    run = str(info["id"])
     workflow = Path(str(info.get("path") or "").split("@", 1)[0]).name
-    plan = commit_verdict.read_plan(fetch, repo, int(run))
     jobs = _run_jobs(repo, run, attempt or int(info.get("run_attempt") or 1))
     if replaced(info, jobs):
         print(f"lane-verdicts: run {run} ({workflow}) was replaced while it waited and ran no job: no plan to hold")
-        return 0
+        return Reading(False, 0, True)
+    plan = commit_verdict.read_plan(fetch, repo, int(run))
 
     def source(other: str) -> tuple[dict, list[dict]] | None:
         try:
@@ -2142,7 +2318,7 @@ def cmd_sound(repo: str, run: str, attempt: int | None, apply: bool) -> int:
 
     prints = commit_verdict.local_prints(ROOT, commit_verdict.git_show(ROOT))
     try:
-        bad, notes = soundness(plan, jobs, source, prints)
+        bad, notes = soundness(plan, jobs, source, with_commits(prints, _holds, _fetch_commit))
     finally:
         prints.keep()
     commit = str((plan or {}).get("commit") or info["head_sha"])
@@ -2152,14 +2328,36 @@ def cmd_sound(repo: str, run: str, attempt: int | None, apply: bool) -> int:
     said = (f"{len(bad)} unit(s) against the plan's rule" if bad
             else f"{reused} reused unit(s) held passes at unmoved inputs; the rest ran")
     print(f"lane-verdicts: run {run} ({workflow}) at {commit[:12]}: {said}")
-    if apply:
+    settled = not apply or _set_status(repo, commit, f"{SOUND_CONTEXT} ({workflow})", len(bad), said, run)
+    return Reading(True, len(bad), settled)
+
+
+def cmd_sound_pending(repo: str, judged_file: Path, held_file: Path, apply: bool) -> int:
+    """`read_sound` of each run `sound_owed` names, which is then written to `held_file`."""
+    import commit_verdict
+
+    held = ReadRuns.load(held_file)
+    owed = sound_owed(ReadRuns.load(judged_file), held)
+    fetch = _kept_fetch()
+
+    def read(run: dict) -> Reading:
         try:
-            gh("api", "-X", "POST", f"repos/{repo}/statuses/{commit}", "-f", f"state={'failure' if bad else 'success'}",
-               "-f", f"context={SOUND_CONTEXT} ({workflow})", "-f", f"description={said[:STATUS_DESCRIPTION_MAX]}",
-               "-f", f"target_url=https://github.com/{repo}/actions/runs/{run}")
-        except subprocess.CalledProcessError as err:
-            print(f"lane-verdicts: the status was not set ({err.stderr.strip()})")
-    return 1 if bad else 0
+            return read_sound(repo, run, None, apply, fetch)
+        except commit_verdict.Unreadable as err:
+            raise ValueError(str(err)) from err
+
+    infos: list[dict] = []
+    rc = 0
+    for run in owed[:SOUND_MAX]:
+        try:
+            infos.append(_run_info(fetch, repo, run))
+        except (commit_verdict.Unreadable, ValueError) as err:
+            print(f"lane-verdicts: run {run} could not be read, and the next reading asks it again: {err}")
+            rc = 1
+    held, found = read_each(infos, held, read)
+    held.save(held_file)
+    print(f"lane-verdicts: {len(infos)} run(s) held to their plan's rule, {max(len(owed) - SOUND_MAX, 0)} left")
+    return rc or found
 
 
 def replaced(info: dict, jobs: list[dict]) -> bool:
@@ -2303,6 +2501,9 @@ def cmd_simulate(bases: str, head: str) -> int:
 
 
 def selftest() -> int:
+    import io
+    import tempfile
+
     failed = total = 0
 
     def check(name: str, ok: bool, detail: object = "") -> None:
@@ -2549,6 +2750,50 @@ def selftest() -> int:
           [r["id"] for r in pending_runs(finished, {"6": {"attempt": 1}, "4": {"attempt": 1}}, "o/r")] == [4, 5]
           and [r["id"] for r in pending_runs(finished, {}, "o/r", limit=1)] == [6],
           [r["id"] for r in pending_runs(finished, {"6": {"attempt": 1}, "4": {"attempt": 1}}, "o/r")])
+    heard = ReadRuns({}).plus(finished[0], True).plus(finished[1], False)
+    # Red if a listener reads a run twice, or reads no re-run of one it read.
+    check("a listener reads each finished run it has not read at its attempt",
+          [r["id"] for r in pending_runs(finished, heard.runs, "o/r")] == [6]
+          and [r["id"] for r in pending_runs([{**finished[0], "run_attempt": 2}], heard.runs, "o/r")] == [5],
+          heard)
+    # Red if a run replaced while it waited is held to a plan, or a held one is held again.
+    check("the plans owed a holding are those of the runs that ran a job and are not held, oldest first",
+          sound_owed(heard, ReadRuns({})) == ["5"] and sound_owed(heard, heard) == []
+          and sound_owed(heard.plus(finished[5], True), ReadRuns({})) == ["6", "5"]
+          and sound_owed(ReadRuns({}).plus({**finished[0], "run_attempt": 2}, True), heard) == ["5"])
+    outcomes: dict[int, Reading | Exception] = {
+        4: Reading(True, 2, True), 5: KeyError("jobs"), 6: Reading(True, 0, False)}
+
+    def told(run: dict) -> Reading:
+        outcome = outcomes.get(run["id"], Reading(False, 0, True))
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        heard_of, rc = read_each([{"id": n, "updated_at": "t"} for n in (4, 5, 6, 7)], ReadRuns({}), told)
+        calm = read_each([{"id": 7, "updated_at": "t"}], ReadRuns({}), told)[1]
+    # Red if one run that cannot be read ends the reading, or it or one whose status was refused is
+    # taken as read, or either passes unsaid.
+    check("a run not read or not settled stays unread, the rest are read, and the reading fails",
+          sorted(heard_of.runs) == ["4", "7"] and rc == 1 and calm == 0
+          and heard_of.runs["4"]["ran"] and not heard_of.runs["7"]["ran"], (heard_of, rc, calm))
+    with tempfile.TemporaryDirectory() as tmp:
+        kept_at = Path(tmp) / "d" / "read.json"
+        absent = ReadRuns.load(kept_at)
+        fresh = ReadRuns({}).plus({"id": 1, "updated_at": "9999-01-01T00:00:00Z"}, True)
+        fresh.plus({"id": 2, "updated_at": "2000-01-01T00:00:00Z"}, True).save(kept_at)
+        back = ReadRuns.load(kept_at)
+        kept_at.write_text('{"schema": "other", "runs": {"1": {}}}')
+        other = ReadRuns.load(kept_at)
+    check("the runs read are kept past the days a listing reaches, and none is read of another format",
+          absent == ReadRuns({}) and back == fresh and other == ReadRuns({}), (absent, back, other))
+    got_commits: list[str] = []
+    printed = with_commits(lambda c, _w, u: f"{c}/{u}", lambda c: c == "held", got_commits.append)
+    # Red if a commit the clone holds is fetched, or one it lacks is fetched more than once.
+    check("a commit the clone lacks is fetched once before its fingerprints are read",
+          [printed(c, "w", u) for c in ("held", "far") for u in "ab"] == ["held/a", "held/b", "far/a", "far/b"]
+          and got_commits == ["far"], got_commits)
     rekeyed, _ = record(Manifest({}, frozenset()), pd, steps_c, jobs_c, "9", 1, now,
                         lambda u: ("k-other", image) if u["id"] == "a/X" else None)
     check("a pass is kept under the key of the image its job ran on",
@@ -2783,8 +3028,6 @@ def selftest() -> int:
     # at that commit made without submodules (a hosted plan job's checkout). Red if cargo is asked
     # where the submodule's manifest is not, as every plan from 2026-12-09 was: cargo then cannot
     # load the workspace, and the plan reuses nothing.
-    import tempfile
-
     with tempfile.TemporaryDirectory(prefix="wz-lane-verdicts-selftest-") as tmp:
         def committed(repo: Path, message: str) -> str:
             git(repo, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "user.name=s",
@@ -2960,8 +3203,6 @@ def selftest() -> int:
           [plan_unmade({"schema": SCHEMA, "failed": "", "units": []}), plan_unmade({"schema": SCHEMA, "failed": "PlanError: x"}),
            plan_unmade({"schema": UNMADE_SCHEMA, "failed": ""}), plan_unmade(None)]
           == ["", "PlanError: x", "the planner did not plan", "no plan was kept"])
-    import io
-
     with tempfile.TemporaryDirectory(prefix="wz-lane-verdicts-selftest-") as tmp:
         kept = Path(tmp) / "lane-plan.json"
         rcs = []
@@ -3029,6 +3270,14 @@ def selftest() -> int:
           parse_call(["--sound", "--run", "1", "--repo", "o/r", "--apply"])
           == ("sound", {"--sound": "", "--run": "1", "--repo": "o/r", "--apply": ""})
           and parse_call(["--sound", "--run", "1", "--repo", "o/r", "--out", "x"]) is None)
+    files = ["--judged-record", "a", "--sound-record", "b"]
+    check("each listener's call names the files of the runs it read, and one that does not is refused",
+          [(parse_call(c) or ("",))[0] for c in (
+              ["--unjudged", "--pending", "--repo", "o/r", *files[:2], "--apply"],
+              ["--sound", "--pending", "--repo", "o/r", *files], ["--sound", "--owed", *files],
+              ["--unjudged", "--pending", "--repo", "o/r"], ["--unjudged", "--pending", "--repo", "o/r", *files],
+              ["--sound", "--pending", "--repo", "o/r", *files[:2]], ["--sound", "--owed", "--apply", *files])]
+          == ["unjudged-pending", "sound-pending", "sound-owed", "", "", "", ""])
     mdoc = json.loads(json.dumps(cdoc))
     mdoc["jobs"]["d"] = rdoc["jobs"]["d"]
     mdoc["jobs"]["plan"]["outputs"]["jobs"] = "${{ steps.plan.outputs.jobs || '[\"a\",\"b\",\"d\"]' }}"
@@ -3041,9 +3290,9 @@ def selftest() -> int:
 
 #: The words of a call: flags, and options that take the next word as their value.
 FLAGS = ("--plan", "--record", "--pending", "--audit", "--apply", "--profile", "--table-key", "--unjudged",
-         "--made", "--sound")
+         "--made", "--sound", "--owed")
 VALUED = ("--workflow", "--out", "--manifest", "--run", "--repo", "--attempt", "--plan-file", "--rev",
-          "--simulate", "--table")
+          "--simulate", "--table", "--judged-record", "--sound-record")
 
 
 def parse_call(argv: list[str]) -> tuple[str, dict[str, str]] | None:
@@ -3085,6 +3334,13 @@ def parse_call(argv: list[str]) -> tuple[str, dict[str, str]] | None:
     if "--sound" in opts and "--run" in opts and "--repo" in opts \
             and set(opts) <= {"--sound", "--run", "--attempt", "--repo", "--apply"}:
         return "sound", opts
+    judged, sound = "--judged-record", "--sound-record"
+    if set(opts) - {"--apply"} == {"--unjudged", "--pending", "--repo", judged}:
+        return "unjudged-pending", opts
+    if set(opts) - {"--apply"} == {"--sound", "--pending", "--repo", judged, sound}:
+        return "sound-pending", opts
+    if set(opts) == {"--sound", "--owed", judged, sound}:
+        return "sound-owed", opts
     return None
 
 
@@ -3111,6 +3367,15 @@ def main(argv: list[str]) -> int:
     if cmd == "sound":
         return cmd_sound(opts["--repo"], opts["--run"], int(opts["--attempt"]) if opts.get("--attempt") else None,
                          "--apply" in opts)
+    if cmd == "unjudged-pending":
+        return cmd_unjudged_pending(opts["--repo"], Path(opts["--judged-record"]), "--apply" in opts)
+    if cmd == "sound-pending":
+        return cmd_sound_pending(opts["--repo"], Path(opts["--judged-record"]), Path(opts["--sound-record"]),
+                                 "--apply" in opts)
+    if cmd == "sound-owed":
+        print(len(sound_owed(ReadRuns.load(Path(opts["--judged-record"])),
+                             ReadRuns.load(Path(opts["--sound-record"])))))
+        return 0
     if cmd == "record-pending":
         return cmd_record_pending(opts["--repo"], opts.get("--manifest"), Path(opts["--out"]))
     if cmd == "record":
