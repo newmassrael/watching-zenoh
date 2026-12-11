@@ -1437,8 +1437,9 @@ branch = "group1-1212"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "group1-1212"
-estimate = [3000, 5000]
-deletes = ["GroupTx", "GroupPush", "GroupPut", "tell_group", "GroupFace::ask", "put_on_group_rows", "lend_group", "tell_groups", "tell_groups_declared", "RowTx::Group"]
+estimate = [300, 1000]
+after = ["GK2"]
+deletes = ["lend_group", "GroupPlaces"]
 
 [[step]]
 id = "GK4"
@@ -1450,13 +1451,12 @@ branch = "group1-1212"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "group1-1212"
-estimate = [3000, 4500]
-after = ["GK1"]
+estimate = [1500, 2500]
 deletes = ["RowReplies", "StageReplies", "GroupNotes", "GroupRecords", "DirectSink::answer_member"]
 
 [[step]]
 id = "GK2"
-title = "a group's session an L2 pump in its row's read column, one walk"
+title = "a group's look and step the Group arm of the row's one turn"
 design = "docs/size/steps/group-face-kind.md"
 section = "7"
 status = "branch"
@@ -1464,9 +1464,9 @@ branch = "group1-1212"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "group1-1212"
-estimate = [8000, 11000]
-after = ["GK4"]
-deletes = ["GroupPump", "GroupPlace", "GroupRun", "PendingJoin", "StepLink", "SendsHost", "RowSends", "HeldRow", "GroupReads", "GroupLent", "StepReader", "Session::group_step", "Session::step_group", "LinkRx::leave_group", "read_awaited"]
+estimate = [1700, 2500]
+after = ["GK3"]
+deletes = ["Session::group_row_turn", "lead_group_row", "Session::group_look", "Session::step_group", "Session::group_step", "LinkRx::leave_group"]
 
 [[step]]
 id = "GK3"
@@ -1478,9 +1478,9 @@ branch = "group1-1212"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "group1-1212"
-estimate = [4000, 6000]
-after = ["GK2"]
-deletes = ["GroupFace", "GroupFaces::join_group", "Session::group_look", "build_answered_join", "upkeep_group", "first_group_steps", "Session::next_group_member", "GapLost"]
+estimate = [2500, 4000]
+after = ["GK4"]
+deletes = ["GroupFaces::join_group", "GroupRow::place", "build_answered_join", "first_group_steps"]
 
 [[step]]
 id = "GKN-1"
