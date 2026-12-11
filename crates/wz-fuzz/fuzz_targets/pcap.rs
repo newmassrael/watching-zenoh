@@ -89,6 +89,9 @@ fuzz_target!(|data: &[u8]| {
     string_door("pcap_session_table_keyed", |o| unsafe {
         wz_dissect_pcap_session_table_keyed(b, n, limits, k, kn, o)
     });
+    string_door("pcap_transfers", |o| unsafe {
+        wz_dissect_pcap_transfers(b, n, dec, limits, k, kn, o)
+    });
 
     buffer_door::<u8>(
         "pcap_frame_bytes",

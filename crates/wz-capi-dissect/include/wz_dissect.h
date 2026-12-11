@@ -83,7 +83,7 @@
  * here would only ever be a copy. (The envelope carries one more key for a
  * document that declares planes -- see the paragraph on planes below.) The names are "census",
  * "fields", "summary", "readable_surfaces", "selector_diagnose", "selector_bind",
- * "declarations_diagnose", "keyexpr_diagnose", "keyexpr_relate", "declarations_match", "declarations_from_proto", "proto_message", "proto_message_list", "e2e_wrap", "e2e_open", "proto_encode", "transport_build", "transport_layout", "session_table", "selection", "retention" and "health" — one per function group, because a consumer calls the
+ * "declarations_diagnose", "keyexpr_diagnose", "keyexpr_relate", "declarations_match", "declarations_from_proto", "proto_message", "proto_message_list", "e2e_wrap", "e2e_open", "proto_encode", "transport_build", "transport_layout", "session_table", "transfers", "selection", "retention" and "health" — one per function group, because a consumer calls the
  * function it wants and a single library-wide number would tell a reader of the
  * census that a document it never calls had moved.
  *
@@ -1394,7 +1394,8 @@
  * offsets, sizes and millisecond spans this library measures: those count
  * things the host holds, and stay bare numbers. Revisions: fields 23, census
  * 16, summary 5, retention 2, e2e_wrap 1, e2e_open 1, transport_build 1,
- * transport_layout 1, session_table 1, field_values 2.
+ * transport_layout 1, session_table 1, field_values 2, transfers 1 (its `id`,
+ * `receiver`, `target`, `value`, `time_ns` and `longest_silence_ns`).
  * The gap total saturates at the top of `u64` instead of wrapping.
  *
  * @values fields carried_state
@@ -2407,7 +2408,7 @@ extern "C" {
  * calls the function, and refuses when the two disagree.
  *
  * @unknown ABI not-an-enumeration */
-#define WZ_DISSECT_ABI_REVISION 71
+#define WZ_DISSECT_ABI_REVISION 72
 
 /* Symbol/memory-contract revision. Not a JSON-shape revision. This is the
  * revision the LOADED library reports; the block above says why it exists
@@ -4195,6 +4196,96 @@ int wz_dissect_pcap_session_table(const unsigned char *bytes, size_t len,
 int wz_dissect_pcap_session_table_keyed(const unsigned char *bytes, size_t len,
                                         int limits, const unsigned char *keylog,
                                         size_t keylog_len, char **out);
+
+/* (ABI 72) -- THE TRANSFERS OF A CAPTURE: one row for each message an
+ * application moved over several samples, as `declarations` describes it (a
+ * `transfer_protocol` and its `transfer_channel` lines; see
+ * wz_dissect_declarations_diagnose). The field document's `transfer_message`
+ * says of each message which transfer it is of; this says of each transfer
+ * what became of it:
+ *
+ *     {"document":{"name":"transfers","revision":1},"ok":true,
+ *      "transfers":[{"flow":{...},"sender_end":"a","protocol":"handover-a",
+ *         "id":N,"state":"released","begun":{"at":AT},"last":{"at":AT},
+ *         "offer":SAID,
+ *         "receivers":[{"receiver":N,"answer":SAID,"end_answer":SAID,
+ *                       "abort":null,"abort_answer":null},...],
+ *         "unlisted":0,"end":SAID,"abort":null,
+ *         "judged":{"pieces":N,"repeated_pieces":N,"faulty_pieces":N,
+ *            "received_bytes":N,"missing_ranges":[[from,to],...],
+ *            "joined":{"at":AT,"whole_bytes":N,"target":257,
+ *                      "target_keyexpr":"demo/pose","target_cause":null},
+ *            "longest_silence_ns":N,"past_lease":false}},...],
+ *      "let_go":0,"dropped_by_limits":{...}}
+ *
+ *     AT is   {"packet":P,"record":R,"time_ns":T}
+ *     SAID is {"at":AT,"times":N,"roles":[{"role":"id","value":N,
+ *              "called":null},...]}, or `null` where nothing said it
+ *
+ * ONE ROW is one transfer: the messages of one id and one protocol on one flow
+ * whose sender is at `sender_end` (`a`, the flow's `low` end, or `b`). Rows
+ * stand in the order the transfers began. An `id` is `null` for a protocol
+ * whose messages state none, and a number used again is another row.
+ *
+ * WHAT WAS SAID AND WHAT IS JUDGED are kept apart. `offer`, `receivers`, `end`
+ * and `abort` are the messages' own words: `at` is where the last of them
+ * stands, `times` how many there were (an offer repeated to a busy receiver is
+ * one offer said again), `roles` the last one's numbers as a
+ * `transfer_message` writes them, a result or a reason under the name the
+ * protocol `called` it. A receiver is one a message named; `receiver` is
+ * `null` where none names it. An abort says which side spoke first,
+ * `given_up_by` `sender` or `receiver`; the row's own `abort` is the sender's
+ * with no receiver named. `unlisted` counts the messages that named a receiver
+ * past the 64 a row keeps. `judged` is this library's: which bytes came and
+ * which are missing, the message they made (read under `target_keyexpr`, or
+ * `target_cause` says why under no key: `unannounced` or `target_unknown`), the
+ * longest time between two messages of the transfer while it was open, and
+ * whether that, or the time since its last one, is longer than the lease its
+ * messages state (`null` where they state none).
+ *
+ * `state` is how far it came, one word:
+ *
+ *     `offered`     offered or answered, and no piece seen
+ *     `moving`      pieces seen, and not all
+ *     `whole`       every piece seen
+ *     `ended`       the sender said it has sent every piece
+ *     `released`    every receiver that took it has answered that; nothing
+ *                   said later changes it
+ *     `aborted`     given up with every receiver still in it
+ *     `superseded`  begun anew under its id before it was over
+ *
+ * The joined message itself is on the row of the field document that completed
+ * it, at `judged.joined.at`. The table keeps the 4096 transfers most lately
+ * heard of; `let_go` counts the ones it let go of to do so.
+ *
+ * `declarations` is the NUL-terminated text of the field functions; "" is
+ * none, and a document with no row. `limits`, `keylog` and `keylog_len` are
+ * wz_dissect_pcap_session_table_keyed's. WZ_DISSECT_ERR_DECLARATION for a text
+ * that does not install, WZ_DISSECT_ERR_BAD_CAPTURE for a container that does
+ * not read, WZ_DISSECT_ERR_INVALID_ARG for a caller's bug, and no string with
+ * any of them. The document is a `char*` released by wz_dissect_string_free.
+ *
+ * @values transfers family
+ * @values transfers given_up_by
+ * @values transfers link
+ * @values transfers role
+ * @values transfers sender_end
+ * @values transfers state
+ * @values transfers target_cause
+ * @carries transfers family passenger
+ * @carries transfers given_up_by passenger
+ * @carries transfers link passenger
+ * @carries transfers role passenger
+ * @carries transfers sender_end passenger
+ * @carries transfers state passenger
+ * @carries transfers target_cause passenger
+ *
+ * @bound limits work-ceiling -- it bounds the WALK, and what the walk dropped is
+ * reported in dropped_by_limits. */
+int wz_dissect_pcap_transfers(const unsigned char *bytes, size_t len,
+                              const char *declarations, int limits,
+                              const unsigned char *keylog, size_t keylog_len,
+                              char **out);
 
 /* ABI revision 4 — compile a selector and say what is wrong with it,
  * without a capture.
@@ -9081,6 +9172,35 @@ int wz_dissect_live_session_table(const wz_dissect_live *h, char **out);
  * released by wz_dissect_string_free. */
 int wz_dissect_live_session_table_since(wz_dissect_live *h, uint64_t after_seq,
                                         char **out);
+
+/* (ABI 72) -- THE TRANSFERS OF A LIVE HANDLE THAT MOVED AFTER A CURSOR.
+ *
+ * wz_dissect_pcap_transfers' document over the handle's dissection, with the
+ * cursor of wz_dissect_live_session_table_since: `window`, each row whole
+ * behind its `row_id` and `change_seq`, and `gone`. Pass 0 first, then the
+ * `window.through_seq` the last document gave you; where `window.whole` is
+ * true, replace what you hold.
+ *
+ *     {"document":{"name":"transfers","revision":1},"ok":true,
+ *      "window":{"after_seq":C,"through_seq":T,"whole":false},
+ *      "transfers":[{"row_id":R,"change_seq":S,"flow":{...},"list_id":L,
+ *                    ...},...],
+ *      "gone":[{"row_id":R,"change_seq":S},...],
+ *      "let_go":0,"dropped_by_limits":{...}}
+ *
+ * Each row has the `list_id` of its flow's list and each AT the `seq` of its
+ * row, the numbers this handle's other documents give them; a `seq` is
+ * `null` once the handle has let go of that row. A step reads only what
+ * arrived since the last: the handle judges the messages once for a
+ * declaration text, for this document and its field documents alike. Another
+ * text is another table, written whole.
+ *
+ * WZ_DISSECT_ERR_DECLARATION for a text that does not install,
+ * WZ_DISSECT_ERR_CANCELLED when the progress callback stopped the walk,
+ * WZ_DISSECT_ERR_INVALID_ARG for a null argument, and no string with any of
+ * them. The document is a `char*` released by wz_dissect_string_free. */
+int wz_dissect_live_transfers_since(wz_dissect_live *h, const char *declarations,
+                                    uint64_t after_seq, char **out);
 
 /* ABI revision 16 — THE FEED ENDED: spend the patience a capture's last packet
  * spends.

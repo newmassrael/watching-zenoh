@@ -229,6 +229,12 @@ fn question_everything(
         string_door("live_session_table_since_past", |o| {
             wz_dissect_live_session_table_since(handle, u64::MAX, o)
         });
+        string_door("live_transfers_since", |o| {
+            wz_dissect_live_transfers_since(handle, dec, 0, o)
+        });
+        string_door("live_transfers_since_past", |o| {
+            wz_dissect_live_transfers_since(handle, dec, u64::MAX, o)
+        });
         string_door("live_selection", |o| {
             wz_dissect_live_selection(handle, sel, o)
         });

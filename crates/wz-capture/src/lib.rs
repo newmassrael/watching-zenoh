@@ -345,9 +345,17 @@ pub mod capture_time;
 // way.
 pub mod dns;
 #[cfg(feature = "dissect")]
+mod moved_rows;
+#[cfg(feature = "dissect")]
 pub mod session_table_json;
+// The transfers a capture's declarations describe, as a document. Gated as
+// the judge that meets them is.
 #[cfg(all(test, feature = "dissect"))]
 mod session_table_tests;
+#[cfg(all(feature = "dissect", feature = "network-codecs"))]
+pub mod transfers_json;
+#[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
+mod transfers_tests;
 // A connection read off two capture interfaces, through the whole dissection.
 #[cfg(test)]
 mod tcp_copies_tests;

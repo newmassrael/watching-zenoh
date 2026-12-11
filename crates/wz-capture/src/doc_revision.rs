@@ -4578,6 +4578,18 @@ pub const DOCUMENT_HISTORY: &[DocumentShape] = &[
         planes: &[],
         carries: SESSION_TABLE_R15_CARRIES,
     },
+    // The transfers a capture's declarations describe, one row each: the
+    // field document says of each message which transfer it is of, and a
+    // consumer that lists the transfers would otherwise fold every row of it.
+    DocumentShape {
+        document: TRANSFERS,
+        revision: 1,
+        keys: TRANSFERS_R1_KEYS,
+        retiring: &[],
+        families: TRANSFERS_R1_FAMILIES,
+        planes: &[],
+        carries: TRANSFERS_R1_CARRIES,
+    },
     // The selector's verdict over the field document's rows, with none
     // of what the field document renders beside it.
     //
@@ -6497,6 +6509,9 @@ pub const TRANSPORT_LAYOUT: &str = "transport_layout";
 /// The capture read as sessions, one row per zid pair, or why a container was
 /// refused (`wz_dissect_pcap_session_table`, `wz_dissect_live_session_table`).
 pub const SESSION_TABLE: &str = "session_table";
+/// The described transfers of a capture, one row each
+/// (`wz_dissect_pcap_transfers`, `wz_dissect_live_transfers_since`).
+pub const TRANSFERS: &str = "transfers";
 /// A selector's verdict over the field document's rows, and nothing else
 /// (`wz_dissect_live_selection`).
 pub const SELECTION: &str = "selection";
@@ -47578,6 +47593,167 @@ pub const SESSION_TABLE_R17_KEYS: &[&str] = &[
     "zenoh_evidence",
 ];
 
+/// The keys the `transfers` document carries at revision 1.
+pub const TRANSFERS_R1_KEYS: &[&str] = &[
+    "abort",
+    "abort_answer",
+    "addr",
+    "after_seq",
+    "answer",
+    "at",
+    "begun",
+    "called",
+    "caps",
+    "chain_bytes",
+    "change_seq",
+    "document",
+    "dropped_by_limits",
+    "end",
+    "end_answer",
+    "family",
+    "faulty_pieces",
+    "flow",
+    "flows",
+    "frames",
+    "frames_per_flow",
+    "frames_total",
+    "given_up_by",
+    "gone",
+    "high",
+    "id",
+    "joined",
+    "judged",
+    "last",
+    "let_go",
+    "link",
+    "list_id",
+    "longest_silence_ns",
+    "low",
+    "max_flows_per_table",
+    "max_scout_askers",
+    "missing_ranges",
+    "name",
+    "offer",
+    "ok",
+    "packet",
+    "past_lease",
+    "pieces",
+    "port",
+    "protocol",
+    "received_bytes",
+    "receiver",
+    "receivers",
+    "record",
+    "repeated_pieces",
+    "revision",
+    "role",
+    "roles",
+    "row_id",
+    "scout_askers",
+    "scouting",
+    "sender_end",
+    "seq",
+    "skipped",
+    "skipped_packets",
+    "state",
+    "stream_bytes",
+    "stream_bytes_per_direction",
+    "stream_bytes_total",
+    "target",
+    "target_cause",
+    "target_keyexpr",
+    "through_seq",
+    "time_ns",
+    "times",
+    "transfers",
+    "unlisted",
+    "value",
+    "whole",
+    "whole_bytes",
+    "window",
+];
+
+/// The sides of a transfer at `transfers` revision 1.
+pub const TRANSFERS_SIDE_R1: &[&str] = &["receiver", "sender"];
+
+/// The ends of a flow at `transfers` revision 1.
+pub const TRANSFERS_SENDER_END_R1: &[&str] = &["a", "b"];
+
+/// How far a transfer came at `transfers` revision 1.
+pub const TRANSFERS_STATE_R1: &[&str] = &[
+    "aborted",
+    "ended",
+    "moving",
+    "offered",
+    "released",
+    "superseded",
+    "whole",
+];
+
+/// The value families the `transfers` document declares at revision 1.
+pub const TRANSFERS_R1_FAMILIES: &[ValueFamily] = &[
+    ValueFamily {
+        key: "family",
+        values: ADDR_FAMILY_R15,
+    },
+    ValueFamily {
+        key: "given_up_by",
+        values: TRANSFERS_SIDE_R1,
+    },
+    ValueFamily {
+        key: "link",
+        values: LINK_KIND_R7,
+    },
+    ValueFamily {
+        key: "role",
+        values: TRANSFER_ROLE_R100,
+    },
+    ValueFamily {
+        key: "sender_end",
+        values: TRANSFERS_SENDER_END_R1,
+    },
+    ValueFamily {
+        key: "state",
+        values: TRANSFERS_STATE_R1,
+    },
+    ValueFamily {
+        key: "target_cause",
+        values: TRANSFER_TARGET_CAUSE_R100,
+    },
+];
+
+/// Beside which keys each of them stands, at revision 1: always the same ones.
+pub const TRANSFERS_R1_CARRIES: &[KeyCarries] = &[
+    KeyCarries {
+        key: "family",
+        shape: CarriesShape::Passenger,
+    },
+    KeyCarries {
+        key: "given_up_by",
+        shape: CarriesShape::Passenger,
+    },
+    KeyCarries {
+        key: "link",
+        shape: CarriesShape::Passenger,
+    },
+    KeyCarries {
+        key: "role",
+        shape: CarriesShape::Passenger,
+    },
+    KeyCarries {
+        key: "sender_end",
+        shape: CarriesShape::Passenger,
+    },
+    KeyCarries {
+        key: "state",
+        shape: CarriesShape::Passenger,
+    },
+    KeyCarries {
+        key: "target_cause",
+        shape: CarriesShape::Passenger,
+    },
+];
+
 /// The keys the `session_table` document carries at revision 18: revision
 /// 17's PLUS the since door's `window` (`after_seq`, `through_seq`,
 /// `whole`), each row's `row_id` and `change_seq`, and `gone`.
@@ -69926,6 +70102,7 @@ mod tests {
             // To 18 when the since door wrote `window`, `row_id`,
             // `change_seq` and `gone`.
             (SESSION_TABLE, 18),
+            (TRANSFERS, 1),
             // The selector's verdict over the field document's rows.
             // To 2 on the same move as fields 27: the word on a `Request`, a
             // `ResponseFinal` and a del row stopped being `unjudged`.

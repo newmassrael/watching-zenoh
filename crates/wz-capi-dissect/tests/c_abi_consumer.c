@@ -4544,7 +4544,7 @@ int main(void) {
         const char *name;
         unsigned revision;
         char *doc;
-    } revisioned[22];
+    } revisioned[23];
     revisioned[0].name = "census";
     /* R2119 (open-debt item 455) -- 2: the census announced `first_packet`'s
      * retirement beside its successor `first_anchor`.
@@ -5487,6 +5487,31 @@ int main(void) {
         rc = wz_dissect_live_memory(kept, NULL);
         CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null out memory rc=%d", rc);
         wz_dissect_live_close(kept);
+    }
+    /* (ABI 72) -- the transfers a declaration text describes, at 1. */
+    revisioned[22].name = "transfers";
+    revisioned[22].revision = 1;
+    revisioned[22].doc = NULL;
+    rc = wz_dissect_pcap_transfers(pcap, sizeof pcap, "", WZ_DISSECT_LIMITS_NONE,
+                                   NULL, 0, &revisioned[22].doc);
+    CHECK(rc == WZ_DISSECT_OK && revisioned[22].doc != NULL, "transfers rc=%d", rc);
+    CHECK(strstr(revisioned[22].doc, "\"transfers\":[],\"let_go\":0,") != NULL,
+          "a text that describes no transfer gives no row: %s", revisioned[22].doc);
+    {
+        wz_dissect_live *moving = NULL;
+        char *since = NULL;
+        rc = wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &moving);
+        CHECK(rc == WZ_DISSECT_OK, "transfers handle rc=%d", rc);
+        rc = wz_dissect_live_transfers_since(moving, "", 0, &since);
+        CHECK(rc == WZ_DISSECT_OK && since != NULL &&
+                  strstr(since, "\"whole\":true},\"transfers\":[],\"gone\":[],") != NULL,
+              "an empty handle has no transfer: %s", since ? since : "(null)");
+        wz_dissect_string_free(since);
+        since = NULL;
+        rc = wz_dissect_live_transfers_since(moving, NULL, 0, &since);
+        CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && since == NULL,
+              "null declarations rc=%d", rc);
+        wz_dissect_live_close(moving);
     }
     /* (ABI 52) -- the sentence a node of the field document offers, at 1. The
      * node object is the one the field document above writes for a Frame's
