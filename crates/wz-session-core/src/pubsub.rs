@@ -591,7 +591,7 @@ struct InterestSide<P: Storage = Profile> {
     ///
     /// At most `MAX_INBOUND_SUB_INTERESTS` rows, in the policy's sequence of a peer's rows
     /// (`Storage::Pooled`): on the lent policy each row lies in a pool every face of the session
-    /// shares (`lend_interests`), so a face holds the interests its peer asked and not the most it
+    /// shares (`INTEREST_SHAPE`), so a face holds the interests its peer asked and not the most it
     /// could; on the on-use one the rows are taken at the first interest, each a row of the
     /// session's `SESSION_MAX_INBOUND_SUB_INTERESTS` its key budget holds.
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
@@ -4632,21 +4632,17 @@ impl<P: Storage> Default for InterestSide<P> {
 ))]
 type InterestKind = crate::row_pool::Seq<InboundSubInterest<Lent>>;
 
-/// Lend the pool every face of a session keeps the interests its peer asks in, `rows` of them,
-/// from `arena`, as the session's directory of its peers' rows keeps it: a face holds the
-/// interests its peer asked and the session what its faces together asked, up to the pool's rows.
-/// Refused, taking nothing, past what is left or past the most rows a pool names.
+/// How the rows of the pool every face of a session keeps the interests its peer asks in are laid
+/// out, as the session's directory of its peers' rows lends that pool
+/// (`crate::peer_tables::lend_peer_pools`): a face holds the interests its peer asked and the
+/// session what its faces together asked, up to the pool's rows.
 #[cfg(all(
     feature = "declare-subscriber",
     feature = "interest-future",
     feature = "peer-row-pools"
 ))]
-pub(crate) fn lend_interests(
-    arena: &mut crate::bounded::Arena,
-    rows: usize,
-) -> Result<crate::row_pool::SlotSpace, crate::bounded::LendRefused> {
-    crate::row_pool::RowPool::<InterestKind>::lent(arena, rows).map(crate::row_pool::SlotSpace::of)
-}
+pub(crate) const INTEREST_SHAPE: &crate::row_pool::RowShape =
+    <InterestKind as crate::row_pool::RowKind>::SHAPE;
 
 /// The bytes of an arena a pool of `rows` interests takes. `None` past the most rows a pool names
 /// or the address space.

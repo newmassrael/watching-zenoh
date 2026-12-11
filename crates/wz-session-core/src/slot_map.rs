@@ -609,9 +609,8 @@ struct ChainHead {
     refused: u16,
 }
 
-/// The bytes of a chain table's head: one span of an arena, so the column of metadata after it
-/// starts on an arena's alignment.
-const CHAIN_HEAD_BYTES: usize = match Arena::span(core::mem::size_of::<ChainHead>()) {
+/// The bytes of a chain table's head: one span of an arena.
+pub(crate) const CHAIN_HEAD_BYTES: usize = match Arena::span(core::mem::size_of::<ChainHead>()) {
     Some(bytes) => bytes,
     // Never taken: the assertion below stops the build that would take it.
     None => usize::MAX,
@@ -626,32 +625,41 @@ const _: () = assert!(
 /// The most slots a chain table holds: a slot's link is its place counted from one, a `u16`.
 pub const MAX_CHAIN_SLOTS: usize = MAX_SLOTS.saturating_sub(1);
 
-/// A slot table laid in one span of an arena whose rows the tables of many owners hold, each the
-/// rows it holds in a chain through the slots' metadata: a relation every face of a session
-/// shares, a face's table the chain of the rows its peer holds (`crate::row_pool`). It is a slot
-/// map of the lent policy whose head lies in its own span: the same two lent columns and core, its
-/// slots taken, added and freed by the same bodies as every lent and region table's
+/// A slot table laid in an arena whose rows the tables of many owners hold, each the rows it holds
+/// in a chain through the slots' metadata: a relation every face of a session shares, a face's table
+/// the chain of the rows its peer holds (`crate::row_pool`). It is a slot map of the lent policy
+/// whose head lies in its own span: the same two lent columns and core, its slots taken, added and freed by the same bodies as every lent and region table's
 /// (`take_lent_slot`, `Core::free`). A live slot's link, which a free slot spends on the free list,
 /// names the next row of its chain. No handle names a row of it and no row is pinned: an owner
 /// reaches its rows by its chain.
 ///
-/// The span holds the head (`CHAIN_HEAD_BYTES`), then the column of metadata, then the rows,
-/// `stride` bytes each, each part starting on an arena's alignment; a slot is written the first
-/// time it is added, so the pages of slots never taken stay unwritten.
+/// The head (`CHAIN_HEAD_BYTES`) is one span and the column of metadata and the rows after it,
+/// `stride` bytes each, another, each part starting on an arena's alignment. A lend writes the head
+/// alone and a slot is written the first time it is added, so on a host that gives memory a page
+/// at a time the rows of a table none of whose slots was taken are no page, and the heads of many
+/// tables lent side by side are one page together.
 ///
-/// Invariant: `base` is the start of a span an arena lent, aligned to [`ARENA_ALIGN`] and
-/// [`Self::bytes`] long for the stride every caller passes, its head written over the rest of the
-/// span, alive for as long as anything names it (`Arena::over`'s contract); it is reached by one
-/// thread at a time, and no reference to its head outlives the call that made it.
+/// Invariant: `base` is the start of the head's span, aligned to [`ARENA_ALIGN`] and written; the
+/// columns it names lie in a span laid out for the stride every caller passes. Both are alive for
+/// as long as anything names the table (`Arena::over`'s contract); it is reached by one thread at a
+/// time, and no reference to its head outlives the call that made it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ChainSlots {
     base: NonNull<u8>,
 }
 
 impl ChainSlots {
-    /// The bytes a chain table of `rows` rows of `stride` bytes takes in an arena. `None` past
-    /// [`MAX_CHAIN_SLOTS`] or the address space.
+    /// The bytes a chain table of `rows` rows of `stride` bytes takes in an arena, its head's among
+    /// them. `None` past [`MAX_CHAIN_SLOTS`] or the address space.
     pub const fn bytes(rows: usize, stride: usize) -> Option<usize> {
+        match Self::column_bytes(rows, stride) {
+            Some(column) => column.checked_add(CHAIN_HEAD_BYTES),
+            None => None,
+        }
+    }
+
+    /// The bytes of the column of metadata of `rows` rows and of the rows after it.
+    const fn column_bytes(rows: usize, stride: usize) -> Option<usize> {
         let laid = match rows.checked_mul(stride) {
             Some(laid) => match Arena::span(laid) {
                 Some(laid) => laid,
@@ -665,23 +673,35 @@ impl ChainSlots {
         }
     }
 
-    /// Where the rows of a chain table of `rows` rows start in its span: past its head and its
-    /// column of metadata. `None` past [`MAX_CHAIN_SLOTS`].
+    /// Where the rows of a chain table of `rows` rows start in their span: past their column of
+    /// metadata. `None` past [`MAX_CHAIN_SLOTS`].
     const fn rows_at(rows: usize) -> Option<usize> {
         if rows > MAX_CHAIN_SLOTS {
             return None;
         }
         // At most `MAX_CHAIN_SLOTS` slots of a few bytes each: no product or sum here wraps.
-        match Arena::span(rows.wrapping_mul(core::mem::size_of::<Meta>())) {
-            Some(meta) => Some(CHAIN_HEAD_BYTES.wrapping_add(meta)),
-            None => None,
-        }
+        Arena::span(rows.wrapping_mul(core::mem::size_of::<Meta>()))
     }
 
-    /// A chain table of `rows` rows of `stride` bytes lent from `arena`, none held. Refused,
-    /// taking nothing, past what is left, past [`MAX_CHAIN_SLOTS`] or past the address space.
+    /// A chain table of `rows` rows of `stride` bytes, none held, its head written at `head` and
+    /// its rows lent from `arena`. Refused, writing nothing at `head`, past what `arena` has left,
+    /// past [`MAX_CHAIN_SLOTS`] or past the address space.
+    ///
+    /// The head is the caller's to lend so that the heads of many tables lie side by side, apart
+    /// from their rows, lent once for all of them: a caller lending each from an arena of its own
+    /// would repeat at every table the check the one span made.
+    ///
+    /// # Safety
+    ///
+    /// `head` is `CHAIN_HEAD_BYTES` bytes aligned to [`ARENA_ALIGN`], lent to nothing else and
+    /// alive as long as `arena`'s memory.
     #[inline(never)]
-    pub fn lent(arena: &mut Arena, rows: usize, stride: usize) -> Result<Self, LendRefused> {
+    pub(crate) unsafe fn lent_at(
+        head: NonNull<u8>,
+        arena: &mut Arena,
+        rows: usize,
+        stride: usize,
+    ) -> Result<Self, LendRefused> {
         const {
             assert!(
                 core::mem::align_of::<ChainHead>() <= ARENA_ALIGN
@@ -689,24 +709,25 @@ impl ChainSlots {
                 "a chain table's head asks for more alignment than an arena's spans start on"
             )
         };
-        let base = arena.lend_span(Self::bytes(rows, stride))?;
-        // `bytes` answered, so `rows_at` does too, below the span's bytes.
+        let column = arena.lend_span(Self::column_bytes(rows, stride))?;
+        // `column_bytes` answered, so `rows_at` does too, below the span's bytes.
         let rows_at = Self::rows_at(rows).unwrap_or(0);
-        // SAFETY: the span is the arena's next, aligned to `ARENA_ALIGN` (at least the head's and a
-        // slot's metadata's), `bytes` long and lent to nothing before: the head at its start, the
-        // column of `rows` slots' metadata past it and the `rows` rows of `stride` bytes at
-        // `rows_at`, apart, none holding a value; `bytes` answered, so `rows` fits a `u16`.
+        // SAFETY: `head` is the caller's head span, aligned to `ARENA_ALIGN` (at least the head's)
+        // and as long as a head; the column is the arena's next span, aligned to `ARENA_ALIGN` (at
+        // least a slot's metadata's), `column_bytes` long and lent to nothing before, the column of
+        // `rows` slots' metadata at its start and the `rows` rows of `stride` bytes at `rows_at`,
+        // apart, none holding a value; `column_bytes` answered, so `rows` fits a `u16`.
         unsafe {
-            base.cast::<ChainHead>().as_ptr().write(ChainHead {
+            head.cast::<ChainHead>().as_ptr().write(ChainHead {
                 core: Core::new(rows),
-                meta: BoundedVec::lent_over(base.add(CHAIN_HEAD_BYTES).cast::<Meta>(), rows as u32),
-                rows: BoundedVec::lent_over(base.add(rows_at), rows as u32),
+                meta: BoundedVec::lent_over(column.cast::<Meta>(), rows as u32),
+                rows: BoundedVec::lent_over(column.add(rows_at), rows as u32),
                 room: rows as u16,
                 peak: 0,
                 refused: 0,
             });
         }
-        Ok(Self { base })
+        Ok(Self { base: head })
     }
 
     /// The head, for `work` alone.
