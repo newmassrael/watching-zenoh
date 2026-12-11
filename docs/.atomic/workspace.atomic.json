@@ -12398,6 +12398,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5421": {
+      "decision_summary": "The upstream program runner builds the host library under the artifact root whenever one is set, so a read-only checkout is never written.",
+      "changes_bullets": [
+        "fix(pico-upstream): Build the host library under the artifact root."
+      ],
+      "verification_bullets": [
+        "pico_upstream_programs --selftest 257/257 with two new arms (red on the old non-sanitizer branch); 4 static gates"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
