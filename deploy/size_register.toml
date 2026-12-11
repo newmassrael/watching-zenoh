@@ -1595,6 +1595,31 @@ families = ["sieve"]
 cases = ["*"]
 owner = "mcuram"
 
+[[step]]
+id = "kx-C1"
+title = "a key's canonical form judged and written in one pass over its bytes"
+design = "docs/size/steps/keyexpr-one-pass.md"
+section = "3"
+status = "branch"
+branch = "kxsize-1210"
+families = ["keyexpr"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
+owner = "kxsize"
+estimate = [900, 1600]
+deletes = ["CanonWalk::next", "Parts::byte"]
+
+[[step]]
+id = "kx-M1"
+title = "the three relations over one chunk programme and one chunk comparator"
+design = "docs/size/steps/keyexpr-one-pass.md"
+section = "4"
+status = "not-started"
+families = ["keyexpr"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
+owner = "kxsize"
+estimate = [900, 1600]
+deletes = ["keyexpr_walk", "keyexpr_chunk_includes", "keyexpr_chunk_matches"]
+
 # ---- documents: every file under docs/size ----
 
 [[document]]
@@ -1684,6 +1709,10 @@ about = "The handshake sieve: a cell zenoh-pico counts no body for"
 [[document]]
 path = "docs/size/steps/heap-native.md"
 about = "Migration lane heap-native: the storage policy is the storage shape"
+
+[[document]]
+path = "docs/size/steps/keyexpr-one-pass.md"
+about = "Key expressions: the canonical form in one pass, the three relations over one programme"
 
 [[document]]
 path = "docs/size/steps/mcu-heap-over-pico.md"
