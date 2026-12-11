@@ -1137,6 +1137,81 @@ fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() 
     });
 }
 
+/// A droppable put of a listener with two clients that states an admission retry, made while
+/// another sender holds one face's send place, is offered to the other face, which takes it, and
+/// dropped on the held face alone, under the pico profile the tests' sessions open with; its
+/// caller is answered as sent, as a put without the retry is
+/// (`a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone`), since the
+/// face that took it would be handed a second copy by a caller told of a failure. Turned red by a
+/// face that took the retried offer the put's wait is not told of (`Session::retry_on_faces`),
+/// whose drop on the held face then answers the put. The place is held by the test's own thread,
+/// as a send holds it. Run under each seed of `SEEDS`, every session handed to the world.
+#[cfg(all(
+    debug_assertions,
+    feature = "std",
+    feature = "admission-retry",
+    wz_face_places
+))]
+#[test]
+fn a_retried_droppable_put_dropped_on_a_held_face_alone_is_answered_sent() {
+    use wz_session_core::admission_retry::AdmissionRetry;
+    use wz_session_core::policy::PublisherAdmissionRetry;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listener_under(
+            &sim,
+            SESSION_HOST,
+            |config| config.max_faces = 2,
+            |config| {
+                let mut policy = crate::engine::resolve_policy(config);
+                policy
+                    .select_publisher_admission_retry(PublisherAdmissionRetry::On)
+                    .expect("the test build's domain holds every value");
+                policy
+            },
+        );
+        let listener = sim.hand(listener);
+        let first = world_client(&sim, &endpoint, 3, 0xc1);
+        let second = world_client(&sim, &endpoint, 4, 0xc2);
+        let heard = [
+            counting(&first, "demo/retried/**"),
+            counting(&second, "demo/retried/**"),
+        ];
+        sim.turns_until("both faces", || listener.faces_up() == 2);
+        sim.turns_to_rest();
+        // What each client heard, the fewer first: which client the first place past the dial
+        // role's holds is the world's to pick.
+        let heard_each = || {
+            let mut each: Vec<usize> = heard.iter().map(|n| n.load(Ordering::SeqCst)).collect();
+            each.sort_unstable();
+            each
+        };
+        let retried = PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_congestion_control(CongestionControl::Drop)
+            .with_admission_retry(AdmissionRetry {
+                attempts: 3,
+                delay_ms: 1,
+            });
+        let dropped = listener
+            .holding_the_send_place_of(1, || {
+                listener.publish_on_wire_all("demo/retried/x", &WireKey::literal(), b"v", &retried)
+            })
+            .expect("a client's face holds its link at the first place past the dial role's");
+        assert_eq!(
+            dropped,
+            Ok(0),
+            "dropped on the held face alone, and answered as sent: the other face took it"
+        );
+        sim.turns_until("the other client to hear the put", || {
+            heard_each() == [0, 1]
+        });
+        sim.turns_to_rest();
+        assert_eq!(heard_each(), [0, 1], "the held face was sent nothing");
+    });
+}
+
 /// A droppable put of a listener with two clients made while another sender holds both faces'
 /// send places is dropped on each and its caller told, under the pico profile the tests' sessions
 /// open with, as pico's put fails where it wrote the message to no peer: neither client hears it,
