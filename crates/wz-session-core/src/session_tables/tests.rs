@@ -13172,12 +13172,94 @@ fn declare_in<'k, F: RowCallbacks, P: Storage>(
     }
 }
 
+/// A stated naming is read once into the step's: the entity's own key cut where its declaration
+/// ends, named by the caller's declaration where that covers exactly the cut, by none for an empty
+/// cut, and refused at the key past the session's bound; a key the caller declared is not measured.
+/// Turned red by the bound read on a given key, by a cut at the wrong chunk, or by a held
+/// declaration of another length taken for the cut (`OwnCut::of`, `StatedNaming::name`).
+#[test]
+fn a_stated_naming_is_cut_measured_and_named_once() {
+    use crate::limit_binding::Quota;
+    use crate::session_tables::own_key::{
+        HeldDeclaration, KeyStated, OwnCut, OwnKey, OwnPrefix, StatedNaming,
+    };
+    let held = |prefix_len| HeldDeclaration {
+        declaration: KeyexprRef::by_id(7),
+        prefix_len,
+    };
+    let own = |cut, held| StatedNaming {
+        key: KeyStated::Own {
+            cut,
+            held,
+            retracts: true,
+        },
+        announced: false,
+        gate: Some(crate::key_gate::EntityKind::Subscriber),
+    };
+    let named = own(OwnPrefix::NonWild, None)
+        .name("demo/a/**", Quota::UNBOUNDED)
+        .unwrap();
+    assert_eq!(
+        named.own,
+        OwnKey::Own {
+            prefix: "demo/a",
+            rest: "/**",
+            named: None,
+            retracts: true,
+        }
+    );
+    assert!(named.declares_key());
+    assert_eq!(named.gate, Some(crate::key_gate::EntityKind::Subscriber));
+    assert!(!named.announced);
+    assert_eq!(
+        OwnCut::of(
+            Quota::UNBOUNDED,
+            "demo/a/**",
+            OwnPrefix::NonWild,
+            Some(held(6))
+        )
+        .unwrap()
+        .named,
+        Some(KeyexprRef::by_id(7)),
+        "the caller's declaration of exactly the cut names it"
+    );
+    assert_eq!(
+        OwnCut::of(
+            Quota::UNBOUNDED,
+            "demo/a/**",
+            OwnPrefix::Whole,
+            Some(held(6))
+        )
+        .unwrap()
+        .named,
+        None,
+        "a held declaration of another length is not the cut's"
+    );
+    assert_eq!(
+        OwnCut::of(Quota::UNBOUNDED, "**/x", OwnPrefix::NonWild, None),
+        Ok(OwnCut {
+            prefix: "",
+            rest: "**/x",
+            named: Some(KeyexprRef::by_id(0)),
+        }),
+        "a key that opens wild declares nothing"
+    );
+    assert_eq!(
+        own(OwnPrefix::Whole, None).name("demo/long", Quota::at_most(4)),
+        Err(RegisterError::KeyexprTooLong)
+    );
+    let given = StatedNaming::given(None)
+        .name("demo/long", Quota::at_most(4))
+        .unwrap();
+    assert_eq!(given.own, OwnKey::Given { retraction: None });
+}
+
 /// A naming declares its key only where the step names no declaration of it already: not one the
 /// caller declared itself, nor one a declaration covers already. Turned red by a refusal before the
 /// row read at the key for a key it does not declare (`KeyNaming::declares_key`).
 #[test]
 fn a_naming_declares_its_key_only_where_none_names_it() {
-    use crate::session_tables::own_key::{KeyNaming, OwnKey};
+    use crate::session_tables::own_key::{KeyNaming, OwnKey, StatedNaming};
     let own = |named| KeyNaming {
         own: OwnKey::Own {
             prefix: "demo/n",
@@ -13190,7 +13272,9 @@ fn a_naming_declares_its_key_only_where_none_names_it() {
     };
     assert!(own(None).declares_key());
     assert!(!own(Some(KeyexprRef::by_id(3))).declares_key());
-    let given = KeyNaming::given(None);
+    let given = StatedNaming::given(None)
+        .name("demo/n", crate::limit_binding::Quota::UNBOUNDED)
+        .unwrap();
     assert!(!given.declares_key());
     assert!(
         given.announced,

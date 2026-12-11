@@ -15,6 +15,7 @@
 
 use crate::declare_form::RetractionKey;
 use crate::key_gate::{EntityKind, CLOSED_BUILT};
+use crate::limit_binding::Quota;
 use crate::link_restriction::RowLinks;
 use crate::registry_error::RegisterError;
 use crate::wire_id::EntityId;
@@ -101,19 +102,175 @@ pub struct KeyNaming<'k> {
 }
 
 impl KeyNaming<'_> {
-    /// On a key the caller declared itself, its retraction naming `retraction`, `None` for none.
+    /// Whether the key step declares the entity's own key: a refusal before the entity's row is
+    /// the key's then, and the entity's where the key is the caller's or named already.
+    pub fn declares_key(&self) -> bool {
+        matches!(self.own, OwnKey::Own { named: None, .. })
+    }
+}
+
+/// How much of an entity's key the entity's own declaration covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnPrefix {
+    /// The whole key (zenoh-pico's `_z_declared_keyexpr_declare`).
+    Whole,
+    /// The key up to its first wild chunk (zenoh-pico's
+    /// `_z_declared_keyexpr_declare_non_wild_prefix`).
+    NonWild,
+}
+
+impl OwnPrefix {
+    /// `key` cut where the declaration ends: the part it covers and the rest.
+    pub fn split(self, key: &str) -> (&str, &str) {
+        match self {
+            Self::Whole => (key, ""),
+            // A cut that is no boundary of the text covers nothing, as `non_wild_prefix` does.
+            Self::NonWild => key.split_at_checked(non_wild_len(key)).unwrap_or(("", key)),
+        }
+    }
+}
+
+/// zenoh-pico's `_z_keyexpr_non_wild_prefix_len`, as the prefix itself: the key up to the `/`
+/// before the first `*`, the whole key when there is none, empty when the key opens wild.
+///
+/// The prefix ends at an ASCII byte or at the key's end, both boundaries of the text, so `get`
+/// always answers it; taking it by `get` rather than by index leaves the declaration no path
+/// to the formatter of a failed slice.
+pub fn non_wild_prefix(key: &str) -> &str {
+    key.get(..non_wild_len(key)).unwrap_or_default()
+}
+
+/// How many bytes of `key` its non-wild prefix ([`non_wild_prefix`]) covers.
+fn non_wild_len(key: &str) -> usize {
+    let bytes = key.as_bytes();
+    match bytes.iter().position(|&b| b == b'*') {
+        Some(star) => bytes
+            .get(..star)
+            .and_then(|head| head.iter().rposition(|&b| b == b'/'))
+            .unwrap_or(0),
+        None => bytes.len(),
+    }
+}
+
+/// A declaration the caller holds on the session through the call, which the entity names as its
+/// own when it covers exactly what the entity's own declaration would: the caller's key is that
+/// declaration already, so none is made and the entity's row takes a hold of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldDeclaration {
+    /// The declaration, with the row its holder found it at.
+    pub declaration: KeyexprRef,
+    /// How many bytes of the key it covers.
+    pub prefix_len: usize,
+}
+
+/// The part of a key an entity's own declaration covers, the key past it, and the declaration that
+/// covers that part already: the id `0` for an empty part, which declares nothing, and the
+/// caller's when it covers exactly that part; `None` when the part is to be declared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OwnCut<'k> {
+    pub prefix: &'k str,
+    pub rest: &'k str,
+    pub named: Option<KeyexprRef>,
+}
+
+impl<'k> OwnCut<'k> {
+    /// The cut of `key` up to `own`, the caller holding `held`. Refused with
+    /// [`RegisterError::KeyexprTooLong`] for a key longer than `longest`, the session's bound,
+    /// before anything is declared, so that no declaration is sent for an entity the session
+    /// cannot keep.
+    #[inline]
+    pub fn of(
+        longest: Quota,
+        key: &'k str,
+        own: OwnPrefix,
+        held: Option<HeldDeclaration>,
+    ) -> Result<Self, RegisterError> {
+        if !longest.admits(key.len()) {
+            return Err(RegisterError::KeyexprTooLong);
+        }
+        let (prefix, rest) = own.split(key);
+        // zenoh-pico's `_z_keyexpr_declare_prefix`: an empty prefix declares nothing. Its
+        // `_z_declared_keyexpr_is_fully_optimized` and `_is_non_wild_prefix_optimized` arms: the
+        // caller's key is the declaration already.
+        let named = if prefix.is_empty() {
+            Some(KeyexprRef::by_id(0))
+        } else {
+            held.filter(|held| held.prefix_len == prefix.len())
+                .map(|held| held.declaration)
+        };
+        Ok(Self {
+            prefix,
+            rest,
+            named,
+        })
+    }
+}
+
+/// How a declaration's key is named, as its caller states it before the key is read
+/// ([`StatedNaming::name`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyStated {
+    /// By the declaration the caller named it by, its retraction naming `retraction`.
+    Given { retraction: Option<RetractionKey> },
+    /// By the entity's own declaration of the key up to `cut`, the caller holding `held`, its
+    /// retraction naming its own key where `retracts`.
+    Own {
+        cut: OwnPrefix,
+        held: Option<HeldDeclaration>,
+        retracts: bool,
+    },
+}
+
+/// A declaration's [`KeyNaming`] as its caller states it: what the key step reads of the key is
+/// read once, by [`Self::name`], where the declaration's one body begins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StatedNaming {
+    pub key: KeyStated,
+    pub announced: bool,
+    pub gate: Option<EntityKind>,
+}
+
+impl StatedNaming {
+    /// On a key the caller declared itself, its retraction naming `retraction`, `None` for none:
+    /// announced on that key, and asked of no key gate.
     pub fn given(retraction: Option<RetractionKey>) -> Self {
         Self {
-            own: OwnKey::Given { retraction },
+            key: KeyStated::Given { retraction },
             announced: true,
             gate: None,
         }
     }
 
-    /// Whether the key step declares the entity's own key: a refusal before the entity's row is
-    /// the key's then, and the entity's where the key is the caller's or named already.
-    pub fn declares_key(&self) -> bool {
-        matches!(self.own, OwnKey::Own { named: None, .. })
+    /// The naming of `key`: the caller's declaration as stated, or the entity's own cut of it
+    /// ([`OwnCut::of`]), refused for a key longer than `longest`. A key the caller declared is
+    /// not measured here: its declaration measured it.
+    #[inline]
+    pub fn name(self, key: &str, longest: Quota) -> Result<KeyNaming<'_>, RegisterError> {
+        let own = match self.key {
+            KeyStated::Given { retraction } => OwnKey::Given { retraction },
+            KeyStated::Own {
+                cut,
+                held,
+                retracts,
+            } => {
+                let OwnCut {
+                    prefix,
+                    rest,
+                    named,
+                } = OwnCut::of(longest, key, cut, held)?;
+                OwnKey::Own {
+                    prefix,
+                    rest,
+                    named,
+                    retracts,
+                }
+            }
+        };
+        Ok(KeyNaming {
+            own,
+            announced: self.announced,
+            gate: self.gate,
+        })
     }
 }
 

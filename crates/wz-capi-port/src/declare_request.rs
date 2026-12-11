@@ -29,59 +29,7 @@ use crate::{
     Refusal, SessionApi, WireKey,
 };
 
-/// How much of an entity's key the entity's own declaration covers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OwnPrefix {
-    /// The whole key (zenoh-pico's `_z_declared_keyexpr_declare`).
-    Whole,
-    /// The key up to its first wild chunk (zenoh-pico's
-    /// `_z_declared_keyexpr_declare_non_wild_prefix`).
-    NonWild,
-}
-
-impl OwnPrefix {
-    /// `key` cut where the declaration ends: the part it covers and the rest.
-    pub fn split(self, key: &str) -> (&str, &str) {
-        match self {
-            Self::Whole => (key, ""),
-            // A cut that is no boundary of the text covers nothing, as `non_wild_prefix` does.
-            Self::NonWild => key.split_at_checked(non_wild_len(key)).unwrap_or(("", key)),
-        }
-    }
-}
-
-/// zenoh-pico's `_z_keyexpr_non_wild_prefix_len`, as the prefix itself: the key up to the `/`
-/// before the first `*`, the whole key when there is none, empty when the key opens wild.
-///
-/// The prefix ends at an ASCII byte or at the key's end, both boundaries of the text, so `get`
-/// always answers it; taking it by `get` rather than by index leaves the declaration no path
-/// to the formatter of a failed slice.
-pub fn non_wild_prefix(key: &str) -> &str {
-    key.get(..non_wild_len(key)).unwrap_or_default()
-}
-
-/// How many bytes of `key` its non-wild prefix ([`non_wild_prefix`]) covers.
-fn non_wild_len(key: &str) -> usize {
-    let bytes = key.as_bytes();
-    match bytes.iter().position(|&b| b == b'*') {
-        Some(star) => bytes
-            .get(..star)
-            .and_then(|head| head.iter().rposition(|&b| b == b'/'))
-            .unwrap_or(0),
-        None => bytes.len(),
-    }
-}
-
-/// A declaration the caller holds on the session through the call, which the entity names as its
-/// own when it covers exactly what the entity's own declaration would: the caller's key is that
-/// declaration already, so none is made and the entity's row takes a hold of its own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HeldDeclaration {
-    /// The declaration, with the row its holder found it at.
-    pub declaration: KeyexprRef,
-    /// How many bytes of the key it covers.
-    pub prefix_len: usize,
-}
+pub use wz_session_core::session_tables::own_key::{non_wild_prefix, HeldDeclaration, OwnPrefix};
 
 /// The callbacks an order of an engine's callback set holds, a kind's only where the port states
 /// that kind (`queryable`, `liveliness`): elsewhere the kind's type is
@@ -485,19 +433,11 @@ impl<'k> OwnKeyStep<'k> {
         own: OwnPrefix,
         held: Option<HeldDeclaration>,
     ) -> Result<Self, Refusal> {
-        if !longest.admits(keyexpr.len()) {
-            return Err(Refusal::KeyTooLong);
-        }
-        let (prefix, rest) = own.split(keyexpr);
-        // zenoh-pico's `_z_keyexpr_declare_prefix`: an empty prefix declares nothing. Its
-        // `_z_declared_keyexpr_is_fully_optimized` and `_is_non_wild_prefix_optimized` arms: the
-        // caller's key is the declaration already.
-        let named = if prefix.is_empty() {
-            Some(KeyexprRef::by_id(0))
-        } else {
-            held.filter(|held| held.prefix_len == prefix.len())
-                .map(|held| held.declaration)
-        };
+        let wz_session_core::session_tables::own_key::OwnCut {
+            prefix,
+            rest,
+            named,
+        } = wz_session_core::session_tables::own_key::OwnCut::of(longest, keyexpr, own, held)?;
         Ok(Self {
             prefix,
             rest,
