@@ -2521,6 +2521,15 @@ pub mod link_facts;
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 pub mod link_intent;
 
+// The class and band a link's handshake settled, which a send of an aggregated session chooses
+// its link by (`transport_tx`).
+#[cfg(all(
+    feature = "storage-profile",
+    feature = "session-unicast",
+    feature = "transport-multilink"
+))]
+pub mod link_class;
+
 // An owned network message a transport sends, and the one framing of each owned kind, which a
 // link's owned sends and a group's share. Owned, so heap-gated, beside the transmit state
 // (`transport_tx`) whose message it frames into.
