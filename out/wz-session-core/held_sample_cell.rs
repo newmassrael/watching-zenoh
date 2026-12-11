@@ -18,7 +18,6 @@ pub const SCE_DOCUMENT_DIGEST: u64 = 0x3add2635936850d3;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
-#[inline]
 pub fn held_sample_cell(len: u64, cell_size: u64, head: u64, count: u64, cells: u64) -> Option<u64> {
     if len > cell_size || count >= cells {
         return None;

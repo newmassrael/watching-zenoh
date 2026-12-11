@@ -6,13 +6,15 @@
 \* semantics reads beside the tables, instantiates it over them as the
 \* reference and as the promise, and checks that each step of the flat
 \* module is the reference's (Refines).
+\* sce-semantics-sha256: b135a2c24e23627ca1c48a99351588678106e02e5dcb2e1bf380838b42abc4c9
 EXTENDS TransportChartFlat
 
 \* @type: $structure;
 DocStructure == StructureOf(DocStates, DocParent, DocOrder, DocTransitions, Root)
 
 \* Appendix D's Guard, Execute and Invoke, which read the configuration as a set,
-\* over the document's, which read it as the record the flat module holds.
+\* over the document's, which read it as the record the flat module holds, and
+\* its Sample, the document's, which reads none.
 \* @type: (Str, $data, $event, Set(Str)) => {holds: Bool, raise: Seq($event), cut: Bool};
 RefGuard(cond, data, event, conf) ==
     DocGuard(cond, data, event, ConfRecord(conf))
@@ -24,6 +26,10 @@ RefExecute(block, data, event, conf, pending) ==
 \* @type: (Str, $data, $event, Set(Str), $services) => Set({intq: Seq($event), extq: Seq($event), services: $services, kept: Bool, cut: Bool});
 RefInvoke(state, data, event, conf, sv) ==
     DocInvoke(state, data, event, ConfRecord(conf), sv)
+
+\* @type: (Bool, $data) => Set($data);
+RefSample(start, data) ==
+    DocSample(start, data)
 
 \* Appendix D over the tables (docs/adr/0156, D17): the reference each step
 \* of the flat module is checked against.
@@ -47,6 +53,7 @@ Ref == INSTANCE AppendixD WITH
     Guard <- RefGuard,
     Execute <- RefExecute,
     Invoke <- RefInvoke,
+    Sample <- RefSample,
     internalQueue <- QueueSeq(internalQueue),
     externalQueue <- QueueSeq(externalQueue),
     delayed <- DelayedSeq(delayed)
@@ -75,6 +82,7 @@ Promise == INSTANCE AppendixD WITH
     Guard <- RefGuard,
     Execute <- RefExecute,
     Invoke <- RefInvoke,
+    Sample <- RefSample,
     internalQueue <- QueueSeq(internalQueue),
     externalQueue <- QueueSeq(externalQueue),
     delayed <- DelayedSeq(delayed),

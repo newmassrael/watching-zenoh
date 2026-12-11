@@ -24,7 +24,7 @@ pub fn serde_leb128_value(bytes: &[u8]) -> Result<serde_leb128_read::SerdeLeb128
     let mut value: u64 = 0;
     let mut length: u32 = 0;
     let mut i: u32 = 0;
-    while length == 0 && i < bytes.len() as u32 {
+    while length == 0 && (i as usize) < bytes.len() {
         let b: u8 = sce_forge_runtime::algorithm::at(&bytes, i)?;
         if i == 9 {
             if !(b < 2) {

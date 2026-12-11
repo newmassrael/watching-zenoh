@@ -19,10 +19,10 @@ pub const SCE_DOCUMENT_DIGEST: u64 = 0x5d9b35fe4f81cb23;
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
 pub fn keyexpr_range_equal(a: &[u8], a_start: u32, a_end: u32, b: &[u8], b_start: u32, b_end: u32) -> bool {
-    if a_end > a.len() as u32 {
+    if a_end as usize > a.len() {
         return false;
     }
-    if b_end > b.len() as u32 {
+    if b_end as usize > b.len() {
         return false;
     }
     let mut i: u32 = a_start;

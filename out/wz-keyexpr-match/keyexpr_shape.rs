@@ -22,8 +22,9 @@ pub const SCE_DOCUMENT_DIGEST: u64 = 0xe92e8cd3d3595c29;
 #[allow(unused_assignments)]
 pub fn keyexpr_shape(k: &[u8]) -> keyexpr_shape_schema::KeyexprShapeSchemaPayload {
     let n: u32 = k.len() as u32;
+    let _ = &n;
     let mut chunks: u32 = 1;
-    let mut empty: bool = n == 0;
+    let mut empty: bool = k.len() == 0;
     let mut star: bool = false;
     let mut double_star: bool = false;
     let mut dollar: bool = false;
@@ -37,7 +38,7 @@ pub fn keyexpr_shape(k: &[u8]) -> keyexpr_shape_schema::KeyexprShapeSchemaPayloa
             if run == 2 && stars == 2 {
                 double_star = true;
             }
-            if chunks < n {
+            if (chunks as usize) < k.len() {
                 chunks = sce_forge_runtime::algorithm::proven::add::<u32>(chunks, 1);
             }
             run = 0;

@@ -20,11 +20,11 @@ pub const SCE_DOCUMENT_DIGEST: u64 = 0xd0abec69ba9dd6e9;
 #[allow(unused_assignments)]
 pub fn keyexpr_chunk_end(k: &[u8], s: u32) -> u32 {
     let n: u32 = k.len() as u32;
-    if s > n {
+    if s as usize > k.len() {
         return n;
     }
     let mut i: u32 = s;
-    while i < n && sce_forge_runtime::algorithm::proven::at(&k, i) != 47 {
+    while (i as usize) < k.len() && sce_forge_runtime::algorithm::proven::at(&k, i) != 47 {
         i = sce_forge_runtime::algorithm::proven::add::<u32>(i, 1);
     }
     return i;

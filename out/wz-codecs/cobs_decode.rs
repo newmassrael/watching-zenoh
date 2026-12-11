@@ -22,12 +22,13 @@ pub fn cobs_decode<SceStorage: ::sce_forge_runtime::portable::ListStorage>(data:
 #[allow(unused_assignments)]
 pub fn cobs_decode_into<SceStorage: ::sce_forge_runtime::portable::ListStorage, const SCE_ROOM: usize>(data: &[u8], out: &mut ::sce_forge_runtime::portable::Destination<'_, u8, SCE_ROOM, SceStorage>) -> Result<(), sce_forge_runtime::algorithm::AlgorithmError> {
     let n: u32 = data.len() as u32;
+    let _ = &n;
     out.clear();
     out.reserve(1507);
     let mut i: u32 = 0;
     let mut prev: u16 = 255;
     let mut done: bool = false;
-    while i < n && done == false {
+    while (i as usize) < data.len() && done == false {
         let code: u16 = sce_forge_runtime::algorithm::at(&data, i)? as u16;
         i = sce_forge_runtime::algorithm::proven::add::<u32>(i, 1);
         if code == 0 {
@@ -38,7 +39,7 @@ pub fn cobs_decode_into<SceStorage: ::sce_forge_runtime::portable::ListStorage, 
                 out.push(z)?;
             }
             let mut j: u16 = 1;
-            while j < code && i < n {
+            while j < code && (i as usize) < data.len() {
                 out.push(sce_forge_runtime::algorithm::at(&data, i)?)?;
                 i = sce_forge_runtime::algorithm::proven::add::<u32>(i, 1);
                 j = sce_forge_runtime::algorithm::proven::add::<u16>(j, 1);
