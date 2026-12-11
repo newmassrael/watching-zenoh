@@ -391,6 +391,8 @@ enum Watching {
     Nothing,
     Rows,
     Snapshots,
+    /// The rows, by a watcher that takes a block of the heap when it is told the loss.
+    RowsAllocating,
 }
 
 /// The allocations of the reads that take a session's face as lost and tell it, with `watching`
@@ -413,6 +415,15 @@ fn a_loss_counted(seed: u64, watching: Watching) -> (u64, usize) {
             &*engine,
             FaceRowSink::of_arc(Arc::new(move |kind: FaceEventKind, _row: &NumberedRow| {
                 if kind == FaceEventKind::Down {
+                    into.fetch_add(1, Ordering::SeqCst);
+                }
+            })),
+        ),
+        Watching::RowsAllocating => wz_capi_port::SessionApi::watch_face_rows(
+            &*engine,
+            FaceRowSink::of_arc(Arc::new(move |kind: FaceEventKind, _row: &NumberedRow| {
+                if kind == FaceEventKind::Down {
+                    drop(std::hint::black_box(Box::new([0u8; 16])));
                     into.fetch_add(1, Ordering::SeqCst);
                 }
             })),
@@ -445,16 +456,16 @@ fn a_loss_counted(seed: u64, watching: Watching) -> (u64, usize) {
 
 /// A face lost while its rows are watched is told with no memory of the heap: its rows are
 /// written in place under the session's lock, queued in the rows the watch reserved, and handed to
-/// each watcher one at a time with no list of them made. The loss with nothing watching is counted
-/// first, so a red names what allocates.
+/// each watcher one at a time with no list of them made. So is a face lost while its snapshots are
+/// watched, whose every link and text a snapshot holds in place. The loss with nothing watching is
+/// counted first, so a red names what allocates.
 ///
 /// # Control
 ///
-/// A watcher of snapshots, which is told a snapshot made of the same rows, allocates it, and the
-/// count sees it.
+/// A watcher that takes a block of the heap when it is told the loss is counted.
 #[cfg(feature = "connectivity")]
 #[test]
-fn a_face_lost_is_told_to_a_watcher_of_its_rows_with_nothing_allocated() {
+fn a_face_lost_is_told_to_its_watchers_with_nothing_allocated() {
     each_seed(|seed| {
         assert_eq!(
             a_loss_counted(seed, Watching::Nothing),
@@ -466,14 +477,15 @@ fn a_face_lost_is_told_to_a_watcher_of_its_rows_with_nothing_allocated() {
             (0, 1),
             "the loss is told once to the watcher of the rows, with nothing allocated"
         );
-        let (snapshots, told) = a_loss_counted(seed, Watching::Snapshots);
         assert_eq!(
-            told, 1,
-            "CONTROL: the watcher of snapshots is told the loss once"
+            a_loss_counted(seed, Watching::Snapshots),
+            (0, 1),
+            "the loss is told once to the watcher of the snapshots, with nothing allocated"
         );
-        assert!(
-            snapshots > 0,
-            "CONTROL: a snapshot of the face lost takes memory of the heap"
+        assert_eq!(
+            a_loss_counted(seed, Watching::RowsAllocating),
+            (1, 1),
+            "CONTROL: a watcher's own block of the heap is counted"
         );
     });
 }
