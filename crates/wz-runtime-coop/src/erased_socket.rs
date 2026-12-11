@@ -1168,6 +1168,9 @@ unsafe fn drop_socket<S>(place: &mut SocketPlace) {
 }
 
 /// A stream's failure as the link acts on it: its link ends, for the cause the stream names.
+// Out of line: each call of the stream that can fail maps its failure, and each inlined carried
+// the reading of the cause of its own.
+#[inline(never)]
 fn stream_fault<S: StreamSocket>(error: S::Error) -> SocketFault {
     SocketFault {
         lost: Some(S::lost_cause_of(&error)),
@@ -1177,6 +1180,9 @@ fn stream_fault<S: StreamSocket>(error: S::Error) -> SocketFault {
 
 /// A datagram socket's failure as the link acts on it: an end of its link only where the socket
 /// says so.
+// Out of line: the send and each receive map their failure, and each inlined carried the reading
+// of the cause and of the datagram lost of its own.
+#[inline(never)]
 fn datagram_fault<S: DatagramSocket>(error: S::Error) -> SocketFault {
     SocketFault {
         lost: S::lost_cause_of(&error),
