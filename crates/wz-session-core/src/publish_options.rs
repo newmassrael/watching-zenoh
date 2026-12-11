@@ -32,7 +32,7 @@ use crate::admission_retry::AdmissionRetry;
 use crate::link_restriction::LinkRestriction;
 use crate::locality::Locality;
 use crate::metadata::PushMetadata;
-use crate::peer_target::TargetNodes;
+use crate::peer_target::{Target, TargetNodes};
 #[cfg(feature = "pubsub-qos")]
 use crate::qos::CongestionControl;
 use crate::qos::Priority;
@@ -420,6 +420,15 @@ impl<'a> PublishOptions<'a> {
         {
             None
         }
+    }
+
+    /// Who the publish is addressed to ([`Target`]): its set of nodes where it states one, else
+    /// its one node, else every node.
+    pub fn target(&self) -> Target<'_> {
+        if let Some(nodes) = self.target_nodes() {
+            return Target::Nodes(nodes);
+        }
+        self.target_peer().map_or(Target::Every, Target::Node)
     }
 
     /// The one node the publish is addressed to, `None` for every node: always `None` in a build
@@ -1676,6 +1685,18 @@ mod plain_put_tests {
         assert_eq!(PublishOptions::put().target_nodes(), None);
         let addressed = PublishOptions::put().with_target_nodes(nodes);
         assert_eq!(addressed.target_nodes(), Some(nodes));
+        assert_eq!(addressed.target(), Target::Nodes(nodes));
+        assert_eq!(PublishOptions::put().target(), Target::Every);
+        let one = SessionZid::new(&[0xc3]).expect("a zid");
+        assert_eq!(
+            PublishOptions::put().with_target_peer(one).target(),
+            Target::Node(one.as_slice())
+        );
+        assert_eq!(
+            addressed.clone().with_target_peer(one).target(),
+            Target::Nodes(nodes),
+            "a set is read before a node of its own"
+        );
         assert_eq!(addressed.statement(), Some(PublishStatement::TargetNodes));
         assert!(addressed.plain_put_params().is_none());
         assert_eq!(

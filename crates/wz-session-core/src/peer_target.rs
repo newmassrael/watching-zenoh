@@ -52,6 +52,14 @@
 //! own identity in the set hands the write to the session's own subscribers, once, beside the
 //! links. Upstream zenoh restricts a write only by locality; a set of nodes is wz's own, admitted
 //! by the same `targeted-publication` policy as one node.
+//!
+//! # Which faces a write goes to
+//!
+//! A write's [`Target`] is every node, one node or a set of nodes, and [`Target::faces`] is the
+//! one judgement every engine makes of it under the take that sends the write: of the faces up
+//! that its links and its destination admit, the faces it goes to, whether the session's own
+//! subscribers are handed it, and whether a set is left short of a node, so that no face is sent
+//! it. The engine walks its own faces; this module says which of them a write takes.
 
 /// The longest node identity, in bytes. A session identity is 1 to 16 bytes on the wire.
 pub const MAX_PEER_ID_BYTES: usize = 16;
@@ -240,6 +248,127 @@ impl<'a> TargetNodes<'a> {
             .iter()
             .filter(|node| !names_node(node.as_slice(), own))
             .all(|node| reaches(node))
+    }
+}
+
+/// Who a write is addressed to: what picks its faces and its own leg ([`Self::faces`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target<'a> {
+    /// Every node: each face that wants the write, and the session's own subscribers.
+    Every,
+    /// One node, by its identity: that node's face alone and no subscriber of the session's; a
+    /// node no face reaches is sent nothing, never the others.
+    Node(&'a [u8]),
+    /// A set of nodes, all of them or none ([`TargetNodes`]).
+    Nodes(TargetNodes<'a>),
+}
+
+/// The session's own node as a write's target reads it: its identity, and whether its own
+/// subscribers may be handed the write (its `local-subscriber` policy and the write's
+/// destination both admit it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwnNode<'a> {
+    /// The session's own identity.
+    pub zid: &'a [u8],
+    /// Whether the session's own subscribers may be handed the write.
+    pub takes: bool,
+}
+
+impl OwnNode<'_> {
+    /// This node for a write whose destination is `destination`: its subscribers are handed the
+    /// write only where the destination admits the session's own.
+    pub fn under(self, destination: crate::locality::Locality) -> Self {
+        Self {
+            takes: self.takes && destination.allows_local(),
+            ..self
+        }
+    }
+}
+
+/// What a write's target found of the faces up ([`Target::faces`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TargetFaces {
+    own: bool,
+    unreached: bool,
+}
+
+impl TargetFaces {
+    /// Whether the write is handed to the session's own subscribers.
+    pub const fn own_leg(self) -> bool {
+        self.own
+    }
+
+    /// Whether the write is sent to no face and handed to no subscriber of the session's: a set
+    /// one node of which no face reaches, or whose own node the session may not hand it.
+    pub const fn unreached(self) -> bool {
+        self.unreached
+    }
+}
+
+impl Target<'_> {
+    /// Whether the write goes to a face whose peer said of itself the identity `peer` is: every
+    /// face for every node, and otherwise a face of a node addressed alone. A face whose peer said
+    /// nothing of itself is no node's.
+    pub fn takes_peer(self, peer: Option<&[u8]>) -> bool {
+        match self {
+            Self::Every => true,
+            Self::Node(node) => peer.is_some_and(|peer| names_node(node, peer)),
+            Self::Nodes(nodes) => peer.is_some_and(|peer| nodes.names(peer)),
+        }
+    }
+
+    /// Whether the write has a leg on a link: none for a set that names the session `own` alone.
+    pub fn takes_links(self, own: &[u8]) -> bool {
+        match self {
+            Self::Nodes(nodes) => nodes.names_another(own),
+            Self::Every | Self::Node(_) => true,
+        }
+    }
+
+    /// Whether the target names the session `own`, whose subscribers are then handed the write:
+    /// every node does, a node addressed alone is that node's alone, and a set does where it
+    /// names the session.
+    pub fn takes_own(self, own: &[u8]) -> bool {
+        match self {
+            Self::Every => true,
+            Self::Node(_) => false,
+            Self::Nodes(nodes) => nodes.names(own),
+        }
+    }
+
+    /// The faces of `up` the write goes to, each handed to `take` once, and what the target found
+    /// of them. `up` walks, each time it is called, the faces up as `(place, peer)` that the
+    /// write's links and destination admit, read under the take that sends the write. A set is
+    /// unreached, and goes nowhere, where a node of it other than the session's own is the peer of
+    /// no face of `up`, or where it names the session and `own` may not be handed it; its faces
+    /// are still handed to `take`, for the caller to send none of them.
+    pub fn faces<'z, I>(
+        self,
+        own: OwnNode<'_>,
+        up: impl Fn() -> I,
+        mut take: impl FnMut(usize),
+    ) -> TargetFaces
+    where
+        I: Iterator<Item = (usize, Option<&'z [u8]>)>,
+    {
+        for (at, peer) in up() {
+            if self.takes_peer(peer) {
+                take(at);
+            }
+        }
+        let unreached = match self {
+            Self::Nodes(nodes) => {
+                (nodes.names(own.zid) && !own.takes)
+                    || !nodes.reaches_others(own.zid, |node| {
+                        up().any(|(_, peer)| peer.is_some_and(|peer| names_node(node, peer)))
+                    })
+            }
+            Self::Every | Self::Node(_) => false,
+        };
+        TargetFaces {
+            own: own.takes && self.takes_own(own.zid) && !unreached,
+            unreached,
+        }
     }
 }
 
@@ -495,6 +624,104 @@ mod tests {
             [0xc1],
             "the walk ends at the first node not reached"
         );
+    }
+
+    /// The faces up of a session `[0xa1]`, as `(place, peer)`: `0xc1` at 0, `0xc3` at 1, a face
+    /// whose peer said nothing at 2, and `0xc2` at 3.
+    fn up_faces() -> [(usize, Option<&'static [u8]>); 4] {
+        [
+            (0, Some(&[0xc1])),
+            (1, Some(&[0xc3])),
+            (2, None),
+            (3, Some(&[0xc2, 0, 0])),
+        ]
+    }
+
+    /// The places a target takes of `up`, and what it found.
+    fn taken<'z>(
+        target: Target<'_>,
+        own: OwnNode<'_>,
+        up: &[(usize, Option<&'z [u8]>)],
+    ) -> (std::vec::Vec<usize>, TargetFaces) {
+        let mut places = std::vec::Vec::new();
+        let found = target.faces(own, || up.iter().copied(), |at| places.push(at));
+        (places, found)
+    }
+
+    /// A set takes the face of each of its nodes and no other, nor a face whose peer said nothing
+    /// of itself, and is reached where every node but the session's own has a face; one node with
+    /// no face, or the session's own named where its subscribers may not be handed the write,
+    /// leaves the set unreached, with no own leg. A set that names the session alone has no leg on
+    /// a link and needs no face. Turned red by a set read as reached with a node short, by an own
+    /// node judged against the faces, or by a face of another node taken.
+    #[test]
+    fn a_set_takes_the_face_of_each_node_or_is_unreached() {
+        let own = [0xa1];
+        let takes = OwnNode {
+            zid: &own,
+            takes: true,
+        };
+        let set = [padded(&own), padded(&[0xc1]), padded(&[0xc2])];
+        let target = Target::Nodes(TargetNodes::new(&set).expect("three nodes"));
+        let up = up_faces();
+        let (places, found) = taken(target, takes, &up);
+        assert_eq!(places, [0, 3]);
+        assert!(!found.unreached());
+        assert!(found.own_leg(), "the set names the session");
+        let (_, found) = taken(target, takes, &up[..3]);
+        assert!(found.unreached(), "0xc2 has no face");
+        assert!(!found.own_leg());
+        let refused = OwnNode {
+            zid: &own,
+            takes: false,
+        };
+        let (_, found) = taken(target, refused, &up);
+        assert!(
+            found.unreached(),
+            "the session's own node may not be handed it"
+        );
+        let remote_only = takes.under(crate::locality::Locality::Remote);
+        assert!(
+            !remote_only.takes,
+            "a destination of peers alone hands the session nothing"
+        );
+        assert!(taken(target, remote_only, &up).1.unreached());
+        assert!(takes.under(crate::locality::Locality::Any).takes);
+        let alone = [padded(&own)];
+        let target = Target::Nodes(TargetNodes::new(&alone).expect("one node"));
+        assert!(!target.takes_links(&own));
+        let (places, found) = taken(target, takes, &[]);
+        assert!(places.is_empty());
+        assert!(!found.unreached() && found.own_leg());
+    }
+
+    /// Every node takes every face and the session's own leg where it may be handed the write;
+    /// one node takes its face alone and no own leg, and a node with no face sends nothing but is
+    /// no refusal. Turned red by a node addressed alone widened to the others, or read as a set.
+    #[test]
+    fn every_node_takes_every_face_and_one_node_its_own() {
+        let own = [0xa1];
+        let takes = OwnNode {
+            zid: &own,
+            takes: true,
+        };
+        let up = up_faces();
+        let (places, found) = taken(Target::Every, takes, &up);
+        assert_eq!(places, [0, 1, 2, 3]);
+        assert!(found.own_leg() && !found.unreached());
+        let quiet = OwnNode {
+            zid: &own,
+            takes: false,
+        };
+        assert!(!taken(Target::Every, quiet, &up).1.own_leg());
+        let (places, found) = taken(Target::Node(&[0xc2]), takes, &up);
+        assert_eq!(places, [3]);
+        assert!(!found.own_leg() && !found.unreached());
+        let (places, found) = taken(Target::Node(&[0xc9]), takes, &up);
+        assert!(places.is_empty(), "never widened");
+        assert!(!found.unreached());
+        assert!(Target::Node(&[0xc9]).takes_links(&own));
+        assert!(!Target::Node(&own).takes_own(&own));
     }
 
     #[test]
