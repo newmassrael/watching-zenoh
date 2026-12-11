@@ -16,7 +16,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
+use wz_capi_port::{FilterPlane, SessionDrive, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
@@ -1555,11 +1555,12 @@ fn a_keep_alive_asked_for_leaves_on_the_link_at_once() {
     });
 }
 
-/// A look that runs the bookkeeping for what the router declared, the link up and its replay told
-/// whole, owes the link no turn of the replay, and holds no face's send place for one: a droppable
-/// publish on another thread would find that place held and be dropped. CONTROL: the look ran the
-/// bookkeeping. Turned red by a look that holds every face's send place for a replay turn that is
-/// not due (`replays` in `Session::look`).
+/// A look that runs the bookkeeping for what the router declared on a key one of the session's
+/// write filters meets, the link up and its replay told whole, owes the link no turn of the
+/// replay, and holds no face's send place for one: a droppable publish on another thread would
+/// find that place held and be dropped. CONTROL: the look ran the bookkeeping, which nothing owed
+/// before the router declared. Turned red by a look that holds every face's send place for a
+/// replay turn that is not due (`replays` in `Session::look`).
 #[test]
 fn a_look_with_no_replay_turn_due_holds_no_send_place_for_one() {
     each_seed(|seed| {
@@ -1569,8 +1570,22 @@ fn a_look_with_no_replay_turn_due_holds_no_send_place_for_one() {
         sim.reads_until(&engine, "the declarations to be told", || {
             engine.declarations_synced()
         });
+        engine
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "demo/held",
+                &WireKey::literal(),
+                None,
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares");
+        // What the filter's own declaration owes the session is served first.
+        sim.rest(&engine);
         let holds = || engine.takes.replay_holds.load(Ordering::SeqCst);
         let (services, before) = (engine.services(), holds());
+        sim.rest(&engine);
+        assert_eq!(engine.services(), services, "CONTROL: nothing is owed yet");
         router.send(Command::DeclareSubscriber(1, "demo/**"));
         sim.reads_until(
             &engine,

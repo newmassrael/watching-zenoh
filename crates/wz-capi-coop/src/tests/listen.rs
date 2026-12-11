@@ -15,8 +15,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{
-    BatchStep, QueryRow, QueryableSink, ReplyCallback, SessionApi, SessionDrive, SubscriberSink,
-    WireKey,
+    BatchStep, FilterPlane, QueryRow, QueryableSink, ReplyCallback, SessionApi, SessionDrive,
+    SubscriberSink, WireKey,
 };
 use wz_runtime_coop::stream_link::{StreamDial, StreamSocket};
 use wz_runtime_coop::ClockSource;
@@ -1733,15 +1733,21 @@ fn quiet_beside_a_keeping_client(
     HandedSession,
     Arc<AtomicUsize>,
 ) {
-    const READS: usize = 64;
     let (listener, client, handed, heard) = beside_a_keeping_client(sim);
+    read_until_quiet(&listener);
+    (listener, client, handed, heard)
+}
+
+/// `listener` read as its read task reads it (`Session::read_as_task`) until its face is found
+/// quiet.
+fn read_until_quiet(listener: &IpEngine) {
+    const READS: usize = 64;
     let mut reads = 0;
     while listener.quiet_faces() != 1 {
         assert!(reads < READS, "CONTROL: the face found quiet");
         listener.read_as_task().expect("the session is open");
         reads += 1;
     }
-    (listener, client, handed, heard)
 }
 
 /// When, on the world's clock, a get was answered and when its callback was let go of, each read
@@ -2337,11 +2343,12 @@ fn a_departed_face_kept_for_its_tokens_holds_nothing_of_its_link() {
 }
 
 /// A peer's declaration a step with no look reads is served by the session's own entry at the end
-/// of that step's pass, at the clock the declaration came at, with no look at the face: the
-/// declaration moves a count the bookkeeping follows, which the session's due word reads as owed
-/// now (`Timing::quiet_due_us`), and the pass's end reads the word (`Session::end_pass`). The
-/// client declares a subscriber while the listener is quiet, which lands in the listener's link at
-/// once. CONTROL: the read's quiet pass waited and its wait came back at the declaration. Turned
+/// of that step's pass, at the clock the declaration came at, with no look at the face: a
+/// declaration on a key one of the session's write filters meets moves a count the bookkeeping
+/// follows (`MatchingRead::written`), which the session's due word reads as owed now
+/// (`Timing::quiet_due_us`), and the pass's end reads the word (`Session::end_pass`). The client
+/// declares a subscriber while the listener is quiet, which lands in the listener's link at once.
+/// CONTROL: the read's quiet pass waited and its wait came back at the declaration. Turned
 /// red by an end of the pass that serves the session only where it hands the buffer back
 /// (`Session::end_pass`'s `came`), which leaves the count to a whole pass at the session's
 /// bound of 10 s, or by a look at the face to serve it. Run under each seed of `SEEDS`.
@@ -2349,7 +2356,20 @@ fn a_departed_face_kept_for_its_tokens_holds_nothing_of_its_link() {
 fn a_declaration_a_step_with_no_look_reads_is_served_by_the_sessions_entry_with_no_wait() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
+        let (listener, client, _handed, _heard) = beside_a_keeping_client(&sim);
+        listener
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "demo/late/**",
+                &WireKey::literal(),
+                None,
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares");
+        // What the filter's own declaration owes the session is served first.
+        listener.read_as_task().expect("the session is open");
+        read_until_quiet(&listener);
         let ready = listener.takes.quiet_ends_ready.load(Ordering::Acquire);
         let services = listener.services();
         let looks = looks_of(&listener);
