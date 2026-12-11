@@ -105,7 +105,7 @@ use core::ffi::c_void;
 #[cfg(any(unix, windows))]
 use core::mem::MaybeUninit;
 #[cfg(any(unix, windows))]
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 #[cfg(any(unix, windows))]
 use core::time::Duration;
 
@@ -134,8 +134,13 @@ use model::hooked as sys;
 #[cfg(all(any(unix, windows), feature = "std-thread"))]
 pub mod std_thread;
 
-/// A point where the model checker may run another thread of a model's run: each take and release
-/// of a lock, a park, an unpark and a notification. Nothing in a build without it.
+#[cfg(any(unix, windows))]
+mod word;
+#[cfg(any(unix, windows))]
+use word::{AtomicBool, AtomicU32};
+
+/// A point where the model checker may run another thread of a model's run, before a step another
+/// thread can see: each take and release of a lock, a park, an unpark and a notification. Nothing in a build without it.
 #[cfg(any(unix, windows))]
 #[inline(always)]
 fn preempt() {
@@ -296,7 +301,8 @@ impl RawLock {
     /// host's mutex is a call; the wait of a held one is out of line beyond it.
     #[inline(never)]
     pub fn lock(&self) {
-        if !self.try_lock() {
+        preempt();
+        if !self.take_free() {
             self.lock_contended();
         }
     }
@@ -414,6 +420,18 @@ impl RawLock {
     #[inline]
     pub fn try_lock(&self) -> bool {
         preempt();
+        // The exchange of a try that fails is a `Relaxed` load, which may read a hold already let
+        // go of.
+        #[cfg(feature = "model")]
+        if self.state.reads_stale(|state| state != UNLOCKED) {
+            return false;
+        }
+        self.take_free()
+    }
+
+    /// Take the lock if its word is free: whether it was.
+    #[inline(always)]
+    fn take_free(&self) -> bool {
         self.state
             .compare_exchange(UNLOCKED, LOCKED, Ordering::Acquire, Ordering::Relaxed)
             .is_ok()
@@ -427,6 +445,7 @@ impl RawLock {
     /// The calling thread holds the lock.
     #[inline(never)]
     pub unsafe fn unlock(&self) {
+        preempt();
         if self
             .state
             .compare_exchange(LOCKED, UNLOCKED, Ordering::Release, Ordering::Relaxed)
@@ -434,7 +453,6 @@ impl RawLock {
         {
             self.hand_over();
         }
-        preempt();
     }
 
     /// A release that found a sleeper counted: give the lock to the sleepers, not to whoever

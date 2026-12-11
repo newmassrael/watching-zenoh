@@ -14,8 +14,9 @@
 use core::cell::UnsafeCell;
 use core::fmt;
 use core::mem::MaybeUninit;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::Ordering;
 
+use crate::word::AtomicBool;
 use crate::HostLock;
 
 /// A value made once, by the first caller of [`Self::get_or_init`].

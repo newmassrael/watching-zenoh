@@ -48,12 +48,14 @@
 //! thread's clock, and an acquiring load that reads it joins that clock; a read-modify-write carries
 //! on the release of the store it read (a release sequence). A release fence makes the stores its
 //! thread makes after it release its clock at the fence, and an acquire fence joins the releases of
-//! the stores its thread read before it; a `SeqCst` fence is also one of the crate's
-//! synchronisations below, more order than it has. The crate's other synchronisations (a
-//! lock, a wait, a thread's start and end) order everything: at each such point a thread joins the
-//! clock of every thread that has passed a point before it, which is more order than the program
-//! has and so hides no fault of its atomics' protocol from the reads it lets happen, at the cost of
-//! the faults that mix a lock with the atomics a lock does not order.
+//! the stores its thread read before it. A `SeqCst` fence joins what the thread of every `SeqCst`
+//! fence and store before it in the run had done by then, a little more order than it has.
+//!
+//! The words this crate's own synchronisations are made of (`crate::word`) carry their releases by
+//! the same rules, so a lock orders one holder before the next and not a thread that only found it
+//! held, a wake orders what its own word does, and a sleep orders nothing. A thread starts with the
+//! clock of the one that started it, and the one that joins it joins its clock. So a fault that
+//! mixes a lock with the atomics it does not order is one the search reaches.
 //!
 //! A thread that is not a thread of a run (every thread of a test that does not call [`check`])
 //! waits, wakes and reads the clock through the host, as in a build without the feature. A run's
@@ -67,7 +69,7 @@ use core::ffi::c_void;
 #[cfg(feature = "std-thread")]
 use core::marker::PhantomData;
 use core::panic::AssertUnwindSafe;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 use std::boxed::Box;
 use std::collections::BTreeMap;
@@ -288,9 +290,10 @@ struct Run {
     /// Each thread's vector clock, by its place: the atomic events of each thread it has
     /// synchronised with, counted by that thread.
     clocks: Vec<Vec<u64>>,
-    /// The join of the clocks of every thread at the points it passed: what a thread joins at a
-    /// point of the crate's synchronisations.
-    published: Vec<u64>,
+    /// The join of the clocks of the threads that made a `SeqCst` fence, each at its fence.
+    seq_cst_fences: Vec<u64>,
+    /// Each thread's count at its latest `SeqCst` store, by its place.
+    seq_cst_stores: Vec<u64>,
     /// The stores of each atomic location the run reached, by its address.
     locations: BTreeMap<usize, Location>,
     /// Each thread's fences, by its place.
@@ -331,7 +334,8 @@ impl Run {
             decisions: Vec::new(),
             outcome: None,
             clocks: std::vec![Vec::new()],
-            published: Vec::new(),
+            seq_cst_fences: Vec::new(),
+            seq_cst_stores: Vec::new(),
             locations: BTreeMap::new(),
             fences: Vec::new(),
         }
@@ -422,7 +426,6 @@ impl Run {
     /// ever: the fair scheduling of Musuvathi and Qadeer ("Fair stateless model checking",
     /// PLDI 2008), in which a thread that yields gives way to the threads it waits on.
     fn choose(&mut self, continuing: Option<usize>, yields: bool) -> Option<usize> {
-        self.publish();
         self.points += 1;
         if self.points > POINTS {
             self.fail(format!(
@@ -614,9 +617,7 @@ fn step(yields: bool) {
         TURN.notify_all();
         guard = wait_turn(guard, me);
     }
-    if let Some(run) = run_of(&mut guard, me) {
-        run.acquire(me.place);
-    }
+    drop(guard);
 }
 
 /// Sleep `me` on `on` until woken or until the deadline `deadline` makes of the clock, unless
@@ -634,7 +635,6 @@ fn sleep_on(
     };
     let deadline_ns = deadline(run.now_ns);
     if !still(run) || deadline_ns.is_some_and(|deadline| run.now_ns >= deadline) {
-        run.acquire(me.place);
         return;
     }
     let since = run.next_since;
@@ -648,9 +648,20 @@ fn sleep_on(
     }
     let _ = run.choose(None, false);
     TURN.notify_all();
-    let mut guard = wait_turn(guard, me);
-    if let Some(run) = run_of(&mut guard, me) {
-        run.acquire(me.place);
+    drop(wait_turn(guard, me));
+}
+
+/// Sleep `me` until the thread of its run at `place` has ended, and join its clock: what the
+/// thread did, its joiner's next step comes after.
+fn sleep_until_ended(me: Member, place: usize) {
+    sleep_on(
+        me,
+        Key::End(place),
+        |_| None,
+        |run| !matches!(run.threads.get(place), Some(Status::Ended) | None),
+    );
+    if let Some(run) = run_of(&mut lock(), me) {
+        run.join(me.place, place);
     }
 }
 
@@ -717,18 +728,11 @@ fn releases(order: Ordering) -> bool {
 }
 
 impl Run {
-    /// The clock of the thread whose turn it is joins the one the crate's synchronisations hand on.
-    fn publish(&mut self) {
-        if let Some(clock) = self.clocks.get(self.current) {
-            joined(&mut self.published, clock);
-        }
-    }
-
-    /// The thread at `place` passes a point of the crate's synchronisations: it happens after
-    /// everything every thread did before the point it passed last.
-    fn acquire(&mut self, place: usize) {
+    /// The thread at `place` joins the one at `ended`, which has ended.
+    fn join(&mut self, place: usize, ended: usize) {
+        let theirs = self.clocks.get(ended).cloned().unwrap_or_default();
         if let Some(clock) = self.clocks.get_mut(place) {
-            joined(clock, &self.published);
+            joined(clock, &theirs);
         }
     }
 
@@ -756,8 +760,8 @@ impl Run {
     }
 
     /// A fence of the thread at `place`: an acquire fence joins the releases its reads before
-    /// it read, a release fence makes its stores after it release its clock. A `SeqCst` fence is
-    /// also one of the crate's synchronisations, which orders more than it.
+    /// it read, a release fence makes its stores after it release its clock, and a `SeqCst` fence
+    /// does both, after every `SeqCst` fence and store before it.
     fn fence(&mut self, place: usize, order: Ordering) {
         self.tick(place);
         if acquires(order) {
@@ -767,7 +771,11 @@ impl Run {
             }
         }
         if order == Ordering::SeqCst {
-            self.acquire(place);
+            if let Some(clock) = self.clocks.get_mut(place) {
+                joined(clock, &self.seq_cst_fences);
+                joined(clock, &self.seq_cst_stores);
+                joined(&mut self.seq_cst_fences, clock);
+            }
         }
         if releases(order) {
             let clock = self.clocks.get(place).cloned().unwrap_or_default();
@@ -848,6 +856,39 @@ impl Run {
             .unwrap_or_else(|| unreachable!("the location was made above"))
     }
 
+    /// The stores of the location at `address` a load of the thread at `place` may read: the first
+    /// and the last of them, by their index in its modification order.
+    fn readable(&self, place: usize, address: usize, order: Ordering) -> (usize, usize) {
+        // What a load must not read past: what its thread happens after, and, for a `SeqCst`
+        // load, what came before a `SeqCst` fence the run has made.
+        let mut clock = self.clocks.get(place).cloned().unwrap_or_default();
+        if order == Ordering::SeqCst {
+            joined(&mut clock, &self.seq_cst_fences);
+        }
+        let location = &self.locations[&address];
+        let mut first = location.seen.get(place).copied().unwrap_or(0);
+        if order == Ordering::SeqCst {
+            first = first.max(location.last_seq_cst);
+        }
+        let last = location.stores.len() - 1;
+        if let Some(after) = location
+            .stores
+            .iter()
+            .enumerate()
+            .skip(first + 1)
+            .rev()
+            .find(|(_, store)| {
+                store
+                    .thread
+                    .is_none_or(|thread| clock.get(thread).copied().unwrap_or(0) >= store.stamp)
+            })
+            .map(|(index, _)| index)
+        {
+            first = after;
+        }
+        (first, last)
+    }
+
     /// A load of the thread at `place`: the value of the store it reads.
     fn load(&mut self, place: usize, address: usize, latest: u64, order: Ordering) -> u64 {
         assert!(
@@ -856,31 +897,7 @@ impl Run {
         );
         self.tick(place);
         self.location(address, latest);
-        let (first, last) = {
-            let clock = self.clocks.get(place).map_or(&[][..], Vec::as_slice);
-            let location = &self.locations[&address];
-            let mut first = location.seen.get(place).copied().unwrap_or(0);
-            if order == Ordering::SeqCst {
-                first = first.max(location.last_seq_cst);
-            }
-            let last = location.stores.len() - 1;
-            if let Some(after) = location
-                .stores
-                .iter()
-                .enumerate()
-                .skip(first + 1)
-                .rev()
-                .find(|(_, store)| {
-                    store
-                        .thread
-                        .is_none_or(|thread| clock.get(thread).copied().unwrap_or(0) >= store.stamp)
-                })
-                .map(|(index, _)| index)
-            {
-                first = after;
-            }
-            (first, last)
-        };
+        let (first, last) = self.readable(place, address, order);
         let read = last - self.choose_store(last - first + 1);
         let location = self.locations.get_mut(&address).expect("made above");
         if location.seen.len() <= place {
@@ -891,6 +908,46 @@ impl Run {
         let (value, release) = (store.value, store.release.clone());
         self.read_release(place, release.as_deref(), order);
         value
+    }
+
+    /// What a store of the thread at `place` releases: the release it `carried` on, a
+    /// read-modify-write's, joined by the thread's clock where the store releases and by its
+    /// clock at the last release fence.
+    fn released(
+        &self,
+        place: usize,
+        order: Ordering,
+        carried: Option<Vec<u64>>,
+    ) -> Option<Vec<u64>> {
+        let mut release = carried;
+        if releases(order) {
+            if let Some(clock) = self.clocks.get(place) {
+                joined(release.get_or_insert_with(Vec::new), clock);
+            }
+        }
+        if let Some(fenced) = self
+            .fences
+            .get(place)
+            .and_then(|fences| fences.released.as_ref())
+        {
+            joined(release.get_or_insert_with(Vec::new), fenced);
+        }
+        release
+    }
+
+    /// Whether the thread at `place` may read of the word at `address` a store before its latest,
+    /// `latest`, whose value `of` names: one no store it happens after hides.
+    fn may_read(
+        &mut self,
+        place: usize,
+        address: usize,
+        latest: u64,
+        of: impl Fn(u64) -> bool,
+    ) -> bool {
+        self.location(address, latest);
+        let (first, last) = self.readable(place, address, Ordering::Relaxed);
+        let stores = &self.locations[&address].stores;
+        (first..last).any(|index| stores.get(index).is_some_and(|store| of(store.value)))
     }
 
     /// A store of `value` by the thread at `place`, after every store of its location.
@@ -904,18 +961,12 @@ impl Run {
         release: Option<Vec<u64>>,
     ) {
         let stamp = self.tick(place);
-        let mut release = release;
-        if releases(order) {
-            if let Some(clock) = self.clocks.get(place) {
-                joined(release.get_or_insert_with(Vec::new), clock);
+        let release = self.released(place, order, release);
+        if order == Ordering::SeqCst {
+            if self.seq_cst_stores.len() <= place {
+                self.seq_cst_stores.resize(place + 1, 0);
             }
-        }
-        if let Some(fenced) = self
-            .fences
-            .get(place)
-            .and_then(|fences| fences.released.as_ref())
-        {
-            joined(release.get_or_insert_with(Vec::new), fenced);
+            self.seq_cst_stores[place] = stamp;
         }
         let location = self.location(address, latest);
         location.stores.push(Store {
@@ -1061,7 +1112,40 @@ pub(crate) fn atomic_forget(address: usize) {
     }
 }
 
-fn word_key(word: &AtomicU32) -> Key {
+/// Run `access` on the calling thread's run and place. Nothing on a thread of no run.
+fn in_run<R>(access: impl FnOnce(&mut Run, usize) -> R) -> Option<R> {
+    let me = member()?;
+    run_of(&mut lock(), me).map(|run| access(run, me.place))
+}
+
+/// The calling thread of a run read `value` of the word at `address` (`crate::word`).
+pub(crate) fn word_read(address: usize, value: u64, order: Ordering) {
+    let _ =
+        in_run(|run, place| run.read_modify_write(place, address, value, |_| None, order, order));
+}
+
+/// The calling thread of a run stored `value` in the word at `address`, which held `old`.
+pub(crate) fn word_written(address: usize, old: u64, value: u64, order: Ordering) {
+    let _ = in_run(|run, place| run.store(place, address, old, value, order, None));
+}
+
+/// The calling thread of a run read `read` of the word at `address` and wrote `written`, in one
+/// step.
+pub(crate) fn word_exchanged(address: usize, read: u64, written: u64, order: Ordering) {
+    let _ = in_run(|run, place| {
+        run.read_modify_write(place, address, read, |_| Some(written), order, order)
+    });
+}
+
+/// Whether the calling thread of a run reads of the word at `address`, whose latest store is
+/// `latest`, an older one whose value `of` names: a choice of the search where it may. An exchange
+/// that fails is a load, which may be stale.
+pub(crate) fn word_read_stale(address: usize, latest: u64, of: impl Fn(u64) -> bool) -> bool {
+    in_run(|run, place| run.may_read(place, address, latest, of) && run.choose_store(2) != 0)
+        .unwrap_or(false)
+}
+
+fn word_key(word: &crate::word::AtomicU32) -> Key {
     Key::Word(core::ptr::from_ref(word) as usize)
 }
 
@@ -1107,11 +1191,7 @@ fn start(
     builder
         .spawn(move || {
             ME.with(|cell| cell.set(Some(me)));
-            let mut guard = wait_turn(lock(), me);
-            if let Some(run) = run_of(&mut guard, me) {
-                run.acquire(me.place);
-            }
-            drop(guard);
+            drop(wait_turn(lock(), me));
             match std::panic::catch_unwind(AssertUnwindSafe(body)) {
                 Ok(()) => ended(me),
                 Err(payload) => panicked(me, payload),
@@ -1190,12 +1270,7 @@ pub(crate) fn spawn_named<F: FnOnce() + Send + 'static>(
 #[cfg(feature = "std-thread")]
 pub(crate) fn join_place(place: usize) {
     if let Some(me) = member() {
-        sleep_on(
-            me,
-            Key::End(place),
-            |_| None,
-            |run| !matches!(run.threads.get(place), Some(Status::Ended) | None),
-        );
+        sleep_until_ended(me, place);
     }
 }
 
@@ -1554,7 +1629,8 @@ pub fn now_ns() -> u64 {
 /// The host's calls a thread of no run makes and the model's a thread of a run makes: what the
 /// crate reaches as `sys` in a build with the model checker.
 pub(crate) mod hooked {
-    use super::{host, member, sleep_on, word_key, AtomicU32, Key, Member, Ordering, Status};
+    use super::{host, member, sleep_on, word_key, Key, Member, Ordering};
+    use crate::word::AtomicU32;
 
     pub(crate) use super::host::{env_var, map_pages, page_bytes, resident_bytes, unmap_pages};
 
@@ -1564,15 +1640,19 @@ pub(crate) mod hooked {
     }
 
     pub(crate) fn wait(word: &AtomicU32, expected: u32, deadline_ns: Option<u64>) {
-        match member() {
-            Some(me) => sleep_on(
-                me,
-                word_key(word),
-                |_| deadline_ns,
-                |_| word.load(Ordering::Relaxed) == expected,
-            ),
-            None => host::wait(word, expected, deadline_ns),
-        }
+        let Some(me) = member() else {
+            host::wait(word.host(), expected, deadline_ns);
+            return;
+        };
+        // Between the caller's last look at what it waits for and the wait, another thread may
+        // run: the window a lost wake falls in.
+        super::point();
+        sleep_on(
+            me,
+            word_key(word),
+            |_| deadline_ns,
+            |_| word.host().load(Ordering::Relaxed) == expected,
+        );
     }
 
     /// The host's randomness to a thread of no run; to one of a run, the run's own generator's,
@@ -1593,12 +1673,12 @@ pub(crate) mod hooked {
     }
 
     pub(crate) fn wake_one(word: &AtomicU32) {
-        host::wake_one(word);
+        host::wake_one(word.host());
         super::wake(word_key(word), 1);
     }
 
     pub(crate) fn wake_all(word: &AtomicU32) {
-        host::wake_all(word);
+        host::wake_all(word.host());
         super::wake(word_key(word), usize::MAX);
     }
 
@@ -1651,12 +1731,7 @@ pub(crate) mod hooked {
             Thread::Host(thread) => unsafe { host::join(thread) },
             Thread::Model(place) => {
                 if let Some(me) = member() {
-                    sleep_on(
-                        me,
-                        Key::End(place),
-                        |_| None,
-                        |run| !matches!(run.threads.get(place), Some(Status::Ended) | None),
-                    );
+                    super::sleep_until_ended(me, place);
                 }
             }
         }

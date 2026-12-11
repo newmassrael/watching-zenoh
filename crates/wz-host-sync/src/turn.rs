@@ -29,8 +29,8 @@ use core::marker::{PhantomData, PhantomPinned};
 use core::ops::{Deref, DerefMut};
 use core::pin::Pin;
 use core::ptr::{self, addr_of, addr_of_mut, NonNull};
-use core::sync::atomic::{fence, AtomicPtr, Ordering};
 
+use crate::atomic::{fence, AtomicPtr, Ordering};
 use crate::{ConstRawMutex, HostLock, RawMutex};
 
 /// What a try of a turn another take holds comes to: nothing ran, and nothing waited.
