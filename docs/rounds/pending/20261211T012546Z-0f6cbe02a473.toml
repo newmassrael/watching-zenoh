@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A face's owner may look for input awake, a peer's retry timer steps as it yields, and a router's faces are read at once on both engines.
+'''
+changes = '''
+- feat(capi-coop): Let a face's owner look for input awake.
+- fix(capi-coop): Count an owner's skipped looks without overflow.
+- fix(runtime-tokio): Give a peer's retry timer the step it yields.
+- test(host-bench): Read a router's faces at once on both engines.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
