@@ -12106,6 +12106,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5406": {
+      "decision_summary": "Answer no retraction off an empty gone set; pc5 Ir per declare -128/-95/-96 over the first_bit_from form, images 0/-1739/-77 against 9b538bb6a9.",
+      "changes_bullets": [
+        "refactor(session-core): Answer no retraction off an empty gone set."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
