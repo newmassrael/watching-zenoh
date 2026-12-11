@@ -473,7 +473,8 @@ wz_artifact_root_init "$repo_root" || exit 2
 # Every cargo a lane starts shows all its diagnostics in one run: a build, check or clippy goes on
 # past the first crate that fails and a test run past the first test binary that fails. The same
 # shim adds the flags (its header), so it is first on PATH whether or not a root is set; cargo's
-# exit status is the call's either way, so no verdict moves.
+# exit status is the call's either way, so no verdict moves. What the legs wrote is counted when
+# the lane ends (`_runci_lane_diagnostics`).
 export WZ_CARGO_KEEP_GOING=1
 wz_cargo_shim_first
 
@@ -814,6 +815,15 @@ _runci_unreached_report() {
 #     cmd`, and a compound leg is a function. A redirection written after the
 #     command applies to the whole call; the ledger's own lines go to stderr so a
 #     `>/dev/null` leg still names its failure.
+#   * What a leg writes to the ledger's own streams is read on its way there
+#     (`_runci_leg_read`, scripts/lib/leg_output.py) and held to the leg's
+#     output budget, `_RUNCI_LEGS_DEFAULT_BUDGET` unless the lane gives its own
+#     with `_runci_legs_budget <bytes>[K|M|G] || return 1` between the open and
+#     the first leg. Of a leg past it the first and last half of the budget are
+#     kept, with a line that says what it wrote, and the leg fails: output
+#     without end is a defect, and keeping its ends is no pass. A stream the
+#     leg's call sends elsewhere is the call's and is not read. What the legs
+#     wrote is searched for diagnostics, which `run_layer` counts at the end.
 #   * `_runci_legs_at_once <n> || return 1`, between the open and the first
 #     leg, has the ledger run up to <n> legs side by side. A leg is then held
 #     when it is declared and run by the close, in a subshell of its own, once
@@ -866,6 +876,20 @@ _RUNCI_LEGS_HELD_FROM=()
 _RUNCI_LEGS_HELD_ARGC=()
 _RUNCI_LEGS_HELD_OUT=()
 _RUNCI_LEGS_HELD_ERR=()
+# What one leg may write into the run's log, unless its lane says otherwise: 16 MiB. Measured
+# 2026-12-11 over the 4093 bx and run-ci logs of this repository's worktrees then on disk: of the
+# 37 lanes that passed, the output from the lane's header to its verdict, more than any one of its
+# legs wrote, was 1.3 KB at the median, 97 KB at the 90th percentile and 5.5 MB at most (C1g, most
+# of it the rows of its tests); of the 244 legs that failed, the output since the leg before it was
+# at most 13.1 MB, but for two interop legs of Layer Z at 88 MB to 1.13 GB, each one backtrace
+# printed again and again.
+_RUNCI_LEGS_DEFAULT_BUDGET=16777216
+_RUNCI_LEGS_BUDGET="$_RUNCI_LEGS_DEFAULT_BUDGET"
+# The ledger's own streams as it was opened, held so that a leg's stream can be told from one its
+# call sent elsewhere (`_runci_leg_read`), and how the last leg's output was read.
+_RUNCI_LEGS_TO_OUT=""
+_RUNCI_LEGS_TO_ERR=""
+_RUNCI_LEG_READ=""
 
 _runci_legs_member() {
     local _rl_needle="$1" _rl_x
@@ -908,6 +932,17 @@ _runci_legs_open() {
         _RUNCI_LEGS_PART=""
         return 1
     fi
+    _runci_legs_unsee
+    if ! exec {_RUNCI_LEGS_TO_OUT}>&1 {_RUNCI_LEGS_TO_ERR}>&2; then
+        echo "  $1 FAIL: its streams cannot be held for what its legs write" >&2
+        _RUNCI_LEGS_STRAY+=("$1: its streams cannot be held")
+        _runci_legs_unsee
+        rm -rf "$_RUNCI_LEGS_MARKS"
+        _RUNCI_LEGS_MARKS=""
+        _RUNCI_LEGS_PART=""
+        return 1
+    fi
+    _RUNCI_LEGS_BUDGET="$_RUNCI_LEGS_DEFAULT_BUDGET"
     _RUNCI_LEGS_LANE="$1"
     _RUNCI_LEGS_DECLARED=()
     _RUNCI_LEGS_UNMET=()
@@ -1006,6 +1041,42 @@ _runci_legs_at_once() {
     return 0
 }
 
+# What one leg of the lane may write into the run's log, given as the width is: a count of bytes,
+# or of K, M or G of them, between the open and the first leg.
+_runci_legs_budget() {
+    local _rl_given="${1:-}" _rl_unit=1
+    if [[ -z "$_RUNCI_LEGS_LANE" ]]; then
+        echo "  FAIL: _runci_legs_budget with no leg ledger open" >&2
+        _RUNCI_LEGS_STRAY+=("a budget given to no ledger")
+        return 1
+    fi
+    if [[ ! "$_rl_given" =~ ^([1-9][0-9]{0,11})([KMG]?)$ ]] || (( ${#_RUNCI_LEGS_DECLARED[@]} > 0 )); then
+        echo "  ${_RUNCI_LEGS_LANE} FAIL: _runci_legs_budget '${_rl_given}' is not a count of bytes," \
+             "or of K, M or G of them, given before the first leg" >&2
+        _RUNCI_LEGS_STRAY+=("${_RUNCI_LEGS_LANE}: a budget that is no count of bytes, or given after a leg")
+        return 1
+    fi
+    case "${BASH_REMATCH[2]}" in
+        K) _rl_unit=1024 ;;
+        M) _rl_unit=1048576 ;;
+        G) _rl_unit=1073741824 ;;
+    esac
+    _RUNCI_LEGS_BUDGET=$(( BASH_REMATCH[1] * _rl_unit ))
+    return 0
+}
+
+# Let go of the streams `_runci_legs_open` held.
+_runci_legs_unsee() {
+    if [[ -n "$_RUNCI_LEGS_TO_OUT" ]]; then
+        exec {_RUNCI_LEGS_TO_OUT}>&-
+    fi
+    if [[ -n "$_RUNCI_LEGS_TO_ERR" ]]; then
+        exec {_RUNCI_LEGS_TO_ERR}>&-
+    fi
+    _RUNCI_LEGS_TO_OUT=""
+    _RUNCI_LEGS_TO_ERR=""
+}
+
 _runci_leg() {
     local _rl_leg="${1:-}" _rl_after="" _rl_why="" _rl_dep _rl_rc
     local -a _rl_deps=()
@@ -1083,21 +1154,125 @@ _runci_leg() {
         _RUNCI_LEGS_HELD_ERR+=("$_rl_err")
         return 0
     fi
+    local _rl_o=0 _rl_e=0
+    if [[ -n "$_RUNCI_LEGS_TO_OUT" && /dev/fd/1 -ef "/dev/fd/${_RUNCI_LEGS_TO_OUT}" ]]; then
+        _rl_o=1
+    fi
+    if [[ -n "$_RUNCI_LEGS_TO_ERR" && /dev/fd/2 -ef "/dev/fd/${_RUNCI_LEGS_TO_ERR}" ]]; then
+        _rl_e=1
+    fi
     _RUNCI_LEGS_MARK="$_RUNCI_LEGS_MARKS/$_rl_leg"
-    "$@"
+    _runci_leg_read "$_rl_lane" "$_rl_leg" "$_rl_o" "$_rl_e" "$@"
     _rl_rc=$?
     _RUNCI_LEGS_MARK=""
-    if (( _rl_rc == 0 )); then
+    [[ -z "$_RUNCI_LEG_READ" ]] || _rl_rc="${_RUNCI_LEG_READ}:${_rl_rc}"
+    if [[ "$_rl_rc" == 0 ]]; then
         _RUNCI_LEGS_PASSED=$((_RUNCI_LEGS_PASSED + 1))
         if [[ -e "$_RUNCI_LEGS_MARKS/$_rl_leg" ]]; then
             _RUNCI_LEGS_DECLINED+=("$_rl_leg")
         fi
     else
-        echo "  ${_rl_lane} FAIL: leg ${_rl_leg} exited ${_rl_rc}" >&2
+        _runci_leg_failed "$_rl_lane" "$_rl_leg" "$_rl_rc"
         _RUNCI_LEGS_FAILED+=("$_rl_leg")
         _RUNCI_LEGS_UNMET+=("$_rl_leg")
     fi
     return 0
+}
+
+# A leg's command, with what it writes to the ledger's own streams read on its way there
+# (scripts/lib/leg_output.py, `--follow`): passed on as it arrives, held to the leg's budget and
+# searched for diagnostics, which go to `_RUNCI_LANE_DIAGNOSTICS` while a lane runs. A stream the
+# leg's call sent elsewhere (a `>/dev/null` written on the leg) is the call's and is not read. A
+# read stream goes into a file the reader follows, not a pipe: a process the leg leaves behind
+# with it open neither keeps the leg waiting nor dies writing to a pipe nobody reads; where both
+# streams go to one place they share one file, so their order is the order written. Returns the
+# command's status, and sets `_RUNCI_LEG_READ` to `over` for a leg past its budget (the reader's
+# status 3, `leg_output.OVER`), `unread` for one whose output the reader did not pass, else empty.
+#   _runci_leg_read <lane> <leg> <stdout read: 0|1> <stderr read: 0|1> <command...>
+_runci_leg_read() {
+    local _rl_rlane="$1" _rl_rleg="$2" _rl_ro="$3" _rl_re="$4" _rl_rdir="" _rl_rpid _rl_rrc _rl_rgot
+    local _rl_rw1=1 _rl_rw2=2
+    local -a _rl_rhow=()
+    shift 4
+    _RUNCI_LEG_READ=""
+    if (( ! _rl_ro && ! _rl_re )); then
+        "$@"
+        return
+    fi
+    if [[ -n "$_RUNCI_LANE_TMP" ]]; then
+        _rl_rdir="$(_runci_lane_mktemp -d)" || _rl_rdir=""
+    else
+        _rl_rdir="$(mktemp -d)" || _rl_rdir=""
+    fi
+    if [[ -z "$_rl_rdir" ]]; then
+        echo "  ${_rl_rlane} leg ${_rl_rleg}: no directory to read its output through" >&2
+        "$@"
+        _rl_rrc=$?
+        _RUNCI_LEG_READ=unread
+        return "$_rl_rrc"
+    fi
+    _rl_rhow=(--follow --lane "$_rl_rlane" --leg "$_rl_rleg" --budget "$_RUNCI_LEGS_BUDGET"
+              --done "$_rl_rdir/done")
+    if [[ -n "${_RUNCI_LANE_DIAGNOSTICS:-}" ]]; then
+        _rl_rhow+=(--diagnostics "$_RUNCI_LANE_DIAGNOSTICS")
+    fi
+    if (( _rl_ro )); then
+        : >"$_rl_rdir/out"
+        exec {_rl_rw1}>>"$_rl_rdir/out"
+        _rl_rhow+=(--out "$_rl_rdir/out")
+    fi
+    if (( _rl_re )); then
+        if (( _rl_ro )) && [[ /dev/fd/1 -ef /dev/fd/2 ]]; then
+            _rl_rw2="$_rl_rw1"
+        else
+            : >"$_rl_rdir/err"
+            exec {_rl_rw2}>>"$_rl_rdir/err"
+            _rl_rhow+=(--err "$_rl_rdir/err")
+        fi
+    fi
+    python3 -I "$repo_root/scripts/lib/leg_output.py" "${_rl_rhow[@]}" </dev/null &
+    _rl_rpid=$!
+    "$@" 1>&"$_rl_rw1" 2>&"$_rl_rw2"
+    _rl_rrc=$?
+    if (( _rl_rw1 != 1 )); then
+        exec {_rl_rw1}>&-
+    fi
+    if (( _rl_rw2 != 2 && _rl_rw2 != _rl_rw1 )); then
+        exec {_rl_rw2}>&-
+    fi
+    : >"$_rl_rdir/done"
+    wait "$_rl_rpid"
+    _rl_rgot=$?
+    case "$_rl_rgot" in
+        0) rm -rf "$_rl_rdir" ;;
+        3)
+            _RUNCI_LEG_READ=over
+            rm -rf "$_rl_rdir"
+            ;;
+        *)
+            _RUNCI_LEG_READ=unread
+            echo "  ${_rl_rlane} leg ${_rl_rleg}: its output reader ended ${_rl_rgot}; what the leg" \
+                 "wrote is kept in ${_rl_rdir}" >&2
+            ;;
+    esac
+    return "$_rl_rrc"
+}
+
+# The line a failed leg is named by, from how it ended: its exit code, `over:<code>` or
+# `unread:<code>` (`_runci_leg_read`), or `lost`.
+_runci_leg_failed() {
+    local _rl_how="$3" _rl_also=""
+    case "$_rl_how" in
+        over:* | unread:*)
+            [[ "${_rl_how#*:}" == 0 ]] || _rl_also=", and exited ${_rl_how#*:}"
+            ;;
+    esac
+    case "$_rl_how" in
+        over:*) echo "  $1 FAIL: leg $2 wrote past its output budget${_rl_also}" >&2 ;;
+        unread:*) echo "  $1 FAIL: leg $2: what it wrote could not be read${_rl_also}" >&2 ;;
+        lost) echo "  $1 FAIL: leg $2 ended with no exit code" >&2 ;;
+        *) echo "  $1 FAIL: leg $2 exited ${_rl_how}" >&2 ;;
+    esac
 }
 
 # Which of a pool of children this script started has ended: waits for one and
@@ -1143,7 +1318,7 @@ _runci_legs_run_held() {
     local _rl_total=${#_RUNCI_LEGS_HELD[@]}
     local -a _rl_state=() _rl_active=() _rl_ended=() _rl_kept=() _rl_deps=()
     local -A _rl_index=() _rl_of=()
-    local _rl_i _rl_dep _rl_p _rl_done _rl_word _rl_leg _rl_ready _rl_moved _rl_note=""
+    local _rl_i _rl_dep _rl_p _rl_done _rl_word _rl_leg _rl_ready _rl_moved _rl_note="" _rl_ho _rl_he
     local _rl_settled=0 _rl_shown=0
     for (( _rl_i = 0; _rl_i < _rl_total; _rl_i++ )); do
         _rl_state[_rl_i]=held
@@ -1198,8 +1373,17 @@ _runci_legs_run_held() {
                     exec 2>>"$_rl_dir/$_rl_i.out"
                 fi
                 _RUNCI_LEGS_MARK="$_RUNCI_LEGS_MARKS/${_RUNCI_LEGS_HELD[_rl_i]}"
-                "${_RUNCI_LEGS_HELD_ARGV[@]:${_RUNCI_LEGS_HELD_FROM[_rl_i]}:${_RUNCI_LEGS_HELD_ARGC[_rl_i]}}"
-                echo "$?" >"$_rl_dir/$_rl_i.rc"
+                # What a stream its own call did not send elsewhere carries is read as at a
+                # width of one, into the file the close shows.
+                _rl_ho=1
+                [[ -z "${_RUNCI_LEGS_HELD_OUT[_rl_i]}" ]] || _rl_ho=0
+                _rl_he=1
+                [[ -z "${_RUNCI_LEGS_HELD_ERR[_rl_i]}" ]] || _rl_he=0
+                _runci_leg_read "$_rl_lane" "${_RUNCI_LEGS_HELD[_rl_i]}" "$_rl_ho" "$_rl_he" \
+                    "${_RUNCI_LEGS_HELD_ARGV[@]:${_RUNCI_LEGS_HELD_FROM[_rl_i]}:${_RUNCI_LEGS_HELD_ARGC[_rl_i]}}"
+                _rl_word=$?
+                [[ -z "$_RUNCI_LEG_READ" ]] || _rl_word="${_RUNCI_LEG_READ}:${_rl_word}"
+                echo "$_rl_word" >"$_rl_dir/$_rl_i.rc"
             ) &
             _rl_p=$!
             _rl_active+=("$_rl_p")
@@ -1223,7 +1407,7 @@ _runci_legs_run_held() {
                 if [[ -r "$_rl_dir/$_rl_i.rc" ]]; then
                     _rl_word="$(<"$_rl_dir/$_rl_i.rc")"
                 fi
-                [[ "$_rl_word" =~ ^[0-9]+$ ]] || _rl_word=lost
+                [[ "$_rl_word" =~ ^((over|unread):)?[0-9]+$ ]] || _rl_word=lost
                 _rl_state[_rl_i]="$_rl_word"
                 _rl_settled=$((_rl_settled + 1))
             done
@@ -1261,13 +1445,8 @@ _runci_legs_run_held() {
                     _RUNCI_LEGS_SKIPPED+=("${_rl_leg} (depends on ${_rl_word#after:})")
                     _RUNCI_LEGS_UNMET+=("$_rl_leg")
                     ;;
-                lost)
-                    echo "  ${_rl_lane} FAIL: leg ${_rl_leg} ended with no exit code" >&2
-                    _RUNCI_LEGS_FAILED+=("$_rl_leg")
-                    _RUNCI_LEGS_UNMET+=("$_rl_leg")
-                    ;;
                 *)
-                    echo "  ${_rl_lane} FAIL: leg ${_rl_leg} exited ${_rl_word}" >&2
+                    _runci_leg_failed "$_rl_lane" "$_rl_leg" "$_rl_word"
                     _RUNCI_LEGS_FAILED+=("$_rl_leg")
                     _RUNCI_LEGS_UNMET+=("$_rl_leg")
                     ;;
@@ -1296,6 +1475,7 @@ _runci_legs_close() {
     if (( _RUNCI_LEGS_WIDTH > 1 )); then
         _runci_legs_run_held
     fi
+    _runci_legs_unsee
     [[ -z "$_RUNCI_LEGS_MARKS" ]] || rm -rf "$_RUNCI_LEGS_MARKS"
     _RUNCI_LEGS_MARKS=""
     _RUNCI_LEGS_LANE=""
@@ -1354,6 +1534,7 @@ _runci_legs_close() {
 # Called by `run_layer` before a lane runs: a ledger left open by a previous lane
 # has already been reported against that lane.
 _runci_legs_reset() {
+    _runci_legs_unsee
     _RUNCI_LEGS_LANE=""
     _RUNCI_LEGS_MARKS=""
     _RUNCI_LEGS_MARK=""
@@ -1374,6 +1555,7 @@ _runci_legs_settle() {
              "${_RUNCI_LEGS_LANE} still open: the path it took has no" \
              "_runci_legs_close, so its legs' verdicts were never read" >&2
         _RUNCI_LEGS_LANE=""
+        _runci_legs_unsee
         _rl_bad=1
     fi
     if (( ${#_RUNCI_LEGS_STRAY[@]} > 0 )); then
@@ -1395,6 +1577,8 @@ _runci_legs_settle() {
 # Layer C0; `runci_leg_ledger_gate` holds the same rules on the text.
 _runci_legs_selftest() {
     local _rl_bad=0 _rl_out _rl_n=0
+    # The fixture legs' diagnostics are no part of the lane that runs this.
+    local _RUNCI_LANE_DIAGNOSTICS=""
     _rl_expect() {
         _rl_n=$((_rl_n + 1))
         if [[ "$3" != *"$2"* ]]; then
@@ -1676,6 +1860,93 @@ print(lane_decline_read.classify(sys.stdin.read())[0])' <<<"$1"
     _rl_expect "a required decline is a red leg" "FX FAIL: leg required exited 1" "$_rl_out"
     _rl_expect "and a red close" "close=1" "$_rl_out"
 
+    # A leg past its output budget keeps the first and last half of it, says what it wrote and
+    # fails, its dependents skipped, at a width of one and at two; a leg within it is shown whole,
+    # its two streams in the order written; a stream its own call sent elsewhere is not held to it.
+    _rl_loud() {
+        printf '%0100d\n' 0
+    }
+    _rl_both() {
+        echo first
+        echo second >&2
+        echo third
+    }
+    local _rl_width
+    for _rl_width in 1 2; do
+        _rl_out="$( {
+            _RUNCI_LEGS_LANE=""
+            _runci_legs_open FX || exit 9
+            _runci_legs_at_once "$_rl_width" || exit 9
+            _runci_legs_budget 64 || exit 9
+            _runci_leg loud -- _rl_loud
+            _runci_leg after-loud --after loud -- echo never
+            _runci_leg both -- _rl_both
+            _runci_leg hushed -- _rl_loud >/dev/null
+            _runci_legs_close
+            echo "close=$? verdict=${_RUNCI_LEGS_VERDICT}"
+        } 2>&1 )"
+        _rl_expect "a leg past its budget keeps its two ends (width ${_rl_width})" \
+            $'\n00000000000000000000000000000000\n  FX leg loud wrote 101 bytes, over its budget 64; kept the first and last 32\n0000000000000000000000000000000\n' \
+            $'\n'"$_rl_out"
+        _rl_expect "and fails (width ${_rl_width})" "FX FAIL: leg loud wrote past its output budget" "$_rl_out"
+        _rl_refuse "with no exit code to blame (width ${_rl_width})" "FX FAIL: leg loud exited" "$_rl_out"
+        _rl_expect "its dependent is skipped (width ${_rl_width})" "FX leg after-loud skipped: depends on loud" "$_rl_out"
+        _rl_refuse "a skipped leg did not run (width ${_rl_width})" "never" "$_rl_out"
+        _rl_expect "a leg within it is shown whole, in the order written (width ${_rl_width})" \
+            $'first\nsecond\nthird\n' "$_rl_out"
+        _rl_expect "a stream sent elsewhere is not held to it (width ${_rl_width})" \
+            "close=1 verdict=failed legs loud; 1 skipped" "$_rl_out"
+        _rl_expect "and the legs that passed (width ${_rl_width})" "2 of 4 leg(s) passed" "$_rl_out"
+    done
+
+    # A budget is a count of bytes, or of K, M or G of them, given before the first leg.
+    _rl_out="$( {
+        _runci_legs_reset
+        _runci_legs_open FX || exit 9
+        _runci_legs_budget 16MB
+        echo "unit=$?"
+        _runci_legs_budget 16M
+        echo "mib=$?"
+        echo "bytes=${_RUNCI_LEGS_BUDGET}"
+        _runci_leg one -- true
+        _runci_legs_budget 1G
+        echo "late=$?"
+        _runci_legs_close >/dev/null 2>&1
+        _runci_legs_settle FX 0
+        echo "settle=$?"
+    } 2>&1 )"
+    _rl_expect "a budget in no unit is refused" "unit=1" "$_rl_out"
+    _rl_expect "a budget in MiB is taken" "mib=0" "$_rl_out"
+    _rl_expect "as its bytes" "bytes=16777216" "$_rl_out"
+    _rl_expect "a budget given after a leg is refused" "late=1" "$_rl_out"
+    _rl_expect "and the lane with them" "settle=1" "$_rl_out"
+    _rl_out="$( {
+        _RUNCI_LEGS_LANE=""
+        _runci_legs_open FX || exit 9
+        echo "default=${_RUNCI_LEGS_BUDGET}"
+        _runci_legs_close >/dev/null 2>&1
+    } 2>&1 )"
+    _rl_expect "a ledger opened is held to the default" "default=${_RUNCI_LEGS_DEFAULT_BUDGET}" "$_rl_out"
+
+    # The diagnostics the legs printed are counted once for the lane, however many legs print each.
+    # shellcheck disable=SC2016  # the backticks are the compiler's quotes, never a substitution
+    _rl_rustc() {
+        printf '%s\n' 'error[E0425]: cannot find value `y` in this scope' '  --> src/lib.rs:1:1'
+        printf '%s\n' 'warning: unused variable: `z`' '  --> src/lib.rs:2:9' >&2
+    }
+    _rl_out="$( {
+        _RUNCI_LEGS_LANE=""
+        _RUNCI_LANE_DIAGNOSTICS="$(mktemp -d)" || exit 9
+        _runci_legs_open FX || exit 9
+        _runci_leg one -- _rl_rustc
+        _runci_leg two -- _rl_rustc
+        _runci_legs_close >/dev/null 2>&1
+        _runci_lane_diagnostics FX
+        rm -rf "$_RUNCI_LANE_DIAGNOSTICS"
+    } 2>&1 )"
+    _rl_expect "the lane counts each diagnostic once" \
+        "FX diagnostics: 2 distinct (1 error(s), 1 warning(s), 0 failed test(s); 2 leg(s) read)" "$_rl_out"
+
     if (( _rl_bad )); then
         return 1
     fi
@@ -1786,6 +2057,8 @@ _runci_test_sets_end() {
 # after the first would read files already gone. The trap also outlives the lane and fires in the
 # lanes after it.
 _RUNCI_LANE_TMP=""
+# Where the running lane's legs leave the diagnostics their output carried (`_runci_leg_read`).
+_RUNCI_LANE_DIAGNOSTICS=""
 
 # `mktemp` (with `-d` a directory, with `-u` a name only) inside the running lane's directory.
 _runci_lane_mktemp() {
@@ -1841,6 +2114,15 @@ _runci_lane_tmp_end() {
         rm -rf "$_RUNCI_LANE_TMP"
     fi
     _RUNCI_LANE_TMP=""
+    _RUNCI_LANE_DIAGNOSTICS=""
+}
+
+# The lane's count of the diagnostics its legs' output carried, or nothing for a lane none of whose
+# legs was read. Taken before the lane's files are removed and printed after its verdict line, where
+# the decline reading of the lane's own lines (`_runci_read_lane`) does not take it for work.
+_runci_lane_diagnostics() {
+    [[ -n "$_RUNCI_LANE_DIAGNOSTICS" && -d "$_RUNCI_LANE_DIAGNOSTICS" ]] || return 0
+    python3 -I scripts/lib/leg_output.py --count "$_RUNCI_LANE_DIAGNOSTICS" --lane "$1"
 }
 
 run_layer() {
@@ -1864,7 +2146,7 @@ run_layer() {
         return 0
     fi
     echo "[$(_runci_ts)] INFO  ──── Layer $name ────"
-    local start=$SECONDS
+    local start=$SECONDS diagnostics=""
     _runci_lane_evidence_open "$name"
     _RUNCI_TEST_LAYER="$name"
     if ! _RUNCI_TEST_SETS="$(mktemp -d)"; then
@@ -1882,6 +2164,7 @@ run_layer() {
     fi
     _RUNCI_LANE_LINE=0
     _runci_legs_reset
+    _RUNCI_LANE_DIAGNOSTICS="$_RUNCI_LANE_TMP/leg-diagnostics"
     if [[ -n "$_lane_lo" ]]; then
         _RUNCI_LO="$_lane_lo"
         _RUNCI_HI="$_lane_hi"
@@ -1891,10 +2174,12 @@ run_layer() {
     if "$@"; then
         trap - DEBUG
         set +T
+        diagnostics="$(_runci_lane_diagnostics "$name")"
         _runci_lane_tmp_end
         if ! _runci_legs_settle "$name" 0; then
             echo "[$(_runci_ts)] ERROR Layer $name FAIL (its leg ledger refuses the" \
                  "pass, $((SECONDS - start))s)" >&2
+            [[ -z "$diagnostics" ]] || echo "  $diagnostics"
             FAILED_LAYERS+=("$name (leg ledger)")
             _runci_test_sets_end
             return 1
@@ -1908,11 +2193,13 @@ run_layer() {
         if (( closed )); then
             echo "[$(_runci_ts)] ERROR Layer $name FAIL (the rows its legs ran could not be" \
                  "printed, above; $((SECONDS - start))s)" >&2
+            [[ -z "$diagnostics" ]] || echo "  $diagnostics"
             FAILED_LAYERS+=("$name (test record)")
             return 1
         fi
         _runci_lane_evidence_drop
         echo "[$(_runci_ts)] INFO  Layer $name pass ($((SECONDS - start))s)"
+        [[ -z "$diagnostics" ]] || echo "  $diagnostics"
         # R2275 — the reading can REFUSE the pass it just read (a lane that
         # printed nothing at all). It has already named the lane in
         # FAILED_LAYERS; not checkpointing it is the other half, so a `--resume`
@@ -1934,9 +2221,11 @@ run_layer() {
         local rc=$?
         trap - DEBUG
         set +T
+        diagnostics="$(_runci_lane_diagnostics "$name")"
         _runci_lane_evidence_keep
         _runci_lane_tmp_end
         echo "[$(_runci_ts)] ERROR Layer $name FAIL (rc=$rc, $((SECONDS - start))s)" >&2
+        [[ -z "$diagnostics" ]] || echo "  $diagnostics"
         _runci_test_sets_end
         _runci_legs_settle "$name" "$rc" || true
         if [[ -n "$_RUNCI_LEGS_VERDICT" && "$_RUNCI_LEGS_CLOSED" == "$name" ]]; then
@@ -3723,6 +4012,9 @@ layer_c0_test_discipline() {
     _runci_leg test_sets.selftest -- python3 scripts/lib/test_sets.py --selftest
     _runci_leg test_sets --after test_sets.selftest -- python3 scripts/lib/test_sets.py --check
     _runci_leg test_legs.selftest -- python3 scripts/lib/test_legs.py --selftest
+    # What a leg writes, read on its way to the run's log (scripts/lib/leg_output.py): its budget
+    # and the diagnostics the lane counts, on synthetic output.
+    _runci_leg leg_output.selftest -- python3 scripts/lib/leg_output.py --selftest
     # The row tables of the notes (scripts/lib/doc_rows.py): the driver's fixtures and the replay of
     # the merges that met in them, then every row id closed or a name and the driver declared.
     _runci_leg doc_rows.selftest -- python3 scripts/lib/doc_rows.py --selftest
