@@ -37,6 +37,7 @@
 "pico_windows_fuzz.py" = "5323"
 "push-verdict.sh" = "5200"
 "push_verdict_gate.py" = "5200"
+"python_tool.py" = "5340"
 "red_life.py" = "5131"
 "removed_module_callers_gate.py" = "4978"
 "router_pin_warm.py" = "5006"

@@ -10905,6 +10905,118 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5340": {
+      "decision_summary": "The code generators are built once and kept, so a regeneration that moves nothing costs seconds.",
+      "changes_bullets": [
+        "test(keyexpr-match): Hold the relation's match code to the glob walk.",
+        "feat(keyexpr-match): Relate keys by one programme and one chunk step.",
+        "test(keyexpr-match): Draw the switches of the generated pairs.",
+        "test(keyexpr-match): Time each relation of the matcher.",
+        "build(sce): Move the SCE pin to 79f43ab829e, stop policy (ADR 0219).",
+        "build(sce): Regenerate at the moved pin, loops and inputs bounded.",
+        "chore(deploy): Drop the inline rule's wait, which the new pin ends.",
+        "fix(session-core): Remember a heap node's resets in small tables.",
+        "fix(scripts): Build the generator alone, not SCE's workspace.",
+        "build(sce): Move the SCE pin to be19906af40f.",
+        "fix(session-core): Take a heap node's reset without a panic site.",
+        "fix(formal): Take TLC and its JDK from SCE's own installer."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5341": {
+      "decision_summary": "An op profile can also print each function with what it calls.",
+      "changes_bullets": [
+        "feat(bench): List an opprofile run's top functions inclusive on request."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5342": {
+      "decision_summary": "A ring place is named by one trait the faces share, as the first step of the ring place design.",
+      "changes_bullets": [
+        "feat(session-core): Give the link driver the ring's contract."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5343": {
+      "decision_summary": "A peer's pools are lent in one span and written in place, so a session lends no stack copy.",
+      "changes_bullets": [
+        "feat(rss): Trace a registered profile's library for its run-text list."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5344": {
+      "decision_summary": "The selftest gate judges one member or its table, and lists its check units with a pinned Python.",
+      "changes_bullets": [
+        "test(keyexpr-match): Hold the relation's match code to the glob walk.",
+        "feat(keyexpr-match): Relate keys by one programme and one chunk step.",
+        "test(keyexpr-match): Draw the switches of the generated pairs.",
+        "test(keyexpr-match): Time each relation of the matcher.",
+        "build(sce): Move the SCE pin to 79f43ab829e, stop policy (ADR 0219).",
+        "build(sce): Regenerate at the moved pin, loops and inputs bounded.",
+        "chore(deploy): Drop the inline rule's wait, which the new pin ends.",
+        "fix(session-core): Remember a heap node's resets in small tables.",
+        "fix(scripts): Build the generator alone, not SCE's workspace.",
+        "build(sce): Move the SCE pin to be19906af40f.",
+        "fix(session-core): Take a heap node's reset without a panic site.",
+        "fix(formal): Take TLC and its JDK from SCE's own installer."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5345": {
+      "decision_summary": "The plugin loader is held back from AP full with the cooperative run it only serves.",
+      "changes_bullets": [
+        "fix(ap-demo): Hold the plugin loader back with the cooperative run."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
