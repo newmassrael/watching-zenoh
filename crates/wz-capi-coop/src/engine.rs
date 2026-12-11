@@ -313,6 +313,9 @@ mod leader_seat;
 // The subscribers' rows such reads hand a Push to with nothing of the session held.
 #[cfg(wz_pushes_apart)]
 mod published;
+// The Pushes of one publisher on one link such a read knows by their bytes and hands as a run.
+#[cfg(wz_push_runs)]
+mod repeats;
 // The faces a read team's threads own, each waited on in its owner's own readiness set.
 #[cfg(wz_owners)]
 pub(crate) mod owners;
@@ -2568,6 +2571,11 @@ pub struct Session<
     /// outlive the tables.
     #[cfg(wz_pushes_apart)]
     published: published::PublishedRows<CoopSubscriber<Abi>>,
+    /// How often the subscribers' rows of the session's tables and their key gate moved, which a
+    /// run of one publisher's Pushes stands on (`repeats`): declared after the state, whose tables
+    /// move it, so it outlives the tables.
+    #[cfg(wz_push_runs)]
+    rows_moved: repeats::RowsMoved,
     /// The bytes the open reserved for the session's arena ([`Self::arena_bytes`]).
     #[cfg(not(wz_on_use))]
     arena_bytes: usize,
@@ -2751,6 +2759,13 @@ pub(crate) struct Takes {
     /// each to the subscribers' plane alone with no lookup of its face.
     #[cfg(wz_pushes_apart)]
     pub(crate) pushes_apart: core::sync::atomic::AtomicUsize,
+    /// The Pushes handed as repeats of one their link's read kept (`repeats`), each to its one
+    /// subscriber.
+    #[cfg(wz_push_runs)]
+    pub(crate) repeats: core::sync::atomic::AtomicUsize,
+    /// Set by a test: a link's read keeps no Push, and reads each.
+    #[cfg(wz_push_runs)]
+    pub(crate) repeats_off: core::sync::atomic::AtomicBool,
     /// The callbacks the subscribers' one hand-out (`pinned`) handed a sample, one for each
     /// callback, whatever the sample's source.
     pub(crate) pinned_calls: core::sync::atomic::AtomicUsize,
@@ -6189,7 +6204,11 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
     // the session held, over the rows the tables tell (`published`).
     #[cfg(wz_pushes_apart)]
     type Published<Row> = published::PublishedTo<Row>;
-    #[cfg(not(wz_pushes_apart))]
+    // Where a link's read hands the Pushes of one publisher as a run, the tables tell that the
+    // rows a run stands on moved (`repeats`).
+    #[cfg(wz_push_runs)]
+    type Published<Row> = repeats::MovedTo;
+    #[cfg(not(any(wz_pushes_apart, wz_push_runs)))]
     type Published<Row> = wz_session_core::session_tables::Unpublished;
 }
 
@@ -8566,8 +8585,13 @@ const _: () = assert!(
 /// The row of the one table of entities a call of one of the session's own entities is begun on:
 /// the entity's record, its kind the variant, beside the latch its calls are counted on. Named
 /// where a call is begun on one row the caller names (a column's walk, a queryable's call, a Push
-/// handed apart); the pins of a record begin theirs through the tables.
-#[cfg(any(feature = "advanced", feature = "queryable", wz_pushes_apart))]
+/// handed apart or in a run); the pins of a record begin theirs through the tables.
+#[cfg(any(
+    feature = "advanced",
+    feature = "queryable",
+    wz_pushes_apart,
+    wz_push_runs
+))]
 pub(crate) type EntityLatched<Abi> =
     wz_session_core::session_tables::SubscriberCallback<CoopRows<Abi>>;
 
@@ -10373,6 +10397,8 @@ impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
             // A new link: nothing of its peer's naming is kept yet.
             #[cfg(wz_pushes_apart)]
             apart: pinned::PushApart::new(),
+            #[cfg(wz_push_runs)]
+            repeats: repeats::PushRepeats::new(),
             // Nor of any answer owed it.
             #[cfg(feature = "interest-answer")]
             owed_answer: None,
@@ -15609,6 +15635,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             published::PublishedRows::init_at(NonNull::new_unchecked(addr_of_mut!(
                 (*at).published
             )));
+            #[cfg(wz_push_runs)]
+            addr_of_mut!((*at).rows_moved).write(repeats::RowsMoved::new());
             #[cfg(not(wz_on_use))]
             addr_of_mut!((*at).arena_bytes).write(arena_bytes);
             #[cfg(test)]
@@ -15752,6 +15780,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 deliveries: _,
                 #[cfg(wz_pushes_apart)]
                     published: _,
+                #[cfg(wz_push_runs)]
+                    rows_moved: _,
                 #[cfg(not(wz_on_use))]
                     arena_bytes: _,
                 #[cfg(test)]
@@ -15763,17 +15793,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: every field of the engine is written: its state by the open, the rest above.
         let engine = unsafe { claim.written() };
         let hold = EngineHold::of(engine);
-        #[cfg(wz_pushes_apart)]
+        #[cfg(any(wz_pushes_apart, wz_push_runs))]
         hold.publish_rows();
         hold
     }
 
     /// Have the session's tables tell their subscribers' rows to the engine's lists, from which a
-    /// Push's read hands it with nothing of the session held (`pinned`'s `hand_push_apart`).
-    #[cfg(wz_pushes_apart)]
+    /// Push's read hands it with nothing of the session held (`pinned`'s `hand_push_apart`), or
+    /// that they moved to the engine's count, which a run of Pushes stands on (`repeats`).
+    #[cfg(any(wz_pushes_apart, wz_push_runs))]
     fn publish_rows(&self) {
         let mut held = self.lock();
-        tables_mut(&mut held.0.app).publish_rows_to(self.published.told());
+        #[cfg(wz_pushes_apart)]
+        let told = self.published.told();
+        #[cfg(wz_push_runs)]
+        let told = self.rows_moved.told();
+        tables_mut(&mut held.0.app).publish_rows_to(told);
     }
 
     /// How many places of the faces' rooms are made, and how many rows their table counts
@@ -16703,6 +16738,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (alone, lookups, fanned) = self.lock().0.delivery.counts.push_dispatches();
         #[cfg(wz_pushes_apart)]
         let alone = alone + self.takes.pushes_apart.load(Ordering::Relaxed);
+        #[cfg(wz_push_runs)]
+        let alone = alone + self.takes.repeats.load(Ordering::Relaxed);
         (alone, lookups, fanned)
     }
 

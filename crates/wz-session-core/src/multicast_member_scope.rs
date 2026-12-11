@@ -367,7 +367,7 @@ mod tests {
     /// other, answered as stopped; one that may not reads the payload to its end. CONTROL a session
     /// that takes another is handed both. Turned red by a walk that hands a record past the read's
     /// sink to another sink, or asks it other than the session's sink whether it takes another
-    /// (`ReadSink::takes_another`, `walk_lent_payload`'s `!may_stop || on_event.takes_another()`).
+    /// (`ReadSink::takes_another`, `walk_lent_payload`'s `may_stop && !on_event.takes_another()`).
     #[cfg(all(feature = "rx-control", feature = "rx-in-place",))]
     #[test]
     fn a_reads_sink_walks_a_payload_through_the_sessions_sink_and_stops_where_it_says() {

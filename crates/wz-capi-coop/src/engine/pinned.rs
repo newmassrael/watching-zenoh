@@ -52,7 +52,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ///
     /// Where `apart` is named, what this read of the peer's naming and of the face is kept there,
     /// for the Pushes the face's link reads after it with nothing of the session held
-    /// ([`Self::hand_push_apart`]).
+    /// ([`Self::hand_push_apart`]). Where `repeats` is, the Push is kept there for the ones that
+    /// repeat it (`Self::hand_repeat`).
     // Out of line: the read's two hands of a Push send it through this one body.
     #[inline(never)]
     pub(super) fn hand_lent_push_held(
@@ -61,6 +62,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face: HeldFace,
         record: &InPlaceRecord<'_, '_>,
         #[cfg(wz_pushes_apart)] mut apart: Option<&mut PushApart>,
+        #[cfg(wz_push_runs)] repeats: Option<&mut super::repeats::PushRepeats<Abi>>,
     ) {
         let mut room = PeerRoom::default();
         let mut key = KeyexprRow::new_static();
@@ -111,6 +113,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             true,
             #[cfg(wz_pushes_apart)]
             apart,
+            #[cfg(wz_push_runs)]
+            repeats.map(|repeats| (repeats, record)),
         );
     }
 
@@ -141,6 +145,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             false,
             #[cfg(wz_pushes_apart)]
             apart,
+            #[cfg(wz_push_runs)]
+            None,
         );
     }
 
@@ -156,6 +162,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         sample: SampleRef<'_>,
         #[cfg(test)] lent: bool,
         #[cfg(wz_pushes_apart)] apart: Option<&mut PushApart>,
+        #[cfg(wz_push_runs)] repeats: Option<(
+            &mut super::repeats::PushRepeats<Abi>,
+            &InPlaceRecord<'_, '_>,
+        )>,
     ) {
         // A node whose clock stamps takes a received Put's time into its clock, or stamps a bare
         // one, before any subscriber is handed it, as zenoh's node treats a Put it routes
@@ -198,7 +208,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             });
         }
         let mut fan = PinnedFanOut::new(sample.keyexpr, class).through(link);
+        #[cfg(not(wz_push_runs))]
         let reached = self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false);
+        #[cfg(wz_push_runs)]
+        let reached = match repeats {
+            None => self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false),
+            Some((repeats, record)) => {
+                let mut held = held;
+                let mut walk = Walk::Sample(&sample, &mut fan);
+                let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
+                let whole = self.pin_walk(&mut held, &mut walk, &mut calls);
+                self.note_repeat(repeats, &held, record, &sample, &calls, whole);
+                drop(held);
+                self.call_pinned(&mut calls, whole, walk, false)
+            }
+        };
         #[cfg(test)]
         if reached > 0 {
             self.takes.pinned_samples.fetch_add(1, Ordering::Relaxed);
@@ -659,31 +683,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                     }
                                     None => sample,
                                 };
-                                // A side row is walked through the column its route names, unless
-                                // undeclared since, and a row whose callbacks share a machine
-                                // through that machine. A plain row is handed the sample whether
-                                // or not it was undeclared since its call was begun.
-                                #[cfg(feature = "advanced")]
-                                match row.sink.column_route() {
-                                    Some(route) => {
-                                        if !entity.retired() {
-                                            wz_capi_port::SessionApi::walk_column(
-                                                self,
-                                                route.row,
-                                                wz_capi_port::column::Entry::Side(
-                                                    route.side, sample,
-                                                ),
-                                            );
-                                        }
-                                    }
-                                    None if row.column().is_some() => self.walk_turn(
-                                        row,
-                                        wz_capi_port::column::Entry::Sample(sample),
-                                    ),
-                                    None => row.hand(sample),
-                                }
-                                #[cfg(not(feature = "advanced"))]
-                                row.hand(sample);
+                                self.hand_subscriber(entity, row, sample);
                                 reached = reached.saturating_add(1);
                             }
                             // SAFETY: the call was begun on its row by the pin and is ended once,
@@ -762,6 +762,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .pinned_calls
             .fetch_add(reached, Ordering::Relaxed);
         reached
+    }
+
+    /// Hand `sample` to the subscriber `row`, the record of the row `entity` a call was begun on,
+    /// with no lock held. A side row is walked through the column its route names, unless
+    /// undeclared since, and a row whose callbacks share a machine through that machine. A plain
+    /// row is handed the sample whether or not it was undeclared since its call was begun.
+    #[inline(always)]
+    pub(super) fn hand_subscriber(
+        &self,
+        entity: &wz_session_core::session_tables::SubscriberCallback<CoopRows<Abi>>,
+        row: &SubscriberRow<Abi>,
+        sample: &SampleRef<'_>,
+    ) {
+        #[cfg(feature = "advanced")]
+        match row.sink.column_route() {
+            Some(route) => {
+                if !entity.retired() {
+                    wz_capi_port::SessionApi::walk_column(
+                        self,
+                        route.row,
+                        wz_capi_port::column::Entry::Side(route.side, sample),
+                    );
+                }
+            }
+            None if row.column().is_some() => {
+                self.walk_turn(row, wz_capi_port::column::Entry::Sample(sample));
+            }
+            None => row.hand(sample),
+        }
+        #[cfg(not(feature = "advanced"))]
+        {
+            let _ = entity;
+            row.hand(sample);
+        }
     }
 
     /// The session's state for one pin of a walk: as [`Self::live`] hands it, `None` once the

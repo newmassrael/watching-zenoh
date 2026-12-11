@@ -778,6 +778,16 @@ mod in_place;
     any(feature = "pubsub-put", feature = "pubsub-delete")
 ))]
 pub use in_place::{KeptNaming, LentPush, LentRoom, NotKept};
+#[cfg(all(
+    feature = "storage-profile",
+    any(feature = "pubsub-put", feature = "pubsub-delete")
+))]
+mod repeated_push;
+#[cfg(all(
+    feature = "storage-profile",
+    any(feature = "pubsub-put", feature = "pubsub-delete")
+))]
+pub use repeated_push::RepeatedPush;
 
 /// R3040 (transport-shm) -- the priority band a received Push was sent at: the
 /// shared [`priority_band`](crate::put_payload::priority_band) over the push's own

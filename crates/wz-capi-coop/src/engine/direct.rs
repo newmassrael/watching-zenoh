@@ -422,6 +422,9 @@ pub(crate) struct FaceRecords<A, Abi: EngineCallbacks> {
     /// held (`pinned`'s `hand_push_apart`).
     #[cfg(wz_pushes_apart)]
     pub(super) apart: super::pinned::PushApart,
+    /// The Pushes the read keeps, known again by their bytes and handed as a run (`repeats`).
+    #[cfg(wz_push_runs)]
+    pub(super) repeats: super::repeats::PushRepeats<Abi>,
     /// What is left of the answer to a peer's Interest the link had no room for, which the read
     /// goes on with before it reads another record (`DirectSink::resume_answer`): its link's own,
     /// made anew with it.
@@ -469,6 +472,8 @@ impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
             after_pushes,
             #[cfg(wz_pushes_apart)]
             apart,
+            #[cfg(wz_push_runs)]
+            repeats,
             #[cfg(feature = "interest-answer")]
             owed_answer,
         } = self;
@@ -487,6 +492,8 @@ impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
             after_pushes,
             #[cfg(wz_pushes_apart)]
             apart,
+            #[cfg(wz_push_runs)]
+            repeats,
             #[cfg(feature = "queryable")]
             refused: core::cell::Cell::new(None),
             #[cfg(feature = "interest-answer")]
@@ -516,6 +523,9 @@ pub(super) struct RecordsLent<'a, X, Abi: EngineCallbacks> {
     /// held.
     #[cfg(wz_pushes_apart)]
     apart: &'a mut super::pinned::PushApart,
+    /// The Pushes the read keeps, known again by their bytes and handed as a run.
+    #[cfg(wz_push_runs)]
+    repeats: &'a mut super::repeats::PushRepeats<Abi>,
     /// The Final of the Request the step refused for want of a row, on the reader's own stack
     /// until the session's lock is let go of and the face's send place can be held for it
     /// (`Session::keep_refused_final`): the send place comes before the session's lock.
@@ -687,6 +697,12 @@ struct DirectSink<
     /// (`wz_one_lock`). Let go of while each record is handed out, and taken again after it.
     #[cfg(feature = "threads")]
     held: Option<super::CoreGuard<'a, L, C, Abi>>,
+    /// The call of the run of Pushes the step hands now, and how many more of its frame's records
+    /// are read alone to be kept (`Self::asks_repeats`).
+    #[cfg(wz_push_runs)]
+    run: super::repeats::PushRun<'a, L, C, Abi>,
+    #[cfg(wz_push_runs)]
+    kept_left: usize,
 }
 
 /// What the sink of a group's records holds beside a face's: the group's notes, which each event
@@ -717,6 +733,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             group: None,
             #[cfg(feature = "threads")]
             held,
+            #[cfg(wz_push_runs)]
+            run: super::repeats::PushRun::none(engine),
+            #[cfg(wz_push_runs)]
+            kept_left: super::repeats::KEPT_A_FRAME,
         }
     }
 
@@ -735,6 +755,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             group: Some(GroupHold { notes }),
             #[cfg(feature = "threads")]
             held: Some(engine.lock()),
+            #[cfg(wz_push_runs)]
+            run: super::repeats::PushRun::none(engine),
+            #[cfg(wz_push_runs)]
+            kept_left: 0,
         }
     }
 
@@ -966,6 +990,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         // An event of the link may change what its Pushes are read by.
         #[cfg(wz_pushes_apart)]
         self.records.apart.forget();
+        #[cfg(wz_push_runs)]
+        self.records.repeats.forget();
         #[cfg(all(test, feature = "std", feature = "queryable"))]
         self.end_push_run(true);
         let Some(mut held) = self.engine.live() else {
@@ -1009,6 +1035,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if kind != RecordKind::Push {
             self.records.apart.forget();
         }
+        #[cfg(wz_push_runs)]
+        if kind != RecordKind::Push {
+            self.records.repeats.forget();
+        }
         // A Push is one of the run; any other record ends it.
         #[cfg(all(test, feature = "std", feature = "queryable"))]
         if kind != RecordKind::Push {
@@ -1033,6 +1063,34 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if owed.watches {
             self.engine.tell_decl_watches();
         }
+    }
+
+    /// Whether this step hands Pushes it knows by their bytes (`repeats`): a link's, made with
+    /// nothing of the session held, of a session that judges no record and no sample by itself and
+    /// gives none a time, as what any of those says of one Push it does not say of the next.
+    #[cfg(wz_push_runs)]
+    fn reads_repeats(&self) -> bool {
+        #[cfg(feature = "group")]
+        if self.group.is_some() {
+            return false;
+        }
+        #[cfg(test)]
+        if self.engine.takes.repeats_off.load(Ordering::Relaxed) {
+            return false;
+        }
+        #[cfg(feature = "interceptors")]
+        if !self.engine.ingress.is_empty() {
+            return false;
+        }
+        #[cfg(feature = "sample-verdict")]
+        if self.engine.sample_judge.is_some() {
+            return false;
+        }
+        #[cfg(feature = "stamp-received")]
+        if self.engine.node_clock.view().is_stamping() {
+            return false;
+        }
+        self.held.is_none()
     }
 
     /// Whether this step's Pushes may be handed with nothing of the session held: a link's, and
@@ -1134,12 +1192,16 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     .fetch_add(1, Ordering::Relaxed);
                 #[cfg(wz_pushes_apart)]
                 let apart = self.reads_apart().then_some(&mut *self.records.apart);
+                #[cfg(wz_push_runs)]
+                let repeats = self.asks_repeats().then_some(&mut *self.records.repeats);
                 self.engine.hand_lent_push_held(
                     held,
                     face,
                     record,
                     #[cfg(wz_pushes_apart)]
                     apart,
+                    #[cfg(wz_push_runs)]
+                    repeats,
                 );
                 AfterRecord::NOTHING
             }
@@ -1351,6 +1413,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             record,
             #[cfg(wz_pushes_apart)]
             None,
+            #[cfg(wz_push_runs)]
+            None,
         );
         #[cfg(all(test, feature = "std", feature = "queryable"))]
         {
@@ -1518,6 +1582,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.record(record);
             return;
         }
+        // No callback but its own row's runs while a run's call is held.
+        #[cfg(wz_push_runs)]
+        self.run.end();
         // A group's event is noted against the group under the lock its step is made under, and
         // dispatched with that lock let go of, as every record's dispatch takes it itself.
         #[cfg(feature = "group")]
@@ -1556,6 +1623,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // The one record walk of every face hands each record here, a link's and a group's member's
     // alike: noted against the group as an event is, then handed by its kind.
     fn record(&mut self, record: InPlaceRecord<'_, '_>) {
+        // No callback but its own row's runs while a run's call is held.
+        #[cfg(wz_push_runs)]
+        self.run.end();
         #[cfg(feature = "group")]
         if let Some(group) = &self.group {
             group.notes.note(&IterationEvent::InPlace(record));
@@ -1671,6 +1741,57 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn end_records(&mut self) {
         #[cfg(all(test, feature = "std", feature = "queryable"))]
         self.end_push_run(false);
+        #[cfg(wz_push_runs)]
+        {
+            self.run.end();
+            self.kept_left = super::repeats::KEPT_A_FRAME;
+        }
+    }
+
+    #[cfg(wz_push_runs)]
+    fn take_repeats(
+        &mut self,
+        rest: &[u8],
+        reliable: bool,
+        priority: wz_session_core::qos::Priority,
+        may_stop: bool,
+    ) -> usize {
+        let mut read = 0usize;
+        if !self.reads_repeats() {
+            return read;
+        }
+        while let Some(after) = rest.get(read..) {
+            let handed = self.engine.hand_repeat(
+                self.records.repeats,
+                &mut self.run,
+                after,
+                reliable,
+                priority,
+            );
+            let Some(len) = handed else {
+                break;
+            };
+            #[cfg(all(test, feature = "std", feature = "queryable"))]
+            {
+                *self.records.after_pushes = true;
+            }
+            read = read.saturating_add(len);
+            if may_stop && !self.takes_another() {
+                break;
+            }
+        }
+        read
+    }
+
+    #[cfg(wz_push_runs)]
+    fn asks_repeats(&self) -> bool {
+        self.kept_left != 0 && self.reads_repeats()
+    }
+
+    #[cfg(wz_push_runs)]
+    fn read_alone(&mut self, wire: &[u8]) {
+        self.kept_left = self.kept_left.saturating_sub(1);
+        self.records.repeats.keep(wire);
     }
 
     /// A run of a link's units ends once a callback closed the session. One that left the link

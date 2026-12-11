@@ -165,6 +165,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
     println!("cargo:rustc-check-cfg=cfg(wz_owners)");
     println!("cargo:rustc-check-cfg=cfg(wz_pushes_apart)");
+    println!("cargo:rustc-check-cfg=cfg(wz_push_runs)");
     println!("cargo:rustc-check-cfg=cfg(wz_on_use)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_spans)");
     println!("cargo:rustc-check-cfg=cfg(wz_owed_let_go)");
@@ -270,6 +271,13 @@ fn main() {
         } else {
             println!("cargo:rustc-cfg=wz_one_send_place");
         }
+    }
+    // The Pushes of one publisher on one link are handed as a run, known by their bytes
+    // (`src/engine/repeats.rs`), where a read task beside the program's calls reads a host's faces.
+    // A read team hands a Push with nothing of the session held instead, and a build whose faces
+    // join a second link keeps none, its peer naming keys over a link another read reads.
+    if threads && face_places && !face_joins && !set("CARGO_FEATURE_READ_TEAM") {
+        println!("cargo:rustc-cfg=wz_push_runs");
     }
     // A bare put sent as the take of its plan prepared it, with nothing of the session taken but
     // the place it is sent under: each face's own, or the session's send lock, which a thread

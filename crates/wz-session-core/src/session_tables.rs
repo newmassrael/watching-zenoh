@@ -4947,6 +4947,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.published.gated(!self.key_gate.is_closed());
     }
 
+    /// Whether the key gate admits a peer's message without asking anything of it, as what
+    /// [`Self::publish_rows_to`] told is told.
+    pub const fn key_gate_open(&self) -> bool {
+        !self.key_gate.is_closed()
+    }
+
     /// How many messages from a peer the key gate dropped, by reason: all zero for an open gate.
     pub const fn key_gate_refused(&self) -> crate::key_gate::Refused {
         self.key_gate.refused()

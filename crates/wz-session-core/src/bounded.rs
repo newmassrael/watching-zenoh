@@ -1885,6 +1885,16 @@ impl<T, const N: usize> PinnedCalls<T, N> {
         self.len() == 0
     }
 
+    /// The call it holds, where it holds one alone.
+    pub fn only(&self) -> Option<&T> {
+        if self.len() != 1 {
+            return None;
+        }
+        // SAFETY: the rows from `taken` to `put` were written by `put` and not taken since, as
+        // `Self::take` reads them, and `taken` is one of them, `put` being one past it.
+        Some(unsafe { &*self.rows.as_ptr().cast::<T>().add(self.taken) })
+    }
+
     /// Take the first call put and not yet taken, in the order the pin put them. Once every call
     /// is taken, `None`, and the storage is empty again for the next pin.
     pub fn take(&mut self) -> Option<T> {

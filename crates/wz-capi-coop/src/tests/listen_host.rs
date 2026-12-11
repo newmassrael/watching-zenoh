@@ -2340,6 +2340,60 @@ fn puts_from_two_links_are_each_heard_once_apart_from_the_lock_while_subscribers
     }
 }
 
+/// A peer that comes once another went, in the face it leaves free, has its Pushes read by its own
+/// declarations: the id the first declared for one key names another of its own, and a Push whose
+/// bytes the first's began with is on that one. The CONTROL is that the first's Pushes were known
+/// by their bytes. Turned red by a link's read that keeps what the link before it was handed
+/// (`PushRepeats::forget` at the link's events).
+#[cfg(wz_push_runs)]
+#[test]
+fn a_new_links_pushes_are_read_by_its_own_declarations() {
+    let (listener, endpoint) = listening_to_own(|config| {
+        config.max_faces = 1;
+        config.lease_ms = 60_000;
+    });
+    let heard = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let into = heard.clone();
+    listener
+        .declare_entity_on_wire(
+            "demo/quiet/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock().unwrap().push(sample.keyexpr.to_owned());
+                }),
+            ),
+        )
+        .expect("the listener declares the subscriber");
+    let mut ids = Vec::new();
+    for (peers, key) in (1usize..).zip(["demo/quiet/a", "demo/quiet/b"]) {
+        let peer = client(&endpoint, 0xc0 + peers as u8);
+        until_known_on(&peer, key);
+        let hold = wz_capi_port::SessionApi::acquire_keyexpr(&*peer, key)
+            .expect("a session with ids left declares");
+        ids.push(hold.mapping_id());
+        let wire = WireKey::aliased(hold.mapping_id(), None).at_row(hold.row());
+        for _ in 0..4 {
+            peer.publish_on_wire_all(key, &wire, b"q", &remote())
+                .expect("a put the link carries");
+        }
+        until("the peer's puts", || {
+            heard.lock().unwrap().len() >= peers * 4
+        });
+        drop(peer);
+    }
+    assert_eq!(ids[0], ids[1], "CONTROL: both name their keys by one id");
+    assert!(
+        listener.takes.repeats.load(Ordering::SeqCst) >= 3,
+        "CONTROL: the first's were known by their bytes"
+    );
+    let heard = heard.lock().unwrap();
+    assert_eq!(heard[..4], ["demo/quiet/a"; 4]);
+    assert_eq!(heard[4..], ["demo/quiet/b"; 4]);
+}
+
 /// With `read-team` the read task is threads that read the faces at once, so the callbacks of two
 /// peers run at once with no read of the program's: each put's callback waits for the other's to
 /// begin, and the two puts are sent back to back. Where the team's threads own the faces
