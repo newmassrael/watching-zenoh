@@ -6612,6 +6612,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// A matching listener declared on the write filter `filter`, the first the one table of
     /// entities holds; none for a filter whose row counts none, or that the tables do not hold.
+    // Out of line: the unwatch of a filter asks it on each of its ways, and each inlined carried
+    // the walk of the listeners of its own.
+    #[inline(never)]
     pub fn listener_on(&self, filter: WriteFilterHandle) -> Option<MatchingListenerHandle> {
         if self.kept_write_filter(filter)?.listeners == 0 {
             return None;

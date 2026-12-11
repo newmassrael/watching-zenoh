@@ -24260,6 +24260,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::has_transport`].
+    // Out of line: a write with no link and the batch doors each ask it, and each inlined carried
+    // the read of the session's core and of its faces of its own.
+    #[inline(never)]
     pub fn has_transport(&self) -> bool {
         // A session that joined a group holds it, in its row, from its join to the close, so it
         // holds a transport for as long as it is open, read with no take of its lock: the batch

@@ -4198,6 +4198,9 @@ fn closed_whole_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
 /// Drop the pump of the row `read`, when one is written, and what its steps are handed, the link
 /// retired first. The row's words are left as they stand: what holds the slot as the row goes has
 /// no wait to end.
+// Out of line: an engine's drop and a link's drop each let go of a row's pump, and each inlined
+// carried the retire and the records' drop of its own.
+#[inline(never)]
 fn drop_receive<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     read: &mut RowRead<L, C, Abi>,
 ) {

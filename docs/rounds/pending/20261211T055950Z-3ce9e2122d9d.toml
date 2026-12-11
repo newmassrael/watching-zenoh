@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Bodies the C client repeated are one: the config walk, config values, group endpoints, the frame protection and the profile refusals.
+'''
+changes = '''
+- refactor(capi-pico): walk a config key's values by one body.
+- refactor(capi-pico): write a config value by one body.
+- refactor(capi-pico): judge a group endpoint by one body.
+- refactor(session-core): hold two twice-inlined bodies out of line.
+- refactor(capi-coop): hold a row's pump drop and a transport ask apart.
+- refactor(app-frame): Protect every sender's frame through one body.
+- refactor(app-schema): Say each repeated profile refusal in one body.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''

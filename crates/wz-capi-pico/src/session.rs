@@ -96,6 +96,9 @@ use wz_session_core::WhatAmI;
 /// Read as bytes, through the locator grammar's byte readers: every separator and prefix is
 /// ASCII, which no other character's UTF-8 encoding holds, so a byte search finds the places a
 /// character search would, and the library carries no character searcher.
+// Out of line: an open asks it of the listen locator and of each connect locator, and each
+// question inlined carried the reading of the config span of its own.
+#[inline(never)]
 pub(crate) fn is_group_endpoint(endpoint: &str) -> bool {
     #[cfg(all(feature = "raweth-transport", target_os = "linux"))]
     if endpoint.starts_with("reth/") {

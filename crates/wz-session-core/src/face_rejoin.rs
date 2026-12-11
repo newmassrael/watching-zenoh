@@ -110,6 +110,9 @@ impl<C> RejoinBuf<C> {
     }
 
     /// Give the buffer back, with what it held.
+    // Out of line: every way a fragment's chain ends gives its buffer back, and each inlined
+    // carried the release of the chain of its own.
+    #[inline(never)]
     fn clear<const SLOTS: usize, const CAP: usize, S>(&mut self, staging: &mut S)
     where
         S: ChainStaging<SLOTS, CAP, Chain = C>,
