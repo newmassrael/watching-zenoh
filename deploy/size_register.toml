@@ -914,6 +914,84 @@ after = ["S1R-2"]
 deletes = ["LinkIo", "StateLook", "link_life::look"]
 
 [[step]]
+id = "S1R-4"
+title = "one walk of the faces per turn, each place reached once"
+design = "docs/size/steps/s1-link-life-owner.md"
+section = "8.9"
+status = "not-started"
+families = ["read-turn", "peers"]
+cases = ["*"]
+owner = "s1life-1212"
+estimate = [1500, 3000]
+after = ["S1R-3"]
+deletes = ["open_links", "turn_rows", "session_turn", "end_pass", "face_pass"]
+
+[[step]]
+id = "S1R-5"
+title = "one wait read off the one due word and the faces' sockets"
+design = "docs/size/steps/s1-link-life-owner.md"
+section = "8.9"
+status = "not-started"
+families = ["read-turn"]
+cases = ["*"]
+owner = "s1life-1212"
+estimate = [800, 1500]
+after = ["S1R-4"]
+deletes = ["idle_wait", "put_back", "put_wait", "link_wait", "pump_wait", "end_wait"]
+
+[[step]]
+id = "S1R-6"
+title = "a port is a place of the face table whose life listens"
+design = "docs/size/steps/s1-link-life-owner.md"
+section = "8.9"
+status = "not-started"
+families = ["peers"]
+cases = ["*"]
+owner = "s1life-1212"
+estimate = [1000, 2000]
+after = ["S1R-3"]
+deletes = ["PortRow", "keep_listener", "accept_at", "ports_again_us", "port_due_again", "port_pace", "listen_again_at", "open_ports", "listen_retrying", "listen_again", "listen_again_pace", "port_refused_at", "listen_row"]
+
+[[step]]
+id = "S1R-7"
+title = "the faces dialled beside the dial role's are rows of one walk"
+design = "docs/size/steps/s1-link-life-owner.md"
+section = "8.9"
+status = "not-started"
+families = ["peers"]
+cases = ["*"]
+owner = "s1life-1212"
+estimate = [600, 1200]
+after = ["S1R-3"]
+deletes = ["dial_added", "dial_besides", "besides_pending", "note_besides_up", "besides_short", "besides_due"]
+
+[[step]]
+id = "S1R-8"
+title = "the session's end is the life's Close to each face"
+design = "docs/size/steps/s1-link-life-owner.md"
+section = "8.9"
+status = "not-started"
+families = ["peers"]
+cases = ["*"]
+owner = "s1life-1212"
+estimate = [400, 800]
+after = ["S1R-3"]
+deletes = ["end_faces", "keep_dial_only", "close_turn", "let_go_of_rows", "read_ends", "let_go_link"]
+
+[[step]]
+id = "S1R-9"
+title = "a link's dues one word per row, read by the life"
+design = "docs/size/steps/s1-link-life-owner.md"
+section = "8.9"
+status = "not-started"
+families = ["lease"]
+cases = ["*"]
+owner = "s1life-1212"
+estimate = [300, 600]
+after = ["S1R-3"]
+deletes = ["check_link_deadlines", "fire_due", "next_due_ms", "wake_budget_ms"]
+
+[[step]]
 id = "S2-0"
 title = "the told bits and write_owed for the send lock's build"
 design = "docs/size/steps/s2-s3-declare-and-put.md"

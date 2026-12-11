@@ -316,22 +316,12 @@ adaptor's reach per effect.
 
 ### 8.5 Target bytes
 
-The brief gave S1 the whole jobs' gap, 53,659 against 22,200, about 27,000 structural. Section 2.3
-read that gap by part: the receive and the send (S3's and the read's) are 18,858 of it; the life's
-own gap was +15,604 in the peer case, of which the lookup's 2,106 is placement, the drain of a
-session's links side by side about 1,400 and the second link's judgement and rejoin about 1,100
-are capabilities, and the machine of a cooperative life (8.2) is the engine's model. What one
-driver removes is what is written twice, 8.4:
-
-| case | estimate (bytes removed) | judged by |
-|---|---:|---|
-| `pico-api-coop-nostd` | 300 to 950 | the lane's size verdict at its tip, and `size_ledger_gate --explain` |
-| `pico-peer-coop` | 300 to 950 | as above |
-| `pico-client-coop-nostd` | 150 to 500 (no node reading, no taken faces) | as above |
-
-At the tip, each of nostd, api and pdef at or below the base, and the `session`, `tasks` and
-`unicast` jobs at or below their ceilings. A step that does not shrink at the tip is reverted
-there, not kept for its shape.
+The target is zenoh-pico's same job plus what wz does that zenoh-pico does not, each with its
+ground (8.8): 20,821 B in the peer case against 30,637 today, so 9,816 B of structure to take back.
+S1R-1 to S1R-3 take back what is written twice (300 to 950 B); S1R-4 to S1R-9 (8.9) take back the
+rest by part. At the tip, each of nostd, api and pdef at or below the base, and the `session`,
+`tasks` and `unicast` jobs at or below their ceilings. A step that does not shrink at its tip is
+reverted there, not kept for its shape.
 
 ### 8.6 Tests
 
@@ -350,6 +340,71 @@ tests), wz-capi-coop `one_face`, `redial_wait`, `dial_in_flight`, `node_dial`,
 
 ### 8.7 What this lane does not do
 
-The wait set and the read task's turn (B1, D1, irb), the session's end and its drain (a
-capability, section 6), the lookup's place (B1b2), the handshake's sieve and the rejoin of a
-face's links (features with cells of their own: `docs/size/steps/handshake-sieve.md`).
+The session's drain of the closes owed (a write the engine's sockets owe, which zenoh-pico's
+blocking send of each Close does inline), the lookup's place (B1b2), the handshake's sieve and the
+rejoin of a face's links (features with cells of their own: `docs/size/steps/handshake-sieve.md`).
+
+### 8.8 The life's bytes by body: capability or structure
+
+Read from the peer case's explain frames of 2026-12-11 (`pico-peer-coop`, the landing tree's
+`frames-pico-peer-coop.json.gz`), each byte to the innermost frame outside the language's
+library, so an inlined copy is counted where its source is. The files are section 1's; a body of
+them that receives, sends or encodes (`face_rejoin::fragment`, `handshake_encode`, the read's
+`live_on_link`, `note_owing`, `on_record`, the send place's `write`, 4208 B in all) is the
+read's and S3's, not the life's. zenoh-pico's bytes are its bodies' in the same case's explain
+report; its handshake's protocol steps (`_z_unicast_handshake_open` 887, `_z_unicast_handshake_listen`
+655) are left out as wz's establishment in the core is.
+
+| part | label | wz bodies | wz | zenoh-pico bodies | pico | gap |
+|---|---|---|---:|---|---:|---:|
+| the life's machine and its dues | structure | `link_life::input` 345, `link_life::carry` 308, `unicast_link_sm::sce_select` 264, `transport_timers::check_link_deadlines` 247, `link_life::walk` 225, `session_drive::init_in` 223, `link_life::next_wait_us` 216, `link_life::phase` 199, `engine::sleep_us` 197, `link_life::{closure#0}` 181, `link_life::wake_at` 174, `session_drive::{closure#0}` 173, `link_life::look` 163, `link_life::dialing` 157, `due_word::rearm` 131, `link_life::drive` 125, `session_drive::open_step` 123, `engine::now_us` 114, `session_drive::due_ms` 109, `link_life::left` 100, `link_life::after` 99, `session_drive::wake_budget_ms` 98, `engine::rest_dial` 96, `link_life::us` 94; 65 more, 1911 | 6072 | `_z_open_connect_locator` 1,418, `_z_client_reopen_task_fn` 951, `_z_client_reopen_task_drop` 55, `_zp_add_peers_task_fn` 466, `_z_add_peers` 380, `_z_add_peers_impl` 286, the pending peers' five bodies 772, `_z_transport_open_error_is_retryable` 28, `_zp_unicast_lease_task_fn` 521, `_zp_unicast_keep_alive_task_fn` 477, `_zp_unicast_send_keep_alive` 93, `_zp_unicast_peer_is_expired` 12 | 5,459 | +613 |
+| the dial and the endpoints | structure | `faces_added::dial_added` 357, `open_source::write_into` 347, `faces_added::dial_besides` 311, `direct::take_dial_answer` 273, `open_source::write_text` 154, `faces::put_dial` 140, `open_source::and>` 128, `direct::dial_endpoint` 125, `direct::give_up_dial` 119, `faces::answer_face_dial` 117, `faces::take_endpoint` 113, `engine::dial_refusal` 110, `faces_added::{closure#0}` 108, `faces::relink` 105, `engine::has_router_peer` 88, `engine::open_links_until` 74, `faces_added::besides_pending` 73, `faces::end_in` 72, `faces_added::eq` 70, `faces::into_named` 61, `direct::dial_row` 61, `open_source::is_udp` 59, `open_source::texts` 58, `faces_added::note_besides_up` 56; 21 more, 538 | 3717 | `_z_open` 744, `_z_open_locators` 447, `_z_open_locators_client` 180, `_z_open_locators_peer` 462, `_z_session_has_router_peer` 128 | 1,961 | +1756 |
+| the lookup | placement | `look_up::begin` 296, `direct::step_look` 230, `direct::begin_look` 198, `look_up::rows` 152, `look_up::{closure#1}` 94, `direct::tell_found` 75, `engine::look_ask` 70, `look_up::step` 68, `look_up::placed` 53, `engine::looks_up` 53; 13 more, 206 | 1495 | zenoh-pico's scout, in its `scouting` job (2.2) | 0 | +1495 |
+| accept and the ports | structure, 731 capability | `faces::keep_listener` 471, `engine::open_ports` 410, `direct::accept_links` 258, `faces::accept_at` 256, `state::listen_row` 249, `engine::listen_retrying` 245, `faces::ports_again_us` 232, `direct::take_link` 223, `faces_added::handshakes_full` 166, `engine::port_refused_at` 125, `faces_added::take_face` 124, `faces_added::faces_full` 115, `engine::listen_again` 112, `faces::listen_again_at` 110, `faces::ports_to_ask` 86, `faces::again_us` 81, `faces::port_due_again` 77, `faces::ports_listening` 75, `direct::open_besides` 73, `engine::listen_again_pace` 62, `faces::port_pace` 57, `faces::advance_face_id` 56, `faces::port_row` 54, `faces::port_listens` 50; 10 more, 312 | 4079 | `_zp_unicast_accept_task_fn` 552, `_z_open_bind_listener` 488 | 1,040 | +3039 |
+| a link made into a session | structure | `direct::place_link_session` 360, `state::place_wire` 266, `direct::begin_handshake` 232, `engine::link_params` 220, `faces::fill_held` 168, `direct::init_at` 161, `faces::init_at` 156, `engine::bring_up_with` 113, `engine::session_zid` 109, `engine::wire_zid` 108, `engine::made_wire` 76, `state::holds_transport` 58, `state::build_wire` 45, `faces::vacant` 45, `direct::bring_up` 35, `faces::write_holding` 24; 10 more, 125 | 2301 | `_z_new_transport` 917, `_z_new_peer` 311, `_z_unicast_transport_create` 469, `_z_unicast_open_peer` 156, `_z_unicast_open_client` 17, `_zp_start_transport_tasks` 227, `_z_transport_peer_unicast_add` 326 | 2,423 | -122 |
+| a second link to a node | capability | `faces::write_node` 113, `direct::wake_standing_by` 75, `faces::tie_links_by` 44, `faces::tell_node` 21, `faces::held` 20, `faces::node` 18, `faces::has_node` 14, `faces::held_mut` 9 | 314 | none | 0 | +314 |
+| a link lost, the session's end | structure | `faces::drain_closes` 405, `faces::end_faces` 336, `engine::let_go_of_rows` 175, `direct::read_ends` 121, `engine::close` 113, `faces::clear` 68, `faces::close_turn` 67, `engine::is_closed` 67, `direct::let_go_link` 65, `direct::drop_link` 56, `direct::over` 53, `direct::drop` 52, `direct::let_go` 48, `direct::drop_recorded_link` 45, `direct::drop_receive` 43, `direct::finished` 40; 13 more, 197 | 1951 | `_zp_unicast_failed_result` 261, `_z_unicast_send_close` 112, `_z_unicast_transport_close` 15, `_z_unicast_transport_clear` 48, `_z_transport_clear` 71, `_z_transport_free` 51, `_z_transport_close` 15, `_z_send_close` 60, `_z_transport_peer_unicast_clear` 69 | 702 | +1249 |
+| the turn, the wait and the reach of a face | structure | `wait::idle_wait` 902, `direct::open_links` 689, `direct::look` 573, `engine::dues` 452, `direct::{closure#0}` 352, `faces::get` 287, `direct::turn_rows` 262, `direct::session_turn` 252, `direct::walk` 248, `faces::placed` 230, `faces::of` 229, `faces::place` 219, `faces::face_and_row_mut` 219, `faces::place_mut` 204, `faces::on` 204, `faces::moved` 196, `direct::link_wait` 191, `engine::engine_of` 188, `wait::seen` 179, `face_table::at` 172, `faces::face_mut` 165, `direct::at` 160, `face_table::keep` 146, `wait::wait` 136, `face_table::take` 133, `faces::{closure#0}` 125, `faces::carry_out` 121, `faces::face` 114, `direct::row_turn` 107, `face_table::held_places` 106; 82 more, 3147 | 10708 | `_zp_unicast_read_task_fn` 1,469, `_zp_unicast_read` 285, `_z_unicast_client_read` 264, the wait iterator's four bodies 124, the executor (`_z_executor_spin` 1,329, `_z_executor_null` 1,170, `_z_executor_get_next_fut` 797, `_z_executor_spawn` 556, and four more 702) 4,554 | 6,696 | +4012 |
+| total | | | 30637 | | 18,281 | +12356 |
+
+The grounds of what is not structure:
+
+- The lookup is zenoh-pico's scout, counted in its `scouting` job (2.2): placement, 1495 B.
+- A second link to a node a face holds is judged, kept or refused, by the rule zenoh's transport
+  manager keeps (`io/zenoh-transport/src/unicast/manager.rs` @
+  `self.init_existing_transport_unicast(`). zenoh-pico adds every peer its accept or its dial
+  reaches with no look for the node (`src/transport/peer.c` @
+  `ztu->_peers = _z_transport_peer_unicast_slist_push_empty(ztu->_peers);`): capability, 314 B.
+- A port listened on again after the open, at its own pace (`listen_again`, `listen_again_at`, `listen_again_pace`, `ports_again_us`, `again_us`, `port_due_again`, `port_pace`): zenoh-pico listens
+  on one locator (`src/net/session.c` @ `_Z_ERROR("Multiple listen locators are not supported in zenoh-pico");`)
+  and retries it only inside the open (`src/net/session.c` @
+  `if (!_z_backoff_sleep(&now, timeout_ms, &sleep_ms)) {`): capability, 731 B. The rest of the
+  ports' bodies are the same job as zenoh-pico's accept task and bind, in a larger shape.
+- The life's machine (`UnicastLink`, its SCE machine and the dues) is not exempt: zenoh-pico's
+  same job is the open's retry over its locators, the reopen task, the add-peers task over the
+  pending peers and the lease and keep-alive tasks, 5,459 B; wz's is 6072, +613.
+- A cooperative engine's turn is not exempt: zenoh-pico's read task and the executor that steps
+  it are 6,696 B; wz's turn, wait and reach 10708, +4012.
+
+So capability and placement are 2540 B, and the target 18,281 + 2540 = 20821 B.
+
+### 8.9 Steps to the target
+
+Each step builds the new body and deletes the old in the lane's branch; the estimates are peer bytes
+removed, before measurement.
+
+| step | the structure | deletes | part | estimate |
+|---|---|---|---|---:|
+| S1R-1 to S1R-3 | 8.4 | 8.4 | dial, turn | 300 to 950 |
+| S1R-4 | one walk of the faces per turn: each held place is reached once, its life looked at and its read pumped in the one pass, as zenoh-pico's read task loops over its peers, and the place lent down rather than reached again by number | `LinkTurn::open_links`, `turn_rows`, `session_turn`, `walk`, `end_pass`, `face_pass`; the re-reaches `FacePlaces::place`, `place_mut`, `face`, `face_mut`, `LinkSupervisor::of`, `moved` in the look's path | turn | 1,500 to 3,000 |
+| S1R-5 | one wait: the wait set and its bound read off the one due word (S1-4) and the faces' sockets, as zenoh-pico's wait iterator walks its peers' sockets | `LinkSupervisor::idle_wait` and its `seen`, `wait`, `put_back`, `put_wait`, `reserved`; the engine's `link_wait`, `pump_wait`, `end_wait`, `Timing::idle_wait`, `dues` | turn | 800 to 1,500 |
+| S1R-6 | a port is a place of the face table whose life listens: its pace the life's `RetryPace`, a connection it takes its input, so a port's again and a dial's again are one body | `PortRow`, `keep_listener`, `accept_at`, `ports_again_us`, `again_us`, `port_due_again`, `port_pace`, `listen_again_at`; the engine's `open_ports`, `listen_retrying`, `listen_again`, `listen_again_pace`, `port_refused_at`; `TransportState::listen_row` | accept | 1,000 to 2,000 |
+| S1R-7 | the faces dialled beside the dial role's are rows of the one walk, as zenoh-pico's pending peers are one list its add-peers task walks; the endpoints' texts read once into the walk's rows | `faces_added::dial_added`, `dial_besides`, `besides_pending`, `note_besides_up`, `besides_short`, `besides_due`; `open_source::write_into`, `write_text` | dial | 600 to 1,200 |
+| S1R-8 | the session's end is the life's `Close` to each face, carried by `carry` as any other input, and a link lost one body where the life and the read's end meet, as `_zp_unicast_failed_result` is | `LinkSupervisor::end_faces`, `keep_dial_only`, `close_turn`; the engine's `let_go_of_rows`, `read_ends`, `drop_recorded_link`, `let_go_link` | end | 400 to 800 |
+| S1R-9 | the dues of a link (lease, keep-alive, the life's deadlines) one word per row, read by the life | `TransportTimers::check_link_deadlines`, `fire_due`, `next_due_ms`, `earlier`; `session_drive::due_ms`, `wake_budget_ms`, `wait_ms` | machine | 300 to 600 |
+| sum | | | | 4,900 to 10,050 |
+
+S1R-4 and S1R-5 meet the read turn's lane (`docs/size/steps/b1-read-turn.md`) and the group
+lane's turn (lane `group1-1212`, which keeps `row_turn`'s kind branch): each
+is written after S1R-1 to S1R-3 land and the group lane says where its rows end. The rest are clear
+of both.
