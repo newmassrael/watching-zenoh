@@ -325,8 +325,8 @@ struct Transfer {
     number: u64,
     /// The whole's length, once told.
     total: Option<u64>,
-    /// The whole being joined, as far as its length is known; empty once completed (the message went out on
-    /// the completing piece).
+    /// The whole being joined, as far as its length is known; empty once
+    /// completed (the message went out on the completing piece).
     buffer: Vec<u8>,
     /// The ranges received, sorted and disjoint.
     have: Vec<(u64, u64)>,
@@ -574,12 +574,7 @@ impl SegmentLedger {
                 }
                 // A new transfer: the stream's previous one ends here.
                 if current.is_some() {
-                    if let Some(previous) = self.streams.remove(&stream) {
-                        self.held -= previous.buffer.len();
-                        if !previous.completed {
-                            taken.ended.push(previous.ended(Ending::Superseded));
-                        }
-                    }
+                    taken.ended.extend(self.let_go(&stream, Ending::Superseded));
                 }
                 need
             }
@@ -637,14 +632,17 @@ impl SegmentLedger {
             .collect();
         let mut ended = Vec::new();
         for key in gone {
-            if let Some(transfer) = self.streams.remove(&key) {
-                self.held -= transfer.buffer.len();
-                if !transfer.completed {
-                    ended.push(transfer.ended(Ending::Closed));
-                }
-            }
+            ended.extend(self.let_go(&key, Ending::Closed));
         }
         ended
+    }
+
+    /// Let go of `stream`, and answer the transfer it was joining, ended by
+    /// `ending`; a completed one leaves without a word.
+    pub fn let_go(&mut self, stream: &StreamKey, ending: Ending) -> Option<Ended> {
+        let gone = self.streams.remove(stream)?;
+        self.held -= gone.buffer.len();
+        (!gone.completed).then(|| gone.ended(ending))
     }
 
     /// How many streams the ledger keeps, open or completed.
@@ -653,8 +651,8 @@ impl SegmentLedger {
     }
 
     /// End the least recently fed open transfers, and never the one being fed
-    /// now, until `need` more bytes fit under the bound. A transfer larger than the bound by itself is still
-    /// joined once every other has been ended: the profile's `total_max`
+    /// now, until `need` more bytes fit under the bound. A transfer larger than
+    /// the bound by itself is still joined once every other has been ended: the profile's `total_max`
     /// admitted it, and refusing it would make a large message unjoinable on a
     /// reader with a small bound rather than merely alone.
     fn make_room(&mut self, need: usize, ended: &mut Vec<Ended>) {
@@ -668,11 +666,8 @@ impl SegmentLedger {
             let Some(oldest) = oldest else {
                 return;
             };
-            if let Some(gone) = self.streams.remove(&oldest) {
-                self.held -= gone.buffer.len();
-                self.evicted += 1;
-                ended.push(gone.ended(Ending::Evicted));
-            }
+            self.evicted += 1;
+            ended.extend(self.let_go(&oldest, Ending::Evicted));
         }
     }
 }

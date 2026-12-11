@@ -180,6 +180,11 @@ mod reply_segment_tests;
 // How an application moves a message larger than a sample over several keys,
 // described as data: the description and its messages are `wz-app-frame`'s.
 pub use wz_app_frame::transfer_protocol;
+pub mod transfer_ledger;
+#[cfg(test)]
+mod transfer_ledger_tests;
+#[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
+mod transfer_row_tests;
 #[cfg(test)]
 mod transfer_rule_tests;
 pub use wz_app_frame::segment_sender;

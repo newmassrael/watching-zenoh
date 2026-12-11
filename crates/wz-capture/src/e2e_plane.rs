@@ -54,6 +54,15 @@
 //! are judged and its counter and timeout are not (they read `unjudged`, the
 //! block's `unjudged_reason` `reply`), and no slot moves for it. A query's
 //! `ResponseFinal` lets go of its reply streams (`E2eJudging::close`).
+//!
+//! # A message of a transfer, read the same way
+//!
+//! A sample under a key bound to a channel of a transfer protocol is read by
+//! the transfers met before it ([`crate::transfer_ledger`]), here because it is
+//! the same kind of fact: one of capture order, judged once and read by every
+//! document. A piece of a transfer is no frame. The one that completes its
+//! message hands that message to the judge, under the key the message is read
+//! under, at the piece's instant.
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -67,9 +76,12 @@ use crate::e2e_slots::{
     read_unjudged, Outcome, Reception, SlotLedger, Unjudged, UNREADABLE_PAYLOAD,
 };
 use crate::e2e_words::E2eWords;
-use crate::payload::formats::{first_covering, first_segment_covering, SegmentKey};
+use crate::payload::formats::{
+    first_covering, first_segment_covering, SegmentKey, TransferBinding,
+};
 use crate::segment_chain::{Carrier, KeyRef, SegmentLedger};
 use crate::segment_profile::SegmentProfile;
+use crate::transfer_ledger::{self, TransferLedger, TransferMessage};
 
 /// What judging a sample end to end needs of a declaration text, owned: see
 /// the module's note. Made by
@@ -81,14 +93,27 @@ pub(crate) struct JudgingRules {
     rules: Vec<(String, Option<Profile>)>,
     /// The segment rules' patterns and profiles, in the order declared.
     segments: Vec<(String, SegmentProfile)>,
+    /// The transfer rules' patterns and channels, in the order declared.
+    transfers: Vec<(String, TransferBinding)>,
 }
 
 impl JudgingRules {
     pub(crate) fn new(
         rules: Vec<(String, Option<Profile>)>,
         segments: Vec<(String, SegmentProfile)>,
+        transfers: Vec<(String, TransferBinding)>,
     ) -> Self {
-        Self { rules, segments }
+        Self {
+            rules,
+            segments,
+            transfers,
+        }
+    }
+
+    /// The channel of the transfer rule that covers `keyexpr`.
+    fn transfer_for(&self, keyexpr: &str) -> Option<&TransferBinding> {
+        let at = first_covering(self.transfers.iter().map(|(p, _)| p.as_str()), keyexpr)?;
+        Some(&self.transfers[at].1)
     }
 
     /// The profile of the rule `keyexpr` falls to, or `None` when that rule is
@@ -154,6 +179,9 @@ pub(crate) struct Judged {
     /// rule, a piece that completed nothing, a key that did not resolve).
     #[cfg(feature = "dissect")]
     pub(crate) outcome: Option<Outcome>,
+    /// What it is of a transfer, for a sample on a channel of one.
+    #[cfg(feature = "dissect")]
+    pub(crate) transfer: Option<Arc<TransferMessage>>,
 }
 
 impl Judged {
@@ -162,6 +190,8 @@ impl Judged {
         words: Some(E2eWords::NONE),
         #[cfg(feature = "dissect")]
         outcome: None,
+        #[cfg(feature = "dissect")]
+        transfer: None,
     };
 
     /// A sample whose key did not resolve, so no rule can be said to cover it.
@@ -169,6 +199,8 @@ impl Judged {
         words: None,
         #[cfg(feature = "dissect")]
         outcome: None,
+        #[cfg(feature = "dissect")]
+        transfer: None,
     };
 
     /// A frame the judge read, and its outcome, which only the field document reads.
@@ -177,14 +209,30 @@ impl Judged {
             words: Some(E2eWords::of(&outcome)),
             #[cfg(feature = "dissect")]
             outcome: Some(outcome),
+            #[cfg(feature = "dissect")]
+            transfer: None,
         }
+    }
+
+    /// Bytes it owns on the heap, allocated.
+    #[cfg(feature = "dissect")]
+    fn heap_bytes(&self) -> usize {
+        use wz_session_core::heap_account::vec_bytes;
+        let transfer = self.transfer.as_ref().map_or(0, |message| {
+            core::mem::size_of::<TransferMessage>()
+                + vec_bytes(&message.roles)
+                + vec_bytes(&message.taken.missing)
+                + vec_bytes(&message.taken.ended)
+                + message.whole.as_ref().map_or(0, |whole| whole.bytes.len())
+        });
+        transfer + self.outcome_heap_bytes()
     }
 
     /// Bytes the outcome owns on the heap, allocated: the opened frame's box,
     /// its header fields and its slot. The names of a slot's message fields are
     /// the profile's and are not counted, so this is a lower bound.
     #[cfg(feature = "dissect")]
-    fn heap_bytes(&self) -> usize {
+    fn outcome_heap_bytes(&self) -> usize {
         use crate::e2e_slots::SlotSender;
         use wz_session_core::heap_account::vec_bytes;
         let Some(Outcome::Opened(opened)) = &self.outcome else {
@@ -326,6 +374,7 @@ pub(crate) struct E2eJudging {
     rules: JudgingRules,
     frames: SlotLedger,
     pieces: SegmentLedger,
+    transfers: TransferLedger,
     kept: E2eTable,
 }
 
@@ -337,6 +386,7 @@ impl E2eJudging {
             rules,
             frames: SlotLedger::new(),
             pieces: SegmentLedger::new(),
+            transfers: TransferLedger::new(),
             kept: Arc::new(E2eJudgements {
                 judges_frames,
                 kept: SortedChunks::new(),
@@ -380,12 +430,22 @@ impl E2eJudging {
     /// reads of it; `None` where whether a rule covers it cannot be decided
     /// (its key did not resolve).
     pub(crate) fn judge(&mut self, sample: Sample<'_>) -> Option<E2eWords> {
-        if !self.rules.judges_frames() {
+        let frames = self.rules.judges_frames();
+        if !frames && self.rules.transfers.is_empty() {
             return Some(E2eWords::NONE);
         }
         let judged = self.judged(&sample);
-        let words = judged.words;
-        Arc::make_mut(&mut self.kept).keep(&sample, judged);
+        // With no profile rule, no sample is a frame, whatever its key.
+        let words = if frames {
+            judged.words
+        } else {
+            Some(E2eWords::NONE)
+        };
+        #[cfg(feature = "dissect")]
+        let frames = frames || judged.transfer.is_some();
+        if frames {
+            Arc::make_mut(&mut self.kept).keep(&sample, judged);
+        }
         words
     }
 
@@ -397,8 +457,40 @@ impl E2eJudging {
         let Some(keyexpr) = sample.keyexpr else {
             return Judged::UNDECIDED;
         };
-        let payload = (!sample.elsewhere).then_some(sample.payload);
-        self.frame(keyexpr, payload, sample)
+        let Some(message) = self.transfer(keyexpr, sample) else {
+            let payload = (!sample.elsewhere).then_some(sample.payload);
+            return self.frame(keyexpr, payload, sample);
+        };
+        let whole = message.whole.as_ref();
+        let judged = match whole.and_then(|whole| Some((whole.key.as_ref().ok()?, &whole.bytes))) {
+            Some((key, bytes)) => self.frame(key, Some(bytes), sample),
+            None if message.is_piece() => Judged::NONE,
+            None => self.frame(keyexpr, Some(sample.payload), sample),
+        };
+        #[cfg(feature = "dissect")]
+        let judged = Judged {
+            transfer: Some(Arc::new(message)),
+            ..judged
+        };
+        judged
+    }
+
+    /// What a sample under `keyexpr` is of a transfer, when its key is bound to
+    /// a channel of one.
+    fn transfer(&mut self, keyexpr: &str, sample: &Sample<'_>) -> Option<TransferMessage> {
+        if sample.elsewhere || sample.carrier != Carrier::Push {
+            return None;
+        }
+        let binding = self.rules.transfer_for(keyexpr)?;
+        self.transfers.receive(
+            binding,
+            &transfer_ledger::Sighting {
+                list: sample.list,
+                from_low: sample.from_low,
+                keyexpr,
+                payload: sample.payload,
+            },
+        )
     }
 
     /// The judgement of a sample a segment rule's profile recognises as a
@@ -516,7 +608,8 @@ impl E2eMemory {
     /// it may. `None` when `progress` stopped the walk; the next call begins it
     /// again.
     ///
-    /// A text with no profile rule judges nothing and keeps nothing.
+    /// A text with no profile rule and no transfer rule judges nothing and
+    /// keeps nothing.
     pub fn advance(
         &mut self,
         dissection: &crate::Dissection,
@@ -524,7 +617,7 @@ impl E2eMemory {
         text: &str,
         progress: Option<&crate::Progress<'_>>,
     ) -> Option<E2eTable> {
-        if !map.has_e2e_rules() {
+        if !map.judges_samples() {
             self.key = None;
             self.fold = crate::ordered_fold::Resumable::default();
             return Some(E2eTable::default());

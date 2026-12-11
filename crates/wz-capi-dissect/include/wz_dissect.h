@@ -538,6 +538,63 @@
  * @values fields unjoined
  * @values fields ended_by
  *
+ * AND WHAT A MESSAGE MOVED OVER SEVERAL KEYS IS, at field-document revision 100.
+ *
+ * Some senders announce a large message on one key, put its pieces on another
+ * and speak of it by a number. A deployment DESCRIBES how (a `transfer_protocol`
+ * and the `transfer_channel` lines that bind keys to it; see
+ * wz_dissect_declarations_diagnose).
+ *
+ *     `transfer_message`  present on a `carried` entry (and an
+ *                         `above_transport.carried` entry) whose key is bound
+ *                         to a channel; ABSENT on every other entry, and on one
+ *                         whose payload has another mark than the channel's
+ *
+ *     "transfer_message":{"protocol":"handover-a",
+ *                "matched_rule":{"index":2,"pattern":"demo/ctl/part"},
+ *                "channel":"pieces","class":"piece",
+ *                "roles":[{"role":"id","value":N,"called":null},...],
+ *                "fault":null,"place":"continuing",
+ *                "missing_ranges":[[from,to],...],"out_of_order":false,
+ *                "overlap":false,"ended_transfers":[...],"joined":null}
+ *
+ * `matched_rule`'s `index` counts the transfer rules. `class` is what the
+ * message is, `null` for a payload that is none of the channel's. `roles` is
+ * its numbers by what they mean, and `called` the name the protocol gives one
+ * (a result, a reason, the key of a target). `fault` is what is wrong with it:
+ * it does not read as the channel describes (`short`, `malformed`,
+ * `no_class`), states another length than its chunk has (`length_mismatch`),
+ * announces or belongs to a message that cannot be (`empty_total`,
+ * `total_past_max`), carries no bytes (`empty_chunk`), bytes past the end
+ * (`past_total`) or an end elsewhere than announced (`total_disagrees`), is of
+ * another length than its transfer's pieces (`piece_length`), or stands at a
+ * multiple of a first piece this capture did not see
+ * (`first_piece_missing`). A piece with a fault joins nothing. `place` to
+ * `ended_transfers` read as in a `segment`; only a piece has them, but for the
+ * transfer an offer ended by beginning it anew.
+ *
+ * A transfer is told by the flow its messages travelled, the direction its
+ * sender's did, the protocol and the number. `joined` is the message, on the
+ * piece that completed it:
+ *
+ *     "joined":{"target":257,"target_keyexpr":"demo/pose","target_cause":null,
+ *               "whole_bytes":N,"e2e":{...},"payload_decode":{...}}
+ *
+ * read under the key the number it was announced by has in the protocol's table
+ * (under the pieces' own key, for a protocol that announces none), with its
+ * end-to-end verdict when a profile rule covers that key: a selector's `e2e`
+ * terms read that verdict on the same entry. Where the key is not known,
+ * `target_keyexpr` is `null` and `target_cause` says why: `unannounced` (this
+ * capture saw no message that says which it is) or `target_unknown` (the table
+ * has no such number). A later announcement changes nothing already written. A
+ * piece's own `payload_decode` says `segment_piece`, its `profile` the
+ * protocol. The verdicts of a live handle are made once, in capture order.
+ *
+ * @values fields class
+ * @values fields role
+ * @values fields fault
+ * @values fields target_cause
+ *
  * AND WHERE THE KEY CAME FROM, at field-document revision 61.
  *
  * A sender whose key ids are fixed in advance never declares them on the wire,
@@ -1899,7 +1956,7 @@
  *
  * Every family in `value_families` now carries a `carries` axis:
  *
- *     {"name":"fields","revision":99,"key":"kind","values":[...],
+ *     {"name":"fields","revision":100,"key":"kind","values":[...],
  *      "carries":[{"word":"bits",
  *                  "shapes":[["end","name","selector_path","start","value"]]},
  *                 {"word":"opaque",
@@ -4861,6 +4918,9 @@ int wz_dissect_pcap_fields(const unsigned char *bytes, size_t len,
  * `index` counting the segment rules) and `profile`. The message is read once
  * its pieces are joined: on the `carried` entry of the piece that completed
  * it, under `segment.joined.payload_decode` (see the `segment` block below).
+ * Since revision 100 a piece of a described transfer reads so too, its
+ * `matched_rule` a transfer rule and its `profile` the protocol; its message is
+ * under `transfer_message.joined.payload_decode`.
  *
  * It is reported whether or not the reader declared any format. The fact does
  * not depend on the rules, so it is not gated behind them: a consumer that
@@ -7261,7 +7321,7 @@ int wz_dissect_transport_layout_e2e(const unsigned char *bytes, size_t len,
  *
  * The document is at REVISION 3, and the fourth key is `value_families`:
  *
- *     "value_families":[{"name":"fields","revision":99,"key":"state",
+ *     "value_families":[{"name":"fields","revision":100,"key":"state",
  *                        "values":["decoded","encoding_mismatch",…]}, …]
  *
  * every key in every document whose VALUE this build draws from a closed set,
@@ -9163,6 +9223,8 @@ int wz_dissect_live_fields_where(wz_dissect_live *h,
  *     /above_transport/carried[]/segment       covered once its key resolves,
  *                                              and the joined message is read by
  *                                              the rule of the resolved key.
+ *     /carried[]/transfer_message (its whole   since revision 100: likewise.
+ *     /above_transport/carried[]/transfer_message  subtree)
  *
  * `/chain/chain_id` IS NOT IN THIS LIST since field-document revision 38: it is
  * counted from the first message the list EVER held (the list keeps the chain
