@@ -1889,33 +1889,16 @@ pub struct LinkState<R: SessionRuntime> {
     /// Close itself. Per link, because the deletion is owed to every link once.
     #[cfg(feature = "transport-multilink")]
     pub transport_deletion_taken: R::Mutex<bool>,
-    /// R2943 (transport-multilink) — the reliability class this link DECLARED
-    /// and negotiated, zenoh's `link.config.reliability`: `None` until a
-    /// negotiation settles one. It is the first of the two inputs
-    /// `Self::reliability` reads; the second is the link's intrinsic class,
-    /// so an undeclared link still has a class, as upstream's does
+    /// The reliability class this link declared and negotiated, zenoh's `link.config.reliability`,
+    /// and the priorities it carries, its `PriorityRange`: each `None` until a negotiation
+    /// settles one. `TxRoute::select_link` pins a `(priority, reliability)` conduit to one link by
+    /// them, on any link's sender, so they are words no lock guards ([`crate::link_class`]). A
+    /// link that declared no class has its intrinsic one, as upstream's does
     /// (`io/zenoh-transport/src/unicast/universal/tx.rs`
-    /// @ `.unwrap_or(Reliability::from(tl.link.link.is_reliable())),`).
-    ///
-    /// Before R2943 this was a `LinkReliabilityPref` the deploy assigned per
-    /// face and never advertised, defaulting to a "no preference" upstream has
-    /// no word for — the reliability half of the two-source class R2941 closed
-    /// for the band.
+    /// @ `.unwrap_or(Reliability::from(tl.link.link.is_reliable())),`), and one with no band is a
+    /// candidate for its class at every priority.
     #[cfg(feature = "transport-multilink")]
-    pub declared_reliability: R::Mutex<Option<crate::reliability::Reliability>>,
-    /// R311y217 (transport-multilink + transport-qos) — the QoS-priority band this
-    /// link carries, so `TxRoute::select_link` pins each `(priority,
-    /// reliability)` conduit to ONE link (the priority tier of zenoh's per-channel
-    /// `select`). `None` (the default until set) = no priority preference: the
-    /// link is a reliability-only PARTIAL-tier candidate (still the primary route
-    /// for its reliability class when no band covers the priority — NOT the
-    /// `any`/first-alive failover tier), never a `full` priority match. Set at
-    /// bring-up via
-    /// [`SessionLinkActions::set_link_priority_range`], the same
-    /// slot discipline as [`Self::declared_reliability`]. Additive
-    /// per-link field; changes no accessor signature.
-    #[cfg(all(feature = "transport-multilink", feature = "transport-qos"))]
-    pub priority_range: R::Mutex<Option<LinkPriorityRange>>,
+    pub(crate) class: crate::link_class::LinkClass<R::Word>,
     /// R3123 (session-extshm) -- this link's handoff as a RECEIVER: the means of acknowledging the
     /// shared-memory slices its peer sends, opened from the counters the peer named in the Open
     /// message of THIS link. The other half of what
@@ -1959,7 +1942,7 @@ pub struct LinkState<R: SessionRuntime> {
 /// on multilink made a `session-extqos` build without multilink unable to name
 /// the range it negotiates — the widening keeps ONE range type rather than
 /// growing a second, parallel definition. Pure widening: no build that had the
-/// type loses it. The per-link `LinkState::priority_range` FIELD stays
+/// type loses it. The per-link band (`LinkState::class`) stays
 /// multilink-gated (that one IS a link-selection input).
 #[cfg(feature = "transport-qos")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2002,14 +1985,12 @@ impl LinkPriorityRange {
     /// the highest-urgency end of the band). Needed by [`crate::extqos`] to pack
     /// the band into the `QoSLink` z64 body, where zenoh writes
     /// `*priorities.start()` at bit 3.
-    #[cfg(feature = "session-extqos")]
     pub fn start(&self) -> crate::qos::Priority {
         self.start
     }
 
     /// The inclusive upper bound (the numerically LARGEST wire priority).
     /// zenoh writes `*priorities.end()` at bit 11 of the `QoSLink` body.
-    #[cfg(feature = "session-extqos")]
     pub fn end(&self) -> crate::qos::Priority {
         self.end
     }
@@ -2413,7 +2394,7 @@ impl<R: SessionRuntime> LinkState<R> {
         )
     ))]
     pub(crate) fn reliability(&self) -> Option<crate::reliability::Reliability> {
-        R::with_mutex_mut(&self.declared_reliability, |d| *d).or_else(|| {
+        self.class.reliability().or_else(|| {
             self.tx.facts().kind().map(|kind| {
                 if kind.is_reliable() {
                     crate::reliability::Reliability::Reliable
@@ -4149,9 +4130,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(feature = "transport-multilink")]
                 transport_deletion_taken: R::new_mutex(false),
                 #[cfg(feature = "transport-multilink")]
-                declared_reliability: R::new_mutex(None),
-                #[cfg(all(feature = "transport-multilink", feature = "transport-qos"))]
-                priority_range: R::new_mutex(None),
+                class: crate::link_class::LinkClass::default(),
                 #[cfg(feature = "session-extshm")]
                 shm_rx: R::new_mutex(crate::extshm::ShmRxSlot::default()),
                 #[cfg(all(feature = "link-admission", target_has_atomic = "ptr"))]
@@ -7431,7 +7410,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `LinkState::reliability`.
     #[cfg(feature = "transport-multilink")]
     pub fn set_link_reliability(&self, declared: Option<crate::reliability::Reliability>) {
-        R::with_mutex_mut(&self.link.declared_reliability, |s| *s = declared);
+        self.link.class.set_reliability(declared);
     }
 
     /// R311y217 — set this binding's link QoS-priority band at bring-up (before
@@ -7441,7 +7420,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// link. `None` clears the band (reliability-only, partial-tier candidate).
     #[cfg(all(feature = "transport-multilink", feature = "transport-qos"))]
     pub fn set_link_priority_range(&self, range: Option<LinkPriorityRange>) {
-        R::with_mutex_mut(&self.link.priority_range, |s| *s = range);
+        self.link.class.set_band(range);
     }
 
     /// Run the multilink dispatch's send stage for `role` and install the

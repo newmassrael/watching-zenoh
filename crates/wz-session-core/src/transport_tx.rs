@@ -1097,7 +1097,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// uses `self.own`) OR when every link is dead (the send then falls through
     /// to `self.own`, whose F2 gate rejects it typed). Reads each link's
     /// `transport_available` (liveness) + its reliability class
-    /// (`LinkState::reliability`) under their mutexes.
+    /// (`LinkState::reliability`) with no lock of that link's.
     ///
     /// R311y205 (slice-1 MF-E) — gated on the EXACT codec union of its sole caller
     /// [`Self::send_wire`]: codec-close + transport-keepalive are EXCLUDED (those
@@ -1162,7 +1162,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             // Reliability matches. In a qos build a covering band promotes this
             // link to the full tier.
             #[cfg(feature = "transport-qos")]
-            if let Some(band) = R::with_mutex_mut(&l.priority_range, |r| *r) {
+            if let Some(band) = l.class.band() {
                 if band.contains(priority) {
                     let width = band.width();
                     // Strict `>` (zenoh tx.rs:56): a later equal-width band does
