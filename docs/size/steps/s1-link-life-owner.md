@@ -401,11 +401,11 @@ removed, before measurement.
 | S1R-2, S1R-3 | 8.4 | 8.4 | dial, turn | 150 to 550 |
 | S1R-4 | one look at a face's life, the open's and the read's, each reaching the face's place once after the life's look; the walk turns a row with no call of its own (8.10) | the open's copy of the look, `Session::after_look`, `LinkSupervisor::dial_answered_between_steps`, `Session::face_pass`, `FacePass` | turn | 300 to 800 |
 | S1R-5 | one wait: its bound the rows' dues alone, a face's next look read once as its row's due, as zenoh-pico's wait iterator walks its peers' sockets; a pass on the kept set the walk's (8.10) | the wait's reading of each face's life (`idle_wait`'s clock closure and `wake_at`), `Timing::idle_wait_after`, `Session::kept_turn` | turn | 300 to 900 |
-| S1R-6 | a port is a place of the face table whose life listens: its pace the life's `RetryPace`, a connection it takes its input, so a port's again and a dial's again are one body | `PortRow`, `keep_listener`, `accept_at`, `ports_again_us`, `again_us`, `port_due_again`, `port_pace`, `listen_again_at`; the engine's `open_ports`, `listen_retrying`, `listen_again`, `listen_again_pace`, `port_refused_at`; `TransportState::listen_row` | accept | 1,000 to 2,000 |
+| S1R-6 | one owner of a port's life, the supervisor: a refusal judged into its next try or its letting go by one body, its pace the life's `RetryPace` kept in the port's row, its next try one word the session's due reads (8.12) | `SessionState::port_refused_at`, `LinkSupervisor::port_pace`, `LinkSupervisor::listen_again_at`, `LinkSupervisor::ports_again_us`, `LinkSupervisor::again_us` | accept | 300 to 700 |
 | S1R-7 | the faces dialled beside the dial role's are rows of the one walk, as zenoh-pico's pending peers are one list its add-peers task walks; the endpoints' texts read once into the walk's rows | `faces_added::dial_added`, `dial_besides`, `besides_pending`, `note_besides_up`, `besides_short`, `besides_due`; `open_source::write_into`, `write_text` | dial | 600 to 1,200 |
 | S1R-8 | the session's end is the life's `Close` to each face, carried by the session's look as any other input, and a link lost one body where the life and the read's end meet, as `_zp_unicast_failed_result` is | `LinkSupervisor::end_faces`, `keep_dial_only`, `close_turn`; the engine's `let_go_of_rows`, `read_ends`, `drop_recorded_link`, `let_go_link` | end | 400 to 800 |
 | S1R-9 | the dues of a link (lease, keep-alive, the life's deadlines) one word per row, read by the life | `TransportTimers::check_link_deadlines`, `fire_due`, `next_due_ms`, `earlier`; `session_drive::due_ms`, `wake_budget_ms`, `wait_ms` | machine | 300 to 600 |
-| sum | | | | 3,050 to 6,850 |
+| sum | | | | 2,350 to 5,550 |
 
 Read in code (8.10), S1R-4 and S1R-5 take back less than this table first said: the steps sum to
 3,050 to 6,850 B of 8.5's 9,816 B of structure. What they leave is named by a step once a reading
@@ -578,3 +578,52 @@ GK3 and GK2 have taken those callers, under this contract, which is the face's a
 
 Where both lanes write one body (`Session::look`, `Session::row_turn`, `open_links`, whose group
 block GK3 changes), the lane that lands second merges onto the first.
+
+### 8.12 S1R-6 read in code: a port stays a row of its own
+
+Read at `7f665a0f70`. The bodies of a port's life in the images that listen (pdef / api; nostd
+listens on nothing): `TransportState::listen_row` 2,153 / 1,626 (the endpoint parsed, the stack
+asked to listen: the one body that opens a port, at the open and after it),
+`SessionState::port_refused_at` 461 / 452, `LinkSupervisor::ports_again_us` 311 / 300,
+`SessionState::listen_again_pace` 249 / 249 (shared with a group's retry); `keep_listener`,
+`accept_at`, `port_pace`, `listen_again_at` and `port_due_again` are inlined into their callers.
+
+8.9's first reading of S1R-6, a port as a place of the face table whose life listens, is not
+taken: a place of the face table holds what a face's link reads and writes through (its read
+half, its pump's place, its buffers, laid out per place by the open's plan), which a port uses
+none of, so each port would cost the RAM of a face, and every pass's walk would turn it. A port
+keeps its row (`PortRow`, its bytes `ListenRows::ROW_BYTES`); what is copied is the life around
+it, the pace and the next try, which the engine and the supervisor each hold half of.
+
+The owner of each part, after the step:
+
+- `wz-session-core`: nothing changes. `RetryPace` is the one pace, a dial's backoff and a port's
+  next try both read `next_wait_us`.
+- `wz-runtime-coop`, `LinkSupervisor` (`faces.rs`): the port's whole life. One body,
+  `port_refused(row, first, now_us) -> PortNext`, takes a refusal of the network: the pace the
+  port's row keeps, or `first` for its first refusal, moved on; `PortNext::Again(at_us)` with
+  the port kept to be listened on again then, or `PortNext::LetGo` with its row made free once the
+  pace is over. The ports' next try is one word (`ports_again_at`), written by each change of a
+  port's row, which the session's due and `port_due_again` read with no scan of the rows.
+- `wz-capi-coop`, the engine (`engine.rs`): the persistence read into a first pace
+  (`listen_again_pace`'s `RetryPace::from`, kept for the groups) and the session judged without a
+  port let go of (`judge_ports`, `rest_or_end`, `goes_on_without`), nothing of the port's state.
+  `port_refused` hands the supervisor the refusal and judges on `LetGo`; `listen_behind` and
+  `listen_again` call the same body.
+- `wz-runtime-coop`, `transport/state.rs`: nothing changes; `listen_row` stays the one body
+  that opens a port.
+
+Deleted: `SessionState::port_refused_at`, `LinkSupervisor::port_pace`,
+`LinkSupervisor::listen_again_at` (both into `port_refused`), `LinkSupervisor::ports_again_us`
+and `again_us` (into the word). No change in behaviour: each refusal is paced, let go of and
+judged as now.
+
+Tests: wz-capi-coop `app_listen` and `dial_set` (a port refused at the open and after it,
+listened on again at its pace, let go of once the pace is over), and wz-runtime-coop `faces`'
+port tests, those that set a port's pace through `listen_again_at` rewritten through
+`port_refused`. New: the session's due after a port is let go of is the next of the ports still
+to be listened on again, not the one let go of (red where the word is not written at the letting
+go).
+
+Estimate: 300 to 700 B in pdef and api (`port_refused_at` and `ports_again_us` gone, less the one
+body that takes their place), nostd 0.
