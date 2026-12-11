@@ -42,7 +42,7 @@ use core::ffi::{c_char, c_void};
 use wz_session_core::sample::{BoundedEncoding, EncodingRef};
 
 use crate::abi::{handle_ref, impl_owned_family, z_owned_string_t};
-use crate::bytes::{store_owned_string, NoRoom};
+use crate::bytes::NoRoom;
 use crate::ffi::guarded;
 use crate::object_slot::{Kind, Placed, Slot};
 use crate::result::{ZResult, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
@@ -558,13 +558,8 @@ pub unsafe extern "C" fn z_encoding_to_string(
             None => (u32::from(ENCODING_ID_DEFAULT) << 1, None),
         };
         // A rendering the heap has no room for is pico's out of memory, the string left null.
-        match wz_session_core::encoding_hint::try_parts_to_bytes(packed_id, schema) {
-            Some(rendered) => store_owned_string(string, &rendered),
-            None => {
-                *string = z_owned_string_t::null_value();
-                Z_ERR_SYSTEM_OUT_OF_MEMORY
-            }
-        }
+        let parts = wz_session_core::encoding_hint::rendered_parts(packed_id, schema);
+        crate::bytes::store_joined_string(string, &parts)
     })
 }
 

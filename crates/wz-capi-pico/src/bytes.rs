@@ -1102,13 +1102,23 @@ impl SliceState {
 }
 
 impl StringState {
-    /// A string in a block of its own: the bytes, then the NUL a C caller
-    /// treating `z_string_data` as a C string relies on. An empty one points at a terminator of
-    /// the library's and holds no block. Never inlined: every door that makes a string (a copy, a
-    /// clone, a payload read as text) makes it through this one body.
+    /// [`Self::joined`] of one part. Never inlined: every door that makes a string of bytes it
+    /// has (a copy, a clone, a payload read as text) names this one body.
     #[inline(never)]
     fn boxed(bytes: &[u8]) -> Result<Box<StringState>, NoRoom> {
-        if bytes.is_empty() {
+        Self::joined(&[bytes])
+    }
+
+    /// A string in a block of its own: the bytes of `parts` in order, then the NUL a C caller
+    /// treating `z_string_data` as a C string relies on. An empty one points at a terminator of
+    /// the library's and holds no block. Never inlined, as [`Self::boxed`] is not.
+    #[inline(never)]
+    fn joined(parts: &[&[u8]]) -> Result<Box<StringState>, NoRoom> {
+        let len = parts
+            .iter()
+            .try_fold(0usize, |len, part| len.checked_add(part.len()))
+            .ok_or(NoRoom)?;
+        if len == 0 {
             return try_box(StringState {
                 backing: None,
                 filled: 0,
@@ -1118,12 +1128,16 @@ impl StringState {
                 },
             });
         }
-        let filled = bytes.len().checked_add(1).ok_or(NoRoom)?;
+        let filled = len.checked_add(1).ok_or(NoRoom)?;
         let mut block = Block::with_room(filled).ok_or(NoRoom)?;
         // SAFETY: a new block, of one holder, with room for the bytes and their terminator.
         unsafe {
-            block.write(0, bytes);
-            block.write(bytes.len(), &[0]);
+            let mut at = 0;
+            for part in parts {
+                block.write(at, part);
+                at += part.len();
+            }
+            block.write(len, &[0]);
         }
         let start = block.span().0;
         try_box(StringState {
@@ -1131,7 +1145,7 @@ impl StringState {
             filled,
             self_view: z_loaned_string_t {
                 _start: start,
-                _len: bytes.len(),
+                _len: len,
             },
         })
     }
@@ -1461,6 +1475,11 @@ pub(crate) unsafe fn store_owned_slice(
 #[inline(never)]
 pub(crate) unsafe fn store_owned_string(dst: *mut z_owned_string_t, bytes: &[u8]) -> ZResult {
     store_string(dst, StringState::boxed(bytes))
+}
+
+/// [`store_owned_string`] of the bytes of `parts` in order.
+pub(crate) unsafe fn store_joined_string(dst: *mut z_owned_string_t, parts: &[&[u8]]) -> ZResult {
+    store_string(dst, StringState::joined(parts))
 }
 
 /// Put the string `made` in `dst`. `Z_OK`; `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, `dst` null, when
@@ -3240,7 +3259,11 @@ mod block_tests {
         .expect("a share takes no room");
         assert_eq!(start_of(&payload), state.self_view._start);
         assert_eq!(payload.as_slice(), b"text");
-        let empty = StringState::boxed(&[]).expect("no room is asked for");
+        let joined = StringState::joined(&[b"te", b"", b"xt"]).expect("room");
+        // SAFETY: the view is the state's own, over its block's written bytes.
+        assert_eq!(unsafe { lent_bytes(joined.self_view._start, 5) }, b"text\0");
+        assert_eq!(joined.self_view._len, 4);
+        let empty = StringState::joined(&[b"", b""]).expect("no room is asked for");
         assert!(empty.backing.is_none());
         // SAFETY: an empty string's view points at a terminator.
         assert_eq!(unsafe { *empty.self_view._start }, 0);

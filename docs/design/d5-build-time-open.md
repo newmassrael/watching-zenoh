@@ -439,4 +439,5 @@ says, a site falls only where it goes away, so the step takes the sites of what 
 | D5-L2a | `FrameExtensions`' drop (138 B, 7 callers in the client) | every frame's records are lent, so the outcome it is a field of never holds an entry |
 | D5-L2b | `WaitRoom::reserved`'s own copy of `RawVecInner::finish_grow` (146 B) | a buffer of a known size is one block of `wz-heap`, not a growth |
 | D5-L2c | `Arc<dyn OwnMappingSpace>`'s drop (105 B) in a face row | the cooperative engine reads its own ids from the session's tables and installs no handle |
+| D5-L2d | the growth of `z_encoding_to_string`'s buffer (`push_heap_bytes` 162 B and its `finish_grow` 122 B) | the rendering is at most three parts, written into the string's own block |
 | rest | the session's own drop glue | D8-L2, on the close rem-P5 leaves |
