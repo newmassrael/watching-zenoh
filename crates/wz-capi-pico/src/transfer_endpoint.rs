@@ -184,7 +184,7 @@ unsafe impl crate::sized_in::SizedIn for zext_transfer_endpoint_shape_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
-/// How an endpoint conducts its transfers, sized by the program (`crate::sized_options`): 72
+/// How an endpoint conducts its transfers, sized by the program (`crate::sized_options`): 80
 /// bytes on every target, with no padding.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -199,7 +199,8 @@ pub struct zext_transfer_endpoint_options_t {
     pub id: u64,
     /// The count of its first transfer's id.
     pub first: u64,
-    /// The most bytes of a message one piece carries; a protocol that states a size overrules it.
+    /// The most bytes of a message one piece carries, sending and receiving; 0 the most a piece can
+    /// carry.
     pub piece_bytes: u32,
     /// How long a receiver's answer to an offer is awaited.
     pub answer_ms: u32,
@@ -219,6 +220,10 @@ pub struct zext_transfer_endpoint_options_t {
     pub lease_ms: u32,
     /// How long a place still names the transfer of a message given back.
     pub linger_ms: u32,
+    /// The most bytes one sample the endpoint puts may have; 0 the default, 1400.
+    pub put_bytes: u32,
+    /// Zero.
+    pub reserved: u32,
 }
 
 // The C header's layout, with no padding, on every target.
@@ -228,7 +233,8 @@ const _: () = {
     assert!(offset_of!(zext_transfer_endpoint_options_t, first) == 24);
     assert!(offset_of!(zext_transfer_endpoint_options_t, piece_bytes) == 32);
     assert!(offset_of!(zext_transfer_endpoint_options_t, linger_ms) == 68);
-    assert!(size_of::<zext_transfer_endpoint_options_t>() == 72);
+    assert!(offset_of!(zext_transfer_endpoint_options_t, put_bytes) == 72);
+    assert!(size_of::<zext_transfer_endpoint_options_t>() == 80);
 };
 
 impl Default for zext_transfer_endpoint_options_t {
@@ -249,13 +255,19 @@ impl Default for zext_transfer_endpoint_options_t {
             ends: 3,
             lease_ms: 5000,
             linger_ms: 5000,
+            put_bytes: PUT_BYTES,
+            reserved: 0,
         }
     }
 }
 
+/// The most bytes of a sample an endpoint puts, where its options state none.
+const PUT_BYTES: u32 = 1400;
+
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are a valid struct.
 unsafe impl crate::sized_in::SizedIn for zext_transfer_endpoint_options_t {
-    const BASE: usize = core::mem::size_of::<Self>();
+    // `put_bytes` and what follows it came later.
+    const BASE: usize = core::mem::offset_of!(Self, put_bytes);
 }
 
 /// One receiver of a message sent: 24 bytes on every target. An element of an array, so it has no
@@ -713,10 +725,11 @@ static ENDPOINT_DEFAULTS: Defaults =
         preset!(zext_transfer_endpoint_options_t, ends: u32 = 3),
         preset!(zext_transfer_endpoint_options_t, lease_ms: u32 = 5000),
         preset!(zext_transfer_endpoint_options_t, linger_ms: u32 = 5000),
+        preset!(zext_transfer_endpoint_options_t, put_bytes: u32 = PUT_BYTES),
     ]));
 
-/// Fill in the default endpoint options: known by 0, ids counted from 1, pieces as the protocol
-/// states them, an answer awaited a second and asked for three times, a busy receiver asked again
+/// Fill in the default endpoint options: known by 0, ids counted from 1, pieces as long as a sample
+/// of 1400 bytes carries, an answer awaited a second and asked for three times, a busy receiver asked again
 /// three times after 100 ms to a second, a silent transfer received given up after five seconds and
 /// a place named five seconds after its message is given back.
 ///
@@ -745,9 +758,13 @@ unsafe fn endpoint_options(
     } else {
         crate::sized_in::read_in(options)?
     };
-    if options.reserved_size.iter().any(|byte| *byte != 0) {
+    if options.reserved_size.iter().any(|byte| *byte != 0) || options.reserved != 0 {
         return Err(ZEXT_ERR_UNSUPPORTED);
     }
+    let put_bytes = match options.put_bytes {
+        0 => PUT_BYTES,
+        bytes => bytes,
+    };
     Ok(Options {
         me: options.me,
         id: options.id,
@@ -762,6 +779,7 @@ unsafe fn endpoint_options(
         ends: options.ends,
         lease_ms: u64::from(options.lease_ms),
         linger_ms: u64::from(options.linger_ms),
+        put_bytes: usize::try_from(put_bytes).unwrap_or(usize::MAX),
     })
 }
 
@@ -774,8 +792,9 @@ unsafe fn endpoint_options(
 /// takes some; `Z_EINVAL` for text that is not UTF-8, a `struct_size` short of its struct, a shape
 /// `zext_transfer_endpoint_storage_size` refuses, or a storage shorter than it says;
 /// `ZEXT_ERR_UNSUPPORTED` for a reserved byte of the options set; `Z_ERR_CONFIG_INVALID_VALUE` for a
-/// protocol refused, one with no piece, or one that states no size of a piece with options that
-/// state none to an endpoint that sends; `Z_OK` otherwise.
+/// protocol refused, one with no piece, a `piece_bytes` longer than a piece can be or other than
+/// the size the protocol states, or a `put_bytes` shorter than a message of the protocol; `Z_OK`
+/// otherwise.
 ///
 /// # Safety
 /// `this_` is null or writable; `storage` is null or writable for `len` bytes, left to the
@@ -853,7 +872,23 @@ pub unsafe extern "C" fn zext_transfer_endpoint_new_in(
             Err(NewRefused::NoPieceBytes) => {
                 write_refusal(
                     refusal,
-                    "options: piece_bytes is 0, and the transfer protocol states no size of a piece",
+                    "options: piece_bytes is 0, and nothing bounds the size of a piece",
+                );
+                return Z_ERR_CONFIG_INVALID_VALUE;
+            }
+            Err(NewRefused::PieceBytes) => {
+                write_refusal(
+                    refusal,
+                    "options: piece_bytes is more than a piece carries in a sample of put_bytes, or \
+                     other than the size the transfer protocol states",
+                );
+                return Z_ERR_CONFIG_INVALID_VALUE;
+            }
+            Err(NewRefused::PutBytes) => {
+                write_refusal(
+                    refusal,
+                    "options: put_bytes is less than a message of the transfer protocol, or a \
+                     piece's header",
                 );
                 return Z_ERR_CONFIG_INVALID_VALUE;
             }
@@ -2077,10 +2112,22 @@ mod tests {
             let (code, said) = refused(&mut storage, &sends, c"{}".as_ptr(), core::ptr::null());
             assert_eq!(code, Z_ERR_CONFIG_INVALID_VALUE);
             assert!(said.starts_with("transfer protocol: "), "{said}");
-            // The protocol states no size of a piece, and an endpoint that sends is told none.
-            let (code, said) = refused(&mut storage, &sends, protocol(), core::ptr::null());
+            // A piece's header takes 5 bytes of a sample of 1400.
+            let long = zext_transfer_endpoint_options_t {
+                piece_bytes: 1396,
+                ..options(1)
+            };
+            let (code, said) = refused(&mut storage, &sends, protocol(), &long);
             assert_eq!(code, Z_ERR_CONFIG_INVALID_VALUE);
-            assert!(said.starts_with("options: "), "{said}");
+            assert!(said.starts_with("options: piece_bytes "), "{said}");
+            // Its control messages take 16.
+            let small = zext_transfer_endpoint_options_t {
+                put_bytes: 15,
+                ..options(1)
+            };
+            let (code, said) = refused(&mut storage, &sends, protocol(), &small);
+            assert_eq!(code, Z_ERR_CONFIG_INVALID_VALUE);
+            assert!(said.starts_with("options: put_bytes "), "{said}");
             let (code, _) = refused(
                 &mut storage[..PLACE_BYTES - 1],
                 &sends,
@@ -2187,6 +2234,23 @@ mod tests {
             let read = unsafe { endpoint_options(&set) };
             assert_eq!(read, Err(ZEXT_ERR_UNSUPPORTED), "byte {at}");
         }
+        let reserved = zext_transfer_endpoint_options_t {
+            reserved: 1,
+            ..defaults
+        };
+        // SAFETY: a live struct of this build's size.
+        assert_eq!(
+            unsafe { endpoint_options(&reserved) },
+            Err(ZEXT_ERR_UNSUPPORTED)
+        );
+        // A program built before `put_bytes`, or one that leaves it 0, has the default.
+        let unset = zext_transfer_endpoint_options_t {
+            put_bytes: 0,
+            ..defaults
+        };
+        // SAFETY: a live struct of this build's size.
+        let read = unsafe { endpoint_options(&unset) }.map(|options| options.put_bytes);
+        assert_eq!(read, Ok(1400));
     }
 
     /// A link lost ends the transfer under way at once for both ends, and only once; a struct of a

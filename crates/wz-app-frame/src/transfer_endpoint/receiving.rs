@@ -8,7 +8,9 @@ use wz_session_core::transfer_procedure::{Receiving, ReceivingEvent, ReceivingSt
 
 use super::runs::{Added, Runs};
 use super::{Admission, Endpoint, Event, Node, Offer, Written};
-use crate::transfer_message::{self, Class, Cut, Message, NoPlace, PieceOrder, Role, To};
+use crate::transfer_message::{
+    self, Class, Cut, Message, NoPlace, PieceOrder, PieceSize, Role, To,
+};
 
 /// The most replies awaiting their turn to be put: one more is not said, and is asked for again.
 pub(super) const REPLIES: usize = 8;
@@ -102,7 +104,7 @@ struct Terms {
     offer: Offer,
     /// The node that offered it.
     node: Option<Node>,
-    /// How long its pieces are, as its sender said.
+    /// How long its pieces are, as this side answered; 0 when the protocol says none.
     piece_bytes: u64,
     /// How long it may be silent; 0 for ever.
     lease_ms: u64,
@@ -440,13 +442,16 @@ impl Endpoint<'_, '_> {
         now_ms: u64,
         admit: &mut dyn FnMut(&Offer) -> Admission,
     ) -> Admission {
-        let cut = self.cut(None, None, 0);
+        let cut = self.cut(None, None, 0, 0);
         if offer
             .total
             .is_some_and(|total| cut.bad_total(total).is_some())
         {
             return Admission::Refuse;
         }
+        let Some(piece_bytes) = self.piece_bytes_for(message) else {
+            return Admission::Refuse;
+        };
         let at = self.place_in(ReceivingState::Free);
         let Some(at) = at.or_else(|| self.place_in(ReceivingState::Lingering)) else {
             return Admission::Busy;
@@ -457,12 +462,30 @@ impl Endpoint<'_, '_> {
             let terms = Terms {
                 offer,
                 node: from,
-                piece_bytes: message.role(Role::PieceBytes).unwrap_or(0),
+                piece_bytes,
                 lease_ms: lease_ms.unwrap_or(self.options.lease_ms),
             };
             self.take(at, terms, now_ms);
         }
         admission
+    }
+
+    /// How long the pieces of the transfer `message` offers are to be: the smaller of what it offers
+    /// and what this side takes, when the answer says it; 0 when no message of the protocol says
+    /// it. `None` when the offer's is longer and the answer cannot say a shorter one.
+    fn piece_bytes_for(&self, message: &Message<'_, '_>) -> Option<u64> {
+        let takes = u64::try_from(self.piece_bytes).unwrap_or(u64::MAX);
+        let answer = self.plan.class(Class::Answer);
+        let answers = answer
+            .is_some_and(|row| transfer_message::role_cell(row.roles, Role::PieceBytes).is_some());
+        let bounded = self.piece_bytes != usize::MAX;
+        match message.role(Role::PieceBytes).filter(|bytes| *bytes != 0) {
+            Some(offered) if offered <= takes => Some(offered),
+            Some(_) if answers => Some(takes),
+            Some(_) => None,
+            None if answers && bounded => Some(takes),
+            None => Some(0),
+        }
     }
 
     /// The first place in `state`.
@@ -472,10 +495,12 @@ impl Endpoint<'_, '_> {
     }
 
     /// What says where a piece stands in a message a place holds.
-    fn cut(&self, total: Option<u64>, first: Option<u64>, arrived: usize) -> Cut {
+    fn cut(&self, total: Option<u64>, first: Option<u64>, arrived: usize, agreed: u64) -> Cut {
         let arrival = self.plan.order == PieceOrder::Arrival;
+        // Pieces of a size agreed on are all as long as the first, but the last.
+        let agreed = (agreed != 0).then_some(PieceSize::First);
         Cut {
-            piece_size: self.plan.piece_size,
+            piece_size: self.plan.piece_size.or(agreed),
             total_max: self.plan.total_max.min(self.place_bytes as u64),
             total,
             first,
@@ -573,12 +598,21 @@ impl Endpoint<'_, '_> {
             return Joined::Nothing;
         }
         let (total, first, arrived) = (place.total, place.first, place.arrived.front());
+        let agreed = place.terms.piece_bytes;
+        // No piece is longer than this side answered, or takes.
+        let most = match agreed {
+            0 => u64::try_from(self.piece_bytes).unwrap_or(u64::MAX),
+            agreed => agreed,
+        };
+        if message.chunk.len() as u64 > most {
+            return Joined::Wrong;
+        }
         let stated = message.role(Role::Total);
         if stated.is_some() && total.is_some() && stated != total {
             return Joined::Wrong;
         }
         let total = total.or(stated);
-        let start = match self.cut(total, first, arrived).place(message) {
+        let start = match self.cut(total, first, arrived, agreed).place(message) {
             Ok(start) => start,
             // It may be placed once the first piece comes, when it comes again.
             Err(NoPlace::FirstPieceMissing) if self.plan.order != PieceOrder::Strict => {
