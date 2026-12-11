@@ -25,18 +25,16 @@ use alloc::string::{String, ToString};
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 
-// AtomicU64 portability: the `no_std` (MCU) profile pulls `portable-atomic`
-// (critical-section emulated AtomicU64 for thumbv6m et al.); the host / alloc
-// profile uses the native `core::sync::atomic::AtomicU64`. The session_glue
-// origin used portable-atomic unconditionally because the tokio crate always
-// carries it; here it splits across the two session-core profiles.
+// The `no_std` (MCU) profile's words: the 64-bit one of `atomic64` (the core's, or one critical
+// section an access on a core with no 64-bit atomic), and portable-atomic's 32-bit one for a core
+// with no compare-and-swap. The host profiles take the core's.
 #[cfg(feature = "no_std")]
-use crate::atomic_update::TryUpdate;
+use crate::atomic64::AtomicU64;
 use core::ops::Deref;
 #[cfg(not(feature = "no_std"))]
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 #[cfg(feature = "no_std")]
-use portable_atomic::{AtomicU32, AtomicU64, Ordering};
+use portable_atomic::{AtomicU32, Ordering};
 // The link's sync bits are set with `fetch_or`, a read-modify-write a core without compare-and-swap
 // (a Cortex-M0) does not have natively, so a `no_std` build takes portable-atomic's, as above.
 #[cfg(all(feature = "alloc", not(feature = "no_std")))]
@@ -934,9 +932,9 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     ///
     /// An `AtomicU64`, read by every send and written once: it is the host's own
     /// bound, so no peer's handshake moves it. This file's `AtomicU64` is the
-    /// native one on the host profiles and `portable-atomic`'s critical-section
-    /// emulation on `no_std` (ARMv6-M has no native 64-bit atomics, which is why
-    /// this slot was a mutex before: on that profile the two cost the same).
+    /// native one on the host profiles and `atomic64`'s on `no_std`, one critical
+    /// section an access where the core has no 64-bit atomic (which is why this
+    /// slot was a mutex before: on such a core the two cost the same).
     /// `usize::MAX` is stored as `u64::MAX`.
     #[cfg(feature = "transport-fragmentation")]
     pub max_reassembly_bytes: AtomicU64,

@@ -1028,6 +1028,7 @@ dependencies = [
 name = "wz-session-core"
 version = "0.1.0"
 dependencies = [
+ "critical-section",
  "hashbrown",
  "heapless",
  "hmac",

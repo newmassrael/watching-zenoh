@@ -40,12 +40,12 @@
 
 use crate::resource_snapshot::{bucket_of, interval_between, is_skew, MessageReading, MAX_BUCKETS};
 
+// The 64-bit word as `hlc` takes it.
 #[cfg(feature = "no_std")]
-use crate::atomic_update::TryUpdate;
+use crate::atomic64::AtomicU64;
 #[cfg(not(feature = "no_std"))]
-use core::sync::atomic::{AtomicU64, Ordering};
-#[cfg(feature = "no_std")]
-use portable_atomic::{AtomicU64, Ordering};
+use core::sync::atomic::AtomicU64;
+use core::sync::atomic::Ordering;
 
 /// Bit 32 of the last reading: set once there has been one. The reading is the low 32 bits.
 const SEEN: u64 = 1 << 32;

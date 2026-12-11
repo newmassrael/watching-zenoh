@@ -39,11 +39,12 @@ use crate::epoch::{EpochSource, EpochUnavailable};
 use crate::ntp64::Ntp64;
 
 // The same split `session_actions` uses: the host profile has the native 64-bit atomic, the
-// `no_std` profile gets the critical-section one for the cores that have none.
-#[cfg(not(feature = "no_std"))]
-use core::sync::atomic::{AtomicU64, Ordering};
+// `no_std` profile the word of `atomic64`, one critical section an access on a core with none.
 #[cfg(feature = "no_std")]
-use portable_atomic::{AtomicU64, Ordering};
+use crate::atomic64::AtomicU64;
+#[cfg(not(feature = "no_std"))]
+use core::sync::atomic::AtomicU64;
+use core::sync::atomic::Ordering;
 
 /// Bits of the NTP64 word that hold the logical counter: `uhlc::CSIZE`.
 pub const COUNTER_BITS: u32 = 4;

@@ -47,6 +47,5 @@ macro_rules! try_update_by_fetch_update {
 
 try_update_by_fetch_update!(
     portable_atomic::AtomicU32 => u32,
-    portable_atomic::AtomicU64 => u64,
     portable_atomic::AtomicUsize => usize,
 );
