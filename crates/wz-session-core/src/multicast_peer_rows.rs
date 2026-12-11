@@ -358,9 +358,9 @@ mod tests {
 
     /// A row taken on use stays where it was put while the table stands, across its pages: each
     /// page is taken once and never moved, so the place of every row made is the same after the
-    /// rows after it came, and each is dropped once with the table. Rows of two kilobytes, two to
-    /// a page, so five rows lie in three pages. Turned red by a page moved or grown as rows come,
-    /// or a row of a page past the first dropped twice or not at all.
+    /// rows after it came, and each is dropped once with the table. Rows of two kilobytes, one in
+    /// the first page and two in each after, so five rows lie in three pages. Turned red by a page
+    /// moved or grown as rows come, or a row of a page past the first dropped twice or not at all.
     #[cfg(feature = "alloc")]
     #[test]
     fn rows_taken_on_use_keep_their_place_across_pages() {

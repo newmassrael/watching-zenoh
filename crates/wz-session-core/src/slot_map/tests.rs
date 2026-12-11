@@ -1701,9 +1701,10 @@ fn an_on_use_table_refused_its_rows_takes_none_and_takes_them_after() {
 }
 
 /// Rows of more bytes and a wider alignment than a slot's metadata go in each at its own row's
-/// stride and alignment, through the one body every on-use table grows by, and read back as put.
-/// Turned red by a growth that writes a row at the metadata's stride or alignment, or by one that
-/// counts a slot it wrote no row for.
+/// stride and alignment, through the one body every on-use table grows by, and read back as put:
+/// the two rows of the second page, of two rows, lie one row's stride apart. Turned red by a growth
+/// that writes a row at the metadata's stride or alignment, or by one that counts a slot it wrote
+/// no row for.
 #[cfg(feature = "alloc")]
 #[test]
 fn an_on_use_table_of_wide_rows_puts_each_at_its_stride() {
@@ -1723,11 +1724,8 @@ fn an_on_use_table_of_wide_rows_puts_each_at_its_stride() {
         assert_eq!(row as *const Wide as usize % 16, 0, "aligned for its row");
         places[at] = row as *const Wide as usize;
     }
-    places.sort_unstable();
     let stride = core::mem::size_of::<Option<Wide>>();
-    for pair in places.windows(2) {
-        assert_eq!(pair[1] - pair[0], stride, "one row's stride apart");
-    }
+    assert_eq!(places[2] - places[1], stride, "one row's stride apart");
 }
 
 /// An on-use table of all zero bytes counted where it lies holds the count it was handed, as one
@@ -1775,8 +1773,8 @@ const BIG_ROWS: usize = 64;
 #[cfg(feature = "alloc")]
 type BigMap = SlotMap<Test, Big, BIG_ROWS, crate::bounded::OnUse>;
 
-/// The rows a page of an on-use table holds, its rows `row` bytes each: the most a power of two
-/// counts that fit in one page of memory, 4,096 B, or one.
+/// The rows a full page of an on-use table holds, its rows `row` bytes each: the most a power of
+/// two counts that fit in one page of memory, 4,096 B, or one.
 #[cfg(feature = "alloc")]
 const fn rows_of_a_page(row: usize) -> usize {
     let rows = 4096 / row;
@@ -1787,16 +1785,34 @@ const fn rows_of_a_page(row: usize) -> usize {
     }
 }
 
-/// The rows a page of an on-use table of `Big` rows holds.
+/// The rows a full page of an on-use table of `Big` rows holds.
 #[cfg(feature = "alloc")]
 const BIG_PAGE: usize = rows_of_a_page(core::mem::size_of::<Option<Big>>());
 
-/// An on-use table's first insert takes its metadata column, the list of its rows' pages and the
-/// one page its row lies in, not its whole count of rows, in two blocks: the metadata column, and
-/// the list with the first page after it, so a table's first row costs the allocations it did
-/// when its rows were taken whole. Turned red by a rows' column that takes all of its count at the
-/// first row, by a page of more rows than one page of memory holds, or by a list taken apart from
-/// the first page.
+/// The first row of each page of an on-use table of `count` rows, full pages of `full` rows: the
+/// first page of one row, each after it twice the one before up to a full page, as a walk of the
+/// pages in order lays them.
+#[cfg(feature = "alloc")]
+fn page_starts(full: usize, count: usize) -> std::vec::Vec<usize> {
+    let (mut starts, mut first, mut size) = (std::vec::Vec::new(), 0, 1);
+    while first < count {
+        starts.push(first);
+        first += size;
+        size = (2 * size).min(full);
+    }
+    starts
+}
+
+/// The first row of the first full page of an on-use table of `Big` rows: the rows before it fill
+/// the pages that double up to it.
+#[cfg(feature = "alloc")]
+const BIG_FULL: usize = BIG_PAGE - 1;
+
+/// An on-use table's first insert takes its metadata column, the list of its rows' pages and its
+/// first page, of one row, not its whole count of rows nor a full page, in two blocks: the metadata
+/// column, and the list with the first page after it, so a table's first row costs the allocations
+/// it did when its rows were taken whole. Turned red by a rows' column that takes all of its count
+/// or a full page at the first row, or by a list taken apart from the first page.
 #[cfg(feature = "alloc")]
 #[test]
 fn a_paged_table_takes_one_page_at_its_first_insert() {
@@ -1805,12 +1821,16 @@ fn a_paged_table_takes_one_page_at_its_first_insert() {
     assert!(put, "a row under the count");
     let row = core::mem::size_of::<Option<Big>>();
     let meta = BIG_ROWS * core::mem::size_of::<Meta>();
-    let list = BIG_ROWS.div_ceil(BIG_PAGE) * core::mem::size_of::<usize>();
+    let list = page_starts(BIG_PAGE, BIG_ROWS).len() * core::mem::size_of::<usize>();
     assert!(
         BIG_PAGE > 1 && BIG_PAGE < BIG_ROWS && BIG_PAGE * row <= 4096,
-        "CONTROL: a page holds some of the count's rows, within one page of memory"
+        "CONTROL: a full page holds some of the count's rows, within one page of memory"
     );
-    assert_eq!(weight.taken, meta + list + BIG_PAGE * row);
+    assert_eq!(
+        weight.taken,
+        meta + list + row,
+        "the first page holds one row"
+    );
     assert_eq!(
         weight.blocks, 2,
         "the metadata column, and the list with the first page"
@@ -1823,17 +1843,28 @@ fn a_paged_table_takes_one_page_at_its_first_insert() {
 }
 
 /// An on-use table reads, finds by address, removes and takes again rows on either side of its
-/// pages' edges, in slot order. Turned red by a row found in the wrong page or at the wrong place
-/// in it (`Paged::run_of`'s shift or mask), or by an address read back against one page only.
+/// pages' edges, in slot order: the edge of the pages that double and the first full page, and of
+/// two full pages. Turned red by a row found in the wrong page or at the wrong place in it
+/// (`Paged::run_of`), or by an address read back against one page only.
 #[cfg(feature = "alloc")]
 #[test]
 fn a_paged_table_reads_and_changes_rows_across_its_pages() {
-    let rows = 2 * BIG_PAGE + 1;
+    assert_eq!(
+        page_starts(BIG_PAGE, BIG_ROWS)[BIG_PAGE.ilog2() as usize],
+        BIG_FULL,
+        "CONTROL: the first full page"
+    );
+    let rows = BIG_FULL + BIG_PAGE + 2;
     let mut map = BigMap::counted(rows);
     let handles: std::vec::Vec<_> = (0..rows as u64)
         .map(|i| map.insert(Big::of(i)).expect("a row under the count"))
         .collect();
-    for at in [BIG_PAGE - 1, BIG_PAGE, 2 * BIG_PAGE] {
+    for at in [
+        BIG_FULL - 1,
+        BIG_FULL,
+        BIG_FULL + BIG_PAGE - 1,
+        BIG_FULL + BIG_PAGE,
+    ] {
         assert_eq!(map.get(handles[at]), Some(&Big::of(at as u64)));
     }
     assert_eq!(map.iter().count(), rows);
@@ -1843,23 +1874,22 @@ fn a_paged_table_reads_and_changes_rows_across_its_pages() {
             .all(|((_, row), i)| *row == Big::of(i)),
         "in slot order"
     );
-    let over: *const u8 = (map.get(handles[BIG_PAGE + 1]).expect("a row put") as *const Big).cast();
+    for at in [1, BIG_FULL + 1, BIG_FULL + BIG_PAGE + 1] {
+        let over: *const u8 = (map.get(handles[at]).expect("a row put") as *const Big).cast();
+        assert_eq!(map.lend_ref(()).handle_over(over), Some(handles[at]));
+    }
     assert_eq!(
-        map.lend_ref(()).handle_over(over),
-        Some(handles[BIG_PAGE + 1])
+        map.remove(handles[BIG_FULL]).and_then(Removal::taken),
+        Some(Big::of(BIG_FULL as u64))
     );
     assert_eq!(
-        map.remove(handles[BIG_PAGE]).and_then(Removal::taken),
-        Some(Big::of(BIG_PAGE as u64))
-    );
-    assert_eq!(
-        map.get(handles[BIG_PAGE]),
+        map.get(handles[BIG_FULL]),
         None,
         "the removed row's handle names nothing"
     );
     let again = map.insert(Big::of(999)).expect("the slot let go of");
     assert_eq!(map.get(again), Some(&Big::of(999)));
-    for at in [BIG_PAGE - 1, BIG_PAGE + 1] {
+    for at in [BIG_FULL - 1, BIG_FULL + 1] {
         assert_eq!(map.get(handles[at]), Some(&Big::of(at as u64)));
     }
 }
@@ -1880,9 +1910,11 @@ fn a_paged_tables_rows_stay_where_they_were_put_as_pages_are_taken() {
         map.get(first).expect("the first row stands"),
         first_at
     ));
-    let last_of_page: *const Big = map.get(later[BIG_PAGE - 2]).expect("a row put");
+    // `later[i]` is the row `i + 1`: the first and the last row of the first full page.
+    let first_of_page: *const Big = map.get(later[BIG_FULL - 1]).expect("a row put");
+    let last_of_page: *const Big = map.get(later[BIG_FULL + BIG_PAGE - 2]).expect("a row put");
     assert_eq!(
-        last_of_page as usize - first_at as usize,
+        last_of_page as usize - first_of_page as usize,
         (BIG_PAGE - 1) * core::mem::size_of::<Option<Big>>()
     );
 }
@@ -1912,14 +1944,17 @@ fn a_paged_table_refuses_a_row_past_its_count() {
 #[test]
 fn a_paged_table_refused_a_page_keeps_its_rows_and_takes_it_after() {
     let mut map = BigMap::counted(BIG_ROWS);
-    for i in 0..BIG_PAGE as u64 {
-        assert!(map.insert(Big::of(i)).is_ok(), "a row of the first page");
+    for i in 0..BIG_FULL as u64 {
+        assert!(
+            map.insert(Big::of(i)).is_ok(),
+            "a row of the pages before the first full one"
+        );
     }
     // The row handed back, or none where it went in with its page refused.
     let handed_back =
         crate::test_heap::refused(|| map.insert(Big::of(77)).err().map(|CapacityFull(back)| back));
     assert_eq!(handed_back, Some(Big::of(77)));
-    assert_eq!(map.len(), BIG_PAGE);
+    assert_eq!(map.len(), BIG_FULL);
     assert!(!map.is_full());
     assert!(
         map.iter()
@@ -1931,7 +1966,7 @@ fn a_paged_table_refused_a_page_keeps_its_rows_and_takes_it_after() {
         .insert(Big::of(78))
         .expect("a row once its page is given");
     assert_eq!(map.get(after), Some(&Big::of(78)));
-    assert_eq!(map.len(), BIG_PAGE + 1);
+    assert_eq!(map.len(), BIG_FULL + 1);
 }
 
 /// An on-use table whose allocator gives its metadata column but refuses the block of its rows'
@@ -1997,11 +2032,16 @@ fn a_paged_table_gives_back_its_pages_and_drops_its_rows() {
     assert_eq!(counted, page + 2, "every row put");
     assert_eq!(Rc::strong_count(&held), 1, "every row dropped once");
     let row = core::mem::size_of::<Option<Rc<()>>>();
-    let list = ROWS.div_ceil(page) * core::mem::size_of::<usize>();
+    let starts = page_starts(page, ROWS);
+    let list = starts.len() * core::mem::size_of::<usize>();
+    // The pages the rows put reach, through the one their last row lies in: every row before the
+    // first of the next page.
+    let reached = starts.iter().filter(|&&first| first <= page).count();
+    let taken_rows = starts.get(reached).copied().unwrap_or(ROWS);
     assert_eq!(
         weight.taken,
-        ROWS * core::mem::size_of::<Meta>() + list + 2 * page * row,
-        "the metadata column, the list and two pages"
+        ROWS * core::mem::size_of::<Meta>() + list + taken_rows * row,
+        "the metadata column, the list and the pages the rows reached"
     );
     assert_eq!(weight.taken, weight.given_back, "every one given back");
 }

@@ -17,11 +17,13 @@
 //!
 //! # The rows of a table
 //!
-//! A slot map's rows are a [`PagedRows`]: pages of the most rows a power of two counts that fit in
-//! one page of memory (`PAGE_BYTES`), each taken as a row first reaches it, the list of their
-//! places taken with the first. A table of a large count so takes a page of rows at its first row,
-//! not all of them, and its rows still never move. Its metadata column, a word a row, is a
-//! [`FirstUse`].
+//! A slot map's rows are a [`PagedRows`]: pages taken as a row first reaches each, the list of
+//! their places taken with the first. The first page holds one row and each page after it twice the
+//! rows of the one before, up to the most rows a power of two counts that fit in one page of memory
+//! (`PAGE_BYTES`), which every page after holds. A table of a large count so takes one row at its
+//! first row, not all of them nor a whole page, a table that fills takes as few pages as one of
+//! full pages would less a few small ones, and its rows still never move. Its metadata column, a
+//! word a row, is a [`FirstUse`].
 //!
 //! # The keys
 //!
@@ -451,9 +453,9 @@ const PAGE_SHIFT: u32 = {
     PAGE_BYTES.trailing_zeros()
 };
 
-/// How many rows of `size` bytes, a byte at least, one page of a paged column holds, as a power
+/// How many rows of `size` bytes, a byte at least, a full page of a paged column holds, as a power
 /// of two's exponent: the most that fit in [`PAGE_BYTES`], and one for a row as large or larger,
-/// so a place's page and its place in it are a shift and a mask.
+/// so a place's page and its place in it are read off its bits ([`page_of`]).
 #[inline(always)]
 pub(crate) const fn page_shift(size: usize) -> u32 {
     // The power of two under `PAGE_BYTES / size` is the page's exponent less the bits of `size`
@@ -464,21 +466,69 @@ pub(crate) const fn page_shift(size: usize) -> u32 {
     PAGE_SHIFT.saturating_sub(bits)
 }
 
-/// How many pages a paged column of `count` rows, `1 << shift` to a page, lists.
-const fn pages_of(count: usize, shift: u32) -> usize {
-    count.div_ceil(1_usize << shift)
+/// The page the row `at` of a paged column lies in, and its place in that page, full pages of
+/// `1 << shift` rows: the page `page` holds `1 << min(page, shift)` rows ([`page_size`]).
+///
+/// Counted from one, the rows before a page that doubles the one before it are one less than a
+/// power of two, so a row's page is the log of its count and its place the bits under that power;
+/// past the pages that double, every page is full, and a row's page is read off the bits above a
+/// full page's. No division and no table, as a row is found at every read of a table.
+#[inline(always)]
+pub(crate) const fn page_of(at: usize, shift: u32) -> (usize, usize) {
+    let counted = at.wrapping_add(1);
+    // The `| 1` changes no log of a count of one or more, and spares the test of zero.
+    let log = (counted | 1).ilog2();
+    let bits = if log < shift { log } else { shift };
+    let page = (bits as usize).wrapping_add((counted >> shift).saturating_sub(1));
+    (page, counted & (1_usize << bits).wrapping_sub(1))
 }
 
-/// How many rows the page `page` of a paged column of `count` rows holds: `1 << shift` but the
-/// last, which holds what is left, so the column takes no row past its count.
+/// [`page_of`] for rows of `size` bytes, a byte at least, its full page [`page_shift`]'s: out of
+/// line, the one body every read of a paged column finds a row's page by, so a read is a call
+/// where the page's math would be written out at each.
+#[inline(never)]
+pub(crate) fn locate_row(at: usize, size: usize) -> (usize, usize) {
+    page_of(at, page_shift(size))
+}
+
+/// The most rows the page `page` of a paged column holds, full pages of `1 << shift` rows: one in
+/// the first, twice the one before in each after it, up to a full page.
+#[inline(always)]
+pub(crate) const fn page_size(page: usize, shift: u32) -> usize {
+    1_usize
+        << if page < shift as usize {
+            page as u32
+        } else {
+            shift
+        }
+}
+
+/// The first row of the page `page` of a paged column, full pages of `1 << shift` rows.
+const fn page_first(page: usize, shift: u32) -> usize {
+    page_size(page, shift)
+        .wrapping_mul(1_usize.wrapping_add(page.saturating_sub(shift as usize)))
+        .wrapping_sub(1)
+}
+
+/// How many pages a paged column of `count` rows lists, full pages of `1 << shift` rows.
+const fn pages_of(count: usize, shift: u32) -> usize {
+    if count == 0 {
+        0
+    } else {
+        page_of(count.wrapping_sub(1), shift).0.wrapping_add(1)
+    }
+}
+
+/// How many rows the page `page` of a paged column of `count` rows holds: its size
+/// ([`page_size`]) but the last, which holds what is left, so the column takes no row past its
+/// count.
 const fn page_rows(count: usize, shift: u32, page: usize) -> usize {
-    let first = page << shift;
-    let left = count.saturating_sub(first);
-    let full = 1_usize << shift;
-    if left < full {
+    let left = count.saturating_sub(page_first(page, shift));
+    let size = page_size(page, shift);
+    if left < size {
         left
     } else {
-        full
+        size
     }
 }
 
@@ -498,10 +548,11 @@ fn head_layout(pages: usize, size: usize, align: usize, rows: usize) -> Option<(
 }
 
 /// The rows' column of a slot map of the on-use policy: at most `count` rows, at most `N`, kept
-/// in pages of [`page_shift`]'s rows taken from the allocator as a row first reaches each, the list
-/// of their places taken with the first, in its block ([`head_layout`]). A page once taken is neither moved nor grown, so a row
-/// stays where it was put while it stands, and its place is its page's place and its own in it,
-/// one load, a shift and a mask away ([`crate::slot_map::Paged`]). Its count and its zero bytes
+/// in pages that double from one row to [`page_shift`]'s full page ([`page_of`]), taken from the
+/// allocator as a row first reaches each, the list of their places taken with the first, in its
+/// block ([`head_layout`]). A page once taken is neither moved nor grown, so a row stays where it
+/// was put while it stands, and its place is its page's place and its own in it, one load and the
+/// bits of its index away ([`crate::slot_map::Paged`]). Its count and its zero bytes
 /// are a [`FirstUse`]'s: all zero bytes are an empty column of the build's bound.
 // `repr(C)`: its fields are of no row type, so they lie at the same offsets for every `T` and `N`,
 // and one body grows a column of any of them by its rows' size (`room_for_one_paged`).
@@ -531,7 +582,7 @@ impl<T, const N: usize> PagedRows<T, N> {
     /// The most values a column holds: the build's `N`, at most what a `u32` counts.
     const BOUND: u32 = bound_of(N);
 
-    /// How many rows a page holds, as a shift. A row of no bytes is refused by the compiler: a
+    /// How many rows a full page holds, as a shift. A row of no bytes is refused by the compiler: a
     /// slot map's rows are an `Option` of its type, of a byte at least.
     pub(crate) const SHIFT: u32 = {
         assert!(
@@ -594,11 +645,11 @@ impl<T, const N: usize> PagedRows<T, N> {
     /// The place of the row `at`, among the rows the column made room for.
     fn place(&self, at: usize) -> Option<NonNull<T>> {
         let list = self.pages?;
+        let (page, slot) = locate_row(at, core::mem::size_of::<T>());
         // SAFETY: the list holds a place for each of the count's pages, and `at` is under the count.
-        let page = unsafe { list.as_ptr().add(at >> Self::SHIFT).read() }?;
-        let mask = (1_usize << Self::SHIFT).wrapping_sub(1);
+        let page = unsafe { list.as_ptr().add(page).read() }?;
         // SAFETY: the page was taken for its rows, and `at`'s place in it is under them.
-        Some(unsafe { page.cast::<T>().add(at & mask) })
+        Some(unsafe { page.cast::<T>().add(slot) })
     }
 
     /// Room for one value after the last, its page and the list taken now where they were not:
@@ -665,6 +716,8 @@ impl<T, const N: usize> crate::table_growth::FixedRows<T> for PagedRows<T, N> {
         }
     }
 
+    // A walk reads each row by the one body that finds a row (`row_paged`): a walk of a slice per
+    // page is a nested loop at every walk, each larger than the call.
     fn iter<'r>(&'r self) -> impl Iterator<Item = &'r T>
     where
         T: 'r,
@@ -767,7 +820,7 @@ pub(crate) unsafe fn room_for_one_paged(
         }
         return true;
     };
-    let page = (len as usize) >> shift;
+    let (page, _) = page_of(len as usize, shift);
     // SAFETY: the list holds a place for each of the count's pages, and the row at `len` is under the
     // count.
     let place = unsafe { list.as_ptr().add(page) };
@@ -799,12 +852,12 @@ unsafe fn row_paged(column: NonNull<u8>, at: usize, size: usize) -> Option<NonNu
     if at >= len {
         return None;
     }
-    let shift = page_shift(size);
+    let (page, slot) = locate_row(at, size);
     // SAFETY: a row under the length was put, so the list and its page were taken, and its place
     // is under the page's rows.
     unsafe {
-        let page = pages?.as_ptr().add(at >> shift).read()?;
-        Some(page.add((at & (1_usize << shift).wrapping_sub(1)).wrapping_mul(size)))
+        let page = pages?.as_ptr().add(page).read()?;
+        Some(page.add(slot.wrapping_mul(size)))
     }
 }
 
@@ -820,19 +873,19 @@ pub(crate) unsafe fn push_one_paged(
     write: unsafe fn(NonNull<u8>),
 ) {
     let column = column.cast::<PagedRows<u8, 0>>().as_ptr();
-    let shift = page_shift(size);
     // SAFETY: the caller's contract, the fields reached as in `room_for_one_paged`. Room was made,
     // so the list and the page of the row at `len` are taken, the row under the page's rows.
     unsafe {
         let len = (*column).len as usize;
+        let (page, slot) = locate_row(len, size);
         let page = (*column)
             .pages
             .unwrap_unchecked()
             .as_ptr()
-            .add(len >> shift)
+            .add(page)
             .read()
             .unwrap_unchecked();
-        write(page.add((len & (1_usize << shift).wrapping_sub(1)).wrapping_mul(size)));
+        write(page.add(slot.wrapping_mul(size)));
         (*column).len = (*column).len.wrapping_add(1);
     }
 }
@@ -1769,10 +1822,9 @@ mod tests {
     use crate::limit_binding::{LimitSpec, Quota};
     use crate::limits::SessionLimits;
 
-    /// A page holds the most rows a power of two counts that fit in one page of memory, one for a
-    /// row as large or larger, and the last page of a column what is left of its count. Turned red
-    /// by a page past `PAGE_BYTES`, a shift that is not the most that fits, or a last page that
-    /// takes rows past the count.
+    /// A full page holds the most rows a power of two counts that fit in one page of memory, one
+    /// for a row as large or larger. Turned red by a page past `PAGE_BYTES`, or a shift that is not
+    /// the most that fits.
     #[test]
     fn a_page_holds_the_most_rows_of_a_power_of_two_that_fit() {
         assert_eq!(page_shift(1), 12);
@@ -1790,17 +1842,54 @@ mod tests {
             let most = if fit > 1 { fit.ilog2() } else { 0 };
             assert_eq!(page_shift(size), most, "rows of {size} bytes");
         }
-        assert_eq!(pages_of(232, 4), 15);
+    }
+
+    /// A paged column's pages double from one row to a full page, and every page after is full:
+    /// a row's page and its place in it are those a walk of the pages in order finds, for every
+    /// full page a power of two counts, and a column of a count lists the pages its last row
+    /// reaches, the last holding what is left. Turned red by a row read off the wrong page or the
+    /// wrong place in it (`page_of`), a page of the wrong size, or a last page past the count.
+    #[test]
+    fn a_columns_pages_double_from_one_row_to_a_full_page() {
+        for shift in 0..=12_u32 {
+            let (mut page, mut first, mut size) = (0_usize, 0_usize, 1_usize);
+            for at in 0..5_000_usize {
+                if at == first + size {
+                    page += 1;
+                    first = at;
+                    size = (2 * size).min(1 << shift);
+                }
+                assert_eq!(
+                    page_of(at, shift),
+                    (page, at - first),
+                    "row {at}, shift {shift}"
+                );
+                assert_eq!(page_size(page, shift), size, "page {page}, shift {shift}");
+                assert_eq!(page_first(page, shift), first, "page {page}, shift {shift}");
+                assert_eq!(
+                    pages_of(at + 1, shift),
+                    page + 1,
+                    "{} rows, shift {shift}",
+                    at + 1
+                );
+                assert_eq!(page_rows(at + 1, shift, page), at + 1 - first);
+            }
+        }
+        // Full pages of 16 rows: pages of 1, 2, 4 and 8 rows hold the first 15, then pages of 16.
+        assert_eq!(pages_of(232, 4), 18);
         assert_eq!(
             (
                 page_rows(232, 4, 0),
-                page_rows(232, 4, 13),
-                page_rows(232, 4, 14)
+                page_rows(232, 4, 3),
+                page_rows(232, 4, 4),
+                page_rows(232, 4, 17)
             ),
-            (16, 16, 8)
+            (1, 8, 16, 9)
         );
+        assert_eq!(pages_of(0, 4), 0);
         assert_eq!(page_rows(0, 4, 0), 0);
-        assert_eq!(page_rows(3, 7, 0), 3, "a count under a page takes no more");
+        assert_eq!(page_rows(3, 7, 1), 2, "a count under a page takes no more");
+        assert_eq!(page_rows(3, 7, 2), 0, "nor a page past its last row");
     }
 
     /// A value that counts its drops in a cell.
