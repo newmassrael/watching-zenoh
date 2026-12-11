@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Entering an established session reads what the transmit limits settled once.
+'''
+changes = '''
+- docs(size): Close three steps the code no longer holds.
+- docs(size): Take the established link's one batch as a step.
+- refactor(session): Settle an established link from one batch.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
