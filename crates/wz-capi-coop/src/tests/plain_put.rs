@@ -10,6 +10,8 @@ use std::sync::atomic::Ordering;
 
 #[cfg(all(wz_prepared_puts, wz_face_places))]
 use wz_capi_port::BatchStep;
+#[cfg(wz_prepared_puts)]
+use wz_capi_port::SubscriberSink;
 use wz_capi_port::{
     FilterId, FilterPlane, FilteredPut, KeyHold, PeerLists, SessionApi, SessionDrive, WireKey,
 };
@@ -17,6 +19,8 @@ use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
 use wz_session_core::reliability::Reliability;
+#[cfg(wz_prepared_puts)]
+use wz_session_core::sink::SampleRef;
 
 use super::sim::{each_seed, IpEngine, Sim, StandIn};
 use super::{CatchAll, Command};
@@ -867,6 +871,76 @@ fn a_bare_put_its_plan_prepared_is_sent_with_nothing_of_the_session_taken() {
         sim.reads_until(&engine, "the router to receive every put", || {
             router.seen(|s| s.pushes) == 10
         });
+    });
+}
+
+/// Every write of a table a prepared put reads makes the put kept before it stale: the word it was
+/// kept against does not stand after the write, and the next bare put is not sent as prepared but
+/// takes the session. One row a kind of write, each made through the engine as a program makes
+/// it. Turned red by a kind whose write leaves the word where it was (`LaneTold`'s tellings, the
+/// subscribers' rows told by `SessionTables::publish_rows_to` and after it), or by a put sent from a
+/// plan its hold did not forget (`Declarations::publish_verdicts`).
+#[cfg(wz_prepared_puts)]
+#[test]
+fn every_write_of_a_table_a_prepared_put_reads_makes_it_stale() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
+        let bare_put = || {
+            assert_eq!(
+                engine.publish_filtered(filter, b"v", super::bare()),
+                FilteredPut::Sent(Ok(0))
+            );
+        };
+        let subscriber = std::cell::Cell::new(None);
+        let writes: [(&str, &dyn Fn()); 2] = [
+            ("a subscriber of the session declared", &|| {
+                let row = engine
+                    .declare_entity_on_wire(
+                        "other/s",
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::EntityOrder::subscriber(
+                            Locality::Any,
+                            SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                        ),
+                    )
+                    .expect("a session with rows left declares");
+                subscriber.set(Some(row.id));
+            }),
+            ("a subscriber of the session undeclared", &|| {
+                let row = subscriber.take().expect("declared by the row before");
+                engine.undeclare_entity(row);
+            }),
+        ];
+        for (what, write) in writes {
+            for _ in 0..3 {
+                bare_put();
+            }
+            let at = engine.lane_at();
+            assert!(
+                engine.lane_stands(at),
+                "CONTROL: {what}: nothing written yet"
+            );
+            let ready = prepared(&engine);
+            bare_put();
+            assert_eq!(
+                prepared(&engine) - ready,
+                1,
+                "CONTROL: {what}: a put before the write is sent as prepared"
+            );
+            write();
+            assert!(!engine.lane_stands(at), "{what}: the word moved");
+            let ready = prepared(&engine);
+            bare_put();
+            assert_eq!(
+                prepared(&engine),
+                ready,
+                "{what}: the put after the write takes the session"
+            );
+        }
     });
 }
 

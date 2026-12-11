@@ -543,6 +543,10 @@ pub trait RowCallbacks {
 pub unsafe trait RowsPublished<Row>: Default {
     /// Whether anything is told: `false` leaves every telling out of the build.
     const TOLD: bool;
+    /// Whether a row told is read on another thread while the tables are held: what
+    /// [`SessionTables::publish_rows_to`] holds the rows' storage to. A handle that counts the
+    /// tellings alone reads no row.
+    const HANDS_ROWS: bool = Self::TOLD;
 
     /// The subscriber's row at `place` of the one table of entities was written at `row`, where
     /// it stays until it is withdrawn.
@@ -4932,7 +4936,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub fn publish_rows_to(&mut self, to: F::Published<Subscriber<F, P>>) {
         const {
             assert!(
-                SubscriberCallback::<F>::READS_ROW_IN_PLACE && P::ROWS_STAY_APART,
+                !<F::Published<Subscriber<F, P>> as RowsPublished<_>>::HANDS_ROWS
+                    || (SubscriberCallback::<F>::READS_ROW_IN_PLACE && P::ROWS_STAY_APART),
                 "a row read on another thread while the tables are held lies out of every &mut of them: handed shared alone, apart from the tables"
             );
         }
@@ -4945,6 +4950,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
         }
         self.published.gated(!self.key_gate.is_closed());
+    }
+
+    /// Where the tables tell their subscribers' rows ([`Self::publish_rows_to`]): what a reader
+    /// that keeps an answer off them reads the count of their tellings from
+    /// ([`crate::lane_epoch::LaneTold::now`]).
+    pub const fn rows_told(&self) -> &F::Published<Subscriber<F, P>> {
+        &self.published
     }
 
     /// Whether the key gate admits a peer's message without asking anything of it, as what

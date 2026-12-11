@@ -80,6 +80,8 @@ use wz_session_core::key_arena::{KeySpace, KeysLocked};
 use wz_session_core::key_catalogue::KeyCatalogue;
 #[cfg(feature = "key-set-closed")]
 use wz_session_core::key_gate::KeyGate;
+#[cfg(wz_prepared_puts)]
+use wz_session_core::lane_epoch::{LaneEpoch, LaneTold};
 #[cfg(feature = "publish-targets")]
 use wz_session_core::peer_target::OwnNode;
 #[cfg(any(not(wz_on_use), wz_state_planes))]
@@ -2381,6 +2383,11 @@ pub struct Session<
     /// the session held but the place it is sent under (`Session::put_prepared`).
     #[cfg(wz_prepared_puts)]
     prepared: PreparedPuts,
+    /// The word the puts kept in `prepared` stand on, which every write of a table they read moves
+    /// (`wz_session_core::lane_epoch`): apart from the tables, which reach it through what they
+    /// tell of their rows (`Self::publish_rows`), and declared after the state, so it outlives them.
+    #[cfg(wz_prepared_puts)]
+    lane: LaneEpoch,
     /// Where a read task reads the faces on the kept set of its waits, the session's own due
     /// (`direct::SessionDue`): one word as a face row's due is, which every hold writes as it lets
     /// go and the read task reads with nothing of the session held.
@@ -3547,6 +3554,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             PreparedPuts::init_at(NonNull::new_unchecked(addr_of_mut!(
                 (*at.as_ptr()).prepared
             )));
+            #[cfg(wz_prepared_puts)]
+            addr_of_mut!((*at.as_ptr()).lane).write(LaneEpoch::new());
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at.as_ptr()).ways).write(FilterWays::new());
             #[cfg(test)]
@@ -6310,14 +6319,21 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
     // A get's legs are a column of its row: a bit for each place of the face table.
     type GetLegs = registry::GetColumn;
     // Where several threads read the session's links, a Push of a link is handed with nothing of
-    // the session held, over the rows the tables tell (`published`).
-    #[cfg(wz_pushes_apart)]
+    // the session held, over the rows the tables tell (`published`); where a link's read hands the
+    // Pushes of one publisher as a run, the tables tell that the rows a run stands on moved
+    // (`repeats`). Where a put is sent as its plan prepared it, each telling moves the word it
+    // stands on too (`LaneTold`).
+    #[cfg(all(wz_prepared_puts, wz_pushes_apart))]
+    type Published<Row> = LaneTold<published::PublishedTo<Row>>;
+    #[cfg(all(wz_prepared_puts, wz_push_runs))]
+    type Published<Row> = LaneTold<repeats::MovedTo>;
+    #[cfg(all(wz_prepared_puts, not(any(wz_pushes_apart, wz_push_runs))))]
+    type Published<Row> = LaneTold<wz_session_core::session_tables::Unpublished>;
+    #[cfg(all(not(wz_prepared_puts), wz_pushes_apart))]
     type Published<Row> = published::PublishedTo<Row>;
-    // Where a link's read hands the Pushes of one publisher as a run, the tables tell that the
-    // rows a run stands on moved (`repeats`).
-    #[cfg(wz_push_runs)]
+    #[cfg(all(not(wz_prepared_puts), wz_push_runs))]
     type Published<Row> = repeats::MovedTo;
-    #[cfg(not(any(wz_pushes_apart, wz_push_runs)))]
+    #[cfg(not(any(wz_prepared_puts, wz_pushes_apart, wz_push_runs)))]
     type Published<Row> = wz_session_core::session_tables::Unpublished;
 }
 
@@ -12405,6 +12421,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             plans: PlanInputs {
                 links: self.engine.transport.links.generation(),
                 written: self.matching.written(),
+                // Where a put is kept against the word its tables move as they tell their rows,
+                // the plans stand on it: the subscribers' part of what a lane reads.
+                #[cfg(wz_prepared_puts)]
+                subscribers: tables.rows_told().now(),
+                #[cfg(not(wz_prepared_puts))]
                 subscribers: wz_session_core::pubsub::LocalSubscribers::epoch(tables),
             },
             declared: tables.declared_epoch(),
@@ -15886,6 +15907,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     ways: _,
                 #[cfg(wz_prepared_puts)]
                     prepared: _,
+                #[cfg(wz_prepared_puts)]
+                    lane: _,
                 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
                     due: _,
                 #[cfg(test)]
@@ -15997,21 +16020,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: every field of the engine is written: its state by the open, the rest above.
         let engine = unsafe { claim.written() };
         let hold = EngineHold::of(engine);
-        #[cfg(any(wz_pushes_apart, wz_push_runs))]
+        #[cfg(any(wz_pushes_apart, wz_push_runs, wz_prepared_puts))]
         hold.publish_rows();
         hold
     }
 
     /// Have the session's tables tell their subscribers' rows to the engine's lists, from which a
     /// Push's read hands it with nothing of the session held (`pinned`'s `hand_push_apart`), or
-    /// that they moved to the engine's count, which a run of Pushes stands on (`repeats`).
-    #[cfg(any(wz_pushes_apart, wz_push_runs))]
+    /// that they moved to the engine's count, which a run of Pushes stands on (`repeats`), and
+    /// move the word a prepared put stands on (`lane`) as they tell: no put is kept against the
+    /// word before this, at the open, as one is kept only from what the tables read it through.
+    #[cfg(any(wz_pushes_apart, wz_push_runs, wz_prepared_puts))]
     fn publish_rows(&self) {
         let mut held = self.lock();
         #[cfg(wz_pushes_apart)]
         let told = self.published.told();
         #[cfg(wz_push_runs)]
         let told = self.rows_moved.told();
+        #[cfg(not(any(wz_pushes_apart, wz_push_runs)))]
+        let told = wz_session_core::session_tables::Unpublished;
+        // SAFETY: the word is a field of the engine declared after its state, so it outlives the
+        // tables told, and the engine is not moved once made.
+        #[cfg(wz_prepared_puts)]
+        let told = unsafe { self.lane.told(told) };
         tables_mut(&mut held.0.app).publish_rows_to(told);
     }
 
@@ -16610,6 +16641,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             core.0.matching.written(),
             wz_session_core::pubsub::LocalSubscribers::epoch(tables(&core.0.app)),
         )
+    }
+
+    /// The word a prepared put is kept against now, as the tables read it, for a test of which
+    /// writes move it. Read under the lock, uncounted as a take.
+    #[cfg(all(test, wz_prepared_puts))]
+    pub(crate) fn lane_at(&self) -> u64 {
+        let core = self.lock();
+        tables(&core.0.app).rows_told().now()
+    }
+
+    /// Whether a put kept against the word at `at` stands now.
+    #[cfg(all(test, wz_prepared_puts))]
+    pub(crate) fn lane_stands(&self, at: u64) -> bool {
+        self.lane.stands(at)
     }
 
     /// Whether the second of two let-goes under one hold, with `between` done between them, wrote

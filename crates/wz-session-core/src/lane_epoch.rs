@@ -14,12 +14,43 @@
 //! count and its end takes it away and moves the generation, so a write that lies inside another
 //! leaves the word moved and the count above zero until both end. A lane stands only where the
 //! count is zero and the word is the one it was built at (`LaneEpoch::stands`).
+//!
+//! The word lies apart from every table it watches, where a put reads it with nothing of the session
+//! held: a word inside the tables would be read through a shared borrow while their holder keeps
+//! them mutably. The tables reach it through what they tell of their subscribers' rows
+//! ([`LaneTold`], their [`RowsPublished`]), so its telling moves it, and a lane is read off that
+//! handle alone: tables not yet told where the word lies keep no lane that stands.
+//!
+//! Only [`LaneEpoch::writing`] makes a [`Writing`]:
+//!
+//! ```compile_fail,E0451
+//! use wz_session_core::lane_epoch::Writing;
+//! let _ = Writing { epoch: todo!(), _here: core::marker::PhantomData };
+//! ```
+//!
+//! and a watched table gives no `&mut` but through [`Watched::write`]:
+//!
+//! ```compile_fail,E0594
+//! use wz_session_core::lane_epoch::Watched;
+//! let mut table = Watched::new(3_u32);
+//! *table = 4;
+//! ```
+//!
+//! and no handle names the word but the one [`LaneEpoch::told`] makes:
+//!
+//! ```compile_fail,E0451
+//! use wz_session_core::lane_epoch::LaneTold;
+//! use wz_session_core::session_tables::Unpublished;
+//! let _ = LaneTold { epoch: None, rows: Unpublished };
+//! ```
 
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
+use core::ptr::NonNull;
 use core::sync::atomic::Ordering;
 
 use crate::atomic64::AtomicU64;
+use crate::session_tables::RowsPublished;
 
 /// The bits of the word that count the writes under way.
 const WRITERS: u64 = 0xFFFF;
@@ -61,6 +92,83 @@ impl LaneEpoch {
             epoch: self,
             _here: PhantomData,
         }
+    }
+
+    /// The handle a session's tables tell their subscribers' rows through
+    /// ([`crate::session_tables::SessionTables::publish_rows_to`]), each telling moving this word
+    /// around what `rows` is told.
+    ///
+    /// # Safety
+    /// The word stays where it is, and outlives the tables the answer is handed to.
+    pub unsafe fn told<P>(&self, rows: P) -> LaneTold<P> {
+        LaneTold {
+            epoch: Some(NonNull::from(self)),
+            rows,
+        }
+    }
+}
+
+/// Where a session's tables tell their subscribers' rows ([`RowsPublished`]) beside the reader
+/// `rows` they are told to: every telling moves the word ([`LaneEpoch::told`]), and the word is
+/// read through this alone ([`Self::now`]). Tables made and not yet told where the word lies hold
+/// one of none, whose word never stands.
+pub struct LaneTold<P> {
+    epoch: Option<NonNull<LaneEpoch>>,
+    rows: P,
+}
+
+// SAFETY: it names a word that is `Sync`, which outlives the tables told (`LaneEpoch::told`).
+unsafe impl<P: Send> Send for LaneTold<P> {}
+// SAFETY: as `Send`; a shared handle reads the word alone, as telling takes it mutably.
+unsafe impl<P: Sync> Sync for LaneTold<P> {}
+
+impl<P: Default> Default for LaneTold<P> {
+    fn default() -> Self {
+        Self {
+            epoch: None,
+            rows: P::default(),
+        }
+    }
+}
+
+impl<P> LaneTold<P> {
+    /// The word a lane is read off now: one a write is under way at, which never stands, where the
+    /// tables were not told where the word lies, so no lane read before that stands after it.
+    #[inline]
+    pub fn now(&self) -> u64 {
+        self.word().map_or(WRITERS, LaneEpoch::now)
+    }
+
+    fn word(&self) -> Option<&LaneEpoch> {
+        // SAFETY: the word outlives the tables that hold this (`LaneEpoch::told`).
+        self.epoch.map(|epoch| unsafe { epoch.as_ref() })
+    }
+
+    /// Tell `rows` with the word moved around the telling.
+    fn telling(&mut self, tell: impl FnOnce(&mut P)) {
+        // SAFETY: as `Self::word`; read off the address, so the telling below borrows `rows`.
+        let epoch = self.epoch.map(|epoch| unsafe { &*epoch.as_ptr() });
+        let _writing = epoch.map(LaneEpoch::writing);
+        tell(&mut self.rows);
+    }
+}
+
+// SAFETY: all zero bytes and `Default` are a handle of no word, which moves none, and `rows` of
+// its own all zero bytes or `Default`, which tells no one by `P`'s own contract.
+unsafe impl<Row, P: RowsPublished<Row>> RowsPublished<Row> for LaneTold<P> {
+    const TOLD: bool = true;
+    const HANDS_ROWS: bool = P::HANDS_ROWS;
+
+    fn written(&mut self, place: usize, row: NonNull<Row>) {
+        self.telling(|rows| rows.written(place, row));
+    }
+
+    fn withdrawn(&mut self, place: usize) {
+        self.telling(|rows| rows.withdrawn(place));
+    }
+
+    fn gated(&mut self, open: bool) {
+        self.telling(|rows| rows.gated(open));
     }
 }
 
@@ -139,7 +247,42 @@ impl<T> DerefMut for Written<'_, T> {
 
 #[cfg(test)]
 mod tests {
-    use super::{LaneEpoch, Watched};
+    use super::{LaneEpoch, LaneTold, Watched};
+    use crate::session_tables::{RowsPublished, Unpublished};
+
+    #[test]
+    fn a_handle_told_no_word_keeps_no_lane_that_stands() {
+        let none = LaneTold::<Unpublished>::default();
+        assert!(!LaneEpoch::new().stands(none.now()));
+    }
+
+    #[test]
+    fn each_telling_of_the_rows_moves_the_word() {
+        let epoch = LaneEpoch::new();
+        // SAFETY: the word outlives the handle, both on this frame.
+        let mut told = unsafe { epoch.told(Unpublished) };
+        let at = told.now();
+        assert!(epoch.stands(at), "CONTROL: the handle reads the word");
+        let mut row = 0_u8;
+        let tellings: [(&str, fn(&mut LaneTold<Unpublished>, core::ptr::NonNull<u8>)); 3] = [
+            ("a row written", |told, row| {
+                RowsPublished::<u8>::written(told, 0, row)
+            }),
+            ("a row withdrawn", |told, _| {
+                RowsPublished::<u8>::withdrawn(told, 0)
+            }),
+            ("the gate replaced", |told, _| {
+                RowsPublished::<u8>::gated(told, true)
+            }),
+        ];
+        let mut at = at;
+        for (what, tell) in tellings {
+            tell(&mut told, core::ptr::NonNull::from(&mut row));
+            assert!(!epoch.stands(at), "{what}");
+            at = told.now();
+            assert!(epoch.stands(at));
+        }
+    }
 
     #[test]
     fn a_lane_read_before_a_write_does_not_stand_after_it() {
