@@ -19225,9 +19225,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `_z_send_n_msg`). A put that states the all-or-none form or an admission retry is sent by
     /// passes of its own (`Self::atomic_on_links`, `Self::retry_on_links`). The take's answer to
     /// the put, `None` for a put no take decided (a closed session), with what the put came to.
-    // Out of line: a put's faces are sent through this one body, whatever door the put came by.
+    // In line: a prepared put, most puts, is sent from its door's frame, with no frame of the take's.
     #[cfg(wz_send_lock)]
-    #[inline(never)]
+    #[inline(always)]
     fn put_on_faces<'p>(
         &self,
         put: &PutOn<'p>,
@@ -19238,6 +19238,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some((answer, sent)) = self.put_prepared(put, &wait) {
             return (Some(answer), wait.answer(sent));
         }
+        self.put_by_take(put, &wait)
+    }
+
+    /// The faces' part of a put no prepared plan sent (`Self::put_on_faces`), within its one
+    /// `wait`: decided by one take of the session and sent once that take is let go of.
+    // Out of line: a put's take is made through this one body, whatever door the put came by.
+    #[cfg(wz_send_lock)]
+    #[inline(never)]
+    fn put_by_take<'p>(
+        &self,
+        put: &PutOn<'p>,
+        wait: &SendWait,
+    ) -> (Option<Answer<'p>>, Result<usize, FanoutError>) {
+        let droppable = wait.droppable();
         let core = match self.live_to_publish(droppable, None) {
             ToPublish::Live(core) => core,
             ToPublish::Closed => return (None, Ok(0)),
@@ -19361,7 +19375,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         #[cfg(not(all(feature = "group", feature = "multicast-beside-unicast")))]
         let groups: Result<usize, FanoutError> = Ok(0);
-        let sent = self.walk_after_take(&leg, &reached, &wait, send);
+        let sent = self.walk_after_take(&leg, &reached, wait, send);
         (
             Some(Answer::Through(keyexpr)),
             wait.answer(groups.and(sent)),
@@ -20472,26 +20486,57 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wait: &SendWait,
         send: SendHeld<'_>,
     ) -> Result<usize, FanoutError> {
-        let mut held = Some(send);
-        let mut outcome = Ok(0);
         let sender = self.chain_sender();
+        let mut no_room = DroppedOn::none(reached.as_of());
+        // The first pass is made here, under the hold its caller took: a put that finds room on
+        // every face, most puts, ends with it and enters no wait (`Self::walk_after_room`).
+        let sent = {
+            // Marked as a publish's holder of the send lock for as long as it holds it.
+            let _publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
+            let fan = Fan {
+                how: FaceSend::Probe,
+                // Dropped behind a wait ahead of it on its first pass alone, as a droppable
+                // put's queue profile drops it (`BehindWaiters`).
+                droppable: wait.droppable(),
+                again: None,
+                no_room: Some(&mut no_room),
+                sender,
+                wait: Some(wait),
+            };
+            self.legs_after_take(leg, fan, reached, reached.last())
+        };
+        drop(send);
+        if no_room.is_empty() {
+            return sent;
+        }
+        self.walk_after_room(leg, reached, wait, sender, (sent, no_room))
+    }
+
+    /// The passes of a put's legs after its first (`Self::walk_after_take`), which came to
+    /// `first` and found no room on its faces: each takes the send lock afresh after its wait
+    /// (`Self::until_room`), and keeps the last leg that failed of every pass, the first's too.
+    // Out of line: only a put whose link had no room waits.
+    #[cfg(wz_send_lock)]
+    #[inline(never)]
+    fn walk_after_room(
+        &self,
+        leg: &LinkLeg<'_>,
+        reached: &DroppedOn,
+        wait: &SendWait,
+        sender: u64,
+        first: (Result<usize, FanoutError>, DroppedOn),
+    ) -> Result<usize, FanoutError> {
+        let mut outcome = first.0;
         self.until_room(
             reached.as_of(),
             wait,
-            None,
+            Some(first),
             |spent, again, no_room| {
-                let _send = match held.take() {
-                    Some(send) => send,
-                    None => {
-                        let send = self.send_held();
-                        // A close made while the put waited ended it: no face is sent it.
-                        if self.closed.load(Ordering::Acquire) {
-                            return outcome;
-                        }
-                        send
-                    }
-                };
-                // Marked as a publish's holder of the send lock for as long as it holds it.
+                let _send = self.send_held();
+                // A close made while the put waited ended it: no face is sent it.
+                if self.closed.load(Ordering::Acquire) {
+                    return outcome;
+                }
                 let _publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
                 let fan = Fan {
                     how: if spent {
@@ -20499,9 +20544,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     } else {
                         FaceSend::Probe
                     },
-                    // Dropped behind a wait ahead of it on its first pass alone, as a droppable
-                    // put's queue profile drops it (`BehindWaiters`).
-                    droppable: wait.droppable() && again.is_none(),
+                    // A put waited for its room is no longer dropped behind a wait.
+                    droppable: false,
                     again,
                     no_room: Some(no_room),
                     sender,
