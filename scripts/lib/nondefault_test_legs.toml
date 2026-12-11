@@ -4148,6 +4148,11 @@
 "wz-capture:proto_encode_tests:::9c8c02ac" = "wz-capture|hook|proto_encode_tests::|"
 "wz-capture:proto_encode_tests:::9c8c02ac message-payload" = ""
 
+# Two endpoints of one transfer protocol on a link, and the capture of it read back
+# (`transfer_endpoint_tests::`): its tests need `transfer-endpoint`, which no row above builds.
+"wz-capture:transfer_endpoint_tests:::6b804ccc" = "wz-capture|hook|transfer_endpoint_tests::|"
+"wz-capture:transfer_endpoint_tests:::6b804ccc transfer-endpoint" = ""
+
 # The report a panic of a host's library writes, formatted whole (`panic-report-formatted`):
 # the formatted form's tests beside the literal form's, which the default build runs. The pico
 # ABI's feature of that name is a forward to this one.
