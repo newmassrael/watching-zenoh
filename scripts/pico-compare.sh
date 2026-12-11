@@ -173,6 +173,9 @@
 # PICO_CMP_TRANSPORT (`subprofile`, `opprofile`): tcp, the default, or multicast, the transport the pair
 # measured runs on (the transport of subprofile and opprofile, below). PICO_CMP_SEPARATE_THREADS=1 (`opprofile`):
 # the op role's callgrind keeps each thread apart, and its line is read by thread too (THE THREADS, below).
+# PICO_CMP_OPPROF_INCLUSIVE=N (`opprofile`, `opcount`): beside the top functions by their own instructions, the
+# top N by the instructions of their calls too (callgrind_annotate --inclusive=yes), which names the body a cost
+# is spent under; unset or 0, none.
 # PICO_CMP_STEPS and PICO_CMP_FAN_IN (`parity`): the steps a boot runs and its fan-in steps (parity.py --steps, and
 # one --fan-in N:W[:S] per comma-separated item); unset, every step and no fan-in, but for `parity c-engines`.
 #
@@ -2306,14 +2309,20 @@ opprofile_relay() {
     return 1
 }
 # opprofile_tables <ops> <lo stem> <hi stem> <lo file> <hi file>: callgrind_annotate of two counted files, left
-# beside their stems, and the top 20 functions by Ir per operation, self, of the upper past the lower.
+# beside their stems, and the top 20 functions by Ir per operation, self, of the upper past the lower; with
+# PICO_CMP_OPPROF_INCLUSIVE=N, the top N by Ir per operation inclusive after them.
 opprofile_tables() {
-    local ops="$1" lo="$2" hi="$3" lo_file="$4" hi_file="$5" listing
+    local ops="$1" lo="$2" hi="$3" lo_file="$4" hi_file="$5" listing inclusive="${PICO_CMP_OPPROF_INCLUSIVE:-0}"
     for listing in no yes; do
         callgrind_annotate --threshold=100 --inclusive="$listing" "$lo_file" >"$lo.inclusive-$listing.txt" 2>&1
         callgrind_annotate --threshold=100 --inclusive="$listing" "$hi_file" >"$hi.inclusive-$listing.txt" 2>&1
     done
     subprofile_table annotate "$lo.inclusive-no.txt" "$hi.inclusive-no.txt" "$ops" 20
+    case "$inclusive" in
+        '' | 0 | *[!0-9]*) return 0 ;;
+    esac
+    echo "    top $inclusive functions by Ir per operation, inclusive=yes:"
+    subprofile_table annotate "$lo.inclusive-yes.txt" "$hi.inclusive-yes.txt" "$ops" "$inclusive"
 }
 
 # opprofile_role <op> <variant> <lo stem> <hi stem> <ops> <base> <count> <run>: the line of the operation's process
