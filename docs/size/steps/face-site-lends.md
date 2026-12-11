@@ -61,3 +61,9 @@ Measured at `2333f1fd17` against `b9051a1047`, the whole image: pico-client-coop
 pico-api-coop-nostd -118. In the client `wake_asked` is one body of 91 B; `end_links` 970 to
 900, `lend_wire` 334 to 239, `drop_link` 310 to 250, `hold_send` 166 to 118, and the
 placing's drop, 211, is no body of its own any more.
+
+## 3. site-W2: no waker in the site
+
+The ask had one asker, a router's leg that tried the place. The leg waits for the place
+(`docs/design/t5-router-on-coop.md` R10), so the site's waker, its bit, the look each let go made
+and `wake_asked` are gone, with the two tests above. Not measured yet.

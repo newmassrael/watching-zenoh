@@ -419,6 +419,39 @@ The rows that open a router are the reading the swap waits for; the rest are row
 the refusal by the mode; both Z8 modules' selftests pass with the arm; the lane's first reading of
 the arm is recorded in its table. The swap itself stays decision 5's.
 
+### R10: a leg waits for a face's place
+
+| what a routed message does on its way out | before | after |
+|---|---|---|
+| `CoopFace::try_send_network_message_qos`, `try_send_encoded_push_qos` | tries the face's place; held by another thread, it answers "no room" and asks the place to tell the router as it is let go | waits for the place, as every other call of the router on the face does (`CoopFace::read`) and as the session's own sends do |
+| the router on "no room" (`credited_send_shared`) | copies the Put into a message of the face's own, holds it in the face's queue under its lock, and every later Put to the face goes behind it | the same, for a link whose socket and ring are full, and for nothing else |
+| the place's holder as it lets go | wakes the router's loop, which takes the tables and sends what was held, encoding each message again | nothing |
+
+A place is held while one message is written into its link's ring and, at most, the ring into the
+socket with no wait: no link of this engine waits for room inside a send
+(`SessionRuntime::LINKS_WAIT_FOR_ROOM` is false, `StreamLink::wait_for_room` answers at once), so a
+held place is another thread's write of a message or so and never a slow peer. Read as "no room" it
+put the face in congestion for as long as the owners of the other faces kept writing to it, which is
+all the time once several of them route to one subscriber: each thread then copies, queues, wakes the
+loop and takes the tables where it had one message to write.
+
+Read by a probe on a shared host (n publishers of 8 B and n subscribers of one key, the router on n
+quiet cores of pc6, the same binary but for the change), messages routed a second:
+
+| owners read the faces (`concurrent-reads`) | 1 core | 2 cores | 4 cores |
+|---|---:|---:|---:|
+| the place tried | 1.9 M | 2.0 to 2.2 M | 1.8 to 2.3 M |
+| the place waited for | 1.8, 2.0 M | 4.7, 4.6 M | 8.8, 5.0 M |
+| one thread reads (no `concurrent-reads`), the place tried | 2.1 M | 2.7 to 3.4 M | 3.7 to 4.5 M |
+| the tokio engine | 1.1 M | 1.9 to 2.3 M | 2.0 to 3.2 M |
+
+No cycle comes of the wait: the router calls a face with no place of another face held and nothing of
+the session's (`HoldRank`), and the code a place's holder runs, a link's send, calls no router.
+
+The place's notice (`FaceSite::watch_room`, `ask_room`, the waker and its bit) had this one reader
+and goes with it. A link's own room is told as before, by the read that wrote what the link owed
+(`Session::owe_router_room`).
+
 ## 4. Open questions
 
 - **Where the inbound trait lives.** The router core is the natural home (the router is its only
