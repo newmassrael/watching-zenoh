@@ -254,6 +254,19 @@ fn pico_lease_ms(limits: &SessionLimits) -> u64 {
     limits.pico_lease_ms() as u64
 }
 
+/// How long a session of this ABI in `mode` waits to dial its endpoints again once its link was
+/// lost and a round of them failed, `None` for one that goes on without the node: a client
+/// reopens every 1000 ms, as pico's client reopen task does
+/// (`vendor/zenoh-pico/src/net/session.c` @ `return _z_fut_fn_result_wake_up_after(1000);`), and
+/// a peer or a router dials a lost node no more, as pico's lease task only drops an expired peer
+/// and its reopen task is the client's alone (`build_numbers` names each).
+fn pico_redial_ms(mode: WhatAmI) -> Option<u64> {
+    match mode {
+        WhatAmI::Client => Some(1000),
+        WhatAmI::Peer | WhatAmI::Router => None,
+    }
+}
+
 /// How often a session of this ABI sends a keepalive on an idle link, on either engine: pico's
 /// `Z_TRANSPORT_LEASE_EXPIRE_FACTOR` as the open's snapshot `limits` holds it
 /// (`PICO_KEEPALIVES_PER_LEASE`), dividing the adopted lease. The limit's domain starts at 1, so
@@ -5001,10 +5014,7 @@ unsafe fn open_on_coop(
                 tx_queue,
                 timeouts: pico_session_timeouts(&limits),
                 open_timeout_ms: limits.pico_connect_timeout_ms() as u64,
-                // pico tries again every 1000 ms while the reopen fails
-                // (`vendor/zenoh-pico/src/net/session.c` @
-                // `return _z_fut_fn_result_wake_up_after(1000);`).
-                redial_ms: Some(1000),
+                redial_ms: pico_redial_ms(dial_whatami),
                 dial_from: request.dial_from,
                 // A read waits on the link as long as pico's socket receive times out, its
                 // `Z_CONFIG_SOCKET_TIMEOUT` as the open's snapshot holds it.
@@ -6980,6 +6990,26 @@ mod build_numbers {
                 );
             },
         );
+    }
+
+    /// A client whose link was lost reopens every second, as pico's lease task, on a failed
+    /// keepalive, spawns its client reopen task (`vendor/zenoh-pico/src/transport/unicast/lease.c`
+    /// @ `f._fut_fn = _z_client_reopen_task_fn;`), which wakes up again after 1000 ms while the
+    /// reopen fails. Turned red by `pico_redial_ms` giving a client another wait or none.
+    #[test]
+    fn a_client_redials_every_second_as_picos_client_reopen_task() {
+        assert_eq!(pico_redial_ms(WhatAmI::Client), Some(1000));
+    }
+
+    /// A peer, and a router, whose link to a node was lost dials that node no more, as pico's lease
+    /// task only takes an expired peer out of its list and reports it
+    /// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+    /// `_zp_unicast_report_disconnected_peers(ztu, &dropped_peers);`) and its reopen task is the
+    /// client's alone. Turned red by `pico_redial_ms` giving a peer the client's redial.
+    #[test]
+    fn a_peer_dials_a_lost_node_no_more_as_picos_lease_task_drops_it() {
+        assert_eq!(pico_redial_ms(WhatAmI::Peer), None);
+        assert_eq!(pico_redial_ms(WhatAmI::Router), None);
     }
 
     /// `PICO_LEASE_MS` with nothing stated: an open advertises the build's lease, and so does a
