@@ -597,6 +597,69 @@ pub enum DialSet {
     Every,
 }
 
+/// Which of a session's peer links is told the `DeclareFinal` of the initial interest once the
+/// replay of the session's declarations has told it everything ([`CoopConfig::initial_final`]):
+/// the rule of the API the session is opened through, which the ABI states. A link is told it only
+/// where the session and its remote meet as the peer hat's two north-bound peers
+/// (`wz_session_core::extbound::sends_initial_interest_final`), and only by a build that listens,
+/// joins groups or answers Interests (`wz_initial_final`, build.rs).
+///
+/// Held as the places it tells, so the open settles it in one write and a link coming up reads it
+/// in one comparison.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InitialFinal(u8);
+
+impl InitialFinal {
+    /// No link is told it.
+    pub const NO_LINK: Self = Self(Self::FIRST_PLACE | Self::NO_PLACE);
+
+    /// Every peer link, dialled or taken off a port, as zenoh's peer tells every new face
+    /// (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let do_initial_interest =`): what a zenoh
+    /// peer's open waits for before it returns.
+    pub const EVERY_PEER_LINK: Self = Self(Self::FIRST_PLACE);
+
+    /// Every peer link but the session's first transport, as zenoh-pico's peer: it opens a
+    /// listener it is given first (`vendor/zenoh-pico/src/net/session.c` @
+    /// `// First, try to open the optional listen locator.`), its first transport with no push
+    /// (`vendor/zenoh-pico/src/transport/manager.c` @
+    /// `ret = _z_transport_peer_unicast_add(&zt->_transport._unicast, &tp_param, *_z_link_get_socket(zl),`),
+    /// and ends with the Final the push to a peer it adds beside that transport alone, by a dial
+    /// (`vendor/zenoh-pico/src/transport/manager.c` @ `(void)_z_interest_push_declarations_to_peer(`)
+    /// or an accept (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
+    /// `(void)_z_interest_push_declarations_to_peer(_z_transport_common_get_session(&ztu->_common), (void *)new_peer);`).
+    /// The open settles which link that is, once, as zenoh-pico's does: a port it listened on is
+    /// the first transport, and every peer link is told the Final; with none, the dial role's link
+    /// is, and it alone is told none.
+    pub const BESIDE_THE_FIRST_TRANSPORT: Self = Self(0);
+
+    /// The dial role's link, the first place, is told it.
+    const FIRST_PLACE: u8 = 1;
+
+    /// No place is told it, whatever else the rule holds.
+    const NO_PLACE: u8 = 2;
+
+    /// Settle the rule by whether the open `listened` on a port before its first dial: the port
+    /// is then the first transport, so the dial role's link is told the Final as every other peer
+    /// link is.
+    #[cfg(feature = "listen")]
+    pub(crate) fn past_a_listener(&mut self, listened: bool) {
+        self.0 |= u8::from(listened);
+    }
+
+    /// Whether the peer link of the face at place `at` is told the Final: the dial role's face is
+    /// the first place, its link the first transport while the open settled no port before it.
+    #[cfg(wz_initial_final)]
+    pub(crate) const fn owes(self, at: usize) -> bool {
+        (self.0 | (at != 0) as u8) == Self::FIRST_PLACE
+    }
+}
+
+impl Default for InitialFinal {
+    fn default() -> Self {
+        Self::NO_LINK
+    }
+}
+
 /// How the open goes on past an endpoint it does not open at once, as zenoh-pico's config states
 /// it (`vendor/zenoh-pico/src/net/session.c` @
 /// `z_result_t _z_open_locators_peer(_z_session_rc_t *zn, _z_string_t *listen_locator,`): how long
@@ -747,17 +810,15 @@ pub struct CoopConfig<E = Vec<String>> {
     /// (`wz_session_core::process_limits`): the snapshot the process holds, taken by the open of
     /// an ABI that holds one, and `ProcessRows::BUILD` for an ABI that states none.
     pub process_rows: ProcessRows,
-    /// Whether a link that comes up to a remote this session meets as the peer hat's two
-    /// north-bound peers is ended, once the replay of the session's declarations has told it
-    /// everything, with the `DeclareFinal` of the initial interest
-    /// (`wz_session_core::extbound::sends_initial_interest_final`): what a zenoh peer's open
-    /// waits for before it returns. The tokio engine's `OpenStance::initial_interest`, chosen by
-    /// the calling ABI for both engines alike; any other pair is sent none either way. The Final
-    /// is the answer to the Interest the peer hat acts as if the face had sent, which a build that
-    /// listens sends whether or not it answers its peers' Interests (`interest-answer`), as
-    /// zenoh-pico's peer ends its push to a new peer with it; a build that does neither, a client
-    /// that only dials, sends it to no face whatever this says.
-    pub initial_interest: bool,
+    /// Which link that comes up to a remote this session meets as the peer hat's two north-bound
+    /// peers is ended, once the replay of the session's declarations has told it everything, with
+    /// the `DeclareFinal` of the initial interest ([`InitialFinal`]): the rule of the API the
+    /// session is opened through, which the ABI states; any other pair is sent none either way.
+    /// The Final is the answer to the Interest the peer hat acts as if the face had sent, which a
+    /// build that listens sends whether or not it answers its peers' Interests
+    /// (`interest-answer`); a build that does neither, a client that only dials, sends it to no
+    /// face whatever this says. The open settles the rule once, by the ports it listened on.
+    pub initial_final: InitialFinal,
     /// How the session reads which reply keys a query accepts, on its gets, its liveliness
     /// snapshots and its queryables' replies alike: the dialect of the API the session is opened
     /// through, which the ABI states and no configuration moves.
@@ -1034,7 +1095,7 @@ impl CoopConfig {
             node_clock,
             limits,
             process_rows,
-            initial_interest,
+            initial_final,
             reply_keys,
             wire_dialect,
             liveliness_to_self,
@@ -1080,7 +1141,7 @@ impl CoopConfig {
             node_clock,
             limits,
             process_rows,
-            initial_interest,
+            initial_final,
             reply_keys,
             wire_dialect,
             liveliness_to_self,
@@ -10726,7 +10787,9 @@ trait LinkPlan<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
     /// Judge the dial role's face before its first dial (`Self::rest_dial`), and answer whether
     /// an end of its walk is then the open's partial connectivity (`dial_refusal`): a port
     /// listens and the session is told to fail on its endpoints to dial. A port whose open is
-    /// still under way does not listen yet, so it makes no partial connectivity.
+    /// still under way does not listen yet, so it makes no partial connectivity, nor is it the
+    /// session's first transport, which a port that listens here is
+    /// (`InitialFinal::past_a_listener`).
     fn rest_or_require(&mut self) -> bool;
 
     /// Whether the session dials nothing and starts alone, whatever else it holds: under the
@@ -10931,8 +10994,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.rest_dial();
         #[cfg(feature = "listen")]
         {
-            self.engine.config.persistence.connect_required
-                && self.engine.transport.links.ports_listening()
+            // The first transport is settled here, before the first dial, as zenoh-pico opens a
+            // listener it is given before its connect locators.
+            let listening = self.engine.transport.links.ports_listening();
+            self.engine.config.initial_final.past_a_listener(listening);
+            self.engine.config.persistence.connect_required && listening
         }
         #[cfg(not(feature = "listen"))]
         {
@@ -14085,11 +14151,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ) {
             self.engine.gossip_face_up(id, &who);
         }
-        #[cfg(wz_initial_final)]
-        self.owe_link_initial_final(at, peer_hat);
         // The one link's first turn goes through its wire, which the read takes with the link's
         // place once the look that brought it up has let go of the session's lock
         // (`Session::turn_replay`).
+        #[cfg(wz_initial_final)]
+        self.start_link_replay(at, now_us / 1000, peer_hat);
+        #[cfg(not(wz_initial_final))]
         self.start_replay(at, now_us / 1000);
         #[cfg(feature = "connectivity")]
         if told {

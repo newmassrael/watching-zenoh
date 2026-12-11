@@ -2020,7 +2020,7 @@ fn client_config() -> CoopConfig {
         node_clock: None,
         limits: wz_session_core::limits::SessionLimits::defaults(),
         process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
-        initial_interest: false,
+        initial_final: crate::InitialFinal::NO_LINK,
         reply_keys: Default::default(),
         wire_dialect: Default::default(),
         liveliness_to_self: None,

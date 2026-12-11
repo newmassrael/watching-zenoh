@@ -36,7 +36,7 @@
 //! that closes right after its put leaves its put behind it.
 //!
 //! The replay a link comes up with ends, when the session and the remote meet as the peer hat's
-//! two north-bound peers and the session's config says so (`CoopConfig::initial_interest`), with
+//! two north-bound peers and the session's rule says so (`CoopConfig::initial_final`), with
 //! the `DeclareFinal` of the initial interest: upstream's peer sends it to a new face right after
 //! it has propagated what it holds to it
 //! (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let do_initial_interest =`), and a zenoh peer's
@@ -46,7 +46,9 @@
 //! sends it whether or not it answers its peers' Interests (`interest-answer`), as zenoh-pico's
 //! peer ends its push to a new peer with it (`vendor/zenoh-pico/src/session/interest.c` @
 //! `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`): a build that does neither,
-//! a client that only dials, owes no face the Final, whatever its config says.
+//! a client that only dials, owes no face the Final, whatever its config says. Under zenoh-pico's
+//! rule the session's first transport, to which zenoh-pico pushes nothing, is owed none
+//! (`InitialFinal::BESIDE_THE_FIRST_TRANSPORT`).
 
 use wz_capi_port::EngineCallbacks;
 
@@ -639,6 +641,10 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// that turn's to tell, not the operation's.
     fn start_replay(&mut self, at: usize, now_ms: u64);
 
+    /// [`Self::start_replay`], answering the replay it set: `None` where the face holds no link,
+    /// or where the session does not speak on its faces.
+    fn started_replay(&mut self, at: usize, now_ms: u64) -> Option<&mut Replay>;
+
     /// One turn of the state transfer the face at `at` is owed, at `now_ms`, through `legs`,
     /// when one is due ([`Self::tell_owed`]): the declarations the face is owed, then, once none is
     /// left, the `DeclareFinal` of the initial interest when the link owes it, as upstream's peer
@@ -651,15 +657,14 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     fn transfer(&mut self, at: usize, now_ms: u64, legs: &mut Legs<'_, C, L, Abi>) -> TurnEnd;
 
     /// The link of the face at `at` has just come up, its peer met as `peer_hat` says
-    /// (`SessionLinkActions::meets_remote_as_peer_hat`, read off the link as it came up): owe
-    /// its peer the `DeclareFinal` of the initial interest once the replay has told it
-    /// everything when the session's config ends a push so and the two meet as the peer hat's
-    /// two north-bound peers, over a link it dialled or one it took, under every dialect: zenoh's
-    /// peer waits for it before its open returns (`zenoh/src/net/routing/hat/peer/mod.rs` @
-    /// `let wait_declares =`). A client, a router and a remote whose role never arrived are owed
-    /// none.
+    /// (`SessionLinkActions::meets_remote_as_peer_hat`, read off the link as it came up): start
+    /// its replay at `now_ms` ([`Self::start_replay`]), owing its peer the `DeclareFinal` of the
+    /// initial interest once the replay has told it everything when the session's rule tells that
+    /// link so (`CoopConfig::initial_final`, as the open settled it) and the two meet as the peer
+    /// hat's two north-bound peers. A client, a router and a remote whose role never arrived are
+    /// owed none.
     #[cfg(wz_initial_final)]
-    fn owe_link_initial_final(&mut self, at: usize, peer_hat: Option<bool>);
+    fn start_link_replay(&mut self, at: usize, now_ms: u64, peer_hat: Option<bool>);
 
     /// Write the face at `at` what it is owed of the declarations (`SessionTables::next_owed`),
     /// where the tables keep what each face was told, at `now_ms`, read off the session's clock
@@ -960,9 +965,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     fn start_replay(&mut self, at: usize, now_ms: u64) {
+        self.started_replay(at, now_ms);
+    }
+
+    fn started_replay(&mut self, at: usize, now_ms: u64) -> Option<&mut Replay> {
         #[cfg(feature = "router")]
         if !self.engine.speaks_on_faces() {
-            return;
+            return None;
         }
         // The peer of a link that comes up holds nothing, and is asked nothing of the session's
         // liveliness subscribers where the dialect asks a new link nothing.
@@ -977,9 +986,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             tables.tell_asks(at);
         }
-        if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
-            face.up.replay.start(now_ms);
-        }
+        let face = self.engine.transport.links.face_mut(&mut self.faces, at)?;
+        face.up.replay.start(now_ms);
+        Some(&mut face.up.replay)
     }
 
     // Out of line: the one body of every transfer, a link brought up, a redeclare and a paced turn
@@ -1001,13 +1010,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(wz_initial_final)]
-    fn owe_link_initial_final(&mut self, at: usize, peer_hat: Option<bool>) {
-        let owed = self.engine.config.initial_interest && peer_hat == Some(true);
-        if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
-            face.up.replay.owe_initial_final(owed);
-        }
+    fn start_link_replay(&mut self, at: usize, now_ms: u64, peer_hat: Option<bool>) {
+        let owed = self.engine.config.initial_final.owes(at) && peer_hat == Some(true);
         if owed {
             super::tables_mut(&mut self.app).owe_face(at);
+        }
+        if let Some(replay) = self.started_replay(at, now_ms) {
+            replay.owe_initial_final(owed);
         }
     }
 

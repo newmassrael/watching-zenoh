@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A pico peer owes its first transport no initial Final; the rule is settled once at open from the ports actually bound, as zenoh-pico does (consumer report).
+'''
+changes = '''
+- test(replay): Tell a pico peer's first transport no initial Final.
+- fix(replay): Owe a pico peer's first transport no initial Final.
+- fix(capi-coop): Settle the link owed the initial Final at the open.
+- test(capi-coop): Read the initial Final rule at each place.
+- refactor(capi-coop): Settle the first transport at the first dial.
+- refactor(capi-coop): Hold the initial Final rule as the places it tells.
+'''
+verification = '''
+- feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes
+'''
+carry = '''
+- None.
+'''
