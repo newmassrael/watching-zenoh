@@ -62,6 +62,7 @@ use wz_session_core::link::{InterfaceBounds, InterfaceNames};
 use alloc::vec;
 
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
+use wz_session_core::link::records::TxLane;
 use wz_session_core::link::{
     LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, LostCause, RoomAnswer, RoomWait, TxLent,
     TxSlot, DEFAULT_LINK_MTU, STREAM_BATCH_LENGTH_BYTES,
@@ -72,7 +73,6 @@ use wz_session_core::session_init_params::TcpConnection;
 
 use crate::atomic::{AtomicU8, Ordering};
 use crate::erased_socket::{ErasedSocket, HoldsSocket, PlacedSockets, SocketFault, StreamSide};
-use crate::link_region::TxLane;
 use crate::link_storage::{RxRegion, TxRegion};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;

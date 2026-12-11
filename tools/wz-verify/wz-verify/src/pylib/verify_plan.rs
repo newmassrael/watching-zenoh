@@ -133,10 +133,14 @@ pub const UNITS: &[Unit] = &[
         .lanes(MIRI)
         .filters(&["tests::arena::"])
         .env(&["WZ_COOP_VALUE_LOCKS=off"]),
-    unit("link-region", "wz-runtime-coop", "args")
+    unit("link-records", "wz-session-core", "args")
+        .args(&["--features", "session-unicast,session-unicast-accept"])
+        .lanes(MIRI)
+        .filters(&["link::records::"]),
+    unit("erased-socket", "wz-runtime-coop", "args")
         .args(&["--features", "session-unicast,alloc,session-unicast-accept"])
         .lanes(MIRI)
-        .filters(&["link_region::", "erased_socket::"]),
+        .filters(&["erased_socket::"]),
     unit("host-os", "wz-platform", "args")
         .lanes(MIRI)
         .filters(&["os::"]),

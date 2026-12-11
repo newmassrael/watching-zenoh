@@ -4446,21 +4446,23 @@ impl<'a> TableLender<'a> {
         size: usize,
         count: usize,
     ) -> CountedByteCells<F> {
-        let stride = CountedByteCells::<F>::stride_for(size);
-        match (
-            stride,
-            self.zeroed_span(Arena::counted_cells_bytes(size, count)),
-        ) {
-            // SAFETY: the span was lent here to the counted table alone, aligned to `ARENA_ALIGN`, a
-            // whole number of heads (asserted beside it), and holds `count` cells of `stride`
-            // bytes; its memory is the arena's, held as long as any copy of the table and any
-            // buffer of it.
-            (Some(stride), Some(at)) => {
-                unsafe { CountedByteCells::within(at, stride, count, size) }
-                    .unwrap_or(CountedByteCells::none())
-            }
-            _ => CountedByteCells::none(),
-        }
+        self.zeroed_span(Arena::counted_cells_bytes(size, count))
+            .and_then(|at| {
+                // SAFETY: the span was lent here to the counted table alone, zero, aligned to
+                // `ARENA_ALIGN`, a whole number of heads (asserted beside it), and holds `count`
+                // cells of their stride; its memory is the arena's, held as long as any copy of
+                // the table and any buffer of it.
+                unsafe { CountedByteCells::within(at, count, size) }
+            })
+            .unwrap_or(CountedByteCells::none())
+    }
+
+    /// A span of `bytes` lent whole to the caller, starting on [`ARENA_ALIGN`] and written by
+    /// nothing, as [`Arena::lend_span`] lends it; none once a table is refused, this span among
+    /// them.
+    pub fn span(&mut self, bytes: usize) -> Option<NonNull<u8>> {
+        let (at, room) = self.lend_stride(1, 1, bytes);
+        (room != 0).then_some(at)
     }
 
     /// A span of `bytes`, every byte zero, as [`Arena::lend_zeroed_span`] lends it; none once a
@@ -6193,6 +6195,31 @@ mod tests {
         assert_eq!(lend.finish(), Err(refused));
         assert_eq!((none.capacity(), after.capacity()), (0, 0));
         assert_eq!(arena.high_water(), 0, "a refused table takes nothing");
+    }
+
+    /// A span asked of a lender lies where the arena's next span does, whole spans of bytes after
+    /// it taken with it; one past what is left is refused as a table is, and a span asked after a
+    /// refusal is lent none. Turned red by a span that takes other bytes than it was asked, or by
+    /// one lent after the lender's refusal.
+    #[test]
+    fn a_span_of_a_lender_is_the_arenas_next_and_is_refused_as_a_table_is() {
+        let mut arena = arena_of(3 * ARENA_ALIGN);
+        let base = arena.base;
+        let mut lend = TableLender::new(&mut arena);
+        let _row: BoundedVec<u8, 1, Lent> = lend.table(1);
+        let at = lend.span(ARENA_ALIGN + 1).expect("two spans are left");
+        assert_eq!(at.as_ptr() as usize, base.as_ptr() as usize + ARENA_ALIGN);
+        let past = lend.span(1);
+        let after = lend.span(0);
+        assert_eq!((past, after), (None, None));
+        assert_eq!(
+            lend.finish(),
+            Err(LendRefused::Exhausted {
+                asked: Some(ARENA_ALIGN),
+                left: 0
+            })
+        );
+        assert_eq!(arena.high_water(), 3 * ARENA_ALIGN);
     }
 
     /// A table of short cells takes cells as short as asked, its flags beside its record; a table

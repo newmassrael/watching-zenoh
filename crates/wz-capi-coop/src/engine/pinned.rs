@@ -78,7 +78,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Ok(Some(sample)) => {
                 // The payload lies in the buffer the link lent it from: a subscriber that keeps it
                 // takes a share of that buffer.
-                #[cfg(not(wz_on_use))]
+                #[cfg(wz_links_lent)]
                 let sample = SampleRef {
                     payload_cell: held.0.payload_cell(sample.payload),
                     ..sample
@@ -193,7 +193,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 link,
                 #[cfg(feature = "link-peer")]
                 link_peer: sample.link_peer,
-                #[cfg(not(wz_on_use))]
+                #[cfg(wz_links_lent)]
                 rx_shares: held.0.engine.rx_shares,
             });
         }
@@ -239,9 +239,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Ok(None) => return true,
             Err(NotKept) => return false,
         };
-        #[cfg(not(wz_on_use))]
+        #[cfg(wz_links_lent)]
         let sample = SampleRef {
-            payload_cell: super::payload_cell_in(face.rx_shares.as_ref(), sample.payload),
+            payload_cell: super::payload_cell_in(&face.rx_shares, sample.payload),
             ..sample
         };
         // As the hand with the session held stamps it, before any subscriber is handed it.
@@ -802,8 +802,8 @@ struct FaceKept {
     link: wz_session_core::link_restriction::FaceLink,
     #[cfg(feature = "link-peer")]
     link_peer: Option<SessionZid>,
-    #[cfg(not(wz_on_use))]
-    rx_shares: Option<wz_session_core::byte_cells::CountedByteCells<crate::arena::LinkCellFlag>>,
+    #[cfg(wz_links_lent)]
+    rx_shares: wz_session_core::byte_cells::CountedByteCells<crate::arena::LinkCellFlag>,
 }
 
 #[cfg(wz_pushes_apart)]

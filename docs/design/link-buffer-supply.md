@@ -82,7 +82,7 @@ The buffer source is an axis apart from the table policy (`TablePolicy` in
 the arena, or the allocator on use); the buffer policy says where a link's batches come from. A
 `Piped` kind keeps every other part of the `OnLent` kind it wraps: the links' driver cells, ports
 and group buffers stay the arena's, and the cells' table still bounds the links a session holds
-(`TransportRows::cells_from`). Only the link rows of the plan go: under the pipeline policy the plan
+(`TransportRows::links_from`). Only the link rows of the plan go: under the pipeline policy the plan
 lays out no `LinkReceiveBuffers`, `LinkReceiveHeads`, `LinkTransmitRecord` or `LinkTransmitSlots`,
 and `BufferSource::tables` answers none, so no payload names a pooled cell
 (`payload_cell_in` in `crates/wz-capi-coop/src/engine.rs`) and what a callback keeps is copied, as
@@ -102,10 +102,11 @@ assert stays the arena's rule.
 
 ### 4.1 Transmit: lanes of batches
 
-`TxRegion` keeps one interface for every link kind (`crates/wz-runtime-coop/src/link_region.rs`):
+`TxRegion` keeps one interface for every link kind (`crates/wz-session-core/src/link/records.rs`):
 lend, publish, abort, send at once, the writer's `first_mark` / `write_first` / `discard`. Its bytes
 become one of two forms, the ring over one buffer (the arena's, or the heap's under `OnHeap`) and,
-under `link-pipeline`, lanes of blocks (`TxLanes`). A record of the lanes is a whole block.
+under `link-pipeline`, lanes of blocks (`TxLanes`, `link/lanes.rs` beside it). A record of the lanes
+is a whole block.
 
 - Before Established each lend takes a block of its own of the record length the session sized
   (the configured batch, or the handshake's room where that is wider) and the block is let go once

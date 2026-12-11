@@ -18,8 +18,6 @@ mod region;
 pub(in crate::engine) use region::image_block_layout;
 #[cfg(not(wz_on_use))]
 pub(in crate::engine) use region::lend_session;
-#[cfg(not(wz_on_use))]
-use region::FormBeside;
 #[cfg(all(feature = "lookup-walk", not(wz_on_use)))]
 use region::LookupPlace;
 
@@ -29,29 +27,24 @@ mod on_use;
 pub(in crate::engine) use on_use::image_block_layout;
 #[cfg(wz_on_use)]
 pub(in crate::engine) use on_use::lend_session;
-#[cfg(wz_on_use)]
-use on_use::FormBeside;
 #[cfg(all(feature = "lookup-walk", wz_on_use))]
 use on_use::LookupPlace;
 
 /// What the open lent that the engine's place does not keep as it was lent ([`lend_session`]): the
-/// links' tables, which the links are lent once nothing of the open refuses, the counts the faces'
-/// and the groups' rows and the link admission are made by, the places of the faces' rooms, what
-/// the form of the session's tables lends beside them ([`FormBeside`]), and the Router of the
+/// counts the faces' and the groups' rows and the link admission are made by, the places of the
+/// faces' rooms, the span of the session's runtime where the arena holds it, and the Router of the
 /// dial role's link where its row lies inline in the engine's place. Everything else the lend made
-/// is written where the engine keeps it ([`OpenHold`]).
+/// is written where the engine keeps it ([`OpenHold`]), or lent the session's links there.
 pub(in crate::engine) struct LentBeside {
-    /// Where the links take their buffers (`SessionLinks::lend_buffers`).
-    pub(in crate::engine) links:
-        <crate::LinkCount as wz_runtime_coop::link_cells::CountKind>::Buffers,
     /// Where the receive buffers of the groups the session may join come from
     /// (`SessionLinks::lend_groups`).
     #[cfg(feature = "group")]
     pub(in crate::engine) groups:
         <crate::LinkCount as wz_runtime_coop::link_cells::CountKind>::Groups,
-    /// What the form of the session's tables lends beside the engine: the links' cells and the
-    /// runtime's span where the arena holds them.
-    pub(in crate::engine) form: FormBeside,
+    /// The span the session's runtime is placed in, and the count of the arena it is kept by;
+    /// taken once, by the runtime made there (`OpenHold::runtime`).
+    #[cfg(not(wz_on_use))]
+    pub(in crate::engine) runtime: Option<RuntimePlace>,
     /// The Router of the dial role's link, which the read steps itself (`direct`), where its row
     /// lies inline in the engine's place and the session's policy rejoins in Routers.
     #[cfg(all(
@@ -169,7 +162,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn drop(&mut self) {
         #[cfg(any(
             all(wz_one_lock, any(feature = "listen", feature = "group")),
-            feature = "advanced-cache",
             feature = "queryable"
         ))]
         let engine = self.engine_at();
@@ -200,8 +192,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             drop_part(addr_of_mut!((*core).engine.lookup));
             #[cfg(feature = "queryable")]
             drop_part(addr_of_mut!((*engine).requests_kept));
-            #[cfg(feature = "advanced-cache")]
-            drop_part(addr_of_mut!((*engine).cache));
             drop_part(addr_of_mut!((*core).holds.places));
             drop_part(addr_of_mut!((*core).holds._state));
             #[cfg(not(wz_on_use))]

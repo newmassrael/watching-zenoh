@@ -5375,56 +5375,6 @@ fn the_abis_places_drop_after_every_watcher_of_the_sessions_faces() {
     assert_eq!(drops(), ["watcher", "places"]);
 }
 
-/// A session of the `advanced-cache` build keeps a table of its own for its caches, laid by its open
-/// over as many chunks as `ADVANCED_CACHE_BYTES` holds and, in a build with advanced subscribers,
-/// a share for each it holds at once, every one free: what one call takes the next
-/// sees taken, and another session's table is another, whose takes leave this one's chunks free.
-/// Turned red by a table laid at each call (a take lost), one of another count of chunks, or two
-/// sessions sharing chunks.
-#[cfg(feature = "advanced-cache")]
-#[test]
-fn an_open_lays_a_table_of_its_own_for_its_caches() {
-    use wz_session_core::cache_chunk::class_of;
-    use wz_session_core::caps::ADVANCED_CACHE_BYTES;
-
-    let (router, other_router) = (Router::start(CatchAll::None), Router::start(CatchAll::None));
-    let (one, other) = (open(&router), open(&other_router));
-    let chunks = one.cache_chunks().expect("the session keeps a table");
-    let mut seen = (0, 0, false);
-    chunks.with_cache_table(&mut |table| {
-        seen = (table.capacity(), table.free(), table.take().is_some());
-    });
-    let subscribers = if cfg!(feature = "advanced") {
-        wz_session_core::caps::MAX_ADVANCED_SUBSCRIBERS
-    } else {
-        0
-    };
-    let count = class_of(ADVANCED_CACHE_BYTES).count
-        + subscribers * wz_session_core::cache_chunk::HOLD_BACK_CHUNKS;
-    assert!(count > 0, "the build's default holds a chunk");
-    assert_eq!(
-        seen,
-        (count, count, true),
-        "the limit's chunks, every one free"
-    );
-    let mut other_free = 0;
-    other
-        .cache_chunks()
-        .expect("the other session keeps a table")
-        .with_cache_table(&mut |table| {
-            let _ = table.take();
-            other_free = table.free();
-        });
-    assert_eq!(other_free, count - 1);
-    let mut free = None;
-    chunks.with_cache_table(&mut |table| free = Some(table.free()));
-    assert_eq!(
-        free,
-        Some(count - 1),
-        "a session's table is its own and keeps what was taken"
-    );
-}
-
 /// The C handle's drive is the engine's own allocation, held by value: the engine it hands out is
 /// the one it holds, and letting go of it closes the session while the engine itself lives on in
 /// the other holders, as an entity declared on a session that is dropped finds it closed.

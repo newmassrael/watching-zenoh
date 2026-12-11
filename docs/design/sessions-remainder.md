@@ -379,6 +379,25 @@ made of its rows, so what P5-3b takes on the client is the refusal's path and th
 sum of its rows' spans in any order a layer lends them (`ArenaPlan`): every table's offset is
 then the plan's, and a layer lends in the plan's order alone.
 
+**P5b, P5-3b in the form that keeps the plan's contract (2026-12-11).** The lender stays and each
+thing the open lends goes through it once, to the one that keeps it:
+
+- The receive pool's heads are written by the claims that take them (`byte_cells.rs` @
+  `pub fn claim(&self) -> Option<CountedBuf<F>> {`), where the pool's making wrote them all in a
+  loop inlined into `lend_session` (205 B there): a head of zero bytes is a free buffer's, and
+  the lender's span is zero. A holder that lets a buffer go reads its head before its count.
+- The links are lent their records by the lend itself (`engine/open/region.rs` @
+  `fn lend_links(`), and the engine's handle on the receive pool is written there, so neither
+  crosses the open in `LentBeside`.
+- The runtime's span is the lender's last table (`bounded.rs` @ `pub fn span(`), where the
+  arena's bump was inlined again with a refusal of its own.
+- The places of the engine's own use, the lookup's sockets and the kept Requests, are spans
+  (`HandlePlace::lent_from`), not tables of one buffer claimed for good: the claim, its refusal
+  and the table's record leave the open and the plan.
+
+On the client's frames these bodies hold 205, 77 and about 100 B, and the moves of the links'
+tables through `assemble`.
+
 ### 4f. P2 and P1 as landed, and L3 E1's rest under one ruling (2026-12-09)
 
 Read on main after both landed, before the bytes of either were read.

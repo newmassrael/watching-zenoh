@@ -158,7 +158,7 @@
       {"job": "doors", "family": "session", "owner": "^wz_capi_pico::(session|session_place)(::|$)"},
       {"job": "doors", "family": "ownership", "owner": "^wz_capi_pico::(abi|closures?)(::|$)"},
       {"job": "doors", "owner": "^wz_capi_pico"},
-      {"job": "links", "owner": "^wz_session_core::tx_ring(::|$)"},
+      {"job": "links", "owner": "^wz_session_core::(tx_ring|link::records)(::|$)"},
       {"job": "session", "owner": "^wz_session_core"}
     ],
     "pico": [

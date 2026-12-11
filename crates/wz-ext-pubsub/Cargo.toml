@@ -57,10 +57,9 @@ host-sync = [
     "wz-session-core/advanced-cache",
 ]
 # A cache's samples on the heap (`CacheStore::new`, and a plane's store when the plane names
-# none), for an engine whose sessions reserve no memory for cached samples: the tokio engine's. On
-# by default; the cooperative engine's C library, whose sessions always keep that memory, leaves it
-# off and keeps each cache's samples in chains of chunks there or in bytes a program lends
-# (`CacheRows`, `LentCache`).
+# none), for a host that keeps no memory of chunks for them: the tokio engine's and the zenoh-c
+# ABI's. On by default; the zenoh-pico ABI, whose sessions keep that memory, leaves it off and keeps
+# each cache's samples in chains of chunks there or in bytes a program lends (`CacheMemory`).
 cache-heap = []
 # Which upstream's advanced rules an image links (`docs/design/s9-advanced-on-primitives.md`,
 # D-S9-1): each door crate turns on the contract it hands (`AdvancedContract`), zenoh's for the

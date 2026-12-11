@@ -278,13 +278,18 @@ mod resident {
     static SAID_WRITTEN: Recorded = Recorded::new(false);
 
     /// The rows of tables of buffers a session lends its links, none of which a link has used
-    /// while none is open: each link's transmit ring, written by nothing until a link sends.
-    const SLOT_PARTS: [&str; 1] = ["link transmit slots"];
+    /// while none is open: each link's transmit ring, written by nothing until a link sends, and
+    /// the receive pool's buffers, each behind the head that counts its holders, which the claim
+    /// that takes it writes (`CountedByteCells::claim`).
+    const LINK_PARTS: [&str; 2] = ["link transmit slots", "link receive buffers"];
 
-    /// The row of the receive pool's buffers, each behind the head that counts its holders: the
-    /// open writes every head (`CountedByteCells::within`), so a page of a buffer is resident
-    /// for each head it holds and no other.
-    const RECEIVE_PART: &str = "link receive buffers";
+    /// The rows the open lends before every other, in the order it lends them.
+    const LENT_FIRST: [&str; 4] = [
+        "link receive buffers",
+        "link receive heads",
+        "link transmit record",
+        "link transmit slots",
+    ];
 
     /// A peer that listens with the faces and handshakes the build admits, on the largest batch
     /// it admits, so the tables of buffers span many pages.
@@ -299,13 +304,11 @@ mod resident {
     }
 
     /// The bytes of the whole pages of each of the rows `parts` names and the bytes of them that
-    /// are resident, a pair for each in the order named, and the count of the receive pool's
-    /// buffers, once [`listening`] is opened over `memory`. The arena is the block's last bytes,
-    /// after the session's image (`image::take_block`), its rows in the plan's order.
-    fn pages_once_opened(
-        memory: &'static Recorded,
-        parts: &[&str],
-    ) -> (Vec<(usize, usize)>, usize) {
+    /// are resident, a pair for each in the order named, once [`listening`] is opened over
+    /// `memory`. The arena is the block's last bytes, after the session's image
+    /// (`image::take_block`), and starts with the tables of the links' buffers, which the open
+    /// lends first (`TransportRows::links_from`).
+    fn pages_once_opened(memory: &'static Recorded, parts: &[&str]) -> Vec<(usize, usize)> {
         let plan = host_plan(&listening()).expect("the build's limits lay an arena out");
         let reserved = plan.reserved_bytes().expect("within the address space");
         let config = listening();
@@ -328,12 +331,8 @@ mod resident {
         let page = pages::page_bytes();
         let mut at = base + block - reserved;
         let mut read = std::vec![None; parts.len()];
-        let mut receive_cells = 0;
-        for row in plan.rows() {
+        for row in plan.rows().filter(|row| LENT_FIRST.contains(&row.part())) {
             let span = row.span().expect("within the address space");
-            if row.part() == RECEIVE_PART {
-                receive_cells = row.count;
-            }
             if let Some(named) = parts.iter().position(|part| *part == row.part()) {
                 let bytes = row.bytes().expect("within the address space");
                 let (first, end) = (at.next_multiple_of(page), (at + bytes) / page * page);
@@ -348,41 +347,31 @@ mod resident {
             at += span;
         }
         drop(engine);
-        let read = read
-            .into_iter()
+        read.into_iter()
             .map(|pair| pair.expect("the plan lays each table out"))
-            .collect();
-        (read, receive_cells)
+            .collect()
     }
 
     /// An open of a listener over the system's fresh pages said zero makes no page of its links'
-    /// slots resident and, of the receive pool's buffers, only the page each buffer's head lies
-    /// in: it lays its arena over the block as it lies and writes no table whose empty rows are
-    /// zero bytes, so of the arena only what the session uses is resident. The CONTROL is the
+    /// slots or of their receive pool resident: it lays its arena over the block as it lies and
+    /// writes no table whose empty rows are zero bytes, so of the arena only what the session uses is resident. The CONTROL is the
     /// same open over the same pages said not zero, which writes each of those tables zero, so
     /// every page of them is resident. Turned red by an open that writes its tables over memory
-    /// said zero (`Arena::cell_spans`'s `self.zeroed`, the `zeroed` of the image's tail),
-    /// or by a block whose first write makes a huge page resident (`pages`'s
-    /// `MADV_NOHUGEPAGE`).
+    /// said zero (`Arena::lend_zeroed_span`'s `self.zeroed`, the `zeroed` of the image's tail),
+    /// by a pool whose making writes its heads (`CountedByteCells::within`), or by a block whose
+    /// first write makes a huge page resident (`pages`'s `MADV_NOHUGEPAGE`).
     #[test]
     fn an_open_over_fresh_pages_leaves_its_links_buffers_unwritten() {
-        let page = pages::page_bytes();
-        let (slots, _) = pages_once_opened(&SAID_ZERO, &SLOT_PARTS);
+        let unwritten = pages_once_opened(&SAID_ZERO, &LINK_PARTS);
         assert!(
-            slots.iter().any(|(whole, _)| *whole > 0),
-            "the slots span whole pages: {slots:?}"
+            unwritten.iter().all(|(whole, _)| *whole > 0),
+            "each table spans whole pages: {unwritten:?}"
         );
         assert!(
-            slots.iter().all(|(_, resident)| *resident == 0),
-            "no page of the links' slots is resident: {slots:?}"
+            unwritten.iter().all(|(_, resident)| *resident == 0),
+            "no page of the links' buffers is resident: {unwritten:?}"
         );
-        let (receive, cells) = pages_once_opened(&SAID_ZERO, &[RECEIVE_PART]);
-        assert!(cells > 0, "the plan lays a receive pool out");
-        assert!(
-            receive[0].1 <= cells * page,
-            "a page of the receive pool for each head at most: {receive:?}, {cells} cells"
-        );
-        let (written, _) = pages_once_opened(&SAID_WRITTEN, &[SLOT_PARTS[0], RECEIVE_PART]);
+        let written = pages_once_opened(&SAID_WRITTEN, &LINK_PARTS);
         assert!(
             written.iter().all(|(whole, resident)| resident == whole),
             "CONTROL: an open over memory said not zero writes them: {written:?}"

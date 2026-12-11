@@ -64,10 +64,10 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use wz_capi_port::column::{Ask, AskOn, Column, ColumnLife, Entry, Job, JobOut, Side, SnRange};
 use wz_capi_port::{
-    CacheChunks, EngineHolder, EntityOrder, EntityRow, MadeLiveliness, MadeReply, MadeSample,
-    Refusal, Retraction, SessionApi, Tick, TickerId, Tickers, WireKey,
+    EngineHolder, EntityOrder, EntityRow, MadeLiveliness, MadeReply, MadeSample, Refusal,
+    Retraction, SessionApi, Tick, TickerId, Tickers, WireKey,
 };
-use wz_session_core::cache_chunk::{CacheTable, HOLD_BACK_CHUNKS};
+use wz_session_core::cache_chunk::CacheTable;
 use wz_session_core::callbacks::AbiCallbacks;
 use wz_session_core::caps;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
@@ -94,6 +94,7 @@ use super::state::{
     SampleMissListener, SourceTag, State,
 };
 use super::walked::WalkedSample;
+use crate::advanced_cache::CacheMemoryAt;
 use crate::advanced_contract::AdvancedContract;
 use crate::prelude::*;
 
@@ -121,7 +122,7 @@ pub enum HostError {
     /// The heap had no room for what the subscriber's callbacks and jobs share, so nothing was
     /// declared.
     NoRoom,
-    /// The session's table had too few chunks free to reserve the subscriber's hold-back whole
+    /// The session's memory had too few chunks free to reserve the subscriber's hold-back whole
     /// (`ADVANCED_SUBSCRIBER_PENDING_BYTES`), so nothing was declared: each advanced subscriber
     /// the session was planned for holds one until it goes.
     HoldBackSpent,
@@ -240,10 +241,10 @@ unsafe impl Sync for LossesAt {}
 /// Where the chunks of a subscriber's share came from ([`HoldFrom`]): what lent them is what
 /// they go back to as the part goes.
 enum HoldOwner {
-    /// Bytes its host lent, which go back with the core.
+    /// Bytes its host lent, which go back with the core, or nowhere, for a share of none.
     Lent,
-    /// Its session's table, which takes them back ([`give_back_hold`]).
-    Session,
+    /// A memory its host keeps, which takes them back ([`give_back_hold`]).
+    Memory(CacheMemoryAt),
     /// A span of the heap the part keeps, freed with it.
     #[cfg(any(test, feature = "cache-heap"))]
     Heap { _span: Box<PendingSpan> },
@@ -335,7 +336,10 @@ impl<E: SubscriberHost> Shared<E> {
                     span.cast::<u8>().as_ptr().write_bytes(0, span.len());
                     (span_table(span), HoldOwner::Lent)
                 }
-                HoldFrom::Session(share) => (Some(share), HoldOwner::Session),
+                HoldFrom::Memory(memory, share) => (
+                    Some(share),
+                    memory.map_or(HoldOwner::Lent, HoldOwner::Memory),
+                ),
                 #[cfg(any(test, feature = "cache-heap"))]
                 HoldFrom::Heap => {
                     let mut span = Box::new(PendingSpan::empty());
@@ -584,50 +588,29 @@ unsafe fn let_go_part<E: SubscriberHost>(at: *mut c_void) {
     }
 }
 
-/// Where a subscriber whose host lent it no span holds samples back, from `chunks`, its session's
-/// table when it keeps one: a share of it reserved whole now, refused as
-/// [`HostError::HoldBackSpent`] when too few chunks are free; for an engine whose sessions keep
-/// no table, a span its part keeps.
-fn hold_back_of(chunks: Option<&dyn CacheChunks>) -> Result<HoldBack, HostError> {
-    let Some(chunks) = chunks else {
-        #[cfg(any(test, feature = "cache-heap"))]
-        return Ok(HoldBack::heap());
-        #[cfg(not(any(test, feature = "cache-heap")))]
-        return Err(HostError::Refused(
-            "the session keeps no memory to hold an advanced subscriber's samples back in",
-        ));
-    };
-    if HOLD_BACK_CHUNKS == 0 {
-        return Ok(HoldBack::session(CacheTable::none()));
-    }
-    let mut share = None;
-    chunks.with_cache_table(&mut |table| share = table.reserve(HOLD_BACK_CHUNKS));
-    share.map(HoldBack::session).ok_or(HostError::HoldBackSpent)
+/// Where a subscriber whose host lent it no chunks holds samples back: a span its part keeps,
+/// where the build keeps samples on the heap.
+fn own_hold_back() -> Result<HoldBack, HostError> {
+    #[cfg(any(test, feature = "cache-heap"))]
+    return Ok(HoldBack::heap());
+    #[cfg(not(any(test, feature = "cache-heap")))]
+    Err(HostError::Refused(
+        "the host lends no memory to hold an advanced subscriber's samples back in",
+    ))
 }
 
-/// Give the share of its session's table `shared` held samples back in back to that table, once
-/// it let go of every record: the part goes, and nothing reads them after. A share of bytes its host
-/// lent or its part keeps goes with them; a session gone took its table with it.
+/// Give the share of a memory `shared` held samples back in back to it, once it let go of every
+/// record: the part goes, and nothing reads them after. A share of bytes its host lent or its
+/// part keeps goes with them.
 ///
 /// # Safety
-/// In the part's let-go: no walk of the column runs, nor will.
+/// In the part's let-go, before its place goes back: no walk of the column runs, nor will.
 unsafe fn give_back_hold<E: SubscriberHost>(shared: &Shared<E>) {
-    if !matches!(shared.hold_owner, HoldOwner::Session) {
-        return;
+    if let HoldOwner::Memory(memory) = shared.hold_owner {
+        // SAFETY: the caller's.
+        let share = unsafe { take_share_back(shared) };
+        memory.get().release(share);
     }
-    let Some(engine) = E::upgrade(&shared.engine) else {
-        return;
-    };
-    let Some(chunks) = engine.cache_chunks() else {
-        return;
-    };
-    // SAFETY: the caller's.
-    let mut share = Some(unsafe { take_share_back(shared) });
-    chunks.with_cache_table(&mut |table| {
-        if let Some(share) = share.take() {
-            table.release(share);
-        }
-    });
 }
 
 /// The share `shared` held samples back in, every record it holds let go of first: those its
@@ -969,7 +952,7 @@ pub struct LentCore<E: SubscriberHost> {
     core: NonNull<SubscriberCore<E>>,
     give_back: unsafe fn(*mut c_void),
     context: *mut c_void,
-    /// The span the host lends the subscriber to hold samples back in, when it lends one.
+    /// The chunks the host lends the subscriber to hold samples back in, when it lends some.
     hold_back: Option<HoldBack>,
     /// The count the host lends the subscriber for the samples it loses that no miss listener is
     /// told of, when it lends one.
@@ -1000,9 +983,9 @@ impl<E: SubscriberHost> LentCore<E> {
         }
     }
 
-    /// The core, its subscriber holding samples back in `hold_back`'s span, with what it does
-    /// with a sample it has no chunks free for, rather than in the span the core keeps. The span is
-    /// read until the core is given back, as the core is ([`HoldBack::lent`]).
+    /// The core, its subscriber holding samples back in `hold_back`'s chunks, with what it does
+    /// with a sample it has none free for, rather than in the span the core keeps. They are read
+    /// until the core is given back, as the core is ([`HoldBack::lent`], [`HoldBack::share_of`]).
     pub fn holding_back_in(self, hold_back: HoldBack) -> Self {
         Self {
             hold_back: Some(hold_back),
@@ -1196,7 +1179,7 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
         callbacks: Callbacks,
     ) -> Result<Self, HostError> {
         admitted(engine, keyexpr.as_ref(), &options)?;
-        let hold_back = hold_back_of(engine.cache_chunks())?;
+        let hold_back = own_hold_back()?;
         let layout = core::alloc::Layout::new::<Shared<E>>();
         // SAFETY: a part is never of size zero. Refused, the callbacks go with this call.
         let at = NonNull::new(unsafe { alloc::alloc::alloc(layout) }.cast::<Shared<E>>())
@@ -1245,8 +1228,8 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
     ) -> Result<&'p mut Self, HostError> {
         let hold_back =
             admitted(engine, keyexpr.as_ref(), options).and_then(|()| match core.hold_back {
-                Some(lent) => Ok(lent),
-                None => hold_back_of(engine.cache_chunks()),
+                Some(lent) => lent.reserved().ok_or(HostError::HoldBackSpent),
+                None => own_hold_back(),
             });
         let hold_back = match hold_back {
             Ok(hold_back) => hold_back,
@@ -1606,7 +1589,7 @@ fn admitted<E: SubscriberHost>(
 /// What a subscriber of `engine` on `base_keyexpr` shares among its callbacks and jobs, with the
 /// machine `options` asks for delivering to `on_sample` and telling its holes in `scope`, made in
 /// `place`, which goes back as `place_back` says once the part is dropped. The machine holds
-/// samples back in the chunks `hold_back` names ([`hold_back_of`]).
+/// samples back in the chunks `hold_back` names.
 ///
 /// # Safety
 /// As [`Shared::write_in`]; a lent span stands until the part's place goes back.

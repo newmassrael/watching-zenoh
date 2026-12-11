@@ -3,8 +3,8 @@
 
 //! A link's outbound records as upstream's transmission pipeline holds its batches
 //! (`link-pipeline`, `docs/design/link-buffer-supply.md` section 4.1): what a
-//! [`TxRegion`](crate::link_region::TxRegion) lends from where its memory is lanes of blocks of the
-//! heap ([`TxRegion::lanes`](crate::link_region::TxRegion::lanes)).
+//! [`TxRegion`](super::records::TxRegion) lends from where its memory is lanes of blocks of the
+//! heap ([`TxRegion::lanes`](super::records::TxRegion::lanes)).
 //!
 //! Before the link's session is established each record is a block of its own, let go once
 //! written, as upstream writes each handshake message from a batch of its own
@@ -22,7 +22,7 @@
 //! and a record lent last ([`TxLane::LAST`]) once nothing else is lent or published.
 //!
 //! The book is moved under a hold each side takes for a few loads and stores, as the ring's is
-//! (`wz_session_core::tx_ring`); a block's bytes are written by the writer while it is reserved and
+//! (`crate::tx_ring`); a block's bytes are written by the writer while it is reserved and
 //! read by the reader while it takes it, outside the hold, and the heap is reached outside it.
 
 use alloc::vec::Vec;
@@ -30,15 +30,15 @@ use core::cell::UnsafeCell;
 use core::cmp::min;
 use core::sync::atomic::Ordering;
 
-use wz_session_core::byte_cells::CellFlag;
-use wz_session_core::link::{QueueAllocation, TxLent, TxQueueShape, TxSlot, TxSlotGrant};
-use wz_session_core::qos::Priority;
-use wz_session_core::tx_ring::{Clear, Through, RING_RECORDS};
+use crate::byte_cells::CellFlag;
+use crate::link::{QueueAllocation, TxLent, TxQueueShape, TxSlot, TxSlotGrant};
+use crate::qos::Priority;
+use crate::tx_ring::{Clear, Through, RING_RECORDS};
 
-use crate::link_region::{heap_cells, TxLane};
+use super::records::{heap_cells, TxLane};
 
 /// The most batches one lane holds: upstream's bound on a queue size
-/// (`wz_session_core::link::TxQueueShape::sizes`).
+/// (`crate::link::TxQueueShape::sizes`).
 const LANE_MOST: usize = 16;
 
 /// What became of a block's record.
@@ -291,7 +291,7 @@ impl Book {
 }
 
 /// The records of a link whose batches are blocks of the heap, in lanes once shaped.
-pub(crate) struct TxLanes<F: CellFlag> {
+pub(super) struct TxLanes<F: CellFlag> {
     book: UnsafeCell<Book>,
     /// Whether a side is moving the book now.
     held: F,
@@ -303,7 +303,7 @@ impl<F: CellFlag> TxLanes<F> {
     /// The records of a link whose loose records hold `record_len` bytes at most, before its
     /// queue is shaped: room for the records a session holds on its link at once, none made yet;
     /// `None` when the heap has no room for their book.
-    pub(crate) fn new(record_len: usize) -> Option<Self> {
+    pub(super) fn new(record_len: usize) -> Option<Self> {
         let mut blocks = Vec::new();
         blocks.try_reserve_exact(RING_RECORDS).ok()?;
         blocks.extend((0..RING_RECORDS).map(|_| Block::of(LOOSE, Vec::new())));
@@ -334,12 +334,12 @@ impl<F: CellFlag> TxLanes<F> {
     }
 
     /// The most bytes one record holds now: a loose record's before the shape, a block's after.
-    pub(crate) fn record_len(&self) -> usize {
+    pub(super) fn record_len(&self) -> usize {
         self.with_book(|book| book.record_room())
     }
 
     /// How many records of the longest the link holds at once.
-    pub(crate) fn records(&self) -> usize {
+    pub(super) fn records(&self) -> usize {
         self.with_book(|book| {
             if book.shaped() {
                 book.blocks
@@ -357,7 +357,7 @@ impl<F: CellFlag> TxLanes<F> {
     /// and never more), made now under `init`. Once: a link is shaped by the session it was
     /// established for. A heap with no room for the book leaves the records loose, and one with no
     /// room for a block under `init` leaves that block to be made when it is first wanted.
-    pub(crate) fn shape(&self, shape: &TxQueueShape, block_len: Option<usize>) {
+    pub(super) fn shape(&self, shape: &TxQueueShape, block_len: Option<usize>) {
         let (lanes, record_len) = self.with_book(|book| (book.lanes, book.record_len));
         let block_len = block_len.map_or(record_len, |len| min(len, record_len));
         if lanes > 0 || block_len == 0 {
@@ -410,7 +410,7 @@ impl<F: CellFlag> TxLanes<F> {
     /// Lend a record for a frame of `want` bytes behind `headroom` bytes, in `lane`, held to the
     /// longest record: `None` where it would hold no byte of frame past the headroom, the lane has
     /// no block free and has made as many as its size, or the heap refuses a block it makes.
-    pub(crate) fn lend(&self, want: usize, headroom: usize, lane: TxLane) -> Option<TxLent> {
+    pub(super) fn lend(&self, want: usize, headroom: usize, lane: TxLane) -> Option<TxLent> {
         let (pick, room) = self.with_book(|book| {
             let room = min(headroom.saturating_add(want), book.record_room());
             if room <= headroom {
@@ -449,8 +449,8 @@ impl<F: CellFlag> TxLanes<F> {
     }
 
     /// [`Self::lend`] where the lanes owe the reader nothing
-    /// ([`TxRegion::lend_clear`](crate::link_region::TxRegion::lend_clear)).
-    pub(crate) fn lend_clear(&self, want: usize, headroom: usize, lane: TxLane) -> Clear<TxLent> {
+    /// ([`TxRegion::lend_clear`](super::records::TxRegion::lend_clear)).
+    pub(super) fn lend_clear(&self, want: usize, headroom: usize, lane: TxLane) -> Clear<TxLent> {
         if self.owes() {
             return Clear::Owed;
         }
@@ -459,7 +459,7 @@ impl<F: CellFlag> TxLanes<F> {
     }
 
     /// Whether a frame as long as the longest record would be lent in `lane` now.
-    pub(crate) fn has_room(&self, lane: TxLane) -> bool {
+    pub(super) fn has_room(&self, lane: TxLane) -> bool {
         self.with_book(|book| {
             let room = book.record_room();
             room > 0 && book.free_for(lane, room).is_some()
@@ -476,7 +476,7 @@ impl<F: CellFlag> TxLanes<F> {
     }
 
     /// Let the record lent as `slot` go unsent.
-    pub(crate) fn abort(&self, slot: TxSlot) {
+    pub(super) fn abort(&self, slot: TxSlot) {
         if let Some((at, _, _)) = self.lent(slot) {
             drop(self.with_book(|book| book.forget(at)));
         }
@@ -484,22 +484,22 @@ impl<F: CellFlag> TxLanes<F> {
 
     /// Whether the record lent as `slot` leads: nothing lent or published before it waits to be
     /// written, in any lane.
-    pub(crate) fn leads(&self, slot: TxSlot) -> bool {
+    pub(super) fn leads(&self, slot: TxSlot) -> bool {
         usize::try_from(slot.0).is_ok_and(|at| self.with_book(|book| book.leads(at)))
     }
 
     /// The byte at `at` of the record lent as `slot`.
-    pub(crate) fn byte(&self, slot: TxSlot, at: usize) -> Option<u8> {
+    pub(super) fn byte(&self, slot: TxSlot, at: usize) -> Option<u8> {
         let (_, base, room) = self.lent(slot)?;
         // SAFETY: the record is the writer's, lent `room` bytes from `base`, which stay where they
         // are while it holds it; `at` is inside them.
         (at < room).then(|| unsafe { base.add(at).read() })
     }
 
-    /// [`TxRegion::publish`](crate::link_region::TxRegion::publish) of a record of the lanes: the
+    /// [`TxRegion::publish`](super::records::TxRegion::publish) of a record of the lanes: the
     /// record handed to `write` at once where it is the one the reader would take next, a record of
     /// a higher lane or one taken in part leaving before it.
-    pub(crate) fn publish(
+    pub(super) fn publish(
         &self,
         slot: TxSlot,
         start: usize,
@@ -560,8 +560,8 @@ impl<F: CellFlag> TxLanes<F> {
         })
     }
 
-    /// [`TxRegion::send_now`](crate::link_region::TxRegion::send_now) of a record of the lanes.
-    pub(crate) fn send_now<T>(
+    /// [`TxRegion::send_now`](super::records::TxRegion::send_now) of a record of the lanes.
+    pub(super) fn send_now<T>(
         &self,
         slot: TxSlot,
         start: usize,
@@ -583,7 +583,7 @@ impl<F: CellFlag> TxLanes<F> {
     }
 
     /// The mark of the record the reader takes next, where it is published.
-    pub(crate) fn first_mark(&self) -> Option<u8> {
+    pub(super) fn first_mark(&self) -> Option<u8> {
         self.with_book(|book| {
             book.first()
                 .and_then(|at| book.blocks.get(at))
@@ -594,7 +594,7 @@ impl<F: CellFlag> TxLanes<F> {
     /// Hand `write` what is left of the record the reader takes next, and count as many as it
     /// answers it took, no more than it was handed: the bytes taken, zero where no record is
     /// published to take or another reader is taking.
-    pub(crate) fn write_first(&self, write: impl FnOnce(&[u8]) -> usize) -> usize {
+    pub(super) fn write_first(&self, write: impl FnOnce(&[u8]) -> usize) -> usize {
         if !self.reading.take() {
             return 0;
         }
@@ -626,12 +626,12 @@ impl<F: CellFlag> TxLanes<F> {
     }
 
     /// Whether a published record waits to be taken.
-    pub(crate) fn owes(&self) -> bool {
+    pub(super) fn owes(&self) -> bool {
         self.with_book(|book| book.first().is_some())
     }
 
     /// Drop every published record the reader can take: the link has ended.
-    pub(crate) fn discard(&self) {
+    pub(super) fn discard(&self) {
         while self.write_first(<[u8]>::len) > 0 {}
     }
 }
@@ -646,8 +646,8 @@ mod tests {
     extern crate std;
 
     use super::*;
+    use crate::link::TxPipeline;
     use core::cell::Cell;
-    use wz_session_core::link::TxPipeline;
 
     /// The queue of an established session: `qos` and each lane's `size`, `allocation`.
     fn shape(qos: bool, size: usize, allocation: QueueAllocation) -> TxQueueShape {

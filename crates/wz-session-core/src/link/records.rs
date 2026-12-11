@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The bytes a link reads into ([`RxRegion`]) and lends its session to encode outbound frames into
-//! ([`TxRegion`]), each in one form whatever holds them.
+//! A link's records, the transport's: the bytes a link reads into ([`RxRegion`]) and lends its
+//! session to encode outbound frames into ([`TxRegion`]), each in one form whatever holds them,
+//! and the tables a session lends its links theirs from ([`LinkRows`], [`LinkRecords`]).
 //!
 //! A region is its bytes and who gives them back: the heap profile's link, which allocated them
 //! when it opened and frees them once with it, or a table of the session's arena, which lent a
-//! buffer and takes it back when the region goes. Every link of this crate holds one type of
+//! buffer and takes it back when the region goes. Every link holds one type of
 //! region, so the code that lends and writes its outbound frames, the transmit ring
-//! ([`wz_session_core::tx_ring`]), is compiled once for every form of the memory and not once for
+//! ([`crate::tx_ring`]), is compiled once for every form of the memory and not once for
 //! each.
 
 use core::cell::Cell;
@@ -17,25 +18,22 @@ use core::cell::UnsafeCell;
 use core::cmp::min;
 use core::ptr::NonNull;
 
-// The heap profile's form exists only in the heap profile: under `session-slot` the crate does
-// not link `alloc` at all, which `lib.rs` keeps so a use creeping back into the slot profile is
-// a compile error and not a silent allocation.
+// The heap profile's form exists only in the heap profile: no link of a slot image owns its bytes.
 #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
 use alloc::boxed::Box;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use alloc::vec::Vec;
 
-#[cfg(feature = "session-unicast-accept")]
-use wz_session_core::byte_cells::CountedByteCells;
-use wz_session_core::byte_cells::{ByteBuf, CellFlag, CountedBuf};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use wz_session_core::link::SESSION_TX_SLOTS;
-use wz_session_core::link::{TxLent, TxSlot, TxSlotGrant};
-use wz_session_core::qos::Priority;
-use wz_session_core::tx_ring::{Clear, Reservation, Through, TxRing};
+use super::SESSION_TX_SLOTS;
+use super::{TxLent, TxSlot, TxSlotGrant};
+use crate::bounded::TableLender;
+use crate::byte_cells::{ByteBuf, CellFlag, CountedBuf, CountedByteCells, LentByteCells};
+use crate::qos::Priority;
+use crate::tx_ring::{Clear, Reservation, Through, TxRing};
 
 #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
-use crate::link_lanes::TxLanes;
+use super::lanes::TxLanes;
 
 /// Where a region's bytes lie and who gives them back.
 enum RegionBytes<F: CellFlag> {
@@ -80,7 +78,7 @@ impl TxLane {
 
     /// The priority of the lane, `None` for a record lent last.
     #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
-    pub(crate) const fn priority(self) -> Option<Priority> {
+    pub(super) const fn priority(self) -> Option<Priority> {
         self.priority
     }
 }
@@ -153,7 +151,7 @@ impl<F: CellFlag> TxRegion<F> {
     /// Records of blocks of the heap the link makes as it wants them, each loose record at most
     /// `record_len` bytes until its session is established and the records take its queue's shape
     /// ([`Self::shape`]): the outbound memory of a link whose buffers are its pipeline's
-    /// ([`PipelineBuffers`](crate::link_storage::PipelineBuffers)). `None` where the heap has no
+    /// (`wz_runtime_coop::link_storage::PipelineBuffers`). `None` where the heap has no
     /// room for the book.
     pub fn lanes(record_len: usize) -> Option<Self> {
         Some(Self {
@@ -167,7 +165,7 @@ impl<F: CellFlag> TxRegion<F> {
     /// framing bounds a frame of its batch: lanes of blocks, as upstream's pipeline holds its
     /// batches (`docs/design/link-buffer-supply.md` section 4.1). Nothing for every other form,
     /// whose memory is laid when the link opens.
-    pub fn shape(&self, shape: &wz_session_core::link::TxQueueShape, block_len: Option<usize>) {
+    pub fn shape(&self, shape: &crate::link::TxQueueShape, block_len: Option<usize>) {
         if let RegionBytes::Lanes(lanes) = &self.bytes {
             lanes.shape(shape, block_len);
         }
@@ -351,7 +349,7 @@ impl<F: CellFlag> TxRegion<F> {
     /// wire where it lies: `seal` is handed the reservation's bytes, the frame's start and its
     /// end, writes what goes in front of the frame into the headroom, may change the frame's
     /// bytes, and answers where the bytes to write lie
-    /// ([`crate::stream_link::StreamFraming::seal`]). The record is marked `mark` for the link's
+    /// (a framing's seal). The record is marked `mark` for the link's
     /// writer, and where it leads, handed to `write` at once, which answers the bytes it took
     /// ([`TxRing::hand_through`]). What became of it; `None`, the reservation let go, where
     /// the frame is not inside it or `seal` refuses it.
@@ -490,8 +488,8 @@ fn cells_ptr(cells: &[UnsafeCell<u8>]) -> NonNull<u8> {
 
 /// `len` zero bytes of the heap as cells, or `None` when the heap has no room for them.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub(crate) fn heap_cells(len: usize) -> Option<Vec<UnsafeCell<u8>>> {
-    wz_session_core::byte_cells::zeroed_bytes(len).map(cells_of)
+pub(super) fn heap_cells(len: usize) -> Option<Vec<UnsafeCell<u8>>> {
+    crate::byte_cells::zeroed_bytes(len).map(cells_of)
 }
 
 /// `bytes` as cells, in the same allocation: a region's bytes are taken zeroed whole of the heap
@@ -507,7 +505,7 @@ fn cells_of(bytes: Vec<u8>) -> Vec<UnsafeCell<u8>> {
 
 /// The slots and their length [`TxRegion::for_link`] holds.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub(crate) fn link_shape(slots: usize, slot_len: usize, rx_len: usize) -> (usize, usize) {
+fn link_shape(slots: usize, slot_len: usize, rx_len: usize) -> (usize, usize) {
     let slot_len = if slot_len == 0 { rx_len } else { slot_len };
     (slots.max(SESSION_TX_SLOTS), slot_len)
 }
@@ -550,7 +548,7 @@ impl TxAsk {
     }
 
     /// The slots, and the length of each, of a link whose receive buffer is `rx_len` bytes.
-    pub(crate) fn shape(self, rx_len: usize) -> (usize, usize) {
+    pub fn shape(self, rx_len: usize) -> (usize, usize) {
         if self.exact {
             let slot_len = if self.slot_len == 0 {
                 rx_len
@@ -622,7 +620,7 @@ impl<F: CellFlag> RxRegion<F> {
 
     /// `len` zero bytes of the heap, or `None` when the heap has no room for them.
     pub fn try_heap(len: usize) -> Option<Self> {
-        wz_session_core::byte_cells::zeroed_bytes(len).map(Self::own)
+        crate::byte_cells::zeroed_bytes(len).map(Self::own)
     }
 }
 
@@ -709,7 +707,7 @@ impl<F: CellFlag> RxRegion<F> {
         let mut kept = Vec::new();
         kept.try_reserve_exact(buffers).ok()?;
         for _ in 0..buffers {
-            kept.push(wz_session_core::byte_cells::zeroed_bytes(len)?);
+            kept.push(crate::byte_cells::zeroed_bytes(len)?);
         }
         Some(Self {
             bytes: RxBytes::Kept(kept),
@@ -723,8 +721,7 @@ impl<F: CellFlag> RxRegion<F> {
     }
 
     /// How many buffers the region keeps: one for every form but [`Self::kept`]'s.
-    #[cfg(test)]
-    pub(crate) fn buffers(&self) -> usize {
+    pub fn buffers(&self) -> usize {
         match &self.bytes {
             RxBytes::Kept(kept) => kept.len(),
             _ => 1,
@@ -844,15 +841,162 @@ impl<F: CellFlag> RxRegion<F> {
     }
 }
 
+/// The buffers a session's links take from the memory the session reserved when it opened: a pool
+/// of receive buffers the links share, and an outbound buffer for every link the session may hold
+/// at once, the link's transmit ring of frames of up to `slot_len` bytes ([`TxRegion`]). A link
+/// claims its outbound buffer when it opens and gives it back when it is dropped, so a link the
+/// tables have none left for is not opened, and the stack answers that it is exhausted; it takes a
+/// receive buffer of the pool only while that buffer holds something of its own
+/// (`RxRegion::pooled`). The session's links take what its arena holds and no link allocates a
+/// buffer.
+///
+/// A handle, as the tables are: copies name the same buffers. The tables' memory is the session's
+/// arena, which is given back once every link of the session is gone.
+///
+/// `F` is the form of the flags of the links' tables, the one the session counts its links'
+/// handles by: a link's buffers then move with the link to whichever thread holds it.
+#[derive(Debug)]
+pub struct LinkTables<F: CellFlag = Cell<bool>> {
+    rx: CountedByteCells<F>,
+    tx: LentByteCells<F>,
+    slot_len: usize,
+}
+
+// Not derived: a derive would ask `F: Copy`, and an atomic flag is not; the tables hold handles
+// on the flags, which are.
+impl<F: CellFlag> Clone for LinkTables<F> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<F: CellFlag> Copy for LinkTables<F> {}
+
+impl<F: CellFlag> LinkTables<F> {
+    /// The links' pool of receive buffers in `rx` and their outbound buffers in `tx`, each one
+    /// link's ring of frames of up to `slot_len` bytes.
+    pub const fn new(rx: CountedByteCells<F>, tx: LentByteCells<F>, slot_len: usize) -> Self {
+        Self { rx, tx, slot_len }
+    }
+
+    /// The receive and the outbound storage of one link, or `None` when the tables have none
+    /// left for another link: in a build that accepts links, whose sessions hold many, a place in
+    /// the receive pool they share ([`RxRegion::pooled`]).
+    #[cfg(feature = "session-unicast-accept")]
+    pub fn claim(&self) -> Option<(RxRegion<F>, TxRegion<F>)> {
+        let tx = TxRegion::slotted(self.tx.claim()?, self.slot_len);
+        Some((RxRegion::pooled(self.rx), tx))
+    }
+
+    /// The receive buffer and the outbound storage of one link, or `None` when either table has
+    /// none left; a receive buffer claimed for a link the other table could not serve is back in
+    /// its table when this returns. In a build that only dials, whose session holds its dial and
+    /// the faces it attaches, the receive buffer is the link's own for its life, with none of a
+    /// pool's bookkeeping.
+    #[cfg(not(feature = "session-unicast-accept"))]
+    pub fn claim(&self) -> Option<(RxRegion<F>, TxRegion<F>)> {
+        let rx = self.rx.claim()?;
+        let tx = self.tx.claim()?;
+        Some((RxRegion::counted(rx), TxRegion::slotted(tx, self.slot_len)))
+    }
+
+    /// The outbound storage of one link whose socket lends what it reads, which takes no receive
+    /// buffer: [`Self::claim`]'s other half, or `None` when the tables have none left.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    pub fn claim_sending(&self) -> Option<TxRegion<F>> {
+        Some(TxRegion::slotted(self.tx.claim()?, self.slot_len))
+    }
+
+    /// How many links the tables hold storage for.
+    pub const fn links(&self) -> usize {
+        self.tx.capacity()
+    }
+
+    /// The length of every receive buffer: the largest batch a link of these tables takes.
+    pub const fn rx_len(&self) -> usize {
+        self.rx.size()
+    }
+
+    /// The pool of receive buffers: what a payload a link lent is found in, to share its buffer.
+    pub const fn rx(&self) -> CountedByteCells<F> {
+        self.rx
+    }
+
+    /// How many links hold buffers of these tables now.
+    pub fn in_use(&self) -> usize {
+        self.tx.in_use()
+    }
+
+    /// How many receive buffers of the pool links hold now.
+    pub fn rx_in_use(&self) -> usize {
+        self.rx.in_use()
+    }
+}
+
+/// The rows of a session's links: how many links it holds and how long their buffers are, which
+/// its plan counts and its links' records are lent from ([`Self::lent_from`]).
+#[derive(Clone, Copy, Debug)]
+pub struct LinkRows {
+    /// The links the session may hold, each with an outbound buffer of its own.
+    pub links: usize,
+    /// The receive buffers those links share.
+    pub rx_buffers: usize,
+    /// The length of a receive buffer.
+    pub rx_len: usize,
+    /// The length of an outbound buffer, and of the longest frame it is written of.
+    pub slot_len: usize,
+    /// How many cells the links' drivers are placed in.
+    pub cells: usize,
+    /// The bytes of each, `0` where the plan holds no table of them.
+    pub cell_bytes: usize,
+}
+
+impl LinkRows {
+    /// The links' records, lent by `lend`: the receive pool, a ring for each link, then the cells
+    /// of their drivers.
+    pub fn lent_from<F: CellFlag>(&self, lend: &mut TableLender<'_>) -> LinkRecords<F> {
+        let rx = lend.counted_cells_of::<F>(self.rx_len, self.rx_buffers);
+        let tx = lend.byte_cells_of::<F>(self.slot_len, self.links);
+        LinkRecords {
+            tables: LinkTables::new(rx, tx, self.slot_len),
+            cells: (self.cell_bytes != 0)
+                .then(|| lend.byte_cells_of::<F>(self.cell_bytes, self.cells)),
+        }
+    }
+}
+
+/// What a session lends its links, which take every part of themselves from it: their buffers
+/// and the cells their drivers are placed in.
+pub struct LinkRecords<F: CellFlag = Cell<bool>> {
+    /// The tables of the links' buffers.
+    pub tables: LinkTables<F>,
+    /// The cells of the links' drivers, `None` for a plan with no such table: the table's hold the
+    /// flag the session counts a link's handles by, so a handle let go of on any thread that may
+    /// hold it gives its cell back.
+    pub cells: Option<LentByteCells<F>>,
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
 
     use super::*;
-    use wz_session_core::bounded::Arena;
-    use wz_session_core::byte_cells::LentByteCells;
+    use crate::bounded::{Arena, ARENA_ALIGN};
 
-    use crate::link_storage::tests::arena_of;
+    /// One block of an arena's memory in a test, aligned as an arena's spans start.
+    #[derive(Clone, Copy)]
+    #[repr(C, align(16))]
+    struct Block([u8; ARENA_ALIGN]);
+
+    /// An arena over `bytes` bytes the test process leaks, so it outlives every table and every
+    /// buffer lent from it.
+    fn arena_of(bytes: usize) -> Arena {
+        let blocks = bytes.div_ceil(ARENA_ALIGN).max(1);
+        let region: &'static mut [Block] = std::vec![Block([0; ARENA_ALIGN]); blocks].leak();
+        // SAFETY: the region is aligned to `ARENA_ALIGN`, as its blocks are, holds at least
+        // `bytes` bytes, and is leaked, so nothing else uses it and it outlives every table.
+        unsafe { Arena::over(NonNull::from(region).cast::<u8>(), bytes) }
+    }
 
     /// A table of `count` buffers of `size` bytes, lent from an arena of its own.
     fn table(size: usize, count: usize) -> LentByteCells {
@@ -1142,8 +1286,49 @@ mod tests {
         );
     }
 
+    /// The rows of a session's links lend every record they count and nothing else: the receive
+    /// pool, a ring for each link and the drivers' cells, no cell table for a plan of none, and all
+    /// of it in the bytes the three tables' spans come to. Turned red by a table of another count or
+    /// length, or a table of cells lent where the plan holds none.
+    #[test]
+    fn a_sessions_rows_lend_its_links_their_records() {
+        let rows = LinkRows {
+            links: 2,
+            rx_buffers: 1,
+            rx_len: 16,
+            slot_len: 8,
+            cells: 3,
+            cell_bytes: 32,
+        };
+        let buffers = Arena::counted_cells_bytes(16, 1)
+            .zip(Arena::byte_cells_bytes(8, 2))
+            .map(|(rx, tx)| rx + tx)
+            .expect("a test's tables fit");
+        let cells = Arena::byte_cells_bytes(32, 3).expect("a test's cells fit");
+        let mut arena = arena_of(buffers + cells);
+        let mut lend = TableLender::new(&mut arena);
+        let records: LinkRecords = rows.lent_from(&mut lend);
+        lend.finish().expect("every table fits the spans it counts");
+        assert_eq!((records.tables.links(), records.tables.rx_len()), (2, 16));
+        assert_eq!(records.tables.rx().capacity(), 1);
+        let lent = records.cells.expect("a table of cells");
+        assert_eq!((lent.capacity(), lent.size()), (3, 32));
+        let (_rx, tx) = records.tables.claim().expect("a link's buffers");
+        assert_eq!((tx.slots(), tx.slot_len()), (1, 8));
+
+        let mut arena = arena_of(buffers);
+        let mut lend = TableLender::new(&mut arena);
+        let none = LinkRows {
+            cell_bytes: 0,
+            ..rows
+        };
+        let records: LinkRecords = none.lent_from(&mut lend);
+        lend.finish().expect("no cell is asked of the arena");
+        assert!(records.cells.is_none());
+    }
+
     /// A counted table of `count` receive buffers of 16 bytes, lent from an arena of its own.
-    fn counted_table(count: usize) -> wz_session_core::byte_cells::CountedByteCells {
+    fn counted_table(count: usize) -> CountedByteCells {
         let bytes = Arena::counted_cells_bytes(16, count).expect("a test's pool fits");
         arena_of(bytes)
             .lend_counted_cells_of::<Cell<bool>>(16, count)

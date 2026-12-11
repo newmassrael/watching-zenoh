@@ -235,9 +235,9 @@ udp-listen = ["alloc", "session-unicast"]
 # (`link_storage::PipelineBuffers`, the kind `link_cells::Piped`): until its session is
 # established each outbound record a block of the heap of its own, then lanes of blocks per
 # priority made at the shape or on first want as the queue's allocation mode says
-# (`link_lanes`), and a receive pool of `rx/buffer_size` over the batch. A preset that keeps
+# (`wz_session_core::link::records::TxRegion::lanes`), and a receive pool of `rx/buffer_size` over the batch. A preset that keeps
 # every link's memory in its session's arena names none of it, and none of it is in its build.
-link-pipeline = ["alloc", "session-unicast"]
+link-pipeline = ["alloc", "session-unicast", "wz-session-core/link-pipeline"]
 
 # `dial-in-flight`: a dial that does not hold whoever holds the session (`dial`, `faces`,
 # `ip_stack`). The heap profile's IP stack begins a `tcp/` or `tls/` connect without waiting

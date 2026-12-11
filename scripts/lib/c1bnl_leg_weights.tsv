@@ -46,7 +46,7 @@ wz-capi-coop:*:d4d9e385 92  # WZ_COOP_VALUE_LOCKS=off wz-capi-coop --features <8
 wz-capi-coop:*:e2cf5b5a 4  # wz-capi-coop --features <1> <whole crate>
 wz-capi-coop:*:e6c8b0f6 5  # wz-capi-coop --features <6> <whole crate>
 wz-capi-coop:--test=tls_provider:9e6f03b1 1  # wz-capi-coop --features <2> --test=tls_provider
-wz-capi-coop:arena::tests::the_caches_span_is_claimed_as_its_table_lent_it:8ddc8707 0  # wz-capi-coop --features <1> arena::tests::the_caches_span_is_claimed_as_its_table_lent_it
+wz-capi-coop:arena::tests::the_abis_place_for_the_caches_holds_the_bytes_the_session_gives_them:8ddc8707 0  # wz-capi-coop --features <1> arena::tests::the_abis_place_for_the_caches_holds_the_bytes_the_session_gives_them
 wz-capi-coop:clock_moves_tests:::0a17fd74 0  # wz-capi-coop --features <1> clock_moves_tests::
 wz-capi-coop:engine::decl_watch:::6863d900 0  # wz-capi-coop --features <3> engine::decl_watch::
 wz-capi-coop:engine::decl_watch:::f9ff2633 0  # wz-capi-coop --features <6> engine::decl_watch::

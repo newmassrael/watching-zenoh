@@ -1605,7 +1605,8 @@ pub(crate) unsafe fn take_sample_closure(callback: *mut z_moved_closure_sample_t
 ///
 /// Bytes the program lent (`storage`) are where the subscriber holds samples back, kept with the
 /// place until the part that reads them is gone ([`give_back_core`]); a refusal gives them back
-/// before it answers, `Z_EINVAL` for bytes too short for a hold-back of one record.
+/// before it answers, `Z_EINVAL` for bytes too short for a hold-back of one record. With none lent
+/// it holds them back in a share of the memory the session keeps for its caches.
 ///
 /// # Safety
 /// As the doors': `zs` and `keyexpr` null or live loans, `callback` a valid moved closure,
@@ -1636,6 +1637,17 @@ unsafe fn declare_subscriber_state(
     let (handle, ke) =
         crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Refuse)?;
     let engine = engine_held(handle);
+    // Bytes the program lent go back with the part's place, before its hold (`give_back_core`); a
+    // subscriber lent none holds samples back in a share of its session's cache memory, refused as
+    // a spent one's is where the session keeps none.
+    let (hold_back, lent_back) = match lent {
+        Some((hold_back, back)) => (hold_back, Some(back)),
+        None => {
+            let memory = EngineHold::as_ref(engine)
+                .with_places((), crate::session_places::PicoPlaces::cache_memory);
+            (HoldBack::share_of(memory), None)
+        }
+    };
     let slot = crate::object_slot::Slot::<AdvSubPlace>::take_entity(
         engine,
         crate::object_slot::Kind::AdvancedSubscriber,
@@ -1677,8 +1689,6 @@ unsafe fn declare_subscriber_state(
             Some(let_go_adv_sample),
         )
     };
-    // Bytes the program lent go back with the part's place, before its hold (`give_back_core`).
-    let (hold_back, lent_back) = lent.unzip();
     // The host's part is made in the place, which holds the place once for it, as a closure does:
     // the engine's let-go of the subscription's column gives the hold back, so the place goes back
     // after the part, and the close waits for it.
@@ -1695,10 +1705,7 @@ unsafe fn declare_subscriber_state(
             kept.cast::<c_void>(),
         )
     };
-    let core = match hold_back {
-        Some(hold_back) => core.holding_back_in(hold_back),
-        None => core,
-    };
+    let core = core.holding_back_in(hold_back);
     // SAFETY: the count lies in the place beside the part, which stands until after the part and
     // every holder of it are gone, as the core does.
     let core = unsafe {
@@ -1746,7 +1753,7 @@ unsafe fn declare_subscriber_state(
                 // A bound that asks for nothing is the caller's, as upstream's own builder
                 // refuses it.
                 HostError::HistoryBoundZero { .. } => Z_EINVAL,
-                // The session's table has no share free for the subscriber's hold-back.
+                // The session's cache memory has no share free for the subscriber's hold-back.
                 HostError::HoldBackSpent => Z_ERR_SYSTEM_OUT_OF_MEMORY,
                 _ => Z_ERR_GENERIC,
             })
@@ -3936,14 +3943,14 @@ mod tests {
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
-    /// An advanced subscriber holds samples back in a share of its session's table, reserved whole
-    /// at its declaration and given back at its undeclare, so the next one takes it again. Turned
-    /// red by a declaration that holds samples back elsewhere, an undeclare that keeps the share,
-    /// or a table planned without a share for a subscriber.
+    /// An advanced subscriber holds samples back in a share of its session's cache memory, reserved
+    /// whole at its declaration and given back at its undeclare, so the next one takes it again.
+    /// Turned red by a declaration that holds samples back elsewhere, an undeclare that keeps the
+    /// share, or a memory planned without a share for a subscriber.
     #[cfg(feature = "peer")]
     #[test]
     #[cfg(feature = "link-tcp")]
-    fn an_advanced_subscriber_holds_a_share_of_its_sessions_table_until_its_undeclare() {
+    fn an_advanced_subscriber_holds_a_share_of_its_sessions_memory_until_its_undeclare() {
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_close, z_session_drop,
             z_session_loan, z_session_loan_mut, z_session_move,
@@ -3957,13 +3964,11 @@ mod tests {
         // SAFETY: as above.
         let handle = unsafe { session_handle(loaned) };
         let engine = engine_held(handle.expect("an open session has its handle")).clone();
-        // How many chunks of the session's table are free.
-        let free = |engine: &crate::session::EngineHold| {
-            let mut free = 0;
-            wz_capi_port::SessionApi::cache_chunks(&**engine)
-                .expect("the session keeps a table")
-                .with_cache_table(&mut |table| free = table.free());
-            free
+        // How many chunks of the session's cache memory are free.
+        let free = |engine: &EngineHold| {
+            let memory = EngineHold::as_ref(engine)
+                .with_places((), crate::session_places::PicoPlaces::cache_memory);
+            memory.expect("the session keeps one").get().free()
         };
 
         // SAFETY: a view is plain data, and the text is a live C string.
@@ -3978,7 +3983,7 @@ mod tests {
         let before = free(&engine);
         assert!(
             HOLD_BACK_CHUNKS > 0 && before >= HOLD_BACK_CHUNKS,
-            "the table holds a share for a subscriber"
+            "the memory holds a share for a subscriber"
         );
         let drops = AtomicUsize::new(0);
         for _ in 0..2 {

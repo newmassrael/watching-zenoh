@@ -319,9 +319,6 @@ impl ChunkQueue {
     }
 
     /// Let every sample go and give the queue's chunk back: the cache's publisher is retracted.
-    // Out of line: a cache in the session's table and one in lent bytes are retracted through this
-    // one body.
-    #[inline(never)]
     pub(crate) fn retract(self, table: &mut CacheTable) {
         while self.evict_oldest(table) {}
         table.give(self.queue);

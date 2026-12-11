@@ -394,7 +394,7 @@ L2, L1, L0           unchanged by D3 (U1, U3, codec, driver lanes)
 | `ext_listeners`, `decl_watch`, `listeners`, `face_record`, `face_rows`, `observation` | stores of rows L3 owns | L3 row kinds (D3-6) |
 | `column.rs` | the advanced subscriber's machine walked under the session's lock | U4 (advanced on L3 kinds) |
 | `cancellation.rs` | the token, its list of get names (U6-5) | stays: the token is a process object of the ABI whose meaning is a count (`_Z_OWNED_TYPE_RC` in zenoh-pico); it moves to L4's objects |
-| `lodge.rs`, `entity_place.rs` | counted places of the doors' objects in the session's memory | L4's places (the object pools Q1); the counted form only where the ABI's meaning is a count |
+| `lodge.rs`, `abi_places.rs` | counted places of the doors' objects in the session's memory | L4's places (the object pools Q1); the counted form only where the ABI's meaning is a count |
 | `refusal.rs` | the refusal | L3's `Refusal`, `#[repr(u8)]` |
 | `os.rs`, `sync.rs`, `time_base.rs`, `tls_material.rs`, `runtime_limits.rs`, `image_stand_in.rs` | the platform (locks, threads, time, the image's limits) | L0 (`wz-runtime-coop` or a platform crate of its own); not a port, no bytes move |
 | `group.rs`, `peers.rs`, `scout_ask.rs`, `deliveries.rs` | engine facts read by doors | L3 views read by the session's inherent methods |

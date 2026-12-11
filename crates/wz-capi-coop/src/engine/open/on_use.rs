@@ -14,16 +14,11 @@ use crate::engine::state_places::OwnVacant;
 #[cfg(feature = "lookup-walk")]
 pub(super) type LookupPlace = Option<crate::arena::OwnHandle>;
 
-/// What the on-use lend hands back beside the engine that no other form lends: nothing, as the
-/// links' parts and the session's runtime are made of the allocator.
-pub(in crate::engine) struct FormBeside;
-
-impl FormBeside {
-    /// The cells the links' parts are made in: every part of a link is made on the heap as the
-    /// link opens, the plan having laid out no table of cells, and the links' kind names none.
-    pub(in crate::engine) fn cells(self) -> wz_runtime_coop::link_cells::HeapCells {
-        wz_runtime_coop::link_cells::HeapCells
-    }
+/// Lend `links` the sizes their buffers are made in (`source`): every part of a link is made on
+/// the heap as the link opens, the plan having laid out no table, and the links' kind names none.
+fn lend_links(links: &mut impl CoopLinks, source: crate::arena::LinkSource) {
+    links.lend_buffers(source);
+    links.lend_cells(wz_runtime_coop::link_cells::HeapCells);
 }
 
 /// The layout of the block an open takes for its session's image, its head alone: the tables
@@ -51,7 +46,7 @@ pub(in crate::engine) const fn image_block_layout<
 /// and the tables of faces and of the application's half, by their makers there, after the open's
 /// last refusal of the lend: a refusal leaves nothing written there. What the engine does not keep
 /// as it was made is handed back beside it ([`LentBeside`]), in the hold of the whole
-/// ([`OpenHold`]).
+/// ([`OpenHold`]). The session's `links` are told here how their parts are made ([`lend_links`]).
 #[inline(never)]
 pub(in crate::engine) fn lend_session<
     L: CoopLinks + 'static,
@@ -59,6 +54,7 @@ pub(in crate::engine) fn lend_session<
     Abi: EngineCallbacks,
 >(
     #[cfg(feature = "udp-listen")] ports_at: &mut core::mem::MaybeUninit<PortsLent>,
+    links: &mut L,
     from: &OpenFrom<'_>,
     memory: &'static dyn ArenaMemory,
     config: &CoopConfig<Counted>,
@@ -121,9 +117,6 @@ pub(in crate::engine) fn lend_session<
     // The Requests the reader keeps take a place of their own too, held by their store.
     #[cfg(feature = "queryable")]
     let kept = crate::arena::OwnHandle::taken(plan.session().kept_bytes())?;
-    // The caches' table is laid out in no row: its chunks are taken at the caches' first use.
-    #[cfg(feature = "advanced-cache")]
-    let cache = SessionCacheTable::counted(plan.session().cache_bytes());
     // The lookup's sockets lie in a place of their own taken here.
     #[cfg(feature = "lookup-walk")]
     let lookup = look_up(config, crate::arena::OwnHandle::taken(plan.lookup_bytes())?)?;
@@ -181,10 +174,9 @@ pub(in crate::engine) fn lend_session<
     }
     let departed = registry::Departed::new();
     // The ABI's tables are counted and take each place of their own as the ABI fills them.
-    let abi_places =
-        <Abi::Places as wz_capi_port::AbiPlaces>::counted(&plan.entities().kind_rows());
+    let abi_places = <Abi::Places as wz_capi_port::AbiPlaces>::counted(&plan.session().kind_rows());
     let TransportTables {
-        links,
+        links: source,
         #[cfg(feature = "group")]
         groups,
         // The faces' rows are lent their Routers, or their links their own buffers, over the
@@ -231,23 +223,16 @@ pub(in crate::engine) fn lend_session<
             NonNull::new_unchecked(addr_of_mut!((*engine_at).requests_kept)),
             kept,
         );
-        // As the handed table's: a lock made where it stays around the ring.
-        #[cfg(feature = "advanced-cache")]
-        os::mutex_in(
-            NonNull::new_unchecked(addr_of_mut!((*engine_at).cache)),
-            |held| held.write(cache),
-        );
         addr_of_mut!((*core).holds.places).write(abi_places);
         addr_of_mut!((*core).holds._state).write(state);
     }
+    lend_links(links, source);
     #[cfg(feature = "udp-listen")]
     ports_at.write(ports);
     Ok(OpenHold {
         beside: core::mem::ManuallyDrop::new(LentBeside {
-            links,
             #[cfg(feature = "group")]
             groups,
-            form: FormBeside,
             #[cfg(all(
                 not(any(feature = "listen", feature = "group")),
                 feature = "reassembly-router"

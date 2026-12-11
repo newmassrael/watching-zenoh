@@ -410,6 +410,12 @@ alloc = [
     "wz-keyexpr-match/alloc",
 ]
 
+# `link-pipeline`: a link's outbound records as upstream's transmission pipeline holds its
+# batches (`link::records::TxRegion::lanes`): blocks of the heap, in lanes per priority once the
+# link's session is established, and the receive buffers it keeps for its life. A session that
+# lends its links every buffer names none of it, and none of it is in its build.
+link-pipeline = ["alloc"]
+
 # `storage-profile` -- a STORAGE PROFILE is selected, so the session tier's modules
 # (the link types, the wire and frame codecs' drivers, the registries and their
 # tables, the session bundle) are compiled. There are two: the heap profile

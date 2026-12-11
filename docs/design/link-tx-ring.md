@@ -10,7 +10,7 @@ The session encodes each frame into a slot its link lends (ARCHITECTURE section 
 `tx_reserve` at `crates/wz-session-core/src/link.rs` 1420-1502). It may hold one slot per conduit for
 an open batch across calls, and one more for the frame that leaves meanwhile (`SESSION_TX_SLOTS`,
 `link.rs` 1555-1574). So a link must keep a book of what it lent (`SlotBook`, `TxRegion` and its four
-forms of bytes, `PoolClaim`, the reserved slot: `crates/wz-runtime-coop/src/link_region.rs` 34-556), and
+forms of bytes, `PoolClaim`, the reserved slot: `crates/wz-session-core/src/link/records.rs`), and
 a stream link must owe its socket every slot it was handed and could not write, in order
 (`OwedQueue`, `crates/wz-runtime-coop/src/stream_link.rs` 1344-1448, written by `write_owed`
 2375-2426). A slot already lent cannot be refused at its send without loss: the frame in it was numbered

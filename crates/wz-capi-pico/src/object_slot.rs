@@ -336,6 +336,7 @@ pub(crate) unsafe fn entity_engine<'a, T: SessionEntity>(
 /// bytes for a kind whose object keeps none, whose handle is its engine and its row, or one the
 /// build leaves out. The one table both the rows of this ABI's places (`crate::session_places`)
 /// and each place taken ([`Slot::take_entity`]) read.
+#[cfg(any(feature = "advanced", test))]
 pub(crate) const fn object_place(
     entity: wz_session_core::session_tables::EntityKind,
 ) -> core::alloc::Layout {

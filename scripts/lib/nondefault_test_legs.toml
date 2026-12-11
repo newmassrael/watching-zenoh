@@ -875,10 +875,10 @@
 "wz-capi-coop:aggregation:::a72a5f06 listen" = ""
 "wz-capi-coop:aggregation:::a72a5f06 open-plan" = ""
 
-# The arena's own claim of that ring's span, as the table it was lent from lent it, in the same
-# build (`arena::tests::`, compiled with `advanced-cache`).
-"wz-capi-coop:arena::tests::the_caches_span_is_claimed_as_its_table_lent_it:8ddc8707" = "wz-capi-coop|hook|arena::tests::the_caches_span_is_claimed_as_its_table_lent_it|"
-"wz-capi-coop:arena::tests::the_caches_span_is_claimed_as_its_table_lent_it:8ddc8707 advanced" = ""
+# The ABI's place for the advanced caches of a session, laid out by the plan of the bytes the
+# session gives them, in a build that counts them (`arena::tests::`, `advanced`).
+"wz-capi-coop:arena::tests::the_abis_place_for_the_caches_holds_the_bytes_the_session_gives_them:8ddc8707" = "wz-capi-coop|hook|arena::tests::the_abis_place_for_the_caches_holds_the_bytes_the_session_gives_them|"
+"wz-capi-coop:arena::tests::the_abis_place_for_the_caches_holds_the_bytes_the_session_gives_them:8ddc8707 advanced" = ""
 
 # The word of a clock the program moves, which ends a read's wait (`clock_moves_tests::`, 2,
 # compiled with `time-base`): a wait for the next dial ends at the word, and the word joins a
@@ -895,21 +895,6 @@
 "wz-capi-coop:engine::atomic:::dcea87c0" = "wz-capi-coop|hook|engine::atomic::|"
 "wz-capi-coop:engine::atomic:::dcea87c0 atomic-tx" = ""
 "wz-capi-coop:engine::atomic:::dcea87c0 listen" = ""
-
-# The same tables on use beside the planes no on-use row above names: the table of the advanced
-# publishers' caches, whose chunks it takes at its first use (`engine::cache_table::`, `advanced`), a
-# group's face that counts every member's aliases (`engine::registry::counted::`,
-# `multicast-declarations`), and the plans of a session that joins groups and of one that
-# listens on a `udp/` port, each sized with no row laid out (`tests::arena::`, `group` and
-# `udp-listen`). One build for the three rows, the lane's; each filter is its module path.
-# 1, 4 and 49 passed in 19 s, 69 s and 20 s through bx on a 32-core host (2026-12-03).
-"wz-capi-coop:engine::cache_table:::b791bf90" = "wz-capi-coop|lane|engine::cache_table::|"
-"wz-capi-coop:engine::cache_table:::b791bf90 advanced" = ""
-"wz-capi-coop:engine::cache_table:::b791bf90 app-transport" = ""
-"wz-capi-coop:engine::cache_table:::b791bf90 group" = ""
-"wz-capi-coop:engine::cache_table:::b791bf90 multicast-declarations" = ""
-"wz-capi-coop:engine::cache_table:::b791bf90 tables-on-use" = ""
-"wz-capi-coop:engine::cache_table:::b791bf90 udp-listen" = ""
 
 # The declaration watch (`decl_watch`, compiled with `remote-declaration-watch` or
 # `declarations-synced-event`): the router's declarations told to the watches of their kind,
@@ -1020,6 +1005,13 @@
 # that leaves nothing of the heap held (`tests::redial_heap::`). One build for the two rows.
 "wz-capi-coop:engine::reach::tests:::277e4e1f" = "wz-capi-coop|hook|engine::reach::tests::|"
 "wz-capi-coop:engine::reach::tests:::277e4e1f host-pages" = ""
+
+# The same tables on use beside the planes no on-use row above names: a group's face that counts
+# every member's aliases (`engine::registry::counted::`, `multicast-declarations`), and the plans
+# of a session that joins groups and of one that listens on a `udp/` port, each sized with no row
+# laid out (`tests::arena::`, `group` and `udp-listen`). One build for the two rows, the lane's;
+# each filter is its module path. 4 and 49 passed in 69 s and 20 s through bx on a 32-core host
+# (2026-12-03).
 "wz-capi-coop:engine::registry::counted:::b791bf90" = "wz-capi-coop|lane|engine::registry::counted::|"
 "wz-capi-coop:engine::registry::counted:::b791bf90 advanced" = ""
 "wz-capi-coop:engine::registry::counted:::b791bf90 app-transport" = ""
@@ -1268,8 +1260,6 @@
 "wz-capi-coop:tests::access_rules::refused_asks:::bf7f1ff6 interceptors" = ""
 "wz-capi-coop:tests::access_rules::refused_asks:::bf7f1ff6 listen" = ""
 "wz-capi-coop:tests::access_rules::refused_asks:::bf7f1ff6 liveliness-get" = ""
-"wz-capi-coop:tests::an_open_lays_a_table_of_its_own_for_its_caches:8ddc8707" = "wz-capi-coop|hook|tests::an_open_lays_a_table_of_its_own_for_its_caches|"
-"wz-capi-coop:tests::an_open_lays_a_table_of_its_own_for_its_caches:8ddc8707 advanced" = ""
 "wz-capi-coop:tests::an_open_whose_clock_bound_is_refused_opens_nothing:d6a3fc7b" = "wz-capi-coop|hook|tests::an_open_whose_clock_bound_is_refused_opens_nothing|"
 "wz-capi-coop:tests::an_open_whose_clock_bound_is_refused_opens_nothing:d6a3fc7b node-clock" = ""
 
@@ -1304,11 +1294,9 @@
 "wz-capi-coop:tests::arena:::3eccc9ea listen" = ""
 "wz-capi-coop:tests::arena:::3eccc9ea tables-on-use" = ""
 
-# The advanced publishers' and subscribers' places in the session's arena and the table of chunks
-# their caches keep their samples in (`advanced`, which turns on `advanced-cache`): a plan with
-# every row lays out their places and the table beside the key arena (`tests::arena::`), and an
-# open lays a table of its own (`tests::an_open_lays_a_table_of_its_own_for_its_caches`).
-# One build for the two rows.
+# The rows of the advanced publishers and subscribers and the bytes their caches keep their samples
+# in (`advanced`): a plan counts them and lays out none of its own for the caches
+# (`tests::arena::`).
 "wz-capi-coop:tests::arena:::8ddc8707" = "wz-capi-coop|hook|tests::arena::|"
 "wz-capi-coop:tests::arena:::8ddc8707 advanced" = ""
 "wz-capi-coop:tests::arena:::b791bf90" = "wz-capi-coop|lane|tests::arena::|"
@@ -4468,9 +4456,9 @@
 "wz-runtime-coop:*:7b47ad05 session-slot" = ""
 "wz-runtime-coop:*:7b47ad05 session-unicast" = ""
 
-# A link's buffers its pipeline's (`link-pipeline`, docs/design/link-buffer-supply.md): the lanes of
-# batches and their order (`link_lanes::`) and a stream link's shaped queue and receive pool
-# (`stream_link::`). No filter, so the crate's every test runs in the form.
+# A link's buffers its pipeline's (`link-pipeline`, docs/design/link-buffer-supply.md): a stream
+# link's shaped queue and receive pool (`stream_link::`); the lanes of batches and their order are
+# the session core's leg of `link::lanes::`. No filter, so the crate's every test runs in the form.
 "wz-runtime-coop:*:9cd0d689" = "wz-runtime-coop|hook||"
 "wz-runtime-coop:*:9cd0d689 alloc" = ""
 "wz-runtime-coop:*:9cd0d689 link-pipeline" = ""
@@ -5978,6 +5966,11 @@
 # runs in the default build on the declared range; this row runs it on the lent one.
 "wz-session-core:limits::tests::a_parameter_lent_at_the_open_stops_at_the_builds_value_where_it_is_lent:b18f383b" = "wz-session-core|hook|limits::tests::a_parameter_lent_at_the_open_stops_at_the_builds_value_where_it_is_lent|"
 "wz-session-core:limits::tests::a_parameter_lent_at_the_open_stops_at_the_builds_value_where_it_is_lent:b18f383b limits-lent-at-open" = ""
+
+# A link's outbound records in lanes of blocks, the form of a link whose buffers are its
+# pipeline's (`link-pipeline`): the module path covers its tests (`link::lanes::`).
+"wz-session-core:link::lanes:::ea847d1b" = "wz-session-core|hook|link::lanes::|"
+"wz-session-core:link::lanes:::ea847d1b link-pipeline" = ""
 
 # A node's book of its links where two to one node both ran the multilink extension.
 "wz-session-core:link_admission::book_tests::links_that_both_ran:33cddaa7" = "wz-session-core|hook|link_admission::book_tests::links_that_both_ran|"

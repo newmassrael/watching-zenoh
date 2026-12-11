@@ -44,8 +44,6 @@ use crate::prelude::*;
 
 #[cfg(any(feature = "runtime-plan", test))]
 use crate::arena::AllocatorMemory;
-#[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
-use crate::arena::CacheChunkSpan;
 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
 use crate::arena::HandedTable;
 #[cfg(feature = "runtime-plan")]
@@ -54,10 +52,9 @@ use crate::arena::{
     ArenaMemory, ArenaPlan, ArenaRefused, ArenaRegion, DroppedOn, HeldPlaces, OpenRegion,
     OpenRegions, OpenStorage, PlanFrom, PlanShape, RegionSet, ShapeRegion, TransportTables,
 };
-// The arena an open reserves and the tables its lender lends the state: none where the tables
-// take their memory on use.
+// The arena an open reserves: none where the tables take their memory on use.
 #[cfg(not(wz_on_use))]
-use crate::arena::{SessionArena, SessionRows};
+use crate::arena::SessionArena;
 use crate::form::{CoopForm, Latch};
 use crate::form::{LinkCount, LockForm, SessionLock, SharedCount, StateLock};
 use crate::image::{ImageState, Taken};
@@ -67,8 +64,6 @@ use wz_runtime_coop::kept::SharedClaim;
 use wz_session_core::bounded::Arena;
 #[cfg(not(wz_on_use))]
 use wz_session_core::bounded::KeyUnkept;
-#[cfg(not(wz_on_use))]
-use wz_session_core::bounded::TableLender;
 use wz_session_core::bounded::{KeyBacking, LendRefused};
 use wz_session_core::caps;
 use wz_session_core::face_table::FaceKind;
@@ -164,8 +159,6 @@ use wz_runtime_coop::transport::{LinkCalls, TransportFaces, TransportSession, Wi
 #[cfg(not(wz_on_use))]
 use wz_runtime_coop::RuntimePlace;
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeRows};
-#[cfg(all(any(feature = "advanced-cache", feature = "queryable"), not(wz_on_use)))]
-use wz_session_core::byte_cells::LentByteCells;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::declare_form::{InterestAsk, InterestForm, RetractionKey};
 use wz_session_core::driver_loop::{EventSink, IterationEvent};
@@ -265,12 +258,6 @@ pub(crate) use query::QueryableCall;
 // forms a build lays out at the open. The on-use form counts them in its own tables.
 #[cfg(all(feature = "queryable", not(wz_on_use)))]
 pub(crate) use query::{FinalHold, KeptRow};
-
-// The ring the advanced publishers' caches keep their samples in, as the session's form holds it.
-#[cfg(feature = "advanced-cache")]
-mod cache_table;
-#[cfg(feature = "advanced-cache")]
-use cache_table::SessionCacheTable;
 
 #[cfg(feature = "group")]
 mod group;
@@ -2584,10 +2571,6 @@ pub struct Session<
     /// The bytes the open reserved for the session's arena ([`Self::arena_bytes`]).
     #[cfg(not(wz_on_use))]
     arena_bytes: usize,
-    /// The table the session's advanced publishers' caches keep their samples in, under a lock of
-    /// its own, which nothing that holds the session's lock takes ([`wz_capi_port::CacheChunks`]).
-    #[cfg(feature = "advanced-cache")]
-    cache: Mutex<SessionCacheTable>,
     /// The takes of the session's locks on a message's paths, which the tests count.
     #[cfg(test)]
     pub(crate) takes: Takes,
@@ -7562,10 +7545,10 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     rooms: OwnPlaced<LinkRooms<L::Waits>>,
     /// The pool of the links' receive buffers, which a Push read where its frame lies is found in,
     /// so a subscriber that keeps its payload takes a share of the buffer (`FaceWires::payload_cell`).
-    /// None where the links take their buffers on use. Held only by the form that hands a lent
-    /// Push to its subscribers one at a time (`pinned`), the one that names the buffer.
-    #[cfg(not(wz_on_use))]
-    rx_shares: Option<wz_session_core::byte_cells::CountedByteCells<crate::arena::LinkCellFlag>>,
+    /// Held only where the session lends its links the pool: a link whose buffers are its own
+    /// shares none.
+    #[cfg(wz_links_lent)]
+    rx_shares: wz_session_core::byte_cells::CountedByteCells<crate::arena::LinkCellFlag>,
     /// The session's one entropy source, which every draw of the session goes through: its zid,
     /// the cookie key of each dial and, through each link's handshake binding (a handle on it,
     /// cloned per link), the cookie nonce and challenges of each handshake it accepts.
@@ -7722,12 +7705,11 @@ fn link_peer_of<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCal
 /// The head of the buffer of the links' receive pool `pool` that `payload` lies in, as
 /// [`FaceWires::payload_cell`] names it: one body for a read under the session's hold and for one that
 /// keeps the pool's handle apart from it.
-#[cfg(not(wz_on_use))]
+#[cfg(wz_links_lent)]
 fn payload_cell_in(
-    pool: Option<&wz_session_core::byte_cells::CountedByteCells<crate::arena::LinkCellFlag>>,
+    pool: &wz_session_core::byte_cells::CountedByteCells<crate::arena::LinkCellFlag>,
     payload: &[u8],
 ) -> Option<wz_session_core::byte_cells::PayloadCell> {
-    let pool = pool?;
     if payload.is_empty() || pool.in_use() >= pool.capacity() {
         return None;
     }
@@ -11633,7 +11615,7 @@ trait FaceWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     /// take a share of the buffer rather than copy it: named only while the pool keeps another
     /// buffer free, so the links can read on while the payload is kept, and `None` for an empty
     /// payload or one that lies in no buffer of the pool.
-    #[cfg(not(wz_on_use))]
+    #[cfg(wz_links_lent)]
     fn payload_cell(&self, payload: &[u8]) -> Option<wz_session_core::byte_cells::PayloadCell>;
 
     /// The links of the faces that are up, each with its face's place: what a put is sent over.
@@ -11728,9 +11710,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         place.face.up_wire(place.row)
     }
 
-    #[cfg(not(wz_on_use))]
+    #[cfg(wz_links_lent)]
     fn payload_cell(&self, payload: &[u8]) -> Option<wz_session_core::byte_cells::PayloadCell> {
-        payload_cell_in(self.engine.rx_shares.as_ref(), payload)
+        payload_cell_in(&self.engine.rx_shares, payload)
     }
 
     // Compiled where a walk of every face reads it; the duties of each link walk every link that
@@ -14550,6 +14532,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut held = lend_session::<L, C, Abi>(
             #[cfg(feature = "udp-listen")]
             &mut ports_at,
+            &mut links,
             &from,
             memory,
             &config,
@@ -14585,9 +14568,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // and the runtime takes of it only its span, which has nothing to drop: a refusal lets go
         // of each part where it lies, and gives the engine's place back, by its hold (`OpenHold`),
         // after what the open made beside it since, and of the ports where the build has them,
-        // which the hold holds none of. The links' tables leave it once nothing after them refuses
-        // (below). One refusal for the
-        // three below; the rooms lie in the row the plan laid out for them, or in an allocation of
+        // which the hold holds none of. One refusal for the three
+        // below; the rooms lie in the row the plan laid out for them, or in an allocation of
         // their own where the tables take their memory on use, reserved here and written once
         // nothing after them refuses, a handle at each place a face may hold, the dial role's and
         // each group's among them.
@@ -14709,8 +14691,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // admission through its owner.
         #[cfg(feature = "link-admission")]
         let link_admission = unsafe { admission.share() }.map(as_link_admission::<C>);
-        // The waits a read makes at once, reserved here while the links hold nothing of what was
-        // lent: none grows after.
+        // The waits a read makes at once, reserved here: none grows after.
         let room =
             WaitRoom::reserved(wait_room).ok_or_else(|| {
                 lend_exhausted(wait_room.saturating_mul(core::mem::size_of::<
@@ -14745,14 +14726,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         links.lend_ports(ports).map_err(heap_refused)?;
         // Nothing of the open refuses from here. The hold is given up: the parts the lend wrote stay
         // where they lie, the engine's from here, and what was lent beside them is taken apart once,
-        // below, into the part of the engine that keeps it, the links' tables first. A part added to
-        // what is lent beside the engine and not taken here fails this pattern.
+        // below, into the part of the engine that keeps it. A part added to what is lent beside the
+        // engine and not taken here fails this pattern.
         let (claim, beside) = held.let_go();
         let LentBeside {
-            links: link_tables,
             #[cfg(feature = "group")]
             groups,
-            form,
+            // Taken above by the runtime made there.
+            #[cfg(not(wz_on_use))]
+                runtime: _,
             #[cfg(all(
                 not(any(feature = "listen", feature = "group")),
                 feature = "reassembly-router"
@@ -14767,19 +14749,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_gossip_rows)]
                 gossip: _,
         } = beside;
-        #[cfg(not(wz_on_use))]
-        let rx_shares = {
-            use wz_runtime_coop::link_storage::BufferSource;
-            link_tables
-                .tables()
-                .map(wz_runtime_coop::link_storage::LinkTables::rx)
-        };
-        links.lend_buffers(link_tables);
         #[cfg(feature = "group")]
         links.lend_groups(groups);
-        // Where each part of a link is made: of the tables the plan laid out, or on the heap as
-        // the link opens, as the form of the session's tables says (`FormBeside::cells`).
-        links.lend_cells(form.cells());
         // A stream dial is left under way only under the session's `dial-in-flight` policy, and
         // is made in the call that begins it otherwise; told before the session dials.
         #[cfg(feature = "dial-in-flight")]
@@ -14956,8 +14927,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.port_wake).write(port_wake);
             #[cfg(any(feature = "time-base", feature = "threads"))]
             addr_of_mut!((*at).engine.wake).write(wake);
-            #[cfg(not(wz_on_use))]
-            addr_of_mut!((*at).engine.rx_shares).write(rx_shares);
             addr_of_mut!((*at).engine.entropy).write(entropy);
             #[cfg(feature = "listen")]
             addr_of_mut!((*at).engine.besides).write(faces_added::Besides::at_open(
@@ -15104,7 +15073,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             port_wake: _,
                         #[cfg(any(feature = "time-base", feature = "threads"))]
                             wake: _,
-                        #[cfg(not(wz_on_use))]
+                        #[cfg(wz_links_lent)]
                             rx_shares: _,
                         entropy: _,
                         #[cfg(all(feature = "resource-snapshot", feature = "group"))]
@@ -15512,8 +15481,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).reach).write(reach);
         }
         // Each field of the engine is written above, one statement each, and its state (`state`), the
-        // handle's place, the ABI's value, the handed table, the Requests kept and the caches' ring
-        // by the open (`lend_session`): a field added to the engine and not in one of them fails this pattern.
+        // handle's place, the ABI's value, the handed table and the Requests kept by the open
+        // (`lend_session`): a field added to the engine and not in one of them fails this pattern.
         let _every_field_is_written = |engine: &Self| {
             let Self {
                 #[cfg(feature = "router")]
@@ -15649,8 +15618,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     published: _,
                 #[cfg(not(wz_on_use))]
                     arena_bytes: _,
-                #[cfg(feature = "advanced-cache")]
-                    cache: _,
                 #[cfg(test)]
                     takes: _,
                 #[cfg(any(feature = "engine-rows", test))]
@@ -25480,12 +25447,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// The session's [`SessionApi::cache_chunks`].
-    #[cfg(feature = "advanced-cache")]
-    pub(crate) fn cache_chunks(&self) -> Option<&dyn wz_capi_port::CacheChunks> {
-        Some(self)
-    }
-
     /// The session's [`wz_capi_port::KeyHolds::release_keyexpr`].
     #[inline(never)]
     pub(crate) fn release_keyexpr(&self, row: KeyexprHandle) {
@@ -25639,20 +25600,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> R {
         let mut held = self.lock_called();
         with(&mut held.0.holds.places, arg)
-    }
-
-    /// Closed or not: the table is the session's memory and not its state, and stands until the
-    /// engine is let go, which the caches that hold the engine hold off. A plan of no chunk lends a
-    /// table of none.
-    #[cfg(feature = "advanced-cache")]
-    pub(crate) fn with_cache_table(
-        &self,
-        with: &mut dyn FnMut(&mut wz_session_core::cache_chunk::CacheTable),
-    ) {
-        let mut held = self.cache.lock();
-        // SAFETY: the table is lent to this lock alone, which is held for the call, and the arena
-        // it may lie in stands while the engine does.
-        unsafe { held.with_table(with) };
     }
 
     /// The session's [`SessionKeys::key`].
@@ -26316,12 +26263,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Session::names_keys_by_link(self)
     }
 
-    #[cfg(feature = "advanced-cache")]
-    #[inline(always)]
-    fn cache_chunks(&self) -> Option<&dyn wz_capi_port::CacheChunks> {
-        Session::cache_chunks(self)
-    }
-
     #[inline(always)]
     unsafe fn key_of_loan(
         &self,
@@ -26361,24 +26302,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn key_arena(&self) -> Option<&dyn SessionKeys> {
         Session::key_arena(self)
-    }
-}
-
-/// The table the session keeps for its advanced publishers' caches (`SessionCacheTable`): laid by
-/// its open over the chunks its arena laid out, or over chunks of its own taken at the caches' first
-/// use where the tables take their memory on use, lent under a lock of its own: a cache's put and
-/// its queryable's answer take it, from whatever thread, and neither takes the session's lock with
-/// it.
-#[cfg(feature = "advanced-cache")]
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    wz_capi_port::CacheChunks for Session<L, C, Abi>
-{
-    #[inline(always)]
-    fn with_cache_table(
-        &self,
-        with: &mut dyn FnMut(&mut wz_session_core::cache_chunk::CacheTable),
-    ) {
-        Session::with_cache_table(self, with)
     }
 }
 

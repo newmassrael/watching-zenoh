@@ -91,7 +91,7 @@ same written places, so it too costs the rows that stand.
 The coordinator gave this lane the send path of every message (put, declaration, get request): from
 the session's dispatch (`SessionLinkActions::dispatch_network_message_in`) through the transport's
 write (`TxRoute::write`), the send place (`PlaceState::push_within`) and the link's transmit ring
-(`crates/wz-session-core/src/tx_ring.rs`, `crates/wz-runtime-coop/src/link_region.rs`,
+(`crates/wz-session-core/src/tx_ring.rs`, `crates/wz-session-core/src/link/records.rs`,
 `StreamFlow` in `crates/wz-runtime-coop/src/stream_link.rs`). Its yardstick is the instructions of
 one message against zenoh-pico's `_z_send_n_msg`
 (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_send_n_msg(`).

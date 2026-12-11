@@ -1073,7 +1073,7 @@ a name of 8.3 did not land as written, the name main has is given.
 
 | step | state | commit | what is on main | left |
 |---|---|---|---|---|
-| L1 | done | `257fc9b2c4` | `crates/wz-runtime-coop/src/link_region.rs` @ `pub struct TxRegion<F: CellFlag = Cell<bool>> {`, `RxRegion`, `SlotBook` (no type is named `LinkRegion`); none of `RxStore`, `TxStore`, `HeapLinkTx`, `PooledRx`, `PooledTx`, `SlottedTx`, `TxLender`, `LinkStores` | nothing |
+| L1 | done | `257fc9b2c4` | `crates/wz-session-core/src/link/records.rs` @ `pub struct TxRegion<F: CellFlag = Cell<bool>> {`, `RxRegion`, `SlotBook` (no type is named `LinkRegion`); none of `RxStore`, `TxStore`, `HeapLinkTx`, `PooledRx`, `PooledTx`, `SlottedTx`, `TxLender`, `LinkStores` | nothing |
 | L2 | done | `d52e985435`, `f4e556bef9`, `a683ddf732` | `crates/wz-runtime-coop/src/erased_socket.rs` @ `pub struct SocketOps {`; both flows hold an `ErasedSocket` | nothing |
 | L3 | done | `0cd23d17df` | `crates/wz-runtime-coop/src/link_body.rs` @ `pub enum LinkBody<P, C: CellFlag = Cell<bool>, X = NoLink> {`, `DatagramFlow` (`udp_link.rs`), `StreamFlow` (`stream_link.rs`); no `SetLink`: the kind a composer adds is `LinkBody::Added` (L4s) | nothing |
 | L3s | done | `8801d707d8`, `7cff4e6cf2` | the datagram flow holds one datagram ahead, a wait's or a kept one (`udp_link.rs` @ `ahead: Cell<Option<usize>>,`); a stream's partial front names the bytes it needs and a read short of them asks the front nothing (`stream_link.rs` @ `Front::Partial { need: whole }`) | nothing of the two changes the row names; no measurement of either is recorded here, and whether the link work is at its target is 8.8's to judge |

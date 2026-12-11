@@ -92,7 +92,6 @@ pub mod column;
 mod deliveries;
 mod drive;
 mod engine;
-pub mod entity_place;
 // The faces of an engine that tells snapshots, as its watchers were last told them. Such an engine
 // tells them from tasks of a host's runtime, so the record is a host's: it is made as a value
 // under the host's lock, which may move, where an image's kernel lock is made where it stays
@@ -133,7 +132,6 @@ pub use engine::{
     EngineHolder, FilterLinks, FilterWords, GetAsk, GetOf, IdentifiedLoan, KeyHolds, LoanOwner,
     RedeclareRefusal, Retraction, SessionApi, Tickers, TokenState,
 };
-pub use entity_place::CacheChunks;
 pub use link_facts::{LinkFacts, LinkRole, SessionLinkCounts};
 pub use peers::{
     each_group_member, each_known_node, each_peer, KnownNode, PeerIdentity, PeerLists,

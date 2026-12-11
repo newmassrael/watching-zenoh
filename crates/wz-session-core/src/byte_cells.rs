@@ -40,7 +40,7 @@
 
 use core::cell::{Cell, UnsafeCell};
 use core::marker::PhantomData;
-use core::ptr::{addr_of, NonNull};
+use core::ptr::{addr_of, addr_of_mut, NonNull};
 #[cfg(target_has_atomic = "32")]
 use core::sync::atomic::AtomicU32;
 use core::sync::atomic::Ordering;
@@ -118,10 +118,6 @@ mod modelled {
     impl CountCell for AtomicUsize {
         const ATOMIC: bool = true;
 
-        fn zero() -> Self {
-            AtomicUsize::new(0)
-        }
-
         fn get(&self, order: Ordering) -> usize {
             self.load(order)
         }
@@ -167,9 +163,6 @@ pub trait CountCell: 'static {
     /// Whether the count is an atomic, which a holder on another thread may let go of.
     const ATOMIC: bool;
 
-    /// A count of 0, for a head written in place.
-    fn zero() -> Self;
-
     /// The count now, read with `order` where it is atomic.
     fn get(&self, order: Ordering) -> usize;
 
@@ -185,10 +178,6 @@ pub trait CountCell: 'static {
 
 impl CountCell for Cell<usize> {
     const ATOMIC: bool = false;
-
-    fn zero() -> Self {
-        Cell::new(0)
-    }
 
     #[inline]
     fn get(&self, _order: Ordering) -> usize {
@@ -223,10 +212,6 @@ impl CountCell for Cell<usize> {
 impl CountCell for AtomicUsize {
     const ATOMIC: bool = true;
 
-    fn zero() -> Self {
-        AtomicUsize::new(0)
-    }
-
     #[inline]
     fn get(&self, order: Ordering) -> usize {
         self.load(order)
@@ -257,7 +242,8 @@ pub struct CellHead<C: CountCell> {
     /// The holders of the buffer: the link that claimed it while it holds something of its own
     /// there, and each payload that keeps bytes of it. 0 is a free buffer.
     pub refs: C,
-    /// The bytes after the head, with [`RECEIVE_CELL`] set.
+    /// The bytes after the head, with [`RECEIVE_CELL`] set, as the claim that took the buffer
+    /// wrote it: read by a holder alone, before it lets its count go.
     pub room: usize,
 }
 
@@ -333,44 +319,24 @@ impl<F: CellFlag> CountedByteCells<F> {
         }
     }
 
-    /// The counted table of `count` buffers of `size` bytes laid out in cells of `stride` bytes
-    /// from `cells`, every head written free; `None` when the cells are not a whole number of
-    /// heads long or do not hold a head and `size` bytes, or `size` is 0.
+    /// The counted table of `count` buffers of `size` bytes laid out in cells of
+    /// [`Self::stride_for`] them from `cells`, written by nothing here: a head of all zero bytes
+    /// is a free buffer's, and a claim writes the rest of the head it takes. `None` for buffers of
+    /// no bytes, or of more than the address space holds.
     ///
     /// # Safety
-    /// The `count * stride` bytes from `cells`, aligned to 16 (an arena's are), are valid for
-    /// reads and writes, laid out for this table alone, and stay so as long as any copy of the
-    /// counted table or any buffer it lends.
-    pub unsafe fn within(
-        cells: NonNull<u8>,
-        stride: usize,
-        count: usize,
-        size: usize,
-    ) -> Option<Self> {
-        if stride & HEAD_MASK != 0
-            || size == 0
-            || CELL_HEAD.checked_add(size).is_none_or(|end| end > stride)
-        {
-            return None;
-        }
-        let counted = Self {
+    /// The `count` cells from `cells`, aligned to 16 (an arena's are), are valid for reads and
+    /// writes, every byte of their heads zero, laid out for this table alone, and stay so as long
+    /// as any copy of the counted table or any buffer it lends.
+    pub unsafe fn within(cells: NonNull<u8>, count: usize, size: usize) -> Option<Self> {
+        let stride = Self::stride_for(size)?;
+        (size != 0).then_some(Self {
             cells,
             size,
             stride,
             count,
             form: core::marker::PhantomData,
-        };
-        for at in 0..counted.count {
-            // SAFETY: `at` is below the count, so the head lies in the table's bytes, aligned to 16
-            // as the cells are, written once here before any claim reads it.
-            unsafe {
-                counted.head_at(at).as_ptr().write(CellHead {
-                    refs: <F::Count as CountCell>::zero(),
-                    room: size | RECEIVE_CELL,
-                });
-            }
-        }
-        Some(counted)
+        })
     }
 
     /// A table of no buffer, which lends none: what a lender that refused a table hands out.
@@ -399,8 +365,9 @@ impl<F: CellFlag> CountedByteCells<F> {
 
     /// The count of buffer `at`, below the count.
     fn refs(&self, at: usize) -> &F::Count {
-        // SAFETY: the head was written by `Self::within` and lies in memory that outlives the
-        // table; only its count is reached through a shared reference.
+        // SAFETY: the head lies in the table's memory, which outlives it, zero where no claim has
+        // taken the buffer (`Self::within`), which is a count of 0; only its count is reached
+        // through a shared reference.
         unsafe { &(*self.head_at(at).as_ptr()).refs }
     }
 
@@ -409,8 +376,13 @@ impl<F: CellFlag> CountedByteCells<F> {
     #[inline(never)]
     pub fn claim(&self) -> Option<CountedBuf<F>> {
         let at = (0..self.count).find(|&at| self.refs(at).take())?;
+        let head = self.head_at(at);
+        // SAFETY: the head lies in the table's bytes, and the count this call moved from 0 makes it
+        // the buffer's one holder: a holder reads this word only while it holds its count, so
+        // nothing reads it now.
+        unsafe { addr_of_mut!((*head.as_ptr()).room).write(self.size | RECEIVE_CELL) };
         Some(CountedBuf {
-            head: self.head_at(at),
+            head,
             len: self.size,
         })
     }
@@ -1437,17 +1409,12 @@ mod tests {
         let mut memory = Aligned([0; 96]);
         let stride = CountedByteCells::<Cell<bool>>::stride_for(32).expect("a small stride");
         assert_eq!(stride, 48, "a head and the buffer, whole heads");
-        // SAFETY: two cells of `stride` bytes aligned to 16, all in this frame, which outlives the
-        // table and every claim of it; nothing else claims from it.
+        // SAFETY: two cells of `stride` zero bytes aligned to 16, all in this frame, which outlives
+        // the table and every claim of it; nothing else claims from it.
         let table = unsafe {
-            CountedByteCells::<Cell<bool>>::within(
-                NonNull::from(&mut memory).cast::<u8>(),
-                stride,
-                2,
-                32,
-            )
+            CountedByteCells::<Cell<bool>>::within(NonNull::from(&mut memory).cast::<u8>(), 2, 32)
         }
-        .expect("cells of whole heads");
+        .expect("buffers of bytes");
         assert_eq!((table.size(), table.capacity(), table.in_use()), (32, 2, 0));
 
         let mut first = table.claim().expect("the first buffer");
@@ -1505,20 +1472,18 @@ mod tests {
     fn a_payload_names_its_buffer_only_in_a_table_of_atomic_counts() {
         let mut atomic_memory = Aligned([0; 96]);
         let mut cell_memory = Aligned([0; 96]);
-        // SAFETY: one cell of 48 bytes, aligned to 16, in this frame, which outlives
+        // SAFETY: one cell of 48 zero bytes, aligned to 16, in this frame, which outlives
         // each table and every claim of it; nothing else claims from either.
         let (atomic, cells) = unsafe {
             (
                 CountedByteCells::<AtomicBool>::within(
                     NonNull::from(&mut atomic_memory).cast::<u8>(),
-                    48,
                     1,
                     32,
                 )
                 .expect("an atomic table"),
                 CountedByteCells::<Cell<bool>>::within(
                     NonNull::from(&mut cell_memory).cast::<u8>(),
-                    48,
                     1,
                     32,
                 )
@@ -1535,24 +1500,59 @@ mod tests {
         assert_eq!(cells.payload_cell(kept.as_slice()[4..].as_ptr()), None);
     }
 
-    /// A table whose cells are not whole heads, or do not hold a head and the buffer, lays out no
-    /// counted table, nor one of buffers of no bytes. Turned red by a `within` that takes such
-    /// cells, whose heads would lie unaligned or whose buffers would run into the next head.
+    /// A counted table lies in cells of whole heads that each hold a head and the buffer, whatever
+    /// the buffer's length, and one of buffers of no bytes, or of more than the address space
+    /// holds, is none. Turned red by a stride short of a head and its buffer, whose buffers
+    /// would run into the next head, or by a `within` that takes no length.
     #[test]
-    fn a_counted_table_needs_cells_of_whole_heads() {
+    fn a_counted_table_lies_in_cells_of_whole_heads() {
+        for size in [1, 15, 16, 17, 32, 33] {
+            let stride = CountedByteCells::<Cell<bool>>::stride_for(size).expect("a small stride");
+            assert_eq!(stride % CELL_HEAD, 0, "whole heads for {size}");
+            assert!(stride >= CELL_HEAD + size, "a head and {size} bytes");
+        }
         let mut memory = Aligned([0; 96]);
-        for (stride, size) in [(CELL_HEAD, 1), (CELL_HEAD + 8, 8), (48, 33), (48, 0)] {
-            // SAFETY: one cell of `stride` bytes within `memory`, in this frame.
+        for size in [0, usize::MAX] {
+            // SAFETY: the table refused lays nothing out in `memory`.
             let refused = unsafe {
                 CountedByteCells::<Cell<bool>>::within(
                     NonNull::from(&mut memory).cast::<u8>(),
-                    stride,
                     1,
                     size,
                 )
             };
-            assert!(refused.is_none(), "cells of {stride} bytes for {size}");
+            assert!(refused.is_none(), "buffers of {size} bytes");
         }
+    }
+
+    /// A counted table is made over zero memory as it lies: its making writes no head, so a page
+    /// of it no claim has taken stays unwritten, and the claim that takes a buffer writes the head
+    /// whole, again at each claim. Turned red by a `within` that writes the heads, or by a claim
+    /// that leaves the room of the head it took unwritten.
+    #[test]
+    fn a_counted_tables_heads_are_written_by_the_claims_that_take_them() {
+        let mut memory = Aligned([0; 96]);
+        // SAFETY: two cells of 48 zero bytes aligned to 16, in this frame, which outlives the
+        // table and every claim of it; nothing else claims from it.
+        let table = unsafe {
+            CountedByteCells::<Cell<bool>>::within(NonNull::from(&mut memory).cast::<u8>(), 2, 32)
+        }
+        .expect("buffers of bytes");
+        let first = table.claim().expect("the first buffer");
+        // SAFETY: both heads lie in `memory`, which outlives the references.
+        let rooms = || unsafe {
+            [
+                table.head_at(0).as_ref().room,
+                table.head_at(1).as_ref().room,
+            ]
+        };
+        assert_eq!(rooms(), [32 | RECEIVE_CELL, 0], "the claimed head alone");
+        drop(first);
+        // SAFETY: as above, with no buffer held.
+        unsafe { addr_of_mut!((*table.head_at(0).as_ptr()).room).write(0) };
+        let again = table.claim().expect("the first buffer again");
+        assert_eq!(rooms(), [32 | RECEIVE_CELL, 0], "written at each claim");
+        drop(again);
     }
 
     /// Kept bytes are the first bytes of their claim, read where the claim lies, at most the whole

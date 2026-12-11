@@ -51,8 +51,7 @@ plan) is static, run on every open.
 
 The on-use form (`tables-on-use`, the zenoh-pico preset since `786649378e`) does the same walk
 through constructors that count rows (`PlacedTables::counted`, `RoomPlaces::counted`,
-`EntityPlaces::counted`, `Sets::counted`, `FaceTable::made_by(Allocated::counted(..))`,
-`SessionCacheTable::counted`). Each writes a count the build already knows into a header.
+`EntityPlaces::counted`, `Sets::counted`, `FaceTable::made_by(Allocated::counted(..))`). Each writes a count the build already knows into a header.
 
 ### 1.3 Why: memory owned in many places
 
@@ -233,7 +232,7 @@ not kept at a smaller gain.
 | step | change | deletes | waits on | floor (api / client, at-open; on-use cells in 6) |
 |---|---|---|---|---|
 | **D5.0** | measurement only: a case `pico-api-coop-nostd-on-use` (the api twin's features on the zenoh-pico preset's form, 12-02 ruling 5); the on-use rows' body (`on_use::take_column`) forbidden in the at-open cells, each the live control of its on-use twin (2.6's other patterns enter with the step that makes each cut, C9); the allocator call-site census in the size ledger's explain (calls of the global allocator's methods by owning module and method); every cell of section 6 read at the base | nothing | nothing: its readings are on main's ruler (section 6, Rulers) | 0 |
-| **D5.1** | zero is the build's bound: every count a table or the open stores becomes the difference from its `caps` bound; the on-use `counted` constructors take nothing and write nothing | `PlacedTables::counted`, `RoomPlaces::counted`, `EntityPlaces::counted`, `Sets::counted`, `Allocated::counted`, `SessionCacheTable::counted` as writes | D5.0 | -500 / -300 |
+| **D5.1** | zero is the build's bound: every count a table or the open stores becomes the difference from its `caps` bound; the on-use `counted` constructors take nothing and write nothing | `PlacedTables::counted`, `RoomPlaces::counted`, `EntityPlaces::counted`, `Sets::counted`, `Allocated::counted` as writes | D5.0 | -500 / -300 |
 | **D5.2** | rows inline in the region form: `Region`'s rows a field beside the table's head; `StateRegion` is the tables with their rows | `place_region`, `place_seqs`, `RegionLines` descriptions (`StateRegion::DESCRIPTION`, `REGISTRY_REGION_LINES`), `RegistryRegion::bind` | D5.1 | -2,000 / -1,200 |
 | **D5.3** | the image: `Core`, the transport's and the engine's values and the face rows fields of one `#[repr(C)]` type, taken zeroed by `image::take`; the open writes the zid, the texts, the lowered counts and the dial face's life where they lie | `lend_session`, `SessionLent`, `LentHold`, `engine_of`'s second write, `assemble`'s moves, `lend_peer_pools`, `Sets::reserved`, `Departed::lent` at the open; `ArenaPlan` in a build without `runtime-plan` | D5.2; lane U1's S1 (the pump) is read first so the face rows' read half is not laid out twice | -4,000 / -2,500 |
 | **D5.4** | `RegionPlan::of`: the image's tail offsets from one `const fn` of the limits; with `runtime-plan` the same function at the open, its result the head's one plan value, read by the accessors (folded to constants elsewhere) | `lay_out_open`, `OpenPlan`'s run-time walk, `region_plan`/`lay_region_plan` | D5.3 | -1,000 / 0 |
@@ -412,7 +411,7 @@ Read by the source at that commit, not by a build.
 | D5.4 | in as a `const fn` of the limits (`region_plan`, `lay_out_open`) | `crates/wz-capi-coop/src/arena.rs`, `engine.rs` |
 | D5.5 | in for the pace (`PlacedRef<dyn Pace>`, no `Rc`); the member rows are MP11's (section 5) | `crates/wz-capi-coop/src/engine/group.rs` |
 | D5.6 | its first part in (`3420bdaa50`) | section 5 |
-| D5.1 | not in: the `counted` constructors still write each table's count at the open | `crates/wz-capi-coop/src/engine/registry/counted.rs`, `state_places.rs`, `registry/sets.rs`, `arena.rs`, `engine/group.rs`, `engine/gossip/held.rs`, `engine/cache_table.rs` |
+| D5.1 | not in: the `counted` constructors still write each table's count at the open | `crates/wz-capi-coop/src/engine/registry/counted.rs`, `state_places.rs`, `registry/sets.rs`, `arena.rs`, `engine/group.rs`, `engine/gossip/held.rs` |
 
 **Why the cells stand.** The open-close cell (sessions 21,312 B against 3,266; driver 2,304 against
 233) and the heap cell (4,590 against 1,521) are, after the steps above, the open still writing what

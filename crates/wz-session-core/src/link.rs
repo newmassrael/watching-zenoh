@@ -38,6 +38,11 @@ use core::ops::Deref;
 use wz_runtime_core::TimeSource;
 
 mod interface_names;
+// A link's outbound records in lanes of blocks of the heap, as upstream's transmission pipeline
+// holds its batches: what a link's region lends from where its buffers are its pipeline's.
+#[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+mod lanes;
+pub mod records;
 pub use interface_names::{InterfaceBounds, InterfaceNames};
 
 /// R311y453 — which LINK PROTOCOL a transport speaks, as a RULE sees it: the wz

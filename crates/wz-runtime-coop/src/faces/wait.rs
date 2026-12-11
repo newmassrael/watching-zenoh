@@ -178,8 +178,7 @@ impl IdleWait {
 /// The one buffer a read's waits are gathered in, reserved apart from the supervisor and held by
 /// the session's one reader, which hands it to each wait it gathers ([`LinkSupervisor::idle_wait`])
 /// and takes it back once it has told what the wait found ([`Self::put_back`]). A session's open
-/// reserves it while what its arena lent is still whole, so a heap that refuses it refuses the open
-/// before the links are handed their tables.
+/// reserves it before its first link opens, so a heap that refuses it refuses the open.
 pub struct WaitRoom {
     /// The buffer, empty; `None` while a wait gathered in it is out. The faces module's tests
     /// read it to say a read's wait gave it back.
