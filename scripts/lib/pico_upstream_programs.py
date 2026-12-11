@@ -858,13 +858,25 @@ FRAGMENT_GOT = (r"\[rx\]: Received packet on test/zenoh-pico-fragment, len: 1000
 PERF_COUNTED = r"(?m)^End test for pkt len: [0-9]+, msg nb: [0-9]+, time ms: [0-9]+$"
 PERF_ENDED = r"(?m)^End of test$"
 PERF_UP = "Start listening."
+# Any argument puts the perf pair in its peer arm, both sides in the group below with no router. Its
+# client arm (no argument) is not played: there the stock router stops forwarding to the receiving
+# side partway through, with zenoh-pico on both sides, so the end packet never arrives. Measured in
+# this runner (11 of 12 control plays of Platform runs 47994178989, 48069704321 and 48121151063 on
+# Windows; 2 of 2 of Nightly run 48298372495 on Linux) and outside it, zenoh-pico's own `make` build
+# of the pin and zenohd 1.10.2 on its defaults started by hand: 4 of the 4 client plays that opened
+# their sessions stalled, the router's link to the receiver idle with nothing queued either way and
+# every router thread asleep after the sender had exited 0, while 6 of 6 peer plays of the same build
+# counted every length from 262144 down and ended. The pair puts with zenoh-pico's default congestion
+# control, which lets a router drop the samples, the end packet among them.
+PERF_PEER = ("peer",)
+PERF_GROUP = "its two sessions join the fixed group udp/224.0.0.224:7447 on the loopback"
 # The second half of `z_test_peer_unicast`, which it prints only after the first half's asserts held.
 PEER_CONNECTIONS = r"Test connections\.\.\. Ok"
 # What each node of `z_test_peer_multicast` prints as it receives from the others.
 PEER_MULTICAST_HEARD = tuple(("subject", rf">> \[{what} {n}\] Received \('test/")
                              for what in ("Subscriber", "Queryable")
                              for n in range(4))
-# The fragment and perf pairs in their client arm dial the router on this port, written in their text.
+# The fragment pair in its client arm dials the router on this port, written in its text.
 FIXED_ROUTER_PORT = 7447
 FIXED_ROUTER = "its programs dial the router on the fixed tcp/127.0.0.1:7447"
 
@@ -875,14 +887,15 @@ def program_test_scenarios() -> list[Scenario]:
     CMake's `api.sh`); the two multi tests beside a router they find by scouting, as a default
     config does; the condition variable test alone (`add_test`); the fragment pair in its client
     arm through a router on the port it dials, both orders, held to the lines `tests/fragment.py`
-    reads; the perf pair the same way, the receiving side ending on the end packet; the unicast
-    peer test alone, its four sessions on the ports it fixes (upstream's `unicast_peer_test` job); the
-    multicast peer test alone, its four sessions in the group it fixes on `lo` (upstream's
-    `multicast_peer_test` job), on a Windows host on its loopback adapter (`with_loopback`); the
-    TLS configuration test alone (`add_test`), its two sessions on the port it fixes; and each C++
-    program alone (`add_test` of `tests/cpp`). The peer arms of the fragment and perf pairs join the
-    same group on `lo`: `fragment.py` plays that of the fragment pair (`SCRIPT_CASES`), and the perf
-    pair's is played by no script or CI job of zenoh-pico at the pin, so it has no case here."""
+    reads; the perf pair in its peer arm in the group it joins on `lo`, both orders, the receiving
+    side ending on the end packet (`PERF_PEER`); the unicast peer test alone, its four sessions on
+    the ports it fixes (upstream's `unicast_peer_test` job); the multicast peer test alone, its four
+    sessions in the group it fixes on `lo` (upstream's `multicast_peer_test` job), on a Windows
+    host on its loopback adapter (`with_loopback`); the TLS configuration test alone (`add_test`),
+    its two sessions on the port it fixes; and each C++ program alone (`add_test` of `tests/cpp`).
+    The peer arm of the fragment pair joins the same group on `lo`, and `fragment.py` plays it
+    (`SCRIPT_CASES`); no script or CI job of zenoh-pico at the pin plays the perf pair in either
+    arm, so it has no case there."""
     fixed = {"router_port": FIXED_ROUTER_PORT, "own_network": FIXED_ROUTER}
     return [
         Scenario(p(test, "z_wildcard_subscription_test", (ROUTER,)), bound_s=TEST_BOUND_S),
@@ -894,10 +907,11 @@ def program_test_scenarios() -> list[Scenario]:
         Scenario(p(test, "z_test_fragment_rx", ends=False), p(test, "z_test_fragment_tx"), first="subject",
                  witnesses=(("subject", FRAGMENT_GOT),), **fixed),
         # The sending side puts each of 18 lengths for 10 s.
-        Scenario(p(test, "z_perf_tx"), p(test, "z_perf_rx", ready=PERF_UP),
-                 witnesses=(("peer", PERF_COUNTED), ("peer", PERF_ENDED)), bound_s=300.0, **fixed),
-        Scenario(p(test, "z_perf_rx", ready=PERF_UP), p(test, "z_perf_tx"), first="subject",
-                 witnesses=(("subject", PERF_COUNTED), ("subject", PERF_ENDED)), bound_s=300.0, **fixed),
+        Scenario(p(test, "z_perf_tx", PERF_PEER), p(test, "z_perf_rx", PERF_PEER, ready=PERF_UP), router=False,
+                 witnesses=(("peer", PERF_COUNTED), ("peer", PERF_ENDED)), own_network=PERF_GROUP, bound_s=300.0),
+        Scenario(p(test, "z_perf_rx", PERF_PEER, ready=PERF_UP), p(test, "z_perf_tx", PERF_PEER), first="subject",
+                 router=False, witnesses=(("subject", PERF_COUNTED), ("subject", PERF_ENDED)), own_network=PERF_GROUP,
+                 bound_s=300.0),
         Scenario(p(test, "z_test_peer_unicast"), router=False, witnesses=(("subject", PEER_CONNECTIONS),),
                  own_network="its four sessions listen on the fixed ports 7447 to 7449", bound_s=200.0),
         # Each of the four nodes puts five samples and queries five times; each asserts it received
@@ -1476,16 +1490,6 @@ SCRIPTS_NOT_PLAYED = {
 # dropped, so a row outlives no fix of the host, and a library failing more often than the control
 # FAILs. A run without it (ci.yml's push) does not play them, since its failure there would read as
 # the library's.
-_PERF_END = ("zenoh-pico's z_perf_rx stops hearing samples partway through, with zenoh-pico on both sides "
-             "and the stock router between them, on either host and at no fixed length (11 of 12 control "
-             "plays of Platform runs 47994178989, 48069704321 and 48121151063 on Windows, stopping by the "
-             "2048 or 4096 byte run; 2 of 2 of Nightly run 48298372495 on Linux, at the 65536 byte run; a "
-             "fleet play held at the stall, at the 131072 byte run). It is the router that stops sending: "
-             "held there, its link-writing thread slept in epoll with no CPU while its link-reading thread "
-             "ran a whole core taking the sender's stream, and the receiver's reading thread slept in poll "
-             "waiting for bytes, its link kept open by the router's keep-alives. Not a length limit (the "
-             "same build carried the 65536 byte run on Windows) and not the harness (no socket options, "
-             "the router on its defaults)")
 # The scenarios above are judged on samples, at the error rates and on at most the pairs of the
 # classification of a failing lane (docs/rfc/0001-a-lane-lands-alone-and-a-verdict-is-keyed-by-what-it-read.md,
 # section 8.2, step 3; `sequential_rates`).
@@ -1511,10 +1515,6 @@ def _msvc_c_init(path: str) -> str:
             f"which C does not take as a constant and MSVC's cl refuses (C2099), whatever header it is "
             f"compiled against")
 HOST_CANNOT_CARRY = {
-    ("linux", "tests/z_perf_tx"): _PERF_END,
-    ("linux", "tests/z_perf_rx"): _PERF_END,
-    ("windows", "tests/z_perf_tx"): _PERF_END,
-    ("windows", "tests/z_perf_rx"): _PERF_END,
     ("windows", "tests/z_test_peer_multicast"): "zenoh-pico's four multicast peers end in a fail-fast abort "
                                                 "(0xC0000409) while they query each other on this host",
     ("windows", "c11/z_get_attachment"): _msvc_c_init("examples/unix/c11/z_queryable_attachment.c"),
@@ -4717,7 +4717,7 @@ def selftest() -> int:
             self.lines.append(verdict)
 
     by_id = {sc.id: sc for sc in selected("windows", None, None, True)}
-    carried, uncarried = by_id["tests/z_api_bytes_test"], by_id["tests/z_perf_tx"]
+    carried, uncarried = by_id["tests/z_api_bytes_test"], by_id["tests/z_test_peer_multicast"]
     with contextlib.redirect_stdout(io.StringIO()):
         alone = Played(False, {"subject": "the peer did not end"})
         expect("a run without the control plays no scenario its host is declared not to carry",
@@ -4928,10 +4928,16 @@ def selftest() -> int:
            and TASK_CALLS in units_of(PROGRAMS["tests/z_test_peer_unicast.c"], Library(LIBRARY, "w", [], [], []))
            and TASK_CALLS not in units_of(PROGRAMS["tests/z_test_peer_unicast.c"], Library(REFERENCE, "p", [], [], []))
            and units_of(PROGRAMS["tests/z_api_bytes_test.c"], Library(LIBRARY, "w", [], [], [])) == [UNBUFFERED])
-    expect("the fragment and perf pairs dial the router on the port their text fixes, on a network of their own",
+    expect("the fragment pair dials the router on the port its text fixes, on a network of its own",
            all(sc.router_port == FIXED_ROUTER_PORT and sc.own_network == FIXED_ROUTER and sc.router
-               for sc in SCENARIOS if PROGRAMS[sc.subject.program].name in
-               ("z_test_fragment_tx", "z_test_fragment_rx", "z_perf_tx", "z_perf_rx")))
+               for sc in SCENARIOS
+               if PROGRAMS[sc.subject.program].name in ("z_test_fragment_tx", "z_test_fragment_rx")))
+    perf = [sc for sc in SCENARIOS if PROGRAMS[sc.subject.program].name in ("z_perf_tx", "z_perf_rx")]
+    expect("the perf pair plays its peer arm in both orders, on every host, with no router, in a network of its own",
+           len(perf) == 2 and all(not sc.router and sc.router_port is None and sc.own_network == PERF_GROUP
+                                  and sc.hosts == HOSTS and sc.subject.args == PERF_PEER
+                                  and sc.peer is not None and sc.peer.args == PERF_PEER for sc in perf)
+           and not any(sc_id.startswith("tests/z_perf_") for _, sc_id in HOST_CANNOT_CARRY), perf)
     expect("a router port fixed with no router, or with no network of its own, is a finding",
            any("fixes the port of a router" in f for f in scenario_findings(
                Scenario(Proc("tests/z_perf_tx.c"), router=False, router_port=7447, own_network=FIXED_ROUTER)))
