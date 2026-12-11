@@ -7,6 +7,10 @@
  * most memory a session holds, an advanced publisher's history, a session's
  * region and a scout's window.
  *
+ * Memory a program hands to one of these functions is that function's alone
+ * until it is given back: no two spans lent at once overlap. The library does
+ * not look for one that does.
+ *
  * Part of zext.h, whose opening comment states the rules every declaration
  * here follows; a program includes zext.h after zenoh-pico.h.
  */

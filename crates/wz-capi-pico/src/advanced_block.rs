@@ -19,6 +19,7 @@ use core::ffi::c_void;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use wz_capi_port::lent::GiveBack;
 use wz_capi_port::Tickers as _;
 use wz_capi_port::{EntityRow, QueryRow, Tick, TickerId};
 use wz_ext_pubsub::advanced_cache::CacheRows;
@@ -38,7 +39,7 @@ use wz_session_core::sample::{EncodingRef, SampleKind, SourceInfo, TimestampHint
 use wz_session_core::session_init_params::OutboundKeyGate;
 
 use crate::advanced::AdvPubState;
-use crate::history_storage::{GiveBack, HistoryStorage};
+use crate::history_storage::HistoryStorage;
 use crate::last_timestamp::SessionTime;
 use crate::pubsub::{
     z_publisher_options_default, z_publisher_options_t, PlainPublisher, PublisherQos,
@@ -411,14 +412,14 @@ fn cache_of(
     storage: Option<HistoryStorage>,
 ) -> Result<MadeCache, ZResult> {
     if let Some(HistoryStorage {
-        span,
+        lent,
         overflow,
         back,
     }) = storage
     {
         // SAFETY: the door's contract: the bytes are the library's until `back` gives them back,
         // which goes after the cache let them go (`let_go_made`, `Block::retract`).
-        let lent = unsafe { LentCache::over(config, overflow, span) }.ok_or(Z_EINVAL)?;
+        let lent = unsafe { LentCache::over(config, overflow, lent.span()) }.ok_or(Z_EINVAL)?;
         return Ok(MadeCache {
             store: MadeStore::Lent(lent),
             back: Some(back),

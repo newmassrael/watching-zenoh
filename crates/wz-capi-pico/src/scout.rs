@@ -57,18 +57,18 @@
 //! divergence in wz's favour. The order is the session's too, so both engines hand the peers over the same way.
 
 use core::ffi::c_void;
+use wz_capi_port::lent::{Lent, Unfit};
 use wz_capi_port::ScoutAsk;
 
 use crate::prelude::*;
 
 use wz_session_core::caps;
-use wz_session_core::scouting_host::hello_table::TableHello;
+use wz_session_core::scouting_host::hello_table::{HelloTable, TableHello};
 use wz_session_core::scouting_host::{
     parse_multicast_locator, ScoutingLocator, MULTICAST_LOCATOR_DEFAULT,
     SCOUTING_TIMEOUT_DEFAULT_MS, SCOUTING_WHAT_DEFAULT,
 };
 
-use wz_session_core::limits::SessionLimits;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::session_zid::SessionZid;
 
@@ -113,7 +113,6 @@ pub const Z_CONFIG_SCOUTING_WHAT_KEY: u8 = 0x48;
 mod window {
     use wz_capi_port::ScoutAsk;
 
-    use wz_session_core::limits::SessionLimits;
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::scouting_host::hello_table::{HelloTable, TableHello};
 
@@ -128,6 +127,7 @@ mod window {
         use core::mem::{align_of, size_of};
         use core::ptr::NonNull;
 
+        use wz_capi_port::lent::Lent;
         use wz_session_core::caps;
         use wz_session_core::limits::SessionLimits;
         use wz_session_core::scouting_host::hello_table::HelloTable;
@@ -135,13 +135,17 @@ mod window {
         /// The alignment the storage is held to, as a placed channel's is.
         pub(crate) const ALIGN: usize = 16;
 
+        /// The room of the table, whose size leaves the read buffer after it on [`ALIGN`].
+        #[repr(C, align(16))]
+        struct Head(HelloTable);
+
         /// Where the read buffer starts.
-        const BUFFER_AT: usize = size_of::<HelloTable>().next_multiple_of(ALIGN);
+        const BUFFER_AT: usize = size_of::<Head>();
 
         /// The most a window of this build takes, its buffer the build's whole multicast batch.
         pub(crate) const MOST: usize = BUFFER_AT.saturating_add(caps::PICO_MULTICAST_BATCH_BYTES);
 
-        const _: () = assert!(align_of::<HelloTable>() <= ALIGN);
+        const _: () = assert!(align_of::<Head>() == ALIGN);
 
         /// The bytes of the buffer a window under `limits` reads into.
         fn buffer_bytes(limits: &SessionLimits) -> usize {
@@ -156,28 +160,21 @@ mod window {
         }
 
         /// The table and the buffer laid over `storage`: an empty table and a buffer of zeroes,
-        /// written there and nowhere else.
-        ///
-        /// # Safety
-        /// `storage` is aligned to [`ALIGN`] and valid for writes of [`bytes`] under `limits`,
-        /// and nothing else reaches it while the parts are held.
-        pub(crate) unsafe fn lay<'a>(
-            storage: NonNull<u8>,
+        /// written there and nowhere else. `None` for storage that does not hold [`bytes`] under
+        /// `limits` from [`ALIGN`] on.
+        pub(crate) fn lay<'a>(
+            mut storage: Lent<'a>,
             limits: &SessionLimits,
-        ) -> (&'a mut HelloTable, &'a mut [u8]) {
-            let len = buffer_bytes(limits);
-            // SAFETY: the caller's: the table lies at the aligned start and the buffer after it,
-            // both within `bytes(limits)`, and each is initialised before it is lent.
-            unsafe {
-                let table = storage.cast::<HelloTable>();
+        ) -> Option<(&'a mut HelloTable, &'a mut [u8])> {
+            let table = NonNull::from(storage.place::<Head>()?).cast::<HelloTable>();
+            let buffer = storage.carve(buffer_bytes(limits), || 0)?;
+            // SAFETY: the table is at the start of its room, which is this call's for `'a`, and is
+            // written before it is lent.
+            let table = unsafe {
                 HelloTable::empty_in(table);
-                let buffer = storage.as_ptr().add(BUFFER_AT);
-                buffer.write_bytes(0, len);
-                (
-                    &mut *table.as_ptr(),
-                    core::slice::from_raw_parts_mut(buffer, len),
-                )
-            }
+                &mut *table.as_ptr()
+            };
+            Some((table, buffer))
         }
     }
 
@@ -255,22 +252,16 @@ mod window {
         crate::coop_host::scout_window(clock, ask, table, buffer);
     }
 
-    /// Scout for the whole budget over the parts laid in `storage`, the Scout leaving as `leaving`
-    /// states, and hand each peer that answered to `on_hello` after the window, last responder
-    /// first; the number delivered.
-    ///
-    /// # Safety
-    /// `storage` is as [`storage::lay`] asks under `limits`, for the whole call.
-    pub(super) unsafe fn run(
+    /// Scout for the whole budget over the parts [`storage::lay`] laid, the Scout leaving as
+    /// `leaving` states, and hand each peer that answered to `on_hello` after the window, last
+    /// responder first; the number delivered.
+    pub(super) fn run(
         clock: &Clock,
         ask: ScoutAsk,
         leaving: Leaving<'_>,
-        limits: &SessionLimits,
-        storage: core::ptr::NonNull<u8>,
+        (table, buffer): (&mut HelloTable, &mut [u8]),
         on_hello: impl FnMut(TableHello<'_>),
     ) -> usize {
-        // SAFETY: the caller's.
-        let (table, buffer) = unsafe { storage::lay(storage, limits) };
         host_window(clock, ask, leaving, table, buffer);
         table.deliver_in_upstream_order(on_hello)
     }
@@ -998,34 +989,18 @@ pub unsafe extern "C" fn z_scout(
     callback: *mut z_moved_closure_hello_t,
     options: *const z_scout_options_t,
 ) -> ZResult {
-    let mut frame = WindowFrame(core::mem::MaybeUninit::uninit());
+    let mut frame = WindowFrame([core::mem::MaybeUninit::uninit(); window::storage::MOST]);
     // SAFETY: the caller's; the frame outlives the call it is lent for.
-    unsafe { scout_lent(config, callback, options, frame.lent()) }
+    unsafe { scout_lent(config, callback, options, Some(Lent::over(&mut frame.0))) }
 }
 
 /// The storage `z_scout` lends its window for the call, in its own frame: the library keeps no
 /// table of its own and takes nothing from a heap, and a program that lends memory of its own
 /// scouts through `zext_scout_in`.
 #[repr(C, align(16))]
-struct WindowFrame(core::mem::MaybeUninit<[u8; window::storage::MOST]>);
+struct WindowFrame([core::mem::MaybeUninit<u8>; window::storage::MOST]);
 
 const _: () = assert!(core::mem::align_of::<WindowFrame>() == window::storage::ALIGN);
-
-impl WindowFrame {
-    fn lent(&mut self) -> Lent {
-        Lent {
-            at: self.0.as_mut_ptr().cast(),
-            len: core::mem::size_of::<Self>(),
-        }
-    }
-}
-
-/// Memory a scout's window is laid in for the call, and its length.
-#[derive(Clone, Copy)]
-struct Lent {
-    at: *mut c_void,
-    len: usize,
-}
 
 /// The bytes `zext_scout_in` takes for a scout of `config`, in `out`: its window's table of
 /// Hellos and the buffer it reads each datagram into, under the limits `config`'s policies
@@ -1084,20 +1059,19 @@ pub unsafe extern "C" fn zext_scout_in(
     len: usize,
 ) -> ZResult {
     // SAFETY: the caller's.
-    unsafe { scout_lent(config, callback, options, Lent { at: storage, len }) }
+    unsafe { scout_lent(config, callback, options, Lent::new(storage, len)) }
 }
 
 /// The body of `z_scout` and `zext_scout_in`: the scout over the window laid in `storage`,
 /// `config` and `callback` consumed on every answer but `Z_EINVAL` for either null.
 ///
 /// # Safety
-/// `config` and `callback` are null or live moved values; `options` is null or live; `storage`
-/// is null or `len` writable bytes the caller does not touch during the call.
+/// `config` and `callback` are null or live moved values; `options` is null or live.
 unsafe fn scout_lent(
     config: *mut crate::abi::z_moved_config_t,
     callback: *mut z_moved_closure_hello_t,
     options: *const z_scout_options_t,
-    storage: Lent,
+    storage: Option<Lent<'_>>,
 ) -> ZResult {
     if config.is_null() || callback.is_null() {
         return crate::result::Z_EINVAL;
@@ -1149,12 +1123,11 @@ unsafe fn scout_lent(
 /// the config and the closure after it, whatever it answers.
 ///
 /// # Safety
-/// `options` is null or a live `z_scout_options_t` the program handed `z_scout`; `storage` as
-/// [`scout_lent`]'s.
+/// `options` is null or a live `z_scout_options_t` the program handed `z_scout`.
 unsafe fn scout_for(
     cfg: Option<&ConfigState>,
     options: *const z_scout_options_t,
-    storage: Lent,
+    storage: Option<Lent<'_>>,
     on_hello: impl FnMut(&mut HelloState),
 ) -> ZResult {
     let read = match ScoutConfig::read(cfg) {
@@ -1170,14 +1143,13 @@ unsafe fn scout_for(
             Ok(snapshots) => snapshots,
             Err(code) => return code,
         };
-    let Some(at) = core::ptr::NonNull::new(storage.at.cast::<u8>()) else {
+    let Some(storage) = storage else {
         return crate::result::Z_ERR_NULL;
     };
-    if at.as_ptr().align_offset(window::storage::ALIGN) != 0 {
-        return crate::result::Z_EINVAL;
-    }
-    if storage.len < window::storage::bytes(&limits) {
-        return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+    match storage.fits(window::storage::ALIGN, window::storage::bytes(&limits)) {
+        Ok(()) => {}
+        Err(Unfit::Misaligned) => return crate::result::Z_EINVAL,
+        Err(Unfit::Short) => return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
     }
     // The window's clock: the time base the config names, which `cfg` holds and the caller
     // keeps for the window, or the system's.
@@ -1197,9 +1169,10 @@ unsafe fn scout_for(
     };
     let ask = ScoutAsk::under(scouting.group, what, zid, budget_ms, &policy);
     let leaving = window::leaving(scouting.iface, &policy);
-    // SAFETY: `at` is aligned and holds what the window takes under `limits`, the caller's for
-    // the call.
-    unsafe { run_scout(&clock, ask, leaving, &limits, at, on_hello) };
+    let Some(parts) = window::storage::lay(storage, &limits) else {
+        return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+    };
+    run_scout(&clock, ask, leaving, parts, on_hello);
     crate::result::Z_OK
 }
 
@@ -1218,25 +1191,17 @@ unsafe fn scout_for(
 /// upstream rather than twice here and there.
 ///
 /// All this side keeps is the ABI mapping: a scouted hello becomes the `HelloState` behind
-/// pico's `z_loaned_hello_t`. The Scout leaves as `leaving` states, and `limits` is the
-/// scout's snapshot, handed to the window.
-///
-/// # Safety
-/// `storage` as [`window::run`]'s.
-unsafe fn run_scout(
+/// pico's `z_loaned_hello_t`. The Scout leaves as `leaving` states.
+fn run_scout(
     clock: &window::Clock,
     ask: ScoutAsk,
     leaving: window::Leaving<'_>,
-    limits: &SessionLimits,
-    storage: core::ptr::NonNull<u8>,
+    parts: (&mut HelloTable, &mut [u8]),
     mut on_hello: impl FnMut(&mut HelloState),
 ) -> usize {
-    // SAFETY: the caller's.
-    unsafe {
-        window::run(clock, ask, leaving, limits, storage, |hello| {
-            lend_hello(hello, &mut on_hello)
-        })
-    }
+    window::run(clock, ask, leaving, parts, |hello| {
+        lend_hello(hello, &mut on_hello)
+    })
 }
 
 /// Adopt a loaned hello into an owned one (pico `z_hello_take_from_loaned`): the copy
@@ -1930,11 +1895,12 @@ mod tests {
             let drops = AtomicUsize::new(0);
             let mut config = quiet_config("50");
             let mut closure = counted_closure(&drops);
-            let storage = Lent { at: at.cast(), len };
             // SAFETY: both values are live locals, and the scout consumes them; the storage is
             // the test's.
-            let answered =
-                unsafe { scout_lent(&mut config, &mut closure, core::ptr::null(), storage) };
+            let answered = unsafe {
+                let storage = Lent::new(at.cast(), len);
+                scout_lent(&mut config, &mut closure, core::ptr::null(), storage)
+            };
             assert_eq!(answered, refused, "{len} bytes at {at:?}");
             assert_eq!(
                 drops.load(Ordering::SeqCst),
@@ -1962,13 +1928,12 @@ mod tests {
         let drops = AtomicUsize::new(0);
         let mut config = quiet_config("100");
         let mut closure = counted_closure(&drops);
-        let storage = Lent {
-            at: held.as_mut_ptr().wrapping_add(1).cast(),
-            len: need,
-        };
         // SAFETY: both values are live locals, and the scout consumes them; the storage is the
         // test's, `need` bytes from the second chunk on.
-        let answered = unsafe { scout_lent(&mut config, &mut closure, core::ptr::null(), storage) };
+        let answered = unsafe {
+            let storage = Lent::new(held.as_mut_ptr().wrapping_add(1).cast(), need);
+            scout_lent(&mut config, &mut closure, core::ptr::null(), storage)
+        };
         assert_eq!(answered, crate::result::Z_OK);
         assert_eq!(drops.load(Ordering::SeqCst), 1);
         let bytes: Vec<u8> = held.iter().flat_map(|chunk| chunk.0).collect();

@@ -43,6 +43,7 @@ use core::ffi::{c_char, c_void};
 use core::mem::{align_of, size_of};
 
 use wz_app_frame::segment_sender::{Rollover, SegmentSender, SplitError};
+use wz_capi_port::lent::Lent;
 use wz_session_core::policy::ReplayReplyShape;
 use wz_session_core::replay_publisher::{
     CreateRefused, Dispatch, Phase, RecordRefused, ReplayPublisher, SendKind, Shape,
@@ -307,11 +308,8 @@ struct AnswerArea<'a> {
 }
 
 impl<'a> AnswerArea<'a> {
-    /// The alignment of the area's words.
-    const WORD_ALIGN: usize = align_of::<usize>();
-
     /// The most bytes the words' alignment skips at the start of the area.
-    const WORD_SLACK: usize = Self::WORD_ALIGN - 1;
+    const WORD_SLACK: usize = align_of::<usize>() - 1;
 
     /// The bytes an area for `shape` takes, with the slack that aligns its words wherever the
     /// program's storage starts; `None` when the count overflows.
@@ -322,28 +320,15 @@ impl<'a> AnswerArea<'a> {
         words.checked_add(copies)?.checked_add(Self::WORD_SLACK)
     }
 
-    /// The area over `bytes`, which it zeroes; `None` when `bytes` is shorter than
-    /// [`Self::bytes`] of `shape`.
-    fn over(bytes: &'a mut [u8], shape: &Shape) -> Option<Self> {
-        bytes.fill(0);
+    /// The area over `storage`, its words and its copies zero; `None` when `storage` is shorter
+    /// than [`Self::bytes`] of `shape`.
+    fn over(mut storage: Lent<'a>, shape: &Shape) -> Option<Self> {
         let cells = shape.ring_cells();
-        let pad = (bytes.as_ptr() as usize).wrapping_neg() % Self::WORD_ALIGN;
-        let (_, aligned) = bytes.split_at_mut_checked(pad)?;
-        let word_count = cells.checked_mul(2)?;
-        let (words, copies) =
-            aligned.split_at_mut_checked(word_count.checked_mul(size_of::<usize>())?)?;
-        // SAFETY: `words` starts aligned for a `usize` and holds `word_count` of them, every byte
-        // zero, which is a `usize`; nothing else reaches those bytes while the area lives.
-        let words: &'a mut [usize] = unsafe {
-            core::slice::from_raw_parts_mut(words.as_mut_ptr().cast::<usize>(), word_count)
-        };
-        let (order, lens) = words.split_at_mut_checked(cells)?;
-        let (frames, release) = copies.split_at_mut_checked(cells.checked_mul(shape.frame_max)?)?;
         Some(Self {
-            order,
-            lens,
-            frames,
-            release: release.get_mut(..shape.frame_max)?,
+            order: storage.carve(cells, || 0)?,
+            lens: storage.carve(cells, || 0)?,
+            frames: storage.carve(cells.checked_mul(shape.frame_max)?, || 0)?,
+            release: storage.carve(shape.frame_max, || 0)?,
             frame_max: shape.frame_max,
         })
     }
@@ -673,9 +658,12 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
             return Z_ERR_NULL;
         }
         *this_ = zext_owned_replay_publisher_t::null_value();
-        if publisher.is_null() || shape.is_null() || storage.is_null() {
+        if publisher.is_null() || shape.is_null() {
             return Z_ERR_NULL;
         }
+        let Some(mut storage) = Lent::new(storage.cast(), storage_len) else {
+            return Z_ERR_NULL;
+        };
         let facts = match session_facts(session) {
             Ok(facts) => facts,
             Err(code) => return code,
@@ -690,7 +678,6 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
             Ok(shape) => shape_of(&shape),
             Err(code) => return code,
         };
-        let area: &'static mut [u8] = core::slice::from_raw_parts_mut(storage, storage_len);
         let depth_max = quota_of_count(facts.replay_depth_max);
         // The rings' bytes, when the storage holds the rings and the answer's area.
         let fits = |rings: usize| {
@@ -698,11 +685,12 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
                 .is_some_and(|total| total <= storage_len)
                 .then_some(rings)
         };
-        let made = match shape.storage_bytes().and_then(fits) {
+        let rings = shape.storage_bytes().and_then(fits);
+        let made = match rings.and_then(|rings| storage.split(rings)) {
             Some(rings) => {
-                let (rings, answer) = area.split_at_mut(rings);
+                let rings = rings.into_bytes();
                 ReplayPublisher::new(rings, shape, depth_max, policy.serve_holds_sends)
-                    .map(|cache| (cache, answer))
+                    .map(|cache| (cache, storage))
             }
             // Storage short of the rings and the answer's area, or a shape whose size overflows:
             // the reason is the one the cache gives over no storage, which names a fault of the
@@ -1230,7 +1218,10 @@ mod tests {
                     .record(*instance, time as u64, frame)
                     .expect("recorded");
             }
-            let mut area = AnswerArea::over(answer_bytes, &shape).expect("an area over its bytes");
+            // SAFETY: the bytes are the test's, which reads them through the area alone.
+            let lent = unsafe { Lent::new(answer_bytes.as_mut_ptr().cast(), answer_bytes.len()) };
+            let mut area =
+                AnswerArea::over(lent.expect("not null"), &shape).expect("an area over its bytes");
             assert_eq!(area.snapshot(&mut cache), 3, "offset {offset}");
             let copies: Vec<&[u8]> = (0..3).map(|slot| area.frame(slot)).collect();
             assert_eq!(copies, expected, "offset {offset}");

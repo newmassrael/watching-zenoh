@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! Memory a program lends through a door of a C ABI.
+//!
+//! A door takes a base and a length, and [`Lent::new`] is where they become memory the library
+//! may write: from there on what lies in it is carved out of a [`Lent`], which holds the bounds and
+//! the alignment of every part itself, so no door adds an offset to the program's pointer. What the
+//! memory must be for the door's object is [`Lent::fits`]'s to answer, and the door maps each
+//! refusal to the code its header states.
+//!
+//! Regions two doors are lent must not overlap: that is the program's to keep, as the header says.
+
+use core::ffi::c_void;
+use core::marker::PhantomData;
+use core::mem::{align_of, size_of, MaybeUninit};
+use core::ptr::NonNull;
+
+/// Memory lent for `'m`, what is left of it after the parts carved so far.
+#[derive(Debug)]
+pub struct Lent<'m> {
+    base: NonNull<u8>,
+    len: usize,
+    memory: PhantomData<&'m mut [MaybeUninit<u8>]>,
+}
+
+/// Why lent memory does not hold what a door lays in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unfit {
+    /// Its start is off the alignment asked.
+    Misaligned,
+    /// It has fewer bytes than asked.
+    Short,
+}
+
+impl<'m> Lent<'m> {
+    /// The `len` bytes at `base`; `None` for a null `base`.
+    ///
+    /// # Safety
+    /// A `base` that is not null starts `len` bytes of one object of the program's, readable and
+    /// writable for `'m`, which nothing but what is carved from them reaches for as long.
+    #[inline]
+    pub unsafe fn new(base: *mut c_void, len: usize) -> Option<Self> {
+        Some(Self {
+            base: NonNull::new(base.cast())?,
+            len,
+            memory: PhantomData,
+        })
+    }
+
+    /// The library's own memory, lent as a program's is: what a door without one lays its object
+    /// in.
+    #[inline]
+    pub fn over(memory: &'m mut [MaybeUninit<u8>]) -> Self {
+        Self {
+            base: NonNull::from(&mut *memory).cast(),
+            len: memory.len(),
+            memory: PhantomData,
+        }
+    }
+
+    /// Whether the memory starts on `align`, a power of two, and has `least` bytes: the first of
+    /// the two it does not.
+    #[inline]
+    pub fn fits(&self, align: usize, least: usize) -> Result<(), Unfit> {
+        if self.pad(align) != 0 {
+            return Err(Unfit::Misaligned);
+        }
+        if self.len < least {
+            return Err(Unfit::Short);
+        }
+        Ok(())
+    }
+
+    /// The memory as a span, for what keeps its own reach over it: a store that finds its parts by
+    /// their place, or an object a handle's pointer is.
+    #[inline]
+    pub fn span(&self) -> NonNull<[u8]> {
+        NonNull::slice_from_raw_parts(self.base, self.len)
+    }
+
+    /// Every byte left, as bytes.
+    ///
+    /// # Safety
+    /// The memory's bytes are initialised, as a program's are to the library it lends them to.
+    #[inline]
+    pub unsafe fn into_bytes(self) -> &'m mut [u8] {
+        // SAFETY: the bytes are valid and this borrow's alone (`new`, `over`), and what was carved
+        // before lies outside them; they are initialised, the caller's.
+        unsafe { core::slice::from_raw_parts_mut(self.base.as_ptr(), self.len) }
+    }
+
+    /// The next `bytes` bytes; `None`, with nothing taken, when fewer are left.
+    #[inline]
+    pub fn split(&mut self, bytes: usize) -> Option<Lent<'m>> {
+        Some(Self {
+            base: self.take(1, bytes)?,
+            len: bytes,
+            memory: PhantomData,
+        })
+    }
+
+    /// The next place aligned for a `T`, for the caller to write one in; `None`, with nothing
+    /// taken, when what is left does not hold one.
+    #[inline]
+    pub fn place<T>(&mut self) -> Option<&'m mut MaybeUninit<T>> {
+        let at = self.take(align_of::<T>(), size_of::<T>())?;
+        // SAFETY: `take` gives a place aligned for a `T` and its bytes, within the memory and
+        // given once; a `MaybeUninit` states nothing of what they hold.
+        Some(unsafe { at.cast::<MaybeUninit<T>>().as_mut() })
+    }
+
+    /// The next `count` places aligned for a `T`, each written with what `make` gives and never
+    /// dropped; `None`, with nothing taken, when what is left does not hold them.
+    #[inline]
+    pub fn carve<T>(&mut self, count: usize, mut make: impl FnMut() -> T) -> Option<&'m mut [T]> {
+        if count == 0 {
+            return Some(&mut []);
+        }
+        let at = self
+            .take(align_of::<T>(), count.checked_mul(size_of::<T>())?)?
+            .cast::<MaybeUninit<T>>();
+        // SAFETY: as `place`'s, for `count` of them side by side.
+        let places = unsafe { core::slice::from_raw_parts_mut(at.as_ptr(), count) };
+        for place in places.iter_mut() {
+            place.write(make());
+        }
+        // SAFETY: every place holds a `T` now, and a `MaybeUninit<T>` is laid out as one.
+        Some(unsafe { core::slice::from_raw_parts_mut(at.as_ptr().cast::<T>(), count) })
+    }
+
+    /// The bytes from the start to the next address on `align`, a power of two.
+    #[inline]
+    fn pad(&self, align: usize) -> usize {
+        (self.base.as_ptr() as usize).wrapping_neg() & align.wrapping_sub(1)
+    }
+
+    /// The next `bytes` bytes on `align`, a power of two, out of what is left.
+    #[inline]
+    fn take(&mut self, align: usize, bytes: usize) -> Option<NonNull<u8>> {
+        let pad = self.pad(align);
+        let taken = pad.checked_add(bytes)?;
+        let left = self.len.checked_sub(taken)?;
+        // SAFETY: `pad` and `taken` are at most the length, so both addresses lie in the memory or
+        // one past its end.
+        let at = unsafe {
+            let at = self.base.add(pad);
+            self.base = self.base.add(taken);
+            at
+        };
+        self.len = left;
+        Some(at)
+    }
+}
+
+/// What hands lent memory back: the program's function, the memory and the context it named, called
+/// once, as this is dropped. The function may be null, and the memory is then left as it is.
+pub struct GiveBack {
+    release: Option<GiveBackFn>,
+    memory: *mut c_void,
+    context: *mut c_void,
+}
+
+/// A program's function lent memory is handed back through: the memory, then its context.
+pub type GiveBackFn = unsafe extern "C" fn(memory: *mut c_void, context: *mut c_void);
+
+impl GiveBack {
+    /// Hand `memory` to `release` with `context` once, as this is dropped.
+    ///
+    /// # Safety
+    /// `release` is null or may be called once with the two, from any thread, until this is
+    /// dropped.
+    pub unsafe fn new(
+        release: Option<GiveBackFn>,
+        memory: *mut c_void,
+        context: *mut c_void,
+    ) -> Self {
+        Self {
+            release,
+            memory,
+            context,
+        }
+    }
+}
+
+// SAFETY: the function may be called from any thread (`new`); the pointers are only handed to it.
+unsafe impl Send for GiveBack {}
+// SAFETY: as `Send`; a shared `GiveBack` has nothing to call.
+unsafe impl Sync for GiveBack {}
+
+impl Drop for GiveBack {
+    fn drop(&mut self) {
+        if let Some(release) = self.release {
+            // SAFETY: `new`'s.
+            unsafe { release(self.memory, self.context) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Memory on a 16-byte alignment.
+    #[repr(align(16))]
+    struct Memory([u8; 64]);
+
+    /// The `len` bytes of `memory` from `at` on.
+    fn lent(memory: &mut Memory, at: usize, len: usize) -> Lent<'_> {
+        assert!(at + len <= 64);
+        // SAFETY: the bytes lie in `memory`, which is borrowed for as long.
+        unsafe { Lent::new(memory.0.as_mut_ptr().add(at).cast(), len) }.expect("not null")
+    }
+
+    #[test]
+    fn a_null_base_lends_nothing() {
+        // SAFETY: a null base is never read.
+        assert!(unsafe { Lent::new(core::ptr::null_mut(), 64) }.is_none());
+    }
+
+    /// The alignment is judged before the length, as every door's header states its refusals.
+    /// Turned red by a check that takes either the other way round, or that leaves one out.
+    #[test]
+    fn memory_off_its_alignment_or_short_is_unfit() {
+        let mut memory = Memory([0; 64]);
+        assert_eq!(lent(&mut memory, 0, 32).fits(16, 32), Ok(()));
+        assert_eq!(lent(&mut memory, 0, 31).fits(16, 32), Err(Unfit::Short));
+        assert_eq!(
+            lent(&mut memory, 8, 32).fits(16, 32),
+            Err(Unfit::Misaligned)
+        );
+        assert_eq!(
+            lent(&mut memory, 8, 31).fits(16, 32),
+            Err(Unfit::Misaligned)
+        );
+        assert_eq!(lent(&mut memory, 3, 0).fits(1, 0), Ok(()));
+    }
+
+    /// Parts are carved one after the other, each on its type's alignment, within the memory and
+    /// apart from each other; one that does not fit takes nothing. Turned red by a part laid off
+    /// its alignment, over the one before it or past the end.
+    #[test]
+    fn parts_are_carved_aligned_apart_and_within_the_memory() {
+        let mut memory = Memory([0xA5; 64]);
+        {
+            let mut lent = lent(&mut memory, 1, 40);
+            let words = lent.carve(2, || 7_u64).expect("two words");
+            assert!(words.as_ptr().is_aligned());
+            assert!(lent.carve(3, || 0_u64).is_none(), "16 of 17 bytes are left");
+            let place = lent.place::<u32>().expect("one word");
+            place.write(9);
+            let bytes = lent.carve(13, || 3_u8).expect("every byte left");
+            assert!(lent.split(1).is_none());
+            assert_eq!((&*words, &*bytes), (&[7, 7][..], &[3; 13][..]));
+        }
+        let mut expected = [0xA5; 64];
+        expected[8..16].copy_from_slice(&7_u64.to_ne_bytes());
+        expected[16..24].copy_from_slice(&7_u64.to_ne_bytes());
+        expected[24..28].copy_from_slice(&9_u32.to_ne_bytes());
+        expected[28..41].fill(3);
+        assert_eq!(memory.0, expected);
+    }
+
+    /// A count whose bytes do not fit the address space is refused, and none takes no padding.
+    /// Turned red by a size that wraps, or by a padding taken for no part.
+    #[test]
+    fn a_count_past_the_address_space_or_of_none_takes_nothing() {
+        let mut memory = Memory([0; 64]);
+        let mut lent = lent(&mut memory, 1, 15);
+        assert!(lent.carve(usize::MAX / 4, || 0_u64).is_none());
+        assert!(lent.split(usize::MAX).is_none());
+        assert!(lent.carve(0, || 0_u64).is_some_and(|none| none.is_empty()));
+        assert_eq!(lent.span().len(), 15);
+        let first = lent.split(4).expect("four bytes");
+        assert_eq!((first.span().len(), lent.span().len()), (4, 11));
+        // SAFETY: the memory is an array of bytes.
+        assert_eq!(unsafe { lent.into_bytes() }.len(), 11);
+    }
+
+    unsafe extern "C" fn count(memory: *mut c_void, context: *mut c_void) {
+        // SAFETY: the tests hand two live counters.
+        unsafe {
+            *memory.cast::<u32>() += 1;
+            *context.cast::<u32>() += 10;
+        }
+    }
+
+    /// The memory is handed back once, with its context, as what holds it is dropped. Turned red
+    /// by a release that does not run, or whose two arguments are exchanged.
+    #[test]
+    fn lent_memory_is_handed_back_once() {
+        let (mut memory, mut context) = (0_u32, 0_u32);
+        let (at, with) = (&raw mut memory, &raw mut context);
+        // SAFETY: both outlive what hands them back.
+        let back = unsafe { GiveBack::new(Some(count), at.cast(), with.cast()) };
+        // SAFETY: nothing writes them until the drop below.
+        assert_eq!(unsafe { (at.read(), with.read()) }, (0, 0));
+        drop(back);
+        // SAFETY: the drop above was the last write.
+        assert_eq!(unsafe { (at.read(), with.read()) }, (1, 10));
+        // SAFETY: a null function is called by nothing.
+        drop(unsafe { GiveBack::new(None, at.cast(), with.cast()) });
+        // SAFETY: as above.
+        assert_eq!(unsafe { (at.read(), with.read()) }, (1, 10));
+    }
+}

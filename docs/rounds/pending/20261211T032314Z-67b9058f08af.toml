@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The memory doors a program hands wz share one lender and one give-back: the refusals and what they write are as they were; nostd is unchanged and api is 115 bytes smaller at the tip measured before this restack.
+'''
+changes = '''
+- refactor(capi): Take the memory a program lends through one type.
+- docs(logic): Place the type of lent memory among the kinds.
+- docs(zext): Say that memory lent to two functions does not overlap.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''

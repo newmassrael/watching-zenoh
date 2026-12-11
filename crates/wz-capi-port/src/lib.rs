@@ -100,6 +100,8 @@ pub mod entity_place;
 #[cfg(any(feature = "std", feature = "os-sys"))]
 pub mod face_record;
 pub mod group;
+// Memory a program lends through a door, and what hands it back.
+pub mod lent;
 // The calls of a host engine's queryable callbacks, found through a thread-local head.
 #[cfg(feature = "std")]
 pub mod answering;
