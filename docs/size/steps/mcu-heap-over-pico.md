@@ -338,6 +338,17 @@ is the reading T2 derives from; each row is then held to what the client uses, a
 names the limit it follows, and the session image's head (`SESSION_IMAGE_BYTES`) read beside it
 in `wz-capi-pico`.
 
+Arm W's block (`SESSION_IMAGE_BYTES`, compiled for `thumbv7m-none-eabi` in the image's own features
+and limits) was 30,288 B at `73b479cbca`: the arena 14,336, the application's rows 1,920 and the
+engine's head 14,032, whose largest field is the store of Requests read while a link owes its
+answers (`parked::KeptRequests`), 6,312 B. The rows of T2, each a commit of its own:
+
+- **T2a** the lookup reads one buffer and no record beside it: -560 (est.).
+- **T2b** the kept Requests are a place of the plan, laid out for a session that may open a stream
+  (`PlanShape::streams`) and for no other: a session of datagram links leaves a Request in its
+  datagram while it owes (`docs/design/reader-stops-for-room.md`, section 5). Arm W's block after
+  it: 24,000 B, -6,288.
+
 ## 5. What the owner decides
 
 1. **The figure** (J1 to J3): the RAM sum, an image row of the worst cell, and a cell of the same
