@@ -1262,6 +1262,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."run_text.py"]
+mem_mb = 512
+where = "local"
+
+[tool."run_text.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."runci_plan.py"]
 mem_mb = 512
 where = "local"

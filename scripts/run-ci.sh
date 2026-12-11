@@ -5192,6 +5192,9 @@ layer_c0_test_discipline() {
     # Their readers and refusals on synthetic input, and the fixture read as text: no build. Layer C1pl
     # builds the fixture and wz's own library and compares them.
     _runci_leg shipped_names.selftest -- python3 scripts/lib/shipped_names.py --selftest
+    # The list a library's code is laid out by (scripts/lib/run_text.py): read off profiles, written as a
+    # GNU ld script and as lld-link's order file.
+    _runci_leg run_text.selftest -- python3 scripts/lib/run_text.py --selftest
     _runci_leg capi_library_build.selftest -- python3 scripts/lib/capi_library_build.py --selftest
     _runci_leg capi_library_build.check --after capi_library_build.selftest -- python3 scripts/lib/capi_library_build.py --check
     _runci_leg pinned_library_gate.selftest -- python3 scripts/lib/pinned_library_gate.py --selftest
