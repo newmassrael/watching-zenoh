@@ -5572,8 +5572,9 @@ impl LinkLeg<'_> {
         actions: &LinkActions<C, D>,
         key: NamedKey<'_>,
     ) -> Result<NetworkMessage, FanoutError> {
-        // A put to all of its faces or none is sent as the owned message under each face's promise.
-        if !lent_push::LENT_PUBLICATION_MAY_DECLINE && !crate::CARRIES_ATOMIC_TX {
+        // A put to all of its faces or none, and one to a set of nodes, is sent as the owned message
+        // under each face's promise.
+        if !lent_push::LENT_PUBLICATION_MAY_DECLINE && !cfg!(wz_promises) {
             return Err(FanoutError::ExceedsCapacity);
         }
         let PutBody {
