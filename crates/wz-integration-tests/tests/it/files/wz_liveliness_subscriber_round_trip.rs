@@ -38,10 +38,9 @@
 //!      against the `demo/**` pattern (`**` matches one chunk) and
 //!      fires the wz-ap-demo PUT callback, logging
 //!      `LIVELINESS SAMPLE PUT filter='demo/**' keyexpr='demo/token'
-//!      token_id=0`: the session's application half is one several
-//!      faces may share, which the tokio runtime always builds, so a
-//!      sample names a key and not one face's token, and carries the
-//!      id 0 a history replay names a key by.
+//!      token_id=1`: the session's application half is its one face's,
+//!      so a sample carries the id the peer gave its token (a half that
+//!      several faces share tells a key's news under id 0 instead).
 //!   4. SIGTERM the acceptor (R278 graceful shutdown). The held
 //!      `LivelinessToken` drops, emitting `Declare(UndeclToken{id=1})`
 //!      on the wire. The initiator's
@@ -50,7 +49,7 @@
 //!      `LivelinessSampleKind::Delete` sample to every matching
 //!      subscriber slot, and the callback logs
 //!      `LIVELINESS SAMPLE DELETE filter='demo/**' keyexpr='demo/token'
-//!      token_id=0`.
+//!      token_id=1`.
 //!
 //! Assertions gate every step:
 //!   * Acceptor logs the outbound `DECLARED TOKEN` line.
@@ -95,12 +94,12 @@ struct Engine {
 }
 
 /// The tokio run: the acceptor's line carries the id its session numbers its token with, and a
-/// sample's the id a half several faces share tells every key's news under, 0.
+/// sample's the same id, as the initiator's one session keeps an application half of its own.
 const TOKIO: Engine = Engine {
     run: TOKIO_RUN,
     subscribe_args: &[],
     declared: "DECLARED TOKEN id=1",
-    sample_tail: " token_id=0",
+    sample_tail: " token_id=1",
 };
 
 /// The run on the zenoh API over the cooperative engine (`--coop-engine`). The API gives a token

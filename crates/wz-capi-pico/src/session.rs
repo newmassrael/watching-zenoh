@@ -748,6 +748,10 @@ pub(crate) struct PicoSessionHandle {
     /// binding goes.
     #[cfg(feature = "multi-thread")]
     pub(crate) drive_thread: Option<crate::drive_mode::DriveThread>,
+    /// Whether the start of a prepared session starts the library's read task, as its open would
+    /// have (`zext_session_start`): written by the open before the session is handed out.
+    #[cfg(all(feature = "open-declared", feature = "multi-thread"))]
+    start_task_at_start: core::sync::atomic::AtomicBool,
 }
 
 impl PicoSessionHandle {
@@ -762,6 +766,8 @@ impl PicoSessionHandle {
             memory: crate::session_memory::MemoryBasis::default(),
             #[cfg(feature = "multi-thread")]
             drive_thread: None,
+            #[cfg(all(feature = "open-declared", feature = "multi-thread"))]
+            start_task_at_start: core::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -911,7 +917,7 @@ pub(crate) unsafe fn session_count(zs: *const z_loaned_session_t) -> crate::ffi:
 /// `place` is the place of a session's handle (`_val`), which stands.
 unsafe fn count_at(place: core::ptr::NonNull<c_void>) -> crate::ffi::CountIn {
     // SAFETY: the caller's: `place` holds a `SessionPlace`, which stands.
-    let tail = unsafe { (*place.cast::<SessionPlace>().as_ptr()).beside() };
+    let tail = unsafe { SessionPlace::beside(place.cast::<SessionPlace>().as_ptr()) };
     // SAFETY: the count lies in `place`, which goes back only through
     // `give_back_session_place`, called by whichever of the handle's release and the last hold
     // counted goes last.
@@ -957,11 +963,11 @@ unsafe fn let_go_session_hold(place: *mut c_void) {
 /// `place` is a [`SessionPlace`] whose handle was taken out and in which no closure is counted;
 /// called once.
 unsafe fn give_back_session_place(place: core::ptr::NonNull<c_void>) {
-    let place = place.cast::<SessionPlace>();
+    let place = place.cast::<SessionPlace>().as_ptr();
     // The count of open closures owns nothing; the hold on the engine is what is let go of.
     // SAFETY: the caller's: nothing reads what lies beside the handle again, and it is read out
     // once, here, while the hold it carries keeps the place standing.
-    let SessionTail { open: _, arena } = unsafe { core::ptr::read(place.as_ref().beside()) };
+    let SessionTail { open: _, arena } = unsafe { core::ptr::read(SessionPlace::beside(place)) };
     drop(core::mem::ManuallyDrop::into_inner(arena));
 }
 
@@ -976,12 +982,12 @@ const _: () = assert!(
 /// # Safety
 /// `val` is the `_val` of an owned session [`z_open`] made, whose memory still stands.
 unsafe fn held_at<'a>(val: *mut c_void) -> Option<&'a PicoSessionHandle> {
-    (*(val as *const SessionPlace)).held()
+    SessionPlace::held(val as *const SessionPlace)
 }
 
-/// Let go of the handle at `val`, which closes its session. The handle is moved out of its place
-/// before it is dropped, and the place goes back with the last of the handle and the closures
-/// counted in the session ([`SessionTail`]). A place already vacant (a copy dropped twice while
+/// Let go of the handle at `val`, which closes its session. The handle is dropped where it lies,
+/// its place vacant to every reader from before, and the place goes back with the last of the
+/// handle and the closures counted in the session ([`SessionTail`]). A place already vacant (a copy dropped twice while
 /// the place stands) lets go of nothing.
 ///
 /// # Safety
@@ -989,13 +995,13 @@ unsafe fn held_at<'a>(val: *mut c_void) -> Option<&'a PicoSessionHandle> {
 /// session's memory still stands.
 unsafe fn release_handle(val: *mut c_void) {
     let place = val as *mut SessionPlace;
-    let Some(handle) = SessionPlace::take(place) else {
+    // What stays beside the handle holds the engine, so the place outlasts the handle's own hold.
+    if !SessionPlace::let_go(place) {
         return;
-    };
-    drop(handle);
+    }
     // The place stands until it is given back, which only this retire or the last closure counted
     // in the session does.
-    if (*place).beside().open.retire() {
+    if SessionPlace::beside(place).open.retire() {
         give_back_session_place(core::ptr::NonNull::new_unchecked(val));
     }
 }
@@ -1044,7 +1050,9 @@ pub(crate) fn engine_ref(handle: &PicoSessionHandle) -> &Engine {
 /// `options->auto_start_read_task` decides whether the session's read task runs
 /// from the open, as pico starts its executor only if it is set (default true);
 /// without it the session is connected or bound and reads nothing until
-/// `zp_start_read_task`. With `admin-space`, `options->auto_start_admin_space`
+/// `zp_start_read_task`; under `link-activation` `at-first-run` such a session
+/// opens its links at the task's first run instead, and is neither connected nor
+/// bound until then. With `admin-space`, `options->auto_start_admin_space`
 /// starts the admin space once the session is open, and a start that fails
 /// drops the session and returns its error, as pico's `z_open` does
 /// (`vendor/zenoh-pico/src/api/api.c` @ `if (opts.auto_start_admin_space) {`).
@@ -1309,6 +1317,10 @@ pub(crate) enum OpenRefused {
     /// no entity.
     #[cfg(feature = "entity-link-table")]
     EntityLinks,
+    /// A table of peers (`zext_config_set_peer_slots`) on a session whose
+    /// `entity-link-restriction` is off, which no set would read.
+    #[cfg(feature = "peer-slots")]
+    PeerSlots,
     /// A closed key set this session would not ask ([`key_set_refused`]): a set stated
     /// (`zext_config_set_key_set`) on a session whose `key-set` is open, or a `closed` this build or
     /// its engine does not install.
@@ -1359,6 +1371,8 @@ impl OpenRefused {
             Self::Endpoint(code) => code,
             #[cfg(feature = "entity-link-table")]
             Self::EntityLinks => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
+            #[cfg(feature = "peer-slots")]
+            Self::PeerSlots => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
             Self::UnpinnedGroup => crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
             #[cfg(feature = "gossip")]
             Self::GossipTarget => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
@@ -1451,6 +1465,12 @@ pub(crate) fn read_open<'cfg>(
     #[cfg(feature = "entity-link-table")]
     if crate::link_table::LinkTable::stated_by(cfg) && !policy.entity_link_restriction() {
         return Err(OpenRefused::EntityLinks);
+    }
+    // A table of peers names slots only a set reads, which the policy that lets an entity have
+    // one admits.
+    #[cfg(feature = "peer-slots")]
+    if !cfg.peer_slots.is_empty() && !policy.entity_link_restriction() {
+        return Err(OpenRefused::PeerSlots);
     }
     #[cfg(feature = "key-set-closed")]
     let states_key_set = cfg.key_set.is_some();
@@ -1660,6 +1680,8 @@ unsafe fn open_request(
     let entity_links = crate::link_table::LinkTable::of_config(cfg);
     #[cfg(feature = "key-set-closed")]
     let key_set = cfg.key_set;
+    #[cfg(feature = "peer-slots")]
+    let peer_slots = cfg.peer_slots;
     // The table of the config's `zext/e2e`, made from the statement the document door judged,
     // before anything is dialled or bound.
     #[cfg(feature = "config-e2e")]
@@ -1670,6 +1692,8 @@ unsafe fn open_request(
         None => None,
     };
     Ok(OpenRequest {
+        #[cfg(feature = "open-declared")]
+        start_later: false,
         config: placed,
         dial_from,
         persistence: persistence.engine(),
@@ -1699,6 +1723,8 @@ unsafe fn open_request(
         entity_links,
         #[cfg(feature = "key-set-closed")]
         key_set,
+        #[cfg(feature = "peer-slots")]
+        peer_slots,
         #[cfg(feature = "link-settings")]
         link_settings,
         #[cfg(feature = "session-groups")]
@@ -2895,6 +2921,10 @@ pub(crate) struct OpenRequest {
     // The cooperative engine's single-threaded arm starts no read task: the program steps it.
     #[cfg_attr(not(feature = "multi-thread"), allow(dead_code))]
     start_read_task: bool,
+    /// Whether the open leaves the session prepared, its links and read task to
+    /// `zext_session_start` (`zext_open`'s `ZEXT_OPEN_START_LATER`); written by that door.
+    #[cfg(feature = "open-declared")]
+    pub(crate) start_later: bool,
     /// How the session is driven (`zext_config_set_drive`).
     #[cfg(feature = "multi-thread")]
     drive: crate::drive_mode::Drive,
@@ -2940,6 +2970,10 @@ pub(crate) struct OpenRequest {
     /// the session's gate.
     #[cfg(feature = "key-set-closed")]
     key_set: Option<wz_session_core::key_catalogue::KeyCatalogue<'static>>,
+    /// The config's table of peers, which the engine judges against its links' slots and reads
+    /// as each face comes up.
+    #[cfg(feature = "peer-slots")]
+    peer_slots: &'static [wz_session_core::link_restriction::PeerSlotRow],
     /// What each link states apart from the session's, which the cooperative engine reads where
     /// it makes each link (`crate::link_settings`).
     #[cfg(feature = "link-settings")]
@@ -5001,6 +5035,13 @@ unsafe fn open_on_coop(
             engine.hold_key_set(catalogue);
         }
     });
+    // The config's table of peers, judged against the slots the engine numbers its links by and
+    // held before any face comes up.
+    #[cfg(feature = "peer-slots")]
+    let assembled = assembled.and_then(|engine| match engine.name_peers(request.peer_slots) {
+        Ok(_) => Ok(engine),
+        Err(refused) => Err(wz_capi_coop::OpenError::PeerSlots(refused)),
+    });
     // The config's place goes back once the texts are in the session's rows, before the first link
     // is opened.
     drop(config);
@@ -5013,9 +5054,24 @@ unsafe fn open_on_coop(
     };
     #[cfg(not(feature = "multi-thread"))]
     let until = wz_capi_coop::OpenUntil::LinkUp;
+    // A session whose read task does not start with its open holds its links back to the task's
+    // first run under `link-activation` `at-first-run` (`zp_start_read_task`, or the program's
+    // run of the task it armed); one the application drives runs no task, and one whose task the
+    // open starts runs it at once, so each opens its links here.
+    #[cfg(feature = "multi-thread")]
+    let first_run = !request.start_read_task
+        && !app_driven
+        && policy.link_activation() == wz_session_core::policy::LinkActivation::AtFirstRun;
+    #[cfg(not(feature = "multi-thread"))]
+    let first_run = false;
+    // A session `zext_open` leaves prepared opens no link and starts no read task: its start does.
+    #[cfg(feature = "open-declared")]
+    let start_later = request.start_later;
+    #[cfg(not(feature = "open-declared"))]
+    let start_later = false;
     // A session that is declared into first is made with its links held back, opened below once
-    // the declarations are in.
-    let held_back = before.is_some();
+    // the declarations are in, unless they wait for the first run or the start.
+    let held_back = before.is_some() || first_run || start_later;
     let opened = assembled
         .and_then(|engine| {
             if held_back {
@@ -5086,19 +5142,50 @@ unsafe fn open_on_coop(
             z_session_drop(z_session_move(zs));
             return code;
         }
-        let linked = session_handle(z_session_loan_mut(zs))
-            .map_or(Ok(()), |handle| handle.drive.open_links(until));
+        let linked = match session_handle(z_session_loan_mut(zs)) {
+            Some(handle) if !first_run && !start_later => handle.drive.open_links(until),
+            _ => Ok(()),
+        };
         if let Err(refused) = linked {
             hooks.undo();
             z_session_drop(z_session_move(zs));
             return coop_open_refusal(&refused);
         }
     }
-    // The multi-threaded arm's read task starts with the open unless the options say not to. A
-    // start that fails fails the open, the session dropped, as pico's `z_open` does
-    // (`vendor/zenoh-pico/src/api/api.c` @ `_Z_CLEAN_RETURN_IF_ERR(_z_runtime_start(`).
+    // A prepared session's links wait for its start, which then opens them as this open would
+    // have, or hands them on to the read task's first run, and starts the read task the options
+    // asked for.
+    #[cfg(feature = "open-declared")]
+    if start_later {
+        if let Some(handle) = session_handle(z_session_loan_mut(zs)) {
+            #[cfg(feature = "multi-thread")]
+            let after = if first_run {
+                wz_capi_coop::AfterStart::FirstRun
+            } else {
+                wz_capi_coop::AfterStart::Open(until)
+            };
+            #[cfg(not(feature = "multi-thread"))]
+            let after = wz_capi_coop::AfterStart::Open(until);
+            handle.drive.hold_links_to_start(after);
+            #[cfg(feature = "multi-thread")]
+            handle.start_task_at_start.store(
+                request.start_read_task,
+                core::sync::atomic::Ordering::Release,
+            );
+        }
+    }
+    // Links held back to the read task's first run are the run's to open.
     #[cfg(feature = "multi-thread")]
-    if request.start_read_task {
+    if first_run && !start_later {
+        if let Some(handle) = session_handle(z_session_loan_mut(zs)) {
+            handle.drive.hold_links_to_first_run();
+        }
+    }
+    // The multi-threaded arm's read task starts with the open unless the options say not to, or
+    // the session is prepared. A start that fails fails the open, the session dropped, as pico's
+    // `z_open` does (`vendor/zenoh-pico/src/api/api.c` @ `_Z_CLEAN_RETURN_IF_ERR(_z_runtime_start(`).
+    #[cfg(feature = "multi-thread")]
+    if request.start_read_task && !start_later {
         let code = read_task_start_code(
             session_handle(z_session_loan_mut(zs))
                 .map_or(Ok(()), |handle| handle.drive.start_read_task()),
@@ -5173,6 +5260,10 @@ fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         // (`crate::link_settings::admit_at_open`); the engine judges each against its link's layer.
         #[cfg(feature = "link-settings")]
         OpenError::LinkSettings(_) => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
+        // A table of peers that gives a node a slot of the session's own links, which the door
+        // could not judge before the open knew its ports and groups.
+        #[cfg(feature = "peer-slots")]
+        OpenError::PeerSlots(_) => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
         OpenError::Arena(
             ArenaRefused::TooLarge | ArenaRefused::NoMemory { .. } | ArenaRefused::Lend(_),
         )
@@ -5624,7 +5715,9 @@ pub unsafe extern "C" fn z_session_drop(obj: *mut z_moved_session_t) {
 /// `_Z_ERR_INVALID` and changes nothing, as pico's does from its executor's
 /// thread. A system that gives no thread answers `_Z_ERR_SYSTEM_GENERIC`, as
 /// pico's task creation does where `pthread_create` refuses, and the task is
-/// not running.
+/// not running. The first start of a session whose links wait for it
+/// (`link-activation` `at-first-run`) opens them first, on the calling thread,
+/// and answers a refusal of them as `z_open` would have, the session closed.
 #[cfg(feature = "multi-thread")]
 #[no_mangle]
 pub unsafe extern "C" fn zp_start_read_task(
@@ -5634,9 +5727,49 @@ pub unsafe extern "C" fn zp_start_read_task(
     guarded(|| match session_handle(zs) {
         // No thread of the library drives a session the application drives.
         Some(handle) if handle.drive_thread.is_some() => crate::result::ZEXT_ERR_APP_DRIVEN,
-        Some(handle) => read_task_start_code(handle.drive.start_read_task()),
+        // Links held back to the task's first run (`link-activation` `at-first-run`) are opened
+        // here, before the task starts, and a refusal answers as the open would have.
+        // A prepared session starts no read task before its start (`zext_session_start`).
+        Some(handle) if handle.drive.waits_for_start() => {
+            crate::result::ZEXT_ERR_SESSION_NOT_STARTED
+        }
+        Some(handle) => match handle.drive.open_held_links() {
+            Ok(()) => read_task_start_code(handle.drive.start_read_task()),
+            Err(refused) => coop_open_refusal(&refused),
+        },
         None => Z_ERR_NULL,
     })
+}
+
+/// Start the session `zs` a `zext_open` left prepared (`ZEXT_OPEN_START_LATER`): its links
+/// opened on the calling thread as its open would have opened them, or handed on to its read
+/// task's first run under `link-activation` `at-first-run`, and then its read task started where
+/// the open's options asked for it. `Z_OK`; `Z_ERR_NULL` for no session; `Z_EINVAL` for one not
+/// prepared or started already, which changes nothing; `Z_ERR_SESSION_CLOSED` for a closed one;
+/// for links refused, the code `z_open` answers them with, the session closed; for a read task
+/// that did not start, `zp_start_read_task`'s code, the links open.
+///
+/// # Safety
+/// `zs` is null or a loaned session of this library.
+#[cfg(feature = "open-declared")]
+pub(crate) unsafe fn start_prepared(zs: *const z_loaned_session_t) -> ZResult {
+    let Some(handle) = session_handle(zs) else {
+        return Z_ERR_NULL;
+    };
+    match handle.drive.start_held_links() {
+        Ok(()) => {}
+        Err(wz_capi_coop::StartRefused::NotPrepared) => return crate::result::Z_EINVAL,
+        Err(wz_capi_coop::StartRefused::Closed) => return Z_ERR_SESSION_CLOSED,
+        Err(wz_capi_coop::StartRefused::Links(refused)) => return coop_open_refusal(&refused),
+    }
+    #[cfg(feature = "multi-thread")]
+    if handle
+        .start_task_at_start
+        .swap(false, core::sync::atomic::Ordering::AcqRel)
+    {
+        return read_task_start_code(handle.drive.start_read_task());
+    }
+    Z_OK
 }
 
 /// The code a start of the read task answers with, as zenoh-pico's start answers it.

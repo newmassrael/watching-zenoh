@@ -858,7 +858,7 @@ fn read_fields(value: &Json5Value) -> Result<Vec<Field>, DocError> {
         };
         let parts = match optional(entries, "split") {
             None => Vec::new(),
-            Some(v) => read_split(v, &here.key("split"), bits)?,
+            Some(v) => read_split(v, &here.key("split"), bits, &SPLIT_KEYS)?,
         };
         let derive = match optional(entries, "derive") {
             None => None,
@@ -896,7 +896,16 @@ fn read_fields(value: &Json5Value) -> Result<Vec<Field>, DocError> {
     Ok(fields)
 }
 
-fn read_split(value: &Json5Value, path: &Pointer<'_>, bits: u8) -> Result<Vec<Part>, DocError> {
+/// What a part of a profile's field states.
+const SPLIT_KEYS: [&str; 5] = ["name", "lsb", "width", "derive", "max"];
+
+/// The parts `value` splits a field of `bits` bits into, each stating no other key than `keys`.
+pub(crate) fn read_split(
+    value: &Json5Value,
+    path: &Pointer<'_>,
+    bits: u8,
+    keys: &[&str],
+) -> Result<Vec<Part>, DocError> {
     let items = path.array(value)?;
     if items.is_empty() || items.len() > MAX_PARTS {
         return Err(path.refuse(sentence![
@@ -911,7 +920,7 @@ fn read_split(value: &Json5Value, path: &Pointer<'_>, bits: u8) -> Result<Vec<Pa
     for (i, item) in items.iter().enumerate() {
         let here = path.index(i);
         let entries = here.object(item)?;
-        here.check_keys(entries, &["name", "lsb", "width", "derive", "max"])?;
+        here.check_keys(entries, keys)?;
 
         let name_at = here.key("name");
         let name = read_name(&name_at, here.required(entries, "name")?)?;

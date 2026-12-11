@@ -290,41 +290,8 @@ mod tests {
     }
 
     type Held = Confined<OneAfterAnother>;
+    #[cfg(feature = "model")]
     type Value = <Held as LockKind>::Mutex<u32>;
-
-    /// Take `value` on a thread of its own holding `locks`, and answer whether the take passed.
-    fn taken_holding(value: &Value, locks: &[&u8]) -> bool {
-        std::thread::scope(|scope| {
-            scope
-                .spawn(|| {
-                    let _marks: std::vec::Vec<RankHeld> = locks
-                        .iter()
-                        .map(|lock| RankHeld::tried(HoldRank::Session).naming(*lock))
-                        .collect();
-                    Held::with(value, |count| *count += 1);
-                })
-                .join()
-                .is_ok()
-        })
-    }
-
-    /// A value two threads take, each under a lock the other did not hold, fails at the second
-    /// thread's take. Turned red by a check that starts the set from the second thread's locks
-    /// alone where the first took the value under a lock, or never narrows it, or names the
-    /// second thread as the first, which ended before it started.
-    #[test]
-    fn a_value_taken_under_two_locks_with_none_in_common_fails() {
-        let (a, b) = (0_u8, 0_u8);
-        let value = Held::wrap(0);
-        assert!(
-            taken_holding(&value, &[&a]),
-            "one thread alone needs no common lock"
-        );
-        assert!(
-            !taken_holding(&value, &[&b]),
-            "a second thread under another lock fails"
-        );
-    }
 
     /// A value one thread alone takes needs no lock, however often it is taken, under a lock or
     /// none. Turned red by a check that narrows a set before a second thread takes the value.
@@ -343,41 +310,92 @@ mod tests {
         assert_eq!(Held::with(&value, |count| *count), 5);
     }
 
-    /// A value a second thread takes with no lock fails there, however the first took it: two
-    /// threads reached it and no lock was held at both. Turned red by a check that lets a value
-    /// be shared under no lock.
-    #[test]
-    fn a_value_a_second_thread_takes_with_no_lock_fails() {
-        let value = Held::wrap(0);
-        Held::with(&value, |count| *count += 1);
-        assert!(!taken_holding(&value, &[]));
-    }
+    /// The check across threads that take a value one after another, each joined before the next
+    /// starts, on the model checker's threads.
+    #[cfg(feature = "model")]
+    mod searches {
+        use super::*;
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        use wz_host_sync::model::{check, scope};
 
-    /// A value every take of which held one lock in common passes, whatever else each held, and a
-    /// take after it that holds that lock passes too. Turned red by a set narrowed to the locks of
-    /// one take, or a check that fails a set that still holds a lock.
-    #[test]
-    fn a_value_always_taken_under_one_lock_passes() {
-        let (a, b, c) = (0_u8, 0_u8, 0_u8);
-        let value = Held::wrap(0);
-        assert!(taken_holding(&value, &[&a, &b]));
-        assert!(taken_holding(&value, &[&a]));
-        assert!(taken_holding(&value, &[&c, &a]));
-        assert!(taken_holding(&value, &[&a]));
-        let _held = RankHeld::tried(HoldRank::Session).naming(&a);
-        assert_eq!(Held::with(&value, |count| *count), 4, "every take ran");
-    }
+        /// Take `value` on a thread of its own holding `locks`, and answer whether the take passed.
+        fn taken_holding(value: &Value, locks: &[&u8]) -> bool {
+            let take = || {
+                let _marks: std::vec::Vec<RankHeld> = locks
+                    .iter()
+                    .map(|lock| RankHeld::tried(HoldRank::Session).naming(*lock))
+                    .collect();
+                Held::with(value, |count| *count += 1);
+            };
+            scope(|threads| {
+                threads
+                    .spawn(|| catch_unwind(AssertUnwindSafe(take)).is_ok())
+                    .join()
+            })
+        }
 
-    /// A value made with no lock and shared under one keeps that lock, and a take with no lock
-    /// after it fails. Turned red by a check that treats every take as the value's making, or one
-    /// that starts the set empty from a making under no lock.
-    #[test]
-    fn a_value_made_with_no_lock_is_kept_by_the_lock_it_is_shared_under() {
-        let a = 0_u8;
-        let value = Held::wrap(0);
-        Held::with(&value, |count| *count += 1);
-        assert!(taken_holding(&value, &[&a]), "shared under its lock");
-        assert!(taken_holding(&value, &[&a]));
-        assert!(!taken_holding(&value, &[]), "a take with no lock after it");
+        /// A value two threads take, each under a lock the other did not hold, fails at the second
+        /// thread's take. Turned red by a check that starts the set from the second thread's locks
+        /// alone where the first took the value under a lock, or never narrows it, or names the
+        /// second thread as the first, which ended before it started.
+        #[test]
+        fn a_value_taken_under_two_locks_with_none_in_common_fails() {
+            check(|| {
+                let (a, b) = (0_u8, 0_u8);
+                let value = Held::wrap(0);
+                assert!(
+                    taken_holding(&value, &[&a]),
+                    "one thread alone needs no common lock"
+                );
+                assert!(
+                    !taken_holding(&value, &[&b]),
+                    "a second thread under another lock fails"
+                );
+            });
+        }
+
+        /// A value a second thread takes with no lock fails there, however the first took it: two
+        /// threads reached it and no lock was held at both. Turned red by a check that lets a value
+        /// be shared under no lock.
+        #[test]
+        fn a_value_a_second_thread_takes_with_no_lock_fails() {
+            check(|| {
+                let value = Held::wrap(0);
+                Held::with(&value, |count| *count += 1);
+                assert!(!taken_holding(&value, &[]));
+            });
+        }
+
+        /// A value every take of which held one lock in common passes, whatever else each held, and a
+        /// take after it that holds that lock passes too. Turned red by a set narrowed to the locks of
+        /// one take, or a check that fails a set that still holds a lock.
+        #[test]
+        fn a_value_always_taken_under_one_lock_passes() {
+            check(|| {
+                let (a, b, c) = (0_u8, 0_u8, 0_u8);
+                let value = Held::wrap(0);
+                assert!(taken_holding(&value, &[&a, &b]));
+                assert!(taken_holding(&value, &[&a]));
+                assert!(taken_holding(&value, &[&c, &a]));
+                assert!(taken_holding(&value, &[&a]));
+                let _held = RankHeld::tried(HoldRank::Session).naming(&a);
+                assert_eq!(Held::with(&value, |count| *count), 4, "every take ran");
+            });
+        }
+
+        /// A value made with no lock and shared under one keeps that lock, and a take with no lock
+        /// after it fails. Turned red by a check that treats every take as the value's making, or one
+        /// that starts the set empty from a making under no lock.
+        #[test]
+        fn a_value_made_with_no_lock_is_kept_by_the_lock_it_is_shared_under() {
+            check(|| {
+                let a = 0_u8;
+                let value = Held::wrap(0);
+                Held::with(&value, |count| *count += 1);
+                assert!(taken_holding(&value, &[&a]), "shared under its lock");
+                assert!(taken_holding(&value, &[&a]));
+                assert!(!taken_holding(&value, &[]), "a take with no lock after it");
+            });
+        }
     }
 }

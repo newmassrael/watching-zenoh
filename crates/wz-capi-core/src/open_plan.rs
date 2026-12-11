@@ -1675,6 +1675,7 @@ mod tests {
             shared_memory: true,
             promotion: PromotedMessages::ALL,
             plugin_host: true,
+            plugin_loader: true,
         };
         for key in SESSION_HONOURED_KEYS {
             assert!(
@@ -1720,6 +1721,7 @@ mod tests {
                 reply: false,
             },
             plugin_host: false,
+            plugin_loader: false,
         };
         assert_eq!(
             key_state::<TokioEngine>(THRESHOLD, puts_only),

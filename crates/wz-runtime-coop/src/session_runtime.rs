@@ -884,106 +884,6 @@ mod cookie_nonce_draw_tests {
         assert_eq!(actions.cookie_nonce(), Some(expected));
     }
 
-    /// The owner of the sessions the tests below draw entropy for: several threads, each holding
-    /// the test's lock, or one after another, each joined before the next draws.
-    #[cfg(all(any(unix, windows), target_has_atomic = "8", target_has_atomic = "64"))]
-    enum UnderTestLock {}
-
-    // SAFETY: every draw of these tests is made by one thread at a time: under the test's lock, or
-    // on threads that run one after another, each joined before the next starts.
-    #[cfg(all(any(unix, windows), target_has_atomic = "8", target_has_atomic = "64"))]
-    unsafe impl crate::sync::ConfinedOwner for UnderTestLock {
-        type PlaceLock = wz_host_sync::HostLock;
-        type Holders = crate::sync::HeldByThreads;
-    }
-
-    /// Handles on a source counted across threads draw from it on any thread that holds the
-    /// session's lock, all from its one stream: a draw on another thread and one here take its
-    /// consecutive values.
-    #[cfg(all(any(unix, windows), target_has_atomic = "8", target_has_atomic = "64"))]
-    #[test]
-    fn an_entropy_handle_counted_across_threads_draws_under_the_sessions_lock() {
-        extern crate std;
-
-        use crate::sync::{Confined, HoldRank, RankHeld};
-
-        let mut probe = Counting(0);
-        let (first, second) = (probe.try_next_u64().unwrap(), probe.try_next_u64().unwrap());
-        let lock = std::sync::Arc::new(std::sync::Mutex::new(()));
-        let mut here = SessionEntropy::<crate::link_cells::Atomic>::try_held_by::<
-            Confined<UnderTestLock>,
-        >(Counting(0))
-        .expect("room for the cell");
-        let mut there = here.clone();
-        let theirs = lock.clone();
-        let drawn = std::thread::spawn(move || {
-            let _held = theirs.lock().expect("the lock is whole");
-            let _rank = RankHeld::tried(HoldRank::Session).naming(&*theirs);
-            there.try_next_u64().is_ok_and(|n| n == first)
-        })
-        .join()
-        .expect("the other thread drew");
-        assert!(drawn, "the other thread's draw is the source's first value");
-        let _held = lock.lock().expect("the lock is whole");
-        let _rank = RankHeld::tried(HoldRank::Session).naming(&*lock);
-        assert_eq!(here.try_next_u64().ok(), Some(second));
-    }
-
-    /// A source counted across threads is held as the owner holds the values it lends, under the
-    /// owner's lock and with no lock of its own: a debug build on `std` fails a draw a second
-    /// thread makes holding no lock. Turned red by a source held behind a lock of its own (the
-    /// second draw would pass), and by one held where the check does not look.
-    #[cfg(all(
-        any(unix, windows),
-        target_has_atomic = "8",
-        target_has_atomic = "64",
-        debug_assertions,
-        feature = "std"
-    ))]
-    #[test]
-    fn an_entropy_source_of_threads_has_no_lock_of_its_own() {
-        extern crate std;
-
-        let mut here = SessionEntropy::<crate::link_cells::Atomic>::try_held_by::<
-            crate::sync::Confined<UnderTestLock>,
-        >(Counting(0))
-        .expect("room for the cell");
-        let mut there = here.clone();
-        assert!(here.try_next_u64().is_ok(), "CONTROL: one thread draws");
-        let second = std::thread::spawn(move || there.try_next_u64().is_ok()).join();
-        assert!(
-            second.is_err(),
-            "a second thread's draw under no lock is failed by the lockset check"
-        );
-    }
-
-    /// A source behind a lock of its own is drawn by a second thread that holds no lock, and both
-    /// threads draw from its one stream: the other thread's draw takes the first value and this
-    /// one's the second. CONTROL: the same draw on a source held as the threads' owner holds it is
-    /// failed (`an_entropy_source_of_threads_has_no_lock_of_its_own`). Turned red by
-    /// `SessionEntropy::try_locked` holding the source as an owner's value, whose lockset check
-    /// fails the second thread's draw.
-    #[cfg(all(any(unix, windows), target_has_atomic = "8", target_has_atomic = "64"))]
-    #[test]
-    fn a_source_with_a_lock_of_its_own_is_drawn_by_threads_holding_none() {
-        extern crate std;
-
-        let mut probe = Counting(0);
-        let (first, second) = (probe.try_next_u64().unwrap(), probe.try_next_u64().unwrap());
-        let mut here = SessionEntropy::<crate::link_cells::Atomic>::try_locked(Counting(0))
-            .expect("room for the cell");
-        let mut there = here.clone();
-        let drawn = std::thread::spawn(move || there.try_next_u64().ok())
-            .join()
-            .expect("the other thread drew under no lock");
-        assert_eq!(
-            drawn,
-            Some(first),
-            "the other thread's draw is the first value"
-        );
-        assert_eq!(here.try_next_u64().ok(), Some(second));
-    }
-
     #[test]
     fn a_dry_source_leaves_the_slot_fail_closed() {
         // Not "no binding" but "admit no OpenSyn". A fallback to a constant
@@ -1033,6 +933,123 @@ mod cookie_nonce_draw_tests {
             "a failed refresh must CLEAR, never leave the previous handshake's \
              nonce in place for this one to re-mint",
         );
+    }
+
+    /// A source drawn from on several threads, on the model checker's.
+    #[cfg(feature = "model")]
+    mod searches {
+        extern crate std;
+
+        use super::*;
+        #[cfg(all(debug_assertions, feature = "std"))]
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        use wz_host_sync::model::{check, scope};
+
+        /// The owner of the sessions the tests below draw entropy for: several threads, each holding
+        /// the test's lock, or one after another, each joined before the next draws.
+        enum UnderTestLock {}
+
+        // SAFETY: every draw of these tests is made by one thread at a time: under the test's lock, or
+        // on threads that run one after another, each joined before the next starts.
+        unsafe impl crate::sync::ConfinedOwner for UnderTestLock {
+            type PlaceLock = wz_host_sync::HostLock;
+            type Holders = crate::sync::HeldByThreads;
+        }
+
+        /// A source counted across threads is held as the owner holds the values it lends, under the
+        /// owner's lock and with no lock of its own: a debug build on `std` fails a draw a second
+        /// thread makes holding no lock. Turned red by a source held behind a lock of its own (the
+        /// second draw would pass), and by one held where the check does not look.
+        #[cfg(all(
+            any(unix, windows),
+            target_has_atomic = "8",
+            target_has_atomic = "64",
+            debug_assertions,
+            feature = "std"
+        ))]
+
+        /// Handles on a source counted across threads draw from it on any thread that holds the
+        /// session's lock, all from its one stream: a draw on another thread and one here take its
+        /// consecutive values.
+        #[test]
+        fn an_entropy_handle_counted_across_threads_draws_under_the_sessions_lock() {
+            check(|| {
+                use crate::sync::{Confined, HoldRank, RankHeld};
+
+                let mut probe = Counting(0);
+                let (first, second) =
+                    (probe.try_next_u64().unwrap(), probe.try_next_u64().unwrap());
+                let lock = wz_host_sync::Mutex::new(());
+                let mut here = SessionEntropy::<crate::link_cells::Atomic>::try_held_by::<
+                    Confined<UnderTestLock>,
+                >(Counting(0))
+                .expect("room for the cell");
+                let mut there = here.clone();
+                let theirs = &lock;
+                let drawn = scope(|threads| {
+                    threads
+                        .spawn(move || {
+                            let _held = theirs.lock();
+                            let _rank = RankHeld::tried(HoldRank::Session).naming(theirs);
+                            there.try_next_u64().is_ok_and(|n| n == first)
+                        })
+                        .join()
+                });
+                assert!(drawn, "the other thread's draw is the source's first value");
+                let _held = lock.lock();
+                let _rank = RankHeld::tried(HoldRank::Session).naming(&lock);
+                assert_eq!(here.try_next_u64().ok(), Some(second));
+            });
+        }
+
+        #[test]
+        fn an_entropy_source_of_threads_has_no_lock_of_its_own() {
+            check(|| {
+                let mut here = SessionEntropy::<crate::link_cells::Atomic>::try_held_by::<
+                    crate::sync::Confined<UnderTestLock>,
+                >(Counting(0))
+                .expect("room for the cell");
+                let mut there = here.clone();
+                assert!(here.try_next_u64().is_ok(), "CONTROL: one thread draws");
+                let second = scope(|threads| {
+                    threads
+                        .spawn(move || {
+                            catch_unwind(AssertUnwindSafe(|| there.try_next_u64().is_ok()))
+                        })
+                        .join()
+                });
+                assert!(
+                    second.is_err(),
+                    "a second thread's draw under no lock is failed by the lockset check"
+                );
+            });
+        }
+
+        /// A source behind a lock of its own is drawn by a second thread that holds no lock, and both
+        /// threads draw from its one stream: the other thread's draw takes the first value and this
+        /// one's the second. CONTROL: the same draw on a source held as the threads' owner holds it is
+        /// failed (`an_entropy_source_of_threads_has_no_lock_of_its_own`). Turned red by
+        /// `SessionEntropy::try_locked` holding the source as an owner's value, whose lockset check
+        /// fails the second thread's draw.
+        #[test]
+        fn a_source_with_a_lock_of_its_own_is_drawn_by_threads_holding_none() {
+            check(|| {
+                let mut probe = Counting(0);
+                let (first, second) =
+                    (probe.try_next_u64().unwrap(), probe.try_next_u64().unwrap());
+                let mut here = SessionEntropy::<crate::link_cells::Atomic>::try_locked(Counting(0))
+                    .expect("room for the cell");
+                let mut there = here.clone();
+                let drawn =
+                    scope(|threads| threads.spawn(move || there.try_next_u64().ok()).join());
+                assert_eq!(
+                    drawn,
+                    Some(first),
+                    "the other thread's draw is the first value"
+                );
+                assert_eq!(here.try_next_u64().ok(), Some(second));
+            });
+        }
     }
 }
 

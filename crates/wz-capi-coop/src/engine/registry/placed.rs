@@ -137,7 +137,8 @@ impl<Rec, Abi: EngineCallbacks> RegistryRegion<Rec, Abi> {
 
     /// Make the placed registry region at `at` the session's application's half and hand back its
     /// handle: its watchers and its tables lent their rows at the open ([`Self::open`]), the
-    /// tables held to `tables` and every table to `limits`.
+    /// tables held to `tables` and every table to `limits`. Where a session opens under the build's
+    /// limits alone, the tables' zero bytes hold them to those and nothing is written.
     ///
     /// # Safety
     /// `at` points at a `RegistryRegion` the region's open made (`StateRegion::place`), that
@@ -156,7 +157,9 @@ impl<Rec, Abi: EngineCallbacks> RegistryRegion<Rec, Abi> {
             let app = addr_of_mut!((*at.as_ptr()).app).cast::<AppHold<Abi>>();
             let mut app = RegionField::new(NonNull::new_unchecked(app));
             app.limit_to(limits);
-            app.tables.limit_to(tables);
+            if !SessionLimits::OF_BUILD {
+                app.tables.limit_to(tables);
+            }
             app
         }
     }
@@ -359,6 +362,41 @@ mod tests {
             wz_session_core::session_tables::SUBSCRIBER_ROWS
         );
         assert!(tables.subscribers().is_empty());
+    }
+
+    /// The plan of a session under the build's limits counts each table the rows its zero bytes
+    /// hold it to, or none of a kind the build keeps no row of, so an open under those limits
+    /// alone has no count to write (`RegistryRegion::bind`). Turned red by a count of the plan
+    /// that is not its kind's bound.
+    #[test]
+    fn the_builds_plan_counts_each_table_the_rows_its_zero_bytes_hold_it_to() {
+        let shape =
+            PlanShape::dial_only(0, 1024, &wz_session_core::policy::SessionPolicy::defaults());
+        let plan = ArenaPlan::planned(shape, &SessionLimits::BUILD).expect("the build's client");
+        let (rows, zero) = (plan.tables(), TableRows::BUILD);
+        assert_eq!(rows.keyexprs, zero.keyexprs);
+        assert_eq!(rows.subscribers, zero.subscribers);
+        for (kind, counted, held) in [
+            ("queryables", rows.queryables, zero.queryables),
+            ("history", rows.history_queryables, zero.history_queryables),
+            ("tokens", rows.tokens, zero.tokens),
+            (
+                "liveliness subscribers",
+                rows.liveliness_subscribers,
+                zero.liveliness_subscribers,
+            ),
+            ("publishers", rows.publishers, zero.publishers),
+            ("queriers", rows.queriers, zero.queriers),
+            ("matching", rows.matching_listeners, zero.matching_listeners),
+            ("key listeners", rows.key_listeners, zero.key_listeners),
+            ("queries", rows.pending_queries, zero.pending_queries),
+            ("snapshots", rows.pending_snapshots, zero.pending_snapshots),
+        ] {
+            assert!(
+                counted == held || counted == 0,
+                "{kind}: the plan counts {counted}, the zero holds {held}"
+            );
+        }
     }
 
     /// The application's tables of a region bound after its open keep their keys in the region's

@@ -577,6 +577,13 @@ peer-cert-names = ["link-interfaces"]
 # has reported under the host's lock (`wz-host-sync`). Nothing of a release build.
 std = ["dep:wz-host-sync"]
 
+# `model`: the atomics the crate's threads share (`src/atomic_model.rs`) and its critical section
+# (`src/cs.rs`) are the model checker's (`wz-host-sync`'s `model`, with the session core's), so a
+# test that runs the crate's code on threads under the checker has every step of them searched.
+# Outside a model's run each is the host's. A crate's tests turn it on, on a host; no library a
+# program links carries it.
+model = ["dep:wz-host-sync", "wz-host-sync/model", "wz-session-core?/model"]
+
 # The runtime's critical sections take no lock: `cs::with` hands out the token without masking
 # interrupts and without the `critical-section` implementation, whatever else the build names. A build selects it when
 # it states, and holds to, the contract the lock exists for the want of: each runtime's cells (its

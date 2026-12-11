@@ -118,10 +118,10 @@ impl Runtime {
             )
         })?;
         let node = Session::on(core.clone(), false)?;
+        node.start_node()?;
         if self.0.core.set(core).is_err() {
             bail!("the runtime is started already")
         }
-        node.start_node();
         if self.0.node.set(node).is_err() {
             bail!("the runtime is started already")
         }

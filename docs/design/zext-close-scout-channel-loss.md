@@ -253,9 +253,20 @@ z_result_t zext_session_start(const z_loaned_session_t *session);
 ```
 
 which opens the session's links as `z_open` would have, each link's first telling of the
-session's declarations carrying all of them. A second start answers that it started; a close of a
-prepared session closes it with nothing sent. A program that never asks for `LATER` has the one
-step it has now.
+session's declarations carrying all of them, and then starts the read task the open's options
+asked for. A second start, or a start of a session not prepared, is `Z_EINVAL` and changes
+nothing; a close of a prepared session closes it with nothing sent. A program that never asks for
+`LATER` has the one step it has now.
+
+No reader of the session runs before its links are opened: until the start returns, the start of
+the library's read task (`zp_start_read_task`) and the run of a task the program armed
+(`zext_session_task_run`) are refused with `ZEXT_ERR_SESSION_NOT_STARTED` (-24), the armed task
+staying armed for its run after the start. The engine keeps this in the one byte that already
+says what a session's links wait for (`links_held`, `docs/design/link-activation.md`): the
+start takes it by compare and swap, so a second start and a reader asked meanwhile find it taken.
+Under `link-activation` `at-first-run` the start hands the links on to the task's first run
+instead of opening them. `zext_open_options_t` gains `start` and a reserved word after its three
+words, so a program compiled before them has the one step.
 
 **The product's part.** A product whose own start fixes a memory plan and its geometry first,
 then arms its arrival watches, then opens, maps the first step onto `zext_open` with `LATER` and

@@ -54,7 +54,7 @@ use crate::link_socket::LinkSocket;
 use crate::stream_link::{writer_task, StreamReadDriver, StreamWriteDriver};
 use crate::writer_queue::WriterHandle;
 use wz_session_core::link::LinkKind;
-use wz_session_core::session_init_params::{LinkRxConf, TcpLinkMtu, TcpMss};
+use wz_session_core::session_init_params::{LinkRxConf, TcpConnection, TcpMss};
 
 /// Inbound read driver of a split `TcpStream` — the TCP instantiation of the
 /// shared [`StreamReadDriver`]. The framing / [`crate::LinkDriver`] impl lives
@@ -957,8 +957,8 @@ pub fn wire_tcp_stream(stream: TcpStream) -> (TcpReadDriver, Arc<StreamWriteDriv
     // Universal framing: a fresh always-false lowlatency flag (the u16 batch
     // prefix). The lowlatency open helpers instead use the _with_lowlatency
     // variant to share a flag they flip at Established. No session parameters
-    // reach this form, so the link takes upstream's default `transport/link/rx`
-    // and zenoh's MTU rule.
+    // reach this form, so the link takes upstream's default `transport/link/rx`;
+    // its MTU rule is the session's.
     wire_tcp_stream_with_lowlatency(
         stream,
         Arc::new(AtomicBool::new(false)),
@@ -973,15 +973,17 @@ pub fn wire_tcp_stream(stream: TcpStream) -> (TcpReadDriver, Arc<StreamWriteDriv
 /// universal link, so those wires are byte-identical to before.
 ///
 /// `link_rx` is the session's `transport/link/rx` section: `buffer_size` is the
-/// read storage the link pools, and `tcp_mtu` the rule the connection's MTU is
-/// sized by ([`TcpLinkMtu`]).
+/// read storage the link pools. The link names the connection it was made over
+/// (`BoxedLinkDriver::tcp_connection`), and the session over it bounds its batch
+/// by the MTU its own rule gives that connection
+/// ([`TcpLinkMtu`](wz_session_core::session_init_params::TcpLinkMtu)).
 pub fn wire_tcp_stream_with_lowlatency(
     stream: TcpStream,
     lowlatency: Arc<AtomicBool>,
     link_rx: LinkRxConf,
 ) -> (TcpReadDriver, Arc<StreamWriteDriver>, WriterHandle) {
     // Read off the socket before the split, as upstream sizes the link when it is made.
-    let mtu = tcp_link_mtu(&stream, link_rx.tcp_mtu);
+    let connection = tcp_connection_of(&stream);
     // R311y453 — the §5.16 subject is resolved BEFORE the split, while the
     // stream still owns its socket and can report its local address.
     let subject = ip_link_subject(LinkKind::Tcp, stream.local_addr().ok());
@@ -1013,18 +1015,14 @@ pub fn wire_tcp_stream_with_lowlatency(
     let outbound = Arc::new(
         StreamWriteDriver::new(tx, lowlatency, subject, endpoints)
             .settling_rx(inbound.rx_settler())
-            .with_link_mtu(mtu),
+            .over_tcp(connection),
     );
     (inbound, outbound, writer_handle)
 }
 
-/// The MTU of a link over the TCP connection `stream` under `rule`: the IP
-/// header follows the connection's local address and the MSS is the socket's,
-/// read where zenoh reads it, on unix.
-pub(crate) fn tcp_link_mtu(stream: &TcpStream, rule: TcpLinkMtu) -> usize {
-    if rule == TcpLinkMtu::Widest {
-        return rule.mtu(false, TcpMss::Unread);
-    }
+/// The TCP connection `stream` is, as a session's MTU rule reads it: the family
+/// of its local address, and its socket's MSS read where zenoh reads it, on unix.
+pub(crate) fn tcp_connection_of(stream: &TcpStream) -> TcpConnection {
     let v6 = stream.local_addr().is_ok_and(|local| local.is_ipv6());
     #[cfg(unix)]
     let mss = match socket2::SockRef::from(stream).tcp_mss() {
@@ -1033,7 +1031,7 @@ pub(crate) fn tcp_link_mtu(stream: &TcpStream, rule: TcpLinkMtu) -> usize {
     };
     #[cfg(not(unix))]
     let mss = TcpMss::Unread;
-    rule.mtu(v6, mss)
+    TcpConnection { v6, mss }
 }
 
 #[cfg(test)]
@@ -1369,13 +1367,18 @@ mod tests {
         assert!(server.peer_addr().is_ok(), "server stream is connected");
     }
 
-    /// A wired TCP link reports its MTU to the session as both the batch it sends and the batch
-    /// it receives: under zenoh's rule what the socket's MSS gives (each end its own, read off
-    /// its own socket the way the rule reads it), under zenoh-pico's the widest batch. The
-    /// control is the wired default, which is zenoh's.
+    /// A wired TCP link names the connection it was made over, read off its own socket the way
+    /// zenoh's rule reads it (each end its own), and leaves its batch to the session: its send and
+    /// receive bounds are the widest batch, and the session over it advertises what its rule gives
+    /// the connection, under zenoh's rule a multiple of half the MSS, under zenoh-pico's the widest
+    /// batch. The same oracle as the session's own test over a link of no runtime
+    /// (`a_tcp_link_bounds_the_advertised_batch_by_the_sessions_rule`). Turned red by the link
+    /// answering no connection, or by a link that bounds its batch by a rule of its own.
+    #[cfg(feature = "transport-unicast")]
     #[tokio::test]
-    async fn a_wired_tcp_link_is_as_wide_as_its_rule_reads_its_socket() {
-        use wz_session_core::link::BoxedLinkDriver;
+    async fn a_wired_tcp_link_names_its_connection_and_its_session_bounds_the_batch() {
+        use wz_session_core::link::{BoxedLinkDriver, DEFAULT_LINK_MTU};
+        use wz_session_core::session_init_params::{TcpConnection, TcpLinkMtu};
 
         async fn pair() -> (TcpStream, TcpStream) {
             let listener = bind_tcp(
@@ -1390,7 +1393,7 @@ mod tests {
             let client = client.await.expect("client task").expect("client connect");
             (client, server)
         }
-        fn rule_reads(stream: &TcpStream) -> usize {
+        fn read_off(stream: &TcpStream) -> TcpConnection {
             #[cfg(unix)]
             let mss = TcpMss::Read(
                 socket2::SockRef::from(stream)
@@ -1403,44 +1406,43 @@ mod tests {
                 let _ = stream;
                 TcpMss::Unread
             };
-            TcpLinkMtu::HalfMssMultiple.mtu(false, mss)
+            TcpConnection { v6: false, mss }
         }
 
         for end in ["dialling", "accepting"] {
             let (client, server) = pair().await;
             let stream = if end == "dialling" { client } else { server };
-            let expected = rule_reads(&stream);
-            assert!(
-                expected <= 65_495,
-                "zenoh's rule takes the IPv4 header off the widest batch, read {expected}"
+            let connection = read_off(&stream);
+            let (_inbound, outbound, _writer) = wire_tcp_stream(stream);
+            assert_eq!(outbound.tcp_connection(), Some(connection), "{end} end");
+            assert_eq!(
+                outbound.link_mtu(),
+                DEFAULT_LINK_MTU,
+                "the send bound, {end} end"
             );
-            let link_rx = LinkRxConf {
-                tcp_mtu: TcpLinkMtu::HalfMssMultiple,
-                ..LinkRxConf::default()
-            };
-            let (_inbound, outbound, _writer) =
-                wire_tcp_stream_with_lowlatency(stream, Arc::new(AtomicBool::new(false)), link_rx);
-            assert_eq!(outbound.link_mtu(), expected, "the send bound, {end} end");
             assert_eq!(
                 outbound.link_rx_capacity(),
-                expected,
+                DEFAULT_LINK_MTU,
                 "the receive bound, {end} end"
             );
+            for rule in [TcpLinkMtu::HalfMssMultiple, TcpLinkMtu::Widest] {
+                let mut params = wz_runtime_tokio_test_support::fixture_session_init_params();
+                params.batch_size = u16::MAX;
+                params.link_rx.tcp_mtu = rule;
+                let link: Arc<dyn BoxedLinkDriver + Send + Sync> = outbound.clone();
+                let actions = crate::session_glue::new_session_actions(
+                    link,
+                    params,
+                    crate::runtime_impl::TokioTime::new(),
+                )
+                .expect("the heap has room");
+                assert_eq!(
+                    usize::from(actions.own_batch_advertisement()),
+                    rule.mtu(connection.v6, connection.mss),
+                    "{rule:?}, {end} end"
+                );
+            }
         }
-
-        let (client, _server) = pair().await;
-        let (_inbound, outbound, _writer) = wire_tcp_stream(client);
-        assert!(outbound.link_mtu() < 65_535, "the default is zenoh's rule");
-
-        let (client, _server) = pair().await;
-        let link_rx = LinkRxConf {
-            tcp_mtu: TcpLinkMtu::Widest,
-            ..LinkRxConf::default()
-        };
-        let (_inbound, outbound, _writer) =
-            wire_tcp_stream_with_lowlatency(client, Arc::new(AtomicBool::new(false)), link_rx);
-        assert_eq!(outbound.link_mtu(), 65_535);
-        assert_eq!(outbound.link_rx_capacity(), 65_535);
     }
 
     /// `dial_tcp` + `accept_tcp` set `TCP_NODELAY` on both ends (zenoh per-link

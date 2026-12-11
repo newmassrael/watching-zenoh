@@ -41,6 +41,12 @@
  * is built with one, and a client's is not. The dialler's second session is opened after its
  * count ended, as an open reserves the session's memory: what that peer allocates is not read.
  *
+ * A library that hands its own log to a program (the log-sink capability) is read once more: once
+ * the listener's count ended it sets a sink at the most detailed level and counts again, through a
+ * third session of the dialler, a client, and the end of a link, whose records the sink is handed
+ * within that count, as its own family; a library without the capability prints that family as
+ * not-built.
+ *
  * In the single-threaded arm the program steps its session itself; in the multi-threaded arm the
  * library's own read task runs it, started before the count, so an allocation of that task's
  * thread in a round is counted as the caller's is. Each arm reads families of its own.
@@ -87,6 +93,12 @@
  * its own, the count stands in front of it only then. The header declares the question under the
  * condition written again here. */
 #include "zext_spi.h"
+/* The doors of the library's log (zext/node.h), declared where the build carries them. */
+#include "zext.h"
+
+#if defined(ZEXT_FEATURE_LOG_SINK) && ZEXT_FEATURE_LOG_SINK == 1
+#define NO_HEAP_LOG 1
+#endif
 
 #if (defined(ZEXT_FEATURE_E2E_SENDER) && ZEXT_FEATURE_E2E_SENDER == 1) ||               \
     (defined(ZEXT_FEATURE_E2E_RECEIVER) && ZEXT_FEATURE_E2E_RECEIVER == 1) ||             \
@@ -103,12 +115,15 @@
 #include <stdatomic.h>
 #endif
 
-/* The families this program reads, one a role and arm; --declared reads their names from these
- * lines, and a name whose macro ends in _MT is one of the multi-threaded arm. */
+/* The families this program reads, one a role and arm, and the listener's again with a sink of the
+ * library's log set; --declared reads their names from these lines, and a name whose macro ends in
+ * _MT is one of the multi-threaded arm. */
 #define NO_HEAP_FAMILY_LISTEN "nostd-subscriber"
 #define NO_HEAP_FAMILY_DIAL "nostd-put"
+#define NO_HEAP_FAMILY_LOG_LISTEN "nostd-log-subscriber"
 #define NO_HEAP_FAMILY_LISTEN_MT "nostd-mt-subscriber"
 #define NO_HEAP_FAMILY_DIAL_MT "nostd-mt-put"
+#define NO_HEAP_FAMILY_LOG_LISTEN_MT "nostd-mt-log-subscriber"
 
 /* A count shared by the threads of the process: the library's own in the multi-threaded arm, and
  * on Windows a thread a system DLL runs the library's code on. */
@@ -230,6 +245,8 @@ int posix_memalign(void **out, size_t alignment, size_t size) {
  * their lengths, which it reads with no copy. */
 #define PUT_PAYLOAD "no-heap-after-open"
 #define PEER_PUT_PAYLOAD "no-heap-after-open-as-a-peer"
+/* The puts of the dialler's third session, read by the listener's count with a sink of the log. */
+#define LOG_PUT_PAYLOAD "no-heap-after-open-with-the-log"
 /* The puts each of the dialler's sessions makes, and how many of each the listener counts: fewer,
  * as the first puts may leave before the listener's subscriber reached the dialler's write
  * filter. */
@@ -248,9 +265,11 @@ int posix_memalign(void **out, size_t alignment, size_t size) {
 #if Z_FEATURE_MULTI_THREAD == 1
 #define FAMILY_LISTEN NO_HEAP_FAMILY_LISTEN_MT
 #define FAMILY_DIAL NO_HEAP_FAMILY_DIAL_MT
+#define FAMILY_LOG_LISTEN NO_HEAP_FAMILY_LOG_LISTEN_MT
 #else
 #define FAMILY_LISTEN NO_HEAP_FAMILY_LISTEN
 #define FAMILY_DIAL NO_HEAP_FAMILY_DIAL
+#define FAMILY_LOG_LISTEN NO_HEAP_FAMILY_LOG_LISTEN
 #endif
 
 static const char *role = "?";
@@ -633,17 +652,50 @@ static void report(const char *family, int rounds) {
     }
 }
 
+#if !defined(NO_HEAP_LOG)
+/* The line of a family the library was built without: read as not measured. */
+static void report_not_built(const char *family) {
+    char line[160];
+    snprintf(line, sizeof line, "no-heap: %s not-built", family);
+    printf("%s\n", line);
+    const char *path = getenv("WZ_NO_HEAP_READING");
+    if (path != NULL && path[0] != '\0') {
+        FILE *reading = fopen(path, "a");
+        CHECK(reading != NULL, "the reading %s cannot be opened", path);
+        if (reading != NULL) {
+            fprintf(reading, "%s\n", line);
+            fclose(reading);
+        }
+    }
+}
+#endif
+
 /* ---- the listening role ------------------------------------------------------------------- */
 
-/* The puts the listener was handed: the dialler's client's first, its peer's second. */
+/* The puts the listener was handed: the dialler's client's first, its peer's second, its third
+ * session's last. */
 static void on_put(z_loaned_sample_t *sample, void *arg) {
     shared_int *received = (shared_int *)arg;
     size_t len = z_bytes_len(z_sample_payload(sample));
-    SHARED_ADD(&received[len == sizeof PEER_PUT_PAYLOAD - 1 ? 1 : 0], 1);
+    int of = len == sizeof PEER_PUT_PAYLOAD - 1 ? 1 : len == sizeof LOG_PUT_PAYLOAD - 1 ? 2 : 0;
+    SHARED_ADD(&received[of], 1);
 }
 
+#if defined(NO_HEAP_LOG)
+/* What the sink of the library's log was handed: every record, and the ends of links among them.
+ * It reads the record in place and keeps nothing, so whatever the count sees is the library's. */
+static shared_int log_records;
+static shared_int log_link_ends;
+
+static void ZEXT_CALL on_log(void *context, const zext_log_record_t *record) {
+    (void)context;
+    SHARED_ADD(&log_records, 1);
+    if (record->message != NULL && strstr(record->message, "ended: ") != NULL) SHARED_ADD(&log_link_ends, 1);
+}
+#endif
+
 static void run_listener(const char *locator) {
-    static shared_int received[2];
+    static shared_int received[3];
     z_owned_config_t config;
     z_config_default(&config);
     zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_LISTEN_KEY, locator);
@@ -676,12 +728,36 @@ static void run_listener(const char *locator) {
     CHECK(of_client >= RECEIVED, "the subscriber was handed %d put(s) of a client's %d", of_client, RECEIVED);
     CHECK(of_peer >= RECEIVED, "the subscriber was handed %d put(s) of a peer's %d", of_peer, RECEIVED);
 
+#if defined(NO_HEAP_LOG)
+    /* The same subscriber with the library's log handed to a sink at its most detailed level, set
+     * before this count: the dialler's third session's puts, and the end of a link, the peer's
+     * or that session's, handed to the sink within it. */
+    zext_log_sink_t sink = {sizeof sink, NULL, on_log, NULL};
+    z_result_t sink_set = zext_log_set_callback(&sink);
+    z_result_t level_set = zext_log_set_level(ZEXT_LOG_LEVEL_TRACE);
+    start_counting();
+    while (alive && (SHARED_GET(&received[2]) < RECEIVED || SHARED_GET(&log_link_ends) < 1) &&
+           z_clock_elapsed_ms(&started) < ROLE_BOUND_MS) {
+        alive = turn(&s, PAUSE_MS);
+    }
+    int of_log = (int)SHARED_GET(&received[2]);
+    report(FAMILY_LOG_LISTEN, of_log);
+    CHECK(sink_set == Z_OK, "zext_log_set_callback (rc %d)", (int)sink_set);
+    CHECK(level_set == Z_OK, "zext_log_set_level (rc %d)", (int)level_set);
+    CHECK(alive, "the session ended under the program's loop with a sink of the log");
+    CHECK(of_log >= RECEIVED, "the subscriber was handed %d put(s) of the third session's %d", of_log, RECEIVED);
+    CHECK(SHARED_GET(&log_link_ends) >= 1, "no link's end reached the sink within the count (%ld record(s))",
+          (long)SHARED_GET(&log_records));
+#else
+    report_not_built(FAMILY_LOG_LISTEN);
+#endif
+
     /* The dialler's last puts and its close come after the count; the session is stepped until
      * nothing has come for a while, so that it closes after the dialler. */
     z_clock_t quiet_since = z_clock_now();
-    long last = SHARED_GET(&received[0]) + SHARED_GET(&received[1]);
+    long last = SHARED_GET(&received[0]) + SHARED_GET(&received[1]) + SHARED_GET(&received[2]);
     while (alive && z_clock_elapsed_ms(&started) < ROLE_BOUND_MS) {
-        long now = SHARED_GET(&received[0]) + SHARED_GET(&received[1]);
+        long now = SHARED_GET(&received[0]) + SHARED_GET(&received[1]) + SHARED_GET(&received[2]);
         if (now != last) {
             last = now;
             quiet_since = z_clock_now();
@@ -691,6 +767,9 @@ static void run_listener(const char *locator) {
         alive = turn(&s, PAUSE_MS);
     }
     if (declared == Z_OK) z_subscriber_drop(z_subscriber_move(&sub));
+#if defined(NO_HEAP_LOG)
+    CHECK(zext_log_set_callback(NULL) == Z_OK, "zext_log_set_callback(NULL)");
+#endif
     CHECK(z_close(z_session_loan_mut(&s), NULL) == Z_OK, "z_close");
     z_session_drop(z_session_move(&s));
 }
@@ -754,6 +833,10 @@ static void run_dialer(const char *locator) {
     /* A peer's face on the listener, within the listener's count: this role's own count ended
      * with its client's puts, and an open after that reserves a session's memory anew. */
     dial_and_put(locator, "peer", PEER_PUT_PAYLOAD, NULL);
+#if defined(NO_HEAP_LOG)
+    /* The listener's count with a sink of its log: a client again, outside this role's count. */
+    dial_and_put(locator, "client", LOG_PUT_PAYLOAD, NULL);
+#endif
 }
 
 int main(int argc, char **argv) {

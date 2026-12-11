@@ -69,7 +69,6 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import build_normalization  # noqa: E402  (the ship rule and the library's graph)
 import nondefault_feature_legs_gate  # noqa: E402  (a manifest's [features] table, read from its text)
 import wz_config  # noqa: E402  (the presets' features, limits and policies)
-from git_tree import Fixture, git  # noqa: E402  (a repository for the selftest)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CRATES = ROOT / "crates"
@@ -441,6 +440,10 @@ def resolve(manifest: pathlib.Path, crate: str, target: str, presets: list[pathl
 
 
 def selftest() -> int:
+    # Not at the top: a module imported by a tool of a lane reads what it imports there
+    # (lane_digest.py), and git_tree reads the whole environment.
+    from git_tree import Fixture, git  # noqa: PLC0415
+
     ok = 0
     bad = 0
 

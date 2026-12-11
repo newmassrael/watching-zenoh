@@ -1343,6 +1343,19 @@ pub trait BoxedLinkDriver {
         DEFAULT_LINK_MTU
     }
 
+    /// The TCP connection the link runs over, read when the link was made: its
+    /// local address's family and the MSS its socket answered. `None`, the
+    /// default, for a link over none. The session bounds the batch it
+    /// advertises by the MTU its ABI's rule gives the connection
+    /// ([`TcpLinkMtu`](crate::session_init_params::TcpLinkMtu)), as zenoh's TCP
+    /// and TLS links size their MTU when they are made
+    /// (`io/zenoh-links/zenoh-link-tcp/src/unicast.rs` @
+    /// `let mss = socket.mss().unwrap_or(mtu as u32) / 2;`). A driver that
+    /// wraps another forwards it.
+    fn tcp_connection(&self) -> Option<crate::session_init_params::TcpConnection> {
+        None
+    }
+
     /// Whether this link writes every batch behind the
     /// [`STREAM_BATCH_LENGTH_BYTES`] length, as a streamed link does: the
     /// session then spends that many bytes of the negotiated batch on the length
@@ -1856,6 +1869,26 @@ impl<'a> LinkEnds<'a> {
         write_locator(self.kind, self.dst, out);
     }
 
+    /// Whether what reads the link holds both ends' locators whole ([`crate::face`]): each named
+    /// end's is at most [`crate::caps::MAX_LOCATOR_LEN`] bytes, and an IP end's always fits
+    /// ([`LONGEST_IP_LOCATOR_LEN`]). What an engine asks of a link before a session stands on it,
+    /// refusing the link otherwise, so that no reader is told an end that is not the link's.
+    pub fn held_whole(&self) -> Result<(), LocatorTooLong> {
+        for end in [self.src, self.dst] {
+            if matches!(end, LinkEnd::Ip(_)) {
+                continue;
+            }
+            // Counted and not kept.
+            let mut counted: crate::text_out::FixedText<0> = crate::text_out::FixedText::new();
+            write_locator(self.kind, end, &mut counted);
+            let len = counted.demanded();
+            if len > crate::locator_directory::LOCATOR_TEXT_BYTES {
+                return Err(LocatorTooLong { len });
+            }
+        }
+        Ok(())
+    }
+
     /// Both locators, as a pair a reader keeps.
     #[cfg(not(feature = "session-slot"))]
     pub fn endpoints(&self) -> Result<LinkEndpoints, LocatorTooLong> {
@@ -1940,9 +1973,17 @@ impl KeptLinkEnds {
 pub trait LinkEndsText {
     /// The locator pair of the link, written now.
     fn link_endpoints(&self) -> Option<LinkEndpoints>;
+
+    /// Whether a session may stand on the link: what reads it holds the locators of the ends its
+    /// driver lends whole ([`LinkEnds::held_whole`]), or it lends none.
+    fn ends_held_whole(&self) -> Result<(), LocatorTooLong>;
 }
 
 impl<T: BoxedLinkDriver + ?Sized> LinkEndsText for T {
+    fn ends_held_whole(&self) -> Result<(), LocatorTooLong> {
+        self.link_ends().map_or(Ok(()), |ends| ends.held_whole())
+    }
+
     fn link_endpoints(&self) -> Option<LinkEndpoints> {
         self.link_ends()?.endpoints().ok()
     }
@@ -3602,9 +3643,6 @@ mod tests {
         );
     }
 
-    /// A row held in the link takes a locator within the bound and refuses the pair when either
-    /// end is past it, naming the longer length, as a pair built from text does. Turned red by a
-    /// writer that keeps a cut end.
     /// The widest IP end of every kind of IP link is written in at most
     /// `LONGEST_IP_LOCATOR_LEN` bytes, and the widest of them in exactly that many. Turned red by
     /// a scheme or a metadata longer than the constant counts, which would leave an IP end a
@@ -3638,6 +3676,41 @@ mod tests {
         assert_eq!(longest, LONGEST_IP_LOCATOR_LEN);
     }
 
+    /// A link whose named ends write locators of the bound is one its readers hold whole, and one
+    /// byte more at either end is not, the refusal naming the locator's length; an IP end is held
+    /// whatever it is, and a link that lends no ends is. Turned red by a judgement that measures the
+    /// name without its scheme (`held_whole`'s `write_locator`), that reads one end alone, or that
+    /// refuses the bound itself.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_links_named_ends_are_held_whole_up_to_the_bound() {
+        struct Lends(Option<(String, String)>);
+        impl BoxedLinkDriver for Lends {
+            fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+                LinkSendOutcome::Sent
+            }
+            fn open_blocking(&self) {}
+            fn close_blocking(&self) {}
+            fn link_ends(&self) -> Option<LinkEnds<'_>> {
+                let (src, dst) = self.0.as_ref()?;
+                Some(LinkEnds::named(LinkKind::Unixpipe, src, dst))
+            }
+        }
+        let name = |locator: usize| "p".repeat(locator - "unixpipe/".len());
+        let bound = crate::caps::MAX_LOCATOR_LEN;
+        let held = |src: usize, dst: usize| Lends(Some((name(src), name(dst)))).ends_held_whole();
+        assert_eq!(held(bound, bound), Ok(()));
+        let past = Err(LocatorTooLong { len: bound + 1 });
+        assert_eq!(held(bound + 1, bound), past, "this end");
+        assert_eq!(held(bound, bound + 1), past, "the peer's end");
+        assert_eq!(Lends(None).ends_held_whole(), Ok(()), "no ends lent");
+        let at = SocketAddr::from(([10, 0, 0, 2], 7447));
+        assert_eq!(LinkEnds::ip(LinkKind::Tcp, at, at).held_whole(), Ok(()));
+    }
+
+    /// A row held in the link takes a locator within the bound and refuses the pair when either
+    /// end is past it, naming the longer length, as a pair built from text does. Turned red by a
+    /// writer that keeps a cut end.
     #[cfg(feature = "session-slot")]
     #[test]
     fn ends_written_into_a_held_row_refuse_an_end_past_the_bound() {

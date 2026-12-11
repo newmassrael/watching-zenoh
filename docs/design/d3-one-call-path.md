@@ -1161,4 +1161,24 @@ lane's steps' (DR1 to DR4, DK1, DS1).
 |---|---|---|---|
 | D3-L1 | the three cells' bodies read by line on the lane's explain reports, and each moved to the plane whose work it is (a driver body that only forwards a door's call goes, the door calling the plane) | the moved body's own tests, unchanged; a test of the door's call that counts one engine call where it counted a forward | 0 to 269 (the three cells whole) |
 
+**D3-L1 read (2026-12-11), and folded.** The three cells on the api twin's explain of 2026-12-09 hold
+245 B, and no body among them forwards a door's call: each is runtime code the compiler inlined
+into a door or a plane, which the ledger gives to the driver by its line. So D3 has no body to move,
+and each line goes to the row whose work writes it:
+
+| cell | body | bytes | what it is | row |
+|---|---|---:|---|---|
+| admin | `zp_start_admin_space` | 83 | the process lock's take and the C heap's call | D6-left (D6-L1) |
+| admin | `zp_stop_admin_space` | 9 | the process lock's take | D6-left (D6-L1) |
+| admin | `TransportLink::parse` | 26 | the C heap's call and its refusal | irb-R2 |
+| admin | `transport_doc` | 15 | the C heap's call and its refusal | irb-R2 |
+| liveliness | `hand_lost_tokens` | 59 | the face table's walk (`wz_runtime_coop::faces`) | irb-R1 |
+| liveliness | `LivelinessRegistry`'s declaration reader | 32 | the driver loop's lines and the C heap's call | irb-R1 |
+| payload | `z_encoding_to_string` | 21 | the C heap's call and its refusal | irb-R2 |
+
+Sums: admin 133, liveliness 91, payload 21; D6-left 92, irb-R1 91, irb-R2 62. The row also held the
+driver's query cell of the client and peer images (212 and 543 B): its bodies there are the dial's
+answer and the dial walk inlined (`DirectFace::take_dial_answer` 148, `faces::Dial` 42 in the
+client's), which the ledger names a query's by the word; they are the waits' and the walk's, irb-R1's.
+
 Order: last of this lane's rows, after D1-left: the driver area's bodies move with D1-L2's walk.

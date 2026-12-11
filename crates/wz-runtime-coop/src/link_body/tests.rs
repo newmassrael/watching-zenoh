@@ -12,6 +12,7 @@ use std::vec;
 use std::vec::Vec;
 
 use wz_session_core::link::LinkDropCause;
+use wz_session_core::session_init_params::{TcpConnection, TcpMss};
 
 use super::*;
 use crate::link_storage::{RxRegion, TxRegion};
@@ -37,6 +38,12 @@ const OTHER: SocketAddr =
 
 /// The handle a test socket names for its owner's wait.
 const HANDLE: usize = 5;
+
+/// The TCP connection the test's stream reads.
+const CONNECTION: TcpConnection = TcpConnection {
+    v6: false,
+    mss: TcpMss::Read(32_768),
+};
 
 /// The host's number a failure of the test's sockets carries.
 const BROKEN_NUMBER: i32 = 104;
@@ -173,6 +180,10 @@ impl StreamSocket for Stream {
 
     fn expiry_left_ms(&self) -> Option<u64> {
         self.0.expiry_left_ms.get()
+    }
+
+    fn tcp_connection(&self) -> Option<TcpConnection> {
+        Some(CONNECTION)
     }
 }
 
@@ -552,4 +563,29 @@ fn a_stream_link_answers_what_its_stream_has_left_until_its_peers_expiry() {
         <Rc<LinkBody> as SessionDatagramLink>::expiry_left_ms(&shared),
         Some(0)
     );
+}
+
+/// A stream link answers the TCP connection its stream read, which its session bounds its batch
+/// by; a datagram link answers none (CONTROL). Turned red by the link leaving the question to the
+/// provided answer, or by its stream flow not asking its stream.
+#[test]
+fn a_stream_link_answers_the_tcp_connection_its_stream_read() {
+    let wire = Rc::new(Wire::default());
+    let mut stream = MaybeUninit::<LinkBody>::uninit();
+    assert_eq!(
+        stream_in(&mut stream, &wire).tcp_connection(),
+        Some(CONNECTION)
+    );
+    let mut datagram = MaybeUninit::<LinkBody>::uninit();
+    assert_eq!(
+        datagram_in(&mut datagram, &wire).tcp_connection(),
+        None,
+        "CONTROL: a datagram link"
+    );
+    // SAFETY: `stream_in` and `datagram_in` wrote each link whole in its place, each dropped
+    // once, here.
+    unsafe {
+        stream.assume_init_drop();
+        datagram.assume_init_drop();
+    }
 }

@@ -39,6 +39,14 @@
 //! message: a partial whole is not a message, and a reader that wants its
 //! pieces has them, each with its own verdict.
 //!
+//! # One joining, whatever placed the piece
+//!
+//! [`SegmentLedger::receive`] places a piece by a segment profile and
+//! [`SegmentLedger::join`] joins a [`Part`] already placed, by whatever told
+//! where it stands. A part need not say how long its whole is: a transfer whose
+//! length nobody has told yet grows with what arrives, and the part that is its
+//! last says where it ends.
+//!
 //! # What is held, and the bound on it
 //!
 //! A transfer being joined holds its whole message (at most the profile's
@@ -69,7 +77,6 @@ use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::sync::Arc;
-use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::segment_profile::{self, CrcReading, Misplaced, Piece, SegmentProfile};
@@ -232,8 +239,8 @@ impl Ending {
 pub struct Ended {
     /// Its number.
     pub transfer: u64,
-    /// The whole it was joining.
-    pub total: u64,
+    /// The whole it was joining; `None` where nothing had told its length.
+    pub total: Option<u64>,
     /// How many of those bytes had arrived.
     pub received: u64,
     /// What ended it.
@@ -248,7 +255,8 @@ impl Ended {
     }
 }
 
-/// What the ledger made of one piece.
+/// What the ledger made of one piece. It reads as what joining the piece did
+/// (`Deref` to [`Taken`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Verdict {
     /// The value of every header field, in the profile's order.
@@ -257,6 +265,37 @@ pub struct Verdict {
     pub chunk_bytes: usize,
     /// What the CRC said, when the profile has one.
     pub crc: Option<CrcReading>,
+    /// What joining it did.
+    pub taken: Taken,
+}
+
+impl core::ops::Deref for Verdict {
+    type Target = Taken;
+
+    fn deref(&self) -> &Taken {
+        &self.taken
+    }
+}
+
+/// One chunk placed in the whole it is a part of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Part<'p> {
+    /// The number of the transfer it is of: another number than the one its
+    /// stream is joining begins the next.
+    pub transfer: u64,
+    /// The whole's length, where it is told.
+    pub total: Option<u64>,
+    /// Where the chunk starts in the whole, in bytes.
+    pub offset: u64,
+    /// Whether the whole ends where the chunk does.
+    pub last: bool,
+    /// The bytes it carries.
+    pub chunk: &'p [u8],
+}
+
+/// What joining one part did.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Taken {
     /// Why the piece joins no transfer, or `None` when it joins one.
     pub unjoined: Option<Unjoined>,
     /// Its place in its transfer, when it joins one.
@@ -284,8 +323,9 @@ pub struct Verdict {
 #[derive(Debug, Clone)]
 struct Transfer {
     number: u64,
-    total: u64,
-    /// The whole being joined; empty once completed (the message went out on
+    /// The whole's length, once told.
+    total: Option<u64>,
+    /// The whole being joined, as far as its length is known; empty once completed (the message went out on
     /// the completing piece).
     buffer: Vec<u8>,
     /// The ranges received, sorted and disjoint.
@@ -348,7 +388,20 @@ impl Transfer {
     }
 
     fn complete(&self) -> bool {
-        self.have.as_slice() == [(0, self.total)]
+        self.total
+            .is_some_and(|total| self.have.as_slice() == [(0, total)])
+    }
+
+    /// Whether a part that ends at `end` and tells `total` can be of this
+    /// transfer, `last` being whether the whole ends there too.
+    fn agrees(&self, total: Option<u64>, end: u64, last: bool) -> bool {
+        match (self.total, total) {
+            (Some(known), Some(told)) if known != told => false,
+            (None, None) => true,
+            (known, told) => known
+                .or(told)
+                .is_none_or(|total| self.high <= total && end <= total && (!last || end == total)),
+        }
     }
 
     /// Out of line: a transfer superseded, evicted and closed is each told by
@@ -450,101 +503,123 @@ impl SegmentLedger {
         key: KeyRef,
         carrier: Carrier,
     ) -> Verdict {
-        self.clock += 1;
-        let mut verdict = Verdict {
+        let unjoined = |why| Taken {
+            unjoined: Some(why),
+            ..Taken::default()
+        };
+        let taken = if piece.crc.is_some_and(|c| !c.matches()) {
+            unjoined(Unjoined::CrcMismatch)
+        } else {
+            match segment_profile::place(profile, piece) {
+                Err(why) => unjoined(Unjoined::Misplaced(why)),
+                Ok((total, offset)) => {
+                    let stream = profile.stream().iter().map(|&i| piece.values[i]).collect();
+                    self.join(
+                        StreamKey {
+                            list,
+                            from_low,
+                            key,
+                            carrier,
+                            stream,
+                        },
+                        &Part {
+                            transfer: piece.values[profile.transfer()],
+                            total: Some(total),
+                            offset,
+                            last: false,
+                            chunk: piece.chunk,
+                        },
+                    )
+                }
+            }
+        };
+        Verdict {
             values: piece.values.clone(),
             chunk_bytes: piece.chunk.len(),
             crc: piece.crc,
-            unjoined: None,
-            place: None,
-            missing: Vec::new(),
-            out_of_order: false,
-            overlap: false,
-            ended: Vec::new(),
-            joined: None,
-        };
-        if piece.crc.is_some_and(|c| !c.matches()) {
-            verdict.unjoined = Some(Unjoined::CrcMismatch);
-            return verdict;
+            taken,
         }
-        let (total, offset) = match segment_profile::place(profile, piece) {
-            Ok(placed) => placed,
-            Err(why) => {
-                verdict.unjoined = Some(Unjoined::Misplaced(why));
-                return verdict;
-            }
-        };
-        let number = piece.values[profile.transfer()];
-        let stream = StreamKey {
-            list,
-            from_low,
-            key,
-            carrier,
-            stream: profile.stream().iter().map(|&i| piece.values[i]).collect(),
-        };
+    }
 
-        // The stream's transfer, found or made here: the key is moved into the
-        // map when the transfer is new, and the one the map holds is reached
-        // without a second search.
-        let transfer = match self.streams.get_mut(&stream) {
-            Some(current) if current.number == number => {
-                if current.total != total {
-                    verdict.unjoined = Some(Unjoined::TotalDisagrees);
-                    return verdict;
+    /// Join one part, placed, of a transfer of `stream`.
+    ///
+    /// What places a part holds where it ends to the largest whole its
+    /// description admits: the bytes a transfer holds follow from that.
+    pub fn join(&mut self, stream: StreamKey, part: &Part<'_>) -> Taken {
+        self.clock += 1;
+        let mut taken = Taken::default();
+        let end = part.offset + part.chunk.len() as u64;
+        let total = part.total.or(part.last.then_some(end));
+        // The bytes the transfer is to hold after this part.
+        let need = total.unwrap_or(end) as usize;
+        let grows = match self.streams.get_mut(&stream) {
+            Some(current) if current.number == part.transfer => {
+                if !current.agrees(total, end, part.last) {
+                    taken.unjoined = Some(Unjoined::TotalDisagrees);
+                    return taken;
                 }
-                current
+                current.total = current.total.or(total);
+                current.touched = self.clock;
+                if current.completed {
+                    taken.place = Some(Place::AfterClosing);
+                    taken.overlap = true;
+                    return taken;
+                }
+                need.saturating_sub(current.buffer.len())
             }
-            _ => {
+            current => {
+                if total.is_some_and(|total| end > total || (part.last && end != total)) {
+                    taken.unjoined = Some(Unjoined::TotalDisagrees);
+                    return taken;
+                }
                 // A new transfer: the stream's previous one ends here.
-                if let Some(previous) = self.streams.remove(&stream) {
-                    self.held -= previous.buffer.len();
-                    if !previous.completed {
-                        verdict.ended.push(previous.ended(Ending::Superseded));
+                if current.is_some() {
+                    if let Some(previous) = self.streams.remove(&stream) {
+                        self.held -= previous.buffer.len();
+                        if !previous.completed {
+                            taken.ended.push(previous.ended(Ending::Superseded));
+                        }
                     }
                 }
-                // `place` held `total` to the profile's maximum, which the
-                // profile held to `MAX_TOTAL_BYTES`, so it fits a `usize`.
-                let need = total as usize;
-                self.make_room(need, &mut verdict.ended);
-                self.held += need;
-                self.streams.entry(stream).or_insert(Transfer {
-                    number,
-                    total,
-                    buffer: vec![0u8; need],
-                    have: Vec::new(),
-                    high: 0,
-                    completed: false,
-                    touched: self.clock,
-                })
+                need
             }
         };
-        transfer.touched = self.clock;
-        if transfer.completed {
-            verdict.place = Some(Place::AfterClosing);
-            verdict.overlap = true;
-            return verdict;
+        if grows > 0 {
+            self.make_room(grows, &mut taken.ended);
+            self.held += grows;
         }
+        let transfer = self.streams.entry(stream).or_insert(Transfer {
+            number: part.transfer,
+            total,
+            buffer: Vec::new(),
+            have: Vec::new(),
+            high: 0,
+            completed: false,
+            touched: self.clock,
+        });
+        let holds = transfer.buffer.len() + grows;
+        transfer.buffer.resize(holds, 0);
         let first = transfer.have.is_empty();
         // Behind the furthest byte already received: a piece a later one
         // overtook. Measured before this piece moves it.
-        let behind = offset < transfer.high;
-        verdict.overlap = transfer.take(offset, piece.chunk);
-        verdict.out_of_order = behind && !verdict.overlap;
-        verdict.missing = transfer.missing();
+        let behind = part.offset < transfer.high;
+        taken.overlap = transfer.take(part.offset, part.chunk);
+        taken.out_of_order = behind && !taken.overlap;
+        taken.missing = transfer.missing();
         if transfer.complete() {
             let joined: Arc<[u8]> = Arc::from(core::mem::take(&mut transfer.buffer));
             transfer.completed = true;
             self.held -= joined.len();
-            verdict.joined = Some(joined);
-            verdict.place = Some(if first { Place::Whole } else { Place::Closing });
+            taken.joined = Some(joined);
+            taken.place = Some(if first { Place::Whole } else { Place::Closing });
         } else {
-            verdict.place = Some(if first {
+            taken.place = Some(if first {
                 Place::First
             } else {
                 Place::Continuing
             });
         }
-        verdict
+        taken
     }
 
     /// Let go of every stream of the replies to the query `request` that
@@ -577,8 +652,8 @@ impl SegmentLedger {
         self.streams.len()
     }
 
-    /// End the least recently fed open transfers until `need` more bytes fit
-    /// under the bound. A transfer larger than the bound by itself is still
+    /// End the least recently fed open transfers, and never the one being fed
+    /// now, until `need` more bytes fit under the bound. A transfer larger than the bound by itself is still
     /// joined once every other has been ended: the profile's `total_max`
     /// admitted it, and refusing it would make a large message unjoinable on a
     /// reader with a small bound rather than merely alone.
@@ -587,7 +662,7 @@ impl SegmentLedger {
             let oldest = self
                 .streams
                 .iter()
-                .filter(|(_, t)| !t.completed)
+                .filter(|(_, t)| !t.completed && t.touched != self.clock)
                 .min_by_key(|(_, t)| t.touched)
                 .map(|(k, _)| k.clone());
             let Some(oldest) = oldest else {

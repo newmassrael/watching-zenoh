@@ -314,8 +314,8 @@ job's (section 11, step 9).
 
 - **testenv lane** (`lane_digest`, `wz-plan`): the keys, including a test target's. This lane only
   reads them.
-- **The DLL lanes** (`dll_lanes.py --reds/--pick/--ask`): they read `commit_verdict.read_commit`.
-  Step 3 changes what a flaky unit reads as there, from pass to fail.
+- **The DLL lanes** (`dll_lanes.py --reds/--pick`): they read the clone's receipts, never a hosted
+  verdict, and a flaky unit is red there.
 - **The hosted reds being repaid now** are the first user: their repays name the unit in
   `Repays:` once the sheriff has written its row.
 - **bx**: the landing queue runs pre-push gate 0t as it runs every gate, and lands the sheriff's

@@ -68,6 +68,7 @@ use wz_session_core::link::{
 };
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
+use wz_session_core::session_init_params::TcpConnection;
 
 use crate::atomic::{AtomicU8, Ordering};
 use crate::erased_socket::{ErasedSocket, HoldsSocket, PlacedSockets, SocketFault, StreamSide};
@@ -354,6 +355,18 @@ pub trait StreamSocket: Sized {
     /// The zid of the key the peer proved when the stream was opened, for a stream that is a
     /// secure channel (decision D1); `None` for a plain connection, which proves nobody.
     fn peer_credential_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
+        None
+    }
+
+    /// The TCP connection the stream is, as its socket reads it: its own address's family and the
+    /// MSS its stack answers for it, asked when the link over the stream takes its place under a
+    /// session, which bounds the batch it advertises by it (`BoxedLinkDriver::tcp_connection`). A
+    /// secure channel over a TCP connection answers its connection's, as upstream's TLS link reads
+    /// the MSS of its TCP socket (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
+    /// `let mss = socket.mss().unwrap_or(mtu as u32) / 2;`). A stack whose sockets read no MSS
+    /// answers [`TcpMss::Unread`](wz_session_core::session_init_params::TcpMss::Unread).
+    /// `None`, the provided form, for a stream that is no TCP connection.
+    fn tcp_connection(&self) -> Option<TcpConnection> {
         None
     }
 
@@ -725,16 +738,6 @@ impl SockFamily {
         }
     }
 
-    /// The scheme the ends of the family's links are written under.
-    pub const fn scheme(self) -> &'static str {
-        match self {
-            #[cfg(feature = "unixsock-stream")]
-            Self::UnixsockStream => crate::session_drive::UNIXSOCK_STREAM_SCHEME,
-            #[cfg(feature = "vsock")]
-            Self::Vsock => crate::session_drive::VSOCK_SCHEME,
-        }
-    }
-
     /// What a link of the family reports of itself to a connectivity plane: its kind, on no
     /// interface this engine names.
     #[cfg(any(feature = "alloc", feature = "link-interfaces"))]
@@ -860,32 +863,15 @@ impl<'a> StreamEnds<'a> {
     }
 
     /// Whether the build names both ends where it keeps them: an IP end as [`ends_fit`] asks of
-    /// the build's pair of locators, a FIFO by the length of its locator, `unixpipe/` and its
-    /// path, which a face's row holds as text.
+    /// the build's pair of locators, a named one as a face's row holds it
+    /// ([`LinkEnds::held_whole`]).
     pub fn fit(self) -> bool {
         match self {
             Self::Ip { proto, local, peer } => ends_fit(proto, local, peer),
             #[cfg(feature = "unixpipe")]
-            Self::Unixpipe { local, peer } => [local, peer].into_iter().all(|path| {
-                wz_session_core::locator_grammar::UNIXPIPE_SCHEME
-                    .len()
-                    .saturating_add(1)
-                    .saturating_add(path.len())
-                    <= wz_session_core::locator_directory::LOCATOR_TEXT_BYTES
-            }),
+            named @ Self::Unixpipe { .. } => named.link_ends().held_whole().is_ok(),
             #[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
-            Self::Socket {
-                family,
-                local,
-                peer,
-            } => [local, peer].into_iter().all(|name| {
-                family
-                    .scheme()
-                    .len()
-                    .saturating_add(1)
-                    .saturating_add(name.len())
-                    <= wz_session_core::locator_directory::LOCATOR_TEXT_BYTES
-            }),
+            named @ Self::Socket { .. } => named.link_ends().held_whole().is_ok(),
             #[cfg(feature = "quic")]
             Self::Quic {
                 local,
@@ -3080,6 +3066,18 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         self.socket.peer_credential_zid()
     }
 
+    // A link that frames its batches as zenoh frames a TCP stream's answers the connection its
+    // stream is; a link of a framing of its own (a WebSocket's) is sized by that framing and not
+    // by the connection under it, as upstream's WebSocket link answers its own MTU
+    // (`io/zenoh-links/zenoh-link-ws/src/unicast.rs` @ `*WS_DEFAULT_MTU`).
+    pub(crate) fn tcp_connection(&self) -> Option<TcpConnection> {
+        if matches!(self.framing, StreamFraming::LengthPrefix) {
+            self.socket.tcp_connection()
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn batch_length_prefixed(&self) -> bool {
         self.framing.length_prefixed()
     }
@@ -3625,9 +3623,6 @@ mod tests {
         /// What every wait for room leaves the writes that do not wait taking, the peer reading
         /// that much by the end of the whole wait; `None` leaves them as they were.
         trickle: Cell<Option<usize>>,
-        /// A wait for room the stream has none for sleeps its whole time, as a stack's wait
-        /// does, rather than returning at once.
-        sleeps: Cell<bool>,
         /// The most one frame of its link takes, as the link last told it; `None` before.
         low_water: Cell<Option<usize>>,
         /// How many shutdowns the stream was asked.
@@ -3716,9 +3711,6 @@ mod tests {
                 self.takes.set(Some(takes));
             }
             let room = !self.full.get() && self.takes.get() != Some(0);
-            if !room && self.sleeps.get() {
-                std::thread::sleep(core::time::Duration::from_micros(timeout_us));
-            }
             (room, if room { 0 } else { timeout_us })
         }
 
@@ -6907,74 +6899,6 @@ mod tests {
         link.tx_slot_abort(two.grant.slot);
     }
 
-    /// A droppable message's question of room waits for the send half another thread holds, as a
-    /// read's service holds it to write and look at what the link owes, and answers room once it
-    /// is let go of: the read's hold is no send standing in front of the message, and a question
-    /// that took it for congestion would have its message dropped with success. The hold is the
-    /// test's own here, and the question is asked from another thread. CONTROL: a question asked
-    /// with the half free answers room at once. Turned red by a droppable question that only tries
-    /// the half (`try_hold` for a droppable message), which answers congested while it is held.
-    #[test]
-    fn a_droppable_question_waits_for_a_service_holding_the_send_half() {
-        use core::sync::atomic::{AtomicBool, Ordering};
-        use core::time::Duration;
-
-        /// The link, handed to the thread that asks it.
-        struct Asked<'a>(&'a Trying);
-
-        // SAFETY: while the asking thread runs, the test's thread reaches nothing of the link but
-        // the half's hold, which is atomic, and it joins that thread before it reads the link.
-        unsafe impl Send for Asked<'_> {}
-
-        impl<'a> Asked<'a> {
-            fn link(self) -> &'a Trying {
-                self.0
-            }
-        }
-
-        let drop_wait = RoomWait::Drop { wait_us: 1_000 };
-        let link = trying();
-        assert_eq!(
-            link.wait_for_room(Priority::DEFAULT, drop_wait),
-            RoomAnswer::at_once(LinkRoom::Free),
-            "CONTROL: the half free"
-        );
-        let (asking, answered) = (AtomicBool::new(false), AtomicBool::new(false));
-        let service = link.tx.hold();
-        let answer = std::thread::scope(|scope| {
-            let asked = Asked(&link);
-            let (asking, answered) = (&asking, &answered);
-            let asker = scope.spawn(move || {
-                let link = asked.link();
-                asking.store(true, Ordering::SeqCst);
-                let answer = link.wait_for_room(Priority::DEFAULT, drop_wait);
-                answered.store(true, Ordering::SeqCst);
-                answer
-            });
-            while !asking.load(Ordering::SeqCst) {
-                std::thread::yield_now();
-            }
-            std::thread::sleep(Duration::from_millis(100));
-            let early = answered.load(Ordering::SeqCst);
-            drop(service);
-            let answer = asker.join().expect("the asking thread");
-            assert!(
-                !early,
-                "no answer while the service holds the half: {answer:?}"
-            );
-            answer
-        });
-        assert_eq!(
-            answer,
-            RoomAnswer::at_once(LinkRoom::Free),
-            "room once let go"
-        );
-        assert!(
-            link.pipe().room_waits.borrow().is_empty(),
-            "the stream was never asked"
-        );
-    }
-
     /// A link whose ring is one frame long, as the pico ABI lends each link one buffer
     /// (`LINK_TX_SLOTS`), has room while its session's open batch holds that frame: the message
     /// joins the batch, or sends it and is lent its room again, as zenoh-pico appends to the batch
@@ -8412,6 +8336,65 @@ mod tests {
                 "a write a put once the window is closed"
             );
             assert_eq!(woken.load(Ordering::SeqCst), 1, "and nothing more rings");
+        }
+    }
+
+    /// The send half two threads reach, every schedule of them run by the model checker.
+    #[cfg(feature = "model")]
+    mod searches {
+        use super::*;
+        use wz_host_sync::model::{check, scope};
+
+        /// A droppable message's question of room waits for the send half another thread holds, as a
+        /// read's service holds it to write and look at what the link owes, and answers room once it
+        /// is let go of: the read's hold is no send standing in front of the message, and a question
+        /// that took it for congestion would have its message dropped with success. The hold is the
+        /// test's own here, and the question is asked from another thread. CONTROL: a question asked
+        /// with the half free answers room at once. Turned red by a droppable question that only tries
+        /// the half (`try_hold` for a droppable message), which answers congested while it is held.
+        #[test]
+        fn a_droppable_question_waits_for_a_service_holding_the_send_half() {
+            /// The link, handed to the thread that asks it.
+            struct Asked<'a>(&'a Trying);
+
+            // SAFETY: while the asking thread runs, the scenario's thread reaches nothing of the link
+            // but the half's hold, which is atomic, and it joins that thread before it reads the link.
+            unsafe impl Send for Asked<'_> {}
+
+            impl<'a> Asked<'a> {
+                fn link(self) -> &'a Trying {
+                    self.0
+                }
+            }
+
+            check(|| {
+                let drop_wait = RoomWait::Drop { wait_us: 1_000 };
+                let link = trying();
+                assert_eq!(
+                    link.wait_for_room(Priority::DEFAULT, drop_wait),
+                    RoomAnswer::at_once(LinkRoom::Free),
+                    "CONTROL: the half free"
+                );
+                let service = link.tx.hold();
+                let answer = scope(|threads| {
+                    let asked = Asked(&link);
+                    let asker = threads.spawn(move || {
+                        let link = asked.link();
+                        link.wait_for_room(Priority::DEFAULT, drop_wait)
+                    });
+                    drop(service);
+                    asker.join()
+                });
+                assert_eq!(
+                    answer,
+                    RoomAnswer::at_once(LinkRoom::Free),
+                    "room once let go, and no answer before"
+                );
+                assert!(
+                    link.pipe().room_waits.borrow().is_empty(),
+                    "the stream was never asked"
+                );
+            });
         }
     }
 }

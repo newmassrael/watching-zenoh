@@ -1957,6 +1957,7 @@ fn put_entries_of<'f>(
     not(any(feature = "session-unicast", wz_group_frames)),
     allow(dead_code)
 )]
+#[derive(Clone, Copy)]
 pub(crate) enum WalkedRecord<'r, 'f> {
     /// Never made: it holds the lifetimes in a build that reads no kind of record (a slot profile
     /// with no `rx-*` and no request codec), where no other variant does.
@@ -2073,7 +2074,7 @@ pub(crate) fn try_for_each_record<'f>(
     try_for_each_record_while(
         rules,
         payload,
-        |one| each(one).map(|()| true),
+        |one| each(one).map(|()| Handed::Next),
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         &mut |_: &RecordClass<'_>| {},
         #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
@@ -2082,10 +2083,10 @@ pub(crate) fn try_for_each_record<'f>(
     .map(|(read, _)| read)
 }
 
-/// [`try_for_each_record`] whose consumer says, as it takes each record, whether it takes
-/// another: `Ok(false)` ends the walk before the next record. How far the walk read, and
-/// whether it ended so, with records of the payload still unread. What a receive path asks whose
-/// consumer may have no room for another record.
+/// [`try_for_each_record`] whose consumer says of each record what becomes of it and whether it
+/// takes another ([`Handed`]). How far the walk read, and whether its consumer ended it, with
+/// records of the payload still unread. What a receive path asks whose consumer may have no room
+/// for another record.
 ///
 /// A build with the transport counters (`transport-stats`) hands `counted` each record it lends,
 /// as the owned message the same bytes decode to: the counters classify a message by reading the
@@ -2113,7 +2114,7 @@ pub(crate) fn try_for_each_record<'f>(
 pub(crate) fn try_for_each_record_while<'f>(
     rules: crate::ext_admit::ChainRules,
     payload: &'f [u8],
-    mut each: impl FnMut(WalkedRecord<'_, 'f>) -> Result<bool, crate::parse_error::InboundParseError>,
+    mut each: impl FnMut(WalkedRecord<'_, 'f>) -> Result<Handed, crate::parse_error::InboundParseError>,
     #[cfg(all(feature = "transport-stats", feature = "alloc"))] counted: &mut dyn FnMut(
         &RecordClass<'_>,
     ),
@@ -2170,10 +2171,9 @@ pub(crate) fn try_for_each_record_while<'f>(
         ))
     ))]
     let mut each = |one: WalkedRecord<'_, 'f>| {
-        if let Some(class) = RecordClass::of_lent(&one) {
-            counted(&class);
-        }
-        each(one)
+        let handed = each(one);
+        count_handed(&handed, &one, counted);
+        handed
     };
     #[cfg(not(all(
         any(feature = "routing-namespace", feature = "multicast-declarations"),
@@ -2245,17 +2245,16 @@ struct Admitting<'c, E> {
 ))]
 impl<'f, E> EachRecord<'f> for Admitting<'_, E>
 where
-    E: FnMut(WalkedRecord<'_, 'f>) -> Result<bool, crate::parse_error::InboundParseError>,
+    E: FnMut(WalkedRecord<'_, 'f>) -> Result<Handed, crate::parse_error::InboundParseError>,
 {
     fn take_record(
         &mut self,
         one: WalkedRecord<'_, 'f>,
-    ) -> Result<bool, crate::parse_error::InboundParseError> {
+    ) -> Result<Handed, crate::parse_error::InboundParseError> {
+        let handed = (self.each)(one);
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-        if let Some(class) = RecordClass::of_lent(&one) {
-            (self.counted)(&class);
-        }
-        (self.each)(one)
+        count_handed(&handed, &one, self.counted);
+        handed
     }
 
     fn ingress(&mut self) -> Option<&mut dyn crate::lent_ingress::LentIngress> {
@@ -2272,8 +2271,65 @@ where
     }
 }
 
-/// What a record walk hands each record to, and what ends the walk: `Ok(false)` before the
-/// next record, `Err` as the walk's answer. A trait
+/// What the consumer of a record walk made of the record it was handed ([`EachRecord`]).
+#[cfg(all(
+    feature = "codec-frame",
+    any(
+        all(
+            test,
+            feature = "alloc",
+            any(
+                all(feature = "codec-push", feature = "rx-push"),
+                feature = "rx-control"
+            )
+        ),
+        feature = "session-unicast",
+        wz_group_frames
+    )
+))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Handed {
+    /// Taken: the walk hands the next.
+    Next,
+    /// Taken: the walk ends before the next.
+    Last,
+    /// Left unread: the walk ends before it, to hand it again on a later walk of the same bytes.
+    Left,
+}
+
+/// Count `one` with `counted`, by its class, unless its consumer left it unread (`handed`): the
+/// walk that hands it again counts it.
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "transport-stats",
+    feature = "alloc",
+    any(
+        all(
+            test,
+            any(
+                all(feature = "codec-push", feature = "rx-push"),
+                feature = "rx-control"
+            )
+        ),
+        feature = "session-unicast",
+        wz_group_frames
+    )
+))]
+fn count_handed(
+    handed: &Result<Handed, crate::parse_error::InboundParseError>,
+    one: &WalkedRecord<'_, '_>,
+    counted: &mut dyn FnMut(&RecordClass<'_>),
+) {
+    if matches!(handed, Ok(Handed::Left)) {
+        return;
+    }
+    if let Some(class) = RecordClass::of_lent(one) {
+        counted(&class);
+    }
+}
+
+/// What a record walk hands each record to, and what ends the walk: an answer other than
+/// [`Handed::Next`], or `Err`, which is the walk's answer. A trait
 /// of its own rather than `dyn FnMut`: a closure made a `dyn FnMut` has a `call_once` shim in
 /// its vtable beside `call_mut`, and the shim is a second copy of the closure's body. This
 /// trait's vtable holds the one method, so the consumer's body is compiled once.
@@ -2293,12 +2349,12 @@ where
     )
 ))]
 trait EachRecord<'f> {
-    /// Take `one`, and say whether the walk hands another; an `Err` ends the walk after it and
-    /// is the walk's answer.
+    /// Take `one` or leave it, and say whether the walk hands another; an `Err` ends the walk after
+    /// it and is the walk's answer.
     fn take_record(
         &mut self,
         one: WalkedRecord<'_, 'f>,
-    ) -> Result<bool, crate::parse_error::InboundParseError>;
+    ) -> Result<Handed, crate::parse_error::InboundParseError>;
 
     /// The session's namespace, asked of each record before it is lent, which strips the record's
     /// key in place or drops it: none for a consumer with no namespace, which keeps every record.
@@ -2348,12 +2404,12 @@ trait EachRecord<'f> {
 ))]
 impl<'f, F> EachRecord<'f> for F
 where
-    F: FnMut(WalkedRecord<'_, 'f>) -> Result<bool, crate::parse_error::InboundParseError>,
+    F: FnMut(WalkedRecord<'_, 'f>) -> Result<Handed, crate::parse_error::InboundParseError>,
 {
     fn take_record(
         &mut self,
         one: WalkedRecord<'_, 'f>,
-    ) -> Result<bool, crate::parse_error::InboundParseError> {
+    ) -> Result<Handed, crate::parse_error::InboundParseError> {
         self(one)
     }
 }
@@ -5152,7 +5208,7 @@ mod record_walk_tests {
             &payload,
             |_| {
                 taken += 1;
-                Ok(false)
+                Ok(Handed::Last)
             },
             #[cfg(feature = "transport-stats")]
             &mut |_: &RecordClass<'_>| {},
@@ -5164,7 +5220,7 @@ mod record_walk_tests {
         let result = try_for_each_record_while(
             crate::ext_admit::ChainRules::BUILD,
             &payload,
-            |_| Ok(true),
+            |_| Ok(Handed::Next),
             #[cfg(feature = "transport-stats")]
             &mut |_: &RecordClass<'_>| {},
             #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
@@ -5281,7 +5337,7 @@ mod record_walk_tests {
         let result = try_for_each_record_while(
             crate::ext_admit::ChainRules::BUILD,
             &payload,
-            |_| Ok(true),
+            |_| Ok(Handed::Next),
             &mut |class: &RecordClass<'_>| {
                 lent.push((class.class, class.priority, class.keyexpr()))
             },
@@ -8406,7 +8462,7 @@ mod declared_ingress_tests {
             &payload,
             |_| {
                 taken += 1;
-                Ok(true)
+                Ok(Handed::Next)
             },
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             &mut |_: &RecordClass<'_>| {},

@@ -79,6 +79,12 @@ unsigned int wz_lwip_tcp_window(void) {
     return (unsigned int)TCP_WND;
 }
 
+/* The MSS lwIP sends to `pcb`'s peer with: the one it agreed at the handshake, less the
+ * timestamp option where the connection carries one, the segment a socket's TCP_MAXSEG reads. */
+unsigned short wz_lwip_tcp_mss(const struct tcp_pcb *pcb) {
+    return (unsigned short)tcp_mss(pcb);
+}
+
 /* The local port of a connection: the one the stack picked for a connect, or the one bound. */
 unsigned short wz_lwip_tcp_local_port(const struct tcp_pcb *pcb) {
     return (unsigned short)pcb->local_port;

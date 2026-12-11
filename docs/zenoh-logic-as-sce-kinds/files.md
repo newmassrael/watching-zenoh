@@ -86,6 +86,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-app-frame/src/lib.rs` | S10, S11 | |
 | `crates/wz-app-frame/src/message_catalog.rs` | S11 | |
 | `crates/wz-app-frame/src/message_catalog_tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-app-frame/src/message_layout.rs` | S11 | |
+| `crates/wz-app-frame/src/message_layout_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-app-frame/src/message_payload.rs` | S11 | |
 | `crates/wz-app-frame/src/message_payload_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-app-frame/src/proto_decode.rs` | S11 | |
@@ -100,6 +102,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-app-frame/src/segment_chain.rs` | S11 | |
 | `crates/wz-app-frame/src/segment_profile.rs` | S10 | |
 | `crates/wz-app-frame/src/segment_sender.rs` | S10 | |
+| `crates/wz-app-frame/src/transfer_protocol.rs` | S11 | |
+| `crates/wz-app-frame/src/transfer_protocol_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-app-frame/src/transfer_reassembly.rs` | S11 | |
 | `crates/wz-app-frame/src/transfer_sender.rs` | S11 | |
 | `crates/wz-app-schema/src/catalog_plan.rs` | S11 | |
@@ -107,13 +111,17 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-app-schema/src/e2e_profile.rs` | S10 | |
 | `crates/wz-app-schema/src/json_doc.rs` | S11 | |
 | `crates/wz-app-schema/src/judge_config.rs` | S10 | |
+| `crates/wz-app-schema/src/key_table.rs` | S11 | |
+| `crates/wz-app-schema/src/layout_table.rs` | S11 | |
 | `crates/wz-app-schema/src/lib.rs` | S11 | |
 | `crates/wz-app-schema/src/message_catalog_table.rs` | S11 | |
+| `crates/wz-app-schema/src/message_layout.rs` | S11 | |
 | `crates/wz-app-schema/src/proto_lex.rs` | S11 | |
 | `crates/wz-app-schema/src/proto_parse.rs` | S11 | |
 | `crates/wz-app-schema/src/proto_schema.rs` | S11 | |
 | `crates/wz-app-schema/src/proto_types.rs` | S11 | |
 | `crates/wz-app-schema/src/segment_profile.rs` | S10 | |
+| `crates/wz-app-schema/src/transfer_protocol.rs` | S11 | |
 | `crates/wz-auth/src/lib.rs` | S6 | |
 | `crates/wz-auth/src/pubkey/mod.rs` | S6 | |
 | `crates/wz-auth/src/pubkey/store.rs` | S6 | |
@@ -279,6 +287,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/scout/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/scout_answer.rs` | S7 | |
 | `crates/wz-capi-coop/src/scout_datagram.rs` | S7 | |
+| `crates/wz-capi-coop/src/scout_port.rs` | S7 | |
+| `crates/wz-capi-coop/src/scout_port/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/secure_material.rs` | S7 | |
 | `crates/wz-capi-coop/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/access_rules.rs` | excluded: test | Test-only file by its name. |
@@ -522,6 +532,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/os/windows.rs` | S7 | |
 | `crates/wz-capi-pico/src/os/zephyr.rs` | S7 | |
 | `crates/wz-capi-pico/src/os/zephyr_arith.rs` | S12 | |
+| `crates/wz-capi-pico/src/peer_slots.rs` | S7 | |
 | `crates/wz-capi-pico/src/placed_channel.rs` | S7 | |
 | `crates/wz-capi-pico/src/platform.rs` | S7 | |
 | `crates/wz-capi-pico/src/process_pool.rs` | S12 | |
@@ -538,6 +549,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/replay_publisher.rs` | S12 | |
 | `crates/wz-capi-pico/src/replay_subscriber.rs` | S12 | |
 | `crates/wz-capi-pico/src/reply_keyexpr.rs` | S7 | |
+| `crates/wz-capi-pico/src/request_id.rs` | S7 | |
 | `crates/wz-capi-pico/src/result.rs` | S7 | |
 | `crates/wz-capi-pico/src/revision.rs` | S7 | |
 | `crates/wz-capi-pico/src/revision_generated.rs` | excluded: generated | The ABI major, released majors and revision, written by `scripts/lib/abi_register.py` from `docs/abi/capi-pico/register.toml`; read with `revision.rs`, which includes it. |
@@ -680,6 +692,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-host-sync/src/turn.rs` | S9 | |
 | `crates/wz-host-sync/src/unix.rs` | S9 | |
 | `crates/wz-host-sync/src/windows.rs` | S9 | |
+| `crates/wz-host-sync/src/word.rs` | excluded: test | The words of the crate's own locks: `core`'s atomics re-exported in every build but the `model` feature's, whose wrappers tell the model checker (`model.rs`) of each access, a test build's alone; no logic of its own in a library a program links. |
 | `crates/wz-keyexpr-match/src/lib.rs` | S2, S6 | |
 | `crates/wz-link-cause/src/lib.rs` | S9 | |
 | `crates/wz-link-lwip/src/ethernet.rs` | S9 | |
@@ -843,6 +856,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-routing-graph/src/versioned.rs` | S4 | |
 | `crates/wz-runtime-coop/src/app_link.rs` | S12 | |
 | `crates/wz-runtime-coop/src/atomic.rs` | S5 | |
+| `crates/wz-runtime-coop/src/atomic_model.rs` | excluded: test | The atomics of `atomic.rs` in a test build with the model checker (`model`), re-exported from `wz-host-sync`; no logic of its own. |
 | `crates/wz-runtime-coop/src/auth.rs` | S5 | |
 | `crates/wz-runtime-coop/src/const_layout.rs` | S5 | |
 | `crates/wz-runtime-coop/src/cs.rs` | S5 | |
@@ -853,6 +867,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/erased_socket/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-coop/src/executor.rs` | S5 | |
 | `crates/wz-runtime-coop/src/faces.rs` | S5 | |
+| `crates/wz-runtime-coop/src/faces/wait.rs` | S5 | |
 | `crates/wz-runtime-coop/src/gates.rs` | S5 | |
 | `crates/wz-runtime-coop/src/held_gates.rs` | S5 | |
 | `crates/wz-runtime-coop/src/group_transport.rs` | S5 | |
@@ -1001,8 +1016,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/peer_board.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/peer_identity.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/periodic.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/plugin.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/plugin_plane.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/plugins_config.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/pubsub.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/query.rs` | S5 | |
@@ -1245,6 +1258,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/identity_provision.rs` | S1 | |
 | `crates/wz-session-core/src/inbound.rs` | S1 | |
 | `crates/wz-session-core/src/initial_sn.rs` | S1 | |
+| `crates/wz-session-core/src/instance_admission.rs` | S11 | |
 | `crates/wz-session-core/src/interest_build.rs` | S2 | |
 | `crates/wz-session-core/src/interval_meter.rs` | S3 | |
 | `crates/wz-session-core/src/join_decode.rs` | S3 | |
@@ -1342,6 +1356,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/pool_gauge.rs` | S3 | |
 | `crates/wz-session-core/src/process_limits.rs` | S10 | |
 | `crates/wz-session-core/src/process_limits/snapshot.rs` | S10 | |
+| `crates/wz-session-core/src/publication_cache_store.rs` | S6 | |
 | `crates/wz-session-core/src/publish_options.rs` | S2 | |
 | `crates/wz-session-core/src/pubsub.rs` | S2 | |
 | `crates/wz-session-core/src/pubsub/in_place.rs` | S2 | |
@@ -1887,6 +1902,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-zenoh/src/api/info.rs` | S6 | |
 | `crates/wz-zenoh/src/api/key_expr.rs` | S6 | |
 | `crates/wz-zenoh/src/api/liveliness.rs` | S6 | |
+| `crates/wz-zenoh/src/api/loader.rs` | S6 | |
 | `crates/wz-zenoh/src/api/matching.rs` | S6 | |
 | `crates/wz-zenoh/src/api/mod.rs` | S6 | |
 | `crates/wz-zenoh/src/api/plugins.rs` | S6 | |

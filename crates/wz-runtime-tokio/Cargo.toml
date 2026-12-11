@@ -88,25 +88,6 @@ tracing-spans = ["dep:tracing", "wz-router-core/tracing-spans"]
 # seams that take a runtime handle (`runtime_pool::in_caller_span`). Turned on by the facade's
 # `tracing-instrument`.
 tracing-instrument = ["dep:tracing"]
-# R311y492 (§5.22) — the DYNAMIC PLUGIN HOST, and with it the four atoms
-# R311y256 deprecated. That round's reasoning was correct and conditional: the
-# other four "exist only to SERVE dynamic loading, so if this is ever built they
-# return with it". This key is that condition being met.
-#
-# ONE cargo key for five atoms on purpose. They are not independently
-# selectable and pretending otherwise would be the incoherent-artifact shape
-# R311y461/y488/y489/y491 each had to fix: a registry with nothing loadable, or
-# an ABI gate with no cross-binary boundary, is the half-a-pair that has no
-# behaviour of its own. `plugin-static-registration` is NOT among them — cargo
-# `[features]` + `cfg` already ARE wz's static registration.
-#
-# It composes `adminspace-core`, and that is the coupling being TRUE rather than
-# a shortcut: a runtime plugin registry whose contents nothing can observe is not
-# a feature. `AdminPlugin` is the record type the §5.23 admin space already
-# serves for statically composed subsystems, and reporting a dlopen'd plugin
-# beside them — with its REAL `.so` path where a static one carries
-# `"__static_lib__"` — is the only wire-visible difference this atom has.
-plugin-dynamic-loading = ["wz-open-plan/plugin-dynamic-loading", "dep:libloading", "dep:wz-plugin-abi", "adminspace-core"]
 # R311a1 — codec-init-body / codec-open-body forwards to the matching
 # wz-codecs feature. Forward-only (no force-ON): the wz-codecs dep
 # below switches to `default-features = false` so the codec emit/
@@ -2006,9 +1987,6 @@ scouting-static = ["wz-session-core/scouting-static"]
 wz-codegen-build = { path = "../wz-codegen-build" }
 
 [dependencies]
-# R311y492 — the host<->plugin C ABI contract, linked here and, INDEPENDENTLY,
-# by every plugin cdylib. Optional + pulled only by `plugin-dynamic-loading`.
-wz-plugin-abi = { path = "../wz-plugin-abi", optional = true }
 # The floor is the first release this tree builds with: `link_pipeline.rs` registers a duplicated
 # socket through `AsyncFd::register_with_interest`, which tokio added in 1.54.0 (backported to
 # 1.53.3 and 1.51.6). With "1" a graph that starts from an older lock, as Layer Z8 starts from
@@ -2424,12 +2402,6 @@ libc = { version = "0.2", optional = true }
 # crate re-exports rather than owns. Optional and pulled only by
 # `transport-link-raweth`, so every other build is byte-identical.
 wz-packet-socket = { path = "../wz-packet-socket", optional = true }
-# R311y492 (§5.22 plugin-dynamic-loading) — `dlopen`/`dlsym` for the dynamic
-# plugin host. In the `cfg(unix)` table because that is what the atom is scoped
-# to: its inventory reason records it as "AP/std-only, unsafe-FFI", and no MCU or
-# `no_std` profile can carry a runtime loader at all. Optional, pulled ONLY by
-# `plugin-dynamic-loading`, so every other build is byte-identical.
-libloading = { version = "0.8", optional = true }
 
 # R311y594 (B1) — the capture front end the live tap feeds. Optional and pulled
 # only by `live-capture`; it stays a dev-dependency as well, because the pcap
@@ -2555,7 +2527,7 @@ wz-session-core-test-support = { path = "../wz-session-core-test-support" }
 # (see [features]) so an isolated subset pulls neither the wz-codecs
 # codec nor the corresponding impl.
 wz-codecs-test-support = { path = "../wz-codecs-test-support" }
-# The test fixtures (the example plugin) and the files of the checkout the tests read.
+# The files of the checkout the tests read, and the networks the multicast tests run in.
 # Dev-only and std-only; nothing in the runtime reads it.
 wz-codegen-build = { path = "../wz-codegen-build" }
 # Stage 5 (R311it) — the no_std SSOT for the synthetic session handshake

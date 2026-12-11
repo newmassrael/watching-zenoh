@@ -426,6 +426,7 @@ pub(crate) const SESSION_REACH: wz_capi_core::open_plan::SessionReach =
             wz_capi_core::session_defaults::PromotedMessages::NONE
         },
         plugin_host: true,
+        plugin_loader: false,
     };
 
 /// The open `z_open` and `z_open_with_custom_shm_clients` both are: the same config, the same

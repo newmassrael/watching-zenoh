@@ -755,7 +755,7 @@ fn reach_gate(
             }
             r.environ.extend(
                 env.iter()
-                    .filter(|name| !pyrefs::keyed_variable(name))
+                    .filter(|name| pyrefs::unkeyed_variable(name))
                     .map(|name| format!("{port}: reads {name} of the environment")),
             );
         }

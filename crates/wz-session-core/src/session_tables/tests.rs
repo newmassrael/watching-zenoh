@@ -1273,8 +1273,9 @@ fn a_slot_is_taken_again_only_after_its_last_call_and_a_kept_answer_never_names_
 #[cfg(all(feature = "model", not(feature = "key-set-closed")))]
 #[test]
 fn an_undeclaration_racing_deliveries_lets_each_begin_whole_or_not_at_all() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize as Seen;
     use std::sync::Arc;
+    use wz_host_sync::atomic::{AtomicUsize, Ordering};
     use wz_host_sync::{model, spawn_fn, Mutex};
 
     /// The tables, handed to the reading thread, with whether the row was undeclared and what the
@@ -1291,7 +1292,7 @@ fn an_undeclaration_racing_deliveries_lets_each_begin_whole_or_not_at_all() {
     // the mutex, and a call begun under it is ended by the thread that began it.
     unsafe impl Send for Shared {}
 
-    let across = Arc::new(AtomicUsize::new(0));
+    let across = Arc::new(Seen::new(0));
     let counted = Arc::clone(&across);
     model::check(move || {
         let mut tables = latched_tables();
@@ -1307,7 +1308,8 @@ fn an_undeclaration_racing_deliveries_lets_each_begin_whole_or_not_at_all() {
             released: 0,
         }));
         // The calls begun and not yet at their end, counted down before each ends: what reads one
-        // here reads a call that runs.
+        // here reads a call that runs. Each count is a step the search may run the other thread
+        // before.
         let running = Arc::new(AtomicUsize::new(0));
         let reader = {
             let (shared, running) = (Arc::clone(&shared), Arc::clone(&running));
@@ -8714,11 +8716,27 @@ fn entity_ids_of_zero_hand_out_one_first_and_end_at_the_last() {
     assert_eq!(EntityIds::from_next(Some(7)).next(), Some(7));
 }
 
-/// Plane bounds of zero bytes bind no plane; bounds from rows bind an entity's filter to its
-/// plane's count and a key listener's to the key listeners' rows. Turned red by `of_filter`
-/// reading a bound uninverted.
+/// Plane bounds of zero bytes are the build's of each plane, unbound ones bind no plane, and
+/// bounds from rows bind an entity's filter to its plane's count and a key listener's to the key
+/// listeners' rows. Turned red by `of_filter` reading a bound as another than its difference from
+/// the build's.
 #[test]
-fn plane_bounds_of_zero_bind_nothing_and_bounds_of_rows_bind_each_plane() {
+fn plane_bounds_of_zero_are_the_builds_and_bounds_of_rows_bind_each_plane() {
+    // SAFETY: bounds are words alone, valid as zero.
+    let zero: PlaneBounds = unsafe { core::mem::zeroed() };
+    assert_eq!(
+        zero.of_filter(Plane::Subscribers, FilterOwner::Entity),
+        caps::MAX_PUBLISHERS
+    );
+    assert_eq!(
+        zero.of_filter(
+            Plane::Queryables {
+                complete_required: false
+            },
+            FilterOwner::Entity
+        ),
+        caps::MAX_QUERIERS
+    );
     let unbound = PlaneBounds::UNBOUND;
     assert_eq!(
         unbound.of_filter(Plane::Subscribers, FilterOwner::Entity),
@@ -8765,12 +8783,11 @@ unsafe impl ZeroEmpty for OneSession {}
 
 /// Tables of the region policy of all zero bytes are empty, refuse nothing they are asked to read
 /// and are no table to declare in until their set lends them rows; lent their rows and the key
-/// arena by their set and held by the open to the rows its limits resolved, each holds that bound
-/// of rows and keeps its keys in the region's key arena. Turned red by a table that reads rows it
+/// arena by their set, each holds the build's bound of rows, told by no store of the open, and keeps its keys in the region's key arena. Turned red by a table that reads rows it
 /// was not lent, by a declaration taken before the rows are lent, by tables that keep no key
-/// arena, by a zero field that is not an empty one, by a kind held to a bound other than the
-/// open's (`limit_to` left out), or, under AddressSanitizer, by a key the tables handed out still
-/// held when the block goes back.
+/// arena, by a zero field that is not an empty one, by a kind whose zero bytes are another bound
+/// than the build's (an open that lowers none writes none), or, under AddressSanitizer, by a key
+/// the tables handed out still held when the block goes back.
 #[test]
 fn region_tables_of_zero_bytes_lent_their_rows_and_keys_declare_and_undeclare() {
     let layout = std::alloc::Layout::new::<OneSession>();
@@ -8810,8 +8827,7 @@ fn region_tables_of_zero_bytes_lent_their_rows_and_keys_declare_and_undeclare() 
     // The one table of entities is laid out at the bound of every kind it holds; a subscriber's
     // rows are held to their own bound in it, which the declaration past them meets.
     assert_eq!(tables.subscribers_table().capacity(), SUBSCRIBER_ROWS);
-    // The open holds the tables to the rows its limits resolved, here the build's own.
-    tables.limit_to(&crate::built_tables::rows());
+    // An open whose limits are the build's writes no bound of them: each kind's zero is the build's.
     let first = tables
         .declare_subscriber("a/b", Locality::Any, KeyForm::default(), 1)
         .unwrap();

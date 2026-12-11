@@ -891,6 +891,10 @@ pub(crate) struct ConfigState {
     /// the program and judged whole when they were handed.
     #[cfg(feature = "key-set-closed")]
     pub(crate) key_set: Option<wz_session_core::key_catalogue::KeyCatalogue<'static>>,
+    /// The rows that give a node, by its zid, a slot besides its link's (`zext_config_set_peer_slots`),
+    /// borrowed from the program and judged row by row when they were handed.
+    #[cfg(feature = "peer-slots")]
+    pub(crate) peer_slots: &'static [wz_session_core::link_restriction::PeerSlotRow],
     /// The region of the program's memory the session opened from this config reserves its arena
     /// in (`zext_config_set_session_region`), in place of the build's memory.
     #[cfg(feature = "object-pool-region")]
@@ -999,6 +1003,8 @@ impl ConfigState {
             addr_of_mut!((*at).entity_links).write(crate::link_table::LinkTable::EMPTY);
             #[cfg(feature = "key-set-closed")]
             addr_of_mut!((*at).key_set).write(None);
+            #[cfg(feature = "peer-slots")]
+            addr_of_mut!((*at).peer_slots).write(&[]);
             #[cfg(feature = "object-pool-region")]
             addr_of_mut!((*at).region).write(None);
             return;
@@ -1024,6 +1030,8 @@ impl ConfigState {
             entity_links,
             #[cfg(feature = "key-set-closed")]
             key_set,
+            #[cfg(feature = "peer-slots")]
+            peer_slots,
             #[cfg(feature = "object-pool-region")]
             region,
         } = from;
@@ -1045,6 +1053,8 @@ impl ConfigState {
         addr_of_mut!((*at).entity_links).write(entity_links.clone());
         #[cfg(feature = "key-set-closed")]
         addr_of_mut!((*at).key_set).write(*key_set);
+        #[cfg(feature = "peer-slots")]
+        addr_of_mut!((*at).peer_slots).write(*peer_slots);
         #[cfg(feature = "object-pool-region")]
         addr_of_mut!((*at).region).write(*region);
     }

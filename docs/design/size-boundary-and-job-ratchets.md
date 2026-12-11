@@ -130,6 +130,20 @@ hosted run has read both boundaries.
 The zenoh-pico side of `heap` is not known before a run builds the allocator: about 1,500 to 4,000 B
 was the closure analysis's range for an allocator of this class, not a measurement.
 
+### 3.1 A boundary that moves
+
+The same `transition` key carries a move of owner rules between areas that both exist, where one
+side counts a work in another area than the other (docs/size/readings/work-census-sessions-driver.md
+section 4). Unlike the heap transition, such a move gives an area bytes it did not hold, so its row
+would read another work against a bound set on the old one. The rows are restated, not raised:
+`--measure` reads one build on both boundaries and prints, per case, every area's bytes before and
+after and each moved row's reading moved by exactly those bytes, its bound that reading's ratio
+rounded up. The ledger keeps that record (`transition.rebased`); `--check` holds its arithmetic and
+that the areas sum alike on both boundaries, so the whole image's bytes and ratio stay, and
+`--ceilings` takes a ratchet that rises at landing only as such a move from the reading the row
+held at the change's base, with each moved rule's earlier area the base's. A row over its bound
+stays over it by the same bytes.
+
 ## 4. The per-job ratchet
 
 ### 4.1 Why
@@ -160,6 +174,19 @@ job. The table is the closure analysis's classifier, reviewed into the ledger, w
   `sce_portable_bytes` are `collections`, zenoh-pico's toolchain files are `collections`;
 - `wz_capi_port::ext_listeners` (the sample-miss and extension listener rows, 1,719 B) is
   `advanced`, as zenoh-pico's are in `advanced_subscriber.c`;
+- the session's set of links (`wz_runtime_coop::faces`: the face table, each face's send place,
+  the dials, the ports and their accepts, the node a link reached, the close) is `unicast`, as
+  zenoh-pico's peer table, accept task and transmit lock are
+  (`vendor/zenoh-pico/src/transport/peer.c` @ `z_result_t _z_transport_peer_unicast_add(`,
+  `vendor/zenoh-pico/src/transport/unicast/accept.c` @ `_z_fut_fn_result_t _zp_unicast_accept_task_fn(`,
+  `vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_mutex_lock(ztc, true);`); only
+  the read's wait over those links and ports (`wz_runtime_coop::faces::wait`) is `tasks`, as
+  zenoh-pico's read task's wait over its peers' sockets is
+  (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `static z_result_t _z_unicast_wait_peer_event(`).
+  Read line by line at `a65c97f3d8` (2026-12-09): the wait is 1,436 of the module's 12,810 B in
+  `pico-peer-coop` and 995 of 5,384 B in the client; filed whole under `tasks`, the module made
+  that job read 3.2 times zenoh-pico's in `pico-peer-coop` while `unicast` read 1.2 times, the
+  same work on the two sides counted in two jobs;
 - a byte no row places is in `other`, whose ceiling is 0: an owner a change brings fails its
   case's jobs until a row names it, as an unclassified owner fails the areas.
 

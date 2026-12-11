@@ -72,6 +72,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("transmit-hold", &["core", "pico"]),
     ("open-declared", &["core", "pico"]),
     ("link-peer", &["core", "pico"]),
+    ("query-request-id", &["core", "pico"]),
     ("get-to-peer", &["core", "pico"]),
     ("get-options", &["core", "pico"]),
     ("link-report", &["core", "pico"]),
@@ -124,6 +125,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("matching-links", &["core", "pico"]),
     ("link-set-reads", &["core", "pico"]),
     ("entity-link-table", &["core", "pico"]),
+    ("peer-slots", &["core", "pico"]),
     ("token-state", &["core", "pico"]),
     ("key-set-closed", &["core", "pico"]),
     ("config-policy", &["core", "pico"]),
@@ -1042,6 +1044,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "WZ_POLICY_LINK_REFUSAL",
         &["close-with-reason", "fin"],
         "close-with-reason",
+    ),
+    (
+        "link-activation",
+        "WZ_POLICY_LINK_ACTIVATION",
+        &["at-open", "at-first-run"],
+        "at-open",
     ),
 ];
 

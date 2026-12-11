@@ -33,11 +33,13 @@ machine and never of the tree (the CLAUDE.md rule on absolute paths).
 wz-integration-tests, the census, the pin gate, the hosted cache steps): a real
 directory, MATERIALIZED from the store by copy. It is not a link, because the
 hosted job caches and archives those directories with tar, which would store a
-link and not the oracle. `target/zenohd-build/zenoh-src`, the source tree the
-census and the citation gate read, is materialized from the store's clone the
-same way. Both are tree paths of PRODUCTS, so with `WZ_ARTIFACT_ROOT` set they
-are materialized under that root instead (`scripts/lib/artifact-root.sh`), and
-the consumers read them there under the same rule.
+link and not the oracle. The source tree the census and the citation gate read
+is not copied: they read the store's clone where it is (`source_dir`). Only the
+hosted job, whose cache keeps the tree and not the store, asks for a copy
+(`materialize-source`, `target/zenohd-build/zenoh-src`). All are tree paths of
+PRODUCTS, so with `WZ_ARTIFACT_ROOT` set they are materialized under that root
+instead (`scripts/lib/artifact-root.sh`), and the consumers read them there
+under the same rule.
 
 ## Invariants this module holds
 
@@ -66,6 +68,7 @@ import os
 import pathlib
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -76,7 +79,7 @@ import oracle_pin_gate as g  # noqa: E402
 
 #: Written into every product and every materialized directory, last.
 KEY_FILE = ".oracle-key"
-#: The materialized source view the census and the citation gate read.
+#: The copy of the store's clone a hosted job caches (`materialize-source`).
 SOURCE_VIEW = "target/zenohd-build/zenoh-src"
 #: A product of another recipe that no checkout has materialized for this long
 #: is removed when a newer one is published. A checkout on an older commit that
@@ -414,6 +417,28 @@ def selftest() -> int:
             materialize_source(root, layout) == "CURRENT", "a current source view was copied again"
         )
 
+        # Red if `materialize`, which every run of the local CI makes, copied the clone again: the
+        # readers of the source read the store's. Red too if an asked-for copy were not made.
+        tree_layout, _ = layout_of_tree({"WZ_ORACLE_STORE": str(store)})
+        tree_layout.source.mkdir(parents=True)
+        (tree_layout.source / "Cargo.toml").write_text("[workspace]\n")
+        seal_source(tree_layout)
+        for command, copied in (("materialize", False), ("materialize-source", True)):
+            products = base / command
+            done = subprocess.run(
+                [sys.executable, __file__, command],
+                env={**{k: v for k, v in os.environ.items() if k != "ZENOHD_VERSION"},
+                     "WZ_ORACLE_STORE": str(store), "WZ_ARTIFACT_ROOT": str(products)},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            expect(
+                done.returncode == 0 and (products / SOURCE_VIEW).exists() == copied,
+                f"{command}: rc {done.returncode}, the clone copied: "
+                f"{(products / SOURCE_VIEW).exists()}; {done.stderr[-300:]}",
+            )
+
     for f in failures:
         print(f"oracle-store: selftest FAIL: {f}")
     if failures:
@@ -437,6 +462,9 @@ def main() -> int:
     p_pub = sub.add_parser("publish", help="publish a staging directory (under the build's lock)")
     p_pub.add_argument("oracle")
     p_pub.add_argument("staging")
+    sub.add_parser(
+        "materialize-source", help="copy the store's clone into target/, for a cache that keeps the tree"
+    )
     sub.add_parser("seal-source", help="mark the store's clone complete (under the build's lock)")
     p_mat = sub.add_parser("materialize", help="copy what the store holds into target/; never builds")
     p_mat.add_argument("oracles", nargs="*", help="oracle dirs; all of them when none is named")
@@ -507,8 +535,12 @@ def main() -> int:
             print(f"  oracle-store: {state:<8} {oracle}")
             if named and state == "ABSENT":
                 rc = NOT_IN_STORE
-        print(f"  oracle-store: {materialize_source(products, layout):<8} {SOURCE_VIEW}")
         return rc
+
+    if args.command == "materialize-source":
+        state = materialize_source(g.artifact_root(), layout)
+        print(f"  oracle-store: {state:<8} {SOURCE_VIEW}")
+        return NOT_IN_STORE if state == "ABSENT" else 0
 
     ap.print_help()
     return 2

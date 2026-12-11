@@ -224,6 +224,7 @@ pub(crate) const SESSION_REACH: wz_open_plan::open_plan::SessionReach =
             wz_open_plan::session_defaults::PromotedMessages::NONE
         },
         plugin_host: false,
+        plugin_loader: false,
     };
 
 /// The link schemes a session of this build opens a link of: those the host's links carry, as
@@ -3008,6 +3009,35 @@ mod tests {
                 );
             }
             assert_eq!(dropped.load(std::sync::atomic::Ordering::SeqCst), 2);
+        }
+    }
+
+    /// A session listening on an endpoint that states a QoS band and class opens, as upstream
+    /// reads both into the link's QoS state on every build, whatever the protocol
+    /// (`io/zenoh-transport/src/unicast/establishment/ext/qos.rs` @
+    /// `let metadata = endpoint.metadata();`). Turned red by a library whose engine does not
+    /// carry an endpoint's QoS metadata, which refuses the endpoint as one its links cannot honour.
+    #[cfg(feature = "peer")]
+    #[test]
+    fn a_session_listening_on_an_endpoint_that_states_a_qos_band_opens() {
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}?prio=1-5;rel=1\"]",
+            wz_host_test_support::free_port()
+        );
+        // SAFETY: the session is a local of this function's, used on this thread and dropped by
+        // move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint),
+            ]);
+            assert_eq!(
+                code, Z_OK,
+                "an endpoint's QoS band is one this library honours"
+            );
+            z_session_drop(
+                (&mut peer as *mut z_owned_session_t).cast::<crate::abi::z_moved_session_t>(),
+            );
         }
     }
 

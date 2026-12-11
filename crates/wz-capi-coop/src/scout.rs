@@ -4,12 +4,13 @@
 //! Active multicast scouting on the host's own sockets, with no executor.
 //!
 //! A scouting window needs no session: one Scout is asked of the group, the Hellos that answer are
-//! collected for a budget, and the window ends. The rules of it, and the one loop that pumps it,
-//! are the session's (`wz_session_core::scouting_host::window`: what a Scout says, which datagrams
-//! are answers and which are named and dropped, when it is over) and the sockets are the host's
-//! (`wz_runtime_posix::scouting`: an ask socket pinned to each interface that can carry multicast,
-//! and under the `scout-group-socket` policy the group socket, over either host's sockets). What
-//! this module adds is the host the loop reads: the sockets it opens and the clock, on the calling
+//! collected for a budget, and the window ends. The rules of it are the session's
+//! (`wz_session_core::scouting_host::window`: what a Scout says, which datagrams are answers and
+//! which are named and dropped, when it is over), the one stepped scout that drives it is the
+//! engine's (`crate::scout_port`, which a session's lookup steps too), and the sockets are the
+//! host's (`wz_runtime_posix::scouting`: an ask socket pinned to each interface that can carry
+//! multicast, and under the `scout-group-socket` policy the group socket, over either host's
+//! sockets). What this module adds is the sockets the scout opens and the clock, on the calling
 //! thread, which is what a C program that calls `z_scout` expects, and what zenoh-pico's own scout
 //! does. It needs no `std`: a host library built without it scouts as the one with it does.
 
@@ -32,21 +33,27 @@ use wz_session_core::scouting_host::hello_list::HelloList;
 use wz_session_core::scouting_host::hello_table::{HelloTable, TableHello};
 #[cfg(feature = "scout-survey")]
 use wz_session_core::scouting_host::window::HelloRecord;
-use wz_session_core::scouting_host::window::{ScoutIo, ScoutWindow};
+#[cfg(any(feature = "scout-survey", all(test, feature = "std", unix)))]
+use wz_session_core::scouting_host::window::ScoutIo;
+#[cfg(feature = "scout-survey")]
+use wz_session_core::scouting_host::window::ScoutWindow;
 #[cfg(feature = "scout-survey")]
 use wz_session_core::scouting_host::{SCOUT_INITIAL_PERIOD_MS, SCOUT_MAX_PERIOD_MS};
 
+pub use crate::scout_port::AskSockets;
 pub use wz_session_core::scouting_host::{
     parse_multicast_locator, ScoutParams, ScoutedHello, MULTICAST_LOCATOR_DEFAULT,
     SCOUTING_TIMEOUT_DEFAULT_MS, SCOUTING_WHAT_DEFAULT,
 };
 
-/// A window's members and the clock it is timed by, as its loop reads them.
+/// A window's members and the clock it is timed by, as a survey's loop reads them.
+#[cfg(any(feature = "scout-survey", all(test, feature = "std", unix)))]
 struct HostIo<'c, S: ReadableAmong, C> {
     members: ScoutMembers<S>,
     clock: &'c C,
 }
 
+#[cfg(any(feature = "scout-survey", all(test, feature = "std", unix)))]
 impl<S: ReadableAmong, C: ClockSource> ScoutIo for HostIo<'_, S, C> {
     fn send(&mut self, scout: &[u8]) -> bool {
         self.members.send(scout)
@@ -98,14 +105,18 @@ impl<S: ReadableAmong, C: ClockSource> SurveyIo for HostIo<'_, S, C> {
 ///
 /// `ask.zid` is the asker the Scout names, `None` for none; a configured zid that is not one is
 /// the ABI's to refuse before it scouts. The Scout leaves as `sockets` states.
-pub fn run_scout<S: MulticastSocket + ReadableAmong, C: ClockSource>(
+pub fn run_scout<S, C: ClockSource>(
     clock: &C,
     ask: ScoutAsk,
     sockets: AskSockets<'_>,
     table: &mut HelloTable,
     buffer: &mut [u8],
     on_hello: impl FnMut(TableHello<'_>),
-) -> usize {
+) -> usize
+where
+    S: MulticastSocket + ReadableAmong + Send + 'static,
+    S::Entry: Send,
+{
     scout_window::<S, C>(clock, ask, sockets, table, buffer);
     table.deliver_in_upstream_order(on_hello)
 }
@@ -114,30 +125,23 @@ pub fn run_scout<S: MulticastSocket + ReadableAmong, C: ClockSource>(
 /// which it clears, each datagram read into `buffer`, to the end of its budget, as zenoh-pico's
 /// scout runs `_z_scout_inner` (`vendor/zenoh-pico/src/session/scout.c` @
 /// `_z_hello_slist_t *_z_scout_inner(const z_what_t what, _z_id_t zid, const _z_string_t *locator, const uint32_t timeout,`).
-/// The Scout leaves by the sockets `members_by` opens for `sockets`.
-pub fn scout_window<S: MulticastSocket + ReadableAmong, C: ClockSource>(
+/// The Scout leaves by the sockets `members_by` opens for `sockets`, held on this call's frame and
+/// read by the one stepped scout (`crate::scout_port`), which a session's lookup steps too.
+pub fn scout_window<S, C: ClockSource>(
     clock: &C,
     ask: ScoutAsk,
     sockets: AskSockets<'_>,
     table: &mut HelloTable,
     buffer: &mut [u8],
-) {
+) where
+    S: MulticastSocket + ReadableAmong + Send + 'static,
+    S::Entry: Send,
+{
     table.clear();
-    let members = members_by::<S>(&ask, &sockets);
-    let params = ScoutParams {
-        what: ask.what,
-        zid: ask.zid,
-        // The caller's whole budget IS the window: upstream hands its `timeout` straight to its
-        // scout's `while elapsed < timeout`.
-        timeout_ms: ask.budget_ms,
-        exit_on_first: false,
-    };
     // The table reads each Hello's chain, and the window each datagram it does not take, as the
     // session's policies ask.
     table.read_chains_by(ask.chains, ask.chain_rules);
-    let mut window = ScoutWindow::new(params);
-    window.read_verdicts(ask.rx_verdicts);
-    window.run(&mut HostIo { members, clock }, table, buffer);
+    crate::scout_port::scout_once::<LookMembers<S>>(clock, &ask, &sockets, table, buffer);
 }
 
 /// The sockets a scout of `ask` asks by, each set as `sockets` states, and one that will not
@@ -257,22 +261,6 @@ pub fn survey_until<S: MulticastSocket + ReadableAmong, C: ClockSource>(
 /// to stop: what the end of a session waits for its autoconnect at most.
 #[cfg(feature = "scout-survey")]
 pub const STOP_LOOK_MS: u32 = 100;
-
-/// What a scout's ask sockets are opened with beyond its ask, as zenoh's scout reads them from
-/// its config (`zenoh/src/api/scouting.rs` @ `Runtime::bind_ucast_port(iface, multicast_ttl).ok()`)
-/// and zenoh-pico's from its locator's `#iface=`.
-#[derive(Clone, Copy, Debug)]
-pub struct AskSockets<'a> {
-    /// The interfaces the Scout leaves by, each an address or an interface's name,
-    /// comma-separated: zenoh's `scouting/multicast/interface`, or the one zenoh-pico's `#iface=`
-    /// names; `None` for upstream's `auto`, every interface that is up and can carry multicast.
-    pub interface: Option<&'a str>,
-    /// `scouting/multicast/ttl`: the Scout's hop limit, `None` for the system's.
-    pub ttl: Option<u32>,
-    /// Whether the Scout is looped back to this host's own sockets: the session's
-    /// `multicast-loopback` policy.
-    pub loopback: MulticastLoopback,
-}
 
 /// The addresses `text` (`scouting/multicast/interface`) names, each comma-separated item an
 /// address of either family or an interface's name, as zenoh reads the key
@@ -487,21 +475,18 @@ pub const DATAGRAM_BYTES: usize = u16::MAX as usize;
 
 #[cfg(feature = "scout-autoconnect")]
 pub mod autoconnect;
-/// The host's sockets a dial walk's lookup asks by (`crate::look_up`): the ask sockets of a
-/// window's, opened as a window opens them (`members_by`), each set as the look's sockets are
-/// stated; read with nothing allocated, so a look after the open takes no memory but the place it
-/// lies in.
-#[cfg(feature = "lookup-walk")]
+/// The host's sockets a scout asks by (`crate::scout_port`), a window's and a dial walk's lookup's:
+/// the ask sockets opened by `members_by`, each set as `sockets` states; read with nothing
+/// allocated, so a look after the open takes no memory but the place it lies in.
 pub struct LookMembers<S: MulticastSocket + ReadableAmong>(ScoutMembers<S>);
 
-#[cfg(feature = "lookup-walk")]
-impl<S> crate::look_up::LookupSockets for LookMembers<S>
+impl<S> crate::scout_port::LookupSockets for LookMembers<S>
 where
     S: MulticastSocket + ReadableAmong + Send + 'static,
     S::Entry: Send,
 {
-    fn open(ask: &crate::look_up::LookAsk) -> Option<Self> {
-        let members = look_members::<S>(ask);
+    fn open(ask: &ScoutAsk, sockets: &AskSockets<'_>) -> Option<Self> {
+        let members = members_by::<S>(ask, sockets);
         (!members.is_empty()).then_some(Self(members))
     }
 
@@ -516,6 +501,10 @@ where
     fn gone(&self) -> bool {
         self.0.is_empty()
     }
+
+    fn wait(&mut self, ms: u32) {
+        self.0.wait(c_int::try_from(ms).unwrap_or(c_int::MAX));
+    }
 }
 
 /// The calls of the host's lookup sockets, which a host ABI's sessions that look their node up
@@ -523,19 +512,6 @@ where
 #[cfg(feature = "lookup-walk")]
 pub static HOST_LOOKUP: crate::look_up::LookupPort =
     crate::look_up::LookupPort::of::<LookMembers<wz_runtime_posix::host::UdpSocket>>();
-
-/// The sockets of [`LookMembers`] for `ask`, opened as a window's are.
-#[cfg(feature = "lookup-walk")]
-fn look_members<S: MulticastSocket + ReadableAmong>(
-    ask: &crate::look_up::LookAsk,
-) -> ScoutMembers<S> {
-    let sockets = AskSockets {
-        interface: ask.sockets.interface.as_deref(),
-        ttl: ask.sockets.ttl,
-        loopback: ask.sockets.loopback,
-    };
-    members_by::<S>(&ask.scout, &sockets)
-}
 
 /// The sockets the Scouts of a survey of `scouting` leave by under `policy`: the interfaces and
 /// the hop limit the plan states, and the session's `multicast-loopback` policy.

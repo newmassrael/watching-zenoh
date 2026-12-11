@@ -180,9 +180,17 @@ const _: () = {
     assert!(offset_of!(zext_declaration_t, data) == 20 && size_of::<zext_declaration_t>() == 32);
 };
 
+/// When `zext_open` opens the session's links (`ZEXT_OPEN_START_*`).
+pub type zext_open_start_t = u32;
+/// With the open, as `z_open` does.
+pub const ZEXT_OPEN_START_NOW: zext_open_start_t = 0;
+/// At `zext_session_start`: the open makes the session and declares into it, and opens no link
+/// and starts no read task.
+pub const ZEXT_OPEN_START_LATER: zext_open_start_t = 1;
+
 /// What `zext_open` adds to `z_open`: the declarations, an array of `count` elements, declared
-/// into the session before any of its links is opened. Sized by the program (`crate::sized_in`);
-/// all zero is no declaration.
+/// into the session before any of its links is opened, and when the links open. Sized by the
+/// program (`crate::sized_in`); all zero is no declaration and `z_open`'s one step.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct zext_open_options_t {
@@ -192,6 +200,35 @@ pub struct zext_open_options_t {
     pub declarations: *mut zext_declaration_t,
     /// How many elements `declarations` holds.
     pub count: usize,
+    /// `ZEXT_OPEN_START_*`.
+    pub start: zext_open_start_t,
+    /// Zero.
+    pub reserved_start: u32,
+}
+
+// The header's layout: the two members after the three words, with no padding on either width.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    assert!(offset_of!(zext_open_options_t, start) == size_of::<[usize; 3]>());
+    #[cfg(target_pointer_width = "64")]
+    assert!(size_of::<zext_open_options_t>() == 32);
+    #[cfg(target_pointer_width = "32")]
+    assert!(size_of::<zext_open_options_t>() == 20);
+};
+
+impl zext_open_options_t {
+    /// Whether the options ask for the links at `zext_session_start`: `None` for a `start` no
+    /// `ZEXT_OPEN_START_*` names or a reserved byte set.
+    fn starts_later(&self) -> Option<bool> {
+        if self.reserved_start != 0 {
+            return None;
+        }
+        match self.start {
+            ZEXT_OPEN_START_NOW => Some(false),
+            ZEXT_OPEN_START_LATER => Some(true),
+            _ => None,
+        }
+    }
 }
 
 /// What a step of `zext_close` that fails does (`ZEXT_CLOSE_*`).
@@ -243,6 +280,8 @@ impl zext_open_options_t {
         struct_size: core::mem::size_of::<Self>(),
         declarations: core::ptr::null_mut(),
         count: 0,
+        start: ZEXT_OPEN_START_NOW,
+        reserved_start: 0,
     };
 }
 
@@ -286,9 +325,10 @@ impl CloseWay {
     }
 }
 
-// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are no declaration.
+// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are no declaration and the open
+// of `z_open`. The base is the struct before `start`, which a program compiled before it sized.
 unsafe impl crate::sized_in::SizedIn for zext_open_options_t {
-    const BASE: usize = core::mem::size_of::<Self>();
+    const BASE: usize = core::mem::offset_of!(Self, start);
 }
 
 // SAFETY: as above; all-zero members past the base are `z_close`'s behaviour. The base is the
@@ -688,7 +728,14 @@ pub unsafe extern "C" fn zext_open(
             }
         }
     };
-    if ext.count == 0 {
+    let Some(later) = ext.starts_later() else {
+        if !session.is_null() {
+            z_internal_session_null(session);
+        }
+        consume_config(config);
+        return Z_EINVAL;
+    };
+    if ext.count == 0 && !later {
         return z_open(session, config, options);
     }
     crate::ffi::guarded(|| {
@@ -713,7 +760,7 @@ pub unsafe extern "C" fn zext_open(
             consume_config(config);
             return Z_ERR_NULL;
         }
-        open_judged(session, config, options, &elements)
+        open_judged(session, config, options, &elements, later)
     })
 }
 
@@ -728,14 +775,16 @@ unsafe fn open_judged(
     config: *mut z_moved_config_t,
     options: *const z_open_options_t,
     elements: &Elements,
+    later: bool,
 ) -> ZResult {
-    let request = match requested(session, config, options) {
+    let mut request = match requested(session, config, options) {
         Ok(request) => request,
         Err(code) => {
             elements.forgo(0);
             return code;
         }
     };
+    request.start_later = later;
     let mut declaring = Declaring {
         elements,
         handed: 0,
@@ -838,6 +887,19 @@ pub unsafe extern "C" fn zext_close(
         }
         first
     })
+}
+
+/// Start a session `zext_open` left prepared (`ZEXT_OPEN_START_LATER`): its links opened as
+/// `z_open` would have opened them, each link's first telling of the session's declarations
+/// carrying every one declared before, then the read task its open's options asked for.
+/// `crate::session::start_prepared` says what each answer is.
+///
+/// # Safety
+/// `session` is null or a loaned session of this library.
+#[no_mangle]
+pub unsafe extern "C" fn zext_session_start(session: *const z_loaned_session_t) -> ZResult {
+    // SAFETY: the caller's.
+    crate::ffi::guarded(|| unsafe { crate::session::start_prepared(session) })
 }
 
 #[cfg(test)]
@@ -944,6 +1006,47 @@ mod tests {
             ..zext_close_options_t::DEFAULT
         };
         zext_close(session, core::ptr::null(), &ext)
+    }
+
+    /// The start member names when the links open, a program sized before it is read with the
+    /// open's one step, and a value no `ZEXT_OPEN_START_*` names or a reserved byte set is refused
+    /// with `Z_EINVAL` before a session is made, the config consumed. Turned red by an unknown
+    /// value read as a start, or a base that takes in the new members.
+    #[test]
+    fn a_start_is_named_by_its_member_and_an_unknown_one_is_refused() {
+        use crate::sized_in::SizedIn;
+        let with = |start, reserved_start| zext_open_options_t {
+            start,
+            reserved_start,
+            ..zext_open_options_t::DEFAULT
+        };
+        assert_eq!(with(ZEXT_OPEN_START_NOW, 0).starts_later(), Some(false));
+        assert_eq!(with(ZEXT_OPEN_START_LATER, 0).starts_later(), Some(true));
+        assert_eq!(with(2, 0).starts_later(), None);
+        assert_eq!(with(ZEXT_OPEN_START_LATER, 1).starts_later(), None);
+        assert_eq!(
+            zext_open_options_t::BASE,
+            3 * core::mem::size_of::<usize>(),
+            "a program sized before the start member states none"
+        );
+        // SAFETY: every pointer is to a live value of this frame.
+        unsafe {
+            let mut config: z_owned_config_t = core::mem::zeroed();
+            assert_eq!(crate::config::z_config_default(&mut config), Z_OK);
+            let mut session: z_owned_session_t = core::mem::zeroed();
+            assert_eq!(
+                zext_open(
+                    &mut session,
+                    crate::config::z_config_move(&mut config),
+                    core::ptr::null(),
+                    &with(2, 0),
+                ),
+                Z_EINVAL
+            );
+            assert!(!crate::config::z_internal_config_check(&config), "consumed");
+            assert!(!crate::session::z_internal_session_check(&session));
+            assert_eq!(zext_session_start(core::ptr::null()), Z_ERR_NULL);
+        }
     }
 
     /// The struct a program compiles is the one the library reads: its size on each width.

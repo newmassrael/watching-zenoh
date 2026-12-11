@@ -8527,6 +8527,540 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5210": {
+      "decision_summary": "Hold a congested fan-out as one counted encoding with the credit.",
+      "changes_bullets": [
+        "test(runtime-tokio): Count a fan-out held by full destination queues.",
+        "test(runtime-tokio): Hold the congested fan-out to a cycle's totals.",
+        "test(runtime-tokio): Record what a congested fan-out costs today.",
+        "docs(design): Hold a congested fan-out's bytes, not a copy each.",
+        "refactor(router): Hold a congested fan-out as one counted encoding.",
+        "test(runtime-tokio): Record the congested fan-out held as bytes.",
+        "docs(design): Record what holding a fan-out as bytes measured.",
+        "refactor(router): Read a held fan-out's payload only when held.",
+        "refactor(router): Keep a fan-out's counted copy with its bytes.",
+        "refactor(router): Keep a held fan-out's copy with the credit.",
+        "docs(design): Record the hot path's count after the held copy moved.",
+        "docs(design): Name the layout a fan-out cell needs to read the router."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5211": {
+      "decision_summary": "Interop legs hold their batches past the handshake and wait for a probe's child with a bound.",
+      "changes_bullets": [
+        "test(wz-integration-tests): Wait for a guard probe's child with a bound.",
+        "test(wz-integration-tests): Hold pico legs' batches past the handshake.",
+        "test(integration): Read the tokio leg's sample id as its own half's.",
+        "test(wz-integration-tests): Hold zenohd legs' batches past the handshake.",
+        "test(wz-integration-tests): Read a restart after zenohd's abandon.",
+        "test(wz-integration-tests): Read a restart after an abandon in the lib.",
+        "docs(wz-integration-tests): Root the relay's second upstream citation."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5212": {
+      "decision_summary": "Four small zext doors, the REQUEST's id, and an entity's set of links naming a peer by its zid.",
+      "changes_bullets": [
+        "docs(design): State four small zext doors a surface check asked for.",
+        "feat(capi-pico): Tell a named locality from any other value.",
+        "feat(capi-pico): Read the registered clock's time with no session.",
+        "feat(capi-pico): Read an encoding back as the text it was made from.",
+        "feat(capi-pico): Read the id of the REQUEST a query came in.",
+        "fix(capi-pico): Adapt the doors of this branch to main.",
+        "docs(design): Name a peer by its zid in an entity's set of links.",
+        "feat(capi-pico): Give a node a slot of links by its zid."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5213": {
+      "decision_summary": "Claim a frame's bytes with its link's room and ask a link for a Push through one body.",
+      "changes_bullets": [
+        "docs(size): Put S3-1c and S3-2 on the sizes lane's branch.",
+        "refactor(session-core): Ask a link for a Push through one body.",
+        "refactor(session-core): Claim a frame's bytes with its link's room.",
+        "fix(session-core): Bound a whole frame's own buffer by its message.",
+        "test(session-core): Read a chain cut by a budget spent within it.",
+        "refactor(session-core): Count an open frame's messages in its place.",
+        "docs(size): Record what S3-1c and S3-2 measured on two images."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5214": {
+      "decision_summary": "State the bounds of the serial frame algorithms' input and loops.",
+      "changes_bullets": [
+        "feat(sce): Bound the serial frame algorithms' input and loops.",
+        "fix(sce): Leave the crc32 test vector on its own line."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5215": {
+      "decision_summary": "Record the SCE request SR14 in the size documents.",
+      "changes_bullets": [
+        "docs(size): Record SCE request SR14, the proven read's call."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5216": {
+      "decision_summary": "Refuse a link whose end no reader holds whole.",
+      "changes_bullets": [
+        "fix(links): Refuse a link whose end no reader holds whole."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5217": {
+      "decision_summary": "Generate four rules the session core asks: the held-back sample, the instance value admission, the publication cache store and the locator hint's end.",
+      "changes_bullets": [
+        "feat(session-core): Place a held-back live sample by a generated rule.",
+        "feat(app-frame): Admit an instance's last value by a generated rule.",
+        "refactor(session-core): State the instance value admission once.",
+        "refactor(session-core): Store a cached publication by one generated rule.",
+        "feat(session-core): End a locator hint by a generated rule.",
+        "build(codegen): Generate the four rules the session core now asks.",
+        "build(c11): Record what the four new rules cost on the target."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5218": {
+      "decision_summary": "Take the D5 size step: the client and the api image both shrink (nostd -1,466 B, api -4,311 B on the base it was measured at).",
+      "changes_bullets": [
+        "docs(size): Put D5-left on its branch.",
+        "feat(session-core): Fold each limit nothing after the build states.",
+        "test(session-core): Read the tables' zero as the build's bounds.",
+        "refactor(session-core): Hold a kind's bound as its gap from the build's.",
+        "refactor(session-core): Keep the key arena's block-making one body."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5219": {
+      "decision_summary": "Repair the reds of the tools and of the session core's import, and judge a ported gate's kept script before it lands.",
+      "changes_bullets": [
+        "fix(ap-demo): Keep the max-links tests below the flag sites.",
+        "fix(capi-pico): State the build's region bytes without a panic.",
+        "fix(layers): Drop the host-interop peer row no edge needs.",
+        "fix(fact-owner): Register StaticBlocks and the paid interface fact.",
+        "fix(limit-read): Name the five new reads of a build constant.",
+        "test(test-sets): Read run_layer's reading as it is written now.",
+        "fix(wz-verify): Record the retired scripts' memory hold lines.",
+        "fix(freshness-lint): Read the resolver that names demo features.",
+        "fix(toolchain): Follow rust 1.100's names outside the pin file.",
+        "fix(pinned-library): Build the example with rust 1.100.",
+        "fix(script-census): Drop land.sh's row, now that a module runs it.",
+        "fix(oracle-provenance): Judge a root a keyed fixture makes."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing. The tip is re-picked onto main without its merges; the split of the tool memory module lands with the tool lane."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5220": {
+      "decision_summary": "Read and write a message by one table of places, and describe a large transfer as a transfer protocol apart from segment profiles.",
+      "changes_bullets": [
+        "feat(frame): Read and write a message by one table of places.",
+        "docs(census): Place the message layout's files.",
+        "feat(frame): Describe a large transfer as a transfer protocol.",
+        "refactor(frame): Join placed parts apart from segment profiles."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5221": {
+      "decision_summary": "A test reads a sink of the library's log for heap after the open.",
+      "changes_bullets": [
+        "test(capi-pico): Read a sink of the library's log for heap after open."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5222": {
+      "decision_summary": "A round trip's median is read below the microsecond its samples are printed in, and the engine swap cells hold the new reading.",
+      "changes_bullets": [
+        "test(host-bench): Read a round trip's median below a microsecond."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5223": {
+      "decision_summary": "A session's handle goes where its place keeps it: the client image is unchanged and the api image shrinks by 89 bytes.",
+      "changes_bullets": [
+        "refactor(capi-pico): Let a session's handle go where its place keeps it."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5224": {
+      "decision_summary": "Fold the D3-left rows into the rows their last cells are written by.",
+      "changes_bullets": [
+        "docs(size): Fold D3-left into the rows its last cells are written by."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5225": {
+      "decision_summary": "A node loads the plugins its own section names from libraries; the tokio storage host's plugin side ends.",
+      "changes_bullets": [
+        "feat(zenoh): load the plugins a node's section names from libraries.",
+        "test(plugins): run the plugin legs on the cooperative storage host.",
+        "docs(tokio-exit): record the plugins manager on the zenoh node.",
+        "docs(census): place the zenoh plugins manager in the logic census.",
+        "test(zenoh): read a refused open with expect_err.",
+        "build(plugins): Name the loader's unstable features at its users."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5226": {
+      "decision_summary": "Compile and hold the resolution lane's forms on each runtime.",
+      "changes_bullets": [
+        "test(links): Hold a TCP link's batch to its connection's MTU rule.",
+        "fix(links): Bound a TCP link's batch by its connection's MTU rule.",
+        "test(links): Hold a tokio TCP link to naming its connection.",
+        "fix(links): Bound a tokio TCP link's batch in its session alone.",
+        "test(links): Hold lwIP and Zephyr streams to naming their connection.",
+        "fix(links): Name an lwIP or Zephyr stream's TCP connection.",
+        "test(capi): Hold the cooperative library to an endpoint's QoS band.",
+        "fix(capi): Carry an endpoint's QoS band in the cooperative library."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5227": {
+      "decision_summary": "A session of datagram links keeps no Request, so a sink leaves a Request in its datagram.",
+      "changes_bullets": [
+        "docs(design): Keep no Request in a session of datagram links.",
+        "feat(session-core): Let a sink leave a Request in its datagram.",
+        "refactor(capi-coop): Lay the kept Requests out for stream sessions only.",
+        "test(capi-coop): Read the arena by the links its session may open.",
+        "test(session-core): Run the left Request in a leg of its own.",
+        "docs(size): State the image of arm W and its first rows derived.",
+        "test(capi-coop): Open one face over the static block a test holds."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5228": {
+      "decision_summary": "A declaration line states a described transfer, a key table and the channel a key travels on.",
+      "changes_bullets": [
+        "feat(frame): Read and write a message by one table of places.",
+        "docs(census): Place the message layout's files.",
+        "feat(frame): Describe a large transfer as a transfer protocol.",
+        "refactor(frame): Join placed parts apart from segment profiles.",
+        "feat(capture): Declare a described transfer and its channels."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The declared transfer is not joined yet; the ledger of open transfers lands next."
+      ]
+    },
+    "Round 5229": {
+      "decision_summary": "A session in the router role owes a face nothing the router itself tells it, so a liveliness subscription no longer leaves its faces waiting for room.",
+      "changes_bullets": [
+        "fix(capi-coop): Owe a face nothing the router tells it."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing. The named router role test failed on main and passes here."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5230": {
+      "decision_summary": "Land the session task doors and the link activation statement.",
+      "changes_bullets": [
+        "docs(design): State four small zext doors a surface check asked for.",
+        "feat(capi-pico): Tell a named locality from any other value.",
+        "feat(capi-pico): Read the registered clock's time with no session.",
+        "feat(capi-pico): Read an encoding back as the text it was made from.",
+        "feat(capi-pico): Read the id of the REQUEST a query came in.",
+        "fix(capi-pico): Adapt the doors of this branch to main.",
+        "docs(design): Name a peer by its zid in an entity's set of links.",
+        "feat(capi-pico): Give a node a slot of links by its zid.",
+        "feat(policy): Declare link-activation and test each value.",
+        "feat(open): Hold a session's links to its read task's first run.",
+        "docs(design): Describe link-activation and the TLS memory pair.",
+        "feat(open): Start a prepared session in a second step."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5231": {
+      "decision_summary": "Build the record walk of a form with no Request codec.",
+      "changes_bullets": [
+        "docs(design): Keep no Request in a session of datagram links.",
+        "feat(session-core): Let a sink leave a Request in its datagram.",
+        "refactor(capi-coop): Lay the kept Requests out for stream sessions only.",
+        "test(capi-coop): Read the arena by the links its session may open.",
+        "test(session-core): Run the left Request in a leg of its own.",
+        "docs(size): State the image of arm W and its first rows derived.",
+        "test(capi-coop): Open one face over the static block a test holds.",
+        "fix(session-core): Build the record walk of no Request codec."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5232": {
+      "decision_summary": "Run z_scout's window on the lookup's stepped scout, and read who owns and steps each part of a face's life; nostd is unchanged and the api image is 815 bytes smaller on the base it was measured at.",
+      "changes_bullets": [
+        "refactor(runtime-coop): Keep the read's wait in a module of its own.",
+        "fix(size): Count a session's set of links as unicast work.",
+        "docs(census): Place the read's wait module in the S5 faces row.",
+        "feat(size): Say which runtime code an area's wz functions inline.",
+        "feat(size): Mark a line's inlined runtime code in --lines.",
+        "feat(size): Restate the area rows when a boundary moves.",
+        "feat(size): Count each work in the area pico counts it in.",
+        "feat(size): Restate the area rows on the moved boundary.",
+        "refactor(faces): Keep the ports in rows of the session's storage.",
+        "refactor(faces): Name the ports' storage beside the face records.",
+        "refactor(faces): Keep each port at its row of one table.",
+        "refactor(size): Make each read-turn piece in one body."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5233": {
+      "decision_summary": "The host model checker orders threads only by the lock word they share, every remaining row of runtime-coop is a search test, and a face left as its place is let go closes on one of the two threads on every memory order.",
+      "changes_bullets": [
+        "feat(host-sync): Scope the model checker's threads.",
+        "feat(session-core): Hold a session's cells in modelled atomics.",
+        "test(runtime-coop): Search the threads of the engine's tests.",
+        "feat(host-sync): Order the model's locks by their own words.",
+        "fix(runtime-coop): Fence a change left to a held face's place.",
+        "feat(host-sync): Count a stale read as a preemption.",
+        "test(session-core): Make a racing call's count a step of the search.",
+        "docs: Name the model's two atomics files in the logic census.",
+        "docs: Say what order the model checker gives a lock."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5234": {
+      "decision_summary": "Under Zenoh's rule a group member stays as its JOIN admitted it: the same JOIN again only says it is heard, a JOIN with other terms is refused and counted, and another node's JOIN from the same address takes the old member's place.",
+      "changes_bullets": [
+        "refactor(session-core): Judge a head with no chain in line.",
+        "fix(session-core): Keep a zenoh group member as its JOIN admitted it.",
+        "fix(session-core): Let another node take a group member's address."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5235": {
+      "decision_summary": "A group member's declarations are recorded once, under the tag of its row, and its departure or its link's loss retracts them by that tag; nostd is unchanged and the api image is 2,206 bytes smaller on the base it was measured at.",
+      "changes_bullets": [
+        "docs(d2-multicast): Start MP11 and correct the steps left.",
+        "refactor(group): Keep a member's declarations in the session's rows.",
+        "docs(group): Cite the member rows that retract a departed member."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5236": {
+      "decision_summary": "A tree's analyses hold what they share once and run within a memory budget of 3 GB, a plan's key no longer reads the whole environment, and the DLL pin is judged by this clone's own receipts.",
+      "changes_bullets": [
+        "refactor(tool-memory): Measure budgets in a module of its own.",
+        "refactor(tool-memory): Drop an import the gate no longer reads.",
+        "feat(tools): Judge the DLL lanes by this clone's own receipts.",
+        "feat(tools): Say the memory a traced derivation holds as it says it.",
+        "fix(oracles): Do not copy the zenoh source into each checkout.",
+        "feat(tools): Trace a tool's forks too, and do not hold a traced run.",
+        "fix(tools): Do not read a cgroup's file cache as memory held.",
+        "fix(tools): Hold what the analyses of a tree share once.",
+        "fix(dll-lanes): Record what a fork of the derivation asks.",
+        "fix(tools): Bound a tree's analyses to the memory they measure at.",
+        "fix(tools): Read the environment by name in a held tool.",
+        "fix(lane-digest): Key no program by what bounds its run."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "lane_digest --check stays red on C2 reading the whole deploy folder; the plan lane's tip repairs it."
+      ]
     }
   },
   "inventory_entries": {
@@ -10174,7 +10708,7 @@
       "status": "reserved",
       "section_ref": "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-22-plugin",
       "source": "zenoh 1.5.0 49c8a53 (P4 scoping R311xu)",
-      "reason": "FOUNDATIONAL (already realized differently): declare_static_plugin (zenoh plugins/zenoh-plugin-trait/src/manager.rs:131) IS compile-time plugin selection; wz realizes the SAME static registration at the BUILD-SYSTEM layer -- cargo [features] + cfg(feature=X) audited by audit-catalog-status.sh ARE the static-registration mechanism -- instead of a runtime declare_static_plugin() call. Structural, no own cfg toggle. class=foundational"
+      "reason": "FOUNDATIONAL (already realized differently): declare_static_plugin (zenoh `plugins/zenoh-plugin-trait/src/manager.rs` @ `pub fn declare_static_plugin<`) IS compile-time plugin selection; wz realizes the SAME static registration at the BUILD-SYSTEM layer -- cargo [features] + cfg(feature=X) audited by audit-catalog-status.sh ARE the static-registration mechanism -- instead of a runtime declare_static_plugin() call. Structural, no own cfg toggle. class=foundational"
     },
     "preset-ap-client": {
       "status": "active",
@@ -10617,7 +11151,7 @@
       "status": "deprecated",
       "section_ref": "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session",
       "source": "OQ-Q14 resumable session",
-      "reason": "PHANTOM: zenoh PHANTOM (direct-read, zenoh 49c8a53): grep `resum*` = 0 hits across commons/io/zenoh -- no resumption cookie/token/session-id continuity. zenoh reconnect = a fresh InitSyn/InitAck/OpenSyn/OpenAck handshake; the only continuity is zid-keyed transport reuse (io/zenoh-transport/src/unicast/manager.rs:710) + transport_multilink + lease-based link-swap, NOT resumption. pico = auto-reconnect via a fresh _z_open + app-layer declaration-cache replay (session.c:222-269), also not transport resumption. wz ALREADY has this faithful behavior (R267+ reconnect + replay_declarations). The prior 'OQ-Q14 resumable session' source is a MISLABEL -- log Q14 is an unrelated SCE algorithm/bounded-collection question. Nothing to mirror -> do NOT build (R311xz); re-openable beyond-zenoh superset candidate, NOT structurally impossible."
+      "reason": "PHANTOM: zenoh PHANTOM (direct-read, zenoh 49c8a53): grep `resum*` = 0 hits across commons/io/zenoh -- no resumption cookie/token/session-id continuity. zenoh reconnect = a fresh InitSyn/InitAck/OpenSyn/OpenAck handshake; the only continuity is zid-keyed transport reuse (`io/zenoh-transport/src/unicast/manager.rs` @ `self.init_existing_transport_unicast(`) + transport_multilink + lease-based link-swap, NOT resumption. pico = auto-reconnect via a fresh _z_open + app-layer declaration-cache replay (session.c:222-269), also not transport resumption. wz ALREADY has this faithful behavior (R267+ reconnect + replay_declarations). The prior 'OQ-Q14 resumable session' source is a MISLABEL -- log Q14 is an unrelated SCE algorithm/bounded-collection question. Nothing to mirror -> do NOT build (R311xz); re-openable beyond-zenoh superset candidate, NOT structurally impossible."
     },
     "session-stateless-accept": {
       "status": "reserved",
@@ -10857,7 +11391,7 @@
       "status": "active",
       "section_ref": "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport",
       "source": "zenoh src/net/protocol/lowlatency",
-      "reason": "COMPLETE: F=small no-fragmentation path; P=zenoh lowlatency mode; C=alternative to transport-fragmentation. R311y305 vs zenoh unicast/lowlatency/ + codec/transport/mod.rs:47: a REAL lean data path, not just negotiation. Z_EXT_LOWLATENCY 0x5 UNIT (extlowlatency.rs), negotiate &= merge (session_actions.rs:2125 = zenoh ext/lowlatency.rs:78), QoS-exclusivity guard :2166 (= zenoh io/zenoh-transport/src/unicast/manager.rs:264). Lean TX (:2734-2751): under is_lowlatency emits bare NetworkMessage bytes, NO Frame(sn)/frag/batch wrapper (= zenoh TransportBodyLowLatencyRef::Network). Lean RX (drive.rs:125-164): decodes a bare NetworkMessage, no half-window gate. No residual. Behavioural lane C1ad is LOCAL-ONLY (off-default) -- proof-axis gap, not an implementation residual. R311y372 CORRECTION: the \"No residual\" above was verified at the lean-BODY/codec level and MISSED the streamed LINK-LAYER length prefix -- wz's stream_link framing emitted the universal 2-byte u16 prefix always, but zenoh's lowlatency streamed link uses a 4-byte LE u32 prefix for post-Established data (io/zenoh-transport/src/unicast/lowlatency/link.rs), so a real zenohd negotiated lowlatency then REJECTED wz's lean Put (\"Batch len is invalid. Received 8192020\") and closed the link; wz<->wz lowlatency_e2e missed it (both sides shared u16). FIXED (a per-link is_lowlatency Arc<AtomicBool> flipped at Established switching send_blocking + poll_framed to the 4-byte prefix). transport-lowlatency is now PROVEN cross-impl wz->zenohd (wz_lowlatency_zenohd_interop, Layer Z, hosted-CI-run) -- the initiator proof-axis gap is closed; a zenohd->wz-acceptor cross-impl witness remains open (accept path is same-impl-covered by lowlatency_e2e)."
+      "reason": "COMPLETE: F=small no-fragmentation path; P=zenoh lowlatency mode; C=alternative to transport-fragmentation. R311y305 vs zenoh unicast/lowlatency/ + codec/transport/mod.rs:47: a REAL lean data path, not just negotiation. Z_EXT_LOWLATENCY 0x5 UNIT (extlowlatency.rs), negotiate &= merge (session_actions.rs:2125 = zenoh ext/lowlatency.rs:78), QoS-exclusivity guard :2166 (= zenoh `io/zenoh-transport/src/unicast/manager.rs` @ `if self.is_qos && self.is_lowlatency {`). Lean TX (:2734-2751): under is_lowlatency emits bare NetworkMessage bytes, NO Frame(sn)/frag/batch wrapper (= zenoh TransportBodyLowLatencyRef::Network). Lean RX (drive.rs:125-164): decodes a bare NetworkMessage, no half-window gate. No residual. Behavioural lane C1ad is LOCAL-ONLY (off-default) -- proof-axis gap, not an implementation residual. R311y372 CORRECTION: the \"No residual\" above was verified at the lean-BODY/codec level and MISSED the streamed LINK-LAYER length prefix -- wz's stream_link framing emitted the universal 2-byte u16 prefix always, but zenoh's lowlatency streamed link uses a 4-byte LE u32 prefix for post-Established data (io/zenoh-transport/src/unicast/lowlatency/link.rs), so a real zenohd negotiated lowlatency then REJECTED wz's lean Put (\"Batch len is invalid. Received 8192020\") and closed the link; wz<->wz lowlatency_e2e missed it (both sides shared u16). FIXED (a per-link is_lowlatency Arc<AtomicBool> flipped at Established switching send_blocking + poll_framed to the 4-byte prefix). transport-lowlatency is now PROVEN cross-impl wz->zenohd (wz_lowlatency_zenohd_interop, Layer Z, hosted-CI-run) -- the initiator proof-axis gap is closed; a zenohd->wz-acceptor cross-impl witness remains open (accept path is same-impl-covered by lowlatency_e2e)."
     },
     "transport-multicast": {
       "status": "active",
@@ -10875,7 +11409,7 @@
       "status": "active",
       "section_ref": "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session",
       "source": "zenoh Z_EXT_QOS (transport) + frame/fragment ext_qos",
-      "reason": "COMPLETE: RE-GRADED by R2939, because the one residual the last correction below left open -- the multicast per-priority pipeline, \"where wz's multicast TX is one unbounded channel of network messages\" -- is BUILT, and the two older OPEN clauses were re-measured rather than inherited. THE PIPELINE, as upstream's multicast link builds it on the same per-priority transmission pipeline as a unicast one (`io/zenoh-transport/src/multicast/link.rs` @ `let tpc = TransmissionPipelineConf {`): room is asked before each SN is minted and a fragment chain asks again per fragment against one deadline (R2928); a transmit task of the group's own writes per-priority bounded lanes shaped by the group's `TxQueueConf`, a congestion drop is counted as dropped and not sent, and the JOIN advertises the conduits as WRITTEN so a JOIN passing queued data cannot make a receiver drop it as stale (R2935); producers -- an application's publish, the router's group sink, the reply sink -- push on their own thread through `MulticastTxProducer`, under one lock per conduit, so a blocking publish waits for room within `wait_before_close`, a droppable one within `wait_before_drop`, and a band waiting for room holds no other band, as upstream's producer pushes into the pipeline and waits there (`io/zenoh-transport/src/multicast/tx.rs` @ `fn schedule_on_link(&self, msg: NetworkMessageRef) -> ZResult<bool> {`) under one priority's stage (`io/zenoh-transport/src/common/pipeline.rs` @ `pub(crate) fn push_network_message(`), with a push dropped while no link is attached (R2937); and a router's group face takes the operator's `transport/link/tx/queue`, the same block the node's unicast sessions take, as upstream keeps one queue configuration in its transport manager (`io/zenoh-transport/src/manager.rs` @ `pub queue_size: [usize; Priority::NUM],`) (R2938). Witnesses: `a_blocking_push_waits_on_its_own_thread_before_it_is_dropped` and `a_band_waiting_for_room_does_not_hold_another` (each reds under its control: a producer that does not wait for room; every band locking one conduit), `a_stalled_group_link_drops_what_finds_no_room_and_spends_no_sn`, `a_join_passing_queued_data_advertises_what_was_written`, `a_router_group_face_takes_the_operators_transmission_queue`. THE OLDER OPEN CLAUSES, judged: (1) \"real-UDP 2-node mcast-qos e2e (unit/dispatch only so far)\" is stale -- `qos_group_publish_qos_reaches_subscriber` (a QoS group delivers a `publish_qos` over real sockets) and `qos_publisher_refused_by_non_qos_subscriber` (a non-QoS member refuses a QoS peer's JOIN) run in Layer M's qos arm, and the pipeline's congestion behaviour is pinned by the deterministic witnesses above, where a real socket would decide nothing deterministically; (2) \"`Session::publish_qos` has no production caller\" is still true but is not a gap in this atom: a prioritized publish over a multicast session has one path, the base `publish` with `PublishOptions::with_priority`, and what no production code reaches is a multicast PEER session at all -- nothing outside tests constructs one and no config turns a multicast `listen` endpoint into a data-plane multicast session -- which is open-debt item 833, the multicast transport's product wiring, not QoS. The PARTIAL reason this replaces, verbatim: PARTIAL: F=the wz build of the per-priority QoS transport (the implementation vehicle for the session-extqos capability). P=a COMPILE-TIME cargo feature (opt-in, in no preset) that statically sizes the per-(priority,reliability) SN conduits -- FrameTxConduits=[AtomicTxSn; Priority::NUM] (TX) + RxConduits=[RxSn; Priority::NUM] (RX); the array shape must be compile-time because the MCU no-alloc profile cannot size a heap array by the runtime is_qos flag -- plus the Frame/Fragment ext_qos wire (id 0x1 z64, header 0x31, priority-only low-3-bits, written on EVERY fragment, chained ahead of FRAGMENT_FIRST on frag0), the RX ext_qos projection + per-priority admit gate, the per-(priority,reliability) reassembly chain key, and the !is_qos-&&-non-DEFAULT drop (F5). is_qos is the RUNTIME per-session negotiation WITHIN a transport-qos build (unit ext_qos on Init, lowlatency-exclusive at set_qos_offer). A DEFAULT-priority / non-qos frame is byte-identical to the pre-QoS wire. R311y215 built the wire + conduits + reassembly + genuine tests (rx_conduits_gate_independently_per_priority, frame/fragment ext_qos round-trip, priority-keyed chains); run-ci Layer C1bb gates it. C=alloc-required (transport-qos=[alloc,codec-frame,session-unicast]), so it is a host/AP knob, never an MCU no-alloc knob. R311y216 landed the AP unicast WzConfig->set_qos_offer negotiation, LinkPriorityRange + select_link(reliability,priority), and FramePayload.priority app-observability. QoSLink z64 priority-range wire semantics = S4 (wz<->zenohd). multicast QoS conduits = BUILT R311y227-y229 + ACTIVATED R311y232 (per-priority MulticastTxConduits + MulticastRxConduits [multicast twins of FrameTxConduits/RxConduits] + hand-rolled JOIN QoS-SN ext [0x51 ZBUF, byte-faithful to pico _Z_MSG_EXT_ID_JOIN_QOS + zenoh ZExtZBufHeader] + multicast frame ext_qos + group-agreed refuse + router egress/ingress band; all cfg(transport-qos)+is_qos-runtime-gated, inert byte-identical when off; pico multicast is ALWAYS non-qos [_is_qos=false] so this is a zenoh-full superset). ACTIVATION (y232): the is_qos offer is config-sourced at the transport SPAWN seam -- spawn_router_mcast_egress/ingress gain a `qos` param -> MulticastParams.is_qos, driven by the demo `--multicast-qos` flag. This is the wz analogue of zenoh transport.multicast.qos.enabled (QoSMulticastConf default FALSE, defaults.rs:236), a knob DISTINCT from unicast transport.unicast.qos.enabled (QoSUnicastConf default TRUE); zenoh's multicast manager reads config.multicast.is_qos on its own (multicast/establishment.rs:54, multicast/manager.rs:40), so the wz multicast offer does NOT reuse the unicast WzConfig.qos (a direct-read CORRECTION of the earlier ACTIVATION sketch's premise; no dead WzConfig.multicast_qos field -- the router demo path takes no WzConfig). The direct multicast-Session send seam gained a priority: TransportState::send_network_message_qos twin (base delegates DEFAULT) + Session::publish_qos stamps the app band onto the MulticastTxItem, closing the WHOLE-SESSION finding that the multicast arm hard-coded Priority::DEFAULT. run-ci Layer C1bc RUNs the wire clamp proof (multicast_tx::qos_emit_tests, which C1bb cfg's out by omitting codec-push) + the witness on the ON/OFF arms + demo-flag clippy. 3-agent IMPL + WHOLE-SESSION reviewed. OPEN: real-UDP 2-node mcast-qos e2e (unit/dispatch only so far); Session::publish_qos has no production caller yet (reachable public API + witness-tested -- the demo --multicast-qos activates the router-EGRESS band path, band-threaded since y227). status active/is_qos runtime flag -- no new cargo feature, Layer A3 active<=>cfg-site unaffected. RESIDUALS vs zenoh 1.5.0: the WIRE layer is bit-exact, but the entire scheduling layer is absent. wz writes synchronously on the calling thread (session_actions.rs:1363-1438), so there are NO per-priority TX queues and therefore no temporal priority at all -- a Background message enqueued first leaves before a RealTime one; zenoh keeps an independent StageIn/StageOut per priority and drains them in ascending order, which IS strict-priority scheduling (common/pipeline.rs:666-765, 809-819, 899-914). Also absent: per-priority queue-depth configuration (zenoh-config/src/lib.rs:663-680, io/zenoh-transport/src/manager.rs:319-327), per-priority congestion drop-vs-block with wait-before-drop (pipeline.rs:783-796, 821-851), and the fragment Drop ext 0x3 (`commons/zenoh-protocol/src/transport/fragment.rs` @ `pub type Drop = zextunit!(0x3, false);`). Minor divergence: on a non-QoS session wz drops a non-DEFAULT-priority frame (drive.rs:403-409) where zenoh treats it as link-fatal (unicast/universal/rx.rs:86-95). CORRECTION (R311y440): the multicast-QoS clause claiming a zenoh-full superset is UNSUPPORTED. It holds against pico but not against zenoh, whose multicast link also receives a per-priority pipeline (multicast/link.rs:310-312) that wz multicast lacks.\n\nSCHEDULING HALF, FIRST INCREMENT (R311y835): the \"no temporal priority at all\" clause above is now PARTLY paid. `BatchTx` holds one `BatchStage` per `Priority` conduit (`[BatchStage; Priority::NUM]` under transport-qos, `[BatchStage; 1]` without -- zenoh's own `stage_in.len() > 1` branch as a type, pipeline.rs:813-819) and `flush_open_batch` drains them ASCENDING BY BAND, which is zenoh's strict-priority pull (`self.stage_out.iter_mut().enumerate()`, first non-empty wins, pipeline.rs:899-914 at 1.5.0/49c8a53). MEASURED both ways: a window staging Background-then-RealTime put [\"Background\",\"RealTime\"] on the wire before and [\"RealTime\",\"Background\"] after. The flush-on-priority-change stand-in is gone, so an interleave no longer splits the lower conduit's frame either. Gated by Layer C1bb (`batch_tx_tests::`, guard 9). zenoh-pico has no counterpart (one `_wbuf`/`_batch_state` per transport, tx.c:132), so this is zenoh parity and a pico superset. RESIDUAL, SHARPENED: (1) the ordering is temporal ONLY INSIDE a batch window -- wz still writes synchronously on the calling thread, so with transport-batching off or the window closed there is no queue to overtake in, where zenoh's pipeline is always on because its tx task is the only writer; (2) per-priority queue DEPTH is still absent and has no meaning until a conduit can hold more than one frame; (3) per-priority congestion DROP-vs-BLOCK with wait-before-drop (pipeline.rs:813-826, the is_droppable/set_congested/Deadline triad) is still absent -- MEASURED at y835: every `CongestionControl` occurrence in this tree encodes, decodes or reports the value and NONE branches on it. (2) and (3) both wait on the same async TX-task decision as (1). Unchanged: the fragment Drop ext 0x3, and the non-QoS non-DEFAULT-frame drop-vs-link-fatal divergence. PIN RE-DECLARED (R2477): this atom's grade was re-measured against the tree's pin, zenoh 1.10.0, and all three sharpened residuals STAND. The grade stays PARTIAL and nothing on the wz side moved. Named individually, because a marker covers the claims it names: (1) UPSTREAM'S PIPELINE IS STILL ALWAYS-ON BECAUSE ITS TX TASK IS THE ONLY WRITER -- `io/zenoh-transport/src/common/pipeline.rs` @ `pub(crate) struct TransmissionPipelineProducer {` is one half of a producer/consumer split, so a caller pushes and a separate consumer pulls and writes, where wz still writes synchronously on the calling thread and therefore has no queue to overtake in once a batch window is closed; (2) PER-PRIORITY QUEUE DEPTH still has no wz meaning for the same reason, since a conduit that cannot hold more than one frame has no depth to report; (3) THE DROP-VS-BLOCK TRIAD IS STILL THERE AND STILL ABSENT HERE -- the same file @ `fn set_congested(&self, priority: Priority, status: bool) {` and @ `if msg.is_droppable() && self.status.is_congested(priority) {`, which is upstream's wait-before-drop decision per priority. ⚠ THE LINE RANGE THIS RESIDUAL CITED HAS MOVED and the needles above replace it: the clause named `pipeline.rs:813-826` for the triad, and at the pin those symbols sit lower in the file. The substance did not move; only the coordinates did, which is the failure mode this workspace's citation rule exists for. AND THE WZ-SIDE MEASUREMENT WAS RE-RUN RATHER THAN INHERITED: the y835 finding that every `CongestionControl` occurrence in this tree encodes, decodes or reports the value and NONE branches on it still holds -- a sweep for a match, an if or a comparison on that type returns nothing outside tests. So (2) and (3) still wait on the same async TX-task decision as (1), exactly as this reason says, and that decision is a design choice this round did not take.\n\nCORRECTION (R2923) -- THE SCHEDULING AND CONGESTION HALF IS BUILT ON THE AP PROFILE (R2919-R2923), so \"the entire scheduling layer is absent\" and the sharpened residuals (1) and (3) above no longer hold there, and (2) holds only for its configuration. (1) Every AP link writer now drains one FIFO lane per priority in strict ascending order (R2919), so temporal priority no longer needs a batch window, and each priority conduit has its own TX lock (R2920). (2) Each lane is bounded at upstream's default queue size, two batches of 65535 bytes, counted in bytes because wz hands its writer frames where upstream coalesces messages into batches (R2921). (3) The drop-vs-block triad now branches on `CongestionControl`, read off each message's OWN ext_qos: before a frame's sequence number is minted the session asks its conduit's link for room; a droppable message (best effort, or `Drop`) waits `wait_before_drop` (1 ms) and is dropped with no sequence number spent; a blocking one waits `wait_before_close` (5 s) and then closes the session as UNRESPONSIVE through the statechart's `tx.congestion.exhaust` transition, which the drive loop raises because the sender is not the loop (`io/zenoh-transport/src/unicast/universal/tx.rs` @ `if !pushed && !msg.is_droppable() {`). Each lane carries upstream's congested mark, so while it stands a droppable message is dropped without waiting, and the writer returning a frame lowers it (`io/zenoh-transport/src/common/pipeline.rs` @ `if msg.is_droppable() && self.status.is_congested(priority) {`). A congestion drop counts as `n_dropped` and not as `n_msgs` (`commons/zenoh-stats/src/stats.rs` @ `(Tx, ReasonLabel::Congestion) => {`). The y835 measurement, re-run at R2477, that no `CongestionControl` occurrence branches on the value is therefore FALSE from R2923. Found while measuring: the reconnect swap seam forwarded only a frame's bytes, so from R2919 a reconnecting session's frames reached its link at the default priority and its link could never congest; it now forwards the priority, the room and the MTU. STILL OPEN: the queue size and both waits are constants, not the `transport/link/tx/queue/size/*` and `transport/link/tx/queue/congestion_control/{drop,block}/*` configuration keys; a fragment chain asks for room once, before its first fragment, where upstream waits per fragment under `max_wait_before_drop_fragments` (`io/zenoh-transport/src/common/pipeline.rs` @ `fn on_next_fragment(&mut self) {`) and ends a droppable chain it gives up on with the fragment Drop extension 0x3, which wz does not emit; the MCU profiles write synchronously and have no queue to congest; and the multicast per-priority pipeline and the non-QoS non-DEFAULT-frame divergence are unchanged.\n\nCORRECTION (R2924-R2925) -- THE CONFIGURATION CLAUSE OF R2923'S \"STILL OPEN\" IS PAID, AND TWO DIVERGENCES IT DID NOT NAME ARE CLOSED. The eight `transport/link/tx/queue/size/*` keys and the two waits `transport/link/tx/queue/congestion_control/drop/wait_before_drop` and `.../block/wait_before_close` are honoured: read into `SessionInitParams::tx_queue`, each size refused outside upstream's `1..=16` at its own key, and applied by the session -- its senders spend the configured waits, and its links' writer queues take the configured sizes when the session reaches Established, because upstream builds a link's pipeline when the link joins an established transport and wz's writer exists before the handshake. Closed on the way: (a) a non-QoS session now has ONE queue sized by the DEFAULT priority's entry, which its keepalives and close share with its data, as upstream's non-QoS transport does (`io/zenoh-transport/src/common/pipeline.rs` @ `let size_iter = if priority.len() == 1 {`), where from R2919 a non-QoS keepalive at `Priority::Control` overtook queued data; (b) a queue's batches are the link's negotiated batch MTU, as upstream's are the link's `batch.mtu` (`io/zenoh-transport/src/unicast/universal/link.rs` @ `mtu: link.config.batch.mtu,`), where R2921 counted them at a fixed 65535 bytes, so a node configured with a small `batch_size` buffered many times what upstream does. STILL OPEN: `transport/link/tx/queue/congestion_control/drop/max_wait_before_drop_fragments` stays beyond wz, because wz asks for room once per fragment chain and has no per-fragment deadline for it to bound; the fragment chain's per-fragment waits and its Drop extension 0x3; the MCU profiles have no queue to congest; and the multicast per-priority pipeline and the non-QoS non-DEFAULT-frame divergence are unchanged.\n\nCORRECTION (R2926) -- THE FRAGMENT CLAUSE OF THE \"STILL OPEN\" ABOVE IS PAID. A fragment chain now asks its conduit's link for room before EACH fragment, against the message's ONE deadline, as upstream's chain waits for a batch per fragment: a droppable message starts at `wait_before_drop` and every fragment on the wire extends it by an increment that doubles, all extensions together capped by `max_wait_before_drop_fragments`; a blocking message's chain shares a single `wait_before_close` (`io/zenoh-transport/src/common/pipeline.rs` @ `fn advance(&mut self, instant: &mut Instant) {`). The session holds the deadline as microseconds left, spent by what each ask reports it waited, because the link's queue does the waiting and the session has no clock that fine. A chain that finds no room part-way is abandoned as upstream abandons it: the fragments already out are followed by a stop fragment carrying the Drop extension 0x3 on the next sequence number, outside the queue's bound (`io/zenoh-transport/src/common/pipeline.rs` @ `// Otherwise, an ephemeral batch is created to send the stop fragment`), and the message is a congestion drop that also closes the session when it may not be dropped. So the Drop extension 0x3 residual named since the atom's first grading is BUILT, and `transport/link/tx/queue/congestion_control/drop/max_wait_before_drop_fragments` is honoured; every `transport/link/tx/queue/*` key that configures size or congestion now is. STILL OPEN: the MCU profiles write synchronously and have no queue to congest; the multicast per-priority pipeline; and the non-QoS non-DEFAULT-frame drop-vs-link-fatal divergence.\n\nCORRECTION (R2927) -- THE NON-QOS NON-DEFAULT-FRAME DIVERGENCE IS CLOSED. A Frame or Fragment at a non-DEFAULT priority over a session that negotiated no QoS is now link-fatal, as upstream's is: its rx task refuses the frame (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `} else if priority == Priority::DEFAULT {`) and the transport deletes the link, closing it with no Close message and deleting the transport when it was the last link. wz takes the session's `link.lost` path for it (`LostCause::UnknownPriority`): Closed, the link released, no Close sent. Two things were wrong before, not one: wz DROPPED such a frame and kept the link, and it checked only in `transport-qos` builds, so a build without the feature admitted a prioritized frame onto its one conduit. The priority is decoded in every build, and every build now checks. ALSO CORRECTED: the \"MCU profiles have no queue to congest\" clause R2923 and R2926 carried as open is NOT a residual of this atom. `wz-runtime-coop` does forward `transport-qos`, but as a compile proof that the per-priority conduit arrays cross-compile no-alloc; the MCU profiles' parity target is zenoh-pico, whose unicast transport holds ONE TX buffer and writes synchronously with no per-priority queue (the `tx.c:132` observation this reason already records), so a synchronous MCU link driver that answers every ask for room at once is pico's behaviour, not a gap. The queue, its sizes and its congestion decision are zenoh-full parity on the AP profile, where they are built. STILL OPEN: the multicast per-priority pipeline (upstream's multicast link is built on the same per-priority transmission pipeline, where wz's multicast TX is one unbounded channel of network messages), which is also what the older real-UDP two-node multicast-QoS e2e clause waits on."
+      "reason": "COMPLETE: RE-GRADED by R2939, because the one residual the last correction below left open -- the multicast per-priority pipeline, \"where wz's multicast TX is one unbounded channel of network messages\" -- is BUILT, and the two older OPEN clauses were re-measured rather than inherited. THE PIPELINE, as upstream's multicast link builds it on the same per-priority transmission pipeline as a unicast one (`io/zenoh-transport/src/multicast/link.rs` @ `let tpc = TransmissionPipelineConf {`): room is asked before each SN is minted and a fragment chain asks again per fragment against one deadline (R2928); a transmit task of the group's own writes per-priority bounded lanes shaped by the group's `TxQueueConf`, a congestion drop is counted as dropped and not sent, and the JOIN advertises the conduits as WRITTEN so a JOIN passing queued data cannot make a receiver drop it as stale (R2935); producers -- an application's publish, the router's group sink, the reply sink -- push on their own thread through `MulticastTxProducer`, under one lock per conduit, so a blocking publish waits for room within `wait_before_close`, a droppable one within `wait_before_drop`, and a band waiting for room holds no other band, as upstream's producer pushes into the pipeline and waits there (`io/zenoh-transport/src/multicast/tx.rs` @ `fn schedule_on_link(&self, msg: NetworkMessageRef) -> ZResult<bool> {`) under one priority's stage (`io/zenoh-transport/src/common/pipeline.rs` @ `pub(crate) fn push_network_message(`), with a push dropped while no link is attached (R2937); and a router's group face takes the operator's `transport/link/tx/queue`, the same block the node's unicast sessions take, as upstream keeps one queue configuration in its transport manager (`io/zenoh-transport/src/manager.rs` @ `pub queue_size: [usize; Priority::NUM],`) (R2938). Witnesses: `a_blocking_push_waits_on_its_own_thread_before_it_is_dropped` and `a_band_waiting_for_room_does_not_hold_another` (each reds under its control: a producer that does not wait for room; every band locking one conduit), `a_stalled_group_link_drops_what_finds_no_room_and_spends_no_sn`, `a_join_passing_queued_data_advertises_what_was_written`, `a_router_group_face_takes_the_operators_transmission_queue`. THE OLDER OPEN CLAUSES, judged: (1) \"real-UDP 2-node mcast-qos e2e (unit/dispatch only so far)\" is stale -- `qos_group_publish_qos_reaches_subscriber` (a QoS group delivers a `publish_qos` over real sockets) and `qos_publisher_refused_by_non_qos_subscriber` (a non-QoS member refuses a QoS peer's JOIN) run in Layer M's qos arm, and the pipeline's congestion behaviour is pinned by the deterministic witnesses above, where a real socket would decide nothing deterministically; (2) \"`Session::publish_qos` has no production caller\" is still true but is not a gap in this atom: a prioritized publish over a multicast session has one path, the base `publish` with `PublishOptions::with_priority`, and what no production code reaches is a multicast PEER session at all -- nothing outside tests constructs one and no config turns a multicast `listen` endpoint into a data-plane multicast session -- which is open-debt item 833, the multicast transport's product wiring, not QoS. The PARTIAL reason this replaces, verbatim: PARTIAL: F=the wz build of the per-priority QoS transport (the implementation vehicle for the session-extqos capability). P=a COMPILE-TIME cargo feature (opt-in, in no preset) that statically sizes the per-(priority,reliability) SN conduits -- FrameTxConduits=[AtomicTxSn; Priority::NUM] (TX) + RxConduits=[RxSn; Priority::NUM] (RX); the array shape must be compile-time because the MCU no-alloc profile cannot size a heap array by the runtime is_qos flag -- plus the Frame/Fragment ext_qos wire (id 0x1 z64, header 0x31, priority-only low-3-bits, written on EVERY fragment, chained ahead of FRAGMENT_FIRST on frag0), the RX ext_qos projection + per-priority admit gate, the per-(priority,reliability) reassembly chain key, and the !is_qos-&&-non-DEFAULT drop (F5). is_qos is the RUNTIME per-session negotiation WITHIN a transport-qos build (unit ext_qos on Init, lowlatency-exclusive at set_qos_offer). A DEFAULT-priority / non-qos frame is byte-identical to the pre-QoS wire. R311y215 built the wire + conduits + reassembly + genuine tests (rx_conduits_gate_independently_per_priority, frame/fragment ext_qos round-trip, priority-keyed chains); run-ci Layer C1bb gates it. C=alloc-required (transport-qos=[alloc,codec-frame,session-unicast]), so it is a host/AP knob, never an MCU no-alloc knob. R311y216 landed the AP unicast WzConfig->set_qos_offer negotiation, LinkPriorityRange + select_link(reliability,priority), and FramePayload.priority app-observability. QoSLink z64 priority-range wire semantics = S4 (wz<->zenohd). multicast QoS conduits = BUILT R311y227-y229 + ACTIVATED R311y232 (per-priority MulticastTxConduits + MulticastRxConduits [multicast twins of FrameTxConduits/RxConduits] + hand-rolled JOIN QoS-SN ext [0x51 ZBUF, byte-faithful to pico _Z_MSG_EXT_ID_JOIN_QOS + zenoh ZExtZBufHeader] + multicast frame ext_qos + group-agreed refuse + router egress/ingress band; all cfg(transport-qos)+is_qos-runtime-gated, inert byte-identical when off; pico multicast is ALWAYS non-qos [_is_qos=false] so this is a zenoh-full superset). ACTIVATION (y232): the is_qos offer is config-sourced at the transport SPAWN seam -- spawn_router_mcast_egress/ingress gain a `qos` param -> MulticastParams.is_qos, driven by the demo `--multicast-qos` flag. This is the wz analogue of zenoh transport.multicast.qos.enabled (QoSMulticastConf default FALSE, defaults.rs:236), a knob DISTINCT from unicast transport.unicast.qos.enabled (QoSUnicastConf default TRUE); zenoh's multicast manager reads config.multicast.is_qos on its own (multicast/establishment.rs:54, multicast/manager.rs:40), so the wz multicast offer does NOT reuse the unicast WzConfig.qos (a direct-read CORRECTION of the earlier ACTIVATION sketch's premise; no dead WzConfig.multicast_qos field -- the router demo path takes no WzConfig). The direct multicast-Session send seam gained a priority: TransportState::send_network_message_qos twin (base delegates DEFAULT) + Session::publish_qos stamps the app band onto the MulticastTxItem, closing the WHOLE-SESSION finding that the multicast arm hard-coded Priority::DEFAULT. run-ci Layer C1bc RUNs the wire clamp proof (multicast_tx::qos_emit_tests, which C1bb cfg's out by omitting codec-push) + the witness on the ON/OFF arms + demo-flag clippy. 3-agent IMPL + WHOLE-SESSION reviewed. OPEN: real-UDP 2-node mcast-qos e2e (unit/dispatch only so far); Session::publish_qos has no production caller yet (reachable public API + witness-tested -- the demo --multicast-qos activates the router-EGRESS band path, band-threaded since y227). status active/is_qos runtime flag -- no new cargo feature, Layer A3 active<=>cfg-site unaffected. RESIDUALS vs zenoh 1.5.0: the WIRE layer is bit-exact, but the entire scheduling layer is absent. wz writes synchronously on the calling thread (session_actions.rs:1363-1438), so there are NO per-priority TX queues and therefore no temporal priority at all -- a Background message enqueued first leaves before a RealTime one; zenoh keeps an independent StageIn/StageOut per priority and drains them in ascending order, which IS strict-priority scheduling (common/pipeline.rs:666-765, 809-819, 899-914). Also absent: per-priority queue-depth configuration (zenoh-config/src/lib.rs:663-680, `io/zenoh-transport/src/manager.rs` @ `pub fn queue_size(mut self, queue_size: QueueSizeConf) -> Self {`), per-priority congestion drop-vs-block with wait-before-drop (pipeline.rs:783-796, 821-851), and the fragment Drop ext 0x3 (`commons/zenoh-protocol/src/transport/fragment.rs` @ `pub type Drop = zextunit!(0x3, false);`). Minor divergence: on a non-QoS session wz drops a non-DEFAULT-priority frame (drive.rs:403-409) where zenoh treats it as link-fatal (unicast/universal/rx.rs:86-95). CORRECTION (R311y440): the multicast-QoS clause claiming a zenoh-full superset is UNSUPPORTED. It holds against pico but not against zenoh, whose multicast link also receives a per-priority pipeline (multicast/link.rs:310-312) that wz multicast lacks.\n\nSCHEDULING HALF, FIRST INCREMENT (R311y835): the \"no temporal priority at all\" clause above is now PARTLY paid. `BatchTx` holds one `BatchStage` per `Priority` conduit (`[BatchStage; Priority::NUM]` under transport-qos, `[BatchStage; 1]` without -- zenoh's own `stage_in.len() > 1` branch as a type, pipeline.rs:813-819) and `flush_open_batch` drains them ASCENDING BY BAND, which is zenoh's strict-priority pull (`self.stage_out.iter_mut().enumerate()`, first non-empty wins, pipeline.rs:899-914 at 1.5.0/49c8a53). MEASURED both ways: a window staging Background-then-RealTime put [\"Background\",\"RealTime\"] on the wire before and [\"RealTime\",\"Background\"] after. The flush-on-priority-change stand-in is gone, so an interleave no longer splits the lower conduit's frame either. Gated by Layer C1bb (`batch_tx_tests::`, guard 9). zenoh-pico has no counterpart (one `_wbuf`/`_batch_state` per transport, tx.c:132), so this is zenoh parity and a pico superset. RESIDUAL, SHARPENED: (1) the ordering is temporal ONLY INSIDE a batch window -- wz still writes synchronously on the calling thread, so with transport-batching off or the window closed there is no queue to overtake in, where zenoh's pipeline is always on because its tx task is the only writer; (2) per-priority queue DEPTH is still absent and has no meaning until a conduit can hold more than one frame; (3) per-priority congestion DROP-vs-BLOCK with wait-before-drop (pipeline.rs:813-826, the is_droppable/set_congested/Deadline triad) is still absent -- MEASURED at y835: every `CongestionControl` occurrence in this tree encodes, decodes or reports the value and NONE branches on it. (2) and (3) both wait on the same async TX-task decision as (1). Unchanged: the fragment Drop ext 0x3, and the non-QoS non-DEFAULT-frame drop-vs-link-fatal divergence. PIN RE-DECLARED (R2477): this atom's grade was re-measured against the tree's pin, zenoh 1.10.0, and all three sharpened residuals STAND. The grade stays PARTIAL and nothing on the wz side moved. Named individually, because a marker covers the claims it names: (1) UPSTREAM'S PIPELINE IS STILL ALWAYS-ON BECAUSE ITS TX TASK IS THE ONLY WRITER -- `io/zenoh-transport/src/common/pipeline.rs` @ `pub(crate) struct TransmissionPipelineProducer {` is one half of a producer/consumer split, so a caller pushes and a separate consumer pulls and writes, where wz still writes synchronously on the calling thread and therefore has no queue to overtake in once a batch window is closed; (2) PER-PRIORITY QUEUE DEPTH still has no wz meaning for the same reason, since a conduit that cannot hold more than one frame has no depth to report; (3) THE DROP-VS-BLOCK TRIAD IS STILL THERE AND STILL ABSENT HERE -- the same file @ `fn set_congested(&self, priority: Priority, status: bool) {` and @ `if msg.is_droppable() && self.status.is_congested(priority) {`, which is upstream's wait-before-drop decision per priority. ⚠ THE LINE RANGE THIS RESIDUAL CITED HAS MOVED and the needles above replace it: the clause named `pipeline.rs:813-826` for the triad, and at the pin those symbols sit lower in the file. The substance did not move; only the coordinates did, which is the failure mode this workspace's citation rule exists for. AND THE WZ-SIDE MEASUREMENT WAS RE-RUN RATHER THAN INHERITED: the y835 finding that every `CongestionControl` occurrence in this tree encodes, decodes or reports the value and NONE branches on it still holds -- a sweep for a match, an if or a comparison on that type returns nothing outside tests. So (2) and (3) still wait on the same async TX-task decision as (1), exactly as this reason says, and that decision is a design choice this round did not take.\n\nCORRECTION (R2923) -- THE SCHEDULING AND CONGESTION HALF IS BUILT ON THE AP PROFILE (R2919-R2923), so \"the entire scheduling layer is absent\" and the sharpened residuals (1) and (3) above no longer hold there, and (2) holds only for its configuration. (1) Every AP link writer now drains one FIFO lane per priority in strict ascending order (R2919), so temporal priority no longer needs a batch window, and each priority conduit has its own TX lock (R2920). (2) Each lane is bounded at upstream's default queue size, two batches of 65535 bytes, counted in bytes because wz hands its writer frames where upstream coalesces messages into batches (R2921). (3) The drop-vs-block triad now branches on `CongestionControl`, read off each message's OWN ext_qos: before a frame's sequence number is minted the session asks its conduit's link for room; a droppable message (best effort, or `Drop`) waits `wait_before_drop` (1 ms) and is dropped with no sequence number spent; a blocking one waits `wait_before_close` (5 s) and then closes the session as UNRESPONSIVE through the statechart's `tx.congestion.exhaust` transition, which the drive loop raises because the sender is not the loop (`io/zenoh-transport/src/unicast/universal/tx.rs` @ `if !pushed && !msg.is_droppable() {`). Each lane carries upstream's congested mark, so while it stands a droppable message is dropped without waiting, and the writer returning a frame lowers it (`io/zenoh-transport/src/common/pipeline.rs` @ `if msg.is_droppable() && self.status.is_congested(priority) {`). A congestion drop counts as `n_dropped` and not as `n_msgs` (`commons/zenoh-stats/src/stats.rs` @ `(Tx, ReasonLabel::Congestion) => {`). The y835 measurement, re-run at R2477, that no `CongestionControl` occurrence branches on the value is therefore FALSE from R2923. Found while measuring: the reconnect swap seam forwarded only a frame's bytes, so from R2919 a reconnecting session's frames reached its link at the default priority and its link could never congest; it now forwards the priority, the room and the MTU. STILL OPEN: the queue size and both waits are constants, not the `transport/link/tx/queue/size/*` and `transport/link/tx/queue/congestion_control/{drop,block}/*` configuration keys; a fragment chain asks for room once, before its first fragment, where upstream waits per fragment under `max_wait_before_drop_fragments` (`io/zenoh-transport/src/common/pipeline.rs` @ `fn on_next_fragment(&mut self) {`) and ends a droppable chain it gives up on with the fragment Drop extension 0x3, which wz does not emit; the MCU profiles write synchronously and have no queue to congest; and the multicast per-priority pipeline and the non-QoS non-DEFAULT-frame divergence are unchanged.\n\nCORRECTION (R2924-R2925) -- THE CONFIGURATION CLAUSE OF R2923'S \"STILL OPEN\" IS PAID, AND TWO DIVERGENCES IT DID NOT NAME ARE CLOSED. The eight `transport/link/tx/queue/size/*` keys and the two waits `transport/link/tx/queue/congestion_control/drop/wait_before_drop` and `.../block/wait_before_close` are honoured: read into `SessionInitParams::tx_queue`, each size refused outside upstream's `1..=16` at its own key, and applied by the session -- its senders spend the configured waits, and its links' writer queues take the configured sizes when the session reaches Established, because upstream builds a link's pipeline when the link joins an established transport and wz's writer exists before the handshake. Closed on the way: (a) a non-QoS session now has ONE queue sized by the DEFAULT priority's entry, which its keepalives and close share with its data, as upstream's non-QoS transport does (`io/zenoh-transport/src/common/pipeline.rs` @ `let size_iter = if priority.len() == 1 {`), where from R2919 a non-QoS keepalive at `Priority::Control` overtook queued data; (b) a queue's batches are the link's negotiated batch MTU, as upstream's are the link's `batch.mtu` (`io/zenoh-transport/src/unicast/universal/link.rs` @ `mtu: link.config.batch.mtu,`), where R2921 counted them at a fixed 65535 bytes, so a node configured with a small `batch_size` buffered many times what upstream does. STILL OPEN: `transport/link/tx/queue/congestion_control/drop/max_wait_before_drop_fragments` stays beyond wz, because wz asks for room once per fragment chain and has no per-fragment deadline for it to bound; the fragment chain's per-fragment waits and its Drop extension 0x3; the MCU profiles have no queue to congest; and the multicast per-priority pipeline and the non-QoS non-DEFAULT-frame divergence are unchanged.\n\nCORRECTION (R2926) -- THE FRAGMENT CLAUSE OF THE \"STILL OPEN\" ABOVE IS PAID. A fragment chain now asks its conduit's link for room before EACH fragment, against the message's ONE deadline, as upstream's chain waits for a batch per fragment: a droppable message starts at `wait_before_drop` and every fragment on the wire extends it by an increment that doubles, all extensions together capped by `max_wait_before_drop_fragments`; a blocking message's chain shares a single `wait_before_close` (`io/zenoh-transport/src/common/pipeline.rs` @ `fn advance(&mut self, instant: &mut Instant) {`). The session holds the deadline as microseconds left, spent by what each ask reports it waited, because the link's queue does the waiting and the session has no clock that fine. A chain that finds no room part-way is abandoned as upstream abandons it: the fragments already out are followed by a stop fragment carrying the Drop extension 0x3 on the next sequence number, outside the queue's bound (`io/zenoh-transport/src/common/pipeline.rs` @ `// Otherwise, an ephemeral batch is created to send the stop fragment`), and the message is a congestion drop that also closes the session when it may not be dropped. So the Drop extension 0x3 residual named since the atom's first grading is BUILT, and `transport/link/tx/queue/congestion_control/drop/max_wait_before_drop_fragments` is honoured; every `transport/link/tx/queue/*` key that configures size or congestion now is. STILL OPEN: the MCU profiles write synchronously and have no queue to congest; the multicast per-priority pipeline; and the non-QoS non-DEFAULT-frame drop-vs-link-fatal divergence.\n\nCORRECTION (R2927) -- THE NON-QOS NON-DEFAULT-FRAME DIVERGENCE IS CLOSED. A Frame or Fragment at a non-DEFAULT priority over a session that negotiated no QoS is now link-fatal, as upstream's is: its rx task refuses the frame (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `} else if priority == Priority::DEFAULT {`) and the transport deletes the link, closing it with no Close message and deleting the transport when it was the last link. wz takes the session's `link.lost` path for it (`LostCause::UnknownPriority`): Closed, the link released, no Close sent. Two things were wrong before, not one: wz DROPPED such a frame and kept the link, and it checked only in `transport-qos` builds, so a build without the feature admitted a prioritized frame onto its one conduit. The priority is decoded in every build, and every build now checks. ALSO CORRECTED: the \"MCU profiles have no queue to congest\" clause R2923 and R2926 carried as open is NOT a residual of this atom. `wz-runtime-coop` does forward `transport-qos`, but as a compile proof that the per-priority conduit arrays cross-compile no-alloc; the MCU profiles' parity target is zenoh-pico, whose unicast transport holds ONE TX buffer and writes synchronously with no per-priority queue (the `tx.c:132` observation this reason already records), so a synchronous MCU link driver that answers every ask for room at once is pico's behaviour, not a gap. The queue, its sizes and its congestion decision are zenoh-full parity on the AP profile, where they are built. STILL OPEN: the multicast per-priority pipeline (upstream's multicast link is built on the same per-priority transmission pipeline, where wz's multicast TX is one unbounded channel of network messages), which is also what the older real-UDP two-node multicast-QoS e2e clause waits on."
     },
     "transport-shm": {
       "status": "active",

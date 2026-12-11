@@ -111,6 +111,10 @@ tokio = { version = "1", features = ["net", "io-util", "rt-multi-thread", "macro
 # surface session FSM transitions + subscriber dispatch events.
 log = "0.4"
 env_logger = "0.11"
+# The zenoh crate records through `tracing`, as upstream's does; with `log`, a record no
+# `tracing` subscriber takes is a `log` record, which env_logger writes beside the demo's own
+# lines. The cooperative engine's runs are the demo's runs on that crate (`engine-coop`).
+tracing = { version = "0.1.41", features = ["log"], optional = true }
 
 # R311a4 — production default forwards wz facade's preset-ap-client
 # contract (Linux + tokio + 12 codec features + 7 declare + 6 query +
@@ -272,9 +276,6 @@ preset-ap-full = [
     # states — membership is a decision — cuts the same way for a half as for a
     # whole.
     "pubsub-delete",
-    # R311y492 — the `--plugin` CLI surface, now that `wz/preset-ap-full` claims
-    # the atom. Held back before that for the reason this list's rule states.
-    "plugin-dynamic-loading",
     # R311y497 — the `--storage-volume` CLI surface, the storage-side twin of the
     # key above. Its atom is the last one Layer A5 printed as OPEN, and without
     # this key the flag would exist as an INERT warning: the atom would be in the
@@ -409,6 +410,7 @@ switchboard = ["dep:wz-ap-demo-app", "wz/switchboard"]
 # flag there (`coop_demo::tokio_engine_refusal`), so the key would compile the cooperative engine
 # into the AP-full binary and leave it unreachable from argv.
 engine-coop = [
+    "dep:tracing",
     "wz/zenoh-engine-coop",
     "wz/zenoh-ext-advanced",
     "wz/zenoh-storage-host",
@@ -875,17 +877,13 @@ adminspace-config-hotreload = [
 # `storage-backend` (which reaches wz-runtime-tokio's cfg site `compiled_plugins`
 # checks). NOT in `default`; Layer E6e builds the demo with it for the plugins E2E.
 storage-backend = ["wz/storage-backend"]
-# R311y492 (§5.22 plugin-dynamic-loading) — opt-in DYNAMIC plugin host on the
-# `--storage-host` run-mode: `--plugin <path.so>` dlopens a real plugin, runs the
-# ABI gate, starts it, and reports it through the SAME admin `plugins/**` legs
-# that already carry the statically composed subsystems.
-#
-# The storage host rather than `--peer`, because that mode already owns the
-# plugins reply slice (`compiled_plugins_dyn`) and already has a foreign witness
-# reading it — so the atom's wire-visible difference (a real `.so` path where a
-# static subsystem carries `"__static_lib__"`) lands in a transcript pico already
-# decodes. NOT in `default`; the footprint baseline is unchanged.
-plugin-dynamic-loading = ["wz/plugin-dynamic-loading", "adminspace-config-hotreload"]
+# The node of the `--coop-engine --storage-host` run loads and starts each plugin of a library
+# its `--plugins` section names, as upstream's runtime does, and reports it through the admin
+# `plugins/**` legs beside the storage manager (`wz/plugin-dynamic-loading`, the zenoh crate's
+# plugins manager); `--cfg` writes the `plugins_loading` keys that say how one named without a
+# path is looked up. That run is `engine-coop`'s, so a build without it drops those keys. NOT in
+# `default`; the footprint baseline is unchanged.
+plugin-dynamic-loading = ["wz/plugin-dynamic-loading"]
 # R311y497 (§5.24 storage-mgr-dynamic-volume-loading) — opt-in DYNAMIC storage
 # VOLUME host on the `--storage-host` run-mode: `--storage-volume <path.so>`
 # (+ `--storage-volume-config <text>`) dlopens a real volume, runs the ABI gate,

@@ -9,7 +9,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::segment_chain::{
-    Carrier, Ended, Ending, KeyRef, Place, SegmentLedger, Unjoined, Verdict,
+    Carrier, Ended, Ending, KeyRef, Part, Place, SegmentLedger, StreamKey, Taken, Unjoined, Verdict,
 };
 use crate::segment_profile::{recognise, Misplaced, SegmentProfile};
 use crate::segment_profile_tests::{demo_piece, demo_profile};
@@ -141,7 +141,7 @@ fn a_new_transfer_number_ends_the_previous_one_and_says_how_far_it_got() {
         v.ended,
         [Ended {
             transfer: 1,
-            total: 12,
+            total: Some(12),
             received: 8,
             ending: Ending::Superseded
         }]
@@ -278,7 +278,7 @@ fn the_bound_on_held_bytes_ends_the_least_recently_fed_transfer() {
         v.ended,
         [Ended {
             transfer: 1,
-            total: 12,
+            total: Some(12),
             received: 4,
             ending: Ending::Evicted
         }]
@@ -313,7 +313,7 @@ fn a_final_ends_its_querys_replies_and_nothing_else() {
         ended,
         [Ended {
             transfer: 1,
-            total: 12,
+            total: Some(12),
             received: 4,
             ending: Ending::Closed
         }]
@@ -332,6 +332,105 @@ fn a_final_ends_its_querys_replies_and_nothing_else() {
     // A late piece of the closed query begins again.
     let y = feed_carried(&mut l, &p, asked, key(), (1, 1), 4..8);
     assert_eq!((y.place, y.ended.len()), (Some(Place::First), 0));
+}
+
+/// The stream of parts told apart by nothing but their transfer.
+fn told_stream(id: u64) -> StreamKey {
+    StreamKey {
+        list: 0,
+        from_low: Some(true),
+        key: key(),
+        carrier: Carrier::Push,
+        stream: alloc::vec![id],
+    }
+}
+
+/// Join `range` of [`MESSAGE`] as a part of the transfer `id`.
+fn join(
+    ledger: &mut SegmentLedger,
+    id: u64,
+    total: Option<u64>,
+    range: core::ops::Range<usize>,
+    last: bool,
+) -> Taken {
+    ledger.join(
+        told_stream(id),
+        &Part {
+            transfer: id,
+            total,
+            offset: range.start as u64,
+            last,
+            chunk: &MESSAGE[range],
+        },
+    )
+}
+
+/// A whole whose length only its last part tells is joined as it grows, in order or not, and
+/// holds no more than what arrived.
+#[test]
+fn a_whole_of_untold_length_ends_at_its_last_part() {
+    let mut l = SegmentLedger::new();
+    assert_eq!(join(&mut l, 1, None, 0..4, false).place, Some(Place::First));
+    assert_eq!(l.held(), 4);
+    let gap = join(&mut l, 1, None, 8..12, true);
+    assert_eq!(gap.place, Some(Place::Continuing));
+    assert_eq!(gap.missing, [(4, 8)]);
+    assert_eq!(l.held(), 12);
+    let filler = join(&mut l, 1, None, 4..8, false);
+    assert_eq!(filler.place, Some(Place::Closing));
+    assert_eq!(filler.joined.as_deref(), Some(MESSAGE));
+    assert_eq!(l.held(), 0);
+    let again = join(&mut l, 1, None, 8..12, true);
+    assert_eq!(again.place, Some(Place::AfterClosing));
+    assert!(again.overlap);
+    let alone = join(&mut l, 2, None, 0..12, true);
+    assert_eq!(alone.place, Some(Place::Whole));
+}
+
+/// A part that cannot be of the whole its transfer already knows joins nothing.
+#[test]
+fn a_part_that_disagrees_with_where_its_whole_ends_is_not_joined() {
+    for (told, total, range, last) in [
+        (Some(12), Some(11), 0..4, false),
+        (Some(12), None, 4..8, true),
+        (None, Some(6), 0..4, false),
+        (None, None, 2..6, true),
+    ] {
+        let mut l = SegmentLedger::new();
+        let _ = join(&mut l, 1, told, 4..8, false);
+        let refused = join(&mut l, 1, total, range.clone(), last);
+        assert_eq!(
+            refused.unjoined,
+            Some(Unjoined::TotalDisagrees),
+            "{told:?} {total:?} {range:?}"
+        );
+        assert_eq!(l.held(), told.unwrap_or(8) as usize);
+    }
+    let mut l = SegmentLedger::new();
+    let refused = join(&mut l, 1, Some(12), 0..4, true);
+    assert_eq!(refused.unjoined, Some(Unjoined::TotalDisagrees));
+    assert_eq!((l.streams(), l.held()), (0, 0));
+}
+
+/// Room for a growing transfer is made by ending another, never the one being fed.
+#[test]
+fn a_growing_transfer_ends_another_and_not_itself() {
+    let mut l = SegmentLedger::with_bound(8);
+    let _ = join(&mut l, 1, None, 0..4, false);
+    let _ = join(&mut l, 2, None, 0..4, false);
+    let grown = join(&mut l, 1, None, 4..8, false);
+    assert_eq!(
+        grown.ended,
+        [Ended {
+            transfer: 2,
+            total: None,
+            received: 4,
+            ending: Ending::Evicted
+        }]
+    );
+    let past = join(&mut l, 1, None, 8..12, true);
+    assert_eq!((past.place, past.ended.len()), (Some(Place::Closing), 0));
+    assert_eq!((l.evicted(), l.held()), (1, 0));
 }
 
 #[cfg(feature = "dissect")]

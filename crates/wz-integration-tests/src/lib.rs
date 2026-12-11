@@ -1443,34 +1443,36 @@ pub mod common {
     /// Where the zenoh-c oracle is read: its install prefix and its example corpus, each where the
     /// caller names it (`WZ_ZENOH_C_PREFIX`; `WZ_ZENOH_C_EXAMPLES`, else the examples of the
     /// source tree `WZ_ZENOH_C_REF`) and otherwise at the tree paths the `zenoh-c` fixture is
-    /// linked at. The flag says whether either is the fixture's, which is when it must be made.
+    /// linked at, the fixture made present first (`ensure_fixture`) when either is its.
     pub(crate) fn zenoh_c_locations(
         prefix: Option<PathBuf>,
         examples: Option<PathBuf>,
         source: Option<PathBuf>,
-    ) -> (PathBuf, PathBuf, bool) {
-        let fixture = prefix.is_none() || (examples.is_none() && source.is_none());
-        let prefix = prefix.unwrap_or_else(|| wz_codegen_build::artifact("target/zenoh-c"));
-        let examples = examples.unwrap_or_else(|| {
-            source
-                .unwrap_or_else(|| wz_codegen_build::artifact("target/zenoh-c-ref"))
-                .join("examples")
-        });
-        (prefix, examples, fixture)
+        ensure_fixture: impl FnOnce(&str),
+    ) -> (PathBuf, PathBuf) {
+        let examples = examples.or_else(|| source.map(|source| source.join("examples")));
+        if prefix.is_none() || examples.is_none() {
+            ensure_fixture(ZENOH_C_FIXTURE);
+        }
+        (
+            prefix.unwrap_or_else(|| wz_codegen_build::artifact("target/zenoh-c")),
+            examples.unwrap_or_else(|| {
+                wz_codegen_build::artifact("target/zenoh-c-ref").join("examples")
+            }),
+        )
     }
 
-    /// The zenoh-c oracle's prefix and examples, the fixture made present first when either is
-    /// its. A fixture that cannot be made fails the caller with the store's reason.
+    /// The zenoh-c oracle's prefix and examples. A fixture that cannot be made fails the caller
+    /// with the store's reason.
     fn zenoh_c_provided() -> (PathBuf, PathBuf) {
-        let (prefix, examples, fixture) = zenoh_c_locations(
+        zenoh_c_locations(
             named_location("WZ_ZENOH_C_PREFIX"),
             named_location("WZ_ZENOH_C_EXAMPLES"),
             named_location("WZ_ZENOH_C_REF"),
-        );
-        if fixture {
-            wz_codegen_build::ensure_fixture(ZENOH_C_FIXTURE);
-        }
-        (prefix, examples)
+            |fixture| {
+                wz_codegen_build::ensure_fixture(fixture);
+            },
+        )
     }
 
     /// The zenoh-c oracle's install prefix (`include/`, `lib/`), made present when it is the
@@ -4286,6 +4288,24 @@ pub mod common {
     /// pulls off the wire against a value derived independently of the relay,
     /// so a wrong constant surfaces as a mismatch rather than as an empty list.
     const T_MID_FRAME_LOCAL: u8 = 0x05;
+    /// `INIT` is `0x01` and `OPEN` is `0x02` — `wz_codecs::wire_const::T_MID_INIT` and
+    /// `T_MID_OPEN`, zenoh `id::INIT` and `id::OPEN`
+    /// (`commons/zenoh-protocol/src/transport/mod.rs`). Spelled locally for the reason the block
+    /// above gives. The handshake they open goes before a batch size is agreed, so what a leg
+    /// holds to the negotiated size is read past them ([`CountingRelay::session_batch_lengths`]).
+    const T_MID_INIT_LOCAL: u8 = 0x01;
+    const T_MID_OPEN_LOCAL: u8 = 0x02;
+
+    /// Whether a recorded batch, its two-byte length first, opens with an INIT or OPEN message.
+    fn opens_the_handshake(segment: &[u8]) -> bool {
+        segment.get(2).is_some_and(|header| {
+            matches!(
+                header & TRANSPORT_MID_MASK,
+                T_MID_INIT_LOCAL | T_MID_OPEN_LOCAL
+            )
+        })
+    }
+
     const FLAG_FRAGMENT_MORE: u8 = 0x40;
     const FLAG_FRAGMENT_RELIABLE: u8 = 0x20;
     const FLAG_EXT_CHAIN: u8 = 0x80;
@@ -4536,6 +4556,34 @@ pub mod common {
                 .expect("relay recording")
                 .iter()
                 .filter(|(wrote, _)| *wrote == side)
+                .map(|(_, segment)| segment.len() - 2)
+                .collect()
+        }
+
+        /// [`Self::batch_lengths`] past the handshake: the batches `side` wrote that do not open
+        /// with an INIT or OPEN message. The size a link negotiates binds the batches written once
+        /// the handshake agreed it; the Init and the Open go before, and their cookie can be wider
+        /// than a small batch (zenoh-pico writes its OpenSyn whole over a batch of 64), so a leg
+        /// that holds a sender to the negotiated size reads these.
+        ///
+        /// Both upstreams draw that line. zenoh runs the handshake at the link's own bound
+        /// (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
+        /// `let mtu = link.get_mtu();`) and sizes the established link to the batch only after
+        /// the Open (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
+        /// `mtu: state.transport.batch_size,`); zenoh-pico writes each
+        /// handshake message into a buffer of its default unicast batch
+        /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+        /// `uint16_t mtu = (zl->_mtu < Z_BATCH_UNICAST_SIZE) ? zl->_mtu : Z_BATCH_UNICAST_SIZE;`)
+        /// and gives the open transport buffers of the agreed batch
+        /// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+        /// `size_t zbuf_size = param->_batch_size;`). On the open link the batch is both the
+        /// sender's bound and the receiver's buffer.
+        pub fn session_batch_lengths(&self, side: Side) -> Vec<usize> {
+            self.recording
+                .lock()
+                .expect("relay recording")
+                .iter()
+                .filter(|(wrote, segment)| *wrote == side && !opens_the_handshake(segment))
                 .map(|(_, segment)| segment.len() - 2)
                 .collect()
         }
@@ -7454,10 +7502,11 @@ pub mod common {
     /// R311pn — `connect` is a full `--connect` locator (not a bare port), so the
     /// probe can target a `ws/...` listener with a REAL WS handshake (the
     /// TCP-only variant passes `127.0.0.1:{port}`, the dual variant
-    /// `ws/127.0.0.1:{ws_port}`). A `ws/...` probe needs the `ws` feature in the
-    /// demo binary (the Layer Z build enables it); without it the demo surfaces a
-    /// typed `Unsupported` and this probe fails loudly rather than passing on a
-    /// TCP fallback. `mk_probe_stderr` is the stderr tempfile factory (see
+    /// `ws/127.0.0.1:{ws_port}`). The probe's demo is the fixture form whose link
+    /// reaches that locator ([`readiness_probe_link_feature`]): the default build
+    /// dials tcp only, and a demo without the locator's link surfaces a typed
+    /// `Unsupported`, so the probe would fail on the build rather than on the router.
+    /// `mk_probe_stderr` is the stderr tempfile factory (see
     /// [`spawn_zenohd_listeners`]).
     ///
     /// Open-debt item 571 — the probe's demo is held to the sources here, once,
@@ -7468,8 +7517,12 @@ pub mod common {
         connect: &str,
         mut mk_probe_stderr: impl FnMut() -> File,
     ) {
-        // A client that connects and puts, which the default build is.
-        let demo = wz_ap_demo_binary_with(&[]);
+        // A client that connects and puts, which the default build is, with the link the
+        // locator names.
+        let demo = match readiness_probe_link_feature(connect) {
+            Some(link) => wz_ap_demo_binary_with(&[link]),
+            None => wz_ap_demo_binary_with(&[]),
+        };
         assert_demo_binary_newer_than_sources(&demo);
         let probe_stderr = mk_probe_stderr();
         let probe_writer = probe_stderr
@@ -7505,6 +7558,19 @@ pub mod common {
                  over {connect:?} — zenohd is up but not handshake-ready.\n\
                  --- probe stderr ---\n{cap}"
             );
+        }
+    }
+
+    /// The `wz-ap-demo` feature whose link dials `connect`, a `--connect` locator, beyond
+    /// the default build's tcp: `None` for a tcp locator, written with its scheme or as a bare
+    /// `<address>:<port>`.
+    pub fn readiness_probe_link_feature(connect: &str) -> Option<&'static str> {
+        match connect.split_once('/')?.0 {
+            "ws" => Some("ws"),
+            "unixsock-stream" => Some("unixsock"),
+            "tls" => Some("tls"),
+            "quic" => Some("quic"),
+            _ => None,
         }
     }
 
@@ -8583,6 +8649,33 @@ mod tests {
     use super::bounded::{BoundedChild as _, BoundedStatus as _};
     use super::common::capture_tail;
 
+    /// The zenohd readiness probe dials with the demo form whose link reaches the locator: the
+    /// default build for tcp, and the demo's own link feature for every other scheme a listener
+    /// is probed on.
+    #[test]
+    fn the_readiness_probe_names_the_link_its_locator_needs() {
+        use super::common::readiness_probe_link_feature;
+        assert_eq!(readiness_probe_link_feature("127.0.0.1:7447"), None);
+        assert_eq!(readiness_probe_link_feature("tcp/127.0.0.1:7447"), None);
+        assert_eq!(
+            readiness_probe_link_feature("ws/127.0.0.1:7448"),
+            Some("ws")
+        );
+        assert_eq!(
+            readiness_probe_link_feature("unixsock-stream//tmp/wz-zenohd-uxs-1.sock"),
+            Some("unixsock")
+        );
+        assert_eq!(
+            readiness_probe_link_feature("tls/localhost:7449"),
+            Some("tls")
+        );
+        assert_eq!(
+            readiness_probe_link_feature("quic/localhost:7450"),
+            Some("quic")
+        );
+        assert_eq!(readiness_probe_link_feature("udp/127.0.0.1:7451"), None);
+    }
+
     /// Each header arm's library is a fixture the declaration builds where the arm reads it, so a
     /// program of the arm run by itself finds the library its own arm states.
     #[test]
@@ -8711,34 +8804,46 @@ mod tests {
     /// by a named oracle that still builds the fixture.
     #[test]
     fn the_zenoh_c_oracle_is_the_fixture_unless_each_location_is_named() {
-        use super::common::zenoh_c_locations;
+        use super::common::{zenoh_c_locations, ZENOH_C_FIXTURE};
         let named = |p: &str| Some(PathBuf::from(p));
-        let fixture_prefix = wz_codegen_build::artifact("target/zenoh-c");
-        let fixture_examples = wz_codegen_build::artifact("target/zenoh-c-ref").join("examples");
-        assert_eq!(
-            zenoh_c_locations(None, None, None),
-            (fixture_prefix.clone(), fixture_examples.clone(), true)
-        );
-        assert_eq!(
-            zenoh_c_locations(named("/p"), named("/e"), None),
-            (PathBuf::from("/p"), PathBuf::from("/e"), false)
-        );
-        assert_eq!(
-            zenoh_c_locations(named("/p"), None, named("/r")),
-            (PathBuf::from("/p"), PathBuf::from("/r/examples"), false)
-        );
-        assert_eq!(
-            zenoh_c_locations(named("/p"), named("/e"), named("/r")),
-            (PathBuf::from("/p"), PathBuf::from("/e"), false)
-        );
-        assert_eq!(
-            zenoh_c_locations(None, named("/e"), None),
-            (fixture_prefix, PathBuf::from("/e"), true)
-        );
-        assert_eq!(
-            zenoh_c_locations(named("/p"), None, None),
-            (PathBuf::from("/p"), fixture_examples, true)
-        );
+        for (prefix, examples, source, want_prefix, want_examples, made) in [
+            (
+                None,
+                None,
+                None,
+                "target/zenoh-c",
+                "target/zenoh-c-ref/examples",
+                1,
+            ),
+            (named("/p"), named("/e"), None, "/p", "/e", 0),
+            (named("/p"), None, named("/r"), "/p", "/r/examples", 0),
+            (named("/p"), named("/e"), named("/r"), "/p", "/e", 0),
+            (None, named("/e"), None, "target/zenoh-c", "/e", 1),
+            (
+                named("/p"),
+                None,
+                None,
+                "/p",
+                "target/zenoh-c-ref/examples",
+                1,
+            ),
+        ] {
+            let mut ensured = Vec::new();
+            let (at_prefix, at_examples) = zenoh_c_locations(prefix, examples, source, |name| {
+                ensured.push(name.to_owned())
+            });
+            assert!(at_prefix.ends_with(want_prefix), "{}", at_prefix.display());
+            assert!(
+                at_examples.ends_with(want_examples),
+                "{}",
+                at_examples.display()
+            );
+            assert_eq!(
+                ensured,
+                vec![ZENOH_C_FIXTURE; made],
+                "{want_prefix} {want_examples}"
+            );
+        }
     }
 
     #[test]
@@ -9261,7 +9366,7 @@ mod tests {
                 let mut guard = ChildGuard::wrap("probe child", child)
                     .holding(held)
                     .keeping_in(&kept_root);
-                guard.child_mut().wait().expect("wait for sh");
+                guard.child_mut().wait_bounded().expect("wait for sh");
                 let mut read_first = String::new();
                 capture
                     .read_to_string(&mut read_first)
@@ -9302,7 +9407,7 @@ mod tests {
         let mut guard = ChildGuard::wrap("probe child", child)
             .holding(capture)
             .keeping_in(root.path());
-        guard.child_mut().wait().expect("wait for sh");
+        guard.child_mut().wait_bounded().expect("wait for sh");
         drop(guard);
         let left: Vec<_> = std::fs::read_dir(root.path())
             .expect("read the root")
@@ -10181,6 +10286,59 @@ mod tests {
         assert_eq!(relay.batch_lengths(Side::FromListener), [1, 1]);
         assert_eq!(relay.dialer_to_acceptor_count(), 1);
         assert_eq!(relay.acceptor_to_dialer_count(), 2);
+    }
+
+    /// The session's batches are read past the handshake on each side: a batch that opens with
+    /// an INIT (`0x01`) or an OPEN (`0x02`), whatever its flags, is left out, and every other batch
+    /// is kept, in order. Red on a reading that keeps the handshake (it then equals
+    /// `batch_lengths`) or that reads the MID off the length prefix instead of the header.
+    #[test]
+    fn the_counting_relay_reads_the_session_batches_past_the_handshake() {
+        use super::common::{spawn_counting_relay, RelayFault};
+        use super::wire_tap::Side;
+        use std::io::{Read as _, Write as _};
+        use std::net::{TcpListener, TcpStream};
+
+        let upstream = TcpListener::bind("127.0.0.1:0").expect("a stand-in upstream binds");
+        let port = upstream
+            .local_addr()
+            .expect("the upstream's address")
+            .port();
+        let relay = spawn_counting_relay(port, 0x06, RelayFault::None);
+        let mut client = TcpStream::connect(("127.0.0.1", relay.port())).expect("the client dials");
+        let (mut served, _) = upstream.accept().expect("the relay dials the upstream");
+        let relay_batch = |from: &mut TcpStream, to: &mut TcpStream, batch: &[u8]| {
+            let length = u16::try_from(batch.len()).unwrap().to_le_bytes();
+            from.write_all(&length).unwrap();
+            from.write_all(batch).unwrap();
+            let mut received = vec![0_u8; 2 + batch.len()];
+            to.read_exact(&mut received).unwrap();
+            assert_eq!(received[2..], *batch, "the batch is forwarded whole");
+        };
+        // An InitSyn, an OpenSyn wider than the rest (OPEN with its Z flag, 0x02 | 0x80), then a
+        // FRAGMENT and a FRAME; the upstream answers with an InitAck (0x01 | 0x20), an OpenAck
+        // (0x02 | 0x20) and a FRAME.
+        let mut open_syn = vec![0x82_u8];
+        open_syn.resize(80, 0x01);
+        let dialer: [&[u8]; 4] = [
+            &[0x01, 9, 9],
+            open_syn.as_slice(),
+            &[0x66, 1, 2, 3],
+            &[0x05, 9],
+        ];
+        let listener: [&[u8]; 3] = [&[0x21, 7, 7, 7, 7], &[0x22, 1], &[0x05, 1, 2]];
+        relay_batch(&mut client, &mut served, dialer[0]);
+        relay_batch(&mut served, &mut client, listener[0]);
+        relay_batch(&mut client, &mut served, dialer[1]);
+        relay_batch(&mut served, &mut client, listener[1]);
+        relay_batch(&mut client, &mut served, dialer[2]);
+        relay_batch(&mut client, &mut served, dialer[3]);
+        relay_batch(&mut served, &mut client, listener[2]);
+
+        assert_eq!(relay.batch_lengths(Side::FromDialer), [3, 80, 4, 2]);
+        assert_eq!(relay.session_batch_lengths(Side::FromDialer), [4, 2]);
+        assert_eq!(relay.batch_lengths(Side::FromListener), [5, 2, 3]);
+        assert_eq!(relay.session_batch_lengths(Side::FromListener), [3]);
     }
 }
 
@@ -11507,6 +11665,27 @@ pub mod fragment_ext {
         Some(fragment_ext_present(&relabelled, fragment_mid, EXT_ID_DROP))
     }
 
+    /// Whether the LISTENER wrote a chain start (`0x2 First`) after its first
+    /// zero-length batch.
+    ///
+    /// Upstream's abandon writes that empty batch and no marker, so the chain it
+    /// abandons stays open on the wire, and the next chain start restarts over
+    /// it: a receiver gives the open chain up there
+    /// (`io/zenoh-transport/src/unicast/universal/rx.rs` @
+    /// `if ext_first.is_some() {`). `false` when the listener wrote no empty
+    /// batch, or none of its batches after it starts a chain.
+    pub fn chain_started_after_empty_batch(
+        recording: &[(Side, Vec<u8>)],
+        fragment_mid: u8,
+    ) -> bool {
+        recording
+            .iter()
+            .position(|(side, segment)| *side == Side::FromListener && segment.len() <= 2)
+            .is_some_and(|empty| {
+                ext_marked_batches(&recording[empty + 1..], fragment_mid, EXT_ID_FIRST) > 0
+            })
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -11652,6 +11831,47 @@ pub mod fragment_ext {
             let mut out = (batch.len() as u16).to_le_bytes().to_vec();
             out.extend_from_slice(batch);
             out
+        }
+
+        /// A listener's chain start after its empty batch is a restart over the
+        /// chain the batch abandoned; one before it, a dialler's after it, or a
+        /// listener's continuation after it is not. Red on a reading that looks
+        /// past the empty batch in the wrong direction, counts the dialler's
+        /// batches, or takes any fragment for a start.
+        #[test]
+        fn a_chain_start_after_the_listeners_empty_batch_is_read_as_a_restart() {
+            let first = framed(&[HEADER_Z, SN, 0x02]);
+            let continuation = framed(&[HEADER_NO_Z, SN, 0x41]);
+            let empty = framed(&[]);
+            let restarted = vec![
+                (Side::FromListener, first.clone()),
+                (Side::FromListener, empty.clone()),
+                (Side::FromListener, first.clone()),
+            ];
+            assert!(chain_started_after_empty_batch(&restarted, FRAGMENT_MID));
+            let started_before_only = vec![
+                (Side::FromListener, first.clone()),
+                (Side::FromListener, empty.clone()),
+                (Side::FromListener, continuation),
+            ];
+            assert!(!chain_started_after_empty_batch(
+                &started_before_only,
+                FRAGMENT_MID
+            ));
+            let dialler_after = vec![
+                (Side::FromListener, first.clone()),
+                (Side::FromListener, empty),
+                (Side::FromDialer, first.clone()),
+            ];
+            assert!(!chain_started_after_empty_batch(
+                &dialler_after,
+                FRAGMENT_MID
+            ));
+            let no_empty = vec![
+                (Side::FromListener, first.clone()),
+                (Side::FromListener, first),
+            ];
+            assert!(!chain_started_after_empty_batch(&no_empty, FRAGMENT_MID));
         }
 
         /// The re-labelling probe finds a Drop where the router wrote a First,

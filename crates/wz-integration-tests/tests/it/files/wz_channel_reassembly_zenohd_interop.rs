@@ -220,7 +220,8 @@ const PAYLOAD_LEN: usize = 200;
 const ZPUB_PREFIX_LEN: usize = 7;
 
 struct ArmOutcome {
-    /// The length of each batch zenohd wrote toward wz.
+    /// The length of each batch zenohd wrote toward wz past the handshake, the batches the
+    /// negotiated size binds.
     zenohd_batches: Vec<usize>,
     relay_held: usize,
     relay_overtaken: usize,
@@ -403,7 +404,7 @@ fn subscribe_across_two_conduits(axis: ConduitAxis, fault: RelayFault) -> ArmOut
     let wz_conduits = wz_conduits.lock().expect("wz conduit map").clone();
     let deliveries = deliveries.lock().expect("delivery tally").clone();
     ArmOutcome {
-        zenohd_batches: relay.batch_lengths(Side::FromListener),
+        zenohd_batches: relay.session_batch_lengths(Side::FromListener),
         relay_held: relay.held_count(),
         relay_overtaken: relay.overtaken_count(),
         relay_conduits: relay.conduits_seen(),

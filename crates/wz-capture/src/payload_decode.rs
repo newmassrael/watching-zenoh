@@ -636,6 +636,10 @@ impl<'a> Declarations<'a> {
         if let Some(profile) = self.map.segment_profile_of(id) {
             self.used.borrow_mut().insert(profile);
         }
+        // A transfer rule's protocol and key table, for the same reason.
+        self.used
+            .borrow_mut()
+            .extend(self.map.transfer_definitions_of(id));
         // And every schema file of the kind the rule read its payload by: the
         // files of a kind are read together, so a rule that read one applied
         // them all, and reporting an imported file as unused would send a

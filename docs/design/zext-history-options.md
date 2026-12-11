@@ -260,3 +260,36 @@ gone. One difference remains: how many sources one subscriber orders is the buil
   `the_subscriber_storage_size_is_its_ring_and_its_queues`, and on both engines the `it` file
   `advanced_subscriber_lent_hold_back` (two sessions on loopback, each overflow, and a timestamped
   publisher whose refused samples the losses door counts).
+
+## 8. The time, read with no session
+
+**Upstream.** zenoh-pico reads the time since the Unix epoch inside its library
+(`vendor/zenoh-pico/include/zenoh-pico/system/common/platform.h` @
+`z_result_t _z_get_time_since_epoch(_z_time_since_epoch *t);`) and hands it to a program only as a
+timestamp of a session (`z_timestamp_new`, which needs an open session) or as the platform's own
+wall time (`z_time_now`), which is the system's clock whatever the program registered. A program
+that registered its device's clock (`zext_clock_source_register`) and wants that time before it
+opens a session, or with no session at all, has no door.
+
+**The door.**
+
+```c
+z_result_t zext_clock_get_time(uint64_t *secs, uint32_t *nanos);
+```
+
+The time since the Unix epoch as whole seconds and the nanoseconds within the second, from the clock
+`z_timestamp_new` reads: the first registered source that can say what time it is, and the system
+clock when none is registered (`wz_node_time::clock_registry::RegisteredOrSystem`). `Z_OK` with
+both written; `Z_ERR_NULL` for a NULL `secs` or `nanos`; `ZEXT_ERR_TIMESTAMP_GENERATION_FAILED`,
+zenoh-pico's code for a time it cannot read, when sources are registered and none can say what time
+it is (the system clock does not stand in for a clock the program chose, as in section 4.3), both
+left as they were. No session's last time given is applied: the door reads a clock, it does not give
+a session's stamp, so two reads may answer the same time or, across a registration, an earlier one.
+The `trusted-only` stamping policy is not applied either, as `z_timestamp_new` does not apply it to
+a program that asks for the time. In the `clock-source` capability, beside the doors that register
+the clock it reads. No heap, no lock past the registry's read.
+
+**Tests.** With nothing registered the door answers the system's time (within the second of a read
+of the system clock beside it); with a source registered, that source's time; with every registered
+source unable to say, `ZEXT_ERR_TIMESTAMP_GENERATION_FAILED` and both outputs untouched; a NULL
+output answers `Z_ERR_NULL`.

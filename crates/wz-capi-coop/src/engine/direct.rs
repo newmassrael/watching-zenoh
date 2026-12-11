@@ -756,6 +756,14 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         self.engine.reads_stop_for_room(self.records.face.at())
     }
 
+    /// Whether the link this sink reads owes answers in a session that keeps no Request, its links
+    /// datagrams alone (`parked::KeptRequests::keeps_none`): its read stops, and a Request is left
+    /// in its datagram. Never in a session of streams, whose Requests are kept, nor of a group's.
+    #[cfg(feature = "queryable")]
+    fn owes_unkept(&self) -> bool {
+        self.engine.requests_kept.keeps_none() && self.owes_room()
+    }
+
     /// Keep the Request `record` lends, read under `held`, for its dispatch later, where the link
     /// owes answers it had no room for or Requests read before it are kept still: its key resolved
     /// now, so no declaration its peer makes or lets go of meanwhile names it another way
@@ -763,8 +771,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// (`Self::takes_another`); one it has no room for even so, a key longer than the store is
     /// sized for, is refused, its Final left on the reader's stack as one refused for want of a row
     /// is (`QueryFace::leave_refused`), and the read stops until it is sent. `held` handed back for a
-    /// Request dispatched now: one the link owes nothing before, and one whose key does not
-    /// resolve, which its dispatch answers as it comes.
+    /// Request dispatched now: one the link owes nothing before, one whose key does not
+    /// resolve, which its dispatch answers as it comes, and one of a session that keeps none, whose
+    /// walk left it where it lay if it was to wait (`Self::leaves_request`).
     #[cfg(feature = "queryable")]
     fn keep_request(
         &mut self,
@@ -778,7 +787,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         };
         let link = face.gate.link();
         let kept = &engine.requests_kept;
-        if !self.owes_room() && !kept.holds_at(at, link) {
+        if kept.keeps_none() || (!self.owes_room() && !kept.holds_at(at, link)) {
             return Some(held);
         }
         let from = super::parked::Origin {
@@ -962,6 +971,23 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         self.engine.end_gets(ended);
         self.engine.tell_faces();
         self.engine.tell_decl_watches();
+    }
+
+    /// Hand out the retraction of every declaration the group's member tagged `sender`, which
+    /// left, still held, each as a record the member sent.
+    // Out of line: a departure is never a record's path.
+    #[cfg(feature = "group")]
+    #[inline(never)]
+    fn retract_member(&mut self, sender: u64) {
+        let face = self.records.face;
+        let mut rows = wz_session_core::multicast_member_scope::MemberRows::of(sender);
+        while let Some(retraction) = self
+            .engine
+            .live()
+            .and_then(|mut held| held.0.hand().next_member_row(face, &mut rows))
+        {
+            retraction.lend(|record| self.hand_record(record));
+        }
     }
 
     /// Hand `record`, a record of a frame lent where it lies, by its kind ([`Self::on_record`]),
@@ -1498,7 +1524,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(feature = "threads")]
         let held = self.let_go();
+        #[cfg(feature = "group")]
+        let left = match &event {
+            IterationEvent::MulticastPeerLost(lost) => Some(lost.sender),
+            _ => None,
+        };
         self.hand(event);
+        #[cfg(feature = "group")]
+        if let Some(sender) = left {
+            self.retract_member(sender);
+        }
         #[cfg(feature = "threads")]
         self.hold_again(held);
     }
@@ -1608,6 +1643,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// A Request of a link that owes answers stays where it lies in a session that keeps none: the
+    /// debt may have been made by another thread while the reader waited for the record, after the
+    /// read asked whether it goes on (docs/design/reader-stops-for-room.md, section 5).
+    #[cfg(feature = "queryable")]
+    fn leaves_request(&mut self) -> bool {
+        self.owes_unkept()
+    }
+
     // A group's frame ends as a link's does: a member's answer was written as its record was
     // handed, under the row's send place, so the end owes nothing the step's lock keeps out.
     fn end_records(&mut self) {
@@ -1616,9 +1659,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// A run of a link's units ends once a callback closed the session. One that left the link
-    /// owing answers it had no room for does not end it: the read goes on, so the peer's stream
-    /// drains and the peer finds room for what it owes in turn (`Self::keep_request`).
+    /// owing answers it had no room for does not end it in a session of streams: the read goes on,
+    /// so the peer's stream drains and the peer finds room for what it owes in turn
+    /// (`Self::keep_request`). In a session that keeps no Request it does, for the datagram a
+    /// Request was left in would be read again at once (`Self::leaves_request`).
     fn reads_on(&self) -> bool {
+        #[cfg(feature = "queryable")]
+        if self.owes_unkept() {
+            return false;
+        }
         !self.engine.closed.load(Ordering::Acquire)
     }
 }
@@ -4576,9 +4625,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if at != 0 {
             return None;
         }
-        let ask = state.engine.config.look_ask()?;
         let lookup = state.engine.lookup.as_mut()?;
-        match lookup.step(ask, now_us) {
+        match lookup.step(now_us) {
             LookStep::Idle => None,
             LookStep::Waiting => {
                 if let (Some(place), Some(until_us)) = (state.faces.get_mut(at), lookup.until_us())
@@ -5231,6 +5279,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
     /// without being dropped. The face is not moved from `at` until it is dropped there.
+    // Out of line where the rows are made by two callers, the open's and a row made again later
+    // (`make_face_row`): one body rather than a copy of the row's fields in each, measured 532 B
+    // less in the peer image. A build with neither listen nor group makes the dial role's row
+    // alone (`init_face_rows`), where the call alone was measured 137 B more in the client image.
+    #[cfg_attr(any(feature = "listen", feature = "group"), inline(never))]
     unsafe fn init_at(
         at: NonNull<Self>,
         row: usize,
@@ -11323,7 +11376,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// refused for want of room among those kept, and a link's place keeps one refused Final at
     /// most (`LINK_REFUSED_FINALS`). The read goes on once the link owes nothing, or the kept
     /// Requests are let go of; two sessions that stop each other's read so are left to the expiry
-    /// of their wait for room (`DirectFace::owed_spent`).
+    /// of their wait for room (`DirectFace::owed_spent`). A session of datagram links alone keeps
+    /// no Request, so its read stops as soon as the link owes.
     #[cfg(feature = "queryable")]
     pub(super) fn reads_stop_for_room(&self, at: usize) -> bool {
         self.face_owes(at)

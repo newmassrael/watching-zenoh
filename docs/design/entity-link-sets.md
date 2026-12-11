@@ -72,12 +72,51 @@ so that a set means the same on either.
 - A caller names a link by the configured id; the door resolves ids to slots once, when the
   entity is declared, and refuses an id the session does not hold.
 
+### 3.1 A peer named by its zid
+
+The links one port accepts share the port's slot, so a set can name "every peer of port 1" and
+cannot name one of them. A deployment that knows its peers by zid names each in a table of the
+config, a row a zid and the slot the program gives it: `zext_config_set_peer_slots(config, rows,
+count)`, rows of `zext_peer_slot_row_t { zid, zid_len, slot }`, lent as
+`zext_config_set_entity_links` lends its rows (kept by pointer and count, readable and unchanged
+while the config or a session opened from it stands). The table has no document form: a zid is
+known to the program that holds the rows, and a lent table costs no copy, no heap and no limit,
+as the closed key set the program lends does. Several zids may share a slot: the slot is then
+that group of peers.
+
+- **A face has two names.** The slot its making gives it (dial role, port, group) and, once its
+  handshake names a zid the table holds, that row's slot. A set admits the face when it names
+  either, so a set naming port 1 still reaches every peer of port 1, and one naming the peer's
+  slot reaches that peer alone, on whichever port its link came in and whether this end dialled
+  it. The peer's name is written when the face comes up, before its declarations are replayed
+  to it and before anything is sent on it, so no row meets the face under the port's name alone
+  first; it is cleared when the face's link goes, so the dial role's next link is named afresh.
+- **One number, one thing.** A peer slot is a number the session derives for nothing else: the
+  open refuses a table whose slot is the dial role's (0), a port's (1 and the port's row) or a
+  group's (32 and the group's row), and a table that names one zid twice, so a set's bit never
+  means two kinds of link. The config's door refuses a row of no zid, a zid past 16 bytes, a slot
+  past 63 and a reserved byte set, with the config left as it was. The open refuses a table on a
+  session whose `entity-link-restriction` is off, as no set would read it.
+- **Every kind of entity at once.** Nothing is added to a declaration: the set is the existing
+  `links` member of each declaring door's options (subscriber, queryable, publisher, querier,
+  token, liveliness subscriber, get, put), so declaring a subscriber or a queryable to chosen
+  peers, and a put that goes to a chosen list of peers, are a set made of their slots
+  (`zext_link_set_from_slots`). The answers that name a link by its slot (`zext_link_get_facts`,
+  matching link by link, a token's state) keep naming it by the slot its making gave it.
+- **Engines.** The cooperative engine holds the table handed to its assembled engine before
+  its open (`Session::name_peers`, judged there against the slots of its own links), as it holds
+  a closed key set, and reads it as each face comes up. The pico ABI is that engine's alone, so
+  no other engine is asked; the C ABI's door is a later step over the same engine call.
+- **Capability.** `peer-slots`, off by default, as zenoh-pico has no such table; it implies
+  `switch-doors`, since a slot is reached only through a set. A build without it has no door.
+
 ## 4. A: the cooperative engine honours a set
 
 ### 4.1 A face knows its slot
 
 The slot is a fact of the face from its creation, so it is kept with the face, as a `FaceLink`
-byte in the face's record:
+byte in the face's record, beside a second byte for the slot a peer's zid gives it once its
+handshake names one (3.1):
 
 - the dialled face: slot 0;
 - an accepted face: the slot of the listener that accepted it, carried from `Listening` through
@@ -182,6 +221,12 @@ routing step stays, since it is zenoh's routing and not the filter.
   declares nothing receives every put and no interest is sent; with `session` the behaviour is
   pinned as today (the existing tests of `face_table.rs`, `plain_put.rs` and `group.rs`).
 - Pico ABI: each `*_on_links` door from C, an unknown id refused, and the configuration rows.
+- Peer slots (3.1): two peers on one port, one named by the table, a subscriber limited to the
+  peer's slot hears the named peer and not the other, and one limited to the port's slot hears
+  both; a face whose peer the table does not name keeps the port's slot alone; the name goes with
+  the link; the open refuses a table slot that is a port's, the dial role's or a group's, and a
+  zid named twice; the door refuses a row of no zid, a zid past 16 bytes, a slot past 63 and a
+  reserved byte set, with the config left as it was.
 
 ## 7. Order and what it waits on
 

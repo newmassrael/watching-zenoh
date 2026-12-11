@@ -36,6 +36,15 @@ use wz_session_core::limits::SESSION_LIMITS;
 #[cfg(feature = "config-limits")]
 use crate::result::{ZResult, Z_ERR_CONFIG_INVALID_VALUE};
 
+// A door that states a limit keeps the limits' domains open (`limit-selection`, which the feature
+// of each names), or every statement is refused. Asserted in the library, not in a test: a test
+// build's dev-dependency on `limit-selection` opens them and would hide a feature that does not.
+#[cfg(any(feature = "config-limits", feature = "config-document"))]
+const _: () = assert!(
+    !wz_session_core::limit_binding::limits_unselected(None),
+    "a door that states a limit is in a build whose limits keep the build's value alone"
+);
+
 /// The config key whose value states the session's limits (`zext.h`). Past zenoh-pico's own
 /// keys, which end at `Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY` (0x5A), so no upstream key is taken.
 pub const ZEXT_CONFIG_LIMITS_KEY: u8 = 0xC0;

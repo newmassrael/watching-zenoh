@@ -138,8 +138,9 @@ pub async fn accept_tls(
 /// the same flag, laid under the locator's by
 /// `crate::link_socket::LinkDefaults::closes_on_expiration` before the value
 /// arrives here. `link_rx` is the session's `transport/link/rx` section:
-/// `buffer_size` is the read storage the link pools, and `tcp_mtu` sizes the
-/// link's MTU off its TCP socket, as upstream's TLS link does
+/// `buffer_size` is the read storage the link pools. The link names its TCP
+/// socket's connection, by whose MTU the session's rule bounds its batch, as
+/// upstream's TLS link sizes its MTU off its TCP socket
 /// (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
 /// `let mut mtu = *TLS_DEFAULT_MTU - header;`).
 pub fn wire_tls_stream(
@@ -147,7 +148,7 @@ pub fn wire_tls_stream(
     closes_on_expiration: bool,
     link_rx: wz_session_core::session_init_params::LinkRxConf,
 ) -> (TlsReadDriver, Arc<StreamWriteDriver>, WriterHandle) {
-    let mtu = crate::link_pipeline::tcp_link_mtu(stream.get_ref().0, link_rx.tcp_mtu);
+    let connection = crate::link_pipeline::tcp_connection_of(stream.get_ref().0);
     // R311y453 — the §5.16 subject: a TLS link is a TCP socket underneath, so
     // its local address comes from the wrapped stream.
     // R2698 — the ACL's cert-common-name axis is filled HERE and only here, in
@@ -214,7 +215,7 @@ pub fn wire_tls_stream(
             endpoints,
         )
         .settling_rx(inbound.rx_settler())
-        .with_link_mtu(mtu),
+        .over_tcp(connection),
     );
     (inbound, outbound, writer_handle)
 }

@@ -90,7 +90,10 @@ mod lockset;
 // for thumbv6m (Cortex-M0+). Crate-private: call sites import via
 // `crate::atomic::Arc` etc. so the polyfill swap stays a single-cfg
 // rewrite rather than per-file conditional imports.
-#[cfg(feature = "runtime")]
+#[cfg(all(feature = "runtime", not(feature = "model")))]
+pub(crate) mod atomic;
+#[cfg(all(feature = "runtime", feature = "model"))]
+#[path = "atomic_model.rs"]
 pub(crate) mod atomic;
 
 // One task pool and one timer queue for every profile: tables of cells and of entries, in a

@@ -96,9 +96,10 @@ const STALL: Duration = Duration::from_secs(15);
 
 /// What one arm of the pair observed.
 struct ArmOutcome {
-    /// The length of each batch zenohd wrote toward wz.
+    /// The length of each batch zenohd wrote toward wz past the handshake, the batches the
+    /// negotiated size binds.
     zenohd_batches: Vec<usize>,
-    /// Of those, the ones that open with a FRAGMENT message.
+    /// Of all it wrote, the batches that open with a FRAGMENT message.
     fragments_on_wire: usize,
     /// Of those, the ones whose fragment closes its chain (the more flag clear).
     chain_finals: usize,
@@ -205,7 +206,7 @@ fn subscribe_through_zenohd_with_batch(batch_size: Option<usize>) -> ArmOutcome 
         })
         .count();
     ArmOutcome {
-        zenohd_batches: relay.batch_lengths(Side::FromListener),
+        zenohd_batches: relay.session_batch_lengths(Side::FromListener),
         fragments_on_wire: relay.acceptor_to_dialer_count(),
         chain_finals,
         deliveries: deliveries.load(Ordering::SeqCst),

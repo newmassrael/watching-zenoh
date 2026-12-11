@@ -42,6 +42,7 @@
 use sce_rust_runtime::helpers::session_id::SessionId;
 
 use crate::duty_outbox::{Duties, DutyOutbox};
+use crate::instance_admission::{admit, Admission};
 use crate::replay_serving::{
     ReplayServingActions, ReplayServingEvent, ReplayServingMachine, ReplayServingPolicy,
 };
@@ -430,11 +431,15 @@ impl<'a> ReplayPublisher<'a> {
         time: u64,
         frame: &[u8],
     ) -> Result<u64, RecordRefused> {
-        if instance >= self.shape.instances {
-            return Err(RecordRefused::NoSuchInstance);
-        }
-        if frame.len() > self.shape.frame_max {
-            return Err(RecordRefused::FrameTooLong);
+        match admit(
+            instance,
+            self.shape.instances,
+            frame.len(),
+            self.shape.frame_max,
+        ) {
+            Admission::NoSuchInstance => return Err(RecordRefused::NoSuchInstance),
+            Admission::TooLong => return Err(RecordRefused::FrameTooLong),
+            Admission::Record => {}
         }
         let first = instance.saturating_mul(self.shape.depth);
         let last = first.saturating_add(self.shape.depth);
@@ -826,6 +831,24 @@ mod tests {
             4,
             "a refused frame is not recorded"
         );
+    }
+
+    /// The shared admission: an instance outside the cache is refused as that before its frame
+    /// is measured, and a frame as long as the cache's longest is recorded.
+    #[test]
+    fn a_frame_is_admitted_by_its_instance_then_its_length() {
+        let s = shape(2, 2, 4);
+        let mut bytes = storage(s);
+        let mut cache = ReplayPublisher::new(&mut bytes, s, DEPTH_MAX, false).unwrap();
+        assert_eq!(
+            cache.record(2, 1, b"far too long"),
+            Err(RecordRefused::NoSuchInstance)
+        );
+        assert!(
+            cache.record(1, 1, b"four").is_ok(),
+            "as long as the longest"
+        );
+        assert_eq!(cache.counts().recorded, 1);
     }
 
     /// The snapshot is the ring as it stood when the answer began: a frame recorded after it is

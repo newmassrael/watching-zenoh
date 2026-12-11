@@ -313,7 +313,7 @@ import tempfile
 import time
 import weakref
 from pathlib import Path
-from typing import Callable, Iterable, Iterator, NamedTuple
+from typing import Any, Callable, Iterable, Iterator, NamedTuple
 
 #: This file, resolved once at import: `lanes` plans inside a checkout (`_chdir`), where a
 #: `__file__` given relative names another file.
@@ -2143,7 +2143,7 @@ def _environ_reads(nodes: list[ast.AST], parents: dict[int, ast.AST], consts: di
         return None
 
     def said(name: str | None, node: ast.AST) -> str | None:
-        if name is not None and _PROGRAM_ENVIRON.match(name):
+        if name is not None and not _unkeyed_variable(name):
             return None
         what = "a variable no constant names" if name is None else name
         return f"reads {what} of the environment (line {getattr(node, 'lineno', 0)})"
@@ -5026,7 +5026,7 @@ def analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
         found = _held(ctx, lane, canon, part)
         if found is None:
             start = time.monotonic()
-            made = _analyse(ctx, lane, part)
+            made = _shared(_analyse(ctx, lane, part))
             _note((lane, part), time.monotonic() - start, 0)
             _made(commit, lane, canon, part, made)
         else:
@@ -5284,13 +5284,12 @@ def _made(commit: str, lane: str, canon: bytes, part: str | None, a: Analysis) -
 #: Fewer analyses to make than this are made in this process: starting workers costs more.
 _POOL_FLOOR = 8
 #: What a worker of `_forked` comes to hold of its own, in MB: the pages of this process it
-#: touches, copied, and what it makes. The census of 2026-12-10 measured 29 workers of one check
-#: at 7.4 GB beyond their parent, 260 MB each; twice that.
-_WORKER_MB = 512
+#: touches, copied, and what it makes.
+_WORKER_MB = wz_jobs.WORKER_MB
 #: Past this many MB of its own after an analysis, a worker of `_forked` ends and a fresh one is
 #: forked in its place: what analyses leave in a process's caches grows with the analyses it made
 #: (one process making every analysis of a tree came to 7 GB), and a fresh fork holds none of it.
-_RETIRE_MB = 2 * _WORKER_MB
+_RETIRE_MB = _WORKER_MB
 
 
 def _make_all(ctx: Ctx, wanted: list[tuple[str, str | None]], jobs: int | None = None) -> list[Analysis | None]:
@@ -5320,8 +5319,11 @@ def _make_all(ctx: Ctx, wanted: list[tuple[str, str | None]], jobs: int | None =
     def work(i: int) -> tuple | None:
         return tuple(_analyse(ctx, *wanted[i]))
 
-    for i, (fields, pid, seconds) in _forked(work, 1, len(wanted), jobs).items():
-        out[i] = None if fields is None else _shared(Analysis(*fields))
+    def take(fields: tuple) -> Analysis:
+        return _shared(Analysis(*fields))
+
+    for i, (a, pid, seconds) in _forked(work, 1, len(wanted), jobs, take).items():
+        out[i] = a
         _note(wanted[i], seconds, pid)
     made = [out[i] if i in out else _timed(ctx, *wanted[i], 0)[0] for i in range(len(wanted))]
     _spent_making(len(wanted), started)
@@ -5362,16 +5364,20 @@ def _prescan(ctx: Ctx, jobs: int, floor: int = _POOL_FLOOR) -> None:
     SPENT["scanning"] += time.monotonic() - started
 
 
-def _forked(work: Callable[[int], object], start: int, stop: int, jobs: int) -> dict[int, wz_jobs.Made]:
-    """`wz_jobs.forked` of `work` in `jobs` workers. One worker starts first: what it holds once it
-    has made an analysis is what one analysis costs. A worker holds at most `_RETIRE_MB` and one
-    analysis more before it ends and a fresh fork takes its place, so the rest start as many as the
-    tool's room holds of that (`tool_memory.room_for`)."""
+def _forked(work: Callable[[int], object], start: int, stop: int, jobs: int,
+            take: Callable[[Any], object] = lambda value: value) -> dict[int, wz_jobs.Made]:
+    """`wz_jobs.forked` of `work` in `jobs` workers, what is kept of each value `take` of it. One
+    worker starts first: what it holds once it has made an analysis is what one analysis costs. A
+    worker ends past `_RETIRE_MB` and a fresh fork takes its place, so as many run as the tool's room
+    holds of that (`tool_memory.room_for`), beside one analysis by which one of them passes it."""
     def room(more: int, pids: list[int]) -> int:
-        return tool_memory.room_for(more, _RETIRE_MB + max([tool_memory.pss_mb(p) for p in pids] + [1]))
+        # The room is read with what the first holds taken: its place among the workers is counted
+        # whole, and what it holds now stands for the analysis past the limit.
+        per = max([_RETIRE_MB] + [tool_memory.pss_mb(p) for p in pids])
+        return tool_memory.room_for(more + len(pids), per) - len(pids)
 
     out, started = wz_jobs.forked(work, start, stop, jobs, room=room,
-                                  full=lambda: tool_memory.pss_mb(os.getpid()) > _RETIRE_MB)
+                                  full=lambda: tool_memory.pss_mb(os.getpid()) > _RETIRE_MB, take=take)
     POOLS.append(started)
     return out
 
@@ -5404,7 +5410,7 @@ def _timed(ctx: Ctx, lane: str, part: str | None, pid: int) -> tuple[Analysis | 
 
 def _try_analyse(ctx: Ctx, lane: str, part: str | None) -> Analysis | None:
     try:
-        return _analyse(ctx, lane, part)
+        return _shared(_analyse(ctx, lane, part))
     except (DigestError, lane_graph.GraphError):
         return None
 
@@ -5634,19 +5640,45 @@ def _read_stored(path: Path, lane: str, part: str | None) -> list[tuple[str, Ana
     return out
 
 
-def _shared(a: Analysis) -> Analysis:
-    """An analysis read from the store or made by another process, each string of it the one every
-    other analysis holds: the analyses of a tree's lanes name the same files, thousands each."""
-    def of(value):
-        if isinstance(value, str):
-            return sys.intern(value)
-        if isinstance(value, dict):
-            return {of(k): of(v) for k, v in value.items()}
-        if isinstance(value, (list, tuple, set, frozenset)):
-            return type(value)(map(of, value))
-        return value
+#: The collections of the analyses, by their type and a hash of what they hold: `_same`'s.
+_SAME: dict[tuple[type, int], list] = {}
+#: Past this many hashes `_SAME` starts over: an analysis keeps what it has, and shares it no more.
+#: The 493 analyses of a tree hold 5,200 different collections.
+_SAME_MOST = 1 << 16
 
-    return Analysis(*map(of, a))
+
+def _same(value):
+    """The one value equal to `value` every analysis holds, read and never written."""
+    if isinstance(value, str):
+        return sys.intern(value)
+    made: Any
+    if isinstance(value, dict):
+        made = {_same(k): _same(v) for k, v in value.items()}
+        # What it holds is held once, so what tells it from another is which objects they are.
+        told = hash(frozenset((id(k), id(v)) for k, v in made.items()))
+    elif isinstance(value, (list, tuple)):
+        made = type(value)(map(_same, value))
+        told = hash(tuple(map(id, made)))
+    elif isinstance(value, (set, frozenset)):
+        made = type(value)(map(_same, value))
+        told = hash(frozenset(made))
+    else:
+        return value
+    if len(_SAME) > _SAME_MOST:
+        _SAME.clear()
+    held = _SAME.setdefault((type(made), told), [])
+    # An id is another object's once its own has ended: the hash finds, and equality tells.
+    for one in held:
+        if one == made:
+            return one
+    held.append(made)
+    return made
+
+
+def _shared(a: Analysis) -> Analysis:
+    """An analysis, each string and collection of it the one every other analysis holds: the
+    analyses of a tree's lanes name the same files for the same reasons, thousands each."""
+    return Analysis(*map(_same, a))
 
 
 def _store(lane: str, canon: bytes, part: str | None, commit: str, a: Analysis) -> None:
@@ -6035,7 +6067,7 @@ def _reach_gate(tree, gate: str, r: _Reach, reading: tuple[str, str], selftest: 
         (r.files if path in tree.entries else r.named_dirs).add(path)
         r.named_by.setdefault(path, set()).add((port, reading[0]))
     r.environ.extend(f"{gate_port(gate)}: reads {name} of the environment"
-                     for name in env if not _PROGRAM_ENVIRON.match(name))
+                     for name in env if _unkeyed_variable(name))
 
 
 #: One reading of a text by `_walk`: (the text, the directory of its file, its kind for
@@ -7031,7 +7063,16 @@ def _store_parts(tree: GitTree, lane: str, argv: list[str], parts: list[str]) ->
 PROGRAMS_STORE: Path | None = plan_store.store("lane-digest/programs")
 #: The variables of this process's environment a program's run is keyed by: the tree's own and
 #: the toolchain's. A run gets the whole environment; any other variable it reads is not keyed.
-_PROGRAM_ENVIRON = re.compile(r"^(WZ_|CARGO|RUST)")
+_PROGRAM_ENVIRON = re.compile(r"^(WZ_(?!TOOL_MEMORY_)|CARGO|RUST)")
+#: The variables that say what of its machine a run may take: what bx granted it, and what holds it
+#: to its memory (`tool_memory.py`, whose HELD_ENV is the id of the process that asks). They bound
+#: how a program runs and not what it prints, so they are in no key and a read of one costs none.
+_BOUND_ENVIRON = re.compile(r"^(BX_GRANT_|WZ_TOOL_MEMORY_)")
+
+
+def _unkeyed_variable(name: str) -> bool:
+    """Whether what a program prints may follow the variable `name`, which its key does not hold."""
+    return not (_PROGRAM_ENVIRON.match(name) or _BOUND_ENVIRON.match(name))
 
 
 #: Why each program `program_record` gave no key has none, by (path, argv, cwd): a plan runs it
@@ -9384,6 +9425,9 @@ def selftest() -> int:
             # Red if the store loses a field, or its analysis is not carried to the next tree.
             expect("a stored analysis is read back as made and carried to a tree it did not read",
                    back == made and back is not made, (back, made))
+            # Red if what two analyses hold alike is held twice.
+            expect("analyses that hold the same thing hold it once",
+                   all(one is other for one, other in zip(back, made)), (back, made))
             STORE = None
         # Red if a unit is told unmoved where its analysis stands at both trees but a file it
         # lists changed, or told at all where its analysis does not stand.
@@ -9508,10 +9552,10 @@ def selftest() -> int:
                pooled == pooled3 == alone and pooled[-1] is None and any(a is not None for a in pooled)
                and started[-2:] == [2, 3], (pooled, pooled3, alone, started))
         # Red if the workers after the first started without asking the room for what each comes to
-        # hold before it retires (what the first measured past `_RETIRE_MB`), or more than it holds.
-        expect("the workers after the first fit the room by what the first holds",
-               lone == alone and lone_pools == [1] and len(measured) == 1 and measured[0][0] == 2
-               and measured[0][1] > _RETIRE_MB, (lone_pools, measured))
+        # hold before it retires, the first's place counted (3 of 3), or more than it holds.
+        expect("the workers after the first fit the room beside it",
+               lone == alone and lone_pools == [1] and len(measured) == 1 and measured[0][0] == 3
+               and measured[0][1] == _RETIRE_MB, (lone_pools, measured))
         # Red if a worker did not ask to end with this process: killed, it would leave them running.
         expect("each worker ends with the process that forked it",
                tool_memory.death_signal() is None or {v for v, _, _ in dying.values()} == {signal.SIGKILL},
@@ -9788,10 +9832,11 @@ def selftest() -> int:
     env_text = ('import os\n\nNAME = "CC"\nOWN = "WZ_ROOT"\n\n'
                 'a = os.environ.get(NAME)\nb = os.environ.get(OWN, "")\nc = (os.environ if a else {}).get("RUSTFLAGS")\n'
                 'd = dict(os.environ)\ne = os.environ["HOME"]\nos.environ["WZ_SET"] = "1"\nos.environ.update(d)\n'
-                'f = "QNX_TARGET" in os.environ\ng = os.getenv("CARGO_HOME")\n')
+                'f = "QNX_TARGET" in os.environ\ng = os.getenv("CARGO_HOME")\nh = os.environ.get("BX_GRANT_MEM_MB")\n'
+                'i = os.environ.get("WZ_TOOL_MEMORY_HELD")\n')
     got_env = sorted(read.rsplit(" (", 1)[0] for read in (python_refs(env_text) or PyRefs([], [], [], False, {})).environ)
     # Red if a variable the key does not hold, or the whole environment, is read and not said, or
-    # a variable the key holds or a write of the environment is said.
+    # a variable the key holds, one that bounds the run or a write of the environment is said.
     expect("a program's reads of the environment its key does not hold are said",
            got_env == ["reads CC of the environment", "reads HOME of the environment",
                        "reads QNX_TARGET of the environment", "reads the whole environment"], got_env)
@@ -9893,6 +9938,22 @@ def selftest() -> int:
                None not in keys and len(set(keys)) == 4, keys)
         expect("its words, its variables and its directory are in its key",
                len({key, pd(base4, argv=[*run, "--x"]), pd(base4, env=["A=1"]), pd(base4, cwd="crates")}) == 4)
+
+        def pd_in(name: str) -> str | None:
+            held = os.environ.get(name)
+            os.environ[name] = "lane-digest-selftest"
+            try:
+                return pd(base4)
+            finally:
+                if held is None:
+                    del os.environ[name]
+                else:
+                    os.environ[name] = held
+
+        # Red if a key holds what bounds the run: the id of the process that holds the planner to its
+        # memory is another every plan, so no plan would read back what another one ran.
+        expect("what bounds a run's memory is in no key, and the tree's own variables are",
+               pd_in("WZ_TOOL_MEMORY_HELD") == key != pd_in("WZ_LANE_DIGEST_SELFTEST"), key)
         expect("a program that builds, and a path that is no python program of the tree, have no key",
                pd(base4, "scripts/lib/build.py", ["python3", "scripts/lib/build.py"]) is None
                and pd(base4, "scripts/lib/none.py") is None and pd(base4, "docs/other.md") is None)

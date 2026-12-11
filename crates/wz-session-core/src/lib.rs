@@ -665,6 +665,15 @@ pub mod hlc;
 // supervision deadline and the resource sampler's period both ask. Pure and unconditional.
 pub mod wrapping_ticks;
 
+// Whether a value is recorded for an instance in storage of a bounded value per instance: the
+// rule the instance keyer's last values and the replay cache's rings share. Pure and
+// unconditional, so the keyer reaches it whatever features are on.
+pub mod instance_admission;
+
+// What a publication cache does with a sample its session published: the rule the Rust API's
+// zenoh-ext cache and the C API's share. Pure and unconditional, as `wrapping_ticks`.
+pub mod publication_cache_store;
+
 // A sampled view of a running node (the observation plane's resources): a fixed-layout, versioned
 // snapshot, a message-interval histogram, and the sampler that takes one on a period. Pure and
 // unconditional, in the way of `event_ring`: a build that instantiates no sampler carries no code of
@@ -3051,9 +3060,8 @@ mod multicast_peer_rows;
 pub mod table_growth;
 
 // Open-debt item 913 — each multicast member's declarations kept apart for the session's
-// observer, which sees no member: the dispatcher scopes their ids by member and retracts what a
-// departing member held. Crate-private; reached through
-// `multicast_dispatch::MulticastDispatcher::scope_member_declarations`.
+// observer: the walk of a group's records scopes their ids by member, and the observer walks what
+// a member that left declared by the member's tag (`MemberRows`).
 #[cfg(all(
     feature = "session-multicast",
     feature = "alloc",
@@ -3063,7 +3071,7 @@ pub mod table_growth;
     feature = "codec-close",
     feature = "storage-profile"
 ))]
-mod multicast_member_scope;
+pub mod multicast_member_scope;
 
 // R311kt — the multicast JOIN datagram surface (encode the periodic TX
 // beacon, decode the RX classify view, validate the §3.2 rejection

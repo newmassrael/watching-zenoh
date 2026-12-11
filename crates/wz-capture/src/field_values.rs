@@ -949,7 +949,10 @@ fn push_piece(piece: &HeldPiece, out: &mut String) {
         out.push_str("{\"transfer\":");
         integer(ended.transfer, out);
         out.push_str(",\"whole_bytes\":");
-        integer(ended.total, out);
+        match ended.total {
+            Some(total) => integer(total, out),
+            None => out.push_str("null"),
+        }
         out.push_str(",\"received_bytes\":");
         integer(ended.received, out);
         let _ = write!(out, ",\"evicted\":{}}}", ended.evicted());

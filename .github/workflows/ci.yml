@@ -3214,6 +3214,9 @@ jobs:
         run: |
           python3 scripts/lib/ensure_zenohd_at_pin.py target/zenohd \
             || { echo "::error::zenohd is not at the pin and could not be rebuilt"; exit 1; }
+          # A build leaves the source in the machine's oracle store, which no cache keeps.
+          test -d target/zenohd-build/zenoh-src \
+            || python3 scripts/lib/oracle_store.py materialize-source
           test -f target/zenohd/libzenoh_plugin_storage_manager.so \
             || { echo "::error::storage-manager plugin missing — the storage-replication proof would SKIP green"; exit 1; }
           # R311y442 — the advanced-pubsub oracles. They are the ONLY foreign

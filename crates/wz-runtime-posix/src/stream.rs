@@ -574,6 +574,33 @@ impl StreamSocket for PosixTcpSocket {
         Ok(Some(got as usize))
     }
 
+    // The MSS read off the socket as upstream's TCP link reads it on unix
+    // (`io/zenoh-links/zenoh-link-tcp/src/unicast.rs` @ `let mss = socket.mss().unwrap_or(mtu as u32) / 2;`),
+    // a failed read answered as the failure the rule reads it as.
+    fn tcp_connection(&self) -> Option<wz_session_core::session_init_params::TcpConnection> {
+        use wz_session_core::session_init_params::{TcpConnection, TcpMss};
+        let mut mss: c_int = 0;
+        let mut len = core::mem::size_of::<c_int>() as libc::socklen_t;
+        // SAFETY: `mss` and `len` are live and writable, and `len` is `mss`'s size.
+        let rc = unsafe {
+            libc::getsockopt(
+                self.fd,
+                libc::IPPROTO_TCP,
+                libc::TCP_MAXSEG,
+                (&mut mss as *mut c_int).cast(),
+                &mut len,
+            )
+        };
+        let mss = match u32::try_from(mss) {
+            Ok(mss) if rc == 0 => TcpMss::Read(mss),
+            _ => TcpMss::Failed,
+        };
+        Some(TcpConnection {
+            v6: self.local.is_ipv6(),
+            mss,
+        })
+    }
+
     // The sending half alone: the peer reads what was sent, then the FIN, and what it still sends
     // is taken until the socket is let go of, as upstream's TCP link shuts its stream's writing
     // half (`io/zenoh-links/zenoh-link-tcp/src/unicast.rs` @
@@ -628,6 +655,24 @@ mod tests {
             "the host's list was read"
         );
         assert_eq!(named, ["lo"]);
+    }
+
+    /// A stream reads the MSS of its connection, as upstream's TCP link does on unix, and names its
+    /// own address's family. Turned red by a stream left at the provided answer, or by one that
+    /// does not read the option.
+    #[test]
+    fn a_stream_reads_the_mss_of_its_connection() {
+        use wz_session_core::session_init_params::{TcpConnection, TcpMss};
+        let (near, _far) = pair();
+        let Some(TcpConnection {
+            v6,
+            mss: TcpMss::Read(mss),
+        }) = near.tcp_connection()
+        else {
+            panic!("a read MSS, got {:?}", near.tcp_connection());
+        };
+        assert!(!v6, "a connection over the IPv4 loopback");
+        assert!(mss > 0, "the stack's MSS, got {mss}");
     }
 
     /// This end's address and the peer's, of a stream over IP.

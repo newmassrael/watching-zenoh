@@ -5337,6 +5337,44 @@ int wz_dissect_pcap_fields_where_limited(const unsigned char *bytes, size_t len,
  *     `schema_file`        #@<file>="<text>"   (verdict revision 3)
  *     `segment_rule`       <keyexpr>=<segment profile>   (verdict revision 4)
  *     `key_binding`        #%<id>=<keyexpr>               (verdict revision 5)
+ *     `transfer_protocol`  #<name>={"name":..,"transfer":{..}}  (revision 7)
+ *     `key_table`          #<name>={"name":..,"keys":{..}}      (revision 7)
+ *     `transfer_channel`   <keyexpr>=<transfer protocol>@<channel> (revision 7)
+ *
+ * A TRANSFER DESCRIBED, at verdict revision 7. A `transfer_protocol` says how
+ * an application moves a message larger than it puts in one sample: the keys
+ * it uses (its CHANNELS), the messages each carries (an offer, an answer, a
+ * piece, an end, an abort and the answers to those), told apart by the values
+ * of their fields, and what each number means (its ROLE). A `transfer_channel`
+ * line binds a key to one channel of it, and carries `pattern` and
+ * `rule_index`, counted among the transfer rules; it does not compete with the
+ * key's format rule. A `key_table` names the key of each message by its number,
+ * which a protocol whose messages state a `target` reads it by: it must be
+ * declared wherever such a protocol is bound. The description, in the words of
+ * a JSON object on one line:
+ *
+ *     {"name":"handover-a","transfer":{
+ *       "layouts":{
+ *         "control":{"protobuf":[{"name":"kind","number":1},
+ *                                {"name":"id","number":2}, ...]},
+ *         "chunk":{"record":[{"name":"id","bytes":4},{"name":"at","bytes":2},
+ *                            {"name":"bits","bytes":1,"split":[
+ *                               {"name":"end","lsb":7,"width":1}]}]}},
+ *       "channels":{
+ *         "open":{"layout":"control","classes":{
+ *           "offer":{"when":{"kind":8},"roles":{"id":"id","target":"about",
+ *                                               "total":"bytes"}},
+ *           "answer":{"when":{"kind":9},"roles":{"id":"id","result":"word"}}}},
+ *         "pieces":{"layout":"chunk","classes":{
+ *           "piece":{"roles":{"id":"id","index":"at","last":"bits.end"}}}}},
+ *       "pieces":{"size":"first"},
+ *       "results":{"accepted":20,"busy":30},
+ *       "target":{"keys":"keys-a"},
+ *       "total_max":1048576}}
+ *
+ * A description that cannot be read, two classes of one channel that one
+ * message could both be among the reasons, is refused at its line; `message`
+ * names the place in it (a JSON pointer) and why.
  *
  * THE TYPES OF A ROS DEFINITION FILE, at verdict revision 6. A `schema_file`
  * line whose file is a ROS definition (`.msg`, `.srv`) also carries

@@ -9,8 +9,8 @@ override), else what the run was given, read from the run's resources: the fewes
 this process may run on (its affinity mask), the cgroup's CPU quota (the tightest `cpu.max` of
 the process's cgroup and those above it, rounded up), the cores bx granted the run
 (`BX_GRANT_CORES`), and the workers of WORKER_MB that fit the memory the run may still take beside
-the process that starts them (the least of what reserves it: each cgroup's `memory.max` less its
-`memory.current`, `GRANT_SHARE` of the memory bx granted, `BX_GRANT_MEM_MB`, less what the process
+the process that starts them (the least of what reserves it: each cgroup's `memory.max` less what
+its processes hold, its `memory.current` without the file cache, `GRANT_SHARE` of the memory bx granted, `BX_GRANT_MEM_MB`, less what the process
 holds, and a held tool's room, `tool_memory.room_mb`; where nothing reserves it, `MemAvailable` up
 to `UNRESERVED_MB` less what it holds, said so); at least one, and never more than the CPU mask. A fixed
 default of one left a run without `WZ_JOBS` on one core whatever it held, and a fixed wider one
@@ -61,12 +61,11 @@ GRANT_ENV = "BX_GRANT_CORES"
 #: The memory in MB bx granted the run, one limit of the memory the workers fit in.
 MEM_GRANT_ENV = "BX_GRANT_MEM_MB"
 #: The memory one worker may take at its peak, in MB. Measured on the widest pool of the tools,
-#: `lane_digest`'s fork workers making every analysis of a tree (`dll_lanes.py --check` at
-#: 6d4b339318, 16 workers, an empty plan store, sampled each second, 2026-12-10): the most a worker
-#: held of its own (private pages of `smaps_rollup`) was 738 MB, the next 683 MB; the pages it
-#: shares with the process it forked from are counted once, in that process. Rounded up to a
-#: multiple of 256 MB. A pool whose workers hold less is bound by it all the same: one rule.
-WORKER_MB = 768
+#: `lane_digest`'s fork workers making every analysis of a tree (`dll_lanes.py --lanes`, 3 workers,
+#: an empty plan store, sampled each 50 ms, 2026-12-11): the most a worker held was 352 MB. Rounded
+#: up to a multiple of 256 MB; a worker of that pool past it ends (`lane_digest._RETIRE_MB`). A
+#: pool whose workers hold less is bound by it all the same: one rule.
+WORKER_MB = 512
 #: Where nothing reserves the run's memory (no bx grant, no cgroup limit, no budget of a held
 #: tool), `MemAvailable` is every process's on the machine to count: two runs side by side would
 #: each count all of it. The run takes at most this much of it, and says so.
@@ -146,12 +145,14 @@ def cpu_quota(root: Path, cgroup: str | None) -> int | None:
 
 def cgroup_memory_mb(root: Path, cgroup: str | None) -> int | None:
     """The least memory in MB the cgroups of `cgroup` and above it leave (each one's
-    `memory.max` less its `memory.current`), or None where none sets a limit."""
+    `memory.max` less what its processes hold, `tool_memory.held_bytes`), or None where none sets a
+    limit."""
     left = []
     for level in _levels(root, cgroup):
         limit, used = _text(level / "memory.max") or "", _text(level / "memory.current") or ""
         if limit.isdigit() and used.isdigit():
-            left.append(max(0, int(limit) - int(used)) // (1 << 20))
+            stat = (_text(level / "memory.stat") or "").encode()
+            left.append(max(0, int(limit) - tool_memory.held_bytes(used, stat)) // (1 << 20))
     return min(left) if left else None
 
 
@@ -317,10 +318,12 @@ Made = tuple[Any, int, float]
 
 def forked(work: Callable[[int], Any], start: int, stop: int, most: int,
            room: Callable[[int, list[int]], int] = lambda more, _pids: more,
-           full: Callable[[], bool] = lambda: False) -> tuple[dict[int, Made], int]:
+           full: Callable[[], bool] = lambda: False,
+           take: Callable[[Any], Any] = lambda value: value) -> tuple[dict[int, Made], int]:
     """(`work(i)` for each i from `start` to `stop`, in at most `most` forks of this process, each
     given the next i as it ends one; how many forks it started). Each value comes back pickled, so
-    it is plain data. An i whose worker died is missing.
+    it is plain data. An i whose worker died is missing. What is kept of a value is `take` of it,
+    made as it arrives: the values as they came are not held together.
 
     One worker starts first; once it has made an item, `room(most - 1, the pids running)` is how
     many more start. A worker `full()` after an item ends, and a fresh fork takes its place.
@@ -378,7 +381,7 @@ def forked(work: Callable[[int], Any], start: int, stop: int, most: int,
                     if not running:
                         add()
                     continue
-                out[i] = (value, worker.pid, seconds)
+                out[i] = (None if value is None else take(value), worker.pid, seconds)
                 if not sized:
                     sized = True
                     for _ in range(room(most - 1, [w.pid for w, _ in running.values()]) if most > 1 else 0):
@@ -463,15 +466,16 @@ def selftest() -> int:
                      "wz-jobs: 2 worker(s), by WZ_JOBS; derived 3, bound by cgroup cpu.max; cpus 16, cpu.max 3, "
                      "BX_GRANT_CORES 6, memory unknown"], lines)
     # The limits as the kernel writes them. Red if a quota is not the tightest of the cgroup and
-    # those above it rounded up, a cgroup's memory is not its limit less its use, `max` is read
-    # as a limit, or the least memory of the three is not the one read.
+    # those above it rounded up, a cgroup's memory is not its limit less what it holds (its file
+    # cache is not held), `max` is read as a limit, or the least memory of the three is not the one read.
     import tempfile
     with tempfile.TemporaryDirectory(prefix="wz-jobs-selftest-") as tmp:
         root = Path(tmp) / "cg"
         (root / "a" / "b").mkdir(parents=True)
         files = {"cpu.max": "max 100000\n", "a/cpu.max": "max 100000\n", "a/b/cpu.max": "250000 100000\n",
                  "memory.max": "max\n", "memory.current": "1\n", "a/memory.max": str(4 << 30) + "\n",
-                 "a/memory.current": str(1 << 30) + "\n", "a/b/memory.max": "max\n", "a/b/memory.current": "5\n"}
+                 "a/memory.current": str(2 << 30) + "\n", "a/memory.stat": f"anon 5\ninactive_file {1 << 30}\n",
+                 "a/b/memory.max": "max\n", "a/b/memory.current": "5\n"}
         for name, text in files.items():
             (root / name).write_text(text, encoding="ascii")
         proc = Path(tmp) / "cgroup"
@@ -550,6 +554,11 @@ def selftest() -> int:
 
         alone, wide = forked(made, 1, 6, 1), forked(made, 1, 6, 3)
         want = {1: 101, 2: 102, 3: None, 4: 104, 5: 105}
+        order: list[int] = []
+        taken = forked(lambda i: len(order), 0, 3, 1, full=lambda: True, take=lambda v: order.append(v) or v)
+        # Red if a value is kept as it came, or taken only once every item is made.
+        expect("what is kept of a value is made as it arrives",
+               [v for v, _, _ in taken[0].values()] == [0, 1, 2], taken)
         few = forked(made, 1, 4, 3)
         expect("as many forks as items start where the room holds them", few[1] == 3, few)
         # Red if a fork does not start from what this process holds, an item is lost or made twice, or

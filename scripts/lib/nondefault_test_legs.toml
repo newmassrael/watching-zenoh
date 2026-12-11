@@ -3563,6 +3563,11 @@
 "wz-capi-pico:files::session_groups:::bdcc1bd0 session-groups" = ""
 "wz-capi-pico:files::session_groups:::bdcc1bd0 session-step" = ""
 "wz-capi-pico:files::session_groups:::bdcc1bd0 time-base" = ""
+"wz-capi-pico:files::session_task_door::start_later:::16961652" = "wz-capi-pico|hook|files::session_task_door::start_later::|"
+"wz-capi-pico:files::session_task_door::start_later:::16961652 config-drive" = ""
+"wz-capi-pico:files::session_task_door::start_later:::16961652 object-pool" = ""
+"wz-capi-pico:files::session_task_door::start_later:::16961652 open-declared" = ""
+"wz-capi-pico:files::session_task_door::start_later:::16961652 session-step" = ""
 
 # The `unixpipe/` link on the cooperative engine, the default one: the host's named FIFOs
 # beside its sockets, a listen that holds its request FIFO, and a sample across the pair a
@@ -3743,6 +3748,15 @@
 "wz-capi-pico:os::tests::the_single_threaded_arm_starts_no_thread_of_the_host:434cf65a link-udp" = ""
 "wz-capi-pico:os::tests::the_single_threaded_arm_starts_no_thread_of_the_host:434cf65a os-host" = ""
 "wz-capi-pico:os::tests::the_single_threaded_arm_starts_no_thread_of_the_host:434cf65a single-thread" = ""
+"wz-capi-pico:peer_slots:::8f3529c2" = "wz-capi-pico|hook|peer_slots::|"
+"wz-capi-pico:peer_slots:::8f3529c2 app-transport" = ""
+"wz-capi-pico:peer_slots:::8f3529c2 config-drive" = ""
+"wz-capi-pico:peer_slots:::8f3529c2 config-limits" = ""
+"wz-capi-pico:peer_slots:::8f3529c2 config-policy" = ""
+"wz-capi-pico:peer_slots:::8f3529c2 connectivity" = ""
+"wz-capi-pico:peer_slots:::8f3529c2 peer-slots" = ""
+"wz-capi-pico:peer_slots:::8f3529c2 session-step" = ""
+"wz-capi-pico:peer_slots:::8f3529c2 time-base" = ""
 
 # The channels a program places in its own memory (`zext_channel_*`, behind `placed-channels`,
 # which no preset turns on): the tests of the doors, and the file that feeds them from two
@@ -3796,6 +3810,11 @@
 # checker's every schedule and its memory-order model (`wz-host-sync`'s `model`).
 "wz-capi-pico:pubsub::tests::two_threads_asking_one_marshal:e3927ecf" = "wz-capi-pico|hook|pubsub::tests::two_threads_asking_one_marshal|"
 "wz-capi-pico:pubsub::tests::two_threads_asking_one_marshal:e3927ecf model" = ""
+
+# The id of the REQUEST a query came in (`query-request-id`): the door's answers and its refusal of
+# a null query, in the module only that feature compiles.
+"wz-capi-pico:request_id:::c981a47e" = "wz-capi-pico|hook|request_id::|"
+"wz-capi-pico:request_id:::c981a47e query-request-id" = ""
 
 # A scout's window in memory the program lends (`scout-storage`): the size door, the lent
 # door over the host's sockets and their refusals (`scout::tests::`); with `config-policy` a
@@ -4408,6 +4427,7 @@
 # The critical section of an image that states one context (`single-context`): it takes no
 # lock, runs, nests and leaves the cells' own borrow rules (`cs::single_context_tests`).
 "wz-runtime-coop:cs:::24a8305e" = "wz-runtime-coop|hook|cs::|"
+"wz-runtime-coop:cs:::24a8305e model" = ""
 "wz-runtime-coop:cs:::24a8305e single-context" = ""
 "wz-runtime-coop:dial::tests::an_address_without_its_reader_is_the_resolvers_to_read:b2720d1b" = "wz-runtime-coop|hook|dial::tests::an_address_without_its_reader_is_the_resolvers_to_read|"
 "wz-runtime-coop:dial::tests::an_address_without_its_reader_is_the_resolvers_to_read:b2720d1b -default" = ""
@@ -4689,6 +4709,17 @@
 # preset's), at `reassembly_rx::tests::`.
 "wz-runtime-coop:reassembly_rx::tests:::d0d5d718" = "wz-runtime-coop|hook|reassembly_rx::tests::|"
 "wz-runtime-coop:reassembly_rx::tests:::d0d5d718 growing-chains" = ""
+
+# The threads of the crate under the model checker (`model`), in the modules named `searches`:
+# every schedule of a face's place, a link's handles, the values a session's threads share and
+# their entropy (`held-sessions`), the program's transport and its waits (`app-link`, with
+# `link-settings`) and the lockset check (`std`).
+"wz-runtime-coop:searches:::db20442f" = "wz-runtime-coop|hook|searches::|"
+"wz-runtime-coop:searches:::db20442f app-link" = ""
+"wz-runtime-coop:searches:::db20442f held-sessions" = ""
+"wz-runtime-coop:searches:::db20442f link-settings" = ""
+"wz-runtime-coop:searches:::db20442f model" = ""
+"wz-runtime-coop:searches:::db20442f std" = ""
 "wz-runtime-coop:session_drive::locator_kind_tests:::1ed0b3c0" = "wz-runtime-coop|hook|session_drive::locator_kind_tests::|"
 "wz-runtime-coop:session_drive::locator_kind_tests:::1ed0b3c0 quic" = ""
 "wz-runtime-coop:session_drive::locator_kind_tests:::43f3d306" = "wz-runtime-coop|hook|session_drive::locator_kind_tests::|"
@@ -4882,7 +4913,6 @@
 "wz-runtime-tokio:*:50964007 liveliness-get" = ""
 "wz-runtime-tokio:*:50964007 locator-iface" = ""
 "wz-runtime-tokio:*:50964007 multicast-declarations" = ""
-"wz-runtime-tokio:*:50964007 plugin-dynamic-loading" = ""
 "wz-runtime-tokio:*:50964007 pubsub-ts-stack" = ""
 "wz-runtime-tokio:*:50964007 reassembly" = ""
 "wz-runtime-tokio:*:50964007 remote-declaration-watch" = ""
@@ -5766,6 +5796,13 @@
 "wz-session-core:limits::tests::a_bound_an_open_counts_stops_at_the_builds_value_where_it_is_lent:b18f383b" = "wz-session-core|hook|limits::tests::a_bound_an_open_counts_stops_at_the_builds_value_where_it_is_lent|"
 "wz-session-core:limits::tests::a_bound_an_open_counts_stops_at_the_builds_value_where_it_is_lent:b18f383b limits-lent-at-open" = ""
 
+# The C library's engine with no door that states a limit (`limits-lent-at-open` without
+# `limit-selection`, which is on by default): every limit is a constant of the build.
+"wz-session-core:limits::tests::a_build_nothing_after_which_states_a_limit_holds_none:87600b86" = "wz-session-core|hook|limits::tests::a_build_nothing_after_which_states_a_limit_holds_none|"
+"wz-session-core:limits::tests::a_build_nothing_after_which_states_a_limit_holds_none:87600b86 -default" = ""
+"wz-session-core:limits::tests::a_build_nothing_after_which_states_a_limit_holds_none:87600b86 alloc" = ""
+"wz-session-core:limits::tests::a_build_nothing_after_which_states_a_limit_holds_none:87600b86 limits-lent-at-open" = ""
+
 # An engine that lends a parameter's bytes at the open (`limits-lent-at-open`, a selector the C
 # library's cooperative engine names): the domain of such a parameter stops at the build's value
 # and a value past it is refused by the capacity's name. The one test that reads the selector
@@ -5802,6 +5839,8 @@
 # an engine holds it. Off by default, as upstream reports no link apart.
 "wz-session-core:link_report:::434cc4d3" = "wz-session-core|hook|link_report::|"
 "wz-session-core:link_report:::434cc4d3 link-report" = ""
+"wz-session-core:link_restriction:::4cdb5695" = "wz-session-core|hook|link_restriction::|"
+"wz-session-core:link_restriction:::4cdb5695 link-sets" = ""
 
 # What one link is opened with apart from the session's (`link-settings`): its statements
 # (`link_settings::`) and the origin the Open announces in place of the derived one
@@ -6576,6 +6615,19 @@
 "wz-session-core:session_actions::bundle_tests::unicast_transport::a_peers_max_links_close_is_a_refused_link_only_where_links_are_admitted:90095f53 tx-fragment-credit" = ""
 "wz-session-core:session_actions::bundle_tests::unicast_transport::a_peers_max_links_close_is_a_refused_link_only_where_links_are_admitted:90095f53 tx-held-wait" = ""
 "wz-session-core:session_actions::bundle_tests::unicast_transport::a_peers_max_links_close_is_a_refused_link_only_where_links_are_admitted:90095f53 tx-lend-only" = ""
+
+# A Request its sink leaves where it lies is read again from its datagram: the in-place receive of
+# a build that hands a Push and a Request to one sink.
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_request_its_sink_leaves_is_read_again_from_its_datagram:a9aeaf4d" = "wz-session-core|hook|session_actions::bundle_tests::unicast_transport::a_request_its_sink_leaves_is_read_again_from_its_datagram|"
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_request_its_sink_leaves_is_read_again_from_its_datagram:a9aeaf4d codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_request_its_sink_leaves_is_read_again_from_its_datagram:a9aeaf4d codec-keep-alive" = ""
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_request_its_sink_leaves_is_read_again_from_its_datagram:a9aeaf4d codec-open-body" = ""
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_request_its_sink_leaves_is_read_again_from_its_datagram:a9aeaf4d codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_request_its_sink_leaves_is_read_again_from_its_datagram:a9aeaf4d codec-request" = ""
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_request_its_sink_leaves_is_read_again_from_its_datagram:a9aeaf4d rx-in-place" = ""
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_request_its_sink_leaves_is_read_again_from_its_datagram:a9aeaf4d rx-push" = ""
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_request_its_sink_leaves_is_read_again_from_its_datagram:a9aeaf4d session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::unicast_transport::a_request_its_sink_leaves_is_read_again_from_its_datagram:a9aeaf4d storage-profile" = ""
 "wz-session-core:session_init_params::cookie_key_tests::an_acceptor_that_mints_no_cookie_holds_and_draws_no_key:c2f259c3" = "wz-session-core|hook|session_init_params::cookie_key_tests::an_acceptor_that_mints_no_cookie_holds_and_draws_no_key|"
 "wz-session-core:session_init_params::cookie_key_tests::an_acceptor_that_mints_no_cookie_holds_and_draws_no_key:c2f259c3 -default" = ""
 "wz-session-core:session_init_params::cookie_key_tests::an_acceptor_that_mints_no_cookie_holds_and_draws_no_key:c2f259c3 alloc" = ""
@@ -7389,6 +7441,13 @@
 "zenoh:api::config::tests::the_members_key_ids_are_read_as_a_documents:821ad718" = "zenoh|hook|api::config::tests::the_members_key_ids_are_read_as_a_documents|"
 "zenoh:api::config::tests::the_members_key_ids_are_read_as_a_documents:821ad718 shared-key-ids" = ""
 
+# The plugins a node loads from the libraries its section names (`plugin-dynamic-loading`): the
+# requests the section makes, the search of the named directories, and the example library's life.
+"zenoh:api::loader:::8fa37c02" = "zenoh|hook|api::loader::|"
+"zenoh:api::loader:::8fa37c02 internal" = ""
+"zenoh:api::loader:::8fa37c02 plugin-dynamic-loading" = ""
+"zenoh:api::loader:::8fa37c02 unstable" = ""
+
 # The same tests on the cooperative engine (`engine-coop` without the default tokio one): the
 # runtime's admin space putting a write of a plugin's configuration to the plugin is the engine's.
 "zenoh:api::plugins:::5b69e0e8" = "zenoh|hook|api::plugins::|"
@@ -7405,6 +7464,7 @@
 # default engine.
 "zenoh:api::plugins:::93a970d0" = "zenoh|hook|api::plugins::|"
 "zenoh:api::plugins:::93a970d0 internal" = ""
+"zenoh:api::plugins:::93a970d0 plugin-dynamic-loading" = ""
 "zenoh:api::plugins:::93a970d0 plugins" = ""
 "zenoh:api::plugins:::93a970d0 unstable" = ""
 
@@ -7689,6 +7749,12 @@
 "zenoh:api::session::tests:::393d45d5 transport_udp" = ""
 "zenoh:api::session::tests:::393d45d5 unstable" = ""
 
+# A library the node's section requires, and one it does not, that does not load.
+"zenoh:api::session::tests::a_required_plugin_that_does_not_load_refuses_the_open:8fa37c02" = "zenoh|hook|api::session::tests::a_required_plugin_that_does_not_load_refuses_the_open|"
+"zenoh:api::session::tests::a_required_plugin_that_does_not_load_refuses_the_open:8fa37c02 internal" = ""
+"zenoh:api::session::tests::a_required_plugin_that_does_not_load_refuses_the_open:8fa37c02 plugin-dynamic-loading" = ""
+"zenoh:api::session::tests::a_required_plugin_that_does_not_load_refuses_the_open:8fa37c02 unstable" = ""
+
 # The open for a driver of the program's (`program-driver`) in a build that runs the tokio
 # engine, which the default features select beside the cooperative one the door names: the one
 # test of its refusal by name. The door's sessions run in the cooperative engine's leg
@@ -7720,6 +7786,12 @@
 # `the_members_`.
 "zenoh:api::session::tests::the_members_:821ad718" = "zenoh|hook|api::session::tests::the_members_|"
 "zenoh:api::session::tests::the_members_:821ad718 shared-key-ids" = ""
+
+# The directories a plugin is looked up in, in the build that looks one up.
+"zenoh:api::session::tests::the_search_dirs_are_acted_on_where_the_build_loads_libraries:8fa37c02" = "zenoh|hook|api::session::tests::the_search_dirs_are_acted_on_where_the_build_loads_libraries|"
+"zenoh:api::session::tests::the_search_dirs_are_acted_on_where_the_build_loads_libraries:8fa37c02 internal" = ""
+"zenoh:api::session::tests::the_search_dirs_are_acted_on_where_the_build_loads_libraries:8fa37c02 plugin-dynamic-loading" = ""
+"zenoh:api::session::tests::the_search_dirs_are_acted_on_where_the_build_loads_libraries:8fa37c02 unstable" = ""
 
 # The simulated world the cooperative engine's tests meet in (`api::sim_world`): a stream accepted
 # and not read is no rest, a dial reaches its locator's listener alone, an open over the

@@ -15,9 +15,3 @@ pub(crate) use portable_atomic::AtomicU32;
 
 #[cfg(feature = "model")]
 pub(crate) use wz_host_sync::atomic::*;
-
-// A turn of a spin on what another thread does, which in a search gives way to that thread.
-#[cfg(all(wz_data_send, not(feature = "model")))]
-pub(crate) use core::hint::spin_loop;
-#[cfg(all(wz_data_send, feature = "model"))]
-pub(crate) use wz_host_sync::spin_loop;

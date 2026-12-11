@@ -21,16 +21,21 @@
 //! drops it through that, whatever view of it the handle is (the value's own type, a trait object
 //! of it or a part of it), so a kind of link adds no body of its own here.
 
+#[cfg(target_has_atomic = "8")]
+use crate::atomic::AtomicBool;
 use core::alloc::Layout;
 use core::cell::Cell;
 use core::marker::PhantomData;
 use core::mem::{size_of, MaybeUninit};
 use core::ops::Deref;
 use core::ptr::NonNull;
-#[cfg(target_has_atomic = "8")]
-use core::sync::atomic::AtomicBool;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+// The model checker's word in a build with it, whose reads a search of the handles' counts takes
+// apart (`crate::atomic`).
+#[cfg(feature = "model")]
+use crate::atomic::AtomicUsize as CountWord;
+#[cfg(not(feature = "model"))]
 use portable_atomic::AtomicUsize as CountWord;
 
 use wz_session_core::bounded::ARENA_ALIGN;
@@ -199,7 +204,12 @@ impl CountKind for Atomic {
 
     #[inline]
     fn update(word: &CountWord, f: impl FnMut(usize) -> Option<usize>) -> usize {
-        match word.fetch_update(Ordering::AcqRel, Ordering::Acquire, f) {
+        // portable-atomic (1.15) has the core's `try_update` under its older name.
+        #[cfg(not(feature = "model"))]
+        let updated = word.fetch_update(Ordering::AcqRel, Ordering::Acquire, f);
+        #[cfg(feature = "model")]
+        let updated = word.try_update(Ordering::AcqRel, Ordering::Acquire, f);
+        match updated {
             Ok(was) | Err(was) => was,
         }
     }
@@ -2171,65 +2181,6 @@ mod tests {
         crosses::<CellRc<dyn Fn() + Send + Sync, Atomic>>();
     }
 
-    /// Clones of one atomic handle made and let go of on several threads at once keep one count:
-    /// the value is dropped once, by the last handle, and not before. Turned red by a count
-    /// changed with a load and a store, which loses a clone or a let go when two threads race.
-    #[test]
-    fn atomic_handles_let_go_on_several_threads_drop_the_value_once() {
-        extern crate std;
-        let drops = alloc::sync::Arc::new(AtomicUsize::new(0));
-        let handle =
-            CellRc::<_, Atomic>::try_on_heap(DropsOnce(drops.clone())).expect("the heap has room");
-        std::thread::scope(|scope| {
-            for _ in 0..4 {
-                let mine = handle.clone();
-                scope.spawn(move || {
-                    for _ in 0..1000 {
-                        drop(mine.clone());
-                    }
-                    drop(mine);
-                });
-            }
-        });
-        assert_eq!(drops.load(Ordering::SeqCst), 0, "one handle is left");
-        assert_eq!(CellRc::handles(&handle), 1);
-        drop(handle);
-        assert_eq!(
-            drops.load(Ordering::SeqCst),
-            1,
-            "the last handle dropped it once"
-        );
-    }
-
-    /// A handle counted as an `Arc`'s is, placed in a table of atomic flags, keeps its cell while
-    /// a clone does, and the last handle, let go of on another thread than the one that placed it,
-    /// drops the value once and gives the cell back to the table. Turned red by an atomic handle
-    /// refused a table's cell, or a last let go that does not clear the cell's flag.
-    #[cfg(target_has_atomic = "8")]
-    #[test]
-    fn an_atomic_handle_in_a_table_gives_its_cell_back_on_another_thread() {
-        extern crate std;
-        let cells = table_of::<AtomicBool>(CellRc::<DropsOnce>::cell_bytes());
-        let drops = alloc::sync::Arc::new(AtomicUsize::new(0));
-        let Ok(handle) =
-            CellRc::<DropsOnce, Atomic>::in_cells_of(&Some(cells), DropsOnce(drops.clone()))
-        else {
-            panic!("a free cell of the table");
-        };
-        assert_eq!(cells.in_use(), 1);
-        let theirs = handle.clone();
-        std::thread::scope(|scope| {
-            scope.spawn(move || drop(theirs));
-        });
-        assert_eq!(cells.in_use(), 1, "a handle is left");
-        assert_eq!(drops.load(Ordering::SeqCst), 0);
-        std::thread::scope(|scope| {
-            scope.spawn(move || drop(handle));
-        });
-        assert_eq!(drops.load(Ordering::SeqCst), 1, "dropped once");
-        assert_eq!(cells.in_use(), 0, "the cell is back in the table");
-    }
-
     /// The count of `handle`'s cell set to the most its word holds, its place kept.
     fn count_at_its_most<T: ?Sized>(handle: &CellRc<T>) {
         let word = &handle.head().word;
@@ -2417,53 +2368,6 @@ mod tests {
         crosses::<FaceHeld<Parts>>();
     }
 
-    /// Parts placed in a table of atomic flags move to another thread whole: a clone made in a
-    /// lend counts with the parts' handles and goes with the lend, and the last handle, let go of
-    /// on that thread, drops the value once and gives the cell back to the table. Turned red by a
-    /// handle of the parts that outlives them, or a last let go that does not clear the cell's flag.
-    #[cfg(target_has_atomic = "8")]
-    #[test]
-    fn a_faces_parts_move_whole_and_their_handles_stay_in_them() {
-        extern crate std;
-        let cells = table_of::<AtomicBool>(CellRc::<DropsOnce>::cell_bytes());
-        let drops = alloc::sync::Arc::new(AtomicUsize::new(0));
-        let mut held = FaceHeld::gather(|| {
-            let Ok(first) =
-                CellRc::<DropsOnce, OneFace>::in_cells_of(&Some(cells), DropsOnce(drops.clone()))
-            else {
-                panic!("a free cell of the table");
-            };
-            let second = first.clone();
-            Parts { first, second }
-        });
-        assert_eq!(held.lend(|parts| CellRc::handles(&parts.first)), 2);
-        assert_eq!(cells.in_use(), 1);
-        std::thread::scope(|scope| {
-            scope.spawn(move || {
-                let counted = held.lend(|parts| {
-                    let third = parts.first.clone();
-                    CellRc::handles(&third)
-                });
-                assert_eq!(
-                    counted, 3,
-                    "a clone made in a lend counts with the parts' handles"
-                );
-                assert_eq!(
-                    held.lend(|parts| CellRc::handles(&parts.second)),
-                    2,
-                    "and went with the lend"
-                );
-                drop(held);
-            });
-        });
-        assert_eq!(
-            drops.load(Ordering::SeqCst),
-            1,
-            "dropped once, on the other thread"
-        );
-        assert_eq!(cells.in_use(), 0, "the cell is back in the table");
-    }
-
     /// A source of the lent table alone makes no cell while no table is lent, where a source of
     /// the table or the heap makes one of the heap, and claims a cell of the table once one is.
     /// Turned red by a lent source that falls back on the heap (`CellOrigin::Table` made as
@@ -2548,5 +2452,119 @@ mod tests {
         };
         let (one, other) = made.expect("CONTROL: a heap with room makes both cells");
         assert_eq!((*one, *other), (1, 2));
+    }
+
+    /// The handles of several threads, every schedule of them run by the model checker.
+    #[cfg(feature = "model")]
+    mod searches {
+        use super::*;
+        use wz_host_sync::model::{check, scope};
+
+        /// Clones of one atomic handle made and let go of on two threads at once keep one count:
+        /// the value is dropped once, by the last handle, and not before. Turned red by a count
+        /// changed with a load and a store, which loses a clone or a let go when two threads race.
+        #[test]
+        fn atomic_handles_let_go_on_several_threads_drop_the_value_once() {
+            check(|| {
+                let drops = alloc::sync::Arc::new(AtomicUsize::new(0));
+                let handle = CellRc::<_, Atomic>::try_on_heap(DropsOnce(drops.clone()))
+                    .expect("the heap has room");
+                scope(|threads| {
+                    for _ in 0..2 {
+                        let mine = handle.clone();
+                        threads.spawn(move || {
+                            drop(mine.clone());
+                            drop(mine);
+                        });
+                    }
+                });
+                assert_eq!(drops.load(Ordering::SeqCst), 0, "one handle is left");
+                assert_eq!(CellRc::handles(&handle), 1);
+                drop(handle);
+                assert_eq!(
+                    drops.load(Ordering::SeqCst),
+                    1,
+                    "the last handle dropped it once"
+                );
+            });
+        }
+
+        /// A handle counted as an `Arc`'s is, placed in a table of atomic flags, keeps its cell while
+        /// a clone does, and the last handle, let go of on another thread than the one that placed it,
+        /// drops the value once and gives the cell back to the table. Turned red by an atomic handle
+        /// refused a table's cell, or a last let go that does not clear the cell's flag.
+        #[test]
+        fn an_atomic_handle_in_a_table_gives_its_cell_back_on_another_thread() {
+            check(|| {
+                let cells = table_of::<AtomicBool>(CellRc::<DropsOnce>::cell_bytes());
+                let drops = alloc::sync::Arc::new(AtomicUsize::new(0));
+                let Ok(handle) = CellRc::<DropsOnce, Atomic>::in_cells_of(
+                    &Some(cells),
+                    DropsOnce(drops.clone()),
+                ) else {
+                    panic!("a free cell of the table");
+                };
+                assert_eq!(cells.in_use(), 1);
+                let theirs = handle.clone();
+                scope(|threads| {
+                    threads.spawn(move || drop(theirs));
+                });
+                assert_eq!(cells.in_use(), 1, "a handle is left");
+                assert_eq!(drops.load(Ordering::SeqCst), 0);
+                scope(|threads| {
+                    threads.spawn(move || drop(handle));
+                });
+                assert_eq!(drops.load(Ordering::SeqCst), 1, "dropped once");
+                assert_eq!(cells.in_use(), 0, "the cell is back in the table");
+            });
+        }
+
+        /// Parts placed in a table of atomic flags move to another thread whole: a clone made in a
+        /// lend counts with the parts' handles and goes with the lend, and the last handle, let go of
+        /// on that thread, drops the value once and gives the cell back to the table. Turned red by a
+        /// handle of the parts that outlives them, or a last let go that does not clear the cell's flag.
+        #[test]
+        fn a_faces_parts_move_whole_and_their_handles_stay_in_them() {
+            check(|| {
+                let cells = table_of::<AtomicBool>(CellRc::<DropsOnce>::cell_bytes());
+                let drops = alloc::sync::Arc::new(AtomicUsize::new(0));
+                let mut held = FaceHeld::gather(|| {
+                    let Ok(first) = CellRc::<DropsOnce, OneFace>::in_cells_of(
+                        &Some(cells),
+                        DropsOnce(drops.clone()),
+                    ) else {
+                        panic!("a free cell of the table");
+                    };
+                    let second = first.clone();
+                    Parts { first, second }
+                });
+                assert_eq!(held.lend(|parts| CellRc::handles(&parts.first)), 2);
+                assert_eq!(cells.in_use(), 1);
+                scope(|threads| {
+                    threads.spawn(move || {
+                        let counted = held.lend(|parts| {
+                            let third = parts.first.clone();
+                            CellRc::handles(&third)
+                        });
+                        assert_eq!(
+                            counted, 3,
+                            "a clone made in a lend counts with the parts' handles"
+                        );
+                        assert_eq!(
+                            held.lend(|parts| CellRc::handles(&parts.second)),
+                            2,
+                            "and went with the lend"
+                        );
+                        drop(held);
+                    });
+                });
+                assert_eq!(
+                    drops.load(Ordering::SeqCst),
+                    1,
+                    "dropped once, on the other thread"
+                );
+                assert_eq!(cells.in_use(), 0, "the cell is back in the table");
+            });
+        }
     }
 }

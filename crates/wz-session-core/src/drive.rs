@@ -2022,6 +2022,9 @@ where
     let crate::inbound::FragmentHead {
         reliable, sn, more, ..
     } = head;
+    if leaves_last_fragment(step.may_stop, more, on_event) {
+        return (DatagramPath::FragmentInPlace, 0, true);
+    }
     let gates = HeadGates {
         head: crate::peer_rx::RxHead {
             priority,
@@ -2628,6 +2631,19 @@ pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
     on_event.walk_lent(walk)
 }
 
+/// Whether a fragment is left unread for the host, which takes no Request now: the last of its
+/// message (`more` unset) in a datagram its link keeps (`may_stop`), a chain completing to a
+/// Request or to any other message. Asked before the fragment passes a gate, so one left has moved
+/// nothing: its chain keeps its place, and the fragment is read again whole.
+#[cfg(feature = "reassembly")]
+fn leaves_last_fragment<F: crate::driver_loop::EventSink + ?Sized>(
+    may_stop: bool,
+    more: bool,
+    on_event: &mut F,
+) -> bool {
+    may_stop && !more && on_event.leaves_request()
+}
+
 /// The admissible `Fragment` at the front of a unit, staged into its chain's
 /// slot from where it lies ([`dispatch_datagram_reassembling`]).
 // Cold and out of line: a datagram's unit is a Frame on the traffic's path, and inlined the stage
@@ -2671,6 +2687,9 @@ where
     let crate::inbound::FragmentHead {
         reliable, sn, more, ..
     } = head;
+    if leaves_last_fragment(may_stop, more, on_event) {
+        return (DatagramPath::FragmentInPlace, 0, true);
+    }
     // Copied out of the facts first: the Router delivers a completed chain from inside the
     // ingest, and what the delivery dispatches must not run under the facts' lock.
     let (peer, peer_len) = chain_peer::<R, T, P>(actions);

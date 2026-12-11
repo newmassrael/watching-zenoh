@@ -5066,9 +5066,10 @@ def limit_spec_rust(lim: dict) -> list[str]:
     out += rust_assoc_const("READ_FROM_SNAPSHOT", "bool", limit_read_rust(lim))
     out += rust_assoc_const("CAPACITY", "Option<usize>", limit_capacity_rust(lim))
     if bound and lim.get("open_count") is True and "most" in lim:
-        domain = f"LimitDomain::of_count_within(Self::CAPACITY, {lim['most']}, Self::DEFAULT)"
+        domain = (f"LimitDomain::of_count_within(Self::CAPACITY, {lim['most']}, Self::DEFAULT, "
+                  "UNSELECTED)")
     elif bound and lim.get("open_count") is True:
-        domain = "LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT)"
+        domain = "LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT, UNSELECTED)"
     elif bound and "most" in lim:
         domain = (f"LimitDomain::of_bound_within(Self::CAPACITY, {lim['most']}, Self::DEFAULT, "
                   "DEFAULTS_ONLY)")
@@ -5279,9 +5280,18 @@ def emit_rust_limit_snapshots(decl: dict) -> str:
         "use crate::policy_binding::Driven;",
         "",
         "/// Whether a limit's domain keeps only the build's value: what `WZ_LIMIT_DOMAINS` states, else",
-        "/// whether the target has no operating system.",
+        "/// whether the target has no operating system or nothing after the build states a limit.",
         'const DEFAULTS_ONLY: bool = limit_defaults_only(option_env!("WZ_LIMIT_DOMAINS"));',
         "",
+    ]
+    if any(lim.get("open_count") is True for lim in lims):
+        out += [
+            "/// Whether a count the open reserves memory for keeps only the build's value as well: nothing",
+            "/// after the build states a limit.",
+            'const UNSELECTED: bool = crate::limit_binding::limits_unselected(option_env!("WZ_LIMIT_DOMAINS"));',
+            "",
+        ]
+    out += [
         "/// The capacity of a limit the fixed storage profile sizes storage by and the heap profile",
         "/// does not: `value` where the build's tables are fixed in size, none where they grow.",
         "const fn fixed_capacity(value: usize) -> Option<usize> {",
@@ -9970,10 +9980,11 @@ def cmd_selftest() -> int:
            "hands nothing to the core",
            check_manifest(decl, "c", nofwd, names_only | {"query"}) == []
            and not any("wz-capi-core" in x for xs in good.values() for x in xs))
-    # The Kconfig path reaches the very builds the size gate grades: a config that selects
-    # nothing derives the features of `pico-client` and of `capic-client`, and one that selects
-    # `peer` those of `pico-peer` and `capic-peer`. Were the two to part, the budget would grade
-    # a build nobody can ask for.
+    # The Kconfig path reaches the very builds the size gate grades: a config whose only
+    # capability is the pico ABI's tcp/ link derives the features of `pico-client`, one that
+    # selects nothing those of `capic-client`, whose zenoh-c opens tcp/ in every build, and one
+    # that adds `peer` those of `pico-peer` and `capic-peer`. Were the two to part, the budget
+    # would grade a build nobody can ask for.
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
     import capability_cost_gate as cost
 
@@ -9985,13 +9996,12 @@ def cmd_selftest() -> int:
     def graded_features(case_id: str) -> set[str]:
         return {f for f in graded[case_id].features.split(",") if f}
 
-    expect("an empty selection is the graded pico-client",
-           derived("pico", set()) == graded_features("pico-client"))
+    expect("the tcp/ link alone is the graded pico-client",
+           derived("pico", {"link-tcp"}) == graded_features("pico-client"))
     expect("an empty selection is the graded capic-client",
            derived("c", set()) == graded_features("capic-client"))
-    expect("peer is the graded pico-peer",
-           derived("pico", {"peer"}) >= graded_features("pico-peer") - {"peer"}
-           and "peer" in derived("pico", {"peer"}))
+    expect("the tcp/ link and peer are the graded pico-peer",
+           derived("pico", {"link-tcp", "peer"}) >= graded_features("pico-peer"))
     expect("peer is the graded capic-peer",
            derived("c", {"peer"}) >= {"peer", "scout", "link-udp"}
            and graded_features("capic-peer") == {"engine-tokio", "peer"})
@@ -10047,10 +10057,13 @@ def cmd_selftest() -> int:
     expect("an open count that is not true is refused",
            any("`open_count` is `true` or absent" in p for p in count_problems(open_count=False)))
     counted = decl_of({**sample, "limit": [{**sample["limit"][0], "open_count": True}]})
-    expect("an open count's domain is every count up to the build's value, in every build",
-           "LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT)"
+    expect("an open count's domain is every count up to the build's value, and that value alone "
+           "in a build nothing after which states a limit",
+           "LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT, UNSELECTED)"
            in emit_rust_limit_snapshots(counted)
-           and "of_count(" not in emit_rust_limit_snapshots(decl_of(sample)))
+           and "const UNSELECTED: bool" in emit_rust_limit_snapshots(counted)
+           and "of_count(" not in emit_rust_limit_snapshots(decl_of(sample))
+           and "UNSELECTED" not in emit_rust_limit_snapshots(decl_of(sample)))
 
     def process_count_problems(**lim: object) -> list[str]:
         return validate_open_counts({"limit": [{**sample["limit"][0], "storage": "capacity",

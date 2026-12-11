@@ -3052,15 +3052,12 @@ pub const CAPABILITY_HONOURED_KEYS: &[(&str, &str, bool)] = &[
         "a per-link RX pool (a build without runtime-zero-copy)",
         cfg!(not(feature = "runtime-zero-copy")),
     ),
-    // The by-name lookup of the plugin plane, which only a build with a library plugin host has.
+    // The by-name lookup of a session's plugins manager, which only a build that loads the plugins
+    // of a library has.
     (
         "plugins_loading/enabled",
-        "plugin-dynamic-loading and adminspace-config-hotreload",
-        cfg!(all(
-            unix,
-            feature = "plugin-dynamic-loading",
-            feature = "adminspace-config-hotreload"
-        )),
+        "plugin-dynamic-loading",
+        cfg!(feature = "plugin-dynamic-loading"),
     ),
     // The partition a node places its remotes by, which only the region hats hold
     // (`RouterForwarder::with_south_partition`).
@@ -5400,7 +5397,6 @@ fn honoured<'a>(doc: &'a Json5Value, path: &str) -> Option<&'a Json5Value> {
         feature = "keyexpr-includes",
         feature = "transport-stats",
         feature = "plugin-dynamic-loading",
-        feature = "adminspace-config-hotreload",
         feature = "transport-link-unixpipe",
         unix
     )),
@@ -9148,22 +9144,14 @@ impl ZenohNodeConfig {
             named.push("plugins");
         }
         // Whether a plugin named with no `__path__` is looked up by name, read where the build
-        // has a plugin plane to look it up in (`CAPABILITY_HONOURED_KEYS`). A build without one
+        // loads the plugins of a library (`CAPABILITY_HONOURED_KEYS`). A build without the loader
         // reads the library's `false` as stating nothing.
-        #[cfg(all(
-            unix,
-            feature = "plugin-dynamic-loading",
-            feature = "adminspace-config-hotreload"
-        ))]
+        #[cfg(feature = "plugin-dynamic-loading")]
         if let Some(v) = want_bool(&doc, "plugins_loading/enabled")? {
             out.plugins_loading_enabled = Some(v);
             named.push("plugins_loading/enabled");
         }
-        #[cfg(not(all(
-            unix,
-            feature = "plugin-dynamic-loading",
-            feature = "adminspace-config-hotreload"
-        )))]
+        #[cfg(not(feature = "plugin-dynamic-loading"))]
         refuse_unbuilt_instruction(&doc, "plugins_loading/enabled", |value| {
             matches!(value, Json5Value::Bool(false))
         })?;

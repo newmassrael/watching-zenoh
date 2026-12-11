@@ -371,6 +371,10 @@ pub mod secure_material;
 pub mod scout_answer;
 #[cfg(feature = "scout-datagram")]
 pub mod scout_datagram;
+// The one stepped scout: the sockets a scout asks by and the windows it runs over them, which a
+// dial walk's lookup steps at each turn and `z_scout` runs to the end of its budget.
+#[cfg(any(feature = "scout-datagram", feature = "lookup-walk"))]
+pub mod scout_port;
 // A client's lookup of its node in its dial walk, beside the engine's dials.
 #[cfg(feature = "lookup-walk")]
 pub mod look_up;
@@ -458,13 +462,13 @@ pub use engine::ProgramTaskRefused;
 #[cfg(wz_owners)]
 pub use engine::RuntimeVariableRefused;
 pub use engine::{
-    BlockedOwner, ClockMovesWord, CloseUnsettled, ComposedLinks, CoopConfig, CoopDrive, CoopLinks,
-    DialFrom, DialSet, EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused,
-    LeaseBesideRead, LivelinessToSelf, NodeAsk, NodeClockAsk, OpenError, OpenKeyIds,
-    OpenPersistence, OpenRetry, OpenUntil, PaceRule, Refusal, ScoutAnswerAsk, Session,
+    AfterStart, BlockedOwner, ClockMovesWord, CloseUnsettled, ComposedLinks, CoopConfig, CoopDrive,
+    CoopLinks, DialFrom, DialSet, EndpointAt, EndpointRefusal, EngineHold, GossipAsk,
+    KeyWireFormRefused, LeaseBesideRead, LivelinessToSelf, NodeAsk, NodeClockAsk, OpenError,
+    OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil, PaceRule, Refusal, ScoutAnswerAsk, Session,
     SessionCompression, SessionHandshakeOffer, SessionMaxLinks, SessionNamespace, SessionPubKey,
     SessionSampleJudge, SessionShm, SessionStats, SessionTrafficPolicy, SessionTransport,
-    SessionUsrPwd, StepReport,
+    SessionUsrPwd, StartRefused, StepReport,
 };
 /// The process's table of engines and the reach of an engine through it, in a build with a reader
 /// of it (`engine-rows`, which the requesting end, the answering end and the connectivity plane

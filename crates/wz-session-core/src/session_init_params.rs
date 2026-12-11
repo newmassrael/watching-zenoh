@@ -432,6 +432,16 @@ pub enum TcpMss {
     Unread,
 }
 
+/// The TCP connection a link runs over, as the link read it when it was made:
+/// what [`TcpLinkMtu::mtu`] sizes the link's batch by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TcpConnection {
+    /// Whether the connection's local address is IPv6.
+    pub v6: bool,
+    /// What the read of the connection's MSS gave.
+    pub mss: TcpMss,
+}
+
 impl TcpLinkMtu {
     /// The MTU of a connection whose local address is IPv6 when `v6`, and
     /// whose MSS read gave `mss`.
@@ -450,14 +460,15 @@ impl TcpLinkMtu {
                     TcpMss::Failed => mtu / 2,
                     TcpMss::Unread => return mtu as usize,
                 };
-                if half == 0 {
+                // The largest multiple of the half below the MTU, the one zenoh's search adds
+                // its way to, found with no search: a session reads it on every batch it
+                // decompresses. A half of the MTU or more, or of nothing, leaves the MTU.
+                if half >= mtu {
                     return mtu as usize;
                 }
-                let mut multiple = half;
-                while let Some(next) = multiple.checked_add(half).filter(|&next| next < mtu) {
-                    multiple = next;
-                }
-                mtu.min(multiple) as usize
+                mtu.saturating_sub(1)
+                    .checked_div(half)
+                    .map_or(mtu, |times| half.saturating_mul(times)) as usize
             }
         }
     }
@@ -1104,6 +1115,33 @@ mod tcp_mtu_tests {
         assert_eq!(rule.mtu(true, TcpMss::Unread), 65_475);
         assert_eq!(rule.mtu(false, TcpMss::Failed), 65_494);
         assert_eq!(rule.mtu(false, TcpMss::Read(1)), 65_495);
+    }
+
+    /// The rule finds the multiple zenoh's search adds its way to, for every MSS a read can give
+    /// up to one past the widest segment's: the search, written as zenoh writes it, is the oracle.
+    /// Turned red by the multiple taken at or past the MTU, or one short of the largest below it.
+    #[test]
+    fn zenohs_rule_finds_the_multiple_its_search_finds() {
+        let searched = |mtu: u32, mss: u32| {
+            let half = mss / 2;
+            if half == 0 {
+                return mtu as usize;
+            }
+            let mut tgt = half;
+            while (tgt + half) < mtu {
+                tgt += half;
+            }
+            mtu.min(tgt) as usize
+        };
+        for (v6, mtu) in [(false, 65_495u32), (true, 65_475)] {
+            for mss in 0..=u32::from(u16::MAX) * 2 + 1 {
+                assert_eq!(
+                    TcpLinkMtu::HalfMssMultiple.mtu(v6, TcpMss::Read(mss)),
+                    searched(mtu, mss),
+                    "MSS {mss}, IPv6 {v6}"
+                );
+            }
+        }
     }
 
     /// zenoh-pico's rule is the widest batch whatever the connection reads.

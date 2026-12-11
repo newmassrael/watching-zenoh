@@ -34,9 +34,12 @@ impl FormBeside {
 }
 
 /// The plain tables of a session's state, lent by an open's one lender
-/// (`SessionRows::lent_from`): the ring of the advanced publishers' caches; the region holds the
-/// rest (`StatePlaces::tables`).
+/// (`SessionRows::lent_from`): the Requests the reader keeps and the ring of the advanced
+/// publishers' caches; the region holds the rest (`StatePlaces::tables`).
 struct StateTables {
+    /// The place of the Requests the reader keeps, none for a session of datagram links alone.
+    #[cfg(feature = "queryable")]
+    kept: Option<LentByteCells>,
     #[cfg(feature = "advanced-cache")]
     cache: Option<LentByteCells>,
     /// The rows of the session's gossip, none for a session that does not gossip.
@@ -48,11 +51,13 @@ impl SessionRows {
     /// The session's plain tables, lent by `lend` in the order the plan laid them out, each key
     /// at most `longest` bytes. A count past the address space is a table the lender refuses.
     fn lent_from(&self, lend: &mut TableLender<'_>) -> StateTables {
-        // A build that caches no sample and holds no gossip in rows lends the state no plain
-        // table: its lender is asked nothing.
-        #[cfg(not(any(feature = "advanced-cache", wz_gossip_rows)))]
+        // A build that answers no query, caches no sample and holds no gossip in rows lends the
+        // state no plain table: its lender is asked nothing.
+        #[cfg(not(any(feature = "queryable", feature = "advanced-cache", wz_gossip_rows)))]
         let _ = lend;
         StateTables {
+            #[cfg(feature = "queryable")]
+            kept: (self.kept_bytes() != 0).then(|| lend.byte_cells(self.kept_bytes(), 1)),
             #[cfg(feature = "advanced-cache")]
             cache: (self.cache_bytes() != 0).then(|| lend.byte_cells(self.cache_bytes(), 1)),
             // After the ring, as the plan lays them out.
@@ -156,6 +161,8 @@ pub(in crate::engine) fn lend_session<
     #[cfg(feature = "udp-listen")]
     let ports = plan.transport().ports_from(&mut lend);
     let StateTables {
+        #[cfg(feature = "queryable")]
+        kept,
         #[cfg(feature = "advanced-cache")]
         cache,
         #[cfg(wz_gossip_rows)]
@@ -188,6 +195,8 @@ pub(in crate::engine) fn lend_session<
     let room_places = unsafe { StatePlaces::rooms(region_places, plan.peers().sets()) };
     #[cfg(feature = "lookup-walk")]
     let lookup = plan.claim_lookup(lookup)?;
+    #[cfg(feature = "queryable")]
+    let kept = crate::arena::claimed_place(kept, plan.session().kept_bytes())?;
     #[cfg(feature = "advanced-cache")]
     let cache = SessionCacheTable::claimed(
         cache
@@ -329,6 +338,11 @@ pub(in crate::engine) fn lend_session<
         addr_of_mut!((*core).plane).write(plane);
         #[cfg(feature = "lookup-walk")]
         addr_of_mut!((*core).engine.lookup).write(lookup);
+        #[cfg(feature = "queryable")]
+        parked::KeptRequests::init_at(
+            NonNull::new_unchecked(addr_of_mut!((*engine_at).requests_kept)),
+            kept,
+        );
         // As the handed table's: a lock made where it stays around the ring.
         #[cfg(feature = "advanced-cache")]
         os::mutex_in(
@@ -443,6 +457,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (arena, chains) = self.arena_and_chains();
         group::GroupTable::<SinkOf<L>, C, GroupOf<L>, Abi>::lent_in(arena.arena_mut(), rows, chains)
             .map_err(ArenaRefused::Lend)
+    }
+
+    /// The rows of the ports the config lists, one for each port, lent by the arena as the plan
+    /// laid them out (`crate::arena::ArenaPlan::lay_port_rows`).
+    #[cfg(feature = "listen")]
+    pub(in crate::engine) fn listen_rows(
+        &mut self,
+    ) -> Result<ListenRows<ListenerOf<L>, crate::StatePolicy>, ArenaRefused> {
+        let rows = self.endpoints().listens();
+        ListenRows::lent(self.arena().arena_mut(), rows).map_err(ArenaRefused::Lend)
     }
 
     /// The session's runtime and its local set, made with `tables` over `clock` in the span the

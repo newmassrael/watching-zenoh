@@ -8800,8 +8800,8 @@ fn admin_metadata_json_of(
 /// route this host through `Session::declare_adminspace_with_permissions_source`,
 /// or give the run-mode its own flag plus config — and this is the second. The
 /// first would have to widen the library declare to accept a DYNAMIC plugin
-/// registry, because this host's answer is `compiled_plugins_dyn(storage_started)`
-/// plus the dlopen'd records; that is a library change made for
+/// registry, because this host's answer is `compiled_plugins_dyn(storage_started)`;
+/// that is a library change made for
 /// one caller, where `--no-admin-read` is already one spelling meaning one thing
 /// across `--peer` and `--router-hat`.
 ///
@@ -8822,9 +8822,6 @@ pub(crate) struct StorageHostOpts {
     /// `--storage-host-dir <path>`: hosted storages ride a durable
     /// `FilesystemVolume` rooted here rather than the volatile `mem` one.
     pub storage_dir: Option<String>,
-    /// `--plugin <path.so>`, repeated: the dlopen'd plugin records that join the
-    /// statically composed subsystems in the admin `plugins` leg.
-    pub plugin_paths: Vec<String>,
     /// `--storage-volume <path.so>`, repeated, and the `--storage-volume-config`
     /// values that configure them — unresolved, since a volume's id is what its
     /// `.so` declares and the binding happens after `dlopen` (R2436).
@@ -8853,13 +8850,6 @@ pub(crate) struct StorageHostOpts {
     /// text, which this host runs its storage manager from. A `--config` file
     /// naming `plugins` expands to it.
     pub plugins: Option<String>,
-    /// `--plugins-loading`: a plugin the section names with no `__path__` is
-    /// looked up by name (`plugins_loading/enabled: true`). Absent is the
-    /// library's default, under which such a plugin is left unloaded.
-    pub plugins_loading: bool,
-    /// `--plugin-search-dirs <list>`: where that by-name lookup searches.
-    /// `None` searches upstream's default list.
-    pub plugin_search_dirs: Option<wz::runtime_tokio::plugin_search_dirs::LibSearchDirs>,
     /// `--aggregation-subscribers` / `--aggregation-publishers`: what each client session's
     /// storages declare their subscribers under.
     pub aggregation: wz::runtime_tokio::declaration_aggregation::DeclarationAggregation,
@@ -8875,14 +8865,11 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
     // `clippy::too_many_arguments` and R2374 needed one more knob.
     let StorageHostOpts {
         storage_dir,
-        plugin_paths,
         dynamic_volume,
         storage_gc,
         no_admin_read,
         config_write_permit,
         plugins: startup_plugins,
-        plugins_loading,
-        plugin_search_dirs,
         aggregation,
         metadata,
         tuning,
@@ -8900,7 +8887,6 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
              `zenoh-config` feature — INERT, no plugin was started"
         );
     }
-    let plugin_paths: &[String] = &plugin_paths;
     let dynamic_volume = dynamic_volume.as_ref();
 
     use std::sync::atomic::Ordering::Relaxed;
@@ -8918,134 +8904,6 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
     use wz::runtime_tokio::storage_manager_service::RuntimeStorageManager;
     use wz::runtime_tokio::storage_volume::MemoryVolume;
 
-    // R311y492 (§5.22) — the DYNAMIC plugin host. Loaded and started BEFORE the
-    // listener binds, so a peer that connects at all connects to a node whose
-    // plugin set is already settled; a plugin appearing mid-transcript would make
-    // a foreign client's GET racy against startup rather than against anything
-    // real.
-    //
-    // `registry` is bound for the whole function on purpose: it OWNS every
-    // `libloading::Library`, and dropping it would `dlclose` a mapping the
-    // process may still hold pointers into (see wz-runtime-tokio's plugin module
-    // doc). Holding it to the end of the run-mode is the lifetime that is
-    // actually correct.
-    //
-    // R2820 — the registry is now the notification PLANE's, which is what lets
-    // a `plugins/<id>` config write start, stop and restart a library plugin
-    // after startup. The `--plugin` paths below load into the same registry,
-    // OUTSIDE the section: no config write stops them, and one that fails
-    // leaves the node running, which is this flag's contract and not zenohd's
-    // (zenohd's `--plugin` writes a `__required__` section entry). The plane
-    // lives as long as this run-mode, which is the library lifetime the
-    // leak below used to state.
-    #[cfg(all(unix, feature = "plugin-dynamic-loading"))]
-    let library_plane = {
-        // `plugins_loading/enabled` as `--plugins-loading` states it, which a `--config` run
-        // adds whatever the file says, as zenohd turns by-name loading on over its file.
-        let mut plane = wz::runtime_tokio::plugin_plane::DynamicPluginPlane::new(
-            wz::runtime_tokio::plugin_plane::PluginsLoading::from_config(Some(plugins_loading)),
-        );
-        // `plugins_loading/search_dirs`: where that by-name lookup searches, by
-        // this plane's every start.
-        if let Some(dirs) = plugin_search_dirs {
-            plane.set_search_dirs(dirs);
-        }
-        let registry = plane.registry_mut();
-        for path in plugin_paths {
-            // R2673 — DECLARE before loading, so a load that fails leaves a
-            // record instead of vanishing. The declared NAME is the file stem:
-            // upstream takes it from the config that named the plugin, and wz's
-            // `--plugin` carries only a path, so the stem is the only name the
-            // operator actually supplied. It is used ONLY until the load
-            // succeeds, after which the library's own id keys the live slot.
-            let declared = std::path::Path::new(path)
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| path.to_string());
-            if let Err(e) = registry.declare(&declared, path) {
-                log::warn!("wz-ap-demo storage-host: plugin '{declared}' not declared: {e}");
-                continue;
-            }
-            match registry.load_declared(&declared).map(str::to_string) {
-                Ok(id) => {
-                    // R2675 (item 775) — the plugin's OWN id, which is what the
-                    // admin record reports and what an operator recognises. The
-                    // registry KEY stays the declared name (a failed load yields
-                    // no id), but logging the key as the identity printed the
-                    // file stem and broke Layer C1bp's barrier, which waits on
-                    // `plugin '<library id>' Started`. Key and identity are two
-                    // facts; upstream keeps them apart as `name` and `id`.
-                    log::info!("wz-ap-demo storage-host: dlopen'd plugin '{id}' from {path}");
-                    // ⚠ KEYED BY `declared`, NAMED BY `id`. Both are `&str`, so
-                    // the compiler cannot tell them apart -- passing `id` here
-                    // would look up a slot that does not exist under that key
-                    // and report NotLoaded for a plugin that just loaded.
-                    match registry.start(&declared, None) {
-                        Ok(()) => {
-                            log::info!("wz-ap-demo storage-host: plugin '{id}' Started — {path}")
-                        }
-                        // A refusal is REPORTED and the plugin stays Loaded. Exiting
-                        // here would make one bad plugin take the node down, which is
-                        // the opposite of what a plugin host is for.
-                        Err(e) => log::warn!(
-                            "wz-ap-demo storage-host: plugin '{id}' refused to start: {e}"
-                        ),
-                    }
-                }
-                // R2673 — the plugin STAYS in the registry as `Declared` and the
-                // admin plane reports it, so a zenoh client can tell
-                // declared-but-failed-to-load from never-asked-for. Before this
-                // the record vanished with the error and the two were the same
-                // observation.
-                // R2676 — the phrase `plugin load failed` is a CONTRACT, not
-                // prose: Layer C1bp's negative arm waits on it to know the host
-                // refused a non-plugin rather than loading one or saying nothing
-                // (`wz_plugin_dynamic_loading_pico.rs`, the
-                // `wz_plugin_non_plugin_shared_object_is_refused_and_the_node_survives`
-                // barrier). R2673 rewrote this line and dropped the phrase; the
-                // barrier is hosted-only, so no local gate could see it go. Lead
-                // with the failure and keep the slot state after it.
-                // Open-debt item 777: `scripts/lib/barrier_needle_gate.py` now
-                // grades that barrier's needle against this literal, so
-                // rewording the line reds a push instead of a hosted run.
-                Err(e) => log::warn!(
-                    "wz-ap-demo storage-host: plugin load failed, '{declared}' \
-                     stays Declared: {e}"
-                ),
-            }
-        }
-        plane
-    };
-    #[cfg(not(all(unix, feature = "plugin-dynamic-loading")))]
-    let library_plane = {
-        if !plugin_paths.is_empty() {
-            log::warn!(
-                "wz-ap-demo storage-host: --plugin given but this binary lacks the \
-                 `plugin-dynamic-loading` feature — INERT, nothing was loaded"
-            );
-        }
-        if plugins_loading {
-            log::warn!(
-                "wz-ap-demo storage-host: --plugins-loading given but this binary lacks the \
-                 `plugin-dynamic-loading` feature — INERT, no plugin is looked up"
-            );
-        }
-        if plugin_search_dirs.is_some() {
-            log::warn!(
-                "wz-ap-demo storage-host: --plugin-search-dirs given but this binary \
-                 lacks the `plugin-dynamic-loading` feature — INERT, nothing is searched"
-            );
-        }
-        NoLibraryPlane
-    };
-    // R2820 — LIVE, where it was a snapshot taken once at startup: a config
-    // write can now start or stop a library plugin, and the admin plane must
-    // report the state it left. Refreshed after every write the plane serves.
-    let plugin_records = std::sync::Arc::new(std::sync::Mutex::new(library_plane.admin_records()));
-    // Written to only through the `plugins` write path, which needs
-    // `zenoh-config` — the `startup_plugins` idiom above.
-    #[cfg(feature = "zenoh-config")]
-    let mut library_plane = library_plane;
     use wz::runtime_tokio::zid_hex::zid_to_zenoh_hex;
 
     use crate::args::NodeKind;
@@ -9376,10 +9234,6 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
         let get_leaves = storage_leaves.clone();
         // R2645 — no `get_zid`: the ctx this host used to build by hand is now the
         // library's, and it derives the zid from the session's own params.
-        // Cloned per-declare: the closure is `Send + 'static`,
-        // so it owns a handle rather than borrowing. R2820 — a handle to the
-        // LIVE records, re-read per GET, since a config write changes them.
-        let get_plugin_records = plugin_records.clone();
         let get_locators = locators.clone();
         // R311y812 — the shared LIVE config, not a rendered snapshot. `Arc` rather
         // than the peer/router-hat `Rc` for the reason this function's doc gives:
@@ -9414,7 +9268,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
                 // R311y828 — and the subsystem's OWN admin sub-tree, which is what
                 // makes `storage_manager` introspectable rather than merely listed.
                 // Matched by id rather than by index: the registry gains entries
-                // (the `rest` extension point, the dlopen'd records below), and a
+                // (the `rest` extension point), and a
                 // positional write would then attach a storage manager's volumes to
                 // whatever happened to sort first.
                 if let Some(sm) = plugins.iter_mut().find(|p| p.id == "storage_manager") {
@@ -9423,17 +9277,6 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
                         .expect("storage admin leaves poisoned")
                         .clone();
                 }
-                // R311y492 — the dlopen'd plugins join the SAME slice as the
-                // statically composed subsystems, which is the whole point: one
-                // admin surface, and the only difference visible on the wire is
-                // the `path` field (a real `.so` vs `"__static_lib__"`).
-                plugins.extend(
-                    get_plugin_records
-                        .lock()
-                        .expect("plugin admin records poisoned")
-                        .iter()
-                        .cloned(),
-                );
                 wz::runtime_tokio::adminspace::AdminLiveInputs {
                     // R311y812 — resolved PER GET off the shared config through the
                     // library `admin_read_permit` cfg site, which the declare now
@@ -9558,8 +9401,6 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
             apply_storage_plugin_write(
                 &admin_cfg,
                 &mut manager,
-                &mut library_plane,
-                &plugin_records,
                 &session,
                 node_zid,
                 "plugins",
@@ -9803,8 +9644,6 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
                         apply_storage_plugin_write(
                             &dispatch_cfg,
                             &mut manager,
-                            &mut library_plane,
-                            &plugin_records,
                             &session_for_dispatch,
                             dispatch_zid,
                             key,
@@ -9819,8 +9658,6 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
                         apply_storage_plugin_write(
                             &dispatch_cfg,
                             &mut manager,
-                            &mut library_plane,
-                            &plugin_records,
                             &session_for_dispatch,
                             dispatch_zid,
                             key,
@@ -9918,64 +9755,22 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
     Ok(())
 }
 
-/// R2820 — the library plugin plane of a build without dynamic loading: it
-/// runs nothing and reports nothing, so the storage host needs no second shape.
-///
-/// Gated like the storage host, its only user.
-#[cfg(all(
-    feature = "adminspace-config-hotreload",
-    not(all(unix, feature = "plugin-dynamic-loading"))
-))]
-struct NoLibraryPlane;
-
-#[cfg(all(
-    feature = "adminspace-config-hotreload",
-    not(all(unix, feature = "plugin-dynamic-loading"))
-))]
-impl NoLibraryPlane {
-    fn admin_records(&self) -> Vec<wz::runtime_tokio::adminspace::AdminPlugin> {
-        Vec::new()
-    }
-}
-
-// Gated like `apply_storage_plugin_write`, its only user.
-#[cfg(all(
-    feature = "adminspace-config-hotreload",
-    feature = "zenoh-config",
-    all(unix, feature = "plugin-dynamic-loading")
-))]
-type LibraryPlane = wz::runtime_tokio::plugin_plane::DynamicPluginPlane;
-#[cfg(all(
-    feature = "adminspace-config-hotreload",
-    feature = "zenoh-config",
-    not(all(unix, feature = "plugin-dynamic-loading"))
-))]
-type LibraryPlane = NoLibraryPlane;
-
 /// R2787 (§5.23 `adminspace-config-hotreload`) — one `plugins/...` config write
 /// on the storage host, applied through the live config's own write gate with
 /// the storage manager as the running plugin.
-///
-/// R2820 — and with the LIBRARY plugin plane beside it: the write's validator
-/// and notification reach both, and `records` is refreshed from the plane after
-/// it, so the admin plane reports the state the write left.
 ///
 /// What the log says is load-bearing: a start's failed steps and a document a
 /// start could not read refuse NOTHING (upstream logs them and runs on), so they
 /// are logged as the plugin's reports; a refused write is logged as refused and
 /// changed nothing; a landed write names the plugin's state after it, which is
-/// what the wire witness waits on. A library plugin's report is an error when
-/// the plugin is `__required__` — upstream's plane panics there.
+/// what the wire witness waits on.
 #[cfg(all(feature = "adminspace-config-hotreload", feature = "zenoh-config"))]
-#[allow(clippy::too_many_arguments)]
 fn apply_storage_plugin_write(
     cfg: &std::sync::Mutex<wz::runtime_tokio::config::WzConfig>,
     manager: &mut wz::runtime_tokio::storage_manager_service::RuntimeStorageManager<
         wz::runtime_tokio::runtime_impl::TokioRuntime,
         TokioTime,
     >,
-    library_plane: &mut LibraryPlane,
-    records: &std::sync::Mutex<Vec<wz::runtime_tokio::adminspace::AdminPlugin>>,
     session: &TokioSession,
     local_zid: wz::runtime_tokio::session_glue::SessionZid,
     key: &str,
@@ -9987,15 +9782,6 @@ fn apply_storage_plugin_write(
 
     let (outcome, reports) = {
         let sink = StorageManagerSink::new(manager, session, local_zid);
-        #[cfg(all(unix, feature = "plugin-dynamic-loading"))]
-        let library = wz::runtime_tokio::plugin_plane::DynamicPluginSink::new(library_plane);
-        #[cfg(all(unix, feature = "plugin-dynamic-loading"))]
-        let both: [&dyn wz::runtime_tokio::plugins_config::PluginsSink; 2] = [&sink, &library];
-        #[cfg(all(unix, feature = "plugin-dynamic-loading"))]
-        let chained = wz::runtime_tokio::plugin_plane::PluginsSinks(&both);
-        #[cfg(all(unix, feature = "plugin-dynamic-loading"))]
-        let plugins_sink: &dyn wz::runtime_tokio::plugins_config::PluginsSink = &chained;
-        #[cfg(not(all(unix, feature = "plugin-dynamic-loading")))]
         let plugins_sink: &dyn wz::runtime_tokio::plugins_config::PluginsSink = &sink;
         let outcome = match cfg.lock() {
             Ok(mut c) => {
@@ -10013,36 +9799,10 @@ fn apply_storage_plugin_write(
                 return;
             }
         };
-        #[cfg(all(unix, feature = "plugin-dynamic-loading"))]
-        for report in library.take_reports() {
-            if report.required {
-                log::error!(
-                    "wz-ap-demo storage-host: REQUIRED plugin {}: {}",
-                    report.plugin,
-                    report.message
-                );
-            } else {
-                log::warn!(
-                    "wz-ap-demo storage-host: plugin {}: {}",
-                    report.plugin,
-                    report.message
-                );
-            }
-        }
         (outcome, sink.take_reports())
     };
-    *records.lock().expect("plugin admin records poisoned") = library_plane.admin_records();
     for report in reports {
         log::warn!("wz-ap-demo storage-host: storage_manager: {report}");
-    }
-    // R2820 — upstream's `Running plugins: {..}` line, after every landed
-    // write: the library plugins the section has this node running.
-    #[cfg(all(unix, feature = "plugin-dynamic-loading"))]
-    if outcome.is_ok() {
-        log::info!(
-            "wz-ap-demo storage-host: Running plugins: {:?}",
-            library_plane.running().collect::<Vec<_>>()
-        );
     }
     match outcome {
         Ok(()) => log::info!(

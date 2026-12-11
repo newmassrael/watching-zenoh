@@ -159,10 +159,13 @@
 #
 # `open_count = true` marks a bound that counts what a session's open reserves memory for: an entity
 # table, the faces, the pending gets and what a peer declares. Its domain is every count up to the
-# build's value in every build, an MCU build that keeps only its defaults (`WZ_LIMIT_DOMAINS`)
-# included, so a config lowers it in any build and the arena an engine lends at the open is laid
-# out at the count the session states, never past the build's value. Any other limit, a batch size
-# or a value of the protocol, keeps the build's value alone there.
+# build's value, in an MCU build that keeps only its defaults (`WZ_LIMIT_DOMAINS`) as in a host's,
+# so a config lowers it in either and the arena an engine lends at the open is laid out at the
+# count the session states, never past the build's value. Any other limit, a batch size or a value
+# of the protocol, keeps the build's value alone in the MCU build. A C library whose engine lends
+# at the open and that has no door that states a limit (neither `config-limits` nor
+# `config-document`, so `wz-session-core` without `limit-selection`) keeps every limit at the
+# build's value, the counts among them: no session of it is told another.
 #
 # `process_open_count = true` marks a capacity of the process pools the pico ABI reserves once for
 # the whole process, the values a program holds apart from any session (`HELD_*`): the build's
@@ -1695,6 +1698,19 @@ abis = ["core", "pico"]
 implies = []
 help = "The node at the far end of each message's link (zext_sample_get_link_peer, zext_query_get_link_peer, zext_reply_get_link_peer, wz-own doors)."
 
+# The id of the REQUEST a query came in, which its replies go back under: every query already
+# carries it, so the door costs no byte of any object. Off by default: zenoh-pico keeps the id to
+# itself (docs/design/zext-session-observability.md, section 11).
+[[capability]]
+id = "query-request-id"
+kconfig = "WZ_CAP_QUERY_REQUEST_ID"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["unstable-api"]
+help = "The id of the REQUEST a query came in (zext_query_get_request_id, wz-own door)."
+
 # A get addressed to one node by its zenoh id (the destination of zext_get's options), admitted by
 # the session's targeted-query policy; without it a destination is ZEXT_ERR_UNSUPPORTED and the
 # policy's refusal of one stays in the get's one body. Off in a build that names nothing, as in the
@@ -1755,7 +1771,8 @@ help = "How many callbacks the library did not run, none in every build as no ma
 
 # zenoh-pico's two predicates of a locality (whether it admits the session's own traffic, and the
 # traffic of others), which its library keeps in an internal header, exported as doors
-# (zext_locality_allows_local, zext_locality_allows_remote). Off by default: no build had them, and
+# (zext_locality_allows_local, zext_locality_allows_remote), and whether a value is a locality
+# zenoh-pico names at all (zext_locality_is_valid). Off by default: no build had them, and
 # zenoh-pico exports none (docs/design/zext-publication-options.md, section 4).
 [[capability]]
 id = "locality-check"
@@ -1765,7 +1782,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["unstable-api"]
-help = "zenoh-pico's two predicates of a locality, exported (zext_locality_allows_local, zext_locality_allows_remote, wz-own doors)."
+help = "zenoh-pico's two predicates of a locality, exported, and whether a value is one it names (zext_locality_allows_local, zext_locality_allows_remote, zext_locality_is_valid, wz-own doors)."
 
 # An encoding read as its id, the id's text and its schema where they lie
 # (zext_encoding_get_parts), for a program without a heap, which zenoh-pico's z_encoding_to_string
@@ -2467,6 +2484,20 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["switch-doors"]
 help = "A config's table of rows that gives an entity declared with no set of links the set of the first row whose key includes its key, lent by the program or stated by the config's document as zext/entity-links (zext_config_set_entity_links, wz-own door)."
+
+[[capability]]
+id = "peer-slots"
+kconfig = "WZ_CAP_PEER_SLOTS"
+# Off by default: zenoh-pico names a link by nothing a program states. The pico ABI's table of a
+# config, lent by the program (zext_config_set_peer_slots), that gives a node, by its zid, a slot
+# of its own besides its link's, read by the cooperative engine as each face comes up; a door
+# over the sets switch-doors states, which it implies.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["switch-doors"]
+help = "A config's table of rows that gives a node, by its zid, a slot of links of its own, so a set naming the slot reaches that node alone (zext_config_set_peer_slots, wz-own door)."
 
 [[capability]]
 id = "token-state"
@@ -9422,6 +9453,36 @@ accept_pending admits is not refused here (accept-pending-close).
 # `_Z_INFO("Refusing connection as max connections currently reached");`).
 zenoh-pico = "fin"
 
+# zenoh-pico opens the session's transport in its open, before the read task the options may start
+# (`vendor/zenoh-pico/src/api/api.c` @ `ret = _z_open(&zs->_rc, cfg, &zid);`), so its own value is
+# the default and no original states another.
+[[policy]]
+id = "link-activation"
+kind = "choice"
+kconfig = "WZ_POLICY_LINK_ACTIVATION"
+choices = ["at-open", "at-first-run"]
+default = "at-open"
+upstream = "Opens the session's links in its open: the runtime's start binds its listeners and dials its connect endpoints before the open returns (`zenoh/src/api/session.rs` @ `runtime.start().await?;`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: whether a peer is dialled, and when, is what the peer sees of it.
+wire = "visible"
+since = 2
+help = '''
+When a session whose read task does not start with its open opens its links:
+its listeners, its groups and its dials. `at-open` is upstream's and
+zenoh-pico's: the open binds, joins and dials before it returns, and fails
+when the session's links do not come up. `at-first-run` holds them back until
+the read task first runs, and opens them on the thread that runs it: the
+program's run of a task it armed, or the start of the library's read task,
+which then answers what the open would have. A task withdrawn before it runs
+leaves the session with no link, and its close has none to end. What the
+program declared meanwhile goes out in each link's first replay. A session
+whose read task starts with its open, and one the application drives, open
+their links at the open under either value.
+'''
+
 # A profile is a named set of policy values a run-time document starts from: the document names it
 # by `zext/profile`, and its own `zext/policies` override the profile's values. A profile states its
 # values in a `[profile.policies]` table, policy id = value; each value is one of its policy's, and
@@ -9519,6 +9580,7 @@ liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-declare"
 declared-key-retire = "at-undeclare"
 link-refusal = "close-with-reason"
+link-activation = "at-open"
 
 # `fixed-keys` is `standard` but for the seven values a deployment whose nodes share fixed key ids
 # and send no declarations needs, each argued in docs/design/fixed-keys-profile.md.
@@ -9609,6 +9671,7 @@ liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-declare"
 declared-key-retire = "at-undeclare"
 link-refusal = "close-with-reason"
+link-activation = "at-open"
 
 # `extended` is `standard` but for every behaviour a capability carries, each on, so a document turns
 # on wz's own behaviours in one line. A build that leaves out one of those capabilities refuses the
@@ -9696,6 +9759,7 @@ liveliness-interest-keyexprs = "ask"
 declared-key-announce = "at-first-entity"
 declared-key-retire = "at-close"
 link-refusal = "close-with-reason"
+link-activation = "at-open"
 
 # ─── Protocol facts (part of the conformance statement a build gives of itself) ───────────────
 #

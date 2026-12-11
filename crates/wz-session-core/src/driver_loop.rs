@@ -440,6 +440,11 @@ pub enum IterationEvent<'a, 'f> {
     /// consumer's match — stays feature-independent; only the producers (the
     /// two drive loops) are `session-multicast`-gated. `Copy`.
     MulticastPeerLost(MulticastPeerLost),
+    /// The link of a multicast group was lost, and with it every member the group had: told by a
+    /// drive that joins the group again, whose members then come as new ones. What each member
+    /// declared goes with it, as with a member of its own that left; no member is named, since
+    /// none announced that it left.
+    MulticastLinkLost,
     /// R2728 — a multicast group peer was ADMITTED, by the JOIN that allocated
     /// it a slot. Fired ONCE per admission, never on the refresh a live peer's
     /// periodic beacon takes — the `JoinOutcome::Admitted` / `Refreshed` split
@@ -974,32 +979,14 @@ pub struct InPlaceRecord<'a, 'f: 'a> {
     ))]
     record: RecordView<'a, 'f>,
     // The member of a group that sent the record, by whose own ids the keys it names are read
-    // (0: the one peer of a link), and whether the keyexpr it declares is past what that member
-    // may hold. Only a group that lends its records and keeps its members apart has a member.
+    // (0: the one peer of a link). Only a group that lends its records and keeps its members apart
+    // has a member.
     #[cfg(all(
         feature = "session-multicast",
         feature = "alloc",
         feature = "codec-declare",
     ))]
     sender: u64,
-    #[cfg(all(
-        feature = "session-multicast",
-        feature = "alloc",
-        feature = "codec-declare",
-    ))]
-    past_sender_bound: bool,
-    // A subscriber, queryable or token the member declared past the ids it may hold of the kind,
-    // by the kind of the table the observer counts it in: the record then hands no declaration on.
-    #[cfg(all(
-        feature = "session-multicast",
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    refused: Option<crate::declare::remote::DeclKind>,
     // The QoS the host's ingress gave the record (`Admission::DeliverWith`), which the dispatch
     // delivers it with in place of the one its chain carries. Only a heap engine runs an ingress.
     #[cfg(feature = "alloc")]
@@ -1169,22 +1156,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
                 feature = "codec-declare",
             ))]
             sender: 0,
-            #[cfg(all(
-                feature = "session-multicast",
-                feature = "alloc",
-                feature = "codec-declare",
-            ))]
-            past_sender_bound: false,
-            #[cfg(all(
-                feature = "session-multicast",
-                feature = "alloc",
-                feature = "codec-declare",
-                feature = "codec-frame",
-                feature = "codec-join",
-                feature = "codec-close",
-                feature = "storage-profile"
-            ))]
-            refused: None,
             #[cfg(feature = "alloc")]
             effective_qos: None,
             #[cfg(feature = "multicast-declarations")]
@@ -1326,72 +1297,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         self
     }
 
-    /// This record, a keyexpr declaration its member made past the ids it may hold
-    /// (`MAX_MEMBER_KEYEXPRS`): the table of the session's aliases binds nothing for it and
-    /// counts it as one it has no room for.
-    #[cfg(all(
-        feature = "session-multicast",
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    pub(crate) fn past_sender_bound(mut self) -> Self {
-        self.past_sender_bound = true;
-        self
-    }
-
-    /// This record, a subscriber, queryable or token declaration its member made past the ids it
-    /// may hold of the kind (`MAX_REMOTE_DECLS`), `kind` the kind of the observer's table: it
-    /// hands no declaration on ([`Self::declare`] answers `None`), and the observer counts it
-    /// with that table's refusals ([`Self::refused_declaration`]).
-    #[cfg(all(
-        feature = "session-multicast",
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    pub(crate) fn refused_past_sender_bound(
-        mut self,
-        kind: crate::declare::remote::DeclKind,
-    ) -> Self {
-        self.refused = Some(kind);
-        self
-    }
-
-    /// The kind of the table a declaration refused past its member's bound is counted in
-    /// ([`Self::refused_past_sender_bound`]); `None` for every other record.
-    #[cfg(all(
-        wz_lent_records,
-        feature = "session-multicast",
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    pub(crate) fn refused_declaration(&self) -> Option<crate::declare::remote::DeclKind> {
-        self.refused
-    }
-
-    /// Whether the record's member had declared as many keyexprs as it may hold
-    /// ([`Self::past_sender_bound`]).
-    #[cfg(all(
-        feature = "session-multicast",
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "storage-profile"
-    ))]
-    pub(crate) fn is_past_sender_bound(&self) -> bool {
-        self.past_sender_bound
-    }
-
     /// The Push, as its view: its keyexpr and payload ranges of the frame, and its extension chains
     /// as the bytes they occupy, walked where they lie. `None` when the record is of another kind.
     ///
@@ -1498,19 +1403,6 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     /// build with the codec, so a consumer reads both forms whatever the build lends.
     #[cfg(feature = "codec-declare")]
     pub fn declare(&self) -> Option<&'a wz_codecs::declare::DeclareView<'f>> {
-        // A declaration refused past its member's bound is no table's.
-        #[cfg(all(
-            feature = "session-multicast",
-            feature = "alloc",
-            feature = "codec-declare",
-            feature = "codec-frame",
-            feature = "codec-join",
-            feature = "codec-close",
-            feature = "storage-profile"
-        ))]
-        if self.refused.is_some() {
-            return None;
-        }
         #[cfg(feature = "rx-control")]
         if let RecordView::Declare(declare) = self.record {
             return Some(declare);
@@ -1726,9 +1618,20 @@ pub trait EventSink {
     /// Whether the host takes another record now. A host whose delivery has no room left for
     /// what one more record can hand it answers `false`, and the walk of a datagram the link
     /// keeps ([`Self::holds_datagram`]) stops before the next record, to go on from it on a later
-    /// step. Asked only after a record was handed, so a step always moves on. Defaults to `true`.
+    /// step. Asked only after a record was handed, so it alone never keeps a step from moving on
+    /// ([`Self::leaves_request`] may). Defaults to `true`.
     fn takes_another(&mut self) -> bool {
         true
+    }
+
+    /// Whether the host leaves a Request unread now, to be handed it on a later step. Asked only of
+    /// a datagram the link keeps ([`Self::holds_datagram`]): of each Request as the walk is about
+    /// to hand it, before it is counted, admitted or recorded; and before the last fragment of a
+    /// message is taken, whatever the message is, its kind being known only once it is rejoined.
+    /// The walk of one left stops before it, so a host that leaves one says so of
+    /// [`Self::reads_on`] too, or the same Request is read again at once. Defaults to `false`.
+    fn leaves_request(&mut self) -> bool {
+        false
     }
 
     /// The records of the frame just walked have been handed, all of them or as many as the host
@@ -1882,6 +1785,10 @@ impl<F: EventSink + ?Sized> EventSink for ReadSink<'_, F> {
         self.sink.takes_another()
     }
 
+    fn leaves_request(&mut self) -> bool {
+        self.sink.leaves_request()
+    }
+
     fn end_records(&mut self) {
         self.sink.end_records()
     }
@@ -1950,7 +1857,7 @@ pub(crate) struct RecordPlace<'c, 'f> {
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    pub(crate) member: Option<&'c mut crate::multicast_member_scope::MemberDeclarations>,
+    pub(crate) member: Option<u64>,
     #[cfg(all(
         feature = "multicast-declarations",
         feature = "codec-frame",
@@ -2327,7 +2234,7 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
     walk: LentWalk<'_>,
     on_event: &mut F,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
-    use crate::network_message::try_for_each_record_while;
+    use crate::network_message::{try_for_each_record_while, Handed};
     // The record closure reads some of the walk's fields, the walk below is handed others.
     let (rules, payload) = (walk.rules, walk.payload);
     let (reliable, sn, priority, may_stop) = (walk.reliable, walk.sn, walk.priority, walk.may_stop);
@@ -2345,7 +2252,7 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    let mut member = walk.member;
+    let member = walk.member;
     #[cfg(all(
         feature = "multicast-declarations",
         feature = "codec-frame",
@@ -2371,7 +2278,20 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
         |one| {
             // A walk that lends nothing has read the record to step over it.
             if !lends {
-                return Ok(true);
+                return Ok(Handed::Next);
+            }
+            // Asked with the record read and nothing of it counted or handed, so one left is read
+            // again whole.
+            #[cfg(feature = "codec-request")]
+            let request = matches!(
+                one,
+                crate::network_message::WalkedRecord::Lent(RecordView::Request(_))
+            );
+            #[cfg(not(feature = "codec-request"))]
+            let request = false;
+            if may_stop && request && on_event.leaves_request() {
+                dispatched = true;
+                return Ok(Handed::Left);
             }
             // One place makes the record and hands it on, whichever column it goes on with.
             report_lent_record(
@@ -2391,7 +2311,7 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
                         feature = "codec-close",
                         feature = "storage-profile"
                     ))]
-                    member: member.as_deref_mut(),
+                    member,
                     #[cfg(all(
                         feature = "multicast-declarations",
                         feature = "codec-frame",
@@ -2406,7 +2326,11 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
             );
             dispatched = true;
             // A host with no room for another record ends the walk before the next.
-            Ok(!may_stop || on_event.takes_another())
+            Ok(if !may_stop || on_event.takes_another() {
+                Handed::Next
+            } else {
+                Handed::Last
+            })
         },
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         counted,
@@ -2485,7 +2409,7 @@ pub struct LentWalk<'a> {
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    pub(crate) member: Option<&'a mut crate::multicast_member_scope::MemberDeclarations>,
+    pub(crate) member: Option<u64>,
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     pub(crate) counted: &'a mut dyn FnMut(&crate::network_message::RecordClass<'_>),
     /// The session's namespace, asked of each record before it is lent (`routing-namespace`):
@@ -2632,7 +2556,7 @@ impl<'a> LentWalk<'a> {
         Self { frame, ..self }
     }
 
-    /// The same walk, each record handed under the column of the member that sent it, `member`.
+    /// The same walk, each record handed under `member`, the tag of the member that sent it.
     #[cfg(all(
         feature = "codec-frame",
         feature = "session-multicast",
@@ -2642,18 +2566,14 @@ impl<'a> LentWalk<'a> {
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    pub(crate) fn with_member(
-        self,
-        member: Option<&'a mut crate::multicast_member_scope::MemberDeclarations>,
-    ) -> Self {
+    pub(crate) fn with_member(self, member: Option<u64>) -> Self {
         Self { member, ..self }
     }
 }
 
-/// The record a group's walk lent, sent by the member whose declarations `member` holds: a Declare
-/// scoped by the member (`MemberDeclarations::scope_lent`), put in `scoped` for the record to
-/// borrow, a declaration past the ids it may hold of its kind marked so, and every record under
-/// the member's tag.
+/// The record a group's walk lent, sent by the member tagged `sender`: a Declare with the id it
+/// names under the tag (`multicast_member_scope::scoped`), put in `scoped` for the record to
+/// borrow, and every record under the tag.
 #[cfg(all(
     feature = "codec-frame",
     feature = "session-multicast",
@@ -2665,13 +2585,14 @@ impl<'a> LentWalk<'a> {
 ))]
 fn scope_lent_record<'a, 'f>(
     record: InPlaceRecord<'a, 'f>,
-    member: &mut crate::multicast_member_scope::MemberDeclarations,
+    sender: u64,
     scoped: &'a mut Option<wz_codecs::declare::DeclareView<'f>>,
 ) -> InPlaceRecord<'a, 'f> {
-    use crate::multicast_member_scope::PastBound;
-    let tag = member.tag();
-    match record.declare().map(|declare| member.scope_lent(declare)) {
-        Some(Ok(Some(declare))) => {
+    let declare = record
+        .declare()
+        .and_then(|declare| crate::multicast_member_scope::scoped(sender, declare));
+    match declare {
+        Some(declare) => {
             let declare: &'a wz_codecs::declare::DeclareView<'f> = scoped.insert(declare);
             InPlaceRecord::of_frame(
                 crate::driver_loop::RecordView::Declare(declare),
@@ -2679,11 +2600,9 @@ fn scope_lent_record<'a, 'f>(
                 record.sn(),
                 record.priority(),
             )
-            .sent_by(tag)
+            .sent_by(sender)
         }
-        Some(Err(PastBound::Keyexpr)) => record.past_sender_bound().sent_by(tag),
-        Some(Err(PastBound::Entity(kind))) => record.refused_past_sender_bound(kind).sent_by(tag),
-        Some(Ok(None)) | None => record.sent_by(tag),
+        None => record.sent_by(sender),
     }
 }
 
@@ -2718,7 +2637,7 @@ pub(crate) struct ChainFace<'a> {
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    member: Option<&'a mut crate::multicast_member_scope::MemberDeclarations>,
+    member: Option<u64>,
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     count: &'a mut dyn FnMut(&crate::network_message::RecordClass<'_>),
     /// The session's namespace, asked of each record of a rejoined message before it is lent.
@@ -2818,7 +2737,7 @@ impl<'a> ChainFace<'a> {
         }
     }
 
-    /// The same face, each record handed under the column of the member that sent it, `member`.
+    /// The same face, each record handed under `member`, the tag of the member that sent it.
     #[cfg(all(
         feature = "codec-frame",
         feature = "session-multicast",
@@ -2828,10 +2747,7 @@ impl<'a> ChainFace<'a> {
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    pub(crate) fn with_member(
-        self,
-        member: Option<&'a mut crate::multicast_member_scope::MemberDeclarations>,
-    ) -> Self {
+    pub(crate) fn with_member(self, member: Option<u64>) -> Self {
         Self { member, ..self }
     }
 }

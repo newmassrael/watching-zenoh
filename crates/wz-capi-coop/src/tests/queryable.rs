@@ -727,6 +727,162 @@ fn a_frame_of_queries_read_while_the_link_has_no_room_is_answered_whole() {
     });
 }
 
+/// Held to one Final, a session of a datagram link reads a frame of queries, then a datagram a
+/// query, while its link has no room: it takes the first query alone and keeps none, the rest of
+/// the frame in the datagram its link keeps and the other datagrams where they wait. Once the link
+/// has room every query reaches the callback and is answered, in the order sent, none refused.
+/// CONTROL: with no room the first query reaches the callback and the datagrams behind it wait.
+/// Turned red by a read that goes on past the query that left the link owing
+/// (`KeptRequests::takes_another` of a session that keeps none), which refuses the next one for
+/// want of a row, and by a run of reads that goes on over the datagram kept
+/// (`DirectSink::reads_on`), which never ends.
+#[test]
+fn queries_read_with_no_room_are_left_in_their_datagrams_and_answered_in_order() {
+    /// The queries of the frame, and those that come after it in a datagram each.
+    const QUERIES: u8 = 4;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = open_under(
+            &sim,
+            lowered(|l| l.select_max_pending_finals(Quota::at_most(1))),
+        );
+        let asked: Arc<Mutex<u8>> = Arc::default();
+        let count = asked.clone();
+        declare(&engine, "demo/left/**", move |engine, query, row| {
+            *count.lock().unwrap() += 1;
+            let _ = reply_own(engine, query, row, b"one");
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        sim.rest(&engine);
+        sim.withhold_datagram_room(STAND_IN_AT);
+        router.send(Command::QueryBatch(1, QUERIES, "demo/left/a"));
+        for rid in 1 + QUERIES..=2 * QUERIES {
+            router.send(Command::Query(rid.into(), "demo/left/a"));
+        }
+        let mut steps = 0;
+        sim.steps_until(&engine, 0, "steps with no room", || {
+            steps += 1;
+            steps > 20
+        });
+        assert_eq!(*asked.lock().unwrap(), 1, "CONTROL: the first query alone");
+        assert!(
+            sim.waiting_for_the_session() > 0,
+            "the datagrams behind the frame wait where they came"
+        );
+        sim.give_datagram_room(STAND_IN_AT);
+        sim.rest(&engine);
+        assert_eq!(engine.queries_refused(), 0, "no query is refused");
+        assert_eq!(engine.replies_unheld(), 0, "nor a reply dropped");
+        assert_eq!(*asked.lock().unwrap(), 2 * QUERIES, "every query is handed");
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            ["reply", "final"].repeat(usize::from(2 * QUERIES)),
+            "each query's Final follows its reply, before the next query's"
+        );
+        assert_eq!(
+            router.seen(|s| s.answer_ids.clone()),
+            (1..=u32::from(2 * QUERIES))
+                .flat_map(|rid| [rid, rid])
+                .collect::<Vec<_>>(),
+            "in the order sent"
+        );
+    });
+}
+
+/// A session of a datagram link whose one row is held by a query a callback keeps: `asks` sends the
+/// stand-in's next query, and the kept one is let go of with the link out of room inside the read
+/// of that query's last datagram, as another thread lets go of it between the read's questions
+/// and the record. The query is left in its datagram, none handed and none refused, until the link
+/// has room; then the kept query's Final leaves and the query is answered. `datagrams` is the
+/// least the query takes, the CONTROL of one that crosses in fragments.
+#[cfg(not(wz_one_lock))]
+fn left_while_the_link_owes(seed: u64, datagrams: usize, asks: Command) {
+    let sim = Sim::new(seed);
+    let router = sim.stand_in(CatchAll::None);
+    let engine = open_under(
+        &sim,
+        lowered(|l| l.select_max_pending_finals(Quota::at_most(1))),
+    );
+    let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+    let asked: Arc<Mutex<u8>> = Arc::default();
+    let (slot, count) = (kept.clone(), asked.clone());
+    declare(&engine, "demo/gap/**", move |engine, query, row| {
+        *count.lock().unwrap() += 1;
+        if query.keyexpr.ends_with("/kept") {
+            *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+        } else {
+            let _ = reply_own(engine, query, row, b"one");
+        }
+    });
+    sim.steps_until(&engine, 0, "the router to see the queryable", || {
+        router.seen(|s| s.declares) >= 1
+    });
+    router.send(Command::Query(1, "demo/gap/kept"));
+    sim.steps_until(&engine, 0, "the callback to keep the query", || {
+        kept.lock().unwrap().is_some()
+    });
+    sim.rest(&engine);
+    sim.withhold_datagram_room(STAND_IN_AT);
+    router.send(asks);
+    sim.turn();
+    assert!(
+        sim.waiting_for_the_session() >= datagrams,
+        "CONTROL: the query takes {datagrams} datagrams at least"
+    );
+    let session = EngineHold::downgrade(&engine);
+    let held = kept.clone();
+    sim.beside_the_last_receive(move || {
+        let row = held.lock().unwrap().take().expect("the kept query");
+        session
+            .upgrade()
+            .expect("the session reading")
+            .release_query(row);
+    });
+    let mut steps = 0;
+    sim.steps_until(&engine, 0, "steps with no room", || {
+        steps += 1;
+        steps > 20
+    });
+    assert!(
+        kept.lock().unwrap().is_none(),
+        "CONTROL: the kept query is let go of inside the read"
+    );
+    assert_eq!(*asked.lock().unwrap(), 1, "the query is left unread");
+    assert_eq!(engine.queries_refused(), 0, "and not refused");
+    sim.give_datagram_room(STAND_IN_AT);
+    sim.rest(&engine);
+    assert_eq!(*asked.lock().unwrap(), 2, "the query is handed");
+    assert_eq!(engine.queries_refused(), 0);
+    assert_eq!(
+        router.seen(|s| s.answers.clone()),
+        ["final", "reply", "final"],
+        "the kept query's Final, then the query's reply and Final"
+    );
+}
+
+/// A query a read finds after another writer left its link owing, the read asked before whether it
+/// goes on, is left in its datagram and answered once the link has room
+/// (`left_while_the_link_owes`). Turned red by a Request handed whatever its link owes
+/// (`DirectSink::leaves_request`), which is refused for want of the row the owed Final holds.
+#[cfg(not(wz_one_lock))]
+#[test]
+fn a_query_read_after_another_writer_left_the_link_owing_is_left_in_its_datagram() {
+    each_seed(|seed| left_while_the_link_owes(seed, 1, Command::Query(2, "demo/gap/a")));
+}
+
+/// [`left_while_the_link_owes`] of a query that crosses in fragments: its last fragment is left in
+/// its datagram, the fragments before it kept where the message is rejoined, and the query is
+/// answered whole once the link has room. Turned red by a last fragment taken whatever its link
+/// owes (`drive::leaves_last_fragment`).
+#[cfg(not(wz_one_lock))]
+#[test]
+fn a_fragmented_query_is_left_at_its_last_fragment_while_the_link_owes() {
+    each_seed(|seed| left_while_the_link_owes(seed, 2, Command::QueryLong(2, "demo/gap/a", 2_500)));
+}
+
 /// While its link to the router takes no bytes, the session reads on past the query whose answers
 /// its link owes, keeping the queries that follow, until they take more than a batch: then its
 /// read stops, and the queries sent after it stay in the stream. None is refused. Once the link

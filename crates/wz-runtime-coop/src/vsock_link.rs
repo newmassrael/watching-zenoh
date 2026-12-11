@@ -50,6 +50,13 @@ pub trait VsockOpen {
     fn bound_of(&self, listener: &Self::Listener) -> Option<VsockLocator>;
 }
 
+/// The longest name a socket's address gives an end is held whole where a link's ends are.
+const _: () = assert!(
+    crate::session_drive::LONGEST_VSOCK_LOCATOR_LEN
+        <= wz_session_core::locator_directory::LOCATOR_TEXT_BYTES,
+    "a vsock end's locator is within MAX_LOCATOR_LEN"
+);
+
 /// The name of an end at `at`: its address, `<cid>:<port>`.
 fn end_name(at: VsockLocator) -> String {
     let mut name = String::new();

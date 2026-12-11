@@ -22,9 +22,10 @@
 //! the platform walks no interface (`scout_datagram::LookSocket`), each made into the one table of
 //! calls the engine reads ([`LookupPort`]).
 
-use alloc::string::String;
 use core::alloc::Layout;
 use core::ptr::NonNull;
+
+use alloc::string::String;
 
 use wz_capi_port::ScoutAsk;
 
@@ -35,15 +36,16 @@ use wz_session_core::credential_identity::zid_from_wire;
 use wz_session_core::locator_directory::LocatorText;
 use wz_session_core::policy::MulticastLoopback;
 use wz_session_core::scouting_host::hello_table::{FirstHello, FIRST_HELLO_BYTES};
-use wz_session_core::scouting_host::window::ScoutWindow;
-use wz_session_core::scouting_host::{ScoutParams, SCOUT_INITIAL_PERIOD_MS, SCOUT_MAX_PERIOD_MS};
 use wz_session_core::session_zid::SessionZid;
+
+use crate::scout_port::{AskSockets, PortPlace, Scouting, Windows};
+pub use crate::scout_port::{LookupPort, LookupSockets};
 
 /// What a session whose node is looked up asks of its walk (`DialFrom::LookedUp`).
 #[derive(Clone)]
 pub struct LookAsk {
     /// The sockets the look asks by, of the ABI's platform, whose place the ABI's held places lay
-    /// out (`HeldPlaces::with_lookup` of [`LookupPort::layout`]).
+    /// out (`HeldPlaces::with_lookup` of [`lookup_place`]).
     pub port: &'static LookupPort,
     /// The Scout each window asks, its roles and its group, and the budget of a look:
     /// `scouting/timeout`.
@@ -96,78 +98,6 @@ pub struct LookSockets {
     pub loopback: MulticastLoopback,
 }
 
-/// The sockets a look asks by, of the ABI's platform: opened when a look begins, read by the
-/// session's read while it runs, and dropped when it ends.
-pub trait LookupSockets: Sized + Send + 'static {
-    /// The sockets a look of `ask` asks by; `None` where none opens, a look nobody answers.
-    fn open(ask: &LookAsk) -> Option<Self>;
-    /// Write `scout` from every socket that asks: whether one sent it.
-    fn send(&mut self, scout: &[u8]) -> bool;
-    /// Read every datagram waiting into `buffer`, handing each to `on_datagram`. A socket whose
-    /// read fails is let go of.
-    fn drain(&mut self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(&[u8]));
-    /// Whether no socket is left to read.
-    fn gone(&self) -> bool;
-}
-
-/// A port's read of every datagram waiting at its place (`LookupSockets::drain`).
-type Drain = unsafe fn(NonNull<u8>, &mut [u8], &mut dyn FnMut(&[u8]));
-
-/// The calls of one type of [`LookupSockets`], over the place the open laid out for them
-/// (`HeldPlaces::with_lookup`): each a forward to the type's own, so the engine that reads them
-/// is one body for every platform's sockets. An ABI names its table as a `static`, which the
-/// places of its sessions name: two tables are the same where they are the same `static`.
-pub struct LookupPort {
-    layout: Layout,
-    /// Where in the place the lookup's buffers lie, after the sockets ([`LookBuffers`]).
-    buffers_at: usize,
-    init: unsafe fn(NonNull<u8>),
-    open: unsafe fn(NonNull<u8>, &LookAsk) -> bool,
-    send: unsafe fn(NonNull<u8>, &[u8]) -> bool,
-    drain: Drain,
-    gone: unsafe fn(NonNull<u8>) -> bool,
-    close: unsafe fn(NonNull<u8>),
-}
-
-impl LookupPort {
-    /// The table of `T`'s calls.
-    pub const fn of<T: LookupSockets>() -> Self {
-        let (layout, buffers_at) = place_of::<T>();
-        Self {
-            layout,
-            buffers_at,
-            init: init::<T>,
-            open: open::<T>,
-            send: send::<T>,
-            drain: drain::<T>,
-            gone: gone::<T>,
-            close: close::<T>,
-        }
-    }
-
-    /// The layout of the place a lookup holds: its sockets, then the record of the Hello its look
-    /// took and the bytes each datagram is read into ([`LookBuffers`]).
-    pub const fn layout(&self) -> Layout {
-        self.layout
-    }
-}
-
-impl PartialEq for LookupPort {
-    fn eq(&self, other: &Self) -> bool {
-        core::ptr::eq(self, other)
-    }
-}
-
-impl Eq for LookupPort {}
-
-impl core::fmt::Debug for LookupPort {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("LookupPort")
-            .field("layout", &self.layout)
-            .finish_non_exhaustive()
-    }
-}
-
 /// What a look reads into and keeps of the Hello it takes, in the lookup's place after its
 /// sockets: laid out only where a session may look its node up, and written in place, so neither
 /// the session's state nor the frame of the open that makes the lookup holds these bytes.
@@ -179,12 +109,18 @@ struct LookBuffers {
 // A lookup's place is given back with no drop of its buffers.
 const _: () = assert!(!core::mem::needs_drop::<LookBuffers>());
 
-/// The layout of the place of a port of `T` and where its buffers lie in it: the sockets first,
-/// where each forward reads them, then the buffers at their alignment. Where the two are past the
-/// address space, the sockets' layout and an offset no place reaches, which `Lookup::placed`
-/// refuses.
-const fn place_of<T>() -> (Layout, usize) {
-    let sockets = Layout::new::<Option<T>>();
+/// The layout of the place a lookup over `port` holds: its sockets first, where each of the
+/// port's forwards reads them, then the record of the Hello its look took and the bytes each
+/// datagram is read into ([`LookBuffers`]). What the open lays out for a session that may look its
+/// node up (`HeldPlaces::with_lookup`).
+pub const fn lookup_place(port: &LookupPort) -> Layout {
+    place_of(port.layout()).0
+}
+
+/// The layout of the place of a lookup whose sockets lie in `sockets`, and where its buffers lie
+/// in it, at their alignment after the sockets. Where the two are past the address space, the
+/// sockets' layout and an offset no place reaches, which `Lookup::placed` refuses.
+const fn place_of(sockets: Layout) -> (Layout, usize) {
     let buffers = Layout::new::<LookBuffers>();
     let align = if sockets.align() > buffers.align() {
         sockets.align()
@@ -199,70 +135,6 @@ const fn place_of<T>() -> (Layout, usize) {
         }
     }
     (sockets, usize::MAX)
-}
-
-/// The place of the sockets of a port of `T`, as each forward reads it.
-///
-/// # Safety
-/// `place` is a place of the port's layout that `init::<T>` wrote, reached by nothing else for
-/// the borrow.
-unsafe fn sockets<'a, T>(place: NonNull<u8>) -> &'a mut Option<T> {
-    // SAFETY: the caller's contract.
-    unsafe { &mut *place.cast::<Option<T>>().as_ptr() }
-}
-
-/// Write no sockets at `place`.
-///
-/// # Safety
-/// `place` is valid for writes of `Option<T>` and aligned for it, and holds no value to drop.
-unsafe fn init<T>(place: NonNull<u8>) {
-    // SAFETY: the caller's contract.
-    unsafe { place.cast::<Option<T>>().as_ptr().write(None) }
-}
-
-/// # Safety
-/// As [`sockets`].
-unsafe fn open<T: LookupSockets>(place: NonNull<u8>, ask: &LookAsk) -> bool {
-    // SAFETY: the caller's contract.
-    let held = unsafe { sockets::<T>(place) };
-    *held = T::open(ask);
-    held.is_some()
-}
-
-/// # Safety
-/// As [`sockets`].
-unsafe fn send<T: LookupSockets>(place: NonNull<u8>, scout: &[u8]) -> bool {
-    // SAFETY: the caller's contract.
-    unsafe { sockets::<T>(place) }
-        .as_mut()
-        .is_some_and(|held| held.send(scout))
-}
-
-/// # Safety
-/// As [`sockets`].
-unsafe fn drain<T: LookupSockets>(
-    place: NonNull<u8>,
-    buffer: &mut [u8],
-    on_datagram: &mut dyn FnMut(&[u8]),
-) {
-    // SAFETY: the caller's contract.
-    if let Some(held) = unsafe { sockets::<T>(place) }.as_mut() {
-        held.drain(buffer, on_datagram);
-    }
-}
-
-/// # Safety
-/// As [`sockets`].
-unsafe fn gone<T: LookupSockets>(place: NonNull<u8>) -> bool {
-    // SAFETY: the caller's contract.
-    unsafe { sockets::<T>(place) }.as_ref().is_none_or(T::gone)
-}
-
-/// # Safety
-/// As [`sockets`].
-unsafe fn close<T>(place: NonNull<u8>) {
-    // SAFETY: the caller's contract.
-    *unsafe { sockets::<T>(place) } = None;
 }
 
 /// Where a step of a look leaves it ([`Lookup::step`]).
@@ -282,13 +154,13 @@ pub(crate) enum LookStep {
 /// opened through, the look under way, the record of the Hello it took and the bytes each datagram
 /// is read into, both in that place ([`LookBuffers`]), and the node the last look found.
 pub(crate) struct Lookup {
-    port: &'static LookupPort,
-    place: NonNull<u8>,
+    /// Declared before the block it lies in, so the sockets are let go of before it is given back.
+    at: PortPlace,
     /// The allocation of the place where the tables take their memory on use, given back after
     /// the sockets in it were let go of.
     #[cfg(wz_on_use)]
     _block: crate::arena::OwnHandle,
-    looking: Option<Looking>,
+    looking: Option<Scouting>,
     /// The buffers in the place, which `placed` wrote.
     buffers: NonNull<LookBuffers>,
     found: Option<NodeZid>,
@@ -304,21 +176,10 @@ unsafe impl Send for Lookup {}
 // SAFETY: a shared reference reads none of the place.
 unsafe impl Sync for Lookup {}
 
-/// The look under way: its window, when its budget ends and when its window does, and the length
-/// of that window, which the next one doubles where the look asks again.
-struct Looking {
-    window: ScoutWindow,
-    /// The zid each Scout of the look names.
-    asker: Option<SessionZid>,
-    until_ms: u64,
-    window_end_ms: u64,
-    period_ms: u64,
-}
-
 impl Lookup {
     /// A lookup whose sockets are opened through `port` in `held`, the place the open claimed for
-    /// them, which holds no value; `None` where there is none, or it is too small for the port's
-    /// sockets or aligned short of them.
+    /// them and its buffers ([`lookup_place`]), which holds no value; `None` where there is none,
+    /// or it is too small for the sockets and the buffers or aligned short of them.
     ///
     /// # Safety
     /// The place is valid for reads and writes of its bytes for as long as the lookup is, and
@@ -330,8 +191,8 @@ impl Lookup {
     ) -> Option<Self> {
         let held = held?;
         // SAFETY: the caller's contract.
-        let place = unsafe { Self::placed(port, held.as_ptr(), held.bytes()) }?;
-        Some(Self::over(port, place))
+        let (at, buffers) = unsafe { Self::placed(port, held.as_ptr(), held.bytes()) }?;
+        Some(Self::over(at, buffers))
     }
 
     /// [`Self::new`] in a place of its own, which the lookup holds and gives back.
@@ -344,14 +205,15 @@ impl Lookup {
         held: Option<crate::arena::OwnHandle>,
     ) -> Option<Self> {
         let block = held?;
-        let at = block.place();
+        let place = block.place();
         // SAFETY: the caller's contract.
-        let place = unsafe { Self::placed(port, at.as_ptr(), at.bytes()) }?;
-        Some(Self::over(port, place, block))
+        let (at, buffers) = unsafe { Self::placed(port, place.as_ptr(), place.bytes()) }?;
+        Some(Self::over(at, buffers, block))
     }
 
-    /// `place`, of `bytes`, written with no sockets of `port`'s and buffers that hold no Hello;
-    /// `None` where it is too small for them or aligned short of them.
+    /// `place`, of `bytes`, written with no sockets of `port`'s and buffers that hold no Hello:
+    /// the sockets' place and the buffers after them; `None` where it is too small for them or
+    /// aligned short of them.
     ///
     /// # Safety
     /// As [`Self::new`].
@@ -359,40 +221,38 @@ impl Lookup {
         port: &'static LookupPort,
         place: NonNull<u8>,
         bytes: usize,
-    ) -> Option<NonNull<u8>> {
-        let layout = port.layout();
+    ) -> Option<(PortPlace, NonNull<LookBuffers>)> {
+        let (layout, buffers_at) = place_of(port.layout());
         let aligned = place.as_ptr().align_offset(layout.align()) == 0;
-        let holds_buffers = port
-            .buffers_at
+        let holds_buffers = buffers_at
             .checked_add(core::mem::size_of::<LookBuffers>())
             .is_some_and(|end| end <= bytes);
         if layout.size() > bytes || !aligned || !holds_buffers {
             return None;
         }
-        // SAFETY: the place holds the port's layout, aligned, and no value; the buffers lie inside
-        // it at their alignment (`place_of`), and each field is written where it stays.
-        unsafe {
-            (port.init)(place);
-            let buffers = place.as_ptr().add(port.buffers_at).cast::<LookBuffers>();
-            core::ptr::addr_of_mut!((*buffers).record).write(FirstHello::new());
-            core::ptr::addr_of_mut!((*buffers).buffer).write_bytes(0, 1);
-        }
-        Some(place)
+        // SAFETY: the caller's contract; the sockets lie at the start of the place, aligned for
+        // them, as the place is aligned for the whole.
+        let at = unsafe { PortPlace::new(port, place, bytes) }?;
+        // SAFETY: the buffers lie inside the place at their alignment (`place_of`), past the
+        // sockets, and each field is written where it stays.
+        let buffers = unsafe {
+            let buffers = place.add(buffers_at).cast::<LookBuffers>();
+            core::ptr::addr_of_mut!((*buffers.as_ptr()).record).write(FirstHello::new());
+            core::ptr::addr_of_mut!((*buffers.as_ptr()).buffer).write_bytes(0, 1);
+            buffers
+        };
+        Some((at, buffers))
     }
 
-    /// A lookup over `place`, which `placed` wrote, in `block` where the tables take their memory
-    /// on use.
+    /// A lookup over the sockets' place `at` and the buffers `placed` wrote after them, in
+    /// `block` where the tables take their memory on use.
     fn over(
-        port: &'static LookupPort,
-        place: NonNull<u8>,
+        at: PortPlace,
+        buffers: NonNull<LookBuffers>,
         #[cfg(wz_on_use)] block: crate::arena::OwnHandle,
     ) -> Self {
-        // SAFETY: `placed` held the place to the port's layout, which holds the buffers at
-        // `buffers_at`; a place is never null.
-        let buffers = unsafe { place.add(port.buffers_at) }.cast::<LookBuffers>();
         Self {
-            port,
-            place,
+            at,
             #[cfg(wz_on_use)]
             _block: block,
             looking: None,
@@ -417,100 +277,37 @@ impl Lookup {
         let record = &mut self.buffers_mut().record;
         record.clear();
         record.read_chains_by(ask.scout.chains, ask.scout.chain_rules);
-        // SAFETY: `new` wrote the place for the port's sockets, which only this lookup reaches.
-        if !unsafe { (self.port.open)(self.place, ask) } {
-            return false;
-        }
-        // Read rounded up, as a window reads its start, so the budget is the least time it runs.
-        let now_ms = now_us.div_ceil(1000);
-        let budget_ms = ask.scout.budget_ms;
-        let period_ms = if ask.asks_again {
-            SCOUT_INITIAL_PERIOD_MS.min(budget_ms)
-        } else {
-            budget_ms
+        let sockets = AskSockets {
+            interface: ask.sockets.interface.as_deref(),
+            ttl: ask.sockets.ttl,
+            loopback: ask.sockets.loopback,
         };
-        let window = Self::window_of(self.port, self.place, ask, asker, now_ms, period_ms);
-        self.looking = Some(Looking {
-            window,
-            asker,
-            until_ms: now_ms.saturating_add(budget_ms),
-            window_end_ms: now_ms.saturating_add(period_ms),
-            period_ms,
-        });
-        true
+        let windows = Windows {
+            exit_on_first: true,
+            again: ask.asks_again,
+        };
+        self.looking = Scouting::begin(&self.at, &ask.scout, &sockets, asker, windows, now_us);
+        self.looking.is_some()
     }
 
-    /// Read what the sockets hold and the clock at `now_us` for the look under way of `ask`:
-    /// where the look stands. A look that found its node or none lets its sockets go.
-    pub(crate) fn step(&mut self, ask: &LookAsk, now_us: u64) -> LookStep {
+    /// Read what the sockets hold and the clock at `now_us` for the look under way: where the
+    /// look stands. A look that found its node or none lets its sockets go.
+    pub(crate) fn step(&mut self, now_us: u64) -> LookStep {
         let Some(looking) = self.looking.as_mut() else {
             return LookStep::Idle;
         };
-        let window = &mut looking.window;
         // SAFETY: `placed` wrote the buffers, which only this lookup reaches.
         let LookBuffers { record, buffer } = unsafe { self.buffers.as_mut() };
-        // SAFETY: as in `begin`.
-        unsafe {
-            (self.port.drain)(self.place, buffer, &mut |datagram| {
-                // A datagram read after the window ended is no answer to it.
-                if !window.resolved() {
-                    window.datagram(record, datagram);
-                }
-            });
-        }
-        let now_ms = now_us / 1000;
-        window.tick(now_ms);
+        let goes_on = looking.step(&self.at, record, buffer, now_us);
         if record.hello().is_some() {
             self.end();
             return LookStep::Found;
         }
-        // SAFETY: as in `begin`.
-        let gone = unsafe { (self.port.gone)(self.place) };
-        if !gone && !window.resolved() {
-            return LookStep::Waiting;
-        }
-        if gone || !ask.asks_again || now_ms >= looking.until_ms {
+        if !goes_on {
             self.end();
             return LookStep::NoneFound;
         }
-        // A window ends early only where its Scout could not be sent; the next Scout still waits
-        // for the end of its period, as zenoh's does after a failed send.
-        if now_ms < looking.window_end_ms {
-            return LookStep::Waiting;
-        }
-        let period_ms = looking.period_ms.saturating_mul(2).min(SCOUT_MAX_PERIOD_MS);
-        let window_ms = period_ms.min(looking.until_ms.saturating_sub(now_ms));
-        looking.window =
-            Self::window_of(self.port, self.place, ask, looking.asker, now_ms, window_ms);
-        looking.period_ms = period_ms;
-        looking.window_end_ms = now_ms.saturating_add(window_ms);
         LookStep::Waiting
-    }
-
-    /// A window of `window_ms` from `now_ms` over the sockets `port` holds at `place`, its Scout
-    /// naming `asker` sent from them: read apart from the look under way, which the caller
-    /// replaces.
-    fn window_of(
-        port: &'static LookupPort,
-        place: NonNull<u8>,
-        ask: &LookAsk,
-        asker: Option<SessionZid>,
-        now_ms: u64,
-        window_ms: u64,
-    ) -> ScoutWindow {
-        let mut window = ScoutWindow::new(ScoutParams {
-            what: ask.scout.what,
-            zid: asker,
-            timeout_ms: window_ms,
-            exit_on_first: true,
-        });
-        window.read_verdicts(ask.scout.rx_verdicts);
-        // SAFETY: as in `begin`.
-        let sent = window
-            .open()
-            .is_some_and(|scout| unsafe { (port.send)(place, scout.as_slice()) });
-        window.sent(now_ms, sent);
-        window
     }
 
     /// End the look under way, its sockets let go of: whether one was under way.
@@ -523,8 +320,7 @@ impl Lookup {
     /// The look ended, its sockets let go of.
     fn end(&mut self) {
         self.looking = None;
-        // SAFETY: as in `begin`.
-        unsafe { (self.port.close)(self.place) };
+        self.at.close();
     }
 
     /// Hand each locator of the node the last look found to `write`, read as the ABI reads its
@@ -558,7 +354,7 @@ impl Lookup {
     pub(crate) fn until_us(&self) -> Option<u64> {
         self.looking
             .as_ref()
-            .map(|looking| looking.until_ms.saturating_mul(1000))
+            .map(|looking| looking.until_ms().saturating_mul(1000))
     }
 
     /// The buffers in the lookup's place.
@@ -571,12 +367,6 @@ impl Lookup {
     /// `None` before a look found one.
     pub(crate) fn found(&self) -> Option<NodeZid> {
         self.found
-    }
-}
-
-impl Drop for Lookup {
-    fn drop(&mut self) {
-        self.end();
     }
 }
 

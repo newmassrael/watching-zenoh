@@ -25,6 +25,15 @@
 #     outside any manifest) and a workspace outside the checkout run unchanged,
 #     except that a target directory this shim chose for another workspace is
 #     not inherited by them.
+#
+# With WZ_CARGO_KEEP_GOING=1, which scripts/run-ci.sh exports for every lane and
+# puts this shim first on PATH for, root or none, one run shows every
+# diagnostic: a build, check or clippy goes on past the first crate that fails
+# (`--keep-going`), and a test run past the first test binary that fails
+# (`--no-fail-fast`; cargo test takes no `--keep-going`). The flag goes right
+# after the subcommand, before any `--`, unless the caller gave it already
+# (cargo refuses one given twice); cargo's exit status is the run's either way,
+# so a failure is still a failure.
 
 set -uo pipefail
 
@@ -43,6 +52,42 @@ done
 if [[ -z "$real" ]]; then
     echo "artifact-root cargo shim: no cargo on PATH besides this shim" >&2
     exit 127
+fi
+
+if [[ "${WZ_CARGO_KEEP_GOING:-}" == 1 ]]; then
+    # The subcommand is the first word past the toolchain and cargo's own
+    # options, of which these take the next word as their value.
+    kg_n=$#
+    kg_i=1
+    kg_sub=""
+    while ((kg_i <= kg_n)); do
+        kg_w="${!kg_i}"
+        case "$kg_w" in
+        --config | -Z | -C | --color | --explain) kg_i=$((kg_i + 1)) ;;
+        +* | -*) ;;
+        *)
+            kg_sub="$kg_w"
+            break
+            ;;
+        esac
+        kg_i=$((kg_i + 1))
+    done
+    case "$kg_sub" in
+    build | b | check | c | clippy) kg_flag=--keep-going ;;
+    test | t) kg_flag=--no-fail-fast ;;
+    *) kg_flag="" ;;
+    esac
+    if [[ -n "$kg_flag" ]]; then
+        kg_j=$((kg_i + 1))
+        while ((kg_j <= kg_n)); do
+            kg_w="${!kg_j}"
+            [[ "$kg_w" == -- || "$kg_w" == "$kg_flag" ]] && break
+            kg_j=$((kg_j + 1))
+        done
+        if ((kg_j > kg_n)) || [[ "${!kg_j}" != "$kg_flag" ]]; then
+            set -- "${@:1:kg_i}" "$kg_flag" "${@:kg_i+1}"
+        fi
+    fi
 fi
 
 if [[ -z "${WZ_ARTIFACT_ROOT:-}" ]]; then

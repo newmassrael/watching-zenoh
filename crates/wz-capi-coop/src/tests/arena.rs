@@ -1083,6 +1083,37 @@ fn an_open_lays_out_a_row_for_each_group_its_config_joins() {
     );
 }
 
+/// The rows of the ports a session listens on lie in its arena, laid out with the open's holds
+/// after the rows its limits size: a row of the stack's port for each port its config lists, of
+/// the bytes the open's lend takes (`ListenRows::lent_bytes`), and none for a config
+/// that lists no port. Turned red by a plan that lays no table of ports out (`lay_out_open`),
+/// counts other than the config's ports (`ArenaPlan::lay_port_rows`), or sizes a row other than
+/// the stack's.
+#[cfg(all(feature = "listen", not(wz_on_use)))]
+#[test]
+fn an_open_lays_out_the_rows_of_each_port_its_config_lists() {
+    use wz_runtime_coop::faces::ListenRows;
+    use wz_runtime_coop::session_drive::SessionLinks;
+    type Listener = <SimLinks as SessionLinks<crate::LinkCount>>::Listener;
+    let plan = sim_plan(&CoopConfig {
+        listen: vec!["tcp/127.0.0.1:0".to_owned(), "tcp/127.0.0.1:1".to_owned()],
+        ..client_config()
+    })
+    .expect("lays an arena out");
+    let rows = row(&plan, "port rows");
+    assert_eq!(rows.count, 1, "one span of the ports' rows");
+    assert_eq!(
+        Some(rows.entry_bytes),
+        ListenRows::<Listener, Lent>::lent_bytes(2),
+        "the bytes the lend of the two ports' rows takes"
+    );
+    let none = sim_plan(&client_config()).expect("a plan");
+    assert!(
+        none.rows().all(|row| row.part() != "port rows"),
+        "a config that lists no port lays none out: {none:?}"
+    );
+}
+
 /// Where a session's transport is one group, as zenoh-pico's is, its plan lays out the group's one
 /// row and receive buffer and no link: no face beside the group's, whatever `max_faces` the config
 /// states, since the open refuses a link beside the group. Turned red by a plan that counts the
@@ -2703,6 +2734,11 @@ const POOL_PARTS: [&str; 3] = [
     "peer interest pool",
 ];
 
+/// The parts of an arena only a session that may open a stream lays out: the Requests its reader
+/// keeps.
+#[cfg(feature = "listen")]
+const KEPT_PARTS: [&str; 2] = ["kept request record", "kept requests"];
+
 /// The parts of an arena held once for each link: its transmit ring.
 #[cfg(feature = "listen")]
 const LINK_PARTS: [&str; 1] = ["link transmit slots"];
@@ -2833,8 +2869,18 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
             .all(|row| !PORT_PARTS.contains(&row.part())),
         "a session that binds no udp port lays out no row of one"
     );
-    assert_eq!(peer.rows().count(), client.rows().count());
-    for (theirs, ours) in peer.rows().zip(client.rows()) {
+    // The peer listens for streams, whose reader keeps Requests beside the links; the client's
+    // links are datagrams alone.
+    let kept = |row: &&crate::arena::ArenaRow| KEPT_PARTS.contains(&row.part());
+    assert_eq!(client.rows().filter(kept).count(), 0);
+    let keeps = cfg!(all(feature = "queryable", not(wz_on_use)));
+    assert_eq!(
+        peer.rows().filter(kept).count(),
+        KEPT_PARTS.len() * usize::from(keeps)
+    );
+    let of_peer: Vec<_> = peer.rows().filter(|row| !kept(row)).collect();
+    assert_eq!(of_peer.len(), client.rows().count());
+    for (theirs, ours) in of_peer.into_iter().zip(client.rows()) {
         assert_eq!(
             (theirs.part(), theirs.basis()),
             (ours.part(), ours.basis()),
@@ -3020,6 +3066,8 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
             max_faces: BESIDE_DIAL,
             groups: vec![join; groups],
             listen,
+            // A stream among its links, whose reader keeps Requests in a place of the arena.
+            endpoints: vec!["tcp/127.0.0.1:7447".to_owned()],
             // A session that gossips, whose gossip takes rows of the arena where it is held in
             // rows (`wz_gossip_rows`).
             #[cfg(feature = "gossip")]
@@ -3368,9 +3416,8 @@ fn a_plan_laid_out_when_the_build_is_compiled_is_the_one_an_open_lays_out() {
         ..PlanShape::dial_only(0, 1024, &SessionPolicy::defaults())
     };
     const CLIENT_PLAN: Result<ArenaPlan, ArenaRefused> =
-        ArenaPlan::planned(CLIENT, &SessionLimits::BUILD);
-    // The client names no endpoint of a stream, so its shape is of datagrams alone; its batch is
-    // within UDP's link MTU, so its rows are the build's.
+        ArenaPlan::planned(CLIENT.datagrams_only(), &SessionLimits::BUILD);
+    // The client names no endpoint of a stream, so its shape is of datagrams alone.
     assert_eq!(PlanShape::of(&client_config()), CLIENT.datagrams_only());
     let at_open = ArenaPlan::of(&client_config(), &SessionLimits::defaults());
     assert!(
@@ -3382,7 +3429,7 @@ fn a_plan_laid_out_when_the_build_is_compiled_is_the_one_an_open_lays_out() {
     const DIALER: PlanShape =
         PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024, &SessionPolicy::defaults());
     const DIALER_PLAN: Result<ArenaPlan, ArenaRefused> =
-        ArenaPlan::planned(DIALER, &SessionLimits::BUILD);
+        ArenaPlan::planned(DIALER.datagrams_only(), &SessionLimits::BUILD);
     let dialer = CoopConfig {
         endpoints: vec![String::from("udp/127.0.0.1:7447"); caps::MAX_STATIC_CONNECT],
         max_faces: 0,
@@ -3405,15 +3452,16 @@ fn a_plan_laid_out_when_the_build_is_compiled_is_the_one_an_open_lays_out() {
 }
 
 /// The rows of a client at the build's limits, the ones a session opens at, that dials as many
-/// endpoints as the build admits and advertises a batch of 1024 bytes, as a build of fixed limits
-/// lays them out when it is compiled.
+/// endpoints as the build admits, each a datagram link's, and advertises a batch of 1024 bytes, as
+/// a build of fixed limits lays them out when it is compiled.
 const fn dialer_rows() -> crate::arena::ArenaRegion {
     match crate::arena::ArenaRegion::of(
         crate::arena::PlanShape::dial_only(
             caps::MAX_STATIC_CONNECT,
             1024,
             &SessionPolicy::defaults(),
-        ),
+        )
+        .datagrams_only(),
         SessionLimits::BUILD,
     ) {
         Ok(region) => region,
@@ -3835,6 +3883,13 @@ fn a_session_opens_again_over_the_static_block_its_close_gave_back() {
     use crate::arena::{HeldPlaces, OpenRegions, OpenStorage, PlanFrom, PlanShape, StaticBlocks};
 
     static BLOCKS: StaticBlocks<1, { 1 << 22 }> = StaticBlocks::new();
+    // The dial role's one face: a block an image holds is sized by the sessions it opens, and the
+    // build's bound of faces is no session's here.
+    let one_face = |sim: &Sim| CoopConfig {
+        max_faces: 0,
+        accept_pending: 0,
+        ..sim.config()
+    };
     // A world of its own for each open, so the second session meets a stand-in that never knew
     // the first; the block is the one thing the two share.
     for seed in [1, 2] {
@@ -3842,13 +3897,13 @@ fn a_session_opens_again_over_the_static_block_its_close_gave_back() {
         let _router = sim.stand_in(CatchAll::None);
         let own: &'static OpenRegions = Box::leak(Box::new(SimEngine::open_regions(
             sim.config().limits,
-            [Ok(PlanShape::of(&sim.config()))],
+            [Ok(PlanShape::of(&one_face(&sim)))],
             HeldPlaces::NONE,
         )));
         let open = || {
             sim.try_open_made_in(
                 sim.entropy(),
-                || sim.config(),
+                || one_face(&sim),
                 SessionPolicy::defaults(),
                 OpenStorage {
                     memory: &BLOCKS,
@@ -3966,7 +4021,8 @@ fn a_set_of_regions_admits_a_config_by_the_first_region_of_its_shape() {
 fn a_set_of_regions_holds_what_each_region_alone_holds() {
     use crate::arena::{HeldPlaces, OpenRegions, PlanShape};
 
-    let shape = PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024, &SessionPolicy::defaults());
+    let shape = PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024, &SessionPolicy::defaults())
+        .datagrams_only();
     let alone = SimEngine::open_region(dialer_rows(), HeldPlaces::NONE)
         .expect("the engine's places lay out");
     let set: &OpenRegions =
@@ -3989,7 +4045,8 @@ fn a_set_of_regions_holds_what_each_region_alone_holds() {
 fn every_form_of_a_set_of_regions_admits_by_one_rule() {
     use crate::arena::{HeldPlaces, OpenRegions, PlanShape, RegionSet, ShapeRegion};
 
-    let shape = PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024, &SessionPolicy::defaults());
+    let shape = PlanShape::dial_only(caps::MAX_STATIC_CONNECT, 1024, &SessionPolicy::defaults())
+        .datagrams_only();
     let alone = SimEngine::open_region(dialer_rows(), HeldPlaces::NONE)
         .expect("the engine's places lay out");
     let sized = SimEngine::open_regions(SessionLimits::BUILD, [Ok(shape)], HeldPlaces::NONE);

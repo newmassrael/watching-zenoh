@@ -126,7 +126,8 @@ port's commit against the whole script. It follows five rules, in this order.
    row of `tools/wz-verify/retired-scripts.tsv`, held by the port `retired_script_gate`: a table
    lanes add rows to stays in one place, either the port or a module-level assignment of the
    script that the port reads from the script's syntax and the row names as data, and any other
-   edit of the script moves the row's digest and is refused until it is carried into the port.
+   edit of the script outside its `__main__` block moves the row's digest and is refused, by the
+   pre-push hook of the landing, until it is carried into the port.
    A sweep that grades scripts (`bump_sweep.py`) runs a script of the register as its port.
    Text taken out of the script can move a count of a gate that reads the whole tree (an
    upstream path, or a file name with a line number, in a comment); its budget moves in the same

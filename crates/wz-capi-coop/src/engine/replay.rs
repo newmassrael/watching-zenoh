@@ -988,7 +988,8 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     fn owing_faces(&mut self) -> super::ToldFaces;
 
     /// Whether the face at `at` is up, takes changes and is owed something of the declarations: a
-    /// turn of a replay under way, a change, or the end of its transfer. Read off that face's place
+    /// turn of a replay under way, a change, or the end of its transfer. None is once the engine's
+    /// router speaks for the session (`EngineHalf::speaks_on_faces`). Read off that face's place
     /// alone, with no reach of a face to change it.
     fn owes_changes(&self, at: usize) -> bool;
 
@@ -1544,10 +1545,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             end: TurnEnd::Kept,
             whole_refused: false,
         };
-        #[cfg(feature = "router")]
-        if !self.engine.speaks_on_faces() {
-            return out;
-        }
         // A face owed nothing is not reached to change it, which the bookkeeping would count as
         // a move of the faces (`Seen`).
         if !self.owes_changes(at) {
@@ -1735,6 +1732,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     fn owes_changes(&self, at: usize) -> bool {
+        // The router speaks for the session on its faces, so the session owes their peers nothing.
+        #[cfg(feature = "router")]
+        if !self.engine.speaks_on_faces() {
+            return false;
+        }
         let Some(place) = self.faces.place(at) else {
             return false;
         };
@@ -1747,6 +1749,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     fn owing_changes(&mut self) -> super::ToldFaces {
         let places = self.faces.places();
+        #[cfg(feature = "router")]
+        let routed = !self.engine.speaks_on_faces();
+        #[cfg(not(feature = "router"))]
+        let routed = false;
         let mut owing = super::ToldFaces::NONE;
         let mut from = 0;
         while let Some(at) = super::tables(&self.app).next_owing_face(from) {
@@ -1756,8 +1762,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             from = at.saturating_add(1);
             if self.owes_changes(at) {
                 owing.set(at);
-            } else if self.faces.place(at).is_none() {
-                // A face placed here later is marked as its link comes up (`start_replay`).
+            } else if routed || self.faces.place(at).is_none() {
+                // A face placed here later is marked as its link comes up (`start_replay`); once
+                // the router speaks for the session, none is told by it again.
                 super::tables_mut(&mut self.app).owes_nothing(at);
             }
         }

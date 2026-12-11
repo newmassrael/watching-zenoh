@@ -100,9 +100,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use wz_session_core::encoded_push::EncodedPush;
+use wz_session_core::encoded_push::{EncodedPush, PushHead, SplicedPush};
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::qos::{CongestionControl, Priority};
+use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::session_actions::{Unsent, UnsentShared};
 
 use super::face_runtime::{FaceRuntime, SendFace};
@@ -229,7 +230,7 @@ pub(super) enum GateOn {
 
 /// One message waiting for room, with what the send needs to be asked again.
 pub(super) struct Held {
-    msg: NetworkMessage,
+    body: HeldBody,
     reliable: bool,
     express: bool,
     priority: Priority,
@@ -239,6 +240,102 @@ pub(super) struct Held {
     /// What it costs the budgets, fixed when it is held so that what is taken back is what was
     /// put in whatever happens to the message between.
     cost: usize,
+}
+
+/// What a held entry sends when its destination has room.
+pub(super) enum HeldBody {
+    /// A message of the destination's own.
+    Message(NetworkMessage),
+    /// A fan-out's Push, as the bytes it was encoded to once for every destination that holds it.
+    Shared(HeldShare),
+}
+
+impl HeldBody {
+    /// What the entry costs the budgets: a share costs what the message it stands for would, so
+    /// a destination is gated where it was when it held messages.
+    fn cost(&self) -> usize {
+        match self {
+            Self::Message(msg) => message_cost(msg),
+            Self::Shared(share) => entry_cost(share.payload),
+        }
+    }
+
+    /// The lane the entry waits in: a share is a Push, which is data.
+    fn lane(&self) -> Lane {
+        match self {
+            Self::Message(msg) => Lane::of(msg),
+            Self::Shared(_) => Lane::Data,
+        }
+    }
+
+    fn is_push(&self) -> bool {
+        matches!(
+            self,
+            Self::Message(NetworkMessage::Push(_)) | Self::Shared(_)
+        )
+    }
+}
+
+/// A destination's share of a fan-out's encoding: a counted reference to the bytes every
+/// destination that holds the Put shares, and the head of this destination's key form where it is
+/// not the one the bytes were encoded under. Upstream's router hands each destination a reference to
+/// the payload and no copy (`zenoh/src/net/routing/dispatcher/pubsub.rs` @
+/// `payload: msg.payload.clone(),`); a destination that holds the Put here holds as little.
+pub(super) struct HeldShare {
+    encoded: Arc<EncodedPush>,
+    head: Option<PushHead>,
+    /// The payload bytes of the Put, read when it was held, which it costs as a message would.
+    payload: usize,
+}
+
+impl HeldShare {
+    /// `spliced`, the Push as the destination is sent it, kept over `counted`, the counted copy
+    /// of the bytes it was spliced from and the payload bytes of its Put
+    /// ([`SharedCarrier::counted`]).
+    fn of((encoded, payload): (Arc<EncodedPush>, usize), spliced: SplicedPush<'_>) -> Self {
+        Self {
+            head: spliced.own_head(),
+            encoded,
+            payload,
+        }
+    }
+
+    /// The Push as the destination's session frames it.
+    fn spliced(&self) -> SplicedPush<'_> {
+        match &self.head {
+            Some(head) => self.encoded.spliced_under(head),
+            None => self.encoded.spliced(),
+        }
+    }
+
+    /// The Push read back as a message of the destination's own, its keys named as the
+    /// destination is sent keys, or `None` when the bytes do not read back.
+    fn message<F: FaceIo, L: RouterEngine>(
+        &self,
+        runtime: &FaceRuntime<F, L>,
+    ) -> Option<NetworkMessage> {
+        let mut msg = NetworkMessage::Push(Box::new(self.encoded.to_push().ok()?));
+        runtime.name_keys(&mut msg);
+        Some(msg)
+    }
+}
+
+/// What offering a held entry its destination's room did.
+enum Offered {
+    /// It left.
+    Sent,
+    /// The destination has no room: the entry, to be held again at the head of its queue.
+    NoRoom(HeldBody),
+    /// It is a chain of fragments, to be sent with a wait: the message.
+    Chain(NetworkMessage),
+    /// It will not leave, for the session's reason, or none where a share's bytes did not read
+    /// back.
+    Failed(Option<SendWireError>),
+}
+
+/// What a held entry costs the budgets: the entry, and the `payload` bytes it points at.
+fn entry_cost(payload: usize) -> usize {
+    std::mem::size_of::<Held>().saturating_add(payload)
 }
 
 /// The bytes a held message occupies: the entry that carries it and the payload it points at.
@@ -254,7 +351,7 @@ pub(super) fn message_cost(msg: &NetworkMessage) -> usize {
         },
         _ => 0,
     };
-    std::mem::size_of::<Held>().saturating_add(payload)
+    entry_cost(payload)
 }
 
 /// The messages a destination face holds, oldest first, and what they cost together.
@@ -455,7 +552,8 @@ impl<L: RouterLocks> Queues<L> {
 ///    one destination's takes the data queue first and the control queue second;
 /// 2. [`holding`](Self::holding), a leaf under a queue;
 /// 3. [`gated`](Self::gated), which no thread holds while it takes a queue: a pass that has to read
-///    the queues reads them first and takes `gated` after.
+///    the queues reads them first and takes `gated` after;
+/// 4. [`held_copy`](Self::held_copy), a leaf, taken under a queue only to be let go of.
 ///
 /// The counts are gauges and counters (`Relaxed`, see [`crate::counter`]): they are read for the
 /// capacity report and for a gate that every message that finds a budget reached asserts again, so a
@@ -480,6 +578,10 @@ pub(super) struct Credit<L: RouterEngine> {
     abandoned: Counter,
     /// Destinations closed for not taking a held message within `wait_before_close`.
     closed: Counter,
+    /// The counted copy of the bytes of the last fan-out a face held the Put of, under that
+    /// fan-out's number, and the payload bytes it is counted at ([`OnTables::held_share`]): kept
+    /// for the faces of the fan-out held after the first, and let go of once nothing is held.
+    held_copy: L::Lock<Option<(u64, Arc<EncodedPush>, usize)>>,
     /// Told, with a stored permit, when a link the router holds messages for has room, so that
     /// the loop sends them then and not at its next tick ([`RouterInbound::wake_signal`](crate::router_inbound::RouterInbound::wake_signal)).
     loop_wake: Arc<L::Wake>,
@@ -526,6 +628,7 @@ impl<L: RouterEngine> Default for Credit<L> {
             released: Counter::new(),
             abandoned: Counter::new(),
             closed: Counter::new(),
+            held_copy: L::mutex(None),
             loop_wake,
             room_waker,
             #[cfg(test)]
@@ -734,6 +837,31 @@ impl<
         C: TablesHold<Tables<F, L>>,
     > OnTables<'_, T, F, L, C>
 {
+    /// The bytes of `carrier`'s fan-out, `encoded`, as a destination that holds its Put shares
+    /// them: one counted copy for every face of the fan-out that holds it, made for the first, and
+    /// the payload bytes the Put is counted at ([`wz_session_core::encoded_push::RelayPush::payload_len`]). The copy is kept with
+    /// the credit under the fan-out's number ([`SharedCarrier::held_id`]) and not on the carrier,
+    /// so a fan-out no face holds carries and drops nothing for it; one is kept, the last fan-out's,
+    /// since a fan-out holds its faces one after another.
+    fn held_share(
+        &self,
+        carrier: &SharedCarrier<'_>,
+        encoded: &EncodedPush,
+    ) -> (Arc<EncodedPush>, usize) {
+        let id = carrier.held_id();
+        L::with(&self.credit.held_copy, |kept| {
+            if let Some((kept_id, bytes, payload)) = kept.as_ref() {
+                if *kept_id == id {
+                    return (Arc::clone(bytes), *payload);
+                }
+            }
+            let bytes = Arc::new(encoded.clone());
+            let payload = carrier.relay().payload_len();
+            *kept = Some((id, Arc::clone(&bytes), payload));
+            (bytes, payload)
+        })
+    }
+
     /// Send `msg` to destination `dest` without waiting, or hold it for when there is room.
     pub(super) fn credited_send(
         &self,
@@ -745,7 +873,14 @@ impl<
         priority: Priority,
     ) -> Credited {
         if behind_held(face, Lane::of(&msg)) && !self.offered_room(dest, face, Lane::of(&msg)) {
-            self.hold_and_recheck(dest, face, msg, reliable, express, priority);
+            self.hold_and_recheck(
+                dest,
+                face,
+                HeldBody::Message(msg),
+                reliable,
+                express,
+                priority,
+            );
             return Credited::Held;
         }
         match face
@@ -755,7 +890,14 @@ impl<
         {
             Ok(()) => Credited::Sent,
             Err(Unsent::NoRoom) => {
-                self.hold_and_recheck(dest, face, msg, reliable, express, priority);
+                self.hold_and_recheck(
+                    dest,
+                    face,
+                    HeldBody::Message(msg),
+                    reliable,
+                    express,
+                    priority,
+                );
                 Credited::Held
             }
             // A chain of fragments cannot be sent without waiting for room between its
@@ -771,10 +913,10 @@ impl<
 
     /// [`Self::credited_send`] of the carrier of a fan-out, sent as the bytes it was encoded to
     /// once for every face (`encoded`), under its key named as the face is sent keys
-    /// ([`SharedCarrier::spliced_to`]): the message is made of the carrier only when it is held,
-    /// sent as a chain with a wait, carries shared memory, which the shared bytes cannot, or the
-    /// face names keys by a dictionary no head was made for. A carrier whose message cannot be
-    /// made is refused.
+    /// ([`SharedCarrier::spliced_to`]): a face with no room holds a share of those bytes
+    /// ([`HeldShare`]), and the message is made of the carrier only when it is sent as a chain with
+    /// a wait, carries shared memory, which the shared bytes cannot, or the face names keys by a
+    /// dictionary no head was made for. A carrier whose message cannot be made is refused.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn credited_send_shared(
         &self,
@@ -796,15 +938,23 @@ impl<
                     msg
                 })
         };
+        let spliced = carrier.spliced_to(encoded, face.runtime, || self.note_named_head());
         if behind_held(face, Lane::Data) && !self.offered_room(dest, face, Lane::Data) {
-            let Some(msg) = message() else {
-                return Credited::Refused;
+            let body = match spliced {
+                Some(spliced) => {
+                    HeldBody::Shared(HeldShare::of(self.held_share(carrier, encoded), spliced))
+                }
+                None => {
+                    let Some(msg) = message() else {
+                        return Credited::Refused;
+                    };
+                    HeldBody::Message(msg)
+                }
             };
-            self.hold_and_recheck(dest, face, msg, reliable, express, priority);
+            self.hold_and_recheck(dest, face, body, reliable, express, priority);
             return Credited::Held;
         }
-        let Some(spliced) = carrier.spliced_to(encoded, face.runtime, || self.note_named_head())
-        else {
+        let Some(spliced) = spliced else {
             let Some(msg) = message() else {
                 return Credited::Refused;
             };
@@ -816,22 +966,33 @@ impl<
             .try_send_encoded_push_qos(spliced, reliable, express, priority)
         {
             Ok(()) => return Credited::Sent,
-            Err(UnsentShared::Failed(_)) => return Credited::Refused,
             Err(unsent) => unsent,
         };
-        let Some(msg) = message() else {
-            return Credited::Refused;
-        };
         match unsent {
+            // Held as the bytes every face of the fan-out shares, not as a message of its own.
             UnsentShared::NoRoom => {
-                self.hold_and_recheck(dest, face, msg, reliable, express, priority);
+                let share = HeldShare::of(self.held_share(carrier, encoded), spliced);
+                self.hold_and_recheck(
+                    dest,
+                    face,
+                    HeldBody::Shared(share),
+                    reliable,
+                    express,
+                    priority,
+                );
                 Credited::Held
             }
             UnsentShared::Chain => {
+                let Some(msg) = message() else {
+                    return Credited::Refused;
+                };
                 self.send_chain_off_thread(face.runtime, msg, reliable, express, priority);
                 Credited::Sent
             }
             UnsentShared::Unshareable => {
+                let Some(msg) = message() else {
+                    return Credited::Refused;
+                };
                 self.credited_send(dest, face, msg, reliable, express, priority)
             }
             UnsentShared::Failed(_) => Credited::Refused,
@@ -883,12 +1044,12 @@ impl<
         &self,
         dest: FaceId,
         face: SendFace<'_, F, L>,
-        msg: NetworkMessage,
+        body: HeldBody,
         reliable: bool,
         express: bool,
         priority: Priority,
     ) {
-        if self.hold(dest, face, msg, reliable, express, priority) {
+        if self.hold(dest, face, body, reliable, express, priority) {
             self.release_gates();
         }
     }
@@ -964,20 +1125,20 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         }
     }
 
-    /// Hold `msg` for `dest`, and gate the face being routed when that fills a budget. Whether a
+    /// Hold `body` for `dest`, and gate the face being routed when that fills a budget. Whether a
     /// gate was asserted that was not there before, which the caller must check against the
     /// destination again ([`OnTables::credited_send`]).
     fn hold(
         &self,
         dest: FaceId,
         face: SendFace<'_, F, L>,
-        msg: NetworkMessage,
+        body: HeldBody,
         reliable: bool,
         express: bool,
         priority: Priority,
     ) -> bool {
-        let cost = message_cost(&msg);
-        let lane = Lane::of(&msg);
+        let cost = body.cost();
+        let lane = body.lane();
         let (destination_bytes, pool_bytes) = {
             let mut queue = face.runtime.held.lane(lane).guard();
             let first = queue.is_empty();
@@ -987,7 +1148,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             let pool_bytes = self.credit.held_bytes.add(cost);
             self.credit.held.add(1);
             queue.push_back(Held {
-                msg,
+                body,
                 reliable,
                 express,
                 priority,
@@ -1145,7 +1306,13 @@ impl<
                 id.0,
                 peer_label(face.peer_zid)
             );
-            L::with(&self.credit.holding, |holding| holding.remove(&id));
+            let none_held = L::with(&self.credit.holding, |holding| {
+                holding.remove(&id);
+                holding.is_empty()
+            });
+            if none_held {
+                L::with(&self.credit.held_copy, |kept| *kept = None);
+            }
             // Nothing held, so nothing to be told: the writer stops paying for the call.
             face.runtime.actions.watch_link_room(None);
         }
@@ -1163,29 +1330,25 @@ impl<
         }
         while let Some(held) = queue.pop_front() {
             let Held {
-                msg,
+                body,
                 reliable,
                 express,
                 priority,
                 since,
                 cost,
             } = held;
-            let was_push = matches!(msg, NetworkMessage::Push(_));
-            match face
-                .runtime
-                .actions
-                .try_send_network_message_qos(&msg, reliable, express, priority)
-            {
-                Ok(()) => {
+            let was_push = body.is_push();
+            match self.offer(face, body, reliable, express, priority) {
+                Offered::Sent => {
                     self.credit.held.sub(1);
                     self.credit.held_bytes.sub(cost);
                     self.credit.released.bump();
                     self.note_sent(was_push);
                     lessened = true;
                 }
-                Err(Unsent::NoRoom) => {
+                Offered::NoRoom(body) => {
                     queue.push_front(Held {
-                        msg,
+                        body,
                         reliable,
                         express,
                         priority,
@@ -1197,7 +1360,7 @@ impl<
                 // A message held behind others, and so not probed when it came, turns out to be
                 // a chain. It is the head of its destination's queue: it is sent off the router's
                 // threads, and the rest of the lane waits behind it, which keeps the order.
-                Err(Unsent::Chain) => {
+                Offered::Chain(msg) => {
                     self.credit.held.sub(1);
                     self.credit.held_bytes.sub(cost);
                     self.send_chain_off_thread(face.runtime, msg, reliable, express, priority);
@@ -1206,7 +1369,7 @@ impl<
                     lessened = true;
                     break;
                 }
-                Err(Unsent::Failed(e)) => {
+                Offered::Failed(e) => {
                     wz_session_core::diag_debug!(
                         "router: node={} destination peer={} dropped a held message its \
                          session could not send: {e:?}",
@@ -1221,6 +1384,49 @@ impl<
             }
         }
         lessened
+    }
+
+    /// Offer one held entry the room its destination has now, without waiting. A share of a
+    /// fan-out's bytes is framed from them, as the path where the link has room frames them, and
+    /// is made a message of the destination's own only where its session cannot be sent the bytes
+    /// (a chain of fragments, a payload of shared memory), as that path makes one.
+    fn offer(
+        &self,
+        face: SendFace<'_, F, L>,
+        body: HeldBody,
+        reliable: bool,
+        express: bool,
+        priority: Priority,
+    ) -> Offered {
+        let msg = match body {
+            HeldBody::Message(msg) => msg,
+            HeldBody::Shared(share) => match face.runtime.actions.try_send_encoded_push_qos(
+                share.spliced(),
+                reliable,
+                express,
+                priority,
+            ) {
+                Ok(()) => return Offered::Sent,
+                Err(UnsentShared::NoRoom) => return Offered::NoRoom(HeldBody::Shared(share)),
+                Err(UnsentShared::Failed(e)) => return Offered::Failed(Some(e)),
+                Err(UnsentShared::Chain | UnsentShared::Unshareable) => {
+                    match share.message(face.runtime) {
+                        Some(msg) => msg,
+                        None => return Offered::Failed(None),
+                    }
+                }
+            },
+        };
+        match face
+            .runtime
+            .actions
+            .try_send_network_message_qos(&msg, reliable, express, priority)
+        {
+            Ok(()) => Offered::Sent,
+            Err(Unsent::NoRoom) => Offered::NoRoom(HeldBody::Message(msg)),
+            Err(Unsent::Chain) => Offered::Chain(msg),
+            Err(Unsent::Failed(e)) => Offered::Failed(Some(e)),
+        }
     }
 
     /// Close every destination whose oldest held message has waited its `wait_before_close`, as
@@ -1424,6 +1630,15 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         self
     }
 
+    /// How many keep the counted copy the credit keeps of the last held fan-out's bytes: the credit
+    /// and each held entry that shares it; `None` while it keeps none.
+    #[cfg(test)]
+    pub(super) fn egress_held_copy_keepers(&self) -> Option<usize> {
+        L::with(&self.credit.held_copy, |kept| {
+            kept.as_ref().map(|(_, bytes, _)| Arc::strong_count(bytes))
+        })
+    }
+
     /// What the held messages cost together, in bytes: the pool [`EgressBudget::pool_bytes`]
     /// bounds.
     pub fn egress_held_bytes(&self) -> usize {
@@ -1479,10 +1694,10 @@ mod lane_queue_tests {
     /// A held Put that costs `cost` bytes.
     fn held_put(cost: usize) -> Held {
         Held {
-            msg: NetworkMessage::Push(Box::new(
+            body: HeldBody::Message(NetworkMessage::Push(Box::new(
                 wz_session_core::push_build::build_push_literal("demo/a", b"x")
                     .expect("build push"),
-            )),
+            ))),
             reliable: true,
             express: false,
             priority: Priority::DEFAULT,

@@ -202,7 +202,8 @@ fn annotations_in(tree: &Tree, root: Id) -> HashSet<Id> {
     out
 }
 
-fn is_main_guard(tree: &Tree, stmt: Id) -> bool {
+/// Whether `stmt` is a script's `if __name__ == "__main__":` block.
+pub fn is_main_guard(tree: &Tree, stmt: Id) -> bool {
     let K::If { test, .. } = tree.kind(stmt) else {
         return false;
     };

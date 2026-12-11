@@ -922,6 +922,18 @@
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
+            },
+            "link-activation": {
+              "description": "When a session whose read task does not start with its open opens its links: its listeners, its groups and its dials.",
+              "enum": [
+                "at-open",
+                "at-first-run"
+              ],
+              "default": "at-open",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
             }
           },
           "additionalProperties": false

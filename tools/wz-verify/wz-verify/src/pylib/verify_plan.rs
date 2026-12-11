@@ -143,7 +143,7 @@ pub const UNITS: &[Unit] = &[
     unit("held-by-threads", "wz-runtime-coop", "args")
         .args(&["--features", "alloc,session-unicast,std"])
         .lanes(MIRI)
-        .filters(&["sync::held_by_threads_tests::"]),
+        .filters(&["sync::held_by_threads_interpreted::"]),
     unit("raw-lock", "wz-host-sync", "args")
         .lanes(MIRI)
         .filters(&[

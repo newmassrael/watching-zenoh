@@ -292,6 +292,9 @@ pub struct SessionReach {
     /// node reads its own member of the section from the session's configuration, which no plan
     /// of the engine reads.
     pub plugin_host: bool,
+    /// The session loads the plugins of a library the section names, which
+    /// `plugins_loading/enabled` and `plugins_loading/search_dirs` say how to look up by name.
+    pub plugin_loader: bool,
 }
 
 /// The state the engine `E` gives a key the reader honours where the engine, and not the reader,
@@ -566,11 +569,11 @@ pub fn mapped_keys_the_plan_does_not_read<E: EngineBuild>(
 }
 
 /// Keys the runtime's reader honours for a wz NODE whose effect lives in a part of that node this
-/// engine does not have: the plugin plane of the storage host searches
-/// `plugins_loading/search_dirs`. Stating one here asks for something that will not happen, so it
-/// is [`KeyState::Unmapped`] and reported among [`OpenPlan::ignored`] although the reader read it.
-/// `stats/filters` is not here: an engine that installs them says so
-/// ([`EngineCarries::stats_filters`]).
+/// engine does not have: a session that loads the plugins of a library searches
+/// `plugins_loading/search_dirs` (which [`session_key_state`] answers for it). Stating one here
+/// asks for something that will not happen, so it is [`KeyState::Unmapped`] and reported among
+/// [`OpenPlan::ignored`] although the reader read it. `stats/filters` is not here: an engine that
+/// installs them says so ([`EngineCarries::stats_filters`]).
 ///
 /// `aggregation/*` is not here: the registry of faces gives every session it holds the
 /// aggregates ([`SessionDefaults::aggregation`]), and an open that runs as a node, which does not
@@ -593,10 +596,25 @@ pub fn session_key_state<E: EngineBuild>(path: &str, reach: SessionReach) -> Opt
         // something that will not happen here. A key of the section the reader does not honour
         // (a member it declares unhonoured, or one no plugin has) keeps the reader's answer.
         _ if path == "plugins" || path.starts_with("plugins/") => {
+            // A plugin other than the storage manager is one a session that loads libraries loads
+            // and hands its document, every member of which is that plugin's or the loader's to
+            // read, as upstream's plugins manager hands it.
+            if reach.plugin_loader && names_a_library_plugin(path) {
+                return Some(KeyState::Mapped);
+            }
             if config_key_disposition(path) != ConfigKeyDisposition::Honoured {
                 return None;
             }
             return Some(if reach.plugin_host {
+                KeyState::Mapped
+            } else {
+                KeyState::Unmapped
+            });
+        }
+        // How a plugin named without a path is looked up, which only a session that loads the
+        // plugins of a library does.
+        "plugins_loading/enabled" | "plugins_loading/search_dirs" => {
+            return Some(if reach.plugin_loader {
                 KeyState::Mapped
             } else {
                 KeyState::Unmapped
@@ -625,6 +643,14 @@ pub fn session_key_state<E: EngineBuild>(path: &str, reach: SessionReach) -> Opt
     } else {
         KeyState::Inert
     })
+}
+
+/// Whether `path` is the document of a plugin of the `plugins` section, or a member of one, other
+/// than the storage manager's: wz composes the storage manager and reads its document itself.
+fn names_a_library_plugin(path: &str) -> bool {
+    path.strip_prefix("plugins/")
+        .and_then(|inside| inside.split('/').next())
+        .is_some_and(|plugin| !plugin.is_empty() && plugin != "storage_manager")
 }
 
 /// What a session applies itself above its links (`SESSION_HONOURED_KEYS` and `aggregation/*`),
@@ -3074,6 +3100,7 @@ mod tests {
             shared_memory: true,
             promotion: PromotedMessages::ALL,
             plugin_host: true,
+            plugin_loader: true,
         };
         assert_eq!(
             honoured_config_keys_of::<Everything>(whole).collect::<Vec<_>>(),
@@ -3153,6 +3180,87 @@ mod tests {
             )),
             vec!["routing/interests/timeout".to_owned()]
         );
+    }
+
+    /// How a plugin named without a path is looked up is acted on by a session that loads the
+    /// plugins of a library, whatever its engine, and not by one that only hosts plugins. Turned
+    /// red by `session_key_state` leaving the two keys to the engine or the reader.
+    #[test]
+    fn the_lookup_of_a_plugin_is_acted_on_by_a_session_that_loads_libraries() {
+        use ConfigKeyDisposition as D;
+        let loading = SessionReach {
+            plugin_host: true,
+            plugin_loader: true,
+            ..SessionReach::default()
+        };
+        let hosting = SessionReach {
+            plugin_host: true,
+            ..SessionReach::default()
+        };
+        for key in ["plugins_loading/enabled", "plugins_loading/search_dirs"] {
+            for (state, reach) in [(KeyState::Mapped, loading), (KeyState::Unmapped, hosting)] {
+                assert_eq!(key_state::<Nothing>(key, reach), Some(state), "{key}");
+                assert_eq!(key_state::<Everything>(key, reach), Some(state), "{key}");
+            }
+            assert_eq!(
+                config_key_disposition_of::<Everything>(key, hosting),
+                D::DeclaredUnhonoured,
+                "{key}: a session that hosts plugins and loads no library does not look one up"
+            );
+        }
+    }
+
+    /// Every member of a plugin's document other than the storage manager's is acted on by a
+    /// session that loads the plugins of a library, which hands the plugin its document; a
+    /// session that only hosts plugins keeps the reader's answer, and the storage manager's
+    /// members keep it whatever the session loads. Turned red by `names_a_library_plugin` taking
+    /// in the storage manager, or by a loading session leaving a plugin's member unmapped.
+    #[test]
+    fn a_plugins_document_is_acted_on_by_a_session_that_loads_libraries() {
+        use ConfigKeyDisposition as D;
+        let loading = SessionReach {
+            plugin_host: true,
+            plugin_loader: true,
+            ..SessionReach::default()
+        };
+        let hosting = SessionReach {
+            plugin_host: true,
+            ..SessionReach::default()
+        };
+        for key in [
+            "plugins/wz_example",
+            "plugins/wz_example/__path__",
+            "plugins/rest/http_port",
+        ] {
+            assert_eq!(
+                key_state::<Everything>(key, loading),
+                Some(KeyState::Mapped),
+                "{key}"
+            );
+            assert_eq!(
+                config_key_disposition_of::<Everything>(key, loading),
+                D::Honoured,
+                "{key}"
+            );
+            assert_ne!(
+                config_key_disposition_of::<Everything>(key, hosting),
+                D::Honoured,
+                "CONTROL: {key}"
+            );
+        }
+        for (key, word) in [
+            ("plugins/storage_manager/__path__", D::DeclaredUnhonoured),
+            ("plugins/storage_manager/typo_field", D::Unknown),
+        ] {
+            assert_eq!(
+                config_key_disposition_of::<Everything>(key, loading),
+                word,
+                "{key}"
+            );
+        }
+        assert!(!names_a_library_plugin("plugins"));
+        assert!(!names_a_library_plugin("plugins/"));
+        assert!(!names_a_library_plugin("plugins_loading/enabled"));
     }
 
     /// The `plugins` section is acted on by a session that hosts plugins, whatever its engine, and
