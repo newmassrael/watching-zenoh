@@ -21162,9 +21162,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the order, `Some` as each kind's call hands it; `None` declares nothing.
     // Out of line: the port's declarations of every kind are this one call.
     #[inline(never)]
-    fn declare_row<'k>(
+    fn declare_row(
         &self,
-        keyexpr: &'k str,
+        keyexpr: &str,
         naming: StatedNaming,
         retract: RetractAs,
         // The links the entity is limited to: its row keeps them, and only the faces they admit
@@ -24187,9 +24187,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the one out-of-line declaration with what its kind's retraction names. The caller has
     /// admitted a set on a key it declared (`Self::refuses_links`).
     #[inline]
-    fn declare_on<'k>(
+    fn declare_on(
         &self,
-        keyexpr: &'k str,
+        keyexpr: &str,
         wire: WireKey,
         naming: StatedNaming,
         links: LinkRestriction,
