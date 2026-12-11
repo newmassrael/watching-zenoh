@@ -188,7 +188,7 @@ tests).
 - **The stack has its own `/sys`.** The sandbox mounts a sysfs of its network namespace, so a
   test that lists the host's devices (`/sys/class/net`) sees the stack's (`wzhost0`), not the
   machine's. A `--net` fixture whose mount fails exits 4; a plain sandbox only warns.
-- **No network is a FAIL.** The test fails with the reason: no `bwrap`, a policy that refuses a
+- **No network is a FAIL, on Linux.** The test fails with the reason: no `bwrap`, a policy that refuses a
   user namespace, or no non-interactive sudo. `netns_topology_probe` already words this, and it is
   never a skip. The lane stops probing for it: Layer M's `netns_wrap`, the `netns.probe`
   absence leg and its `environment` decline go away, because each leg is the test itself.

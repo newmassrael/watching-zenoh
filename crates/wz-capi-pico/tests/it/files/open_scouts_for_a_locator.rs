@@ -34,6 +34,17 @@ use wz_host_test_support::free_port;
 /// The scouting budget the config states.
 const BUDGET: Duration = Duration::from_millis(300);
 
+/// A group and port nobody else in the stack scouts on, so no node can answer. A macOS host gives
+/// a test process no route to a group by its default interface, so there it is the loopback's.
+fn nobodys_group() -> CString {
+    let iface = if cfg!(target_os = "macos") {
+        "#iface=lo0"
+    } else {
+        ""
+    };
+    CString::new(format!("udp/224.0.0.225:{}{iface}", free_port())).unwrap()
+}
+
 #[test]
 fn an_open_with_no_locator_scouts_and_fails_when_nobody_answers() {
     let _program = crate::programs::admit();
@@ -47,8 +58,7 @@ fn an_open_with_no_locator_scouts_and_fails_when_nobody_answers() {
     {
         return;
     }
-    // A group and port nobody else in the stack scouts on, so no node can answer.
-    let group = CString::new(format!("udp/224.0.0.225:{}", free_port())).unwrap();
+    let group = nobodys_group();
     let budget = CString::new(BUDGET.as_millis().to_string()).unwrap();
     unsafe {
         let mut cfg: z_owned_config_t = std::mem::zeroed();
@@ -121,7 +131,7 @@ fn an_open_on_a_time_base_scouts_for_a_budget_of_the_programs_time() {
         zext_time_base_t,
     };
 
-    let group = CString::new(format!("udp/224.0.0.225:{}", free_port())).unwrap();
+    let group = nobodys_group();
     let budget = CString::new(BUDGET.as_millis().to_string()).unwrap();
     let time = Box::new(AtomicU64::new(0));
     unsafe {
