@@ -185,19 +185,19 @@ impl<C> RejoinPair<C> {
     }
 
     /// Read `frag` into its channel's buffer, its chain buffer claimed of `staging` at its
-    /// message's first fragment ([`FaceRejoin::fragment`]).
-    // One body for a link's face and a group's member where a build has both ([`delivery`]).
+    /// message's first fragment ([`FaceRejoin::fragment`]): the answer, or the chain of the
+    /// message it completed, which the caller hands on ([`hand_completed`]).
+    // One body for a link's face and a group's member where a build has both: the delivery, the
+    // one part that differs by caller, is the caller's.
     #[cfg_attr(feature = "session-multicast", inline(never))]
-    fn fragment<const SLOTS: usize, const CAP: usize, S, D>(
+    fn fragment<const SLOTS: usize, const CAP: usize, S>(
         &mut self,
         staging: &mut S,
         frag: FaceFragment<'_>,
         max_bytes: usize,
-        deliver: &mut D,
-    ) -> Rejoined
+    ) -> FragmentRead<C>
     where
         S: ChainStaging<SLOTS, CAP, Chain = C>,
-        D: FnMut(ChainBytes<'_>) + ?Sized,
     {
         let buf = self.channel_mut(frag.reliable);
         let holds = buf
@@ -206,7 +206,7 @@ impl<C> RejoinPair<C> {
             .is_some_and(|chain| staging.staged_len(chain) > 0);
         if holds && (frag.priority != buf.priority || !frag.follows) {
             buf.clear(staging);
-            return Rejoined::dropped(ReassemblyDropReason::OutOfOrder);
+            return FragmentRead::Answered(Rejoined::dropped(ReassemblyDropReason::OutOfOrder));
         }
         let mut superseded = None;
         if let Some(markers) = frag.markers {
@@ -216,11 +216,15 @@ impl<C> RejoinPair<C> {
                 }
                 buf.clear(staging);
             } else if !holds {
-                return Rejoined::dropped(ReassemblyDropReason::MissingStartMarker);
+                return FragmentRead::Answered(Rejoined::dropped(
+                    ReassemblyDropReason::MissingStartMarker,
+                ));
             }
             if markers.dropped {
                 buf.clear(staging);
-                return Rejoined::dropped(ReassemblyDropReason::SenderDropped);
+                return FragmentRead::Answered(Rejoined::dropped(
+                    ReassemblyDropReason::SenderDropped,
+                ));
             }
         }
         buf.priority = frag.priority;
@@ -228,7 +232,7 @@ impl<C> RejoinPair<C> {
             Some(chain) => chain,
             None => match staging.acquire() {
                 Some(chain) => buf.chain.insert(chain),
-                None => return Rejoined::of(Rejoin::NoBuffer, superseded),
+                None => return FragmentRead::Answered(Rejoined::of(Rejoin::NoBuffer, superseded)),
             },
         };
         if !buf.overflow {
@@ -238,37 +242,65 @@ impl<C> RejoinPair<C> {
             buf.overflow = !within || staging.append_fitted(chain, frag.payload).is_err();
         }
         if frag.more {
-            return Rejoined::of(Rejoin::Staged, superseded);
+            return FragmentRead::Answered(Rejoined::of(Rejoin::Staged, superseded));
         }
         let overflow = buf.overflow;
         buf.overflow = false;
         let Some(chain) = buf.chain.take() else {
-            return Rejoined::of(Rejoin::Dropped, superseded);
+            return FragmentRead::Answered(Rejoined::of(Rejoin::Dropped, superseded));
         };
         if overflow {
             staging.release(chain);
-            return Rejoined::dropped(ReassemblyDropReason::CapacityOverflow);
+            return FragmentRead::Answered(Rejoined::dropped(
+                ReassemblyDropReason::CapacityOverflow,
+            ));
         }
-        // Lent where the arena can move its buffer into shared storage, so a keeper of what the
-        // message carries takes a range of it; kept where it can only hold its buffer out of its
-        // table for the call; borrowed otherwise.
-        #[cfg(feature = "rx-shared-bytes")]
-        let chain = match staging.lend(chain) {
-            Ok(lent) => {
-                deliver(ChainBytes::Lent(lent));
-                return Rejoined::of(Rejoin::Handed, superseded);
-            }
-            Err(chain) => chain,
-        };
-        match staging.keep(chain) {
-            Ok(kept) => deliver(ChainBytes::Kept(kept)),
-            Err(chain) => {
-                deliver(ChainBytes::Borrowed(staging.bytes(&chain)));
-                staging.release(chain);
-            }
-        }
-        Rejoined::of(Rejoin::Handed, superseded)
+        FragmentRead::Completed { chain, superseded }
     }
+}
+
+/// What [`RejoinPair::fragment`] read: its answer, or the chain of the message its fragment
+/// completed, with the partial message it superseded on the way.
+enum FragmentRead<C> {
+    Answered(Rejoined),
+    Completed {
+        chain: C,
+        superseded: Option<ReassemblyDropReason>,
+    },
+}
+
+/// Hand the message `read` completed to `deliver`, or answer what `read` answered: lent where
+/// the arena can move its buffer into shared storage, so a keeper of what the message carries takes
+/// a range of it; kept where it can only hold its buffer out of its table for the call; borrowed
+/// otherwise, and the buffer given back after.
+fn hand_completed<const SLOTS: usize, const CAP: usize, S>(
+    staging: &mut S,
+    read: FragmentRead<S::Chain>,
+    deliver: impl FnOnce(ChainBytes<'_>),
+) -> Rejoined
+where
+    S: ChainStaging<SLOTS, CAP>,
+{
+    let (chain, superseded) = match read {
+        FragmentRead::Answered(answer) => return answer,
+        FragmentRead::Completed { chain, superseded } => (chain, superseded),
+    };
+    #[cfg(feature = "rx-shared-bytes")]
+    let chain = match staging.lend(chain) {
+        Ok(lent) => {
+            deliver(ChainBytes::Lent(lent));
+            return Rejoined::of(Rejoin::Handed, superseded);
+        }
+        Err(chain) => chain,
+    };
+    match staging.keep(chain) {
+        Ok(kept) => deliver(ChainBytes::Kept(kept)),
+        Err(chain) => {
+            deliver(ChainBytes::Borrowed(staging.bytes(&chain)));
+            staging.release(chain);
+        }
+    }
+    Rejoined::of(Rejoin::Handed, superseded)
 }
 
 /// The two buffers of a face's peer, one for each reliability, and the session's chain buffers
@@ -324,14 +356,8 @@ impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>> FaceRejo
         max_bytes: usize,
         deliver: impl FnOnce(ChainBytes<'_>),
     ) -> Rejoined {
-        let mut deliver = Some(deliver);
-        let mut once = |bytes: ChainBytes<'_>| {
-            if let Some(deliver) = deliver.take() {
-                deliver(bytes);
-            }
-        };
-        self.peer
-            .fragment(&mut self.staging, frag, max_bytes, delivery(&mut once))
+        let read = self.peer.fragment(&mut self.staging, frag, max_bytes);
+        hand_completed(&mut self.staging, read, deliver)
     }
 }
 
@@ -503,31 +529,14 @@ impl<
         if let Some(past) = member.checked_sub(MEMBERS) {
             grow_to(grown, past);
         }
-        let mut deliver = Some(deliver);
-        let mut once = |bytes: ChainBytes<'_>| {
-            if let Some(deliver) = deliver.take() {
-                deliver(bytes);
-            }
-        };
         match member_row(members, grown, member) {
-            Some(row) => row.fragment(staging, frag, *max_bytes, delivery(&mut once)),
+            Some(row) => {
+                let read = row.fragment(staging, frag, *max_bytes);
+                hand_completed(staging, read, deliver)
+            }
             None => Rejoined::of(Rejoin::Dropped, None),
         }
     }
-}
-
-/// The delivery a fragment hands its message to: through `dyn` where the build has groups, so a
-/// face's read and a member's share [`RejoinPair::fragment`]'s one body, called once a message;
-/// the caller's own closure where it has none, so the one caller inlines it as before.
-#[cfg(feature = "session-multicast")]
-fn delivery<F: FnMut(ChainBytes<'_>)>(once: &mut F) -> &mut dyn FnMut(ChainBytes<'_>) {
-    once
-}
-
-/// [`delivery`] of a build without groups: the closure itself.
-#[cfg(not(feature = "session-multicast"))]
-fn delivery<F: FnMut(ChainBytes<'_>)>(once: &mut F) -> &mut F {
-    once
 }
 
 /// The row of the member at `member`: one of the fixed `members`, or past them one of `grown`.
