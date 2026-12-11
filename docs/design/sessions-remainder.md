@@ -610,6 +610,16 @@ its loop inline (`row_callback.rs` `retire`, +61). That growth is the merged bod
 layout, not a read the step added: the api twin's undeclaration reads the row once where it read
 it five times, so its +38 stands, and the step is kept for the client, whose ratchet it serves.
 
+**E1, the established link's bounds settled from one batch (2026-12-11).** The client's
+`tx_queue_shape` is 441 B, a body of its own because an established link asks for it twice: once
+where the send limits are settled, for the lane bound a probe reads, and once for the link's
+queue. Each asks anew what the settle has just worked out, the negotiated batch
+(`negotiated_batch_mtu`: the peer's capabilities under the facts' lock, the link's facts, the
+advertisement), which `rx_pool_shape` asked a fourth time. The settle now answers the shape over
+the batch its loop left, the reliable class's, and `enter_established` hands that one shape to the
+link's queue and its batch to the receive pool. Same values, same order of the link's calls.
+Estimate: client -250 to -350, every other case near it.
+
 ## 6. What this note does not claim
 
 No range here is a reading. Section 1's split by name is approximate by a few hundred bytes a

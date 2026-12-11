@@ -5949,24 +5949,28 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Settle this link's send limits ([`TxLimits`]) from what the handshake negotiated, once
     /// the link is established: the envelope reads the lowlatency outcome of an established
-    /// link, and the compression outcome, both final by then.
+    /// link, and the compression outcome, both final by then. Answers the shape the link's queue
+    /// takes, over the batch the limits were settled from.
     #[cfg(wz_data_send)]
-    fn settle_tx_limits(&self) {
+    fn settle_tx_limits(&self) -> crate::link::TxQueueShape {
         let peer = self.fact_inbound_peer_init_caps(|slot| *slot);
         let ring = PeerInitCaps::negotiated_seq_num_res(self.params.seq_num_res.wire_code(), peer);
+        let mut batch = 0;
+        // The reliable class last: the batch the loop leaves is the link's negotiated one.
         for class in [
-            crate::reliability::Reliability::Reliable,
             crate::reliability::Reliability::BestEffort,
+            crate::reliability::Reliability::Reliable,
         ] {
-            let budget = self
-                .batch_mtu_for(peer, class)
-                .saturating_sub(self.batch_envelope_bytes_for(class));
+            batch = self.batch_mtu_for(peer, class);
+            let budget = batch.saturating_sub(self.batch_envelope_bytes_for(class));
             self.link.tx_limits.settle(class, budget, ring);
         }
+        let shape = self.tx_queue_shape_over(batch);
         // The queue shape a sender that may not wait reads before it begins a fragment chain,
         // the one the established link's queue takes.
         #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
-        self.tx.shape_lanes(self.tx_queue_shape());
+        self.tx.shape_lanes(shape);
+        shape
     }
 
     /// Enter the established state on this bundle's link: what the session machine's
@@ -5987,7 +5991,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             .settle_compression(self.negotiated_batch_compression());
         // After the stamp: the envelope of an established lowlatency link is its own.
         #[cfg(wz_data_send)]
-        self.settle_tx_limits();
+        let shape = self.settle_tx_limits();
+        #[cfg(not(wz_data_send))]
+        let shape = self.tx_queue_shape();
         #[cfg(wz_held_answer)]
         self.release_handshake_answer();
         // Data sends are let through only now, with the limits above in place: upstream's
@@ -6002,24 +6008,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // Its receive pool too, as upstream's receive task makes it when the link joins the
         // established transport.
         if let Some(link) = self.link.tx.hold() {
-            link.shape_tx_queue(self.tx_queue_shape());
-            link.shape_rx_pool(self.rx_pool_shape());
+            link.shape_tx_queue(shape);
+            link.shape_rx_pool(self.params.link_rx.pool_shape(shape.batch_bytes));
             link.set_lease(self.adopted_lease_ms());
         }
-    }
-
-    /// The receive pool this session's link keeps once established: the configured
-    /// `transport/link/rx/buffer_size` over the batch the handshake negotiated.
-    pub fn rx_pool_shape(&self) -> crate::link::RxPoolShape {
-        self.params.link_rx.pool_shape(self.negotiated_batch_mtu())
     }
 
     /// The shape this session's link takes at Established: the configured queue at what the
     /// handshake negotiated, its close waiting the session's keep-alive interval.
     pub fn tx_queue_shape(&self) -> crate::link::TxQueueShape {
+        self.tx_queue_shape_over(self.negotiated_batch_mtu())
+    }
+
+    /// [`Self::tx_queue_shape`] over the batch `batch`, the link's negotiated one as read by the
+    /// caller.
+    fn tx_queue_shape_over(&self, batch: usize) -> crate::link::TxQueueShape {
         self.params.tx_queue.shape(
             self.negotiated_qos(),
-            self.negotiated_batch_mtu(),
+            batch,
             self.params.effective_batch_size() as usize,
             self.keepalive_interval_ms().saturating_mul(1_000),
         )
