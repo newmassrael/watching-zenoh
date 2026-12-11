@@ -228,9 +228,13 @@ impl TwoClients {
                 // A blocking put's wait, spent well within the lease, and the session kept past
                 // an expiry of what its links owe: a client the listener sends nothing to closes
                 // its link once the lease is out, and upstream's expiry closes the session, either
-                // of which the put would find as a lost face rather than one short of room.
+                // of which the put would find as a lost face rather than one short of room. Each
+                // message is written as it is sent, so a link whose room is withheld owes its
+                // stream, and a put waits on that stream's room.
                 config.tx_queue.wait_before_close_us = WAIT_US;
                 config.tx_queue.expiry_keeps_session = true;
+                config.tx_queue.no_progress_us = None;
+                config.tx_queue.batching = false;
             },
             super::delivering_locally,
         );
