@@ -75,7 +75,7 @@ macro_rules! view_chain_headers {
 
 /// The view of `wire` and [`parse_scouting`] read the same Scout out of it.
 fn assert_scout_read_alike(wire: &[u8]) {
-    let view = read_whole!(ScoutingScoutView::decode, wire);
+    let view = read_whole!(ScoutingScoutView, wire);
     assert_eq!(view.encode_to_vec(), wire, "the view writes the frame back");
     match parse_scouting(wire) {
         Ok(ScoutingFrame::Scout {
@@ -115,7 +115,7 @@ fn view_locators(view: &ScoutingHelloView<'_>) -> Vec<String> {
 
 /// The view of `wire` and the readers here read the same Hello out of it.
 fn assert_hello_read_alike(wire: &[u8]) {
-    let view = read_whole!(ScoutingHelloView::decode, wire);
+    let view = read_whole!(ScoutingHelloView, wire);
     assert_eq!(view.encode_to_vec(), wire, "the view writes the frame back");
     match parse_scouting(wire) {
         Ok(ScoutingFrame::Hello {
@@ -187,7 +187,7 @@ fn every_hello_written_here_is_the_hello_the_document_reads() {
                 .expect("a well-formed identity");
                 let wire = hello_datagram(&identity).expect("an identity spells a Hello");
                 assert_hello_read_alike(&wire);
-                let view = read_whole!(ScoutingHelloView::decode, &wire);
+                let view = read_whole!(ScoutingHelloView, &wire);
                 assert_eq!(view.mid(), wire_const::S_MID_HELLO);
                 assert_eq!(view.body.version, wire_const::PROTOCOL_VERSION);
                 assert_eq!(view.body.whatami(), whatami.to_wire());
@@ -243,7 +243,7 @@ fn a_scouting_chain_of_any_length_is_read_alike_and_an_unterminated_one_is_refus
     for entries in [1, 8, 9, 40] {
         let wire = scout_with(entries);
         assert_scout_read_alike(&wire);
-        let view = read_whole!(ScoutingScoutView::decode, &wire);
+        let view = read_whole!(ScoutingScoutView, &wire);
         assert_eq!(view_chain_headers!(view).len(), entries);
     }
     let mut unterminated = scout_with(9);
