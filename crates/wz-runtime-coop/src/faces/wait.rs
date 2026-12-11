@@ -232,15 +232,15 @@ impl<
     /// holds none already and gives a wait, a connection on every port that gives one, and
     /// `others` after them; no wait at all when a link holds input. A link that owes its stack the
     /// rest of a frame is waited on for room as well. A link that waits in its own loop, or a port
-    /// that gives no wait, bounds the wait at a look; a face bounds it at the time its link stands
-    /// to be looked at again ([`UnicastLink::wake_at`]): a dial under way or waiting at its
-    /// next look, a handshake at its deadline. A read with time left waits for it even where the
+    /// that gives no wait, bounds the wait at a look. A face's next look (a dial under way or
+    /// waiting at its next look, a handshake at its deadline) bounds no wait of its own: the look
+    /// that answered it armed it in the face's row, whose due the caller reads `most_us` off, so
+    /// the wait reads no life. A read with time left waits for it even where the
     /// links and ports give nothing to wait for (a peer whose last link went), as zenoh-pico's read
     /// task sleeps where its list of peers is empty: a read that made no wait would be made again
     /// at once by the read task. `beside`, a wake of the stack's (the program's word that the
     /// session's clock moved on, and the read task's stop), ends whatever wait the read makes, a
-    /// sleep among them. `now_us` reads the clock, which
-    /// only a face with such a time asks, once. Bounded at nothing, the wait is a look of no time
+    /// sleep among them. Bounded at nothing, the wait is a look of no time
     /// at the same entries, made all the same: what it finds ready is told to the links and ports
     /// as any wait's is ([`Self::seen`]). The wait is gathered in `room`, the reader's buffer,
     /// which a wait on entries keeps until the reader puts it back ([`WaitRoom::put_back`]); one
@@ -252,7 +252,6 @@ impl<
         room: &mut WaitRoom,
         faces: WaitedFaces<'_, P, R>,
         most_us: u64,
-        now_us: &mut dyn FnMut() -> u64,
         others: impl IntoIterator<Item = LinkWait>,
         beside: Option<LinkWait>,
     ) -> IdleWait {
@@ -273,27 +272,17 @@ impl<
         // than grow the buffer after the open.
         let mut look_again = false;
         let mut own_loop = false;
-        let mut dial_left_us: Option<u64> = None;
-        let mut now = None;
-        let mut read_now = || *now.get_or_insert_with(&mut *now_us);
+        // A stack's own timer is the one time the wait reads off a link or port: no row holds it.
+        #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+        let mut stack_left_us: Option<u64> = None;
         let WaitedFaces { table, lent } = faces;
         for (at, place) in table.placed() {
             if lent.holds(at) {
                 continue;
             }
-            let face = place.face;
-            // The soonest a face's link is to be looked at again bounds the wait.
-            let wake = face.life(place.row).and_then(|life| match life.phase() {
-                LinkPhase::Up | LinkPhase::Idle | LinkPhase::Held | LinkPhase::Closed => None,
-                _ => life.wake_at(read_now()),
-            });
-            if let Some(wake_us) = wake {
-                let left_us = wake_us.saturating_sub(read_now());
-                dial_left_us = Some(dial_left_us.map_or(left_us, |held| held.min(left_us)));
-            }
-            // A face waiting, dialling or standing by brings no input of its own: its time, read
-            // above, is what wakes the read for it.
-            if let Some(wire) = face.link().wire() {
+            // A face waiting, dialling or standing by brings no input of its own: its row's due,
+            // which bounds `most_us`, is what wakes the read for it.
+            if let Some(wire) = place.face.link().wire() {
                 match wire.look() {
                     WireLook::HoldsInput => holds = true,
                     // Its input waits in the stack until another link gives a receive buffer
@@ -317,8 +306,8 @@ impl<
                             if let Some(left_ms) = wire.step_due_ms() {
                                 holds |= left_ms == 0;
                                 let left_us = left_ms.saturating_mul(1_000);
-                                dial_left_us =
-                                    Some(dial_left_us.map_or(left_us, |held| held.min(left_us)));
+                                stack_left_us =
+                                    Some(stack_left_us.map_or(left_us, |held| held.min(left_us)));
                             }
                             // A link whose reader stopped reading it is woken by its room alone:
                             // the input it holds stays unread until the room lets the reader
@@ -366,7 +355,7 @@ impl<
             #[cfg(all(feature = "quic", not(feature = "session-slot")))]
             if let Some(left_ms) = listener.step_due_ms() {
                 let left_us = left_ms.saturating_mul(1_000);
-                dial_left_us = Some(dial_left_us.map_or(left_us, |held| held.min(left_us)));
+                stack_left_us = Some(stack_left_us.map_or(left_us, |held| held.min(left_us)));
             }
             let on = listener.input_wait();
             // A port whose own work waits for room on what it names is waited on for that too.
@@ -417,14 +406,15 @@ impl<
         for other in others {
             look_again |= !put_wait(&mut waits, other);
         }
-        let most = dial_left_us.map_or(most_us, |left| left.min(most_us));
-        let us = if most > 0 {
+        #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+        let most_us = stack_left_us.map_or(most_us, |left| left.min(most_us));
+        let us = if most_us > 0 {
             // A link that waits in its own loop, or a port that gives no wait or that the room
             // has no place for, is looked at again after a look.
             Some(if own_loop || look_again {
-                most.min(LOOK_US)
+                most_us.min(LOOK_US)
             } else {
-                most
+                most_us
             })
         } else {
             // Bounded at nothing, a look of no time: a step that reads only what a wait found

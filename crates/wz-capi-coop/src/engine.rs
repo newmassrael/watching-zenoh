@@ -13109,17 +13109,6 @@ trait Timing<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
         lent: impl RowsLent,
     ) -> Option<u64>;
 
-    /// The rest of [`Self::idle_wait`], its bound `most_us` read off the session's dues, the
-    /// clock as `clock_now` read it if it did, a face whose row is `lent` passed over.
-    fn idle_wait_after(
-        &mut self,
-        room: &mut WaitRoom,
-        most_us: u64,
-        clock_now: Option<u64>,
-        #[cfg(feature = "group")] group_took: bool,
-        lent: impl RowsLent,
-    ) -> IdleWait;
-
     /// Answer the Scouts `wait` found on the scouting group the session answers on
     /// (`scout-answer`), as the session stands now: its role, its zid and the ports it listens on.
     #[cfg(feature = "scout-answer")]
@@ -13276,27 +13265,88 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "group")]
             lent,
         );
-        // The clock is read when something is due, and that reading serves every bound after it:
-        // a wait with nothing due reads it not at all.
-        let mut clock_now: Option<u64> = None;
+        // A group's burst waits for nothing: the move that ends it has each link read again
+        // (`LinkSupervisor::links_moved`).
+        #[cfg(feature = "group")]
+        if group_took {
+            return IdleWait::None;
+        }
+        // The clock is read only where something is due: a face's next look among it, armed in
+        // its row by the look that answered it, so the wait reads no face's life.
         let bound = u64::from(self.engine.config.idle_wait_ms)
             .saturating_mul(1_000)
             .min(most_us);
         let most_us = match due_us {
-            Some(due_us) => wait_until(
-                bound,
-                due_us,
-                *clock_now.get_or_insert_with(|| self.now_us()),
-            ),
+            Some(due_us) => wait_until(bound, due_us, self.now_us()),
             None => bound,
         };
-        self.idle_wait_after(
-            room,
+        // A group whose stack gives no wait for its input is looked at on its tick.
+        #[cfg(feature = "group")]
+        let most_us = if TransportState::<L, C, Abi>::group_unwaited(self.engine.groups.joins()) {
+            most_us.min(u64::from(group::GROUP_TICK_MS).saturating_mul(1_000))
+        } else {
+            most_us
+        };
+        // Bounded at nothing, the wait is still made where a step reads only what a wait found
+        // ready, as a look of no time: a port is asked for a connection once a wait found it ready,
+        // so steps that made no wait would ask it no more. Elsewhere a step reads every link and
+        // group as it is.
+        #[cfg(not(feature = "listen"))]
+        if most_us == 0 {
+            return IdleWait::None;
+        }
+        // The bounds above are the clock's time read as the wall's, which a clock the program
+        // moves is not: its word that the time moved on ends the wait as well.
+        #[cfg(feature = "time-base")]
+        let moves = self.engine.config.clock_moves.is_some();
+        #[cfg(all(not(feature = "time-base"), feature = "threads"))]
+        let moves = false;
+        #[cfg(any(feature = "time-base", feature = "threads"))]
+        let (most_us, beside) = wake_beside(
             most_us,
-            clock_now,
-            #[cfg(feature = "group")]
-            group_took,
-            lent,
+            moves,
+            self.engine.wake.as_ref().map(SessionWake::on),
+        );
+        #[cfg(not(any(feature = "time-base", feature = "threads")))]
+        let beside = None;
+        // A group's row a thread of the read team holds is waited on in that thread's set.
+        #[cfg(feature = "group")]
+        let groups = TransportState::<L, C, Abi>::group_inputs(
+            self.engine
+                .groups
+                .joins()
+                .filter(move |group| !lent.holds(group.at())),
+        );
+        #[cfg(not(feature = "group"))]
+        let groups = core::iter::empty();
+        // The scouting group the session answers on, after its links and groups.
+        #[cfg(feature = "scout-answer")]
+        let groups = groups.chain(
+            self.engine
+                .scout_answer
+                .as_ref()
+                .and_then(crate::scout_answer::ScoutAnswer::input),
+        );
+        // Where rows are lent, the read in the seat of a team waits on the session's wake even
+        // where the links give nothing to wait on (every face stepped or owned by another
+        // thread, no port): a give-back, the stop and a due the bookkeeping lowered end that wait,
+        // which would otherwise be none, and the read would look again at once until the rows
+        // came back.
+        #[cfg(wz_owners)]
+        let (groups, beside) = if lent.none() {
+            (groups.chain(None), beside)
+        } else {
+            (groups.chain(beside), None)
+        };
+        // What the read waits on is the driver's to make (`LinkSupervisor::idle_wait`): the input
+        // of every link and port, and each group's after them, since a wait over several is made
+        // by the first and a link's names a group's socket to the platform beside its own.
+        self.engine.transport.links.idle_wait(
+            room,
+            WaitedFaces::beside(&self.faces, lent),
+            most_us,
+            groups,
+            beside,
         )
     }
 
@@ -13430,101 +13480,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(due_us) => wait_until(bound, due_us, self.now_us()),
             None => bound,
         })
-    }
-
-    fn idle_wait_after(
-        &mut self,
-        room: &mut WaitRoom,
-        most_us: u64,
-        mut clock_now: Option<u64>,
-        #[cfg(feature = "group")] group_took: bool,
-        lent: impl RowsLent,
-    ) -> IdleWait {
-        // A group's burst waits for nothing: the move that ends it has each link read again
-        // (`LinkSupervisor::links_moved`).
-        #[cfg(feature = "group")]
-        if group_took {
-            return IdleWait::None;
-        }
-        // A group whose stack gives no wait for its input is looked at on its tick.
-        #[cfg(feature = "group")]
-        let most_us = if TransportState::<L, C, Abi>::group_unwaited(self.engine.groups.joins()) {
-            most_us.min(u64::from(group::GROUP_TICK_MS).saturating_mul(1_000))
-        } else {
-            most_us
-        };
-        // Bounded at nothing, the wait is still made where a step reads only what a wait found
-        // ready, as a look of no time: a port is asked for a connection once a wait found it ready,
-        // so steps that made no wait would ask it no more. Elsewhere a step reads every link and
-        // group as it is.
-        #[cfg(not(feature = "listen"))]
-        if most_us == 0 {
-            return IdleWait::None;
-        }
-        // What the read waits on is the driver's to make (`LinkSupervisor::idle_wait`): the input
-        // of every link and port, and each group's after them, since a wait over several is made
-        // by the first and a link's names a group's socket to the platform beside its own.
-        let clock = &self.engine.clock;
-        #[cfg(test)]
-        let clock_reads = &self.engine.clock_reads;
-        let mut now_us = || {
-            *clock_now.get_or_insert_with(|| {
-                #[cfg(test)]
-                clock_reads.set(clock_reads.get() + 1);
-                clock.now_us()
-            })
-        };
-        // The bounds above are the clock's time read as the wall's, which a clock the program
-        // moves is not: its word that the time moved on ends the wait as well.
-        #[cfg(feature = "time-base")]
-        let moves = self.engine.config.clock_moves.is_some();
-        #[cfg(all(not(feature = "time-base"), feature = "threads"))]
-        let moves = false;
-        #[cfg(any(feature = "time-base", feature = "threads"))]
-        let (most_us, beside) = wake_beside(
-            most_us,
-            moves,
-            self.engine.wake.as_ref().map(SessionWake::on),
-        );
-        #[cfg(not(any(feature = "time-base", feature = "threads")))]
-        let beside = None;
-        // A group's row a thread of the read team holds is waited on in that thread's set.
-        #[cfg(feature = "group")]
-        let groups = TransportState::<L, C, Abi>::group_inputs(
-            self.engine
-                .groups
-                .joins()
-                .filter(move |group| !lent.holds(group.at())),
-        );
-        #[cfg(not(feature = "group"))]
-        let groups = core::iter::empty();
-        // The scouting group the session answers on, after its links and groups.
-        #[cfg(feature = "scout-answer")]
-        let groups = groups.chain(
-            self.engine
-                .scout_answer
-                .as_ref()
-                .and_then(crate::scout_answer::ScoutAnswer::input),
-        );
-        // Where rows are lent, the read in the seat of a team waits on the session's wake even
-        // where the links give nothing to wait on (every face stepped or owned by another
-        // thread, no port): a give-back, the stop and a due the bookkeeping lowered end that wait,
-        // which would otherwise be none, and the read would look again at once until the rows
-        // came back.
-        #[cfg(wz_owners)]
-        let (groups, beside) = if lent.none() {
-            (groups.chain(None), beside)
-        } else {
-            (groups.chain(beside), None)
-        };
-        self.engine.transport.links.idle_wait(
-            room,
-            WaitedFaces::beside(&self.faces, lent),
-            most_us,
-            &mut now_us,
-            groups,
-            beside,
-        )
     }
 
     #[cfg(feature = "scout-answer")]
