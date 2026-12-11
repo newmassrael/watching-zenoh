@@ -2291,9 +2291,53 @@ where
 pub(crate) enum Handed {
     /// Taken: the walk hands the next.
     Next,
+    // The two that end a walk are made by the driver's consumer of a walk
+    // (`driver_loop::walk_lent_payload`), which a build that tests the walks alone has none of.
     /// Taken: the walk ends before the next.
+    #[cfg_attr(
+        not(any(
+            all(
+                feature = "codec-frame",
+                feature = "session-multicast",
+                feature = "codec-join",
+                feature = "codec-close",
+                feature = "storage-profile",
+                any(
+                    all(feature = "session-slot", not(feature = "alloc")),
+                    feature = "alloc"
+                )
+            ),
+            all(
+                feature = "codec-frame",
+                feature = "session-unicast",
+                feature = "storage-profile"
+            )
+        )),
+        allow(dead_code)
+    )]
     Last,
     /// Left unread: the walk ends before it, to hand it again on a later walk of the same bytes.
+    #[cfg_attr(
+        not(any(
+            all(
+                feature = "codec-frame",
+                feature = "session-multicast",
+                feature = "codec-join",
+                feature = "codec-close",
+                feature = "storage-profile",
+                any(
+                    all(feature = "session-slot", not(feature = "alloc")),
+                    feature = "alloc"
+                )
+            ),
+            all(
+                feature = "codec-frame",
+                feature = "session-unicast",
+                feature = "storage-profile"
+            )
+        )),
+        allow(dead_code)
+    )]
     Left,
 }
 
