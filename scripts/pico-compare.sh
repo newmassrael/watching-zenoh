@@ -180,6 +180,9 @@
 # `parity` builds each original's preset and `nodrop-c` the zenoh-c family, which have one engine each.
 # PICO_CMP_STDLIB (`std` or `nostd`, `perf` and `run-text` only): the standard library the wz library is built
 # with, to compare the two; unset, the one form the release ships (perf_matrix.py bench-stdlib).
+# PICO_CMP_RUN_TEXT (`perf` only, perf_layout below): `own` (unset) links each wz arm by the run-text list of a
+# trace of its own build, `committed` by crates/wz-capi-pico/link/run-text.ld, a baseline of the layout a build of
+# an earlier tree measured; PICO_CMP_RUN_TEXT_STORE the directory the own lists are kept in by their key.
 # PICO_CMP_LEVEL (`speed` or `size`, every mode whose wz library perf_matrix.py builds, by wz-arm or preset-arm:
 # `perf`, `parity`, `subprofile`, `opprofile`, `opcount` among them): the level the wz library is built
 # at, zenoh-pico staying at its own, to read what a level costs the cells before an image moves to it
@@ -3299,8 +3302,9 @@ stamped_stdlib() {
 # prints why when it builds nothing).
 perf_matrix_wz_arm() {
     local dir="$1" arm="$2" features="$3"
+    shift 3
     python3 -I "$root/scripts/host-bench/perf_matrix.py" wz-arm --out "$dir" --arm "$arm" --engine "$wz_engine" \
-        --stdlib "$wz_stdlib" ${features:+--features "$features"} \
+        --stdlib "$wz_stdlib" ${features:+--features "$features"} "$@" \
         || perf_fail "arm $arm was not built (perf_matrix.py wz-arm said why above)"
 }
 
@@ -3341,9 +3345,11 @@ perf_build() {
             --stdlib "$wz_stdlib" >"$dir/build-reference.log" 2>&1 \
             || perf_fail "the zenoh-pico reference did not build (see $dir/build-reference.log)"
         cat "$dir/build-reference.log"
-        perf_matrix_wz_arm "$dir" W ""
-        perf_matrix_wz_arm "$dir" Wapp app-transport
-        perf_matrix_wz_arm "$dir" Wudp udp-listen
+        perf_layout
+        echo "$perf_layout" >"$dir/run-text-mode"
+        perf_matrix_wz_arm "$dir" W "" ${perf_first_link:+"$perf_first_link"}
+        perf_matrix_wz_arm "$dir" Wapp "$(perf_arm_features Wapp)" ${perf_first_link:+"$perf_first_link"}
+        perf_matrix_wz_arm "$dir" Wudp "$(perf_arm_features Wudp)" ${perf_first_link:+"$perf_first_link"}
         perf_probe_build "$dir" P zenohpico
         perf_wz_probes "$dir" W "$root/crates/wz-capi-core/include"
         perf_external_arm "$dir"
@@ -3352,6 +3358,7 @@ perf_build() {
         stamped_tree "$dir/tree-digest" "the arms under $dir"
         stamped_engine "$(recorded_engine "$dir/reference.json")"
         stamped_stdlib "$(recorded_stdlib "$dir/reference.json")"
+        stamped_layout "$dir/run-text-mode"
     fi
     echo "pico-compare: arm W on the $(recorded_engine "$dir/reference.json") engine, $(recorded_stdlib "$dir/reference.json")"
 }
@@ -3472,6 +3479,57 @@ perf_pair() {
         --table "$root/deploy/pico_perf_ceiling.json" --without-external ${perf_lane_args[@]+"${perf_lane_args[@]}"}
 }
 
+# The run-text list the matrix's wz arms are linked by (PICO_CMP_RUN_TEXT): own, the list of a trace of each arm's
+# own build, which is how the release links the library it ships (docs/design/rss-parity.md section 7, L4-2), or
+# committed, crates/wz-capi-pico/link/run-text.ld, a baseline of the layout an earlier tree's build measured. A build
+# leaves the mode beside what it built; a run with PICO_CMP_NO_BUILD=1 reads it and refuses a PICO_CMP_RUN_TEXT that
+# names another.
+perf_layout="" perf_first_link=""
+perf_layout() {
+    perf_layout="${PICO_CMP_RUN_TEXT:-own}"
+    case "$perf_layout" in
+        own) perf_first_link=--first-link ;;
+        committed) perf_first_link="" ;;
+        *) perf_fail "PICO_CMP_RUN_TEXT=$perf_layout is not own or committed" ;;
+    esac
+}
+
+stamped_layout() {
+    perf_layout="$(cat "$1" 2>/dev/null || echo unknown)"
+    if [ -n "${PICO_CMP_RUN_TEXT:-}" ] && [ "$PICO_CMP_RUN_TEXT" != "$perf_layout" ]; then
+        perf_fail "PICO_CMP_RUN_TEXT=$PICO_CMP_RUN_TEXT, and the libraries PICO_CMP_NO_BUILD=1 finds are laid out by $perf_layout"
+    fi
+}
+
+# perf_build_laid <dir>: perf_build, then, for the own layout, each wz arm linked again by the list of its own trace
+# (perf_matrix.py lay-out, which traces only a first link no list of it is kept for, then wz-arm --run-text, which
+# puts the second link in place only where it holds the first link's functions at their sizes). The probes are
+# not built again: the second link exports what the first did, and they load the library from its directory.
+perf_build_laid() {
+    local dir="$1" arm
+    perf_build "$dir"
+    [ "${PICO_CMP_NO_BUILD:-0}" != 1 ] && [ "$perf_layout" = own ] || return 0
+    # Until every arm is laid out, what lib-<arm> holds is a first link no run may take for this tree's build.
+    rm -f "$dir/tree-digest"
+    python3 -I "$root/scripts/host-bench/perf_matrix.py" lay-out --out "$dir" \
+        --store "${PICO_CMP_RUN_TEXT_STORE:-$out/run-text-plans}" --client-cpus "$client_cpus" \
+        --server-cpus "$server_cpus" \
+        || perf_fail "the wz arms' own run-text lists were not had (perf_matrix.py lay-out said why above)"
+    for arm in W Wapp Wudp; do
+        perf_matrix_wz_arm "$dir" "$arm" "$(perf_arm_features "$arm")" --run-text "$dir/run-text-$arm.ld"
+    done
+    stamp_tree "$dir/tree-digest"
+}
+
+# perf_arm_features <arm>: the capabilities perf_build builds wz arm <arm> with over zenoh-pico's preset.
+perf_arm_features() {
+    case "$1" in
+        Wapp) echo app-transport ;;
+        Wudp) echo udp-listen ;;
+        *) echo "" ;;
+    esac
+}
+
 # run_text_verdict <exit>: what an exit of perf_matrix.py run-text-check says of the run-text list against arm W's
 # build: held (0), stale (1: a list made from the trace of an older build, which places less of this one), refused
 # (2: an input was refused, and nothing tells whether it holds) or unlaid (3: a build the list does not lay out,
@@ -3496,17 +3554,32 @@ run_text_verdict() {
 # finish exits as before, 2 when it measured nothing.
 perf_matrix() {
     local reps="${1:-3}" sizes="${2:-8,64,1024}" dir="$out/perf" run rc
-    local external_args=() gate_args=() held=0 perf_reps_args perf_lane_args
+    local external_args=() gate_args=() held=0 arm list perf_reps_args perf_lane_args
+    local layout_args=()
     perf_lane_words "$reps"
-    bench_build_locked perf_build "$dir"
-    # Every cell's rss, and the resident text of a PERF_SMAPS=1 run, read arm W's text as the list laid it out: a
-    # list made from the trace of an older build leaves this one's run spread over the text, so it is not measured.
-    python3 -I "$root/scripts/host-bench/perf_matrix.py" run-text-check "$dir/lib-W/libwz_capi_pico.so" \
-        "$root/crates/wz-capi-pico/link/run-text.ld" || held=$?
-    case "$(run_text_verdict "$held")" in
-        stale) perf_fail "arm W is laid out by a stale run-text list; make it again (bash scripts/pico-compare.sh run-text) and commit it" ;;
-        refused) perf_fail "whether the run-text list lays out arm W's build was not read (perf_matrix.py run-text-check said why)" ;;
-    esac
+    bench_build_locked perf_build_laid "$dir"
+    # Every cell's rss, and the resident text of a PERF_SMAPS=1 run, read the wz arms' text as the list laid it out:
+    # a list made from the trace of an older build leaves this one's run spread over the text, so it is not measured.
+    # The own layout's lists are each arm's own; the committed one is checked against arm W's build, as it was made.
+    for arm in W Wapp Wudp; do
+        if [ "$perf_layout" = own ]; then
+            list="$dir/run-text-$arm.ld"
+        elif [ "$arm" = W ]; then
+            list="$root/crates/wz-capi-pico/link/run-text.ld"
+        else
+            continue
+        fi
+        held=0
+        python3 -I "$root/scripts/host-bench/perf_matrix.py" run-text-check "$dir/lib-$arm/libwz_capi_pico.so" \
+            "$list" || held=$?
+        case "$(run_text_verdict "$held")" in
+            stale) perf_fail "arm $arm is laid out by a stale run-text list ($list); with PICO_CMP_RUN_TEXT=committed make it again (bash scripts/pico-compare.sh run-text) and commit it" ;;
+            refused) perf_fail "whether the run-text list $list lays out arm $arm's build was not read (perf_matrix.py run-text-check said why)" ;;
+        esac
+    done
+    if [ "$perf_layout" = own ]; then
+        layout_args=(--run-text-record "$dir/run-text.json")
+    fi
     if [ -f "$dir/external.json" ]; then
         external_args=(--external-record "$dir/external.json")
     fi
@@ -3519,7 +3592,8 @@ perf_matrix() {
         --pings "${PICO_CMP_PINGS:-20000}" ${PICO_CMP_PERF_WARMUP_MS:+--warmup-ms "$PICO_CMP_PERF_WARMUP_MS"} \
         ${PICO_CMP_PERF_WINDOW_S:+--window-s "$PICO_CMP_PERF_WINDOW_S"} --reference-record "$dir/reference.json" \
         ${PICO_CMP_PERF_CELLS:+--cells "$PICO_CMP_PERF_CELLS"} \
-        ${PICO_CMP_PERF_ONLY_DEBTS:+--only-debts "$PICO_CMP_PERF_ONLY_DEBTS"} ${external_args[@]+"${external_args[@]}"}
+        ${PICO_CMP_PERF_ONLY_DEBTS:+--only-debts "$PICO_CMP_PERF_ONLY_DEBTS"} ${external_args[@]+"${external_args[@]}"} \
+        ${layout_args[@]+"${layout_args[@]}"}
     rc=$?
     if [ -f "$run/report.txt" ]; then
         cat "$run/report.txt"
@@ -3978,6 +4052,11 @@ time.sleep(30)' "$port" &
     selftest_check "run_text_verdict: a check's exits 0 to 3 read as held, stale, refused and unlaid; another refused" \
         "$(run_text_verdict 0)/$(run_text_verdict 1)/$(run_text_verdict 2)/$(run_text_verdict 3)/$(run_text_verdict 127)" \
         held/stale/refused/unlaid/refused
+    selftest_check "perf_arm_features: the capabilities of each wz arm over the preset, as perf_build builds them" \
+        "$(perf_arm_features W)/$(perf_arm_features Wapp)/$(perf_arm_features Wudp)" /app-transport/udp-listen
+    selftest_check "perf_layout: unset is the own layout, which builds first links; committed builds none" \
+        "$(unset PICO_CMP_RUN_TEXT; perf_layout; echo "$perf_layout:$perf_first_link")/$(PICO_CMP_RUN_TEXT=committed; perf_layout; echo "$perf_layout:$perf_first_link")" \
+        own:--first-link/committed:
     printf 'processor\t: 0\nflags\t\t: fpu pni ssse3 cx16 sse4_1 sse4_2 avx f16c rdrand avx2 bmi2\nflags\t\t: fpu\n' \
         >"$dir/cpuinfo"
     selftest_check "opprofile_cpuid: an avx2 host's class, with the bits it passes through, off the first CPU" \
