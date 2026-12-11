@@ -84,6 +84,25 @@ typedef uint8_t zext_transfer_end_t;
  * revision @abi-revision(transfer-endpoint-stall) */
 #define ZEXT_TRANSFER_END_STALLED ((zext_transfer_end_t)8)
 
+/* What a receiver answered an offer, by the protocol's word for it
+ * (zext_transfer_endpoint_event_t's answer). Since revision
+ * @abi-revision(transfer-endpoint-answers). */
+typedef uint8_t zext_transfer_answer_t;
+/* it answered none, or none the protocol names */
+#define ZEXT_TRANSFER_ANSWER_NONE ((zext_transfer_answer_t)0)
+/* "accepted": it took the transfer */
+#define ZEXT_TRANSFER_ANSWER_ACCEPTED ((zext_transfer_answer_t)1)
+/* "no_room": no room for the message now */
+#define ZEXT_TRANSFER_ANSWER_NO_ROOM ((zext_transfer_answer_t)2)
+/* "busy": as many transfers under way as it takes; asked again */
+#define ZEXT_TRANSFER_ANSWER_BUSY ((zext_transfer_answer_t)3)
+/* "unsupported": it takes no message of the target offered */
+#define ZEXT_TRANSFER_ANSWER_UNSUPPORTED ((zext_transfer_answer_t)4)
+/* "invalid_size": it can never take a message of that size */
+#define ZEXT_TRANSFER_ANSWER_INVALID_SIZE ((zext_transfer_answer_t)5)
+/* "invalid_parameter": the offer broke the protocol */
+#define ZEXT_TRANSFER_ANSWER_INVALID_PARAMETER ((zext_transfer_answer_t)6)
+
 /* What ended a message being received before it was whole. */
 typedef uint8_t zext_transfer_failure_t;
 /* a piece said the message cannot become whole */
@@ -263,7 +282,11 @@ typedef struct zext_transfer_endpoint_event_t {
   zext_transfer_end_t end;         /* for _RECEIVER_ENDED */
   zext_transfer_failure_t failure; /* for _FAILED */
   zext_transfer_has_t has; /* ZEXT_TRANSFER_HAS_* of the numbers said */
-  uint8_t reserved[4];
+  zext_transfer_answer_t answer; /* for _RECEIVER_ENDED, the receiver's
+                                    answer to the offer: a refused one's
+                                    cause; since revision
+                                    @abi-revision(transfer-endpoint-answers) */
+  uint8_t reserved[3];
   const uint8_t *whole; /* the message received whole, in the storage until
                            it is given back; NULL for another event */
   size_t whole_len;

@@ -13,7 +13,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use wz_app_frame::transfer_endpoint::{
-    Admission, End, Endpoint, Event, Failure, Node, Offer, Options, Outcome, Receiver, Storage,
+    Admission, End, Endpoint, Event, Failure, Node, Offer, Options, Outcome, Receiver, Refusal,
+    Storage,
 };
 
 use crate::payload::formats::{FormatMap, TransferBinding};
@@ -257,6 +258,7 @@ impl Loopback {
                 receiver: 2,
                 end,
                 result,
+                ..
             } if of == message => Some((end, result)),
             _ => None,
         });
@@ -362,7 +364,7 @@ fn pieces_in_arrival_order_are_one_transfer_joined_as_they_came() {
 #[test]
 fn a_busy_receiver_asked_again_is_one_transfer_answered_twice() {
     let mut link = Loopback::new();
-    link.peers[1].admissions = vec![Admission::Busy];
+    link.peers[1].admissions = vec![Admission::Refuse(Refusal::Busy)];
     let message = link.send(30);
     link.run(10_000);
     assert_eq!(link.peers[1].received, [whole(30)]);
@@ -384,7 +386,7 @@ fn a_busy_receiver_asked_again_is_one_transfer_answered_twice() {
 #[test]
 fn a_message_refused_is_a_transfer_refused_and_never_moved() {
     let mut link = Loopback::new();
-    link.peers[1].admissions = vec![Admission::Refuse];
+    link.peers[1].admissions = vec![Admission::Refuse(Refusal::NoRoom { room: 0 })];
     let message = link.send(30);
     link.run(10_000);
     assert!(link.peers[1].received.is_empty());

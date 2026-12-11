@@ -221,6 +221,56 @@ impl PieceOrder {
     }
 }
 
+/// What a receiver answers an offer: the one table of the words a protocol's `results` name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum OfferResult {
+    /// It takes the transfer.
+    Accepted,
+    /// It has no room for the message now; the answer says how much it has.
+    NoRoom,
+    /// It takes as many transfers at once as it can; the answer says when to ask again.
+    Busy,
+    /// It takes no message of the target offered.
+    Unsupported,
+    /// It can never take a message of the size offered: more than it takes in all, or in more
+    /// pieces than their numbers count.
+    InvalidSize,
+    /// The offer breaks the protocol: not for this receiver, of no bytes, of pieces of no bytes.
+    InvalidParameter,
+}
+
+impl OfferResult {
+    /// Every result, in the order of the table.
+    pub const ALL: [Self; 6] = [
+        Self::Accepted,
+        Self::NoRoom,
+        Self::Busy,
+        Self::Unsupported,
+        Self::InvalidSize,
+        Self::InvalidParameter,
+    ];
+
+    /// The word a description writes for it.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Accepted => "accepted",
+            Self::NoRoom => "no_room",
+            Self::Busy => "busy",
+            Self::Unsupported => "unsupported",
+            Self::InvalidSize => "invalid_size",
+            Self::InvalidParameter => "invalid_parameter",
+        }
+    }
+
+    /// The result `word` names.
+    pub fn of_word(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|result| result.word() == word)
+    }
+}
+
+/// The value each [`OfferResult`] has in a protocol, by its place in [`OfferResult::ALL`].
+pub type Results = [Option<u64>; OfferResult::ALL.len()];
+
 /// The run of an id's bits that counts from one transfer to the next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IdCount {
@@ -266,18 +316,15 @@ pub struct TransferPlan<'t> {
     pub order: PieceOrder,
     /// The bits of an id that count; `None` when no message states one.
     pub id_count: Option<IdCount>,
-    /// The result that takes a transfer.
-    pub accepted: Option<u64>,
-    /// The result that asks to be asked again.
-    pub busy: Option<u64>,
-    /// The result that refuses a transfer.
+    /// The value of each result the protocol names, by [`OfferResult`].
+    pub results: Results,
+    /// The result a receiver gives the end of a transfer whose message it does not hold whole: the
+    /// first the protocol names that is neither `accepted` nor `busy`.
     pub refused: Option<u64>,
     /// The reason of an abort for a message that cannot become whole.
     pub broken: Option<u64>,
     /// The reason of an abort for a transfer silent for longer than it may.
     pub lease: Option<u64>,
-    /// The reason of an abort for a message written in another version of the protocol.
-    pub other_version: Option<u64>,
     /// The reason of an abort for a transfer whose other side no link reaches any more.
     pub gone: Option<u64>,
     /// The version of the protocol this node writes and reads; `None` when no message states one.
@@ -287,6 +334,18 @@ pub struct TransferPlan<'t> {
 }
 
 impl<'t> TransferPlan<'t> {
+    /// The value of `result`, when the protocol names it.
+    #[inline]
+    pub const fn result(&self, result: OfferResult) -> Option<u64> {
+        self.results[result as usize]
+    }
+
+    /// The result `value` is, when the protocol names one so.
+    pub fn result_of(&self, value: u64) -> Option<OfferResult> {
+        let is = |result: &OfferResult| self.result(*result) == Some(value);
+        OfferResult::ALL.into_iter().find(is)
+    }
+
     /// The row of `class`.
     #[inline]
     pub const fn class(&self, class: Class) -> Option<&ClassPlan<'t>> {

@@ -37,7 +37,7 @@ use wz_session_core::transfer_procedure::PeerState;
 
 use crate::message_layout::written_max;
 use crate::transfer_message::{
-    self, Class, ClassPlan, Message, NoMessage, PieceSize, Role, To, TransferPlan,
+    self, Class, ClassPlan, Message, NoMessage, OfferResult, PieceSize, Role, To, TransferPlan,
 };
 
 pub use receiving::{Failure, PlaceSlot};
@@ -214,12 +214,40 @@ pub struct Offer {
 pub enum Admission {
     /// It is taken.
     Take,
-    /// Not now: its sender is to ask again.
+    /// It is refused, for this cause.
+    Refuse(Refusal),
+}
+
+/// Why a transfer offered is refused: each the answer's result of its own, and none of them
+/// `accepted`. A receiver says none the protocol does not name, and its sender hears nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// There is no room for the message now; `room` is the bytes there are.
+    NoRoom {
+        /// The bytes of a message there is room for now.
+        room: u64,
+    },
+    /// As many transfers are under way as can be; the sender asks again.
     Busy,
-    /// It is refused, with the protocol's own result.
-    Refuse,
-    /// It is refused with this result.
-    RefuseWith(u64),
+    /// No message of the target offered is taken here.
+    Unsupported,
+    /// A message of the size offered can never be taken here.
+    InvalidSize,
+    /// The offer breaks the protocol.
+    InvalidParameter,
+}
+
+impl Refusal {
+    /// The result the answer says.
+    pub const fn result(self) -> OfferResult {
+        match self {
+            Self::NoRoom { .. } => OfferResult::NoRoom,
+            Self::Busy => OfferResult::Busy,
+            Self::Unsupported => OfferResult::Unsupported,
+            Self::InvalidSize => OfferResult::InvalidSize,
+            Self::InvalidParameter => OfferResult::InvalidParameter,
+        }
+    }
 }
 
 /// How a receiver of a message came out.
@@ -327,6 +355,8 @@ pub enum Event {
         end: End,
         /// What the receiver last said of it, when it said something.
         result: Option<u64>,
+        /// The result of its answer to the offer, when it answered with one the protocol names.
+        answer: Option<OfferResult>,
     },
     /// A message is over for every one of its receivers, and its bytes are the program's again.
     Over {
@@ -487,7 +517,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         let version = message.role(Role::Version);
         if version.is_some() && version != plan.version {
             if for_me {
-                self.other_version(&message, from, now_ms);
+                self.other_version(&message, now_ms);
             }
             return Ok(());
         }

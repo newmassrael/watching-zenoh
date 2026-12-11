@@ -432,7 +432,7 @@ fn one_piece_and_whole_pieces_are_messages_too() {
 #[test]
 fn a_busy_receiver_is_asked_again_in_the_same_transfer() {
     let mut net = Net::of(ASKED, 1);
-    net.member(2).admissions = vec![Admission::Busy; 3];
+    net.member(2).admissions = vec![Admission::Refuse(Refusal::Busy); 3];
     net.send(30, &[2]);
     net.run(50);
     assert_eq!(net.ids(Class::Offer), [1]);
@@ -441,7 +441,7 @@ fn a_busy_receiver_is_asked_again_in_the_same_transfer() {
     assert_eq!(net.ends(), [(2, End::Released, Some(1))]);
 
     let mut net = Net::of(ASKED, 1);
-    net.member(2).admissions = vec![Admission::Busy; 4];
+    net.member(2).admissions = vec![Admission::Refuse(Refusal::Busy); 4];
     net.send(30, &[2]);
     net.run(10_000);
     assert_eq!(
@@ -458,7 +458,7 @@ fn a_busy_receiver_is_asked_again_in_the_same_transfer() {
 fn a_busy_receivers_time_is_kept_within_bounds() {
     for (asks, wanted) in [(0, 100), (250, 250), (60_000, 1000)] {
         let mut net = Net::of(ASKED, 1);
-        net.member(2).admissions = vec![Admission::Busy];
+        net.member(2).admissions = vec![Admission::Refuse(Refusal::Busy)];
         net.member(2).endpoint.options.retry_min_ms = asks;
         net.send(30, &[2]);
         net.settle();
@@ -470,8 +470,8 @@ fn a_busy_receivers_time_is_kept_within_bounds() {
 #[test]
 fn a_busy_receiver_gets_the_next_transfer_once_another_moves() {
     let mut net = Net::of(ASKED, 3);
-    net.member(3).admissions = vec![Admission::Busy];
-    net.member(4).admissions = vec![Admission::RefuseWith(9)];
+    net.member(3).admissions = vec![Admission::Refuse(Refusal::Busy)];
+    net.member(4).admissions = vec![Admission::Refuse(Refusal::NoRoom { room: 0 })];
     net.send(30, &[2, 3, 4]);
     net.settle();
     assert_eq!(net.now, 0, "it waits for the transfer, not for the time");
@@ -480,7 +480,7 @@ fn a_busy_receiver_gets_the_next_transfer_once_another_moves() {
     assert_eq!(
         net.ends(),
         [
-            (4, End::Refused, Some(9)),
+            (4, End::Refused, Some(3)),
             (2, End::Released, Some(1)),
             (3, End::Released, Some(1))
         ]
@@ -550,7 +550,7 @@ fn a_late_accept_is_turned_away() {
     let sender = &mut net.members[0].endpoint;
     let mut late = [0; 64];
     let len = transfer_message::write(&sender.plan, Class::Answer, &given, &mut late).unwrap();
-    let mut never = |_: &Offer| Admission::Refuse;
+    let mut never = |_: &Offer| Admission::Refuse(Refusal::Unsupported);
     let put = sender.receive(0, &late[..len], None, 3000, &mut never);
     assert_eq!(put, Ok(()));
     net.settle();
@@ -572,7 +572,7 @@ fn an_answer_for_another_is_none() {
     net.lost = vec![(2, Class::Answer, 0, usize::MAX)];
     net.send(30, &[2]);
     net.settle();
-    let mut never = |_: &Offer| Admission::Refuse;
+    let mut never = |_: &Offer| Admission::Refuse(Refusal::Unsupported);
     let sender = &mut net.members[0].endpoint;
     for (id, by, to, says) in [
         (9, 1, 2, Some(Class::Abort)),
@@ -743,11 +743,11 @@ fn a_put_is_pending_until_it_is_settled() {
 
 #[test]
 fn a_message_there_is_no_room_for_is_refused_or_waits() {
-    // No place is as large.
-    let mut net = Net::of(ASKED, 1);
+    // No place is as large: it can never be taken.
+    let mut net = Net::of(every_result(ASKED), 1);
     net.send(201, &[2]);
     net.settle();
-    assert_eq!(net.ends(), [(2, End::Refused, Some(3))]);
+    assert_eq!(net.ends(), [(2, End::Refused, Some(5))]);
 
     // The one place holds a message the program has not given back.
     let mut net = Net::of(ASKED, 1);
@@ -833,7 +833,7 @@ fn an_offer_that_comes_late_changes_nothing() {
         net.step(0);
         net.step(1);
     }
-    let mut never = |_: &Offer| Admission::Refuse;
+    let mut never = |_: &Offer| Admission::Refuse(Refusal::Unsupported);
     let receiver = &mut net.member(2).endpoint;
     let late = receiver.receive(0, &offer.expect("an offer"), None, 0, &mut never);
     assert_eq!(late, Ok(()));
@@ -1205,12 +1205,12 @@ fn the_receiver_answers_how_long_a_piece_is_and_the_sender_cuts_it_so() {
 /// refused; one no longer is taken. Turned red by `piece_bytes_for` taking any offer.
 #[test]
 fn an_offer_of_longer_pieces_than_can_be_answered_is_refused() {
-    let text = asked_sized(2, false);
+    let text = every_result(asked_sized(2, false));
     let mut net = sized_net(text, 30, 10);
     net.send(60, &[2]);
     net.settle();
     assert!(net.member(2).received.is_empty());
-    assert_eq!(net.ends(), [(2, End::Refused, Some(3))]);
+    assert_eq!(net.ends(), [(2, End::Refused, Some(5))]);
     let mut net = sized_net(text, 10, 30);
     net.send(60, &[2]);
     net.settle();
@@ -1291,7 +1291,7 @@ fn pieces_of_a_size_agreed_on_are_as_long_as_the_first() {
 #[test]
 fn a_payload_that_is_no_message_is_said_so() {
     let mut net = Net::of(ASKED, 1);
-    let mut never = |_: &Offer| Admission::Refuse;
+    let mut never = |_: &Offer| Admission::Refuse(Refusal::Unsupported);
     let receiver = &mut net.member(2).endpoint;
     let none = receiver.receive(0, &[9; 16], None, 0, &mut never);
     assert_eq!(none, Err(NoMessage::NoClass));
@@ -1347,12 +1347,13 @@ fn said(plan: &TransferPlan<'_>, class: Class, given: &[(Role, u64)], chunk: &[u
     [&out[..len], chunk].concat()
 }
 
-/// A message of another version of the protocol is none of this one's: an offer is refused, a
-/// piece ends its transfer, and what is said back is of this node's version.
+/// A message of another version of the protocol is none of this one's: an offer is passed over, a
+/// piece ends its transfer for the reason `broken`, and what is said back is of this node's
+/// version.
 #[test]
-fn a_message_of_another_version_is_refused_or_ends_its_transfer() {
+fn a_message_of_another_version_is_passed_over_or_ends_its_transfer() {
     let plan = plan(VERSIONED);
-    assert_eq!((plan.version, plan.other_version), (Some(1), Some(9)));
+    assert_eq!(plan.version, Some(1));
     assert_eq!(plan.gone, None);
     let mut receiver = endpoint(plan, options(2), 0, (1, 200));
     let mut admit = |_: &Offer| Admission::Take;
@@ -1400,7 +1401,8 @@ fn a_message_of_another_version_is_refused_or_ends_its_transfer() {
     );
     assert_eq!(
         next(&mut receiver),
-        Some((Class::Answer, Some(1), Some(3), None))
+        None,
+        "an offer of another version is passed over"
     );
     assert_eq!(receiver.next_event(), None, "nothing was taken");
 
@@ -1434,7 +1436,7 @@ fn a_message_of_another_version_is_refused_or_ends_its_transfer() {
     assert_eq!((offer.target, offer.key), (Some(5), Some(4)));
     assert_eq!(
         next(&mut receiver),
-        Some((Class::Abort, Some(1), None, Some(9)))
+        Some((Class::Abort, Some(1), None, Some(7)))
     );
     assert_eq!(next(&mut receiver), None);
 }
@@ -1545,4 +1547,176 @@ fn a_stall_of_no_time_is_refused() {
     };
     let made = Endpoint::new(plan(ASKED), options, storage).map(|_| ());
     assert_eq!(made, Err(NewRefused::StallMs));
+}
+
+/// `text` whose results name every word of the table: `unsupported` 4, `invalid_size` 5 and
+/// `invalid_parameter` 6 besides `accepted` 1, `busy` 2 and `no_room` 3.
+fn every_result(text: &str) -> &'static str {
+    edited(
+        text,
+        &[(
+            r#""results":{"accepted":1,"busy":2,"no_room":3}"#,
+            r#""results":{"accepted":1,"busy":2,"no_room":3,"unsupported":4,"invalid_size":5,
+                "invalid_parameter":6}"#,
+        )],
+    )
+}
+
+/// The result and the room a receiver of `text`'s protocol, made as `options` says with a place of
+/// `place_bytes`, answers an offer of `given` with where the program says `admission`; `None`
+/// when it answers nothing.
+fn answer_to(
+    text: &'static str,
+    options: Options,
+    place_bytes: usize,
+    given: &[(Role, u64)],
+    admission: Admission,
+) -> Option<(Option<u64>, Option<u64>)> {
+    let plan = plan(text);
+    let mut receiver = endpoint(plan, options, 0, (1, place_bytes));
+    let mut admit = |_: &Offer| admission;
+    let offer = said(&plan, Class::Offer, given, &[]);
+    let read = receiver.receive(0, &offer, Some(node(1)), 0, &mut admit);
+    assert_eq!(read, Ok(()));
+    let mut out = [0; 64];
+    let put = receiver.pending(&mut out)?;
+    let (channel, bytes) = (put.channel, put.bytes.to_vec());
+    let message = transfer_message::read(&plan, channel, &bytes).expect("a message");
+    assert_eq!(message.class, Class::Answer);
+    Some((message.role(Role::Result), message.role(Role::Room)))
+}
+
+/// An offer of `total` bytes from 1 to 2, of pieces of `piece_bytes` where that is some.
+fn offer_of(total: u64, piece_bytes: Option<u64>) -> Vec<(Role, u64)> {
+    let mut given = vec![
+        (Role::Id, 1),
+        (Role::Sender, 1),
+        (Role::Receiver, 2),
+        (Role::Target, 5),
+        (Role::Total, total),
+    ];
+    given.extend(piece_bytes.map(|bytes| (Role::PieceBytes, bytes)));
+    given
+}
+
+/// Each cause the program refuses an offer for is answered with its own result, `no_room` with
+/// the room the program says, and a result the protocol does not name is not said at all. Turned
+/// red by `offered` in `receiving.rs` answering one result for every cause.
+#[test]
+fn each_refusal_is_answered_with_the_result_of_its_cause() {
+    let every = every_result(ASKED);
+    let roomy = edited(
+        every,
+        &[(
+            r#""retry_ms":"ms"}}"#,
+            r#""retry_ms":"ms","room":"bytes"}}"#,
+        )],
+    );
+    let offer = offer_of(30, None);
+    let answer = |text, admission| answer_to(text, options(2), 200, &offer, admission);
+    for (refusal, result, room) in [
+        (Refusal::NoRoom { room: 77 }, 3, 77),
+        (Refusal::Busy, 2, 200),
+        (Refusal::Unsupported, 4, 200),
+        (Refusal::InvalidSize, 5, 200),
+        (Refusal::InvalidParameter, 6, 200),
+    ] {
+        let answered = answer(roomy, Admission::Refuse(refusal));
+        assert_eq!(answered, Some((Some(result), Some(room))), "{refusal:?}");
+        assert_eq!(plan(roomy).result_of(result), Some(refusal.result()));
+    }
+    let taken = answer(roomy, Admission::Take).map(|(result, _)| result);
+    assert_eq!(taken, Some(Some(1)));
+    let unnamed = answer(ASKED, Admission::Refuse(Refusal::Unsupported));
+    assert_eq!(unnamed, None, "the protocol names no `unsupported`");
+}
+
+/// What a receiver cannot take is refused for its cause before the program is asked: a message or
+/// pieces of no bytes break the protocol; one longer than a place, in more pieces than an index
+/// counts, or of longer pieces than the receiver takes where its answer cannot say a shorter size,
+/// can never be taken. Turned red by a cause changed in `open`, `counts` or `piece_bytes_for` in
+/// `receiving.rs`.
+#[test]
+fn what_cannot_be_taken_is_refused_for_its_cause() {
+    let every = every_result(ASKED);
+    let result = |text, options, place, given: &[(Role, u64)]| {
+        let answered = answer_to(text, options, place, given, Admission::Take);
+        answered.and_then(|(result, _)| result)
+    };
+    assert_eq!(result(every, options(2), 200, &offer_of(0, None)), Some(6));
+    assert_eq!(
+        result(every, options(2), 200, &offer_of(201, None)),
+        Some(5)
+    );
+    assert_eq!(
+        result(every, options(2), 200, &offer_of(200, None)),
+        Some(1)
+    );
+    // Pieces of 2 bytes whose index counts to 255 at most: 512 bytes.
+    let counted = edited(
+        every,
+        &[
+            (r#""size":"first""#, r#""size":2"#),
+            (r#"{"name":"at","bytes":2}"#, r#"{"name":"at","bytes":1}"#),
+        ],
+    );
+    let any_size = Options {
+        piece_bytes: 0,
+        ..options(2)
+    };
+    assert_eq!(
+        result(counted, any_size, 1000, &offer_of(512, None)),
+        Some(1)
+    );
+    assert_eq!(
+        result(counted, any_size, 1000, &offer_of(513, None)),
+        Some(5)
+    );
+    // Offers that propose a size of a piece, answered or not.
+    let answered = every_result(asked_sized(2, true));
+    let unanswered = every_result(asked_sized(2, false));
+    let sized = |bytes| offer_of(30, Some(bytes));
+    assert_eq!(result(answered, options(2), 200, &sized(0)), Some(6));
+    assert_eq!(
+        result(answered, options(2), 200, &sized(30)),
+        Some(1),
+        "cut to 10"
+    );
+    assert_eq!(result(unanswered, options(2), 200, &sized(30)), Some(5));
+    assert_eq!(result(unanswered, options(2), 200, &sized(10)), Some(1));
+}
+
+/// A receiver's end says the result of its answer: the cause of a refusal, `accepted` for one that
+/// took the message, nothing for one that answered none. Turned red by `answered` in
+/// `sending.rs` keeping no result word.
+#[test]
+fn a_receivers_end_says_the_result_of_its_answer() {
+    let every = every_result(ASKED);
+    let mut net = Net::of(every, 3);
+    net.member(3).admissions = vec![Admission::Refuse(Refusal::Unsupported)];
+    net.lost = vec![(4, Class::Answer, 0, usize::MAX)];
+    net.send(30, &[2, 3, 4]);
+    net.run(10_000);
+    let answers = net.members[0]
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            Event::ReceiverEnded {
+                receiver,
+                end,
+                answer,
+                ..
+            } => Some((*receiver, *end, *answer)),
+            _ => None,
+        });
+    let mut answers: Vec<_> = answers.collect();
+    answers.sort_by_key(|(receiver, _, _)| *receiver);
+    assert_eq!(
+        answers,
+        [
+            (2, End::Released, Some(OfferResult::Accepted)),
+            (3, End::Refused, Some(OfferResult::Unsupported)),
+            (4, End::Unanswered, None),
+        ]
+    );
 }

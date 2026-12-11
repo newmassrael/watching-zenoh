@@ -30,7 +30,7 @@ use wz_app_frame::transfer_endpoint::{
     Admission, End, Endpoint, Event, Failure, MessageSlot, NewRefused, Node, Offer, Options,
     Outcome, PlaceSlot, Put, Receiver, ReceiverSlot, SendRefused, Storage,
 };
-use wz_app_frame::transfer_message::{Class, To};
+use wz_app_frame::transfer_message::{Class, OfferResult, To};
 use wz_app_frame::transfer_protocol::TransferProtocol;
 use wz_session_core::sentence;
 
@@ -105,6 +105,17 @@ pub const ZEXT_TRANSFER_END_GONE: zext_transfer_end_t = 6;
 pub const ZEXT_TRANSFER_END_CANCELLED: zext_transfer_end_t = 7;
 /// Nothing it was owed could be put for as long as the endpoint allows.
 pub const ZEXT_TRANSFER_END_STALLED: zext_transfer_end_t = 8;
+
+/// What a receiver answered an offer, by the protocol's word for it.
+pub type zext_transfer_answer_t = u8;
+/// It answered none, or none the protocol names.
+pub const ZEXT_TRANSFER_ANSWER_NONE: zext_transfer_answer_t = 0;
+pub const ZEXT_TRANSFER_ANSWER_ACCEPTED: zext_transfer_answer_t = 1;
+pub const ZEXT_TRANSFER_ANSWER_NO_ROOM: zext_transfer_answer_t = 2;
+pub const ZEXT_TRANSFER_ANSWER_BUSY: zext_transfer_answer_t = 3;
+pub const ZEXT_TRANSFER_ANSWER_UNSUPPORTED: zext_transfer_answer_t = 4;
+pub const ZEXT_TRANSFER_ANSWER_INVALID_SIZE: zext_transfer_answer_t = 5;
+pub const ZEXT_TRANSFER_ANSWER_INVALID_PARAMETER: zext_transfer_answer_t = 6;
 
 /// What ended a message being received before it was whole.
 pub type zext_transfer_failure_t = u8;
@@ -395,7 +406,10 @@ pub struct zext_transfer_endpoint_event_t {
     pub failure: zext_transfer_failure_t,
     /// The `ZEXT_TRANSFER_HAS_*` bits of the numbers a message said.
     pub has: zext_transfer_has_t,
-    pub reserved: [u8; 4],
+    /// For `ZEXT_TRANSFER_EVENT_RECEIVER_ENDED`, the `ZEXT_TRANSFER_ANSWER_*` of the receiver's
+    /// answer to the offer.
+    pub answer: zext_transfer_answer_t,
+    pub reserved: [u8; 3],
     /// The message received whole, in the program's storage until it is given back; null for
     /// another event.
     pub whole: *const u8,
@@ -415,7 +429,8 @@ const _: () = {
     assert!(offset_of!(zext_transfer_endpoint_event_t, place) == 76);
     assert!(offset_of!(zext_transfer_endpoint_event_t, kind) == 80);
     assert!(offset_of!(zext_transfer_endpoint_event_t, has) == 83);
-    assert!(offset_of!(zext_transfer_endpoint_event_t, reserved) == 84);
+    assert!(offset_of!(zext_transfer_endpoint_event_t, answer) == 84);
+    assert!(offset_of!(zext_transfer_endpoint_event_t, reserved) == 85);
     assert!(offset_of!(zext_transfer_endpoint_event_t, whole) == 88);
     assert!(offset_of!(zext_transfer_endpoint_event_t, whole_len) == 88 + W);
     assert!(offset_of!(zext_transfer_endpoint_event_t, key) == 88 + 2 * W);
@@ -442,7 +457,8 @@ impl Default for zext_transfer_endpoint_event_t {
             end: 0,
             failure: 0,
             has: 0,
-            reserved: [0; 4],
+            answer: ZEXT_TRANSFER_ANSWER_NONE,
+            reserved: [0; 3],
             whole: core::ptr::null(),
             whole_len: 0,
             key: 0,
@@ -505,6 +521,18 @@ fn end_of(end: End) -> zext_transfer_end_t {
         End::Gone => ZEXT_TRANSFER_END_GONE,
         End::Cancelled => ZEXT_TRANSFER_END_CANCELLED,
         End::Stalled => ZEXT_TRANSFER_END_STALLED,
+    }
+}
+
+/// The C value of a receiver's answer to an offer.
+fn answer_of(result: OfferResult) -> zext_transfer_answer_t {
+    match result {
+        OfferResult::Accepted => ZEXT_TRANSFER_ANSWER_ACCEPTED,
+        OfferResult::NoRoom => ZEXT_TRANSFER_ANSWER_NO_ROOM,
+        OfferResult::Busy => ZEXT_TRANSFER_ANSWER_BUSY,
+        OfferResult::Unsupported => ZEXT_TRANSFER_ANSWER_UNSUPPORTED,
+        OfferResult::InvalidSize => ZEXT_TRANSFER_ANSWER_INVALID_SIZE,
+        OfferResult::InvalidParameter => ZEXT_TRANSFER_ANSWER_INVALID_PARAMETER,
     }
 }
 
@@ -1432,11 +1460,13 @@ pub unsafe extern "C" fn zext_transfer_endpoint_next_event(
                 receiver,
                 end,
                 result,
+                answer,
             } => zext_transfer_endpoint_event_t {
                 kind: ZEXT_TRANSFER_EVENT_RECEIVER_ENDED,
                 message,
                 receiver,
                 end: end_of(end),
+                answer: answer.map_or(ZEXT_TRANSFER_ANSWER_NONE, answer_of),
                 result: result.unwrap_or(0),
                 has: result.map_or(0, |_| ZEXT_TRANSFER_HAS_RESULT),
                 ..zext_transfer_endpoint_event_t::default()
@@ -1587,7 +1617,8 @@ mod tests {
         r#""pieces":{"layout":"chunk","to":"node","classes":{"#,
         r#""piece":{"roles":{"id":"id","index":"at","last":"end"}}}}},"#,
         r#""pieces":{"size":"first","order":"strict"},"id":{"lsb":0,"width":4},"#,
-        r#""results":{"accepted":1,"busy":2,"no_room":3},"reasons":{"broken":7,"lease":8},"#,
+        r#""results":{"accepted":1,"busy":2,"no_room":3,"invalid_size":5},"#,
+        r#""reasons":{"broken":7,"lease":8},"#,
         r#""target":{"keys":"targets"},"total_max":1024}}"#,
         "\0"
     );
@@ -1595,8 +1626,8 @@ mod tests {
     /// The number the message every test sends is announced by.
     pub(super) const TARGET: u64 = 5;
 
-    /// The protocol's result of a transfer refused for want of room.
-    const NO_ROOM: u64 = 3;
+    /// The protocol's result of a transfer whose message is longer than can ever be taken.
+    const INVALID_SIZE: u64 = 5;
 
     /// The longest message the receiving end takes.
     pub(super) const PLACE_BYTES: usize = 200;
@@ -1911,6 +1942,12 @@ mod tests {
         link.run(10_000);
         assert_eq!(link.peers[1].received, [message(45)]);
         assert_eq!(link.ended(number), (ZEXT_TRANSFER_END_RELEASED, Some(1)));
+        let ended = link.peers[0]
+            .events
+            .iter()
+            .find(|event| event.kind == ZEXT_TRANSFER_EVENT_RECEIVER_ENDED);
+        let answer = ended.map(|event| event.answer);
+        assert_eq!(answer, Some(ZEXT_TRANSFER_ANSWER_ACCEPTED));
         let got: Vec<_> = link.peers[1].events.iter().collect();
         assert_eq!(got.len(), 1);
         let offer = got[0];
@@ -1921,10 +1958,11 @@ mod tests {
         assert_eq!(offer.whole_len, 45);
     }
 
-    /// A message longer than the receiver's place is refused with the protocol's result for want
-    /// of room, and nothing of it is received. Turned red by a result dropped from the end.
+    /// A message longer than the receiver's place can never be taken: it is refused with the
+    /// protocol's `invalid_size`, the end says that cause, and nothing of it is received. Turned
+    /// red by a result dropped from the end, or the cause read as another constant.
     #[test]
-    fn a_message_longer_than_the_place_is_refused_with_the_protocol_s_result() {
+    fn a_message_longer_than_the_place_is_refused_for_its_size() {
         let mut link = Link::new();
         let (code, number) = link.send(PLACE_BYTES + 100);
         assert_eq!(code, Z_OK);
@@ -1933,8 +1971,14 @@ mod tests {
         assert!(link.peers[1].events.is_empty());
         assert_eq!(
             link.ended(number),
-            (ZEXT_TRANSFER_END_REFUSED, Some(NO_ROOM))
+            (ZEXT_TRANSFER_END_REFUSED, Some(INVALID_SIZE))
         );
+        let ended = link.peers[0]
+            .events
+            .iter()
+            .find(|event| event.kind == ZEXT_TRANSFER_EVENT_RECEIVER_ENDED);
+        let answer = ended.map(|event| event.answer);
+        assert_eq!(answer, Some(ZEXT_TRANSFER_ANSWER_INVALID_SIZE));
     }
 
     /// A sample the program could not put is asked for again after the next poll, and a receiver

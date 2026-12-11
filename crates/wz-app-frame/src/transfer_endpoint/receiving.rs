@@ -7,9 +7,9 @@ use wz_session_core::duty_outbox::Duties;
 use wz_session_core::transfer_procedure::{Receiving, ReceivingEvent, ReceivingState};
 
 use super::runs::{Added, Runs};
-use super::{Admission, Endpoint, Event, Node, Offer, Written};
+use super::{Admission, Endpoint, Event, Node, Offer, Refusal, Written};
 use crate::transfer_message::{
-    self, Class, Cut, Message, NoPlace, PieceOrder, PieceSize, Role, To,
+    self, Class, Cut, Message, NoPlace, OfferResult, PieceOrder, PieceSize, Role, To,
 };
 
 /// The most replies awaiting their turn to be put: one more is not said, and is asked for again.
@@ -349,7 +349,7 @@ impl Endpoint<'_, '_> {
 
     /// Say what the machine of the place at `at` asked for.
     fn say_for(&mut self, at: usize, asked: Duties, state: ReceivingState) {
-        let accepted = self.plan.accepted.unwrap_or(0);
+        let accepted = self.plan.result(OfferResult::Accepted).unwrap_or(0);
         let refused = self.plan.refused.unwrap_or(0);
         let there = state != ReceivingState::Failed;
         let result = if there { accepted } else { refused };
@@ -387,29 +387,31 @@ impl Endpoint<'_, '_> {
         admit: &mut dyn FnMut(&Offer) -> Admission,
     ) {
         let offer = offer_of(message);
-        let refusal = match self.place_of(message) {
+        let admission = match self.place_of(message) {
             Some(at) => match self.offered_again(at, &offer, now_ms) {
                 Again::Same => return,
-                Again::Other => Admission::Busy,
+                Again::Other => Admission::Refuse(Refusal::Busy),
                 Again::Over => self.open(offer, message, from, now_ms, admit),
             },
             None => self.open(offer, message, from, now_ms, admit),
         };
-        let result = match refusal {
-            Admission::Take => return,
-            Admission::RefuseWith(result) => Some(result),
-            Admission::Busy => self.plan.busy.or(self.plan.refused),
-            Admission::Refuse => self.plan.refused.or(self.plan.busy),
+        let Admission::Refuse(refusal) = admission else {
+            return;
         };
-        if let Some(result) = result {
-            let reply = self.reply_to(message, from, Class::Answer);
-            let retry_ms = self.options.retry_min_ms;
-            self.reply(Reply {
-                result,
-                retry_ms,
-                ..reply
-            });
-        }
+        let Some(result) = self.plan.result(refusal.result()) else {
+            return;
+        };
+        let reply = self.reply_to(message, from, Class::Answer);
+        let room = match refusal {
+            Refusal::NoRoom { room } => room,
+            _ => reply.room,
+        };
+        self.reply(Reply {
+            result,
+            room,
+            retry_ms: self.options.retry_min_ms,
+            ..reply
+        });
     }
 
     /// A transfer offered is named by the place at `at` already.
@@ -443,18 +445,24 @@ impl Endpoint<'_, '_> {
         admit: &mut dyn FnMut(&Offer) -> Admission,
     ) -> Admission {
         let cut = self.cut(None, None, 0, 0);
+        match offer.total.and_then(|total| cut.bad_total(total)) {
+            Some(NoPlace::EmptyTotal) => return Admission::Refuse(Refusal::InvalidParameter),
+            Some(_) => return Admission::Refuse(Refusal::InvalidSize),
+            None => {}
+        }
+        let piece_bytes = match self.piece_bytes_for(message) {
+            Ok(piece_bytes) => piece_bytes,
+            Err(refusal) => return Admission::Refuse(refusal),
+        };
         if offer
             .total
-            .is_some_and(|total| cut.bad_total(total).is_some())
+            .is_some_and(|total| !self.counts(total, piece_bytes))
         {
-            return Admission::Refuse;
+            return Admission::Refuse(Refusal::InvalidSize);
         }
-        let Some(piece_bytes) = self.piece_bytes_for(message) else {
-            return Admission::Refuse;
-        };
         let at = self.place_in(ReceivingState::Free);
         let Some(at) = at.or_else(|| self.place_in(ReceivingState::Lingering)) else {
-            return Admission::Busy;
+            return Admission::Refuse(Refusal::Busy);
         };
         let admission = admit(&offer);
         if admission == Admission::Take {
@@ -472,20 +480,35 @@ impl Endpoint<'_, '_> {
 
     /// How long the pieces of the transfer `message` offers are to be: the smaller of what it offers
     /// and what this side takes, when the answer says it; 0 when no message of the protocol says
-    /// it. `None` when the offer's is longer and the answer cannot say a shorter one.
-    fn piece_bytes_for(&self, message: &Message<'_, '_>) -> Option<u64> {
+    /// it. Refused for pieces of no bytes, and for longer ones than this side takes where the
+    /// answer cannot say a shorter size.
+    fn piece_bytes_for(&self, message: &Message<'_, '_>) -> Result<u64, Refusal> {
         let takes = u64::try_from(self.piece_bytes).unwrap_or(u64::MAX);
         let answer = self.plan.class(Class::Answer);
         let answers = answer
             .is_some_and(|row| transfer_message::role_cell(row.roles, Role::PieceBytes).is_some());
         let bounded = self.piece_bytes != usize::MAX;
-        match message.role(Role::PieceBytes).filter(|bytes| *bytes != 0) {
-            Some(offered) if offered <= takes => Some(offered),
-            Some(_) if answers => Some(takes),
-            Some(_) => None,
-            None if answers && bounded => Some(takes),
-            None => Some(0),
+        match message.role(Role::PieceBytes) {
+            Some(0) => Err(Refusal::InvalidParameter),
+            Some(offered) if offered <= takes => Ok(offered),
+            Some(_) if answers => Ok(takes),
+            Some(_) => Err(Refusal::InvalidSize),
+            None if answers && bounded => Ok(takes),
+            None => Ok(0),
         }
+    }
+
+    /// Whether a piece's `index` counts every piece of a message of `total` bytes, in pieces of
+    /// the size the protocol states or `agreed`; `true` where neither says a size yet.
+    fn counts(&self, total: u64, agreed: u64) -> bool {
+        let size = match (self.plan.piece_size, agreed) {
+            (Some(PieceSize::Bytes(bytes)), _) => bytes,
+            (_, 0) => return true,
+            (_, agreed) => agreed,
+        };
+        let piece = self.plan.class(Class::Piece);
+        let index = piece.and_then(|row| transfer_message::role_cell(row.roles, Role::Index));
+        index.is_none_or(|cell| total.div_ceil(size).saturating_sub(1) <= cell.max_value())
     }
 
     /// The first place in `state`.
@@ -683,7 +706,7 @@ impl Endpoint<'_, '_> {
         let Some(at) = self.place_of(message) else {
             if self.is_addressed(message) {
                 let reply = self.reply_to(message, from, Class::AbortAnswer);
-                let result = self.plan.accepted.unwrap_or(0);
+                let result = self.plan.result(OfferResult::Accepted).unwrap_or(0);
                 self.reply(Reply { result, ..reply });
             }
             return;
@@ -702,29 +725,16 @@ impl Endpoint<'_, '_> {
         );
     }
 
-    /// A message for this node written in another version of the protocol: an offer is refused and
-    /// a piece gives its transfer up; any other is passed over.
-    pub(super) fn other_version(
-        &mut self,
-        message: &Message<'_, '_>,
-        from: Option<Node>,
-        now_ms: u64,
-    ) {
-        let reason = self.plan.other_version.or(self.plan.broken).unwrap_or(0);
-        match message.class {
-            Class::Offer => {
-                if let Some(result) = self.plan.refused.or(self.plan.busy) {
-                    let reply = self.reply_to(message, from, Class::Answer);
-                    self.reply(Reply { result, ..reply });
-                }
-            }
-            Class::Piece => {
-                if let Some(at) = self.place_of(message) {
-                    let event = ReceivingEvent::PieceWrong;
-                    self.fail(at, event, Failure::Version, reason, now_ms);
-                }
-            }
-            _ => {}
+    /// A message for this node written in another version of the protocol: a piece gives its
+    /// transfer up, for the reason `broken`; any other, an offer too, is passed over.
+    pub(super) fn other_version(&mut self, message: &Message<'_, '_>, now_ms: u64) {
+        if message.class != Class::Piece {
+            return;
+        }
+        if let Some(at) = self.place_of(message) {
+            let reason = self.plan.broken.unwrap_or(0);
+            let event = ReceivingEvent::PieceWrong;
+            self.fail(at, event, Failure::Version, reason, now_ms);
         }
     }
 
