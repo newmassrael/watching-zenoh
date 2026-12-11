@@ -1526,6 +1526,7 @@ impl PayloadCensus {
                     list: ctx.list(),
                     produced: frame.produced(),
                     record: place,
+                    packet: ctx.place().and_then(|(_, packet)| packet),
                     keyexpr: keyexpr.as_deref(),
                     missed: keyexpr
                         .is_none()
@@ -2082,6 +2083,14 @@ impl PayloadFold {
         self.e2e
             .as_ref()
             .map(crate::e2e_plane::E2eJudging::judgements)
+    }
+
+    /// The transfers this fold's judge met, when it has one.
+    #[cfg(feature = "dissect")]
+    pub(crate) fn transfers(&self) -> Option<&crate::transfer_ledger::TransferLedger> {
+        self.e2e
+            .as_ref()
+            .map(crate::e2e_plane::E2eJudging::transfers)
     }
 
     /// Let the judge forget the judgements of the rows no list holds any more.

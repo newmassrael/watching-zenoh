@@ -32,11 +32,19 @@
 //! keys does not name, is given with no key and why ([`NoKey`]). A later
 //! announcement changes nothing already said.
 //!
+//! # What became of each
+//!
+//! Beside what it answers of a message, the ledger keeps what each transfer's
+//! messages SAID ([`Transfer`]): what was offered, what each receiver answered,
+//! how it ended. What the ledger itself makes of them (which bytes are missing,
+//! how long nothing was said) is kept apart from it.
+//!
 //! # What is held
 //!
 //! The bytes of every open transfer together are bounded by the joining's own
-//! bound, and the transfers kept by [`MAX_TRANSFERS`]: one more lets go of the
-//! one no message named for longest.
+//! bound, the transfers kept by [`MAX_TRANSFERS`] and the receivers of each by
+//! [`MAX_RECEIVERS`]: one transfer more lets go of the one no message named for
+//! longest.
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -46,15 +54,19 @@ use alloc::vec::Vec;
 
 use crate::payload::formats::TransferBinding;
 use crate::segment_chain::{
-    Carrier, Ending, KeyRef, Part, SegmentLedger, StreamKey, Taken, Unjoined,
+    Carrier, Ending, KeyRef, Part, Place, SegmentLedger, StreamKey, Taken, Unjoined,
 };
 use crate::segment_profile::Misplaced;
 use crate::transfer_protocol::{
-    self, Class, Message, NoMessage, PieceSize, Role, TransferProtocol,
+    self, value_called, Class, Message, NoMessage, PieceSize, Role, TransferProtocol, ACCEPTED,
+    BUSY,
 };
 
 /// The most transfers kept at once.
 pub const MAX_TRANSFERS: usize = 4096;
+
+/// The most receivers one transfer keeps.
+pub const MAX_RECEIVERS: usize = 64;
 
 /// What is wrong with a message of a transfer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,16 +209,34 @@ pub struct Sighting<'s> {
     pub keyexpr: &'s str,
     /// Its payload.
     pub payload: &'s [u8],
+    /// Where it stands.
+    pub at: At,
+}
+
+/// Where a message stands in a capture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct At {
+    /// The produced-index of its row in its list.
+    pub produced: u64,
+    /// Its place in the row's batch, from 0.
+    pub record: u32,
+    /// The packet that completed its row, where the walk knows it.
+    pub packet: Option<usize>,
+    /// The capture's instant for it, in nanoseconds.
+    pub observed_at_ns: Option<u64>,
 }
 
 /// Which transfer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct TransferKey {
-    list: usize,
+pub struct TransferKey {
+    /// The list its messages travel.
+    pub list: usize,
     /// The direction its sender's messages travel.
-    from_low: bool,
-    protocol: usize,
-    id: u64,
+    pub from_low: bool,
+    /// Which of the declared protocols it is of.
+    pub protocol: usize,
+    /// Its id; 0 for a protocol whose messages state none.
+    pub id: u64,
 }
 
 impl TransferKey {
@@ -222,25 +252,431 @@ impl TransferKey {
     }
 }
 
-/// What is known of one transfer.
-#[derive(Debug, Clone, Default)]
-struct Transfer {
+/// What one kind of message of a transfer said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Said {
+    /// Where the last of them stands.
+    pub at: At,
+    /// How many there were.
+    pub times: u64,
+    /// The last one's numbers, by what they mean.
+    pub roles: Vec<(Role, u64)>,
+}
+
+impl Said {
+    /// Hear one more.
+    fn hear(told: &mut Option<Self>, at: At, roles: &[(Role, u64)]) {
+        let times = told.as_ref().map_or(0, |said| said.times) + 1;
+        *told = Some(Self {
+            at,
+            times,
+            roles: roles.to_vec(),
+        });
+    }
+
+    /// The last one's number in `role`.
+    pub fn role(&self, role: Role) -> Option<u64> {
+        role_of(&self.roles, role)
+    }
+}
+
+/// The number in `role` among `roles`.
+fn role_of(roles: &[(Role, u64)], role: Role) -> Option<u64> {
+    roles.iter().find(|(r, _)| *r == role).map(|(_, v)| *v)
+}
+
+/// One side of a transfer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    /// The one its message comes from.
+    Sender,
+    /// One it goes to.
+    Receiver,
+}
+
+impl Side {
+    /// Both.
+    pub const ALL: [Self; 2] = [Self::Sender, Self::Receiver];
+
+    /// The word a machine reads for this side.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Sender => "sender",
+            Self::Receiver => "receiver",
+        }
+    }
+}
+
+/// A transfer given up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GivenUp {
+    /// Which side said so first.
+    pub by: Side,
+    /// What it said.
+    pub said: Said,
+}
+
+impl GivenUp {
+    fn hear(told: &mut Option<Self>, by: Side, at: At, roles: &[(Role, u64)]) {
+        match told {
+            Some(given) => {
+                let mut said = Some(given.said.clone());
+                Said::hear(&mut said, at, roles);
+                if let Some(said) = said {
+                    given.said = said;
+                }
+            }
+            None => {
+                *told = Some(Self {
+                    by,
+                    said: Said {
+                        at,
+                        times: 1,
+                        roles: roles.to_vec(),
+                    },
+                });
+            }
+        }
+    }
+}
+
+/// One receiver of a transfer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Receiver {
+    /// Its number, where a message states one.
+    pub number: Option<u64>,
+    /// Its word on the offer.
+    pub answer: Option<Said>,
+    /// Its word on the end.
+    pub end_answer: Option<Said>,
+    /// The transfer given up with it, by either side.
+    pub abort: Option<GivenUp>,
+    /// The other side's word on that.
+    pub abort_answer: Option<Said>,
+}
+
+/// The pieces of a transfer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pieces {
+    /// How many were seen.
+    pub seen: u64,
+    /// How many of those brought bytes that had arrived already.
+    pub repeated: u64,
+    /// How many of those have something wrong with them and joined nothing.
+    pub faulty: u64,
+    /// How many of the message's bytes arrived.
+    pub bytes: u64,
+    /// The ranges missing below the furthest byte that arrived.
+    pub missing: Vec<(u64, u64)>,
+}
+
+/// The message a transfer moved, joined.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Made {
+    /// The piece that completed it.
+    pub at: At,
+    /// How many bytes it has.
+    pub bytes: u64,
+    /// The number it is announced by.
+    pub target: Option<u64>,
+    /// The key it is read under.
+    pub key: Result<String, NoKey>,
+}
+
+/// How far a transfer came.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    /// Offered or answered, and no piece seen.
+    Offered,
+    /// Pieces seen, and not all.
+    Moving,
+    /// Every piece seen.
+    Whole,
+    /// The sender said it has sent every piece.
+    Ended,
+    /// Every receiver that took it has answered the end.
+    Released,
+    /// Given up with every receiver.
+    Aborted,
+    /// Begun anew under its id before it was over.
+    Superseded,
+}
+
+impl State {
+    /// Every state.
+    pub const ALL: [Self; 7] = [
+        Self::Offered,
+        Self::Moving,
+        Self::Whole,
+        Self::Ended,
+        Self::Released,
+        Self::Aborted,
+        Self::Superseded,
+    ];
+
+    /// The word a machine reads for this state.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Offered => "offered",
+            Self::Moving => "moving",
+            Self::Whole => "whole",
+            Self::Ended => "ended",
+            Self::Released => "released",
+            Self::Aborted => "aborted",
+            Self::Superseded => "superseded",
+        }
+    }
+}
+
+/// One transfer: what its messages said, and what the ledger makes of them.
+#[derive(Debug, Clone)]
+pub struct Transfer {
+    /// What tells it from every other.
+    pub key: TransferKey,
+    /// Its protocol, with the keys its targets are named by.
+    pub binding: TransferBinding,
+    /// Its id, where its messages state one.
+    pub id: Option<u64>,
+    /// Its first message seen.
+    pub begun: At,
+    /// Its last.
+    pub last: At,
+    /// What it was offered as.
+    pub offer: Option<Said>,
+    /// Its receivers, in the order first named.
+    pub receivers: Vec<Receiver>,
+    /// How many messages named a receiver past [`MAX_RECEIVERS`].
+    pub unlisted: u64,
+    /// Its pieces.
+    pub pieces: Pieces,
+    /// The message they made.
+    pub whole: Option<Made>,
+    /// The sender's word that it has sent every piece.
+    pub end: Option<Said>,
+    /// The sender giving it up, with no receiver named.
+    pub abort: Option<GivenUp>,
+    /// Whether every receiver that took it had, at some time, answered the end.
+    pub released: bool,
+    /// Whether another transfer began under its id before it was over.
+    pub superseded: bool,
+    /// The longest time between two of its messages before it was released or
+    /// given up.
+    longest_silence_ns: Option<u64>,
     /// The length and the target its offer states, once seen.
-    offer: Option<[Option<u64>; 2]>,
+    opened: Option<[Option<u64>; 2]>,
     /// How long its first piece is, once seen.
     first_piece: Option<u64>,
-    /// Whether it completed, ended or was aborted.
+    /// Whether it completed, ended or was aborted: an offer of it now begins
+    /// another.
     over: bool,
     /// When a message last named it, by the ledger's own count.
     touched: u64,
 }
 
+impl Transfer {
+    fn new(key: TransferKey, binding: &TransferBinding, id: Option<u64>, at: At) -> Self {
+        Self {
+            key,
+            binding: binding.clone(),
+            id,
+            begun: at,
+            last: at,
+            offer: None,
+            receivers: Vec::new(),
+            unlisted: 0,
+            pieces: Pieces::default(),
+            whole: None,
+            end: None,
+            abort: None,
+            released: false,
+            superseded: false,
+            longest_silence_ns: None,
+            opened: None,
+            first_piece: None,
+            over: false,
+            touched: 0,
+        }
+    }
+
+    /// How far it came.
+    pub fn state(&self) -> State {
+        if self.superseded {
+            State::Superseded
+        } else if self.released {
+            State::Released
+        } else if self.is_aborted() {
+            State::Aborted
+        } else if self.end.is_some() {
+            State::Ended
+        } else if self.whole.is_some() {
+            State::Whole
+        } else if self.pieces.seen > 0 {
+            State::Moving
+        } else {
+            State::Offered
+        }
+    }
+
+    /// The longest time between two of its messages before it was released or
+    /// given up.
+    pub fn longest_silence_ns(&self) -> Option<u64> {
+        self.longest_silence_ns
+    }
+
+    /// Whether it was silent for longer than its messages say it may be, since
+    /// its last one among them while it is open, `now_ns` being the capture's
+    /// last instant; `None` where they do not say or no instant is known.
+    pub fn is_past_lease(&self, now_ns: Option<u64>) -> Option<bool> {
+        let lease_ns = self.lease_ms()?.saturating_mul(1_000_000);
+        let open = !matches!(
+            self.state(),
+            State::Released | State::Aborted | State::Superseded
+        ) && (self.whole.is_none() || self.binding.protocol.class(Class::End).is_some());
+        let since = match (open, self.last.observed_at_ns, now_ns) {
+            (true, Some(last), Some(now)) => Some(now.saturating_sub(last)),
+            _ => None,
+        };
+        Some(self.longest_silence_ns.max(since)? > lease_ns)
+    }
+
+    /// How long it may be silent, as its messages say, in milliseconds.
+    pub fn lease_ms(&self) -> Option<u64> {
+        let answers = self.receivers.iter().filter_map(|r| r.answer.as_ref());
+        let said = self.offer.iter().chain(answers);
+        said.filter_map(|said| said.role(Role::LeaseMs)).min()
+    }
+
+    /// Whether every receiver still in play gave it up, or it was given up
+    /// with them.
+    fn is_aborted(&self) -> bool {
+        let refused = |receiver: &Receiver| {
+            let result = receiver
+                .answer
+                .as_ref()
+                .and_then(|said| said.role(Role::Result));
+            result.is_some_and(|result| !self.calls(result, ACCEPTED) && !self.calls(result, BUSY))
+        };
+        self.abort.is_some()
+            || (self.receivers.iter().any(|r| r.abort.is_some())
+                && self
+                    .receivers
+                    .iter()
+                    .all(|r| r.abort.is_some() || refused(r)))
+    }
+
+    /// Whether the protocol calls the result `value` by `name`.
+    fn calls(&self, value: u64, name: &str) -> bool {
+        value_called(self.binding.protocol.results(), name) == Some(value)
+    }
+
+    /// Whether every receiver that took it has answered its end.
+    fn is_released(&self) -> bool {
+        if self.binding.protocol.class(Class::EndAnswer).is_none() {
+            return self.end.is_some();
+        }
+        let took = |receiver: &&Receiver| {
+            receiver.abort.is_none()
+                && receiver.answer.as_ref().is_some_and(|said| {
+                    said.role(Role::Result)
+                        .is_some_and(|result| self.calls(result, ACCEPTED))
+                })
+        };
+        self.receivers.iter().any(|r| r.end_answer.is_some())
+            && self
+                .receivers
+                .iter()
+                .filter(took)
+                .all(|r| r.end_answer.is_some())
+    }
+
+    /// The receiver a message names by `number`; one that names none is the
+    /// only receiver's, where there is one.
+    fn receiver(&mut self, number: Option<u64>) -> Option<&mut Receiver> {
+        let listed = match number {
+            None if self.receivers.len() == 1 => Some(0),
+            _ => self.receivers.iter().position(|r| r.number == number),
+        };
+        let at = match listed {
+            Some(at) => at,
+            None if self.receivers.len() < MAX_RECEIVERS => {
+                self.receivers.push(Receiver {
+                    number,
+                    ..Receiver::default()
+                });
+                self.receivers.len() - 1
+            }
+            None => {
+                self.unlisted += 1;
+                return None;
+            }
+        };
+        self.receivers.get_mut(at)
+    }
+
+    /// Hear a message of `class` that is neither an offer nor a piece. One that
+    /// names another sender than the offer does is of a transfer not seen, and
+    /// is not heard.
+    fn hear(&mut self, class: Class, seen: &Sighting<'_>, roles: &[(Role, u64)]) {
+        let offered_by = self.offer.as_ref().and_then(|said| said.role(Role::Sender));
+        if let (Some(offered), Some(named)) = (offered_by, role_of(roles, Role::Sender)) {
+            if offered != named {
+                return;
+            }
+        }
+        let number = role_of(roles, Role::Receiver);
+        let sent = seen.from_low == self.key.from_low;
+        match class {
+            Class::Offer | Class::Piece => {}
+            Class::End => Said::hear(&mut self.end, seen.at, roles),
+            Class::Abort => {
+                let by = if sent { Side::Sender } else { Side::Receiver };
+                self.give_up(by, seen.at, roles);
+            }
+            Class::Answer | Class::EndAnswer | Class::AbortAnswer => {
+                let Some(receiver) = self.receiver(number) else {
+                    return;
+                };
+                let said = match class {
+                    Class::Answer => &mut receiver.answer,
+                    Class::EndAnswer => &mut receiver.end_answer,
+                    _ => &mut receiver.abort_answer,
+                };
+                Said::hear(said, seen.at, roles);
+            }
+        }
+    }
+
+    /// Hear that `by` gives it up.
+    fn give_up(&mut self, by: Side, at: At, roles: &[(Role, u64)]) {
+        let number = role_of(roles, Role::Receiver);
+        if by == Side::Sender && number.is_none() {
+            GivenUp::hear(&mut self.abort, by, at, roles);
+        } else if let Some(receiver) = self.receiver(number) {
+            GivenUp::hear(&mut receiver.abort, by, at, roles);
+        }
+    }
+
+    /// Settle what its last message changed.
+    fn settle(&mut self) {
+        self.released |= self.is_released();
+        self.over |= self.whole.is_some() || self.end.is_some() || self.is_aborted();
+    }
+}
+
 /// The transfers met so far.
 #[derive(Debug, Clone, Default)]
 pub struct TransferLedger {
-    transfers: BTreeMap<TransferKey, Transfer>,
+    /// The transfers kept, by the order they began in.
+    kept: BTreeMap<u64, Transfer>,
+    /// The one each key names now.
+    current: BTreeMap<TransferKey, u64>,
     pieces: SegmentLedger,
+    /// How many began.
+    begun: u64,
+    /// How many were let go of to make room.
+    let_go: u64,
     clock: u64,
+    now_ns: Option<u64>,
 }
 
 impl TransferLedger {
@@ -251,12 +687,32 @@ impl TransferLedger {
 
     /// How many transfers it keeps.
     pub fn len(&self) -> usize {
-        self.transfers.len()
+        self.kept.len()
     }
 
     /// Whether it keeps none.
     pub fn is_empty(&self) -> bool {
-        self.transfers.is_empty()
+        self.kept.is_empty()
+    }
+
+    /// The transfers it keeps, in the order they began.
+    pub fn transfers(&self) -> impl Iterator<Item = &Transfer> {
+        self.kept.values()
+    }
+
+    /// How many transfers it let go of to keep [`MAX_TRANSFERS`].
+    pub fn let_go(&self) -> u64 {
+        self.let_go
+    }
+
+    /// The last instant it was told of.
+    pub fn now_ns(&self) -> Option<u64> {
+        self.now_ns
+    }
+
+    /// The capture came to `now_ns`.
+    pub fn tick(&mut self, now_ns: Option<u64>) {
+        self.now_ns = self.now_ns.max(now_ns);
     }
 
     /// What `seen`, put on a key `binding` binds to a channel, is; `None` when
@@ -271,13 +727,18 @@ impl TransferLedger {
             Err(why) => return Some(TransferMessage::faulty(None, Fault::NoMessage(why))),
         };
         self.clock += 1;
-        let protocol = &*binding.protocol;
+        self.tick(seen.at.observed_at_ns);
         let class = message.row.class();
+        let id = message.role(Role::Id);
         let key = TransferKey {
             list: seen.list,
             from_low: seen.from_low,
             protocol: binding.protocol_at,
-            id: message.role(Role::Id).unwrap_or(0),
+            id: id.unwrap_or(0),
+        };
+        let other = TransferKey {
+            from_low: !key.from_low,
+            ..key
         };
         let mut told = TransferMessage {
             class: Some(class),
@@ -289,60 +750,123 @@ impl TransferLedger {
             taken: Taken::default(),
             whole: None,
         };
+        let known = |key: &TransferKey| self.current.contains_key(key);
+        // Which transfer it is of. What only its sender or only a receiver says
+        // tells its direction, and so which it is though nothing else of it was
+        // seen; an abort does not.
+        let of = match class {
+            Class::Offer | Class::Piece => Some(key),
+            Class::Answer | Class::EndAnswer => Some(other),
+            Class::End => Some(key).filter(known),
+            Class::Abort => [key, other].into_iter().find(known),
+            Class::AbortAnswer => [other, key].into_iter().find(known),
+        };
+        let Some(of) = of else {
+            return Some(told);
+        };
         match class {
-            Class::Offer => {
-                let offer = [message.role(Role::Total), message.role(Role::Target)];
-                told.fault = offer[0].and_then(|total| bad_total(protocol, total));
-                let transfer = self.transfer(key, &mut told.taken);
-                if transfer.over || transfer.offer != Some(offer) {
-                    let touched = transfer.touched;
-                    *transfer = Transfer {
-                        offer: Some(offer),
-                        touched,
-                        ..Transfer::default()
-                    };
-                    let gone = self.pieces.let_go(&key.stream(), Ending::Superseded);
-                    told.taken.ended.extend(gone);
-                }
+            Class::Offer => self.offer(binding, of, seen, id, &mut told),
+            Class::Piece => self.piece(binding, of, &message, seen, &mut told),
+            _ => {
+                let transfer = self.meet(binding, of, seen, id, &mut told.taken);
+                transfer.hear(class, seen, &told.roles);
             }
-            Class::Piece => self.piece(binding, key, &message, seen, &mut told),
-            Class::End | Class::Abort => {
-                let other = TransferKey {
-                    from_low: !key.from_low,
-                    ..key
-                };
-                let of = [key, other].into_iter().find(|key| {
-                    (class == Class::Abort || key.from_low == seen.from_low)
-                        && self.transfers.contains_key(key)
-                });
-                if let Some(key) = of {
-                    self.transfer(key, &mut told.taken).over = true;
-                }
-            }
-            Class::Answer | Class::EndAnswer | Class::AbortAnswer => {}
+        }
+        if let Some(transfer) = self.current.get(&of).and_then(|n| self.kept.get_mut(n)) {
+            transfer.settle();
         }
         Some(told)
     }
 
     /// The transfer `key` names, met again now; one met for the first time
     /// makes room for itself when there is none.
-    fn transfer(&mut self, key: TransferKey, taken: &mut Taken) -> &mut Transfer {
-        if self.transfers.len() >= MAX_TRANSFERS && !self.transfers.contains_key(&key) {
-            let oldest = self
-                .transfers
-                .iter()
-                .min_by_key(|(_, t)| t.touched)
-                .map(|(key, _)| *key);
-            if let Some(oldest) = oldest {
-                let _ = self.transfers.remove(&oldest);
-                taken
-                    .ended
-                    .extend(self.pieces.let_go(&oldest.stream(), Ending::Evicted));
+    fn meet(
+        &mut self,
+        binding: &TransferBinding,
+        key: TransferKey,
+        seen: &Sighting<'_>,
+        id: Option<u64>,
+        taken: &mut Taken,
+    ) -> &mut Transfer {
+        let number = match self.current.get(&key) {
+            Some(number) => *number,
+            None => {
+                self.make_room(taken);
+                self.begun += 1;
+                self.current.insert(key, self.begun);
+                self.begun
             }
+        };
+        let transfer = self
+            .kept
+            .entry(number)
+            .or_insert_with(|| Transfer::new(key, binding, id, seen.at));
+        let silence = match (transfer.last.observed_at_ns, seen.at.observed_at_ns) {
+            (Some(last), Some(now)) => Some(now.saturating_sub(last)),
+            _ => None,
+        };
+        if !transfer.released && !transfer.is_aborted() {
+            transfer.longest_silence_ns = transfer.longest_silence_ns.max(silence);
         }
-        let transfer = self.transfers.entry(key).or_default();
+        transfer.last = seen.at;
         transfer.touched = self.clock;
         transfer
+    }
+
+    /// Make room for one transfer more.
+    fn make_room(&mut self, taken: &mut Taken) {
+        if self.kept.len() < MAX_TRANSFERS {
+            return;
+        }
+        let oldest = self.kept.iter().min_by_key(|(_, t)| t.touched);
+        let Some((number, key)) = oldest.map(|(number, t)| (*number, t.key)) else {
+            return;
+        };
+        let _ = self.kept.remove(&number);
+        self.let_go += 1;
+        if self.current.get(&key) == Some(&number) {
+            let _ = self.current.remove(&key);
+            let gone = self.pieces.let_go(&key.stream(), Ending::Evicted);
+            taken.ended.extend(gone);
+        }
+    }
+
+    /// Let the next message of `key` begin another transfer.
+    fn begin_anew(&mut self, key: TransferKey) -> Option<crate::segment_chain::Ended> {
+        let number = self.current.remove(&key)?;
+        if let Some(transfer) = self.kept.get_mut(&number) {
+            transfer.superseded = !transfer.over;
+        }
+        self.pieces.let_go(&key.stream(), Ending::Superseded)
+    }
+
+    /// Hear the offer `told`.
+    fn offer(
+        &mut self,
+        binding: &TransferBinding,
+        key: TransferKey,
+        seen: &Sighting<'_>,
+        id: Option<u64>,
+        told: &mut TransferMessage,
+    ) {
+        let opens = [Role::Total, Role::Target].map(|role| role_of(&told.roles, role));
+        told.fault = opens[0].and_then(|total| bad_total(&binding.protocol, total));
+        let before = self.current.get(&key).and_then(|n| self.kept.get(n));
+        if before.is_some_and(|transfer| {
+            transfer.over
+                || transfer
+                    .opened
+                    .map_or(transfer.pieces.seen > 0, |opened| opened != opens)
+        }) {
+            let gone = self.begin_anew(key);
+            told.taken.ended.extend(gone);
+        }
+        let transfer = self.meet(binding, key, seen, id, &mut told.taken);
+        transfer.opened = Some(opens);
+        Said::hear(&mut transfer.offer, seen.at, &told.roles);
+        if let Some(number) = role_of(&told.roles, Role::Receiver) {
+            let _ = transfer.receiver(Some(number));
+        }
     }
 
     /// Join the piece `message`.
@@ -355,22 +879,23 @@ impl TransferLedger {
         told: &mut TransferMessage,
     ) {
         let protocol = &*binding.protocol;
-        let transfer = self.transfer(key, &mut told.taken);
+        let id = message.role(Role::Id);
         // With no id to tell them apart, the piece at the front of a message is
         // the next one's when the last is over.
         let front = message.role(Role::Index).or(message.role(Role::Offset)) == Some(0);
-        if transfer.over && front && message.role(Role::Id).is_none() {
-            transfer.over = false;
-            transfer.first_piece = None;
-            let _ = self.pieces.let_go(&key.stream(), Ending::Superseded);
+        let current = self.current.get(&key).and_then(|n| self.kept.get(n));
+        if front && id.is_none() && current.is_some_and(|transfer| transfer.over) {
+            let _ = self.begin_anew(key);
         }
-        let transfer = self.transfer(key, &mut told.taken);
-        let [total, target] = transfer.offer.unwrap_or_default();
+        let transfer = self.meet(binding, key, seen, id, &mut told.taken);
+        transfer.pieces.seen += 1;
+        let [total, target] = transfer.opened.unwrap_or_default();
         let total = message.role(Role::Total).or(total);
         let target = message.role(Role::Target).or(target);
         let offset = match place(protocol, message, total, transfer.first_piece) {
             Ok(offset) => offset,
             Err(why) => {
+                transfer.pieces.faulty += 1;
                 told.fault = Some(why);
                 return;
             }
@@ -389,12 +914,23 @@ impl TransferLedger {
         let joined = taken.joined.take();
         taken.ended.splice(0..0, told.taken.ended.drain(..));
         told.fault = taken.unjoined.map(Fault::Unjoined);
+        let transfer = self.meet(binding, key, seen, id, &mut taken);
+        let pieces = &mut transfer.pieces;
+        if told.fault.is_some() {
+            pieces.faulty += 1;
+        } else {
+            if taken.overlap || taken.place == Some(Place::AfterClosing) {
+                pieces.repeated += 1;
+            } else {
+                pieces.bytes += part.chunk.len() as u64;
+            }
+            pieces.missing.clone_from(&taken.missing);
+        }
         told.taken = taken;
         let Some(bytes) = joined else {
             return;
         };
-        self.transfer(key, &mut told.taken).over = true;
-        let key = match (&binding.keys, target) {
+        let read_under = match (&binding.keys, target) {
             (None, _) => Ok(String::from(seen.keyexpr)),
             (Some(_), None) => Err(NoKey::Unannounced),
             (Some(keys), Some(target)) => keys
@@ -402,7 +938,17 @@ impl TransferLedger {
                 .map(String::from)
                 .ok_or(NoKey::TargetUnknown),
         };
-        told.whole = Some(Whole { target, key, bytes });
+        transfer.whole = Some(Made {
+            at: seen.at,
+            bytes: bytes.len() as u64,
+            target,
+            key: read_under.clone(),
+        });
+        told.whole = Some(Whole {
+            target,
+            key: read_under,
+            bytes,
+        });
     }
 }
 

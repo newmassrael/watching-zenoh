@@ -144,6 +144,8 @@ pub(crate) struct Sample<'a> {
     pub(crate) produced: u64,
     /// Its place in that row's batch, from 0.
     pub(crate) record: u32,
+    /// The packet that completed that row, where the walk knows it.
+    pub(crate) packet: Option<usize>,
     /// The key it is read under: the wire's, or the key a declaration fixed for
     /// an id the wire did not answer; `None` when neither did.
     pub(crate) keyexpr: Option<&'a str>,
@@ -400,6 +402,12 @@ impl E2eJudging {
         &self.kept
     }
 
+    /// The transfers it met.
+    #[cfg(feature = "dissect")]
+    pub(crate) fn transfers(&self) -> &TransferLedger {
+        &self.transfers
+    }
+
     /// Let go of the judgements of the rows no list of `dissection` holds any
     /// more, once they outnumber what the lists hold by a margin, so a call
     /// does not pass over every judgement for the sake of a few rows.
@@ -434,6 +442,7 @@ impl E2eJudging {
         if !frames && self.rules.transfers.is_empty() {
             return Some(E2eWords::NONE);
         }
+        self.transfers.tick(sample.observed_at_ns);
         let judged = self.judged(&sample);
         // With no profile rule, no sample is a frame, whatever its key.
         let words = if frames {
@@ -489,6 +498,12 @@ impl E2eJudging {
                 from_low: sample.from_low,
                 keyexpr,
                 payload: sample.payload,
+                at: transfer_ledger::At {
+                    produced: sample.produced,
+                    record: sample.record,
+                    packet: sample.packet,
+                    observed_at_ns: sample.observed_at_ns,
+                },
             },
         )
     }
@@ -638,6 +653,14 @@ impl E2eMemory {
         let fold = self.fold.fold_mut()?;
         fold.forget_judged_not_held(dissection);
         fold.judgements().cloned()
+    }
+
+    /// The transfers met so far, under the text of the last call; `None` when
+    /// it judges nothing.
+    pub fn transfers(&self) -> Option<&TransferLedger> {
+        self.fold
+            .fold()
+            .and_then(crate::payload::PayloadFold::transfers)
     }
 
     /// Bytes the judgements hold ([`E2eJudgements::memory`]); the slots' and

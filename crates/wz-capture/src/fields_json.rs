@@ -4842,19 +4842,7 @@ fn push_transfer<W: DocOut>(
     out.text(protocol.channels()[binding.channel].name());
     out.key("class");
     out.opt_text(message.class.map(|class| class.word()));
-    out.key("roles");
-    out.open_array();
-    for (role, value) in &message.roles {
-        out.open_map();
-        out.key("role");
-        out.text(role.word());
-        out.key("value");
-        integer(*value, out);
-        out.key("called");
-        out.opt_text(binding.called(*role, *value));
-        out.close_map();
-    }
-    out.close_array();
+    push_roles(binding, &message.roles, out);
     out.key("fault");
     out.opt_text(message.fault.map(|fault| fault.word()));
     let taken = &message.taken;
@@ -4899,6 +4887,27 @@ fn push_transfer<W: DocOut>(
         None => out.null(),
     }
     out.close_map();
+}
+
+/// The `roles` of a message of a transfer: its numbers, by what they mean.
+pub(crate) fn push_roles<W: DocOut>(
+    binding: &crate::payload::formats::TransferBinding,
+    roles: &[(crate::transfer_protocol::Role, u64)],
+    out: &mut W,
+) {
+    out.key("roles");
+    out.open_array();
+    for (role, value) in roles {
+        out.open_map();
+        out.key("role");
+        out.text(role.word());
+        out.key("value");
+        push_segment_integer(*value, out);
+        out.key("called");
+        out.opt_text(binding.called(*role, *value));
+        out.close_map();
+    }
+    out.close_array();
 }
 
 /// Every integer of a `segment` block, through the shared integer door: the
@@ -13827,7 +13836,7 @@ pub(crate) mod tests {
         // against a rename and against each other and against NOTHING a
         // consumer could read.
         let mut failures: Vec<String> = Vec::new();
-        let live: [(&str, &str, Vec<&'static str>); 121] = [
+        let live: [(&str, &str, Vec<&'static str>); 128] = [
             // The node a `payload` range is the span of: the walk over the
             // closed set its writer's word comes from.
             (
@@ -14423,6 +14432,45 @@ pub(crate) mod tests {
                 crate::link::AddrFamily::names(),
             ),
             (rev::SESSION_TABLE, "link", crate::link::LinkKind::names()),
+            (rev::TRANSFERS, "link", crate::link::LinkKind::names()),
+            (rev::TRANSFERS, "family", crate::link::AddrFamily::names()),
+            (
+                rev::TRANSFERS,
+                "sender_end",
+                crate::census_json::direction_names(),
+            ),
+            (
+                rev::TRANSFERS,
+                "given_up_by",
+                crate::transfer_ledger::Side::ALL
+                    .iter()
+                    .map(|w| w.word())
+                    .collect(),
+            ),
+            (
+                rev::TRANSFERS,
+                "role",
+                crate::transfer_protocol::Role::ALL
+                    .iter()
+                    .map(|w| w.word())
+                    .collect(),
+            ),
+            (
+                rev::TRANSFERS,
+                "state",
+                crate::transfer_ledger::State::ALL
+                    .iter()
+                    .map(|w| w.word())
+                    .collect(),
+            ),
+            (
+                rev::TRANSFERS,
+                "target_cause",
+                crate::transfer_ledger::NoKey::ALL
+                    .iter()
+                    .map(|w| w.word())
+                    .collect(),
+            ),
             (rev::SESSION_TABLE, "phase", PhaseWord::names()),
             (
                 rev::SESSION_TABLE,
@@ -15300,6 +15348,7 @@ pub(crate) mod tests {
         let describe_docs = crate::proto_describe_tests::documents_for_the_carries_gate();
         let since_docs = crate::selection_json::tests::since_documents_for_the_gates();
         let field_list = crate::filter::selector_fields_json();
+        let transfer_docs = crate::transfers_tests::documents_for_the_gates();
         // The values document, one per record state.
         let values_docs = crate::field_values_tests::documents_for_the_gates();
         // The row-facts document over the same population: every field
@@ -15308,7 +15357,7 @@ pub(crate) mod tests {
             .iter()
             .map(|doc| crate::row_facts_tests::as_row_facts(doc))
             .collect();
-        let docs: [(&str, Vec<&String>); 19] = [
+        let docs: [(&str, Vec<&String>); 20] = [
             (rev::FIELD_VALUES, values_docs.iter().collect()),
             (rev::ROW_FACTS, facts_docs.iter().collect()),
             (rev::FIELDS, fields_docs),
@@ -15334,6 +15383,7 @@ pub(crate) mod tests {
             (rev::TRANSPORT_LAYOUT, layout_docs.iter().collect()),
             (rev::E2E_OPEN, open_docs.iter().collect()),
             (rev::SESSION_TABLE, session_docs.iter().collect()),
+            (rev::TRANSFERS, transfer_docs.iter().collect()),
         ];
 
         // ⚠ R2185 — THE DOCUMENTS THIS GATE RENDERS ARE THE DOCUMENTS THAT

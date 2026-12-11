@@ -47,14 +47,14 @@ fn document(wire: &mut Wire, text: &str) -> String {
     fields_json(&wire.d, &wire.file(), None, Some(&Declarations::new(&map)))
 }
 
-fn member<'v>(value: &'v Json5Value, key: &str) -> Option<&'v Json5Value> {
+pub(crate) fn member<'v>(value: &'v Json5Value, key: &str) -> Option<&'v Json5Value> {
     match value {
         Json5Value::Object(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
         _ => None,
     }
 }
 
-fn word(value: Option<&Json5Value>) -> &str {
+pub(crate) fn word(value: Option<&Json5Value>) -> &str {
     match value {
         Some(Json5Value::String(text) | Json5Value::Number(text)) => text,
         Some(Json5Value::Null) => "null",
@@ -63,7 +63,7 @@ fn word(value: Option<&Json5Value>) -> &str {
 }
 
 /// Every `key` member anywhere in the document, in order.
-fn all(doc: &str, key: &str) -> Vec<Json5Value> {
+pub(crate) fn all(doc: &str, key: &str) -> Vec<Json5Value> {
     fn walk(value: &Json5Value, key: &str, out: &mut Vec<Json5Value>) {
         match value {
             Json5Value::Object(entries) => {
