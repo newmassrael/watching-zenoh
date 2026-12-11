@@ -1,7 +1,0 @@
-summary = '''
-zext_publisher_settings_t gains is_timestamped past its base (ZEXT_QOS_TIMESTAMP): a publisher set
-to it gives each put and delete whose options carry no timestamp the session's next time, as
-z_timestamp_new gives it. Off as a publisher is declared. A program built before it hands a shorter
-struct, whose stated does not name it, and leaves it as it is.
-'''
-change = "addition"

@@ -9079,6 +9079,110 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5238": {
+      "decision_summary": "A Windows scouting window reads its group alone: a datagram sent to the host on the group's port is read past, as a socket bound to the group never hands it.",
+      "changes_bullets": [
+        "feat(land): Say how long each part of the preflight took.",
+        "fix(land): End the preflight in seconds, and build nothing in it.",
+        "feat(land): Validate the round's commit beside the preflight.",
+        "test(land): Read the submit steps in the order land.sh runs them.",
+        "test(scouting): Assert a Windows scouting socket keeps its group alone.",
+        "fix(scouting): Keep a Windows scouting socket to its own group.",
+        "test(scouting): Name the host group test a module of its own."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5239": {
+      "decision_summary": "The change-watcher tests compile in every form and hold that a lost face tells its watchers with nothing allocated.",
+      "changes_bullets": [
+        "feat(land): Say how long each part of the preflight took.",
+        "fix(land): End the preflight in seconds, and build nothing in it.",
+        "feat(land): Validate the round's commit beside the preflight.",
+        "test(land): Read the submit steps in the order land.sh runs them.",
+        "fix(coop): Hold the told test to the links a face of the build has.",
+        "test(coop): Count a block of the heap a loss's watcher takes."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5240": {
+      "decision_summary": "The zenoh-c surface gains the next of its missing rows as the reference has them.",
+      "changes_bullets": [
+        "feat(land): Say how long each part of the preflight took.",
+        "fix(land): End the preflight in seconds, and build nothing in it.",
+        "feat(land): Validate the round's commit beside the preflight.",
+        "test(land): Read the submit steps in the order land.sh runs them.",
+        "feat(publication): Change where a live publisher's writes go.",
+        "fix(publication): Refuse a destination the build cannot reach.",
+        "docs(abi): Record that a publisher's destination is changed.",
+        "feat(publication): Timestamp a live publisher's writes by setting.",
+        "docs(census): Place the session value's file in slice S7.",
+        "test(coop): Judge a put for the session alone by its reach."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5241": {
+      "decision_summary": "A refused link says why it was refused.",
+      "changes_bullets": [
+        "feat(land): Say how long each part of the preflight took.",
+        "fix(land): End the preflight in seconds, and build nothing in it.",
+        "feat(land): Validate the round's commit beside the preflight.",
+        "test(land): Read the submit steps in the order land.sh runs them.",
+        "fix(capi-coop): Leave only an ended stream to its receive.",
+        "fix(capi-coop): Fail a whole declaration under its own take."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5242": {
+      "decision_summary": "The scout layout test's ceiling follows the word the unwritable count added.",
+      "changes_bullets": [
+        "feat(land): Say how long each part of the preflight took.",
+        "fix(land): End the preflight in seconds, and build nothing in it.",
+        "feat(land): Validate the round's commit beside the preflight.",
+        "test(land): Read the submit steps in the order land.sh runs them.",
+        "test(wz-session-mcu): Count the unwritable replies in a group's width."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
