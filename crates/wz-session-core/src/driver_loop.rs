@@ -2391,13 +2391,13 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
             // Asked with the record read and nothing of it counted or handed, so one left is read
             // again whole.
             #[cfg(feature = "codec-request")]
-            if may_stop
-                && matches!(
-                    one,
-                    crate::network_message::WalkedRecord::Lent(RecordView::Request(_))
-                )
-                && on_event.leaves_request()
-            {
+            let request = matches!(
+                one,
+                crate::network_message::WalkedRecord::Lent(RecordView::Request(_))
+            );
+            #[cfg(not(feature = "codec-request"))]
+            let request = false;
+            if may_stop && request && on_event.leaves_request() {
                 dispatched = true;
                 return Ok(Handed::Left);
             }
