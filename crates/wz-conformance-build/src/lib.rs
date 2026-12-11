@@ -42,8 +42,9 @@
 //! (`[id, value]`), keys sorted, no whitespace. The engine is the build's
 //! (`wz_config.statement_engine`): the C ABIs' cooperative one, the core's tokio one. The platform
 //! is read from the pico crate's features by the rule `statement_platform` applies, over the
-//! feature list generated into `items_generated.rs`. Every word in it is a declaration word (`wz_config.rust_word`), so no escaping arises; one that would
-//! need it is refused rather than escaped differently from the other side. The fixture test below
+//! feature list generated into `items_generated.rs`. Every word in it is a declaration word
+//! (`wz_config.rust_word`), so no escaping arises; one that would need it is refused rather than
+//! escaped differently from the other side. The fixture test below
 //! and the selftest arm of `wz_config.py` assert the same digest of the same fixture, so the two
 //! writers of this form cannot drift apart unseen.
 //!
@@ -637,19 +638,28 @@ mod tests {
         assert!(of_build("pico", |_| true, |_| None).arm.is_empty());
     }
 
+    /// A build that states nothing holds every limit's default, and every policy's declared default
+    /// but where its ABI's original has a value of its own that needs no capability, which it
+    /// runs. Turned red by a limit or a policy read at another value, or by an original's value
+    /// taken where the build lacks the capability it turns on.
     #[test]
-    fn a_build_that_states_nothing_has_every_default_and_upstreams_policies() {
+    fn a_build_that_states_nothing_has_every_default_and_its_originals_policies() {
         let s = of_build("pico", |id| id == "os-host", |_| None);
         assert!(s
             .limits
             .iter()
             .zip(items::LIMITS)
             .all(|((_, v), (_, _, d))| v == d));
-        assert!(s
-            .policies
-            .iter()
-            .zip(items::POLICIES)
-            .all(|((_, v), (_, _, _, upstream))| v == upstream));
+        assert!(s.policies.iter().zip(items::POLICIES).all(
+            |((_, v), (_, env_name, _, upstream))| {
+                let own = items::ORIGINAL_DEFAULTS
+                    .iter()
+                    .find(|(of, original, _)| of == env_name && *original == "zenoh-pico")
+                    .filter(|_| !items::CARRIED.iter().any(|(of, _)| of == env_name))
+                    .map(|&(_, _, own)| own);
+                v == own.unwrap_or(upstream)
+            }
+        ));
         assert!(s.capabilities.iter().all(|(_, on)| !on));
         assert!(s.arm.iter().all(|(_, on)| !on));
     }
