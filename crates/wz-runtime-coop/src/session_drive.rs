@@ -652,6 +652,16 @@ pub trait ReadySet: Send + Sync {
     /// reads each of its links as after a bound.
     fn wait(&self, keys: &mut [usize], timeout_ms: u32) -> usize;
 
+    /// Look for a link ready, or the wake, for up to `budget_ns` nanoseconds without the calling
+    /// thread ever sleeping, so what comes inside the budget finds it on a processor that did not
+    /// go idle; the thread gives way to the others of its processor between looks. The keys found
+    /// as [`Self::wait`] answers them, `Some(0)` for the wake alone; `None` where the budget
+    /// passed with neither. The provided form looks for nothing.
+    fn wait_awake(&self, keys: &mut [usize], budget_ns: u64) -> Option<usize> {
+        let _ = (keys, budget_ns);
+        None
+    }
+
     /// The set itself as a handle the host's readiness waits on, by the stack's number for it
     /// (an `epoll` or a `kqueue` descriptor): ready while a link it holds is ready or its wake
     /// was made, so a driver of an executor waits on it in the owner's place and the owner's next

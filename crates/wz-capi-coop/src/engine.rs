@@ -6863,6 +6863,22 @@ pub fn name_read_team(owners: Option<core::num::NonZeroUsize>) {
     let _ = owners;
 }
 
+/// How long the process's owners of faces look for their faces' input awake before they sleep,
+/// from here on: what a peer answers within `budget` of the owner's last turn is read by a
+/// processor that did not go idle, so a round trip is spared both ends' wake. An owner whose looks
+/// find nothing soon sleeps at once at nearly every wait, so one that only listens spends next to
+/// nothing on them; its thread gives way to the others of its processor between looks. The owners
+/// are the process's, so the budget is; zero, which a process begins at, has every wait sleep at
+/// once. A build whose read has no owners, or a stack whose set only sleeps, looks for nothing,
+/// and neither does an owner a driver turns, whose executor waits.
+#[cfg(feature = "read-team")]
+pub fn set_read_spin(budget: core::time::Duration) {
+    #[cfg(wz_owners)]
+    owners::PROCESS.set_read_spin(budget);
+    #[cfg(not(wz_owners))]
+    let _ = budget;
+}
+
 /// Have the process's owners of faces turned by a driver of the program's executor from here on,
 /// each owner handed to `start` as it is made ([`wz_capi_port::DrivenOwner`]): a program whose
 /// executor runs the receive work, as upstream's receive runtime runs every link's receive task on

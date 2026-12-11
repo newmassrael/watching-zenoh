@@ -163,7 +163,9 @@ yet are built by step T0, before any engine code moves.
 
 - `rx-busy-poll` (`wz-capi-core/Cargo.toml:603`), read from `WZ_CAPI_RX_BUSY_POLL_US` at
   `src/drive.rs:5247`. Named by `wz-capi-c` (`Cargo.toml:451`) and by pico's opt-in
-  (`wz-capi-pico/Cargo.toml:1370`).
+  (`wz-capi-pico/Cargo.toml:1370`). The feature retires; what it does for zenoh-c does not: the
+  cooperative pool's owners look for input awake before they sleep (`wz_capi_coop::set_read_spin`),
+  for as long as the same variable states.
 - `serial-drive-own-thread` (`wz-capi-core/Cargo.toml:593`; pico `:1369`).
 - `FaceDrive` as an engine's choice (`src/drive.rs:537`). Its two forms become driver forms: E2's B
   with one reader for pico, and with `concurrent-reads` for zenoh-c.

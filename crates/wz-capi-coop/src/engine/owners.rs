@@ -54,6 +54,7 @@ use core::num::NonZeroUsize;
 use core::sync::atomic::{
     AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering,
 };
+use core::time::Duration;
 
 #[cfg(feature = "driven-reader")]
 use wz_capi_port::{DriveHandle, DrivenOwner, DrivenTurn};
@@ -102,6 +103,42 @@ impl Seen {
             return in_turn && blocked;
         }
         in_turn && (blocked || now_ns.saturating_sub(self.since_ns) >= STUCK_NS)
+    }
+}
+
+/// Whether an owner about to wait looks for its faces' input awake first
+/// ([`OwnerPool::set_read_spin`]), learned from what its last such looks found: one that found
+/// nothing makes the waits after it sleep at once, one of them, then three, seven and so on up to
+/// a thousand and twenty-three, and one that found a face starts over. An owner whose faces are
+/// in round trips looks awake at every wait, and one that only listens at about one in a
+/// thousand.
+#[derive(Default)]
+struct SpinGate {
+    /// The looks in a row that found nothing, up to [`Self::MOST_MISSES`].
+    misses: u32,
+    /// The waits still to come that sleep at once.
+    skip: u32,
+}
+
+impl SpinGate {
+    /// The most doublings of the waits skipped.
+    const MOST_MISSES: u32 = 10;
+
+    /// Whether the wait now beginning looks awake first; one that does not is counted off.
+    fn due(&mut self) -> bool {
+        let due = self.skip == 0;
+        self.skip = self.skip.saturating_sub(1);
+        due
+    }
+
+    /// Whether the look [`Self::due`] allowed found a face ready.
+    fn looked(&mut self, found: bool) {
+        if found {
+            *self = Self::default();
+            return;
+        }
+        self.misses = self.misses.saturating_add(1).min(Self::MOST_MISSES);
+        self.skip = (1 << self.misses) - 1;
     }
 }
 
@@ -429,6 +466,7 @@ struct OwnerLoop {
     lingered: bool,
     /// Whether another owner was in a turn as the owner's last wait began.
     others: bool,
+    spin: SpinGate,
 }
 
 impl OwnerLoop {
@@ -442,6 +480,7 @@ impl OwnerLoop {
             seen: [Seen::default(); MOST_OWNERS],
             lingered: false,
             others: false,
+            spin: SpinGate::default(),
         }
     }
 }
@@ -552,6 +591,9 @@ pub(crate) struct OwnerPool {
     made: [AtomicBool; MOST_OWNERS],
     /// The width the process's runtime variable named (`runtime_variable`), `0` for none.
     configured: AtomicUsize,
+    /// How long an owner's wait looks for its faces' input awake before it sleeps, in
+    /// nanoseconds (`Self::set_read_spin`), `0` for one that sleeps at once.
+    read_spin_ns: AtomicU64,
     /// What the variable was read as, once for the pool: `None` until it is read.
     environment: os::StaticMutex<Option<Result<(), RuntimeVariableRefused>>>,
     /// Whether the pool's threads are refused, as a host out of threads refuses them.
@@ -605,6 +647,7 @@ impl OwnerPool {
             #[cfg(feature = "driven-reader")]
             made: [const { AtomicBool::new(false) }; MOST_OWNERS],
             configured: AtomicUsize::new(0),
+            read_spin_ns: AtomicU64::new(0),
             environment: os::StaticMutex::new(None),
             #[cfg(test)]
             refuse_threads: AtomicBool::new(false),
@@ -685,6 +728,15 @@ impl OwnerPool {
     pub(crate) fn name(&self, owners: Option<NonZeroUsize>) {
         self.named
             .store(owners.map_or(0, NonZeroUsize::get), Ordering::Relaxed);
+    }
+
+    /// Have each owner's thread look for its faces' input awake for up to `budget` before a wait
+    /// sleeps, where its last looks found some (`SpinGate`), so what a peer answers within it
+    /// is read by a processor that did not go idle. Zero, which the pool begins at, has every
+    /// wait sleep at once.
+    pub(crate) fn set_read_spin(&self, budget: Duration) {
+        let ns = u64::try_from(budget.as_nanos()).unwrap_or(u64::MAX);
+        self.read_spin_ns.store(ns, Ordering::Relaxed);
     }
 
     /// How many owners the pool makes at most: as many as the program named; else, where a driver
@@ -1135,9 +1187,24 @@ impl OwnerPool {
         };
         let mut owner = OwnerLoop::new(me);
         while let Some(ms) = self.owner_turn(&mut owner, set) {
-            let found = set.wait(&mut owner.keys, ms);
+            let found = self.wait(&mut owner, set, ms);
             self.waited(&mut owner, found);
         }
+    }
+
+    /// One wait of `owner`'s thread on its set `set`, of up to `ms`: awake first where the owner
+    /// holds faces and its last looks found some ready (`Self::set_read_spin`), then asleep.
+    /// How many faces it found ready.
+    fn wait(&self, owner: &mut OwnerLoop, set: &dyn ReadySet, ms: u32) -> usize {
+        let budget_ns = self.read_spin_ns.load(Ordering::Relaxed);
+        if ms > 0 && budget_ns > 0 && !owner.entries.is_empty() && owner.spin.due() {
+            let found = set.wait_awake(&mut owner.keys, budget_ns);
+            owner.spin.looked(found.is_some_and(|found| found > 0));
+            if let Some(found) = found {
+                return found;
+            }
+        }
+        set.wait(&mut owner.keys, ms)
     }
 
     /// One turn of the owner `owner` with its set `set`: its share read again at every change of
@@ -1359,12 +1426,13 @@ impl OwnerPool {
         }
         let running = (0..MOST_OWNERS).filter(|&member| self.alive(member));
         let mine: usize = entries.iter().map(|entry| entry.mine.faces.len()).sum();
-        // One owner of one face has nothing a watcher could take from it.
-        if self.active() >= self.width()
-            || (running.clone().count() < 2 && mine < 2)
+        // One owner of one face has nothing a watcher could take from it. The width is asked
+        // last: every turn comes by here, and the CPUs it may come to are a call of the host's.
+        if (running.clone().count() < 2 && mine < 2)
             || running
                 .clone()
                 .any(|member| member != me && !self.in_turn(member))
+            || self.active() >= self.width()
         {
             return;
         }
@@ -1625,8 +1693,8 @@ mod tests {
     use wz_runtime_coop::session_drive::{ReadySet, WaitOn};
 
     use super::{
-        LentSet, OwnedRun, OwnerPool, Owners, Pass, PooledSession, RuntimeVariableRefused, Seen,
-        SessionReach, MOST_OWNERS, STUCK_NS,
+        Entry, LentSet, OwnedRun, OwnerLoop, OwnerPool, Owners, Pass, PooledSession,
+        RuntimeVariableRefused, Seen, SessionReach, SpinGate, MOST_OWNERS, STUCK_NS,
     };
     use crate::arena::MAX_FACE_SETS;
 
@@ -1662,6 +1730,11 @@ mod tests {
         held: Mutex<Vec<WaitOn>>,
         woken: Mutex<bool>,
         told: Condvar,
+        /// What each wait kept awake finds, the first first; nothing once they are used up.
+        awake: Mutex<Vec<Option<usize>>>,
+        /// The waits kept awake and the ones that slept.
+        looks: AtomicUsize,
+        sleeps: AtomicUsize,
     }
 
     impl ReadySet for FakeSet {
@@ -1682,7 +1755,18 @@ mod tests {
             self.told.notify_all();
         }
 
+        fn wait_awake(&self, _keys: &mut [usize], budget_ns: u64) -> Option<usize> {
+            assert!(budget_ns > 0, "a look is given the pool's budget");
+            self.looks.fetch_add(1, Ordering::SeqCst);
+            let mut awake = self.awake.lock().unwrap();
+            if awake.is_empty() {
+                return None;
+            }
+            awake.remove(0)
+        }
+
         fn wait(&self, _keys: &mut [usize], timeout_ms: u32) -> usize {
+            self.sleeps.fetch_add(1, Ordering::SeqCst);
             let woken = self.woken.lock().unwrap();
             let (mut woken, _) = self
                 .told
@@ -2362,6 +2446,78 @@ mod tests {
         until("every wait counted for the other session ended", || {
             other.waits.load(Ordering::SeqCst) == other.waits_ended.load(Ordering::SeqCst)
         });
+    }
+
+    /// An owner's wait looks awake for the pool's budget before it sleeps, one that found a face
+    /// looks again at the next wait, and one that found none makes the next waits sleep at once,
+    /// one, then three; a wake ends the wait as a face does but counts as none found. CONTROL: a
+    /// pool with no budget sleeps at once. Turned red by a look made with no budget, by a wait
+    /// bounded at nothing or an owner of no face, by a wake the owner sleeps past, or by looks
+    /// that find nothing and go on at every wait.
+    #[test]
+    fn an_owner_looks_awake_while_its_looks_find_its_faces() {
+        let pool = pool(1);
+        let fake = Fake::new();
+        let set = FakeSet::default();
+        let mut owner = OwnerLoop::new(0);
+        owner.entries.push(Entry {
+            place: 0,
+            session: fake.at(),
+            run: RUN,
+            base: 0,
+            reach: fake.clone() as Arc<dyn PooledSession>,
+            mine: OwnedRun::default(),
+            over: false,
+        });
+        let made = || {
+            (
+                set.looks.load(Ordering::SeqCst),
+                set.sleeps.load(Ordering::SeqCst),
+            )
+        };
+        assert_eq!(pool.wait(&mut owner, &set, 1), 0);
+        assert_eq!(made(), (0, 1), "CONTROL: no budget, no look");
+        pool.set_read_spin(Duration::from_micros(50));
+        *set.awake.lock().unwrap() = vec![Some(2), Some(0), None, Some(1), Some(1)];
+        assert_eq!(pool.wait(&mut owner, &set, 1), 2, "what the look found");
+        assert_eq!(made(), (1, 1), "found awake: no sleep");
+        pool.wait(&mut owner, &set, 0);
+        assert_eq!(made(), (1, 2), "a wait bounded at nothing looks once");
+        assert_eq!(pool.wait(&mut owner, &set, 1), 0, "a wake");
+        assert_eq!(made(), (2, 2), "which ends the wait");
+        pool.wait(&mut owner, &set, 1);
+        assert_eq!(made(), (2, 3), "one look found no face: one wait skips");
+        pool.wait(&mut owner, &set, 1);
+        assert_eq!(
+            made(),
+            (3, 4),
+            "the next looks, and sleeps for finding nothing"
+        );
+        for _ in 0..3 {
+            pool.wait(&mut owner, &set, 1);
+        }
+        assert_eq!(made(), (3, 7), "two in a row: three waits skip");
+        assert_eq!(pool.wait(&mut owner, &set, 1), 1);
+        assert_eq!(pool.wait(&mut owner, &set, 1), 1);
+        assert_eq!(made(), (5, 7), "a face found starts over");
+        owner.entries.clear();
+        pool.wait(&mut owner, &set, 1);
+        assert_eq!(made(), (5, 8), "an owner of no face sleeps");
+    }
+
+    /// The looks that find nothing thin out to one wait in a thousand and twenty-four, whatever
+    /// their number. Turned red by a skip that overflows or grows on past it.
+    #[test]
+    fn looks_that_find_nothing_thin_out_to_one_in_a_thousand() {
+        let mut gate = SpinGate::default();
+        for _ in 0..40 {
+            while !gate.due() {}
+            gate.looked(false);
+        }
+        let skipped = (0..).take_while(|_| !gate.due()).count();
+        assert_eq!(skipped, 1023);
+        gate.looked(true);
+        assert!(gate.due(), "a face found looks at the next wait");
     }
 
     /// The pool is as wide as the CPUs where nothing is named, never fewer than the preset's

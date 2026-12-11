@@ -597,3 +597,42 @@ are of samples, not times.
 R1 to R4 are each read again on the c-engines family before the next. The pico C ABI is held to its
 size and to no allocation after its open: it paces no window (its keep-alives go from the read), and
 since R2 its build carries none (`paced-window` off), so R2 only takes code out of it; R3 and R4 run on its path, and their reports name its pico tests.
+
+## 8. The re-read after R1 to R3 (2026-12-10)
+
+`pico-parity-c-engines`, tree `e43af43c74` (R1, R2 and R3 in it), W / P (P = the tokio engine):
+
+| cell | W / P | verdict |
+|---|---:|---|
+| `fanin_1p_0us_8B` throughput | 0.400 (749 k against 1,872 k messages a second) | LOSS |
+| `fanin_4p_0us_8B` throughput | 0.435 | LOSS |
+| `fanin_4p_1us_8B` throughput | 0.748 | LOSS |
+| subscriber CPU per message, the same three cells | 0.611, 0.420, 0.786 | WIN |
+| `rtt_us` | 1.404 (36.5 against 26) | LOSS |
+
+The subscriber no longer decides: it takes less of a core per message than arm P's in every cell.
+The throughput cells are the publisher's, which puts at 1.34 us a message (10,857 instructions,
+`callgrind` over `z_publisher_put`).
+
+### 8.1 The publisher's put
+
+- **5,540 of its instructions walk the face table** (`face_table::next_held`): a put looks at
+  every place the table has, 1,001 in this preset, for the one or four that hold a face. R4, done
+  as the table's end: the kinds column ends at the last place held, so a walk is as long as the
+  faces taken and not as the table.
+- **The rest is the general publish.** The zenoh-c publisher declares a write filter, as upstream's
+  does, and a filter's put went by the options path, under the session's lock; the tokio engine
+  has a door of its own for it. Done by lifting the filter (`SessionApi::lift_write_filter`): its
+  Interest and its matching status stay, its row holds none of its publisher's writes back, and
+  the put of a publisher with no options is the prepared put of any plain key, which takes a
+  face's send place and nothing of the session.
+
+### 8.2 The round trip
+
+- **Both ends sleep at every turn.** Arm P reads on past a drained socket for up to 50 us
+  (`rx-busy-poll`) and is measured 14 us a round trip faster for it; arm W's owner went to
+  `epoll_wait` at once, so each message paid the wake of an idle processor, twice a round trip.
+  Done in the pool (`OwnerPool::wait`): an owner looks at its set without sleeping for the same
+  budget first, and not at waits whose last looks found nothing.
+- **A `sched_getaffinity` at every turn.** The owner asked the pool's width before the tests that
+  need no call of the host's. Done by asking it last (`OwnerPool::turn_begins`).
