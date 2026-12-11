@@ -24,7 +24,6 @@ use crate::text_out::FixedText;
 use crate::text_out::TextOut;
 
 use crate::reliability::Reliability;
-use sce_forge_runtime::codec::CodecError;
 
 // The `ActionsHandle` GAT below references `SessionLinkActions`, which lives
 // behind the same gate as the action bundle itself (lib.rs: a heap or a slot
@@ -1670,9 +1669,9 @@ pub trait BoxedLinkDriver {
     /// waited for as `wait` says: the answer to the room, and the record where that is
     /// [`LinkRoom::Free`] and the link has one to lend. With no `wait` the room is not asked (the
     /// sender holds it, or asked it already) and the answer is free. The record is the send place's until it is
-    /// passed to exactly one of [`Self::ring_commit`] or [`Self::ring_abort`], and its bytes are
-    /// reached through [`Self::ring_write`] under a hold of the link at each write, so the place
-    /// keeps no address of them past a call (`docs/design/link-tx-ring.md` section 4.2).
+    /// passed to exactly one of [`Self::ring_commit`] or [`Self::ring_abort`], and the place writes
+    /// its bytes where they lie ([`RingRecord::bytes_mut`]; `docs/design/link-tx-ring.md`
+    /// section 4.2).
     ///
     /// The default is [`Self::wait_for_room_lent`] and then [`Self::tx_lend`], a slot lent with
     /// an answer other than `Free` handed back: a driver that lends slots, or forwards them to
@@ -1685,7 +1684,10 @@ pub trait BoxedLinkDriver {
         wait: Option<RoomWait>,
     ) -> (RoomAnswer, Option<RingRecord>) {
         let Some(wait) = wait else {
-            let record = self.tx_lend(want, priority).map(RingRecord::of);
+            let record = self.tx_lend(want, priority).map(|lent| {
+                // SAFETY: this driver lent the slot just now, and it is neither sent nor aborted.
+                unsafe { RingRecord::of(lent) }
+            });
             return (RoomAnswer::at_once(LinkRoom::Free), record);
         };
         let (answer, lent) = self.wait_for_room_lent(reliability, priority, wait);
@@ -1696,35 +1698,12 @@ pub trait BoxedLinkDriver {
             return (answer, None);
         }
         let lent = lent.or_else(|| self.tx_lend(want, priority));
-        (answer, lent.map(RingRecord::of))
+        // SAFETY: this driver lent the slot with its room or just now, and it is neither sent nor
+        // aborted.
+        (answer, lent.map(|lent| unsafe { RingRecord::of(lent) }))
     }
 
-    /// Run `write` on the bytes of `record` from `at` to its end, the link's headroom not among
-    /// them, and answer what it wrote; [`CodecError::BufferOverflow`] where `at` lies past the
-    /// record. The bytes are the record's as the link lent it with its room
-    /// ([`Self::ring_reserve`]).
-    ///
-    /// The default writes the memory the record was lent with.
-    fn ring_write(
-        &self,
-        record: &RingRecord,
-        at: usize,
-        write: &mut dyn FnMut(&mut [u8]) -> Result<usize, CodecError>,
-    ) -> Result<usize, CodecError> {
-        let lent = record.lent;
-        let Some(room) = lent.len.checked_sub(lent.grant.headroom) else {
-            return Err(CodecError::BufferOverflow);
-        };
-        // SAFETY: `record` was lent by this driver with its memory and neither committed nor
-        // aborted since (both take it by value), so the memory is the send place's alone, as a
-        // lent slot's is until it is sent or aborted (`Self::tx_lend`); the headroom lies in it,
-        // and the slice ends with this call.
-        let bytes =
-            unsafe { core::slice::from_raw_parts_mut(lent.base.add(lent.grant.headroom), room) };
-        write(bytes.get_mut(at..).ok_or(CodecError::BufferOverflow)?)
-    }
-
-    /// Hand the link the first `len` bytes written in `record` ([`Self::ring_write`]), the
+    /// Hand the link the first `len` bytes written in `record` ([`RingRecord::bytes_mut`]), the
     /// record the link's from this call on. The outcome is [`Self::tx_slot_send`]'s.
     ///
     /// The default sends the slot the record was lent as, from its headroom.
@@ -1792,10 +1771,11 @@ impl TxLent {
 }
 
 /// The record a link reserved for its session's send place with its room
-/// ([`BoxedLinkDriver::ring_reserve`]): what the place hands back to write in it, commit it or
-/// give it back. It names the slot the link lent the record as; a driver that keeps its one record
-/// itself reads nothing else of it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// ([`BoxedLinkDriver::ring_reserve`]): its bytes, which the place writes where they lie, and
+/// what the place hands back to commit it or give it back. It names the slot the link lent the
+/// record as; a driver that keeps its one record itself reads nothing else of it. Neither copied
+/// nor cloned: the one value is the one writer of the bytes, and the commit or the abort takes it.
+#[derive(Debug, PartialEq, Eq)]
 pub struct RingRecord {
     lent: TxLent,
 }
@@ -1808,7 +1788,14 @@ unsafe impl Send for RingRecord {}
 
 impl RingRecord {
     /// The record `lent` is, as a driver that lends slots reserves it.
-    pub const fn of(lent: TxLent) -> Self {
+    ///
+    /// # Safety
+    ///
+    /// The driver the record goes back to lent `lent` ([`BoxedLinkDriver::tx_lend`] or
+    /// [`BoxedLinkDriver::wait_for_room_lent`]), and the slot has been neither sent nor aborted
+    /// since: its `len` bytes from `base` are then the session's alone until the record is
+    /// committed or given back, as a lent slot's are (`crate::tx_lease::TxLease::lent`).
+    pub const unsafe fn of(lent: TxLent) -> Self {
         Self { lent }
     }
 
@@ -1825,6 +1812,24 @@ impl RingRecord {
     /// The slot the record names on its link.
     pub const fn slot(&self) -> TxSlot {
         self.lent.grant.slot
+    }
+
+    /// The bytes a batch may take in the record, past the link's headroom: [`Self::room`] of them.
+    pub fn bytes_mut(&mut self) -> &mut [u8] {
+        let lent = self.lent;
+        let start = core::cmp::min(lent.grant.headroom, lent.len);
+        // SAFETY: the slot's `len` bytes from `base` are the record's alone until it is committed
+        // or given back, both of which take it by value (`Self::of`), and the borrow of the one
+        // value ends first; `start` and the room past it lie within them.
+        unsafe { core::slice::from_raw_parts_mut(lent.base.add(start), self.room()) }
+    }
+
+    /// The bytes of [`Self::bytes_mut`], read.
+    pub fn bytes(&self) -> &[u8] {
+        let lent = self.lent;
+        let start = core::cmp::min(lent.grant.headroom, lent.len);
+        // SAFETY: as `Self::bytes_mut`.
+        unsafe { core::slice::from_raw_parts(lent.base.add(start), self.room()) }
     }
 
     /// The record held to `room` bytes past the headroom, where it is longer: a batch asked of
@@ -4623,21 +4628,10 @@ mod tests {
 
     const NO_WAIT: RoomWait = RoomWait::Block { wait_us: 0 };
 
-    /// A batch's write of `bytes` at the front of what it is given.
-    fn put(bytes: &'static [u8]) -> impl FnMut(&mut [u8]) -> Result<usize, CodecError> {
-        move |room| {
-            room.get_mut(..bytes.len())
-                .ok_or(CodecError::BufferOverflow)?
-                .copy_from_slice(bytes);
-            Ok(bytes.len())
-        }
-    }
-
-    /// A link with room reserves its record, which a batch writes past the link's headroom from
-    /// where the last write ended, and hands over from that headroom the bytes written. Turned red
-    /// by a `ring_write` that writes the headroom, measures `at` from the slot's first byte, or
-    /// lets a write start past the record, and by a `ring_commit` that sends from the slot's
-    /// first byte.
+    /// A link with room reserves its record, whose bytes lie past the link's headroom, and hands
+    /// over from that headroom the bytes written. Turned red by a record whose bytes take in the
+    /// headroom or run past the slot, and by a `ring_commit` that sends from the slot's first
+    /// byte.
     #[test]
     fn a_ring_record_is_written_past_the_links_headroom_and_handed_over_from_it() {
         let link = OneSlot::new(LinkRoom::Free, false);
@@ -4648,25 +4642,11 @@ mod tests {
             Some(NO_WAIT),
         );
         assert_eq!(answer.room, LinkRoom::Free);
-        let record = record.expect("a link with room lends its record");
+        let mut record = record.expect("a link with room lends its record");
         assert_eq!(record.room(), 14);
-        assert_eq!(link.ring_write(&record, 0, &mut put(&[1, 2, 3])), Ok(3));
-        assert_eq!(link.ring_write(&record, 3, &mut put(&[4])), Ok(1));
-        let mut seen = 0;
-        assert_eq!(
-            link.ring_write(&record, 14, &mut |room: &mut [u8]| {
-                seen = room.len();
-                Ok(0)
-            }),
-            Ok(0),
-            "the record's end, nothing left of it"
-        );
-        assert_eq!(seen, 0);
-        assert_eq!(
-            link.ring_write(&record, 15, &mut put(&[9])),
-            Err(CodecError::BufferOverflow),
-            "past the record"
-        );
+        assert_eq!(record.bytes_mut().len(), 14, "the slot past its headroom");
+        record.bytes_mut()[..4].copy_from_slice(&[1, 2, 3, 4]);
+        assert_eq!(record.bytes()[..4], [1, 2, 3, 4]);
         assert_eq!(link.bytes()[..7], [0, 0, 1, 2, 3, 4, 0]);
         let outcome = link.ring_commit(
             record,
@@ -4727,14 +4707,10 @@ mod tests {
             None,
         );
         assert_eq!(answer.room, LinkRoom::Free);
-        let record = record.expect("lent with no room asked");
-        assert_eq!(record.held_to(20).room(), 14);
-        let held = record.held_to(3);
+        let record = record.expect("lent with no room asked").held_to(20);
+        assert_eq!(record.room(), 14, "a hold past its length keeps it");
+        let mut held = record.held_to(3);
         assert_eq!(held.room(), 3);
-        assert_eq!(
-            link.ring_write(&held, 0, &mut put(&[1, 2, 3, 4])),
-            Err(CodecError::BufferOverflow)
-        );
-        assert_eq!(link.ring_write(&held, 0, &mut put(&[5, 6, 7])), Ok(3));
+        assert_eq!(held.bytes_mut().len(), 3, "written no further than held");
     }
 }

@@ -12658,26 +12658,23 @@ mod ring_lend {
     use core::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
 
-    use sce_forge_runtime::codec::CodecError;
-
     use super::PlainRuntime;
     use crate::link::{
-        BoxedLinkDriver, LinkRoom, LinkSendOutcome, RingRecord, RoomAnswer, RoomWait, TxLent,
-        TxSlot, TxSlotGrant,
+        BoxedLinkDriver, LinkRoom, LinkSendOutcome, RoomAnswer, RoomWait, TxLent, TxSlot,
+        TxSlotGrant,
     };
     use crate::qos::Priority;
     use crate::reliability::Reliability;
-    use crate::send_place::{BatchFor, BatchKind, BatchLend, PlaceOffer, Reserved};
+    use crate::send_place::{BatchBytes, BatchFor, BatchKind, BatchLend, PlaceOffer, Reserved};
     use crate::session_init_params::TxQueueConf;
     use crate::transport_tx::{GroupTx, GroupTxLimits, LinkWire, RingLend};
     use crate::tx_deadline::PushDeadline;
 
     /// A link whose ring is one record of 32 bytes, two of them its headroom, lent with its room
-    /// as `room` answers it, which counts each write through it and keeps each record committed.
+    /// as `room` answers it, which keeps each record committed.
     struct Ring {
         room: Mutex<LinkRoom>,
         memory: Mutex<Vec<u8>>,
-        writes: AtomicUsize,
         aborted: AtomicUsize,
         committed: Mutex<Vec<Vec<u8>>>,
     }
@@ -12687,7 +12684,6 @@ mod ring_lend {
             Arc::new(Self {
                 room: Mutex::new(room),
                 memory: Mutex::new(alloc::vec![0; 32]),
-                writes: AtomicUsize::new(0),
                 aborted: AtomicUsize::new(0),
                 committed: Mutex::new(Vec::new()),
             })
@@ -12732,23 +12728,6 @@ mod ring_lend {
         fn tx_slot_storage(&self, _slot: TxSlot) -> (*mut u8, usize) {
             let mut memory = self.memory.lock().expect("the record");
             (memory.as_mut_ptr(), memory.len())
-        }
-
-        fn ring_write(
-            &self,
-            record: &RingRecord,
-            at: usize,
-            write: &mut dyn FnMut(&mut [u8]) -> Result<usize, CodecError>,
-        ) -> Result<usize, CodecError> {
-            self.writes.fetch_add(1, Ordering::SeqCst);
-            let start = record.lent().grant.headroom;
-            let end = start + record.room();
-            let mut memory = self.memory.lock().expect("the record");
-            let room = memory
-                .get_mut(start..end)
-                .and_then(|room| room.get_mut(at..))
-                .ok_or(CodecError::BufferOverflow)?;
-            write(room)
         }
 
         fn tx_slot_send(
@@ -12798,22 +12777,13 @@ mod ring_lend {
         }
     }
 
-    fn put(bytes: &'static [u8]) -> impl FnMut(&mut [u8]) -> Result<usize, CodecError> {
-        move |room| {
-            room.get_mut(..bytes.len())
-                .ok_or(CodecError::BufferOverflow)?
-                .copy_from_slice(bytes);
-            Ok(bytes.len())
-        }
-    }
-
-    /// A batch reserved with its room is recorded on its link, written through the link from
-    /// where the last write ended and held to what it asked, and committed whole from the link's
-    /// headroom, the record let go on the link. Turned red by a lender that writes the record's
-    /// memory itself (no write counted), lets a write run past what the batch asked, sends from
-    /// the record's first byte, or leaves the record on the link after the commit.
+    /// A batch reserved with its room is recorded on its link, its bytes the record's past the
+    /// link's headroom and held to what it asked, and committed whole from that headroom, the
+    /// record let go on the link. Turned red by a lender whose bytes take in the headroom or run
+    /// past what the batch asked, one that sends from the record's first byte, or one that leaves
+    /// the record on the link after the commit.
     #[test]
-    fn a_batch_is_written_through_its_link_and_committed_from_the_record() {
+    fn a_batch_is_written_in_its_record_and_committed_from_it() {
         let link = Ring::new(LinkRoom::Free);
         let group = group(&link);
         let route = group.route();
@@ -12828,18 +12798,14 @@ mod ring_lend {
             route.own.batch_slots[0].holds(TxSlot(3)),
             "recorded on its link"
         );
+        assert_eq!(lend.bytes().len(), 8, "held to the eight bytes asked");
+        lend.bytes()[..4].copy_from_slice(&[1, 2, 3, 4]);
+        assert_eq!(lend.written(4), [1, 2, 3, 4]);
         assert_eq!(
-            lend.write_from(&wire, 0, usize::MAX, &mut put(&[1, 2, 3])),
-            Ok(3)
+            link.memory.lock().expect("the record")[..6],
+            [0, 0, 1, 2, 3, 4],
+            "past the link's headroom"
         );
-        assert_eq!(lend.write_from(&wire, 3, usize::MAX, &mut put(&[4])), Ok(1));
-        let mut handed = 0;
-        let rest = lend.write_from(&wire, 4, usize::MAX, &mut |room: &mut [u8]| {
-            handed = room.len();
-            Ok(0)
-        });
-        assert_eq!((rest, handed), (Ok(0), 4), "held to the eight bytes asked");
-        assert_eq!(link.writes.load(Ordering::SeqCst), 3);
         assert_eq!(
             lend.offer(&wire, 4, Priority::DEFAULT, true),
             PlaceOffer::Sent

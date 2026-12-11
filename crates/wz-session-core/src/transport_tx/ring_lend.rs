@@ -3,9 +3,8 @@
 
 //! The bytes of one conduit's batch where a link's ring holds one record (`wz_ring_place`): that
 //! record, reserved of the binding's link with the room of the batch's frame
-//! ([`BoxedLinkDriver::ring_reserve`]), written through the link at each write
-//! ([`BoxedLinkDriver::ring_write`]) and handed over where it lies
-//! ([`BoxedLinkDriver::ring_commit`]). The build routes every conduit to its binding's one link,
+//! ([`BoxedLinkDriver::ring_reserve`]), written where it lies ([`RingRecord::bytes_mut`]) and
+//! handed over from there ([`BoxedLinkDriver::ring_commit`]). The build routes every conduit to its binding's one link,
 //! so the record is always that link's. The link records it at the conduit's index, as it records
 //! a lent slot, so a batch held open across the calls of a window finds out whether its link
 //! still holds it, and a link that leaves gives it back ([`RingLend::move_off`]).
@@ -28,6 +27,33 @@ use super::{Handover, LentFrame, TxConduits};
 /// batch's record.
 fn conduit_of<R: SessionRuntime>(priority: Priority) -> usize {
     TxConduits::<R>::conduit_index(priority)
+}
+
+/// The record `driver`'s link reserves for up to `want` bytes of a frame of `reliability` on
+/// `priority`, its room waited for within `room` where that holds a deadline, which the wait
+/// spends: `Ok` with the record, none where the link lends none, and the room the link has
+/// otherwise, with no record kept.
+// Out of line: a batch's claim and a frame sent whole reserve through this one body.
+#[inline(never)]
+fn reserved<D: BoxedLinkDriver + ?Sized>(
+    driver: &D,
+    want: usize,
+    reliability: Reliability,
+    priority: Priority,
+    room: Option<&mut PushDeadline>,
+) -> Result<Option<RingRecord>, LinkRoom> {
+    let wait = room.as_deref().map(PushDeadline::ask);
+    let (answer, record) = driver.ring_reserve(want, reliability, priority, wait);
+    if let Some(deadline) = room {
+        deadline.spend(answer.waited_us);
+    }
+    if answer.room == LinkRoom::Free {
+        return Ok(record);
+    }
+    if let Some(record) = record {
+        driver.ring_abort(record);
+    }
+    Err(answer.room)
 }
 
 /// The batch of one conduit in its link's ring record: the record while a batch is claimed, with
@@ -103,7 +129,7 @@ impl RingLend {
         tx: &super::TransportTx<R>,
     ) -> bool {
         let _ = len;
-        let Some((what, record)) = self.claim else {
+        let Some((what, record)) = self.claim.as_ref() else {
             return true;
         };
         let Some(held) = link.batch_slots.get(conduit_of::<R>(what.priority)) else {
@@ -113,7 +139,9 @@ impl RingLend {
             return true;
         }
         let _ = held.take();
-        self.claim = None;
+        let Some((_, record)) = self.claim.take() else {
+            return true;
+        };
         if let Some(driver) = link.hold() {
             BoxedLinkDriver::ring_abort(&*driver, record);
         }
@@ -130,10 +158,10 @@ impl RingLend {
         fn bump(count: &mut u32) {
             *count = count.wrapping_add(1);
         }
-        let Some((what, _)) = self.claim else {
+        let Some(kind) = self.claim.as_ref().map(|(what, _)| what.kind) else {
             return;
         };
-        match what.kind {
+        match kind {
             BatchKind::Frame => bump(&mut self.frames.slot_frames),
             BatchKind::Batch => {
                 #[cfg(feature = "transport-batching")]
@@ -182,21 +210,16 @@ impl RingLend {
             let _ = route.writer_gone(reliability, what.priority);
             return Reserved::NoRoom(LinkRoom::Gone);
         };
-        let wait = room.as_deref().map(PushDeadline::ask);
-        let (answer, record) =
-            BoxedLinkDriver::ring_reserve(&*driver, want, reliability, what.priority, wait);
-        if let Some(deadline) = room {
-            deadline.spend(answer.waited_us);
-        }
-        if answer.room != LinkRoom::Free {
-            drop(driver);
-            if answer.room == LinkRoom::Gone {
-                let _ = route.writer_gone(reliability, what.priority);
+        let record = match reserved(&*driver, want, reliability, what.priority, room) {
+            Ok(Some(record)) => record,
+            Ok(None) => return unlent(),
+            Err(room) => {
+                drop(driver);
+                if room == LinkRoom::Gone {
+                    let _ = route.writer_gone(reliability, what.priority);
+                }
+                return Reserved::NoRoom(room);
             }
-            return Reserved::NoRoom(answer.room);
-        }
-        let Some(record) = record else {
-            return unlent();
         };
         let want = if what.kind == BatchKind::Frame {
             core::cmp::min(want, record.room())
@@ -265,20 +288,20 @@ impl BatchBytes for RingLend {
         usize::MAX
     }
 
-    /// None: the record's bytes are reached through its link at each write
-    /// ([`BatchLend::write_from`]), so none is held between calls.
+    /// The claimed record's bytes, which its link reserved for the batch until it leaves or is
+    /// let go; none where no batch is claimed.
     fn bytes(&mut self) -> &mut [u8] {
-        &mut []
+        match self.claim.as_mut() {
+            Some((_, record)) => record.bytes_mut(),
+            None => &mut [],
+        }
     }
 
-    /// None, for the same reason; a lend-only build compresses no batch, the one reader of them.
     fn written(&self, len: usize) -> &[u8] {
-        let _ = len;
-        &[]
-    }
-
-    fn holds_len(&self, len: usize) -> bool {
-        self.claim.is_some_and(|(_, record)| record.room() >= len)
+        self.claim
+            .as_ref()
+            .and_then(|(_, record)| record.bytes().get(..len))
+            .unwrap_or_default()
     }
 
     fn began(&mut self) {
@@ -317,29 +340,6 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for RingLend {
         deadline: &mut PushDeadline,
     ) -> Reserved {
         self.lend(wire, want, what, Some(deadline))
-    }
-
-    /// Written through the link that holds the record, from `at` to `end` or the record's end if
-    /// that is sooner. A link that went has no record to write.
-    fn write_from(
-        &mut self,
-        wire: &LinkWire<'r, 'a, R>,
-        at: usize,
-        end: usize,
-        write: &mut dyn FnMut(&mut [u8]) -> Result<usize, CodecError>,
-    ) -> Result<usize, CodecError> {
-        let Some((_, record)) = self.claim.as_ref() else {
-            return Err(CodecError::BufferOverflow);
-        };
-        let Some(driver) = wire.route.own.hold() else {
-            return Err(CodecError::BufferOverflow);
-        };
-        let span = core::cmp::min(end, record.room())
-            .checked_sub(at)
-            .ok_or(CodecError::BufferOverflow)?;
-        BoxedLinkDriver::ring_write(&*driver, record, at, &mut |room| {
-            write(room.get_mut(..span).ok_or(CodecError::BufferOverflow)?)
-        })
     }
 
     /// The record committed to the link that holds it, through the emit seam every frame leaves
@@ -405,7 +405,7 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for RingLend {
     /// The record is still the claim's where the link records it for the conduit; a link that
     /// went gave it back as it went, and the batch in it is lost.
     fn holds_claim(&mut self, wire: &LinkWire<'r, 'a, R>) -> bool {
-        let Some((what, record)) = self.claim else {
+        let Some((what, record)) = self.claim.as_ref() else {
             return true;
         };
         let held = wire
@@ -442,26 +442,19 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for RingLend {
             let _ = route.writer_gone(reliability, priority);
             return WholeFrame::NoRoom(LinkRoom::Gone);
         };
-        let (answer, record) = BoxedLinkDriver::ring_reserve(
-            &*driver,
-            want,
-            reliability,
-            priority,
-            Some(deadline.ask()),
-        );
-        deadline.spend(answer.waited_us);
-        if answer.room != LinkRoom::Free {
-            drop(driver);
-            if answer.room == LinkRoom::Gone {
-                let _ = route.writer_gone(reliability, priority);
+        let record = match reserved(&*driver, want, reliability, priority, Some(deadline)) {
+            Ok(Some(record)) => record,
+            Ok(None) => return WholeFrame::Claim { room_asked: true },
+            Err(room) => {
+                drop(driver);
+                if room == LinkRoom::Gone {
+                    let _ = route.writer_gone(reliability, priority);
+                }
+                return WholeFrame::NoRoom(room);
             }
-            return WholeFrame::NoRoom(answer.room);
-        }
-        let Some(record) = record else {
-            return WholeFrame::Claim { room_asked: true };
         };
-        let record = record.held_to(want);
-        let len = match BoxedLinkDriver::ring_write(&*driver, &record, 0, frame) {
+        let mut record = record.held_to(want);
+        let len = match frame(record.bytes_mut()) {
             Ok(len) => len,
             Err(error) => {
                 BoxedLinkDriver::ring_abort(&*driver, record);
