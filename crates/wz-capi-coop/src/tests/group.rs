@@ -6772,7 +6772,7 @@ mod member_interest {
 
     /// An answer the group's socket refuses part of, under the policy that keeps a datagram the
     /// socket refused (`multicast-send-hold`, on): what a member is answered is owed, never
-    /// queued, and written again whole by a later walk, its `DeclareFinal` last; a Final a query
+    /// queued, and gone on with by a later walk from where it stopped, its `DeclareFinal` last; a Final a query
     /// owes stays in its query's row. Member 1's stack refuses datagrams as its [`Gate`] says.
     #[cfg(feature = "multicast-send-hold")]
     mod owed {
@@ -6899,13 +6899,14 @@ mod member_interest {
 
         /// A member's Interest whose second declaration the socket refuses is owed, with no Final
         /// sent; once the socket takes datagrams again, the refused declaration leaves from where
-        /// the group kept it, and the next walk writes the whole answer again with its one Final
-        /// last. Nothing of it is counted as dropped. CONTROL: the first declaration left before
-        /// the socket filled. Turned red by an answer that sends its Final past the refusal (the
-        /// stop in `MemberAnswer::reply`), by an owed answer no walk writes again
-        /// (`GroupNotes::answer_owed`), or by a refusal counted as a drop.
+        /// the group kept it, and the next walk goes on with the answer from where it stopped, as
+        /// a link's does: no declaration told twice, its one Final last. Nothing of it is counted
+        /// as dropped. CONTROL: the first declaration left before the socket filled. Turned red by
+        /// an answer that sends its Final past the refusal (`MemberAnswer::stopped`), by an owed
+        /// answer no walk goes on with (`GroupNotes::answer_owed`), by one written again from its
+        /// first row, or by a refusal counted as a drop.
         #[test]
-        fn an_answer_the_socket_refuses_part_of_is_owed_and_written_whole_with_one_final() {
+        fn an_answer_the_socket_refuses_part_of_is_owed_and_goes_on_with_one_final() {
             const INTEREST: u64 = 11;
             let network = Arc::new(Network::default());
             let gate = Arc::new(Gate {
@@ -6937,14 +6938,8 @@ mod member_interest {
             read_on(&session);
             assert_eq!(
                 declarations(&said(&network, since, Some(INTEREST))),
-                [
-                    Said::Subscriber,
-                    Said::Subscriber,
-                    Said::Subscriber,
-                    Said::Subscriber,
-                    Said::Final
-                ],
-                "the refused declaration as the socket took it, then the whole answer, one Final"
+                [Said::Subscriber, Said::Subscriber, Said::Final],
+                "the refused declaration as the socket took it, then the rest, one Final"
             );
             assert_eq!(
                 session.group_drops(),
@@ -6954,12 +6949,13 @@ mod member_interest {
             SessionDrive::close(&*session);
         }
 
-        /// A second member's Interest that comes while the first's answer is owed writes the owed
-        /// answer first; still refused, the second is answered with nothing, no declaration and no
-        /// Final, and counted as one dropped reply, so a group row owes one answer at most. The
-        /// first is answered whole once the socket takes datagrams again. Turned red by a second
-        /// answer written past the owed one, by one kept beside it, or by a drop left uncounted
-        /// (`GroupNotes::answer_member`).
+        /// A second member's Interest that comes while the first's answer is owed goes on with the
+        /// owed answer first; still refused, the second is answered with nothing, no declaration
+        /// and no Final, and counted as one dropped reply, so a group row owes one answer at most.
+        /// The first goes on from where it stopped once the socket takes datagrams again, each
+        /// declaration told once. Turned red by a second answer written past the owed one, by one
+        /// kept beside it, by a drop left uncounted (`GroupNotes::answer_member`), or by an owed
+        /// answer written again from its first row.
         #[test]
         fn an_interest_that_comes_while_an_answer_is_owed_is_dropped_and_counted() {
             const FIRST: u64 = 12;
@@ -7001,14 +6997,8 @@ mod member_interest {
             read_on(&session);
             assert_eq!(
                 declarations(&said(&network, since, Some(FIRST))),
-                [
-                    Said::Subscriber,
-                    Said::Subscriber,
-                    Said::Subscriber,
-                    Said::Subscriber,
-                    Said::Final
-                ],
-                "the first answered whole once the socket took datagrams"
+                [Said::Subscriber, Said::Subscriber, Said::Final],
+                "the first went on from where it stopped once the socket took datagrams"
             );
             assert_eq!(
                 declarations(&said(&network, since, Some(SECOND))),
