@@ -12436,6 +12436,26 @@
       "carry_forward_bullets": [
         "presetpolicy follows with its own size reading; the put lane steps 1a onward are measured on pc5 each."
       ]
+    },
+    "Round 5423": {
+      "decision_summary": "Layer FM is planned by the units its judge plans, so a consumer can run one formal unit for a commit, and the planner finds a machine function in the files the dispatch shell sources.",
+      "changes_bullets": [
+        "feat(fm): Plan Layer FM by the units its judge plans.",
+        "fix(fm): List a unit's product by the planner's own git.",
+        "fix(fm): Leave Layer FM unjudged where its product cannot be had.",
+        "fix(fm): Read a bx with no product flag as no product to be had.",
+        "fix(fm): Read any failed product call as no product to be had.",
+        "fix(verify): Find the host triple where the dispatch shell defines it."
+      ],
+      "verification_bullets": [
+        "verify-once --plan makes its plan (49 shapes, no preflight refusal); preflight_shapes selftest 86, formal_units 56, lane_digest 463, lane_decl 73, runci_plan 84; wz-plan tests 60 and clippy"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The package moves core-fm from the nightly result to unit runs and retires core-apalache."
+      ]
     }
   },
   "inventory_entries": {
