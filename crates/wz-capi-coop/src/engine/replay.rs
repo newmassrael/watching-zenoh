@@ -46,7 +46,9 @@
 //! sends it whether or not it answers its peers' Interests (`interest-answer`), as zenoh-pico's
 //! peer ends its push to a new peer with it (`vendor/zenoh-pico/src/session/interest.c` @
 //! `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`): a build that does neither,
-//! a client that only dials, owes no face the Final, whatever its config says.
+//! a client that only dials, owes no face the Final, whatever its config says. Under zenoh-pico's
+//! dialect the session's first transport, to which zenoh-pico pushes nothing, is owed none
+//! (`WireDialect::ends_a_push_with_the_initial_final`).
 
 use wz_capi_port::EngineCallbacks;
 
@@ -642,10 +644,9 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// (`SessionLinkActions::meets_remote_as_peer_hat`, read off the link as it came up): owe
     /// its peer the `DeclareFinal` of the initial interest once the replay has told it
     /// everything when the session's config ends a push so and the two meet as the peer hat's
-    /// two north-bound peers, over a link it dialled or one it took, under every dialect: zenoh's
-    /// peer waits for it before its open returns (`zenoh/src/net/routing/hat/peer/mod.rs` @
-    /// `let wait_declares =`). A client, a router and a remote whose role never arrived are owed
-    /// none.
+    /// two north-bound peers. A client, a router and a remote whose role never arrived are owed
+    /// none, and the session's first transport is owed none where its dialect pushes nothing to it
+    /// (`WireDialect::ends_a_push_with_the_initial_final`).
     #[cfg(wz_initial_final)]
     fn owe_link_initial_final(&mut self, at: usize, peer_hat: Option<bool>);
 
@@ -989,7 +990,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(wz_initial_final)]
     fn owe_link_initial_final(&mut self, at: usize, peer_hat: Option<bool>) {
-        let owed = self.engine.config.initial_interest && peer_hat == Some(true);
+        // The dial role's place is 0, and its link is the session's first transport where the
+        // session lists no endpoint to listen on, as zenoh-pico opens a listener it is given first.
+        let first_transport = at == 0 && self.engine.transport.endpoints.listens() == 0;
+        let owed = self.engine.config.initial_interest
+            && peer_hat == Some(true)
+            && self
+                .engine
+                .config
+                .wire_dialect
+                .ends_a_push_with_the_initial_final(first_transport);
         if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
             face.up.replay.owe_initial_final(owed);
         }

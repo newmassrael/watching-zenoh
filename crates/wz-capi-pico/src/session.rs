@@ -3050,10 +3050,9 @@ pub(crate) struct OpenRequest {
 /// as a peer, accepted or opened, with that Final
 /// (`vendor/zenoh-pico/src/session/interest.c` @
 /// `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`), and sends none in client
-/// mode, which the rule the flag turns on does not either. Its first transport, to which
-/// zenoh-pico pushes nothing, is told the Final too, as a zenoh peer is: zenoh's reader waits for
-/// it before its open returns, and zenoh-pico's finds no interest 0 and takes it as nothing
-/// (`vendor/zenoh-pico/src/session/interest.c` @ `if (intr == NULL) {`).
+/// mode, which the rule the flag turns on does not either. Its first transport, to which it
+/// pushes nothing, is told none by the session's wire dialect
+/// (`WireDialect::ends_a_push_with_the_initial_final`).
 const ENDS_PEER_PUSH_WITH_INITIAL_FINAL: bool = true;
 
 /// `links` whose opens wait on the clock of the session they are for: its time base's, for a
@@ -5054,7 +5053,7 @@ unsafe fn open_on_coop(
                 // the first machine and this open takes.
                 process_rows: purpose.process_rows(),
                 // A peer this session meets as a peer is told the Final of the initial interest
-                // after its replay (see the flag).
+                // after its replay, but over its first transport (see the flag).
                 initial_interest: ENDS_PEER_PUSH_WITH_INITIAL_FINAL,
                 // The pico ABI reads which reply keys a query accepts as zenoh-pico does: only a
                 // bare `_anyke`, and each token of a liveliness get judged against its key.

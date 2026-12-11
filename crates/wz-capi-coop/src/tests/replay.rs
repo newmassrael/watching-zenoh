@@ -828,8 +828,8 @@ fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
 
 /// A peer that dials a peer tells the link the Final of the initial interest as its dialect
 /// pushes to that link: zenoh's peer to every link, zenoh-pico's peer to every link but its first
-/// transport, the dial role's link while no port of the session listens, which zenoh-pico opens
-/// with no push (`vendor/zenoh-pico/src/transport/manager.c` @
+/// transport, the dial role's link where the session lists no endpoint to listen on, which
+/// zenoh-pico opens with no push (`vendor/zenoh-pico/src/transport/manager.c` @
 /// `ret = _z_transport_peer_unicast_add(&zt->_transport._unicast, &tp_param, *_z_link_get_socket(zl),`).
 /// A link it dials beside a port it listens on is a peer zenoh-pico adds beside its listener,
 /// and is pushed to and told the Final (`vendor/zenoh-pico/src/transport/manager.c` @
