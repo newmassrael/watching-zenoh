@@ -250,6 +250,37 @@ mod tests {
     use super::{LaneEpoch, LaneTold, Watched};
     use crate::session_tables::{RowsPublished, Unpublished};
 
+    /// A thread that holds nothing reads the word while another holds the tables that tell through
+    /// it mutably and moves it, as a put reads it beside the session's lock: the word lies apart
+    /// from the tables, so the read borrows nothing the writer holds. Read by the interpreter too
+    /// (`scripts/lib/verify_plan.py`, the unit `lane-word`). Turned red there by a word kept
+    /// inside what the writer holds mutably.
+    #[test]
+    fn the_word_is_read_apart_while_the_tables_that_move_it_are_held() {
+        struct Tables {
+            told: LaneTold<Unpublished>,
+        }
+        let epoch = LaneEpoch::new();
+        let at = epoch.now();
+        // SAFETY: the word outlives the tables, both on this frame.
+        let held = std::sync::Mutex::new(Tables {
+            told: unsafe { epoch.told(Unpublished) },
+        });
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| (0..16).filter(|_| epoch.stands(at)).count());
+            {
+                let mut tables = held.lock().expect("no other holder");
+                for _ in 0..4 {
+                    RowsPublished::<u8>::gated(&mut tables.told, true);
+                }
+            }
+            reader.join().expect("the reader ends");
+        });
+        assert!(!epoch.stands(at), "the writes moved the word");
+        let tables = held.into_inner().expect("no other holder");
+        assert!(epoch.stands(tables.told.now()));
+    }
+
     #[test]
     fn a_handle_told_no_word_keeps_no_lane_that_stands() {
         let none = LaneTold::<Unpublished>::default();
