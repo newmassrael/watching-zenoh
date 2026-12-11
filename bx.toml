@@ -431,8 +431,15 @@ verify = "bash scripts/run-ci.sh"
 # instructions of `ap-fanout-callgrind` do not, so none of them takes that machine from a measurement. To
 # tolerate is to be let in and not to ask for it: the run still goes to any machine, and `--host <alias>`
 # chooses the measurement machine. A measurement run through ad hoc words says it with `BX_TOLERATE=measure`.
+#
+# WHAT A MEASUREMENT LEAVES comes back with it (`artifacts`, bx RFC 0008 4.7): each mode of pico-compare.sh copies
+# its run's directory, its tables and callgrind files too, to target/pico-compare/last/<mode>/<host>/ as it ends
+# (`bench_keep_last`), the one place a command can name before its run, and the command names it. The run directory
+# on the machine that ran it is the slot's, which the next run takes; scripts/lib/perf_landings.py keeps what came
+# back by tree.
 [commands.pico-perf]
 run = "bash scripts/pico-compare.sh perf 3 8,64,1024"
+artifacts = ["target/pico-compare/last/perf"]
 alone = true
 tolerates = ["measure"]
 capabilities = ["quiet-measurement"]
@@ -444,6 +451,7 @@ alone_starve_cycles = 4
 
 [commands.pico-perf-tcp]
 run = "PICO_CMP_PERF_TRANSPORTS=tcp bash scripts/pico-compare.sh perf 3 8,64,1024"
+artifacts = ["target/pico-compare/last/perf"]
 alone = true
 tolerates = ["measure"]
 capabilities = ["quiet-measurement"]
@@ -455,6 +463,7 @@ alone_starve_cycles = 4
 
 [commands.pico-subprofile]
 run = "bash scripts/pico-compare.sh subprofile 8 12000 10000"
+artifacts = ["target/pico-compare/last/subprofile"]
 alone = true
 tolerates = ["measure"]
 capabilities = ["quiet-measurement"]
@@ -469,6 +478,7 @@ alone_starve_cycles = 4
 # engine loses (deploy/engine_swap_perf.json) is read by the functions each engine spends a message in.
 [commands.subprofile-c-engines]
 run = "bash scripts/pico-compare.sh subprofile-c-engines 8 12000 10000"
+artifacts = ["target/pico-compare/last/subprofile"]
 alone = true
 tolerates = ["measure"]
 capabilities = ["quiet-measurement"]
@@ -487,6 +497,7 @@ alone_starve_cycles = 4
 # measurement shares the machine, and the parity run of 2026-11-25 lost most of its timed workloads that way.
 [commands.pico-opprofile]
 run = "bash scripts/pico-compare.sh opprofile"
+artifacts = ["target/pico-compare/last/opprofile"]
 alone = true
 tolerates = ["measure"]
 capabilities = ["quiet-measurement"]
@@ -510,7 +521,7 @@ alone_starve_cycles = 4
 [commands.pico-opcount]
 run = "bash scripts/pico-compare.sh opcount"
 needs = ["valgrind", "callgrind_annotate", "cmake", "cc"]
-artifacts = ["target/pico-compare/opcount-last"]
+artifacts = ["target/pico-compare/opcount-last", "target/pico-compare/last/opprofile"]
 
 [commands.pico-parity-pico]
 run = "bash scripts/pico-compare.sh parity pico 24"
@@ -654,6 +665,7 @@ alone_starve_cycles = 4
 # lets the build's linker run beside the cache without waiting.
 [commands.fanin-engines]
 run = "bash scripts/pico-compare.sh fanin 24 3 4000000 20 10 block WW,CC"
+artifacts = ["target/pico-compare/last/fanin"]
 memory = { floor_mb = 6144, want_mb = 8192 }
 alone = true
 tolerates = ["measure"]

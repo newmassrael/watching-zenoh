@@ -388,7 +388,8 @@ python3 -I scripts/host-bench/opcount_agree.py target/pico-compare/opcount-last/
 ```
 
 Each run leaves its record, `per-op.tsv` and report under `target/pico-compare/opcount-last/<host>/`, which bx
-brings back (`artifacts`), each machine's beside the others'. `opcount_agree.py` refuses two runs whose settings
+brings back (`artifacts`), each machine's beside the others'. The whole run directory, its callgrind files and tables, comes back
+too, under `target/pico-compare/last/opprofile/<host>/` (section 7). `opcount_agree.py` refuses two runs whose settings
 differ (tree, operations, counts, transport, threads, the get's link; exit 2), prints the instrument of each with
 what differs, every cell side by side and W over P in each run, and exits 0 when every cell agrees, 1 when one
 does not or only one run has it. Two figures agree within 0.1% of the larger or 0.5 Ir, whichever is more. The
@@ -807,3 +808,43 @@ A full run is 3 repetitions of tcp, udp and multicast, both batchings, both work
 of which the 36 of arm P on udp are not applicable, about 180 measured, at some 8 s a round-trip cell and 14 s a
 throughput cell, so about 35 minutes with the build, more when cells are disturbed. Filling the table is as in
 section 5, with `deploy/pico_perf_ceiling_windows.json` in place of the Linux table.
+
+## 7. Every landing, read after it landed
+
+The matrix, the counts and the other measurements of this page say where one tree stands. Which landing moved
+a figure is read after the landings, as the size of main's images is: `scripts/lib/perf_landings.py` reads main's
+newest landing against the last reading, board by board, and writes what a landing made worse under its name in
+`deploy/perf_landings.json`. It holds no landing and refuses none.
+
+**A board** is one measurement (`BOARDS` in the module; `perf_landings.py --boards` lists them): its bx command,
+what its run leaves, and the files that are its instrument. `pico-ir` reads the counts of section 3.1, arm W's
+instructions per operation and role, with arm P's apart; `pico-linux` the reading line of the gate of section 5.
+The Windows widths are boards too, named with what bx cannot yet do for them (their `gap`), and are not read
+until it can.
+
+**What is worse.** A count is worse past the tolerance of section 3.1, and only counts of one instrument (the
+tools `record.txt` names) are compared. A cost ratio is worse only when its interval lies wholly above the
+earlier reading's: the reference of the same run is the control, and intervals that meet are no difference,
+never a run again. A repetition wz lost is worse than any figure. Where the newest landing is worse, the
+landings between are halved until each worsening is one landing's; one that no half can be given to is written
+with `since`, unnamed. A landing that changes a board's instrument begins it anew.
+
+**What is owed** is a stack over the best a figure was read at: a worse landing puts the part both readings prove
+on it, a reading proven better takes off the top, whichever landing it is, and a row a person accepted keeps its
+part out with the reason.
+
+**What a run leaves** comes back with it: each mode of `pico-compare.sh` copies its run directory to
+`target/pico-compare/last/<mode>/<host>/` as it ends, the commands of `bx.toml` name that place as their
+`artifacts` (bx RFC 0008, 4.7), and every reading is kept with its log and those files under
+`$WZ_PERF_RECEIPTS/<tree>/<board>.files/` on the machine that asked, so a function's instructions are read there
+after the build machine's slot is gone. A run made by hand is kept the same way:
+
+```sh
+bx --command pico-opcount            # prints its full log's path
+python3 scripts/lib/perf_landings.py --keep pico-ir <commit> <full log>
+```
+
+**Running it.** `perf_landings.py` says what it would write; `--write` writes the register for a session to commit;
+`--land` lands it as an item. A commit is measured in a worktree of
+its own (`bx-wt new perf-base`, or `$WZ_PERF_BASE_WT`), and the sampled boards on `$WZ_PERF_HOST` with
+`$BX_HOST_REASON`.
