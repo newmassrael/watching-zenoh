@@ -12,6 +12,18 @@ it runs on, held to what the target profile can build.
     wz_node.py --emit ID                print the generated `declared.rs` of the node ID
     wz_node.py --env ID                 print `WZ_LIMIT_<NAME>=<value>` for the budgets the node states
                                         and `WZ_POLICY_<NAME>=<value>` for the policies it states
+    wz_node.py --emit-c ID|FILE --library PATH
+                                        print the C header of the node's session on the C ABI
+                                        (docs/design/node-c-header.md): its config, what it
+                                        declares asserted against the build's ZEXT_LIMIT_*, the
+                                        memory the library's plan of it asks (zext_config_get_plan
+                                        of the library, loaded on this host) with static storage
+                                        for it, and its closed key set; a library this host cannot
+                                        load and a plan with a violation are refused
+    wz_node.py --emit-c ID|FILE --record PATH
+                                        the same from the plan record (.wz_plan_record) of a library
+                                        archive or a linked ELF image built for another target,
+                                        which nothing runs
     wz_node.py --validate FILE          validate a declaration that is not in the registry (`<id>.toml`)
     wz_node.py --vocabulary TARGET      print, as JSON, what the target builds: the declaration schema,
                                         each word's keys and bounds, the budgets and the policies
@@ -134,11 +146,13 @@ from documents; the heap runtime is not a target here.
 from __future__ import annotations
 
 import base64
+import ctypes
 import hashlib
 import ipaddress
 import json
 import pathlib
 import re
+import struct
 import sys
 import tempfile
 
@@ -1948,6 +1962,557 @@ def write(decl: dict, directory: pathlib.Path = NODES) -> int:
 
 
 # ---------------------------------------------------------------------------
+# The C header of a node (--emit-c)
+# ---------------------------------------------------------------------------
+
+# The keys of a pico config the endpoints are inserted under (zp_config_insert),
+# crates/wz-capi-pico/src/config.rs: Z_CONFIG_MODE_KEY and the two after it.
+C_MODE_KEY, C_CONNECT_KEY, C_LISTEN_KEY = 0x40, 0x41, 0x42
+
+# The entities a C session declares, by the kind a declaration names them with: the word of the
+# header's count and the limit of the session each is a row of.
+C_ENTITY_LIMITS = {
+    "publisher": ("PUBLISHERS", "MAX_PUBLISHERS"),
+    "subscriber": ("SUBSCRIBERS", "MAX_SUBSCRIPTIONS"),
+    "queryable": ("QUERYABLES", "MAX_QUERYABLES"),
+    "querier": ("QUERIERS", "MAX_QUERIERS"),
+    "liveliness-token": ("TOKENS", "MAX_LOCAL_TOKENS"),
+}
+
+# What a C session's config has no row for, by the word a declaration states it with. Each is
+# refused and never dropped: a header that left one out would be a node that lost it.
+C_REFUSED_ROLES = {
+    "peer": "a C session's config dials a locator and holds no node by its zid",
+    "commander": "a C session binds no lifecycle verb in band",
+}
+C_REFUSED_CONTROL = ("[node] control: a C program's standard input and output are its own, not a "
+                     "channel of its session")
+C_REFUSED_IDENTITY = ("identity: a C session is handed its key and certificate by the program, not "
+                      "by files its config names")
+C_REFUSED_ALLOW = "allow: a C session's closed key set carries no allowance of a peer"
+C_REFUSED_TTL = "endpoint multicast: the group locator of a C session's config states no ttl"
+C_REFUSED_ONE_LISTEN = ("endpoint: a C session's config carries one listen locator, and the node "
+                        "listens on a port and joins a group")
+
+# zext_config_plan_t of zext/memory.h: the violations it holds the words of, the bytes of a limit's
+# id, and the alignment the pools' memory is handed on (zext_object_pool_place).
+PLAN_VIOLATIONS = 10
+PLAN_LIMIT_BYTES = 48
+POOL_ALIGN = 16
+
+# The record a library states its build's plan in (crates/wz-capi-pico/src/config_plan/record.rs):
+# eight bytes of magic, then rows of eight words of eight bytes in the target's byte order, its head
+# and its entries.
+PLAN_RECORD_SECTION = ".wz_plan_record"
+PLAN_RECORD_MAGIC = b"WZPLAN\0\0"
+PLAN_RECORD_VERSION = 1
+PLAN_RECORD_ENTRIES = 24
+PLAN_RECORD_STACK_HOST = 0
+PLAN_RECORD_HEAD_WORDS = ("version", "pointer", "pool_bytes", "pool_align", "sessions", "entries", "_6", "_7")
+PLAN_RECORD_ENTRY_WORDS = ("stack", "dials", "listens", "udp_listens", "groups", "bytes", "align", "region_bytes")
+PLAN_RECORD_ROW = len(PLAN_RECORD_ENTRY_WORDS)
+
+
+class _PlanViolation(ctypes.Structure):
+    """zext_limit_violation_t of zext/memory.h."""
+    _fields_ = [("limit", ctypes.c_char * PLAN_LIMIT_BYTES), ("stated", ctypes.c_size_t),
+                ("bound", ctypes.c_size_t)]
+
+
+class _Plan(ctypes.Structure):
+    """zext_config_plan_t of zext/memory.h."""
+    _fields_ = [("struct_size", ctypes.c_size_t), ("session_bytes", ctypes.c_size_t),
+                ("session_align", ctypes.c_size_t), ("region_bytes", ctypes.c_size_t),
+                ("region_align", ctypes.c_size_t), ("object_pool_bytes", ctypes.c_size_t),
+                ("violations", ctypes.c_size_t), ("violation", _PlanViolation * PLAN_VIOLATIONS)]
+
+
+def c_document_limit(lim: dict) -> bool:
+    """Whether a session's document may state `lim`: a limit of the session that no storage profile
+    leaves to the build alone. Any other limit a node states is the build's to hold, which the
+    header asserts at compile time instead."""
+    return (wz_config.limit_scopes(lim)[0] == "session"
+            and not {lim["binding_heap"], lim["binding_fixed"]} & {"build", "none"})
+
+
+def c_session(data: dict, decl: dict) -> dict:
+    """What the C ABI's session of a node is, from its validated declaration: the mode and the
+    endpoints its config is given (zp_config_insert), the limits and policies its document states
+    (zext_config_apply_document), what it declares with the limit each is held to, and its closed key
+    set. Raises ValueError naming every word a C session's config has no row for."""
+    endpoints = [ep for ep in data.get("endpoint", []) if isinstance(ep, dict)]
+    problems = [f"endpoint {ep['role']}: {C_REFUSED_ROLES[ep['role']]}"
+                for ep in endpoints if ep.get("role") in C_REFUSED_ROLES]
+    dials = [ep for ep in endpoints if ep.get("role") == "dial"]
+    listens = [ep for ep in endpoints if ep.get("role") == "listen"]
+    groups = [ep for ep in endpoints if ep.get("role") == "multicast"]
+    if any("ttl" in ep for ep in groups):
+        problems.append(C_REFUSED_TTL)
+    if listens and groups:
+        problems.append(C_REFUSED_ONE_LISTEN)
+    if "control" in data.get("node", {}):
+        problems.append(C_REFUSED_CONTROL)
+    if "identity" in data:
+        problems.append(C_REFUSED_IDENTITY)
+    if data.get("allow"):
+        problems.append(C_REFUSED_ALLOW)
+    by_id = {lim["id"]: lim for lim in decl["limits"]}
+    stated = dict(data.get("limits", {}))
+    rows = key_set_entities(data)
+    counts = []
+    for kind, (word, limit) in C_ENTITY_LIMITS.items():
+        counts.append((word, sum(1 for row in rows if row["kind"] == kind), limit))
+    counts.append(("PENDING_QUERIES", pending_need(data.get("entity", [])), "MAX_PENDING_QUERIES"))
+    counts.append(("DIALS", len(dials), "MAX_STATIC_CONNECT"))
+    counts.append(("ACCEPTS", sum(ep.get("accepts", 0) for ep in listens), "MAX_FACES"))
+    counts.append(("GROUP_MEMBERS", sum(ep.get("members", 0) for ep in groups), "MAX_GROUP_MEMBERS"))
+    for word, count, limit in counts:
+        if limit in stated and count > stated[limit]:
+            problems.append(f"limits: the node states {limit} {stated[limit]} and declares {count} "
+                            f"{word.lower().replace('_', ' ')}")
+    if problems:
+        raise ValueError("; ".join(problems))
+    listen = (listens or groups or [None])[0]
+    policies = data.get("policy", {})
+    return {
+        "mode": "peer" if listen is not None else "client",
+        "connect": [ep["locator"] for ep in dials],
+        "listen": listen["locator"] if listen is not None else None,
+        "limits": {k: v for k, v in stated.items() if c_document_limit(by_id[k])},
+        "policies": {pol["id"]: policies[pol["id"]] for pol in decl["policies"] if pol["id"] in policies},
+        "counts": counts,
+        "stated": sorted(stated.items()),
+        "shape": (len(dials), len(listens),
+                  sum(1 for ep in listens if ep["locator"].startswith("udp/")), len(groups)),
+        "key_set": wz_key_set.build(rows) if states_closed_key_set(data) else None,
+    }
+
+
+def c_document(session: dict) -> str | None:
+    """The zenoh JSON5 document of a C session (only its zext member is read), or None when the
+    node states no limit and no policy a document carries, so the program needs no reader of one."""
+    if not session["limits"] and not session["policies"]:
+        return None
+    zext: dict = {"version": 1}
+    if session["policies"]:
+        zext["policies"] = session["policies"]
+    if session["limits"]:
+        zext["limits"] = session["limits"]
+    return json.dumps({"zext": zext}, separators=(", ", ": "))
+
+
+def plan_of_struct(plan: _Plan) -> dict:
+    """A zext_config_plan_t as the header reads it: the violations it wrote and how many there are,
+    the session's block with the region that holds it, and the pools."""
+    written = plan.violation[:min(plan.violations, PLAN_VIOLATIONS)]
+    return {
+        "violations": [(v.limit.decode("utf-8", "replace"), v.stated, v.bound) for v in written],
+        "violation_count": plan.violations,
+        "session": {"bytes": plan.session_bytes, "region_bytes": plan.region_bytes,
+                    "align": plan.region_align if plan.region_bytes else plan.session_align},
+        "pools": {"bytes": plan.object_pool_bytes, "align": POOL_ALIGN},
+    }
+
+
+def held_plan(plan: dict) -> dict:
+    """`plan` when it has no violation; a node the library would refuse gets no header."""
+    if plan["violation_count"]:
+        found = ", ".join(f"{limit} stated {stated} past {bound}" for limit, stated, bound in plan["violations"])
+        rest = plan["violation_count"] - len(plan["violations"])
+        raise ValueError(f"the library's plan of the node finds {plan['violation_count']} "
+                         f"violation(s): {found}" + (f" and {rest} more" if rest > 0 else ""))
+    return plan
+
+
+# The frozen ABI baselines of the pico C ABI (scripts/lib/capi_abi_baseline_gate.py), one for
+# each preset and target: the layout of every type the shipped headers declare.
+ABI_BASELINES = ROOT / "docs" / "abi" / "capi-pico"
+OWNED_CONFIG_TYPES = ("struct <z_owned_config_t>", "struct z_owned_config_t")
+# The targets of the baselines by a library's header: the machine of a little-endian 64-bit ELF
+# (Linux) and of a PE (Windows).
+ELF_TARGETS = {62: "x86_64-linux-gnu", 183: "aarch64-linux-gnu"}
+PE_TARGETS = {0x8664: "x86_64-windows", 0x14C: "x86-windows"}
+
+
+def library_target(blob: bytes) -> str:
+    """The target a shared library was built for, as the ABI baselines name it, read from its
+    header. A library of any other is refused: no baseline states its layout."""
+    if blob[:4] == b"\x7fELF" and len(blob) >= 0x14 and blob[5] in (1, 2):
+        (machine,) = struct.unpack_from("<H" if blob[5] == 1 else ">H", blob, 0x12)
+        if blob[4] == 2 and blob[5] == 1 and machine in ELF_TARGETS:
+            return ELF_TARGETS[machine]
+        raise ValueError(f"an ELF library of machine {machine}, class {blob[4]} and byte order "
+                         f"{blob[5]}, whose layout no ABI baseline states")
+    if blob[:2] == b"MZ" and len(blob) >= 0x40:
+        (at,) = struct.unpack_from("<I", blob, 0x3C)
+        if blob[at:at + 4] == b"PE\0\0" and len(blob) >= at + 6:
+            (machine,) = struct.unpack_from("<H", blob, at + 4)
+            if machine in PE_TARGETS:
+                return PE_TARGETS[machine]
+            raise ValueError(f"a PE library of machine 0x{machine:x}, whose layout no ABI baseline states")
+    raise ValueError("a library that is neither an ELF nor a PE file, whose layout no ABI baseline states")
+
+
+def owned_config_bytes(target: str, baselines: pathlib.Path = ABI_BASELINES) -> int:
+    """The bytes of z_owned_config_t on `target`, as every frozen ABI baseline of that target
+    states them. None, or two that differ, is refused: the storage handed to the library is the
+    ABI's, never a guess."""
+    sizes = {}
+    for path in sorted(baselines.glob(f"*--{target}.json")):
+        types = json.loads(path.read_text(encoding="utf-8")).get("types", {})
+        for key in OWNED_CONFIG_TYPES:
+            found = re.search(r" size=(\d+) ", types.get(key, ""))
+            if found:
+                sizes[path.name] = int(found[1])
+    if not sizes:
+        raise ValueError(f"no ABI baseline of {target} states z_owned_config_t")
+    if len(set(sizes.values())) != 1:
+        raise ValueError(f"the ABI baselines of {target} state z_owned_config_t at different sizes: {sizes}")
+    return next(iter(sizes.values()))
+
+
+def library_plan(path: pathlib.Path, session: dict) -> dict:
+    """The plan of the node's session by the library that will open it: loaded on this host, the
+    config made as the program makes it and asked of zext_config_get_plan. A library this host cannot
+    load is refused; it is read with --record, never planned by another build. The config is
+    made in storage of the size the ABI baselines of the library's target state."""
+    owned_bytes = owned_config_bytes(library_target(path.read_bytes()))
+    word = ctypes.sizeof(ctypes.c_void_p)
+    if owned_bytes % word:
+        raise ValueError(f"z_owned_config_t is {owned_bytes} bytes, not whole words of this host's {word}")
+    try:
+        lib = ctypes.CDLL(str(path.resolve()))
+    except OSError as err:
+        raise ValueError(f"{path.name}: the library cannot be loaded on this host ({err}); a library "
+                         f"built for another target is read with --record") from err
+    try:
+        default, loan, insert = lib.z_config_default, lib.z_config_loan_mut, lib.zp_config_insert
+        door, move, drop = lib.zext_config_get_plan, lib.z_config_move, lib.z_config_drop
+        document = lib.zext_config_apply_document if c_document(session) is not None else None
+    except AttributeError as err:
+        raise ValueError(f"{path.name}: {err}: the plan is in a library with the config-plan "
+                         f"capability, a document in one with config-document") from err
+    for fn, args, result in ((default, [ctypes.c_void_p], ctypes.c_int8),
+                             (loan, [ctypes.c_void_p], ctypes.c_void_p),
+                             (insert, [ctypes.c_void_p, ctypes.c_uint8, ctypes.c_char_p], ctypes.c_int8),
+                             (door, [ctypes.c_void_p, ctypes.POINTER(_Plan)], ctypes.c_int8),
+                             (move, [ctypes.c_void_p], ctypes.c_void_p),
+                             (drop, [ctypes.c_void_p], None)):
+        fn.argtypes, fn.restype = args, result
+    if document is not None:
+        document.argtypes, document.restype = [ctypes.c_void_p, ctypes.c_char_p], ctypes.c_int8
+
+    def held(what: str, code: int) -> None:
+        if code != 0:
+            raise ValueError(f"{path.name}: {what} answered {code}: the library refuses the node's config")
+
+    owned = (ctypes.c_void_p * (owned_bytes // word))()
+    held("z_config_default", default(ctypes.addressof(owned)))
+    try:
+        config = loan(ctypes.addressof(owned))
+        held("zp_config_insert(Z_CONFIG_MODE_KEY)", insert(config, C_MODE_KEY, session["mode"].encode()))
+        for locator in session["connect"]:
+            held(f"zp_config_insert(Z_CONFIG_CONNECT_KEY, {locator})",
+                 insert(config, C_CONNECT_KEY, locator.encode()))
+        if session["listen"] is not None:
+            held(f"zp_config_insert(Z_CONFIG_LISTEN_KEY, {session['listen']})",
+                 insert(config, C_LISTEN_KEY, session["listen"].encode()))
+        if document is not None:
+            held("zext_config_apply_document", document(config, c_document(session).encode()))
+        out = _Plan(struct_size=ctypes.sizeof(_Plan))
+        held("zext_config_get_plan", door(config, ctypes.byref(out)))
+    finally:
+        drop(move(ctypes.addressof(owned)))
+    return held_plan(plan_of_struct(out))
+
+
+def elf_section(blob: bytes, name: str) -> tuple[bytes, str, int] | None:
+    """The bytes of the section `name` of an ELF file, the struct byte order of its words and its
+    pointer width in bytes, or None when it has no such section."""
+    if blob[:4] != b"\x7fELF" or blob[4] not in (1, 2) or blob[5] not in (1, 2):
+        raise ValueError("not an ELF file of a class and byte order this reader knows")
+    order, wide = ("<" if blob[5] == 1 else ">"), blob[4] == 2
+    try:
+        if wide:
+            (shoff,) = struct.unpack_from(order + "Q", blob, 0x28)
+            shentsize, shnum, shstrndx = struct.unpack_from(order + "HHH", blob, 0x3A)
+        else:
+            (shoff,) = struct.unpack_from(order + "I", blob, 0x20)
+            shentsize, shnum, shstrndx = struct.unpack_from(order + "HHH", blob, 0x2E)
+        if shoff == 0:
+            return None
+
+        def header(index: int) -> tuple[int, ...]:
+            # sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size, sh_link
+            return struct.unpack_from(order + ("IIQQQQI" if wide else "IIIIIII"), blob, shoff + index * shentsize)
+
+        # More sections than a header's field holds are counted in the first section's header.
+        if shnum == 0:
+            shnum = header(0)[5]
+        if shstrndx == 0xFFFF:
+            shstrndx = header(0)[6]
+        names = header(shstrndx)[4]
+        for index in range(shnum):
+            sh_name, sh_type, _, _, offset, size, _ = header(index)
+            start = names + sh_name
+            if blob[start:blob.index(b"\0", start)] != name.encode():
+                continue
+            if sh_type == 8 or offset + size > len(blob):
+                raise ValueError(f"its section {name} holds no bytes of the file")
+            return blob[offset:offset + size], order, 8 if wide else 4
+    except (struct.error, ValueError) as err:
+        raise ValueError(f"an ELF file this reader cannot read: {err}") from err
+    return None
+
+
+def archive_members(blob: bytes) -> list[tuple[str, bytes]]:
+    """The members of an ar archive (`!<arch>`, GNU or BSD names), its symbol tables left out."""
+    members, at, long_names = [], 8, b""
+    while at + 60 <= len(blob):
+        head = blob[at:at + 60]
+        if head[58:60] != b"\x60\n":
+            raise ValueError("an archive whose member header is no ar header")
+        raw = head[:16].decode("ascii", "replace").rstrip()
+        size = int(head[48:58].decode("ascii", "replace").strip() or "0")
+        body = blob[at + 60:at + 60 + size]
+        at += 60 + size + (size & 1)
+        if raw == "//":
+            long_names = body
+        elif raw in ("/", "/SYM64/", "__.SYMDEF", "__.SYMDEF SORTED"):
+            continue
+        elif raw.startswith("#1/"):
+            length = int(raw[3:])
+            members.append((body[:length].rstrip(b"\0").decode("utf-8", "replace"), body[length:]))
+        elif raw[:1] == "/" and raw[1:].isdigit():
+            start = int(raw[1:])
+            members.append((long_names[start:long_names.find(b"/\n", start)].decode("utf-8", "replace"), body))
+        else:
+            members.append((raw.rstrip("/"), body))
+    return members
+
+
+def decode_plan_record(section: bytes, order: str, pointer_bytes: int) -> dict:
+    """A plan record as record.rs writes it, checked before a word is read: its magic, its version
+    and the pointer width it states against the file's."""
+    if section[:8] != PLAN_RECORD_MAGIC:
+        raise ValueError(f"its {PLAN_RECORD_SECTION} does not start with the record's magic")
+    if len(section) < len(PLAN_RECORD_MAGIC) + (1 + PLAN_RECORD_ENTRIES) * PLAN_RECORD_ROW * 8:
+        raise ValueError(f"its {PLAN_RECORD_SECTION} is {len(section)} bytes, shorter than a record")
+
+    def row(index: int) -> tuple[int, ...]:
+        return struct.unpack_from(order + f"{PLAN_RECORD_ROW}Q", section,
+                                  len(PLAN_RECORD_MAGIC) + index * PLAN_RECORD_ROW * 8)
+
+    head = dict(zip(PLAN_RECORD_HEAD_WORDS, row(0)))
+    if head["version"] != PLAN_RECORD_VERSION:
+        raise ValueError(f"its record is of version {head['version']}; this reader reads {PLAN_RECORD_VERSION}")
+    if head["pointer"] != pointer_bytes:
+        raise ValueError(f"its record states pointers of {head['pointer']} bytes in a file of {pointer_bytes}")
+    if head["entries"] > PLAN_RECORD_ENTRIES:
+        raise ValueError(f"its record states {head['entries']} entries, past the {PLAN_RECORD_ENTRIES} it holds")
+    return {
+        "pools": {"bytes": head["pool_bytes"], "align": head["pool_align"]},
+        "entries": [dict(zip(PLAN_RECORD_ENTRY_WORDS, row(index)))
+                    for index in range(1, 1 + head["entries"])],
+    }
+
+
+def file_plan_record(blob: bytes) -> dict:
+    """The plan record of a library archive or a linked ELF image: the one record its objects
+    carry. None, or two that differ, is refused."""
+    if blob.startswith(b"!<thin>\n"):
+        raise ValueError("a thin archive holds no member's bytes: give the archive of its objects, or "
+                         "the linked image")
+    if blob.startswith(b"!<arch>\n"):
+        members = [(name, body) for name, body in archive_members(blob) if body[:4] == b"\x7fELF"]
+    elif blob[:4] == b"\x7fELF":
+        members = [("", blob)]
+    else:
+        raise ValueError("neither an ELF file nor an ar archive")
+    records = []
+    for name, body in members:
+        try:
+            found = elf_section(body, PLAN_RECORD_SECTION)
+            if found is not None:
+                records.append(decode_plan_record(*found))
+        except ValueError as err:
+            raise ValueError(f"{name or 'the image'}: {err}") from err
+    if not records:
+        raise ValueError(f"no {PLAN_RECORD_SECTION}: a library without the config-plan capability, or of "
+                         f"a target whose objects are not ELF")
+    if any(record != records[0] for record in records[1:]):
+        raise ValueError(f"its objects carry {len(records)} plan records that differ")
+    return records[0]
+
+
+def record_plan(record: dict, session: dict) -> dict:
+    """The plan of the node's session as the build's record states it: the build's pools, and the
+    block of the first region over the host's links that admits the session (it dials at most the
+    region's endpoints, some where the region's dial some, and listens on and joins as many). A
+    session no region admits is laid out from its config at the open, which only the loaded library
+    plans."""
+    dials, listens, udp_listens, groups = session["shape"]
+    for entry in record["entries"]:
+        if (entry["stack"] == PLAN_RECORD_STACK_HOST and entry["bytes"]
+                and entry["dials"] >= dials and bool(entry["dials"]) == bool(dials)
+                and (entry["listens"], entry["udp_listens"], entry["groups"]) == (listens, udp_listens, groups)):
+            return {"violations": [], "violation_count": 0, "pools": record["pools"],
+                    "session": {name: entry[name] for name in ("bytes", "align", "region_bytes")}}
+    raise ValueError(f"the record has no region over the host's links for a session that dials "
+                     f"{dials}, listens on {listens} ({udp_listens} of them udp) and joins {groups}: the "
+                     f"build lays out none, and an open of such a session is planned by the loaded "
+                     f"library (--library)")
+
+
+def c_string(text: str) -> str:
+    """A C string literal of `text`'s UTF-8 bytes: printable ASCII as it is, every other byte, a
+    quote, a backslash and a question mark (which could start a trigraph) in octal."""
+    return '"' + "".join(chr(b) if 0x20 <= b < 0x7F and chr(b) not in '"\\?' else f"\\{b:03o}"
+                         for b in text.encode("utf-8")) + '"'
+
+
+def c_array(head: str, items: list[str], indent: str = "    ", width: int = 100) -> list[str]:
+    """`head = { items };` packed into lines of at most `width` characters."""
+    lines, line = [head + " = {"], indent
+    for item in items:
+        if len(line) + len(item) + 2 > width and line.strip():
+            lines.append(line.rstrip())
+            line = indent
+        line += item + ", "
+    if line.strip():
+        lines.append(line.rstrip())
+    return lines + ["};"]
+
+
+def c_key_set_lines(table: dict, low: str) -> list[str]:
+    """The closed key set as zext_config_set_key_set reads it (zext_key_set_t): the arrays a program
+    lends it, static and constant, and the struct that names them."""
+    text = "".join(table["keys"])
+    arrays = (("ends", table["ends"]), ("offsets", table["offsets"]), ("members", table["members"]))
+    for what, values in arrays:
+        if any(value > 0xFFFF for value in values):
+            raise ValueError(f"key set: its {what} pass the 16 bits zext_key_set_t holds")
+    if len(table["keys"]) > 0xFFFF:
+        raise ValueError("key set: its keys pass the 16 bits zext_key_set_t holds")
+    lines = [f"static const char {low}_key_text[] ="]
+    chunk = 64
+    pieces = [text[at:at + chunk] for at in range(0, len(text), chunk)] or [""]
+    lines += [f"    {c_string(piece)}" for piece in pieces]
+    lines[-1] += ";"
+    names = {}
+    for what, values in arrays:
+        names[what] = f"{low}_key_{what}" if values else "NULL"
+        if values:
+            lines += c_array(f"static const uint16_t {low}_key_{what}[{len(values)}]", [str(v) for v in values])
+    entities = [f"{{ZEXT_ENTITY_{kind.upper().replace('-', '_')}, 0, {key_id}}}"
+                for kind, key_id, _ in table["entities"]]
+    names["entities"] = f"{low}_key_entities" if entities else "NULL"
+    if entities:
+        lines += c_array(f"static const zext_key_set_entity_t {low}_key_entities[{len(entities)}]", entities)
+    lines += [
+        f"static const zext_key_set_t {low}_key_set = {{",
+        "    sizeof(zext_key_set_t),",
+        f"    {low}_key_text, {len(text.encode('utf-8'))},",
+        f"    {names['ends']}, {len(table['ends'])},",
+        f"    {names['offsets']}, {len(table['offsets'])},",
+        f"    {names['members']}, {len(table['members'])},",
+        f"    {names['entities']}, {len(entities)},",
+        "};",
+    ]
+    return lines
+
+
+def emit_c(name: str, session: dict, plan: dict, declaration_sha256: str, source: tuple[str, str, str]) -> str:
+    """The C header of a node's session: its config, what it declares held to the build's
+    ZEXT_LIMIT_<ID> in config.h, the memory its plan asks with static storage for it, and its closed
+    key set. `source` is how the plan was read (`library` or `record`), the file's name and its
+    SHA-256. Under a record, a limit the document states is asserted equal to the build's: the
+    record's regions admit a session laid out under the build's limits only."""
+    how, file_name, file_sha256 = source
+    ident = re.sub(r"[^A-Za-z0-9]", "_", name)
+    up, low = f"WZ_NODE_{ident.upper()}", f"wz_node_{ident.lower()}"
+    lines = [
+        f"/* The C session of the node {name}, generated by scripts/lib/wz_node.py --emit-c: do not edit.",
+        f" * declaration sha256 {declaration_sha256}",
+        f" * plan read from the {'library' if how == 'library' else 'plan record of'} {file_name}, "
+        f"sha256 {file_sha256}",
+        " *",
+        " * Its assertions hold the node to the config.h of the build the plan was read from",
+        " * (ZEXT_LIMIT_<ID>): a program compiled against another build's headers does not compile.",
+        f" * Define {up}_DEFINE in the one translation unit that holds the node's storage and tables. */",
+        f"#ifndef {up}_H",
+        f"#define {up}_H",
+        "",
+        "#include <stddef.h>",
+        "#include <stdint.h>",
+        "",
+        "#include <zenoh-pico.h>",
+        "",
+        '#include "zext.h"',
+        "",
+        "/* The config: MODE under Z_CONFIG_MODE_KEY, each CONNECT_<n> under Z_CONFIG_CONNECT_KEY and",
+        " * LISTEN under Z_CONFIG_LISTEN_KEY (zp_config_insert), and DOCUMENT handed to",
+        " * zext_config_apply_document. */",
+        f"#define {up}_MODE {c_string(session['mode'])}",
+        f"#define {up}_CONNECT_COUNT {len(session['connect'])}",
+    ]
+    lines += [f"#define {up}_CONNECT_{index} {c_string(loc)}" for index, loc in enumerate(session["connect"])]
+    if session["listen"] is not None:
+        lines.append(f"#define {up}_LISTEN {c_string(session['listen'])}")
+    document = c_document(session)
+    if document is not None:
+        lines.append(f"#define {up}_DOCUMENT {c_string(document)}")
+    lines += ["", "/* What the node declares, each held to the limit of the build it is a row of. */"]
+    for word, count, limit in session["counts"]:
+        lines.append(f"#define {up}_{word} {count}")
+    for word, count, limit in session["counts"]:
+        lines.append(f"_Static_assert({up}_{word} <= ZEXT_LIMIT_{limit}, "
+                     f"{c_string(f'the build holds fewer {limit} than the node declares')});")
+    if session["stated"]:
+        lines += ["", "/* The limits the node states. */"]
+    for limit, value in session["stated"]:
+        if how == "record" and limit in session["limits"]:
+            lines.append(f"_Static_assert({value} == ZEXT_LIMIT_{limit}, "
+                         f"{c_string(f'the record plans a session under the build value of {limit} only')});")
+        else:
+            lines.append(f"_Static_assert({value} <= ZEXT_LIMIT_{limit}, "
+                         f"{c_string(f'the node states {limit} past the build')});")
+    held, pools = plan["session"], plan["pools"]
+    lines += ["", "/* The memory the node's session asks: the block an open takes, the alignment it is handed on",
+              " * and, where the library takes a region (zext_config_set_session_region), the bytes of one that",
+              " * holds it; and what the pools of the library's objects take as its first object reserves",
+              " * them. A program that places them itself asks zext_object_pool_storage_size, which counts what",
+              " * a build keeps after them. */",
+              f"#define {up}_SESSION_BYTES {held['bytes']}",
+              f"#define {up}_SESSION_ALIGN {held['align']}",
+              f"#define {up}_OBJECT_POOL_BYTES {pools['bytes']}",
+              f"#define {up}_OBJECT_POOL_ALIGN {pools['align']}"]
+    storage: list[str] = []
+    if held["region_bytes"]:
+        lines.append(f"#define {up}_SESSION_REGION_BYTES {held['region_bytes']}")
+        storage.append(f"static _Alignas({up}_SESSION_ALIGN) unsigned char "
+                       f"{low}_session_region[{up}_SESSION_REGION_BYTES];")
+    if session["key_set"] is not None:
+        lines += ["", "#if !defined(ZEXT_FEATURE_KEY_SET_CLOSED) || ZEXT_FEATURE_KEY_SET_CLOSED != 1",
+                  '#error "the node states a closed key set: its library is built with the key-set-closed capability"',
+                  "#endif"]
+    tables = c_key_set_lines(session["key_set"], low) if session["key_set"] is not None else []
+    if storage or tables:
+        lines += ["", f"#if defined({up}_DEFINE)", *storage, *tables, f"#endif /* {up}_DEFINE */"]
+    lines += ["", f"#endif /* {up}_H */", ""]
+    return "\n".join(lines)
+
+
+def declared(argument: str, decl: dict) -> tuple[str, dict, str]:
+    """A node by its registered id, or a declaration given as a file (`<id>.toml`), validated: its
+    name, what it says and the SHA-256 of its bytes."""
+    if argument.endswith(".toml"):
+        name, data, blob = read_file(pathlib.Path(argument), decl)
+        return name, data, hashlib.sha256(blob).hexdigest()
+    return argument, load(argument, decl), digest(argument)
+
+
+# ---------------------------------------------------------------------------
 # Selftest
 # ---------------------------------------------------------------------------
 
@@ -3016,6 +3581,280 @@ document_bytes = 8
             expect(f"a file that is not TOML is refused as such ({err})", "not a TOML declaration" in str(err))
         else:
             expect("a file that is not TOML is refused", False)
+
+    # The C header of a node (--emit-c): what its session's config is, what it is refused, and the
+    # plan read from a library's record without running it.
+    session = c_session(wz_config.read_decl_toml(SAMPLE), decl)
+    expect("a dialling node's C session is a client of its router",
+           session["mode"] == "client" and session["connect"] == ["tcp/10.0.0.1:7447"]
+           and session["listen"] is None and session["shape"] == (1, 0, 0, 0))
+    expect("a limit of the session the node states is its document's",
+           session["limits"] == {"MAX_QUERYABLES": 2}
+           and json.loads(c_document(session)) == {"zext": {"version": 1, "limits": {"MAX_QUERYABLES": 2}}})
+    expect("what the node declares is counted against the build's limits",
+           ("QUERYABLES", 1, "MAX_QUERYABLES") in session["counts"]
+           and ("DIALS", 1, "MAX_STATIC_CONNECT") in session["counts"])
+    built_only = c_session(wz_config.read_decl_toml(SAMPLE + "MAX_KEYEXPR_BYTES = 300\n"), decl)
+    expect("a limit only the build decides is no document's, and is held to the build's",
+           "MAX_KEYEXPR_BYTES" not in built_only["limits"] and ("MAX_KEYEXPR_BYTES", 300) in built_only["stated"])
+    expect("a node that states nothing a document carries has no document",
+           c_document({"limits": {}, "policies": {}}) is None)
+
+    def c_refuses(what: str, changed: dict, needle: str) -> None:
+        try:
+            c_session(changed, decl)
+        except ValueError as err:
+            expect(f"{what}: expected a refusal naming {needle!r}, got {err}", needle in str(err))
+        else:
+            expect(f"{what} is refused", False)
+
+    def with_endpoint(endpoint: dict) -> dict:
+        changed = wz_config.read_decl_toml(SAMPLE)
+        changed["endpoint"].append(endpoint)
+        return changed
+
+    c_refuses("a peer held by its zid", with_endpoint({"role": "peer", "zid": "ab", "locator": "tls/10.0.0.2:7447"}),
+              "endpoint peer")
+    c_refuses("a commander", with_endpoint({"role": "commander", "zid": "ab", "verbs": "status"}),
+              "endpoint commander")
+    listening = with_endpoint({"role": "listen", "locator": "tcp/0.0.0.0:7448", "accepts": 2})
+    listening["endpoint"].append({"role": "multicast", "locator": "udp/224.0.0.224:7490", "members": 4})
+    c_refuses("a port and a group", listening, "one listen locator")
+    c_refuses("a group's ttl", with_endpoint({"role": "multicast", "locator": "udp/224.0.0.224:7490",
+                                              "members": 4, "ttl": 2}), "ttl")
+    piped = wz_config.read_decl_toml(SAMPLE)
+    piped["node"]["control"] = "pipe"
+    c_refuses("a control channel", piped, "[node] control")
+    provisioned = wz_config.read_decl_toml(SAMPLE)
+    provisioned["identity"] = {"certificate": "/c.pem", "private_key": "/k.pem"}
+    c_refuses("an identity by its files", provisioned, "identity")
+    crowded = wz_config.read_decl_toml(SAMPLE)
+    crowded["entity"] += [{"kind": "queryable", "key": f"lab/doc/{c}", "document_bytes": 8} for c in "bc"]
+    c_refuses("more queryables than the node states", crowded, "MAX_QUERYABLES 2")
+    listener = c_session(with_endpoint({"role": "listen", "locator": "tcp/0.0.0.0:7448", "accepts": 2}), decl)
+    expect("a node that listens is a peer on its port, its accepts held to the build's faces",
+           listener["mode"] == "peer" and listener["listen"] == "tcp/0.0.0.0:7448"
+           and listener["shape"] == (1, 1, 0, 0) and ("ACCEPTS", 2, "MAX_FACES") in listener["counts"])
+    udp_listener = c_session(with_endpoint({"role": "listen", "locator": "udp/0.0.0.0:7448", "accepts": 2}), decl)
+    expect("a udp port is told from the others a node listens on", udp_listener["shape"] == (1, 1, 1, 0))
+
+    # The header: the config, the assertions and the storage of the plan it is given.
+    given = {"violations": [], "violation_count": 0,
+             "session": {"bytes": 90, "align": 16, "region_bytes": 170}, "pools": {"bytes": 4096, "align": 16}}
+    header = emit_c("n", session, given, sha, ("library", "libwz.so", "1" * 64))
+    expect("the header states the config the program inserts",
+           '#define WZ_NODE_N_CONNECT_0 "tcp/10.0.0.1:7447"' in header
+           and '#define WZ_NODE_N_MODE "client"' in header
+           and "#define WZ_NODE_N_DOCUMENT " in header)
+    expect("and holds what the node declares to the build",
+           "_Static_assert(WZ_NODE_N_QUERYABLES <= ZEXT_LIMIT_MAX_QUERYABLES," in header
+           and "_Static_assert(2 <= ZEXT_LIMIT_MAX_QUERYABLES," in header)
+    expect("its sizes are the plan's and its storage the region the plan asks",
+           "#define WZ_NODE_N_SESSION_BYTES 90" in header and "#define WZ_NODE_N_OBJECT_POOL_BYTES 4096" in header
+           and "#define WZ_NODE_N_SESSION_REGION_BYTES 170" in header
+           and "static _Alignas(WZ_NODE_N_SESSION_ALIGN) unsigned char "
+               "wz_node_n_session_region[WZ_NODE_N_SESSION_REGION_BYTES];" in header)
+    unplaced = emit_c("n", session, {**given, "session": {"bytes": 90, "align": 8, "region_bytes": 0}}, sha,
+                      ("library", "libwz.so", "1" * 64))
+    expect("a library that takes no region has no storage in the header",
+           "REGION_BYTES" not in unplaced and "_DEFINE)" not in unplaced)
+    expect("a header under a record holds a stated limit to the build's own value",
+           "_Static_assert(2 == ZEXT_LIMIT_MAX_QUERYABLES,"
+           in emit_c("n", session, given, sha, ("record", "libwz.a", "1" * 64)))
+    expect("a string is a C literal of its bytes", c_string('a"\\?\xe9') == '"a\\042\\134\\077\\303\\251"')
+    closed_c = emit_c("n", c_session(wz_config.read_decl_toml(closed), decl), given, sha,
+                      ("library", "libwz.so", "1" * 64))
+    expect("a closed node's header carries its key set, refused by a build without one",
+           "#error \"the node states a closed key set" in closed_c
+           and "static const zext_key_set_entity_t wz_node_n_key_entities[1] = {" in closed_c
+           and "{ZEXT_ENTITY_QUERYABLE, 0, 0}," in closed_c and '"lab/doc/a";' in closed_c)
+
+    # The declaration and the program that prove the header (docs/design/node-c-header.md section 3).
+    proof = ROOT / "crates/wz-capi-pico/tests/c"
+    proof_id, proof_data, proof_sha = declared(str(proof / "pico-node.toml"), decl)
+    proof_header = emit_c(proof_id, c_session(proof_data, decl), given, proof_sha, ("library", "libwz.so", "1" * 64))
+    defined = set(re.findall(r"^#define (WZ_NODE_PICO_NODE_\w+)|\b(wz_node_pico_node_\w+)\[", proof_header, re.M))
+    defined = {name for pair in defined for name in pair if name}
+    proof_c = (proof / "pico_node_header.c").read_text(encoding="utf-8")
+    optional = set(re.findall(r"^#ifdef (\w+)", proof_c, re.M)) | {"WZ_NODE_PICO_NODE_DEFINE"}
+    expect("the program of the proof uses what the header defines",
+           "WZ_NODE_PICO_NODE_SESSION_REGION_BYTES" in defined
+           and not set(re.findall(r"\bwz_node_pico_node_\w+", proof_c, re.I)) - defined - optional)
+
+    # The plan door's report, through the structs the library writes.
+    report = _Plan(struct_size=ctypes.sizeof(_Plan), session_bytes=90, session_align=8, region_bytes=170,
+                   region_align=16, object_pool_bytes=4096, violations=PLAN_VIOLATIONS + 1)
+    report.violation[0].limit, report.violation[0].stated, report.violation[0].bound = b"MAX_STATIC_CONNECT", 9, 8
+    read = plan_of_struct(report)
+    expect("a report reads its sizes and its violations by id",
+           read["session"] == given["session"] and read["pools"] == given["pools"]
+           and read["violations"][0] == ("MAX_STATIC_CONNECT", 9, 8)
+           and read["violation_count"] == PLAN_VIOLATIONS + 1)
+    report.region_bytes = 0
+    expect("a session no region holds is on its block's own alignment",
+           plan_of_struct(report)["session"] == {"bytes": 90, "align": 8, "region_bytes": 0})
+    try:
+        held_plan(read)
+    except ValueError as err:
+        expect(f"a plan with a violation is refused ({err})",
+               "MAX_STATIC_CONNECT stated 9 past 8" in str(err) and "and 1 more" in str(err))
+    else:
+        expect("a plan with a violation is refused", False)
+    expect("a plan with none is held", held_plan(given) is given)
+    memory_h = (ROOT / "crates/wz-capi-core/include/zext/memory.h").read_text(encoding="utf-8")
+    struct_text = memory_h[memory_h.index("typedef struct zext_config_plan_t {"):memory_h.index("} zext_config_plan_t;")]
+    expect("the struct is memory.h's, its members in their order",
+           f"#define ZEXT_CONFIG_PLAN_VIOLATIONS ((size_t){PLAN_VIOLATIONS})" in memory_h
+           and f"#define ZEXT_LIMIT_ID_BYTES ((size_t){PLAN_LIMIT_BYTES})" in memory_h
+           and re.findall(r"^  (?:size_t|zext_limit_violation_t) (\w+)", struct_text, re.M)
+           == [name for name, _ in _Plan._fields_])
+    record_rs = (ROOT / "crates/wz-capi-pico/src/config_plan/record.rs").read_text(encoding="utf-8")
+    expect("the record's layout is record.rs's",
+           f"const VERSION: u64 = {PLAN_RECORD_VERSION};" in record_rs
+           and f"const ROW: usize = {PLAN_RECORD_ROW};" in record_rs
+           and f"const ROWS: usize = 1 + {PLAN_RECORD_ENTRIES};" in record_rs)
+
+    # The record of a library built for another target, read from its objects.
+    def record_bytes(order: str, pointer: int, entries: list, magic: bytes = PLAN_RECORD_MAGIC) -> bytes:
+        words = [PLAN_RECORD_VERSION, pointer, 4096, 16, 1, len(entries), 0, 0]
+        for entry in entries + [(0,) * 8] * (PLAN_RECORD_ENTRIES - len(entries)):
+            words += entry
+        return magic + struct.pack(order + f"{len(words)}Q", *words)
+
+    def elf_of(sections: dict, wide: bool = True, big: bool = False) -> bytes:
+        order = ">" if big else "<"
+        names = ["", *sections, ".shstrtab"]
+        strtab, at_name = b"", {}
+        for section in names:
+            at_name[section] = len(strtab)
+            strtab += section.encode() + b"\0"
+        ehsize, shentsize = (64, 64) if wide else (52, 40)
+        body, places = bytearray(ehsize), {}
+        for section, content in [*sections.items(), (".shstrtab", strtab)]:
+            body += bytes(-len(body) % 8)
+            places[section] = (len(body), len(content))
+            body += content
+        body += bytes(-len(body) % 8)
+        shoff = len(body)
+        for section in names:
+            offset, size = places.get(section, (0, 0))
+            kind = 0 if not section else 3 if section == ".shstrtab" else 1
+            body += struct.pack(order + ("IIQQQQIIQQ" if wide else "IIIIIIIIII"),
+                                at_name[section], kind, 0, 0, offset, size, 0, 0, 1, 0)
+        head = b"\x7fELF" + bytes([2 if wide else 1, 2 if big else 1, 1]) + bytes(9)
+        head += struct.pack(order + "HHI", 1, 0, 1)
+        head += struct.pack(order + ("QQQIHHHHHH" if wide else "IIIIHHHHHH"),
+                            0, 0, shoff, 0, ehsize, 0, 0, shentsize, len(names), len(names) - 1)
+        body[:ehsize] = head
+        return bytes(body)
+
+    def archive_of(members: list) -> bytes:
+        long_names = b"".join(name.encode() + b"/\n" for name, _ in members if len(name) > 15)
+        parts = [("//", long_names)] if long_names else []
+        at = 0
+        for name, body in members:
+            if len(name) > 15:
+                parts.append((f"/{at}", body))
+                at += len(name) + 2
+            else:
+                parts.append((name + "/", body))
+        out = b"!<arch>\n"
+        for ref, body in parts:
+            out += f"{ref:<16}{0:<12}{0:<6}{0:<6}{644:<8}{len(body):<10}".encode() + b"\x60\n" + body
+            out += bytes(len(body) & 1)
+        return out
+
+    regions = [(1, 8, 0, 0, 0, 7, 16, 9), (0, 0, 1, 0, 0, 5, 16, 6), (0, 8, 0, 0, 0, 1000, 16, 1100),
+               (0, 8, 1, 1, 0, 3000, 16, 3100), (0, 8, 1, 0, 0, 2000, 16, 2100), (0, 8, 1, 0, 1, 0, 0, 0)]
+    rlib = archive_of([("lib.rmeta", b"rust metadata"),
+                       ("wz_capi_pico-0123456789abcdef.wz_capi_pico.1a2b3c-cgu.0.rcgu.o",
+                        elf_of({".text": b"\0" * 5, PLAN_RECORD_SECTION: record_bytes("<", 8, regions)}))])
+    record = file_plan_record(rlib)
+    expect("the record is read from the archive member that carries it",
+           record["pools"] == {"bytes": 4096, "align": 16} and len(record["entries"]) == len(regions)
+           and record["entries"][1]["listens"] == 1)
+    expect("a dialling node takes the first region over the host's links that admits it",
+           record_plan(record, session)
+           == {"violations": [], "violation_count": 0, "pools": {"bytes": 4096, "align": 16},
+               "session": {"bytes": 1000, "align": 16, "region_bytes": 1100}})
+    expect("a listening node takes the region laid out for a listener that dials, by the port's protocol",
+           record_plan(record, listener)["session"]["bytes"] == 2000
+           and record_plan(record, udp_listener)["session"]["bytes"] == 3000)
+    expect("a node that only listens takes no region whose sessions dial",
+           record_plan(record, {**listener, "shape": (0, 1, 0, 0)})["session"]["bytes"] == 5)
+    narrow = file_plan_record(elf_of({PLAN_RECORD_SECTION: record_bytes(">", 4, regions[2:3])}, wide=False, big=True))
+    expect("a 32-bit big-endian image's record is read in its own order",
+           narrow["entries"][0]["region_bytes"] == 1100)
+
+    def record_refuses(what: str, blob: bytes, needle: str, node: dict | None = None) -> None:
+        try:
+            record_plan(file_plan_record(blob), node or session)
+        except ValueError as err:
+            expect(f"{what}: expected a refusal naming {needle!r}, got {err}", needle in str(err))
+        else:
+            expect(f"{what} is refused", False)
+
+    record_refuses("a shape the build lays no region out for", rlib, "the build lays out none",
+                   {**listener, "shape": (1, 1, 0, 1)})
+    record_refuses("a group no region joins", rlib, "joins 1",
+                   c_session(wz_config.read_decl_toml((NODES / "slot-group.toml").read_text(encoding="utf-8")), decl))
+    record_refuses("a record whose pointer width is not its file's",
+                   elf_of({PLAN_RECORD_SECTION: record_bytes("<", 8, regions)}, wide=False), "pointers of 8 bytes")
+    record_refuses("a section without the magic",
+                   elf_of({PLAN_RECORD_SECTION: record_bytes("<", 8, regions, b"NOTPLAN\0")}), "magic")
+    record_refuses("an image without a record", elf_of({".text": b"\0"}), "no .wz_plan_record")
+    record_refuses("objects whose records differ",
+                   archive_of([("a.o", elf_of({PLAN_RECORD_SECTION: record_bytes("<", 8, regions)})),
+                               ("b.o", elf_of({PLAN_RECORD_SECTION: record_bytes("<", 8, regions[1:])}))]),
+                   "differ")
+    record_refuses("a thin archive", b"!<thin>\n", "thin archive")
+    record_refuses("a file that is no object", b"not an object", "neither an ELF file")
+    # The storage of a config handed to a loaded library: the size of z_owned_config_t that the
+    # frozen ABI baselines of the library's target state, the target read from its header.
+    def elf_head(machine: int, wide: bool = True) -> bytes:
+        return (b"\x7fELF" + bytes([2 if wide else 1, 1, 1]) + bytes(9) + struct.pack("<HH", 3, machine)
+                + bytes(64 - 20))
+
+    def pe_head(machine: int) -> bytes:
+        head = bytearray(0x40)
+        head[:2] = b"MZ"
+        head[0x3C:0x40] = struct.pack("<I", 0x40)
+        return bytes(head) + b"PE\0\0" + struct.pack("<H", machine)
+
+    expect("a library's target is read from its header",
+           library_target(elf_head(62)) == "x86_64-linux-gnu" and library_target(elf_head(183)) == "aarch64-linux-gnu"
+           and library_target(pe_head(0x8664)) == "x86_64-windows" and library_target(pe_head(0x14C)) == "x86-windows")
+    for what, blob in (("a 32-bit ELF", elf_head(40, wide=False)), ("an ELF of another machine", elf_head(40)),
+                       ("a PE of another machine", pe_head(0xAA64)), ("no library", b"not a library")):
+        try:
+            library_target(blob)
+        except ValueError as err:
+            expect(f"{what} is refused as no baseline's ({err})", "no ABI baseline states" in str(err))
+        else:
+            expect(f"{what} is refused", False)
+    expect("the baselines of a target state one size of z_owned_config_t",
+           owned_config_bytes("x86_64-linux-gnu") == 32 and owned_config_bytes("x86_64-windows") == 32)
+    with tempfile.TemporaryDirectory(prefix="wz-node-abi-") as work:
+        for preset, size in (("a", 32), ("b", 48)):
+            (pathlib.Path(work) / f"{preset}--t.json").write_text(json.dumps(
+                {"types": {"struct <z_owned_config_t>": f"struct <z_owned_config_t> size={size} {{_val@0:x}}"}}))
+        for target, needle in (("t", "different sizes"), ("u", "no ABI baseline of u")):
+            try:
+                owned_config_bytes(target, pathlib.Path(work))
+            except ValueError as err:
+                expect(f"a size the baselines do not state as one is refused ({err})", needle in str(err))
+            else:
+                expect(f"the baselines of {target} are refused", False)
+    with tempfile.TemporaryDirectory(prefix="wz-node-c-") as work:
+        unloadable = pathlib.Path(work) / "libwz.so"
+        for blob, needle in ((b"not a library", "neither an ELF nor a PE"), (elf_head(62), "cannot be loaded")):
+            unloadable.write_bytes(blob)
+            try:
+                library_plan(unloadable, session)
+            except ValueError as err:
+                expect(f"a library this host cannot plan with is refused ({err})", needle in str(err))
+            else:
+                expect("a library this host cannot load is refused", False)
     print("wz-node: selftest OK")
     return 0
 
@@ -3065,6 +3904,22 @@ def main(argv: list[str]) -> int:
             if argv[0] == "--emit"
             else "\n".join(env_lines(data, decl) + policy_lines(data, decl))
         )
+        return 0
+    if len(argv) == 4 and argv[0] == "--emit-c" and argv[2] in ("--library", "--record"):
+        planned = pathlib.Path(argv[3])
+        try:
+            name, data, sha = declared(argv[1], decl)
+            session = c_session(data, decl)
+            blob = planned.read_bytes()
+            if argv[2] == "--library":
+                plan = library_plan(planned, session)
+            else:
+                plan = record_plan(file_plan_record(blob), session)
+        except (ValueError, OSError) as err:
+            print(f"wz-node: REFUSED -- {err}", file=sys.stderr)
+            return 1
+        source = (argv[2].removeprefix("--"), planned.name, hashlib.sha256(blob).hexdigest())
+        print(emit_c(name, session, plan, sha, source), end="")
         return 0
     print(__doc__, file=sys.stderr)
     return 2

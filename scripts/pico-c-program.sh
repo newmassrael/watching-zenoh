@@ -89,6 +89,11 @@
 # A run of roles hands each process its role and port, so a program run with WZ_PICO_PROGRAM_ROLES
 # states no such file, and one that does is refused.
 #
+# WZ_PICO_NODE=<declaration.toml> writes the C header of that node (`<id>.toml`) as "wz_node.h" into
+# the program's include tree before it compiles: `wz_node.py --emit-c --library`, its plan asked of
+# the library just built, loaded into the script's python, which carries no runtime of a library
+# under a sanitizer, so such a run is refused.
+#
 # PICO_C_PROGRAM_OUT=<path> builds the program to <path> and does not run it, on Linux and
 # macOS: for a caller that runs it itself, with arguments (scripts/app-plane-oracle.sh). The
 # header tree of the library's arm is left beside it, as <dir>/pico-arm-include-<name>, so
@@ -130,6 +135,15 @@ os="${RUNNER_OS:-$(uname -s)}"
 source "$(dirname "$0")/lib/artifact-root.sh"
 wz_artifact_root_init "$PWD" || exit 2
 sanitizer="${WZ_PICO_SANITIZER:-}"
+node="${WZ_PICO_NODE:-}"
+if [ -n "$node" ] && [ ! -f "$node" ]; then
+    echo "pico-c-program: no such node declaration: $node" >&2
+    exit 2
+fi
+if [ -n "$node" ] && [ -n "$sanitizer" ] && [ "$sanitizer" != undefined ]; then
+    echo "pico-c-program: WZ_PICO_NODE loads the library in python, which carries no $sanitizer runtime" >&2
+    exit 2
+fi
 case "$sanitizer" in
     "") ;;
     undefined)
@@ -294,6 +308,18 @@ if ! "$py" scripts/lib/wz_config.py --pico-config-h ${header_engine[@]+"${header
 fi
 inc="$arm_inc"
 echo "pico headers of this build's arm: $inc"
+if [ -n "$node" ]; then
+    case "$os" in
+        Windows) node_lib="$(cygpath -w "$lib_dir/wz_capi_pico.dll")" ;;
+        macOS) node_lib="$lib_dir/libwz_capi_pico.dylib" ;;
+        *) node_lib="$lib_dir/libwz_capi_pico.so" ;;
+    esac
+    if ! "$py" scripts/lib/wz_node.py --emit-c "$node" --library "$node_lib" > "$arm_inc/wz_node.h"; then
+        say "pico-program-probe on ${os}: the node's header was not written from the library NOT-MEASURED"
+        exit 1
+    fi
+    echo "node header: $arm_inc/wz_node.h"
+fi
 exe="${out_exe:-$temp/$(basename "${src%.c}")}"
 compiled=FAIL
 compiler=none

@@ -57,9 +57,12 @@ itself (their Kconfig symbol, default and help). This tool is everything that de
                                   build carries it, every value switch a limit maps to at the
                                   WZ_LIMIT_<ID> the environment states, pico's defaults for the
                                   rest, and every capability of wz's own that no switch states
-                                  as `#define ZEXT_FEATURE_<ID> 0|1`. A C program compiled against
-                                  it allocates the structs that build's library writes and sees
-                                  the declarations of the doors that build has
+                                  as `#define ZEXT_FEATURE_<ID> 0|1`, and every limit at the
+                                  value the build reads as `#define ZEXT_LIMIT_<ID> <n>`. A C
+                                  program compiled against it allocates the structs that build's
+                                  library writes, sees the declarations of the doors that build
+                                  has, and checks its own counts against the build's as it
+                                  compiles
     --build-cargo-args coop [FEATURES]
                                   the cargo words of wz-capi-pico's DEFAULT build on its engine with
                                   FEATURES (a comma list) over its default capabilities: the
@@ -3446,6 +3449,10 @@ UNDEF_RE = re.compile(r"^\s*/\*\s*#\s*undef\s+(Z_FEATURE_[A-Z0-9_]+)\s*\*/")
 ZEXT_FEATURE_PREFIX = "ZEXT_FEATURE_"
 ZEXT_DEFINE_RE = re.compile(r"^\s*#\s*define\s+(ZEXT_FEATURE_[A-Z0-9_]+)\s+([01])\b")
 ZEXT_FEATURE_TOKEN_RE = re.compile(r"\bZEXT_FEATURE_[A-Z0-9_]+\b")
+# The name a rendered pico header states each limit's value in the build by.
+ZEXT_LIMIT_PREFIX = "ZEXT_LIMIT_"
+ZEXT_LIMIT_DEFINE_RE = re.compile(r"^\s*#\s*define\s+(ZEXT_LIMIT_[A-Z0-9_]+)\b", re.M)
+ZEXT_LIMIT_TOKEN_RE = re.compile(r"\bZEXT_LIMIT_[A-Z0-9_]*[A-Z0-9]\b")
 
 #: wz's test hooks, the doors of `crates/wz-capi-core/include/zext_testing.h` (rule H4 of
 #: docs/design/zext-conventions.md): every capability of a test door implies it, and no release has it.
@@ -4508,13 +4515,14 @@ def pico_config_header(decl: dict, enabled: set[str], env: dict[str, str],
     its own is 0 on every platform (`header_unstated`: the tls/ link's, whose stream wz has not).
     The capability such a switch names is stated by its own `ZEXT_FEATURE_*` macro
     (`wz_own_header_features`), so the header still reads back as the build (`read_config`).
+    Every limit's value in the build is stated beside them (`with_wz_limits`).
     With no platform the switches are the declaration's, less those no wz header states."""
     import upstream_switch_map as usm
 
     template = (source / "include" / "zenoh-pico" / "config.h.in").read_text(encoding="utf-8")
     defaults = usm.cmake_defaults(usm.pico_cmake_text(source))
     rendered = render_pico_config(template, pico_config_values(decl, enabled, defaults, env, platform))
-    return with_wz_features(decl, enabled, rendered, platform)
+    return with_wz_limits(decl, env, with_wz_features(decl, enabled, rendered, platform))
 
 
 def pico_header_features(decl: dict, platform: str | None = None) -> set[str]:
@@ -4558,16 +4566,22 @@ def wz_feature_states(text: str) -> dict[str, int]:
     return {m.group(1): int(m.group(2)) for line in text.splitlines() if (m := ZEXT_DEFINE_RE.match(line))}
 
 
-def with_wz_features(decl: dict, enabled: set[str], rendered: str, platform: str | None = None) -> str:
-    """`rendered` (a pico `config.h`, for `platform`) with every capability of
-    `wz_own_header_features` there stated as the build of the features `enabled` carries it,
-    `#define ZEXT_FEATURE_<ID> 0|1` as pico states its own switches, inside the include guard: before
-    the header's last `#endif`. A header with no `#endif` is a `ValueError`: the template changed
-    shape, and a block after its guard would be read again on every include."""
+def inside_guard(rendered: str, block: list[str]) -> str:
+    """`rendered` (a pico `config.h`) with the lines `block` inside its include guard: before the
+    header's last `#endif`, then a blank line. A header with no `#endif` is a `ValueError`: the
+    template changed shape, and a block after its guard would be read again on every include."""
     lines = rendered.splitlines(keepends=True)
     last = max((i for i, line in enumerate(lines) if re.match(r"\s*#\s*endif\b", line)), default=None)
     if last is None:
         raise ValueError("the pico config template has no #endif to state wz's capabilities before")
+    return "".join(lines[:last] + block + ["\n"] + lines[last:])
+
+
+def with_wz_features(decl: dict, enabled: set[str], rendered: str, platform: str | None = None) -> str:
+    """`rendered` (a pico `config.h`, for `platform`) with every capability of
+    `wz_own_header_features` there stated as the build of the features `enabled` carries it,
+    `#define ZEXT_FEATURE_<ID> 0|1` as pico states its own switches, inside the include guard
+    (`inside_guard`)."""
     block = ["/* The capabilities of this library that no Z_FEATURE_* switch states, each 1\n",
              " * when this build has it, as the build's conformance statement states them. */\n"]
     absent = sorted(absent_switches(decl, platform))
@@ -4581,7 +4595,56 @@ def with_wz_features(decl: dict, enabled: set[str], rendered: str, platform: str
                   " * stated here. */\n"]
     block += [f"#define {wz_feature_macro(cid)} {int(cid in enabled)}\n"
               for cid in wz_own_header_features(decl, platform)]
-    return "".join(lines[:last] + block + ["\n"] + lines[last:])
+    return inside_guard(rendered, block)
+
+
+def limit_build_values(decl: dict, env: dict[str, str]) -> dict[str, int]:
+    """Each limit's value in a cargo build run in `env`, as the build reads it
+    (`caps_generated.rs`): the `WZ_LIMIT_<ID>` the environment states, else the declared default.
+    A stated value that is not decimal digits, or that 64 bits do not hold, is a `ValueError`, as
+    the build refuses it when it compiles: a header states no number its library was not built
+    with."""
+    values: dict[str, int] = {}
+    for lim in decl["limits"]:
+        text = env.get(lim["kconfig"])
+        if text is None:
+            values[lim["id"]] = lim["default"]
+        elif text.isascii() and text.isdigit() and int(text) < 1 << 64:
+            values[lim["id"]] = int(text)
+        else:
+            raise ValueError(f"a WZ_LIMIT_* value is not a 64-bit decimal number "
+                             f"({lim['kconfig']}={text})")
+    return values
+
+
+def with_wz_limits(decl: dict, env: dict[str, str], rendered: str) -> str:
+    """`rendered` (a pico `config.h`) with the value of every limit in a build run in `env`,
+    `#define ZEXT_LIMIT_<ID> <n>` (`limit_build_values`), inside the include guard. A program
+    compiled against the header checks what it asks of the library against these as it compiles
+    (`wz_node.py --emit-c` writes such checks)."""
+    values = limit_build_values(decl, env)
+    block = ["/* The value of each limit in this build. A config can lower one a session reads when the\n",
+             " * session opens and never raises it, and a limit no config states is this value. A program\n",
+             " * checks its own counts against them when it compiles:\n",
+             " * _Static_assert(4 <= ZEXT_LIMIT_MAX_SUBSCRIPTIONS, \"four subscribers\"). */\n"]
+    for lim in decl["limits"]:
+        value = values[lim["id"]]
+        # Past `long long`, C gives an unsuffixed decimal no type.
+        text = str(value) if value < 1 << 63 else f"{value}ULL"
+        unbounded = " /* 0: no bound */" if lim.get("zero_unbounded") else ""
+        block.append(f"#define {ZEXT_LIMIT_PREFIX}{lim['id']} {text}{unbounded}\n")
+    return inside_guard(rendered, block)
+
+
+def check_wz_limit_uses(decl: dict, headers: dict[str, str]) -> list[str]:
+    """Each `ZEXT_LIMIT_*` name a header of the C ABIs (`headers`, its path to its text) uses that
+    neither a rendered pico header nor one of `headers` defines: a limit nobody defines stops every
+    program that checks against it from compiling."""
+    known = {ZEXT_LIMIT_PREFIX + lim["id"] for lim in decl["limits"]}
+    known |= {name for text in headers.values() for name in ZEXT_LIMIT_DEFINE_RE.findall(text)}
+    return [f"{path} uses {name}, which no rendered pico header defines"
+            for path, text in sorted(headers.items())
+            for name in sorted(set(ZEXT_LIMIT_TOKEN_RE.findall(text)) - known)]
 
 
 def check_wz_feature_uses(decl: dict, headers: dict[str, str]) -> list[str]:
@@ -8566,8 +8629,10 @@ def cmd_check() -> int:
     findings += check_caps_rs(decl, CAPS_RS.read_text(encoding="utf-8"))
     findings += check_policy_binding_rs(POLICY_BINDING_RS.read_text(encoding="utf-8"))
     findings += check_open_facilities_rs(decl, OPEN_FACILITIES_RS.read_text(encoding="utf-8"))
-    findings += check_wz_feature_uses(decl, {str(p.relative_to(ROOT)): p.read_text(encoding="utf-8")
-                                             for p in sorted(CRATES_ROOT.glob("*/include/*.h"))})
+    c_headers = {str(p.relative_to(ROOT)): p.read_text(encoding="utf-8")
+                 for p in sorted(CRATES_ROOT.glob("*/include/**/*.h"))}
+    findings += check_wz_feature_uses(decl, c_headers)
+    findings += check_wz_limit_uses(decl, c_headers)
     release_profiles = {name: PROFILES / f"{name}.conf" for name in RELEASE_PICO_PROFILES}
     findings += [f"{path.relative_to(ROOT)}, a release profile, is missing"
                  for path in release_profiles.values() if not path.is_file()]
@@ -9128,6 +9193,30 @@ def cmd_selftest() -> int:
     expect("a header of the C ABIs tests only a macro a rendered header defines",
            check_wz_feature_uses(decl, {"a.h": "#if ZEXT_FEATURE_MESSAGE_PAYLOAD == 1\n"}) == []
            and len(check_wz_feature_uses(decl, {"a.h": "#if defined(ZEXT_FEATURE_NO_SUCH_THING)\n"})) == 1)
+    lim0 = decl["limits"][0]
+    with_limits = with_wz_limits(decl, {lim0["kconfig"]: str(lim0["default"] + 1)},
+                                 "#ifndef G\n#define G\n#endif /* G */\n")
+    expect("every limit is stated inside the guard, at the value its build reads",
+           f"#define ZEXT_LIMIT_{lim0['id']} {lim0['default'] + 1}\n" in with_limits
+           and all(f"#define ZEXT_LIMIT_{lim['id']} {lim['default']}" in with_limits
+                   for lim in decl["limits"][1:])
+           and with_limits.endswith("#endif /* G */\n"))
+    expect("a limit whose 0 is no bound says so beside its value",
+           all((f"#define ZEXT_LIMIT_{lim['id']} {lim['default']} /* 0: no bound */\n" in with_limits)
+               == bool(lim.get("zero_unbounded")) for lim in decl["limits"][1:]))
+    expect("a limit past long long is written with the suffix that gives it a type",
+           f"#define ZEXT_LIMIT_{lim0['id']} {1 << 63}ULL\n"
+           in with_wz_limits(decl, {lim0["kconfig"]: str(1 << 63)}, "#endif\n"))
+    for refused in ("0x10", "", "-1", "1e3", " 7", str(1 << 64)):
+        try:
+            limit_build_values(decl, {lim0["kconfig"]: refused})
+            expect(f"a limit stated as {refused!r} is refused", False)
+        except ValueError:
+            pass
+    expect("a header of the C ABIs uses only a limit a header defines",
+           check_wz_limit_uses(decl, {"a.h": f"#if ZEXT_LIMIT_{lim0['id']} > 1\n/* ZEXT_LIMIT_<ID> */\n",
+                                      "b.h": "#define ZEXT_LIMIT_OWN_BYTES 4\nchar a[ZEXT_LIMIT_OWN_BYTES];\n"}) == []
+           and len(check_wz_limit_uses(decl, {"a.h": "#if ZEXT_LIMIT_NO_SUCH_LIMIT\n"})) == 1)
     # The test doors stay out of every release: a release profile that turns on the test capability,
     # or one that reaches it, is refused, as is a reaching capability on by default or in an
     # original's build, and a declaration without the test capability.

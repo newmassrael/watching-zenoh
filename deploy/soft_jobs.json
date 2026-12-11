@@ -200,6 +200,19 @@
       "note": "added before any hosted run of it; the Windows package test runs the same program against each package without --every"
     },
     {
+      "workflow": ".github/workflows/platform.yml",
+      "job": "capi-examples",
+      "step": "a program built on the header of a node's plan (observed)",
+      "kind": "continue-on-error",
+      "why_soft": "a new program of the job, and the first whose header is written from the library the step built: the script's python loads that library and asks it the plan of a node's config, which neither host's hosted python has been read doing yet",
+      "gate_when": "the step reads green on two consecutive main runs on the Linux and the Windows row; then it drops continue-on-error like the other program steps of the job",
+      "promote_after_green": 2,
+      "allowed_consecutive_red": 1,
+      "declared": "2026-12-11",
+      "expires": "2027-02-09",
+      "note": "added before any hosted run of it"
+    },
+    {
       "workflow": ".github/workflows/release.yml",
       "job": "release",
       "step": "cargo publish --dry-run (zenoh-pico-sys)",
