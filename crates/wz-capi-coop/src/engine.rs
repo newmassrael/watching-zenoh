@@ -3518,6 +3518,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ))
     }
 
+    /// Whether the session's lock is free: what another thread's take of it would find at a point
+    /// of a test's script.
+    #[cfg(all(test, feature = "std", feature = "threads", feature = "tx-held-wait"))]
+    pub(crate) fn lock_is_free(&self) -> bool {
+        self.try_lock().is_some()
+    }
+
     /// What a hold writes of the filters as it lets go, beside the lock.
     fn published(&self) -> Published<'_> {
         Published {
