@@ -14,6 +14,8 @@ use std::io::Write as _;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use crate::own_time::{pace, OwnTime};
+
 /// `line` and a newline in one write to the process's standard error, past libtest's capture.
 pub fn note(line: &str) {
     std::io::stderr()
@@ -34,8 +36,8 @@ pub fn failed(tool: &str, subject: &str, text: &str) -> ! {
     panic!("{subject}: {text}")
 }
 
-/// `run` on a thread of its own, given `limit`: what it returned and the time it took, or the time
-/// it was given when it is still going. A run past its limit is left running, since nothing can
+/// `run` on a thread of its own, given `limit` of this process's own time ([`OwnTime`]): what it
+/// returned and the time that passed, or that time when it is still going. A run past its limit is left running, since nothing can
 /// stop it from outside; the process ends it when the test run ends. A panic of `run` is the
 /// caller's.
 pub fn within<T: Send + 'static>(
@@ -48,13 +50,17 @@ pub fn within<T: Send + 'static>(
         // Nobody receives it once the caller has stopped waiting, and then it is moot.
         let _ = sent.send(run());
     });
-    match got.recv_timeout(limit) {
-        Ok(done) => Ok((done, started.elapsed())),
-        Err(RecvTimeoutError::Timeout) => Err(started.elapsed()),
-        Err(RecvTimeoutError::Disconnected) => match worker.join() {
-            Err(panicked) => std::panic::resume_unwind(panicked),
-            Ok(()) => unreachable!("a run that ended sent what it returned"),
-        },
+    let mut own = OwnTime::of(std::process::id(), None);
+    loop {
+        match got.recv_timeout(pace(limit)) {
+            Ok(done) => return Ok((done, started.elapsed())),
+            Err(RecvTimeoutError::Timeout) if own.spent() > limit => return Err(started.elapsed()),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => match worker.join() {
+                Err(panicked) => std::panic::resume_unwind(panicked),
+                Ok(()) => unreachable!("a run that ended sent what it returned"),
+            },
+        }
     }
 }
 
@@ -134,13 +140,16 @@ mod tests {
         // Red when a run that ends in time is not handed back, or one past its limit holds the
         // caller until it ends.
         assert!(matches!(quick, Ok((7, took)) if took < Duration::from_secs(60)));
-        let slow = within(Duration::from_millis(200), || {
-            std::thread::sleep(Duration::from_secs(3));
+        // It ends when the test does: the sender is dropped then, and not before.
+        let (ends, held) = std::sync::mpsc::channel::<()>();
+        let slow = within(Duration::from_millis(200), move || {
+            let _ = held.recv();
         });
         assert!(
-            matches!(slow, Err(took) if took >= Duration::from_millis(200) && took < Duration::from_secs(3)),
+            matches!(slow, Err(took) if took >= Duration::from_millis(200)),
             "{slow:?}"
         );
+        drop(ends);
         // Red when a run's panic is read as a run past its limit or as one that returned.
         let panicked = std::panic::catch_unwind(|| {
             within(Duration::from_secs(60), || -> u8 {
