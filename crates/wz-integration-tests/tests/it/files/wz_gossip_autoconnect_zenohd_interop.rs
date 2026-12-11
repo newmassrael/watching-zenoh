@@ -52,6 +52,12 @@
 //! which a fixture that discovered nothing also satisfies. Its guard is leg 4
 //! failing, which is why that leg settles on the flood and says so.
 //!
+//! A lane runs its tests in a stack with `lo` alone, where a node has no non-loopback locator to
+//! advertise, so every leg with the third party enters the `multicast-loopback` network
+//! ([`wz_codegen_build::enter_network`]), whose one more device holds an address: the legs that
+//! assert a dial and the legs that assert its absence then read the same flood. The control leg,
+//! with no third party, stays in the lane's stack.
+//!
 //! ## The topology
 //!
 //! ```text
@@ -394,6 +400,16 @@ fn gossip_dial_line(dials: u32) -> String {
 #[test]
 #[ignore = "binary-dep e2e (2x zenohd + wz-ap-demo --features routing-peer); Layer Z runs via --ignored"]
 fn wz_peer_gossip_autoconnects_to_a_zenohd_peer_discovered_through_a_zenohd_router() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            wz_peer_gossip_autoconnects_to_a_zenohd_peer_discovered_through_a_zenohd_router
+        ),
+        &[wz_codegen_build::ZENOHD_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let demo = wz_ap_demo_binary();
     let port_res = PortReservation::pick();
     let peer_port = port_res.next_port();
@@ -480,6 +496,16 @@ fn wz_peer_gossip_autoconnects_to_a_zenohd_peer_discovered_through_a_zenohd_rout
 #[test]
 #[ignore = "binary-dep e2e (2x zenohd + wz-ap-demo --features routing-peer); Layer Z runs via --ignored"]
 fn wz_peer_without_autoconnect_discovers_the_same_peer_and_dials_nothing() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            wz_peer_without_autoconnect_discovers_the_same_peer_and_dials_nothing
+        ),
+        &[wz_codegen_build::ZENOHD_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let demo = wz_ap_demo_binary();
     let port_res = PortReservation::pick();
     let peer_port = port_res.next_port();
@@ -656,6 +682,14 @@ fn run_strategy_leg(strategy: &'static str, expects_a_dial: bool) -> String {
 #[test]
 #[ignore = "binary-dep e2e (2x zenohd + wz-ap-demo --features routing-peer); Layer Z runs via --ignored"]
 fn wz_peer_always_strategy_dials_a_peer_with_a_greater_zid() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(wz_peer_always_strategy_dials_a_peer_with_a_greater_zid),
+        &[wz_codegen_build::ZENOHD_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let captured = run_strategy_leg("always", true);
     assert!(
         captured.contains(&gossip_dial_line(1)),
@@ -679,6 +713,16 @@ fn wz_peer_always_strategy_dials_a_peer_with_a_greater_zid() {
 #[test]
 #[ignore = "binary-dep e2e (2x zenohd + wz-ap-demo --features routing-peer); Layer Z runs via --ignored"]
 fn wz_peer_greater_zid_strategy_declines_a_peer_with_a_greater_zid() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            wz_peer_greater_zid_strategy_declines_a_peer_with_a_greater_zid
+        ),
+        &[wz_codegen_build::ZENOHD_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let captured = run_strategy_leg("greater-zid", false);
     assert!(
         !captured.contains("autoconnected to gossip-discovered"),
@@ -775,6 +819,16 @@ fn run_subsystem_leg(wz_peer_mode: &'static str, expects_a_dial: bool) -> (Strin
 #[test]
 #[ignore = "binary-dep e2e (2x stock zenohd + wz-ap-demo --features routing-peer); Layer Z runs via --ignored"]
 fn wz_peer_in_gossip_mode_autoconnects_inside_a_stock_zenoh_subsystem() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            wz_peer_in_gossip_mode_autoconnects_inside_a_stock_zenoh_subsystem
+        ),
+        &[wz_codegen_build::ZENOHD_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let (captured, router_captured) = run_subsystem_leg("peer-to-peer", true);
     assert!(
         captured.contains(&gossip_dial_line(1)),
@@ -809,6 +863,16 @@ fn wz_peer_in_gossip_mode_autoconnects_inside_a_stock_zenoh_subsystem() {
 #[test]
 #[ignore = "binary-dep e2e (2x stock zenohd + wz-ap-demo --features routing-peer); Layer Z runs via --ignored"]
 fn wz_peer_in_linkstate_mode_discovers_nothing_in_a_stock_zenoh_subsystem() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            wz_peer_in_linkstate_mode_discovers_nothing_in_a_stock_zenoh_subsystem
+        ),
+        &[wz_codegen_build::ZENOHD_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let (captured, _router) = run_subsystem_leg("linkstate", false);
     assert!(
         !captured.contains("autoconnected to gossip-discovered"),

@@ -10517,6 +10517,53 @@ mod room_ask {
         let _ = crate::drive::check_keepalive_deadline(&*actions, 0);
         assert_eq!(link.sent().len(), 2, "and once");
     }
+
+    /// The read's own step leaves a retraction owed to the keep-alive's turn and to the next
+    /// declaration: it holds the reader's seat and the face's read slot, not the lock the
+    /// declaration cache is kept under, so it does not take the cache. The CONTROL is the send
+    /// after the step: the retraction was owed, and the link had room for it. Turned red by a
+    /// read's step that sends a retraction owed (`transport_timers::check_link_deadlines`).
+    #[cfg(all(
+        feature = "session-reconnect",
+        feature = "storage-profile",
+        feature = "session-unicast",
+        feature = "declare-subscriber",
+        feature = "declare-undeclare"
+    ))]
+    #[test]
+    fn the_reads_step_leaves_a_retraction_owed_to_the_turn() {
+        use crate::driver_loop::IterationEvent;
+        use crate::session_timeouts::SessionTimeouts;
+        use crate::transport_timers::TransportTimers;
+
+        let link = RoomLink::new(true);
+        let actions = session(&link);
+        actions.set_room_ask(RoomAsk::Tries);
+        assert_eq!(actions.send_declare_subscriber(3, key()), Ok(()));
+        link.room.store(false, Ordering::SeqCst);
+        assert_eq!(
+            actions.send_undeclare_subscriber(3),
+            Err(SendWireError::NoRoom)
+        );
+        link.free();
+        let mut engine = crate::drive::new_session_engine::<PlainRuntime, StillClock>(
+            &actions,
+            super::NoEntropy,
+        );
+        engine.initialize().unwrap_or_else(|never| match never {});
+        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+        timers.fire_due(&mut engine, &*actions, 0, &mut |_: IterationEvent<
+            '_,
+            '_,
+        >| {});
+        assert_eq!(link.sent().len(), 1, "the read's step sent no retraction");
+        assert_eq!(actions.send_owed_retractions(), Ok(()));
+        assert_eq!(
+            link.sent().len(),
+            2,
+            "CONTROL: the retraction was owed, and the link had room for it"
+        );
+    }
 }
 
 /// A link's own transport messages leave by its own door (`TxRoute::send_unframed`), each on

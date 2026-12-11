@@ -24718,10 +24718,13 @@ layer_z_zenohd_interop() {
     # the library's door, and that client (crates/wz-capi-c/tests/c_lifecycle_witness.c) opens its
     # session from deploy/clients/commander.json5, makes the verbs' keys and reads the replies with
     # the library. The library is built with the two doors it calls, both off by default: the
-    # `wz-capi-c-lifecycle` test fixture, the one the test asks for itself.
+    # `wz-capi-c-lifecycle` test fixture, the one the test asks for itself. The witness compiles
+    # against zenoh-c's headers, the `zenoh-c` fixture, whose recipe fetches: it is made by a leg
+    # before the tests, which run in a stack that reaches nothing past it.
     _runci_leg capi-c.lifecycle -- _runci_fixture wz-capi-c-lifecycle
+    _runci_leg zenoh-c.fixture -- _runci_zenoh_c_fixture
     wz_test_args wz-integration-tests wz_declared_commander_zenohd_interop
-    _runci_leg zcmd --after capi-c.lifecycle -- _runci_guarded_test Zcmd env WZ_ZENOHD_BIN="$zenohd" \
+    _runci_leg zcmd --after capi-c.lifecycle,zenoh-c.fixture -- _runci_guarded_test Zcmd env WZ_ZENOHD_BIN="$zenohd" \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
         -- --ignored --quiet --test-threads=1
     # Decision D17 (docs/session-lifecycle-intent.md section 5b): a command sealed by its
