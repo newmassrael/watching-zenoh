@@ -41,7 +41,12 @@ before submission: nothing of them has to wait for the integrator.
   6. what those of the pre-push hook's gates say that read the item alone and build nothing of it (its
      Rust sources' format, a module it removes, the fleet's plan it moves, the layer of its test
      modules, the pinning lock's features): a candidate's refusal holds every item behind it, and
-     these are the gates whose refusal the folder that submits can read now (`TIP_GATES`).
+     these are the gates whose refusal the folder that submits can read now (`TIP_GATES`);
+  7. where the item changes bx.toml: what the integrator's own reader (`bx-fleet decl validate`, the
+     installed release's) says of the bx.toml main would hold after the item. The integrator reads
+     that file before it looks at any item, and refuses a key its release does not know, so a file
+     it cannot read returns every item after the one that landed it, the one that repairs it
+     among them. The shell's `bx` passes such a key over with a warning.
 
 Every object these merges write goes to a directory of this process (`git_tree.scratch_objects`)
 and is gone when the judgment is made. No lane, build or test runs (owner decision 2026-12-05, no
@@ -77,6 +82,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -92,6 +98,7 @@ from git_tree import (  # noqa: E402
     scratch_objects,
 )
 from merge_keeps_parents_gate import (  # noqa: E402
+    BX_TOML,
     POLICY,
     LandMerges,
     Verdict,
@@ -221,6 +228,10 @@ class Report:
     beside: list[str] = field(default_factory=list)
     #: the gates of the hook that refuse the item, each with what it said
     gates: list[tuple[TipGate, str]] = field(default_factory=list)
+    #: the bx.toml the base would hold after the item, where the item changes it
+    declares: str | None = None
+    #: why the integrator cannot read it, where it cannot
+    unread: str = ""
 
     def bare(self) -> bool:
         """Whether the item has nothing of its own beside round descriptors."""
@@ -228,7 +239,7 @@ class Report:
 
     def refused(self) -> bool:
         return bool(self.main or self.queue or self.rounds or self.bare() or self.beside or self.gates
-                    or any(v.findings for v in self.merges))
+                    or self.unread or any(v.findings for v in self.merges))
 
     def lines(self) -> list[str]:
         out = [f"land preflight: {self.head[:12]} onto {self.name} {self.base[:12]}"]
@@ -286,6 +297,12 @@ class Report:
         if self.gates:
             out.append("  to land it: repair what the gate names in a commit; the integrator runs the same gate "
                        "on the candidate and would return the item")
+        if self.unread:
+            out.append(f"  {BX_TOML} as {self.name} would hold it is none the queue's integrator reads:")
+            out += [f"      {line}" for line in self.unread.splitlines()]
+            out.append("  to land it: repair the file in a commit. The integrator reads it before any item, so "
+                       "landed as it is it returns every item after this one; a key a later release of bx "
+                       "reads lands once the integrator runs that release")
         out += [f"  {note}" for note in self.notes]
         if not self.refused() and not self.nothing:
             judged = len([v for v in self.merges if not v.unjudged])
@@ -380,6 +397,8 @@ def preflight(root: Path, base: str, head: str, queue: list[Queued] | None,
             return report
         left = _changed(root, base, merged)
         report.in_base = not left
+        if BX_TOML in left and _text(root, "ls-tree", "--name-only", merged, "--", BX_TOML).strip():
+            report.declares = _text(root, "cat-file", "blob", f"{merged}:{BX_TOML}")
         if ledger_only:
             report.beside = left
         else:
@@ -463,12 +482,12 @@ def queue_ahead(doc: dict) -> list[Queued]:
     return out
 
 
-def find_bx() -> str | None:
-    """bx where `scripts/land.sh` finds it: on PATH, else ~/.local/bin/bx."""
-    found = shutil.which("bx")
+def find_bx(name: str = "bx") -> str | None:
+    """The program of bx named `name` where `scripts/land.sh` finds bx: on PATH, else ~/.local/bin."""
+    found = shutil.which(name)
     if found:
         return found
-    home = Path(os.path.expanduser("~/.local/bin/bx"))
+    home = Path(os.path.expanduser("~/.local/bin"), name)
     return str(home) if os.access(home, os.X_OK) else None
 
 
@@ -538,8 +557,37 @@ def tip_gates(root: Path, base: str, head: str,
     return refused, notes
 
 
+def declaration_refusal(text: str, reader: str | None) -> tuple[str, str]:
+    """Why the integrator's reader of bx.toml, `bx-fleet decl validate` at `reader`, refuses `text`
+    (its words from the parse error on, warnings left out), and a note where it did not judge it;
+    each empty where there is none."""
+    if reader is None:
+        return "", f"{BX_TOML} was not read as the integrator reads it: no bx-fleet on PATH or at ~/.local/bin"
+    with tempfile.TemporaryDirectory(prefix="wz-land-declares-") as held:
+        path = Path(held, BX_TOML)
+        path.write_bytes(text.encode("utf-8"))
+        try:
+            # No registry: whether a name in the file is one of the fleet's is not the integrator's question.
+            done = subprocess.run([reader, "decl", "validate", "--no-registry", str(path)], cwd=held,
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  text=True, errors="replace", check=False)
+        except OSError as err:
+            return "", f"{BX_TOML} was not read as the integrator reads it: {err}"
+        said = [line.replace(f"{held}/", "") for line in done.stdout.splitlines() if line.strip()]
+    if done.returncode == 0:
+        return "", ""
+    said = [line for line in said if not line.startswith(f"{BX_TOML}: warning:")]
+    if done.returncode != 1:
+        return "", (f"{BX_TOML} was not read as the integrator reads it: bx-fleet decl validate ended "
+                    f"{done.returncode}: {said[-1] if said else 'no word'}")
+    # A file whose tables do not parse is also told as what it is not, the shorthand of one.
+    start = next((n for n, line in enumerate(said) if "parse error" in line), 0)
+    return "\n".join(said[start:][:GATE_LINES_SHOWN]) or "bx-fleet decl validate refused it and said nothing", ""
+
+
 def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: bool = False,
-              head: str = "HEAD", base: str = BASE, gates: tuple[TipGate, ...] = TIP_GATES) -> int:
+              head: str = "HEAD", base: str = BASE, gates: tuple[TipGate, ...] = TIP_GATES,
+              reader: str | None = None) -> int:
     notes: list[str] = []
     queue: list[Queued] | None = None
     if bx is None:
@@ -554,6 +602,9 @@ def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: 
         report = preflight(root, base, head, queue, None, new_round, ledger_only)
         if new_round:
             report.rounds = uncarried_rounds(root, head, queue)
+        if report.declares is not None:
+            report.unread, unjudged = declaration_refusal(report.declares, reader)
+            notes += [unjudged] if unjudged else []
         if not (report.refused() or report.nothing or ledger_only):
             report.gates, unjudged = tip_gates(root, base, head, gates)
             notes += unjudged
@@ -836,6 +887,55 @@ def selftest() -> int:
         # Red when the check does not ask the hook's gates. Nothing read the queue: 2 where none refuses.
         expect("the check refuses an item one of the hook's gates refuses",
                ends == [EXIT_FAIL, EXIT_USAGE] and "GATE 1x" in why.getvalue(), (ends, why.getvalue()))
+
+        # The bx.toml main would hold after the item, read as the integrator reads it.
+        reader = root / ".git" / "fx-bx-fleet"
+        reader.write_text('#!/bin/sh\n[ "$1 $2 $3" = "decl validate --no-registry" ] || exit 9\n'
+                          'grep -q strange "$4" || { echo "$4: warning: w"; exit "$(sed -n "s/^end = //p" "$4")"; }\n'
+                          'echo "$4: warning: w"; echo "$4: table x is not part of it"\n'
+                          'echo "$4: TOML parse error at line 2"; echo "unknown field strange"; exit 1\n',
+                          encoding="utf-8")
+        reader.chmod(0o755)
+        at(start)
+        held = fx.commit({BX_TOML: "end = 0\nrun = 1\npad = 1\npad = 2\nkey = 1\n"})
+        fine = fx.commit({BX_TOML: "end = 0\nrun = 1\npad = 1\npad = 2\nkey = 2\n"})
+        strange = fx.commit({BX_TOML: "end = 0\nstrange = 1\npad = 1\npad = 2\nkey = 2\n"})
+        blind = fx.commit({BX_TOML: "end = 3\nrun = 1\npad = 1\npad = 2\nkey = 2\n"})
+        at(held)
+        aside = fx.commit({"a.txt": edit(body, 12, "aside")})
+        at(strange)
+        repaired = fx.commit({BX_TOML: "end = 0\nrun = 2\npad = 1\npad = 2\nkey = 2\n"})
+        at(strange)
+        beside = fx.commit({"a.txt": edit(body, 12, "beside")})
+
+        def read_as(commit: str, onto: str, program: str | None = str(reader)) -> tuple[int, str]:
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(out):
+                return run_check(root, None, False, False, commit, onto, (), program), out.getvalue()
+
+        rc, said_so = read_as(strange, held)
+        # Red when a bx.toml the integrator cannot read is submitted.
+        expect("a bx.toml the integrator's reader refuses refuses the item, in the reader's words",
+               rc == EXIT_FAIL and "      bx.toml: TOML parse error at line 2\n      unknown field strange\n" in said_so
+               and "not part of it" not in said_so and "warning" not in said_so and "every item after" in said_so,
+               (rc, said_so))
+        # Nothing read the queue, so a check that refuses nothing ends 2.
+        for what, commit, onto in (("a bx.toml it reads", fine, held), ("an item that leaves bx.toml alone", aside, held),
+                                   ("an item beside a bx.toml main itself cannot read", beside, strange),
+                                   ("an item that repairs that bx.toml", repaired, strange)):
+            rc, said_so = read_as(commit, onto)
+            expect(f"{what} refuses nothing", rc == EXIT_USAGE and "bx.toml" not in said_so, (rc, said_so))
+        # Red when the item's own file is read and not the one the merge makes: main changed another line.
+        at(held)
+        mains = fx.commit({BX_TOML: "end = 0\nstrange = 1\npad = 1\npad = 2\nkey = 1\n"})
+        rc, said_so = read_as(fine, mains)
+        expect("the bx.toml read is the one the merge makes", rc == EXIT_FAIL and "unknown field strange" in said_so,
+               (rc, said_so))
+        for what, commit, program in (("that could not judge", blind, str(reader)), ("the machine lacks", fine, None),
+                                      ("that does not start", fine, str(root / "nowhere"))):
+            rc, said_so = read_as(commit, held, program)
+            expect(f"a reader {what} is said, and refuses nothing",
+                   rc == EXIT_USAGE and "was not read as the integrator reads it" in said_so, (rc, said_so))
+
         hook = (REPO_ROOT / ".githooks/pre-push").read_text(encoding="utf-8")
         for tip in TIP_GATES:
             section = hook.partition(f"# ─── gate {tip.name} ")[2].partition("# ─── ")[0]
@@ -978,7 +1078,7 @@ def main(argv: list[str]) -> int:
             else:
                 break
         if not rest:
-            return run_check(Path.cwd(), bx, new_round, ledger_only, head, base)
+            return run_check(Path.cwd(), bx, new_round, ledger_only, head, base, reader=find_bx("bx-fleet"))
     print("usage: land_preflight.py --check [--bx <path>] [--commit <sha>] [--new-round] [--ledger-only] "
           "[--base <rev>] | --selftest", file=sys.stderr)
     return EXIT_USAGE

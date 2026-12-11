@@ -187,6 +187,15 @@ judges by. Gates 1b and 1d are not asked: what they refuse (a pending ABI record
 for its round) is what the integrator files on the candidate. A gate that could not judge is said
 and refuses nothing, since the integrator asks it again.
 
+**The bx.toml main would hold is read as the integrator reads it** (`declaration_refusal`). The
+integrator reads `[land]` of main's bx.toml before any item, with a reader that refuses a key its
+release does not know. On 2026-12-11 an item landed one (`packages` of an action), and from then on
+the queue returned every item, the one that took the key out among them; the shell's `bx` had only
+warned. The item that lands such a file passes, so it is refused before it is submitted: where an
+item changes bx.toml, the preflight gives the file the merge makes to `bx-fleet decl validate`, the
+integrator's own parse in the installed release. An item that leaves bx.toml alone is not asked,
+whatever main's says, and one that repairs main's passes.
+
 **A refusal ends the hook in 1** (`scripts/lib/push-verdict.sh`, held by `push_verdict_gate.py`).
 The integrator reads the hook's status as 0 passed, 1 refused, 2 or more not judged (bx RFC 0024,
 4.5), and a candidate not judged is neither narrowed to an item nor returned. The hook ended in the
