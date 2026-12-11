@@ -9705,6 +9705,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5272": {
+      "decision_summary": "The gates that list removed rows and integer cells know the transfer document.",
+      "changes_bullets": [
+        "fix(wz-verify): Name the removals and integers of the transfers."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
