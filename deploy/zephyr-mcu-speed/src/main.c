@@ -57,7 +57,11 @@
  * libraries rejoin (a message of 4,096 bytes with its key and headers).
  */
 #define MAX_SUB_PAYLOAD 3072
-#define MAX_ROUND_TRIPS 2000
+/* Each counted round trip keeps two words, its time and its busy cycles; the two arrays are as large as
+ * one array of twice the count, so the program's static RAM, which both arms carry and every RAM row
+ * counts, is what the matrix's rows were read with.
+ */
+#define MAX_ROUND_TRIPS 1000
 #define OPEN_ATTEMPTS 30
 #define MATCH_WAIT_MS 20000
 #define FIRST_SAMPLE_WAIT_MS 30000
@@ -470,6 +474,7 @@ static int run_hold(uint32_t size, uint32_t window_ms, uint32_t warm_ms)
 static atomic_uint last_answer;
 static K_SEM_DEFINE(answered, 0, 1);
 static uint32_t rtt_cycles[MAX_ROUND_TRIPS];
+static uint32_t rtt_busy[MAX_ROUND_TRIPS];
 
 static void on_pong(z_loaned_sample_t *sample, void *context)
 {
@@ -486,9 +491,13 @@ static void on_pong(z_loaned_sample_t *sample, void *context)
 	k_sem_give(&answered);
 }
 
-/* One round trip of the sequence number, in cycles, or 0 when no answer came within the timeout. */
+/* One round trip of the sequence number, in cycles, or 0 when no answer came within the timeout; and in
+ * `busy` the cycles every thread but the idle thread ran over it. The time carries the host side's real
+ * time, which an idle guest's clock follows under -icount sleep=on; the busy cycles are the guest's own
+ * instructions and leave that out.
+ */
 static uint32_t round_trip(const z_loaned_publisher_t *pub, uint32_t size, uint32_t seq,
-			   uint32_t timeout_ms)
+			   uint32_t timeout_ms, uint32_t *busy)
 {
 	const uint64_t wide = seq;
 	z_owned_bytes_t payload;
@@ -498,6 +507,7 @@ static uint32_t round_trip(const z_loaned_publisher_t *pub, uint32_t size, uint3
 		return 0;
 	}
 	k_sem_reset(&answered);
+	const uint64_t busy0 = busy_cycles();
 	const uint32_t t0 = k_cycle_get_32();
 
 	if (z_publisher_put(pub, z_bytes_move(&payload), NULL) != Z_OK) {
@@ -517,6 +527,7 @@ static uint32_t round_trip(const z_loaned_publisher_t *pub, uint32_t size, uint3
 	}
 	const uint32_t cycles = k_cycle_get_32() - t0;
 
+	*busy = (uint32_t)(busy_cycles() - busy0);
 	return cycles == 0U ? 1U : cycles;
 }
 
@@ -565,8 +576,10 @@ static int run_rtt(uint32_t size, uint32_t count, uint32_t warm, uint32_t timeou
 
 	uint32_t seq = 0;
 
+	uint32_t busy_one = 0;
+
 	for (uint32_t i = 0; i < warm; i++) {
-		(void)round_trip(loaned, size, ++seq, timeout_ms);
+		(void)round_trip(loaned, size, ++seq, timeout_ms, &busy_one);
 	}
 	uint32_t counted = 0;
 	uint32_t lost = 0;
@@ -574,10 +587,11 @@ static int run_rtt(uint32_t size, uint32_t count, uint32_t warm, uint32_t timeou
 	const uint64_t busy0 = busy_cycles();
 
 	for (uint32_t i = 0; i < count; i++) {
-		const uint32_t cycles = round_trip(loaned, size, ++seq, timeout_ms);
+		const uint32_t cycles = round_trip(loaned, size, ++seq, timeout_ms, &busy_one);
 
 		attempts++;
 		if (cycles > 0U) {
+			rtt_busy[counted] = busy_one;
 			rtt_cycles[counted++] = cycles;
 		} else if (++lost > count / 10U) {
 			break;
@@ -590,16 +604,19 @@ static int run_rtt(uint32_t size, uint32_t count, uint32_t warm, uint32_t timeou
 		return fail("no_round_trip_answered");
 	}
 	qsort(rtt_cycles, counted, sizeof(rtt_cycles[0]), compare_u32);
+	qsort(rtt_busy, counted, sizeof(rtt_busy[0]), compare_u32);
 	for (uint32_t i = 0; i < counted; i++) {
 		sum += rtt_cycles[i];
 	}
 	printk("MCU-SPEED RESULT workload=rtt size=%u round_trips=%u lost=%u attempts=%u p50_cycles=%u "
 	       "p90_cycles=%u p99_cycles=%u min_cycles=%u max_cycles=%u mean_cycles=%u busy_cycles=%llu "
-	       "hz=%u\n",
+	       "busy_p50_cycles=%u busy_p90_cycles=%u busy_p99_cycles=%u hz=%u\n",
 	       size, counted, lost, attempts, nearest_rank(rtt_cycles, counted, 50U),
 	       nearest_rank(rtt_cycles, counted, 90U), nearest_rank(rtt_cycles, counted, 99U),
 	       rtt_cycles[0], rtt_cycles[counted - 1U], (uint32_t)(sum / counted),
-	       (unsigned long long)busy, (uint32_t)sys_clock_hw_cycles_per_sec());
+	       (unsigned long long)busy, nearest_rank(rtt_busy, counted, 50U),
+	       nearest_rank(rtt_busy, counted, 90U), nearest_rank(rtt_busy, counted, 99U),
+	       (uint32_t)sys_clock_hw_cycles_per_sec());
 	/* Three stops, apart: a datagram may be lost. */
 	for (int i = 0; i < 3; i++) {
 		z_owned_bytes_t payload;
