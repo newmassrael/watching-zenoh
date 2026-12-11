@@ -2974,6 +2974,10 @@ pub(crate) struct Takes {
     /// lock (`direct`, `Session::pass_on_kept`).
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     pub(crate) kept_waits: core::sync::atomic::AtomicUsize,
+    /// The waits of [`Self::kept_waits`] that asked an entry for room (`direct`,
+    /// `KeptWaits::steady` keeps no set that does).
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+    pub(crate) kept_room_waits: core::sync::atomic::AtomicUsize,
     /// The waits a pass of the pump gathered under the session's lock (`direct`,
     /// `Session::pump_wait`).
     pub(crate) pass_gathers: core::sync::atomic::AtomicUsize,

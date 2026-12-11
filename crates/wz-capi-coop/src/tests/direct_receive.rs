@@ -2125,6 +2125,64 @@ fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
     });
 }
 
+/// A wait gathered while the session's link owes its stream a write asks the stream for room too,
+/// and is made once: once the rest is written, the reads wait on their kept set for input alone,
+/// so a session at rest after a full stream sleeps. The CONTROLs are the write owed across the
+/// reads that gather such a wait, and the waits on the kept set after it. Turned red by a set kept
+/// with an entry that asks for room (`KeptWaits::steady`), whose every wait the stream's room ends
+/// at once.
+#[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+#[test]
+fn a_wait_for_room_is_not_kept_past_the_write_owed() {
+    const READS: usize = 4;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::Held);
+        let engine = sim.open_ip(CoopConfig {
+            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+            ..sim.config()
+        });
+        sim.rest(&engine);
+        sim.withhold_room(STAND_IN_AT);
+        // Express, so the put goes to the link at once rather than waiting in a batch.
+        engine
+            .publish_on_wire_all(
+                "demo/owed",
+                &WireKey::literal(),
+                b"w",
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_express(true),
+            )
+            .expect("a put the link takes to owe");
+        for _ in 0..READS {
+            let _ = SessionDrive::read(&*engine, false);
+        }
+        assert!(
+            engine.owes_write(),
+            "CONTROL: the stream took no byte of the put"
+        );
+        sim.give_room(STAND_IN_AT);
+        sim.reads_until(&engine, "the rest of the put written", || {
+            !engine.owes_write()
+        });
+        let kept = engine.takes.kept_waits.load(Ordering::SeqCst);
+        for _ in 0..READS {
+            let _ = SessionDrive::read(&*engine, false);
+        }
+        assert!(
+            engine.takes.kept_waits.load(Ordering::SeqCst) > kept,
+            "CONTROL: a read waited on the kept set"
+        );
+        assert_eq!(
+            engine.takes.kept_room_waits.load(Ordering::SeqCst),
+            0,
+            "a wait on the kept set asked for room the link no longer owes"
+        );
+    });
+}
+
 /// What a read waits for is never past the earliest due of the faces as their rows hold it: each
 /// due is an entry of the session's timers (`wz_session_core::session_timers::RowTimers`), written
 /// by the holder of the face's slot through the timers' bound, which a read of several faces waits

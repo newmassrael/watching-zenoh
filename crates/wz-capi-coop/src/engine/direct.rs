@@ -3047,7 +3047,10 @@ impl KeptWaits {
     /// `now_us`, the pass's reading, stepped a face with no look, turned nothing whole, and the
     /// buffer names the entry of each face it stepped. A face whose link waited for a receive
     /// buffer as the buffer was gathered gave it no entry (`LinkSupervisor::idle_wait`); stepped
-    /// once the buffer came back, its input is found only by a wait gathered anew.
+    /// once the buffer came back, its input is found only by a wait gathered anew. A wait an entry
+    /// asks for room in is made once: a stream has room almost always, so a wait that asked again
+    /// once its link owes nothing would end at once, its read step a link that brought nothing,
+    /// and go on so without a sleep until something else was due.
     fn steady(&mut self, now_us: Option<u64>, set: Option<&IdleWait>) -> bool {
         let Some(now_us) = now_us else {
             return false;
@@ -3059,6 +3062,7 @@ impl KeptWaits {
         };
         !self.turned_whole
             && !self.owns.is_empty()
+            && !on.iter().any(|entry| entry.room)
             && self
                 .owns
                 .iter()
@@ -9077,6 +9081,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.quiet_wait_bound(left_us);
             if let IdleWait::Input { us, .. } = set {
                 *us = left_us;
+            }
+            #[cfg(test)]
+            if matches!(set, IdleWait::Input { on, .. } if on.iter().any(|entry| entry.room)) {
+                self.takes.kept_room_waits.fetch_add(1, Ordering::Relaxed);
             }
             set.wait(self.rooms.waits(), sleep_us);
             let found = set.found();
