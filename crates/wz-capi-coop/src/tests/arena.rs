@@ -471,7 +471,7 @@ fn a_batch_under_the_handshakes_room_holds_its_buffers_at_the_room() {
 /// whole batch, the CONTROL. Turned red by slots laid out at the receive buffers' length whatever
 /// the links (`arena::slot_capacity`), by a stream's slot cut to a datagram's, or by a session
 /// read as datagrams alone while it names a `tcp/` endpoint (`arena::opens_streams`).
-#[cfg(not(wz_on_use))]
+#[cfg(wz_links_lent)]
 #[test]
 fn a_session_of_datagrams_alone_holds_its_slots_at_the_datagram_mtu() {
     use crate::arena::{LINK_HANDSHAKE_BYTES, LINK_TX_SLOTS};
@@ -2765,7 +2765,7 @@ const POOL_PARTS: [&str; 3] = [
 
 /// The parts of an arena only a session that may open a stream lays out: the Requests its reader
 /// keeps.
-#[cfg(feature = "listen")]
+#[cfg(all(feature = "listen", not(wz_link_pipeline)))]
 const KEPT_PARTS: [&str; 2] = ["kept request record", "kept requests"];
 
 /// The parts of an arena held once for each link: its transmit ring.
