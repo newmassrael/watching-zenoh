@@ -1428,6 +1428,123 @@ owner = "sized-1210"
 estimate = [1100, 2500]
 
 [[step]]
+id = "GK1"
+title = "a group's row told and sent through the face's one walk"
+design = "docs/size/steps/group-face-kind.md"
+section = "7"
+status = "branch"
+branch = "group1-1212"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group1-1212"
+estimate = [3000, 5000]
+deletes = ["GroupTx", "GroupPush", "GroupPut", "tell_group", "GroupFace::ask", "put_on_group_rows", "lend_group", "tell_groups", "tell_groups_declared", "RowTx::Group"]
+
+[[step]]
+id = "GK4"
+title = "a member's query and Interest answered through the face's records"
+design = "docs/size/steps/group-face-kind.md"
+section = "7"
+status = "branch"
+branch = "group1-1212"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group1-1212"
+estimate = [3000, 4500]
+after = ["GK1"]
+deletes = ["RowReplies", "StageReplies", "GroupNotes", "GroupRecords", "DirectSink::answer_member"]
+
+[[step]]
+id = "GK2"
+title = "a group's session an L2 pump in its row's read column, one walk"
+design = "docs/size/steps/group-face-kind.md"
+section = "7"
+status = "branch"
+branch = "group1-1212"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group1-1212"
+estimate = [8000, 11000]
+after = ["GK4"]
+deletes = ["GroupPump", "GroupPlace", "GroupRun", "PendingJoin", "StepLink", "SendsHost", "RowSends", "HeldRow", "GroupReads", "GroupLent", "StepReader", "Session::group_step", "Session::step_group", "LinkRx::leave_group", "read_awaited"]
+
+[[step]]
+id = "GK3"
+title = "a group's join and rejoin the row's placing at its due"
+design = "docs/size/steps/group-face-kind.md"
+section = "7"
+status = "branch"
+branch = "group1-1212"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group1-1212"
+estimate = [4000, 6000]
+after = ["GK2"]
+deletes = ["GroupFace", "GroupFaces::join_group", "Session::group_look", "build_answered_join", "upkeep_group", "first_group_steps", "Session::next_group_member", "GapLost"]
+
+[[step]]
+id = "GKN-1"
+title = "a group's open one placing, the stack's join of the sockets apart"
+design = "docs/size/steps/group-face-kind.md"
+section = "6.1"
+status = "not-started"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "size"
+estimate = [2500, 3600]
+after = ["GK3"]
+deletes = ["TransportState::open_group"]
+
+[[step]]
+id = "GKN-2"
+title = "the group step read against zenoh-pico's receive and lease"
+design = "docs/size/steps/group-face-kind.md"
+section = "6.1"
+status = "not-started"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "size"
+estimate = [2500, 4000]
+after = ["GK3"]
+
+[[step]]
+id = "GKN-3"
+title = "a group's endpoint read by the link's one endpoint parse"
+design = "docs/size/steps/group-face-kind.md"
+section = "6.1"
+status = "not-started"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "size"
+estimate = [1000, 1500]
+after = ["GK3"]
+deletes = ["parse_group_locator"]
+
+[[step]]
+id = "GKN-4"
+title = "a group's transmit state framed by the link's one framer"
+design = "docs/size/steps/group-face-kind.md"
+section = "6.1"
+status = "not-started"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "size"
+estimate = [1500, 2400]
+after = ["GK3"]
+
+[[step]]
+id = "GKN-5"
+title = "the member table as zenoh-pico's peer list, the groups laid by the plan"
+design = "docs/size/steps/group-face-kind.md"
+section = "6.1"
+status = "not-started"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "size"
+estimate = [1000, 2900]
+after = ["GK3", "D2-left"]
+
+[[step]]
 id = "D3-left"
 title = "the engine, port and door layers folded into one call path: the steps its design's state still leaves"
 design = "docs/design/d3-one-call-path.md"
@@ -2010,6 +2127,10 @@ about = "a socket read as its one type where the place names one, with no table 
 [[document]]
 path = "docs/size/steps/get-one-life.md"
 about = "One get life: its legs owed at once, one end walk"
+
+[[document]]
+path = "docs/size/steps/group-face-kind.md"
+about = "A multicast group as a face kind of the one L2 and L3: the group engine replaced"
 
 [[document]]
 path = "docs/size/steps/handshake-sieve.md"

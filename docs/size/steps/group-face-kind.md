@@ -172,6 +172,36 @@ The Ir commands for the coordinator on pc5, base and tip:
 `PICO_CMP_TRANSPORT=multicast bash scripts/pico-compare.sh subprofile` (receive) and
 `PICO_CMP_TRANSPORT=multicast bash scripts/pico-compare.sh opprofile` (put).
 
+### 6.1 What stays above zenoh-pico after the branch
+
+At the target the job keeps about 19,400 B above zenoh-pico's 10,601. By body (whole symbols of the
+twin at `83cff1b351`; the group step's bytes are its present instantiation, which the group pump
+instantiates again), in two shares:
+
+**Capabilities zenoh-pico's group has not got (kept; about 3,400 B):**
+
+| body | bytes | the capability |
+|---|---:|---|
+| `MemberRejoin::let_go_every`, `MemberRejoin::rejoin` (`face_rejoin`) | 968 + 490 | a member is a peer row of the face table, its declarations rows of the session, let go of and taken again by its rejoin; zenoh-pico drops a member's state at its lease |
+| `MulticastSocket::drop_sent_by` (`wz-runtime-posix`) | 645 | the session's own datagrams dropped on the socket, not walked |
+| `MemberAnswer`, `MemberAsk::owed`, `SendTo::answer_group` | 185 + 162 + 137 | a member's Interest answered with the session's declarations; zenoh-pico answers it in its session job |
+| `MulticastReplySink` (lwIP's and the MCU image's) | 580 | the MCU image's replies on a group, which the C library does not instantiate after GK4 |
+| `SessionFsmMulticastCompiled`, `MulticastPeerCompiled` | 135 + 130 | the group's and the member's machines from SCE |
+
+**Structure the next steps take (about 14,400 B, registered below as GKN-1 to GKN-5):**
+
+| step | bodies | bytes | zenoh-pico's | gap |
+|---|---|---:|---|---:|
+| GKN-1, the open: one placing that makes the group's transport and sends its first JOIN, the stack's join of the sockets kept apart (`arch-api-mcast.md` MC-2) | `TransportState::open_group` | 6,695 | `_z_multicast_transport_create` 593, `_z_multicast_open_peer` 438, `_z_open_udp_multicast` 575, `_z_listen_udp_multicast` 1,454 | about 3,600 |
+| GKN-2, the walk: the group step read against `rx.c` and `lease.c` (`arch-api-mcast.md` MC-3) | `GroupStep::read_one`, `::begin`, `::settle` | 6,009 + 2,359 + 675 | `_z_multicast_handle_transport_message` 3,043, `lease.c` 1,928 | about 4,000 |
+| GKN-3, one locator: the group's endpoint read by the link's one endpoint parse | `parse_group_locator`, `is_group_endpoint`, `opened_group` | 1,712 + 98 + 224 | `_z_endpoint_udp_multicast_valid` 172, `__get_ip_from_iface` 310 | about 1,500 |
+| GKN-4, one framer: the group's transmit state framed by the link's `TxWire` walk, not its own | `GroupTxCore::{join_at_once, push_encoded, send_unframed, own_sends}`, `multicast_tx_declaration`, `TxWire::offer` | 1,682 + 448 + 298 | the common `tx.c` | about 2,400 |
+| GKN-5, the member table as zenoh-pico's peer list, and the table of groups laid by the arena's plan | `MulticastDispatcher` (`ingest_join_qos`, `find_by_src`, `depart`, `session_duties`, `judge_rejoin`), `let_go_of_member`, `join_patch`, `OpenHold::group_table` | 2,123 + 217 + 201 + 856 | `rx.c`'s peer entries, `_z_multicast_transport_create`'s list | about 2,900 |
+
+The rest, about 1,600 B, is the estimate's own slack (the counts are whole symbols, the job reads
+lines). The scouting port over a group (`scout_port::open<LookMembers>` 2,091 and its family) is
+the `scouting` family's and not this job's.
+
 ## 7. Steps on the branch
 
 Each step compiles and keeps every group test by name; the branch's old path is gone at its tip.
@@ -187,7 +217,14 @@ Order: GK1, GK4, GK2, GK3 (the step and the placing share the pump column, so GK
 A test that names a deleted body's internal counter (`Takes::group_*`) is rewritten against the
 behaviour it guards, the counter kept where the behaviour is the row's (`face_turns` by kind).
 
-## 8. What this note does not claim
+## 8. Boundaries with other lanes
+
+| lane | its bodies | boundary |
+|---|---|---|
+| S1, one driver of a face's life (`s1life-1212`, `s1-link-life-owner.md` 8) | the link's life value (`Link`, `DialRow`, `TablePlace`), `DirectFace::{next_input, take_dial_answer, departure_of, read_node, dial_endpoint}`, the engine's `Face::opened`, `LinkIo`, `StateLook` | agreed with that lane 2026-12-12: the face row's shape (`DirectFace`'s fields) is S1's; the group's read column, its send part and `TransportState::place_group` are this lane's; neither writes the other's bodies; where both write `Session::look`, `Session::row_turn` or a field of `DirectFace`, the lane that lands second merges onto the first. `place_group` makes no `Link` value |
+| D2, multicast the session's one transport (`sized-d2-1210`, `d2-multicast-one-transport.md` 8.3) | MP11: a member's declarations as the session's rows (`MemberDeclarations`, `MemberKeyexprs`, `MulticastDispatcher::departed`) | this branch deletes none of MP11's bodies and reads the member table through its interface; whichever lands second merges |
+
+## 9. What this note does not claim
 
 - No figure of section 6 is measured; the deletion's bytes are whole-body symbol sizes, which
   overcount where a body's lines are shared, and the additions are estimates by analogy.
