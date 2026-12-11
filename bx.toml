@@ -576,6 +576,20 @@ alone_on_starve = "retry"
 alone_starve_backoff = "15m"
 alone_starve_cycles = 4
 
+# The whole AP superiority matrix (docs/ap-superiority-matrix.md), every cell, judged by its gate; the reading is
+# printed into the log, which scripts/lib/perf_landings.py reads (its board `ap`), since a run placed on a build
+# machine leaves its files there. It names no CPUs and holds the machine as the measurements above do.
+[commands.ap-matrix]
+run = "R=target/ap-matrix/all/$(date -u +%Y%m%dT%H%M%SZ) && python3 -I scripts/host-bench/ap_matrix.py run --cells all --run $R; rc=$? && cat $R/reading.json && exit $rc"
+alone = true
+tolerates = ["measure"]
+capabilities = ["quiet-measurement"]
+alone_uncovered = { wait_s = 900 }
+alone_quiet_within = "15m"
+alone_on_starve = "retry"
+alone_starve_backoff = "15m"
+alone_starve_cycles = 4
+
 # The router fan-out lane (docs/design/router-congested-fanout.md): the AP matrix's fan-out cells and the
 # throughput cells beside them, to judge a step of that lane against the base it was taken on, one tree
 # then the other on one machine (`bx --command ap-fanout-m1 --host <alias>` in each tree). It names no CPUs,

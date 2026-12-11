@@ -819,6 +819,9 @@ newest landing against the last reading, board by board, and writes what a landi
 **A board** is one measurement (`BOARDS` in the module; `perf_landings.py --boards` lists them): its bx command,
 what its run leaves, and the files that are its instrument. `pico-ir` reads the counts of section 3.1, arm W's
 instructions per operation and role, with arm P's apart; `pico-linux` the reading line of the gate of section 5.
+`mcu` reads the MCU speed matrix (docs/mcu-speed-matrix.md) by its gate's readings, `ap` the whole AP superiority
+matrix by its gate's, and `router-engines`, `c-engines` and `rust-engines` the cells of the engine swaps
+(deploy/engine_swap_perf.json) as their runs print them, the cooperative engine's cost over the tokio engine's.
 The Windows widths are boards too, named with what bx cannot yet do for them (their `gap`), and are not read
 until it can.
 

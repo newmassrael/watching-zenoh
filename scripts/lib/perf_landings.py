@@ -241,11 +241,101 @@ def read_perf_reading(platform: str) -> Reader:
         if run.get("tree") != commit or run.get("tree_dirty") is not False:
             raise Unread(f"the reading is of the tree {run.get('tree')} (changes: {run.get('tree_dirty')}), "
                          f"not of {commit}")
-        rows = {key: (Row(RATIO, r.point, r.lo, r.hi) if r.state == "ratio" else Row(r.state, why=r.why))
-                for key, r in found.items()}
+        rows = ratio_rows(found)
         return digest({k: doc.get(k) for k in ("platform", "engine", "stdlib", "preset")}), rows
 
     return read
+
+
+def json_in_log(log: str, wanted: Callable[[dict], bool]) -> dict:
+    """The last JSON object a run printed whole into its log (a command that ends by printing its reading) that
+    `wanted` takes."""
+    found = None
+    decoder = json.JSONDecoder()
+    at = 0
+    for line in log.splitlines(keepends=True):
+        if line.startswith("{"):
+            try:
+                doc, _ = decoder.raw_decode(log, at)
+            except ValueError:
+                doc = None
+            if isinstance(doc, dict) and wanted(doc):
+                found = doc
+        at += len(line)
+    if found is None:
+        raise Unread("the log holds no reading its board reads")
+    return found
+
+
+def ratio_rows(found: dict[str, pm.Reading]) -> dict[str, Row]:
+    """Readings of D10's shape (perf_matrix.Reading) as rows: a cost ratio with its interval, or its state."""
+    return {key: (Row(RATIO, r.point, r.lo, r.hi) if r.state == "ratio" else Row(r.state, why=r.why))
+            for key, r in found.items()}
+
+
+def read_mcu(log: str, files: Path, commit: str) -> tuple[str, dict[str, Row]]:
+    """mcu-speed: the run's mcu-speed.json among the runs bx brought back (`target/mcu-speed/runs`, the one
+    `last-run` names), of the commit, read by the MCU gate's own readings (instructions of the emulated core,
+    times, RAM) with its image RAM where the run recorded it. The instrument is the board, the QEMU machine, the
+    -icount shift and the Zephyr tree and modules the images were built from."""
+    import mcu_speed
+
+    named = files / "target/mcu-speed/last-run"
+    runs = sorted(files.glob("target/mcu-speed/runs/*/mcu-speed.json"))
+    if named.is_file():
+        runs = [p for p in runs if p.parent.name == Path(named.read_text(encoding="utf-8").strip()).name]
+    docs = [doc for doc in (json.loads(p.read_text(encoding="utf-8")) for p in runs)
+            if doc.get("record", {}).get("tree") == commit]
+    if len(docs) != 1:
+        raise Unread(f"{len(docs)} MCU run(s) of {commit[:12]} among what bx brought back")
+    doc = docs[0]
+    record = doc["record"]
+    if record.get("trace"):
+        raise Unread("the run was traced, and a traced run's cells are not timed")
+    try:
+        cells = mcu_speed.with_ram(doc["cells"], mcu_speed.run_statics(doc, None))
+    except (pm.Refused, KeyError, ValueError):
+        cells = doc["cells"]
+    rows = ratio_rows(mcu_speed.readings(cells, record["platform"]["qemu_machine"]))
+    return digest({k: record.get(k) for k in ("platform", "zephyr", "zephyr_modules")}), rows
+
+
+def read_ap(log: str, files: Path, commit: str) -> tuple[str, dict[str, Row]]:
+    """An AP matrix run (ap_matrix.py run), whose command prints its reading.json into its log: each row W over
+    upstream as the matrix's gate reads it. The instrument is the AP matrix's version of the reading."""
+    import ap_matrix
+
+    doc = json_in_log(log, lambda d: d.get("schema") == ap_matrix.READING_SCHEMA)
+    try:
+        ap_matrix.check_reading(doc, "the reading in the log")
+    except pm.Refused as why:
+        raise Unread(str(why)) from None
+    tree = doc.get("record", {}).get("tree")
+    if tree is not None and tree != commit:
+        raise Unread(f"the reading is of the tree {tree}, not of {commit}")
+    return digest({"schema": doc["schema"]}), ratio_rows(ap_matrix.readings(doc["cells"]))
+
+
+def read_swap(log: str, files: Path, commit: str) -> tuple[str, dict[str, Row]]:
+    """An engine swap's cells as its run printed them (`engine_swap_perf_gate.py --cells-of-run`, or the router's
+    engine_swap.json): each `<swap>/<cell>` the cost of the cooperative engine over the tokio engine, a figure better
+    higher read as tokio over coop, so below 1 is the cooperative engine ahead. A cell the run could not read has its
+    reason."""
+    doc = json_in_log(log, lambda d: isinstance(d.get("swaps"), dict) and "run" in d)
+    rows: dict[str, Row] = {}
+    for swap, cells in doc["swaps"].items():
+        for cell, got in cells.items():
+            interval = got.get("interval")
+            if got.get("ratio") is None or not interval:
+                rows[f"{swap}/{cell}"] = Row("too-few", why="the run read no interval")
+                continue
+            lo, hi, point = float(interval[0]), float(interval[1]), float(got["ratio"])
+            if got.get("better") == "higher":
+                lo, hi, point = 1 / hi, 1 / lo, 1 / point
+            rows[f"{swap}/{cell}"] = Row(RATIO, point, lo, hi)
+    for cell, why in (doc.get("not_measured") or {}).items():
+        rows.setdefault(f"not-measured/{cell}", Row("too-few", why=str(why)))
+    return digest({"kind": "engine-swap"}), rows
 
 
 #: The files of the pico ABI performance matrix's instrument: the program, its runners and the gate.
@@ -254,6 +344,8 @@ PERF_MATRIX_INSTRUMENT = (
     "scripts/host-bench/windows/", "scripts/pico-compare.sh", "scripts/lib/kit_compare.py",
     "scripts/lib/sequential_rates.py",
 )
+#: The files of the AP matrix's instrument: its runner and gate, and the rule of the CPUs it runs on.
+AP_INSTRUMENT = ("scripts/host-bench/ap_matrix.py", "scripts/host-bench/cpu_layout.py", "scripts/lib/kit_compare.py")
 WINDOWS_GAP = ("bx places no run of this repository on Windows yet: the Windows machine is no host of bx's registry "
                "(bx debt 272), and a command of platform windows needs bx.toml in the form of platform tables (bx RFC "
                "0002 section 7), where it is in the short form of one Linux platform")
@@ -269,6 +361,19 @@ BOARDS: dict[str, Board] = {board.name: board for board in (
           PERF_MATRIX_INSTRUMENT, sampled=True, gap=WINDOWS_GAP),
     Board("pico-windows-x86", RATIO, "pico-perf-windows-x86", read_perf_reading("windows-x86"),
           PERF_MATRIX_INSTRUMENT, sampled=True, gap=WINDOWS_GAP),
+    Board("mcu", RATIO, "mcu-speed", read_mcu,
+          ("scripts/mcu-speed.sh", "scripts/host-bench/mcu_speed.py", "scripts/host-bench/perf_probe.c",
+           "deploy/zephyr-mcu-speed/", "deploy/zephyr-patches/", "scripts/lib/kit_compare.py"),
+          sampled=False, artifacts=("target/mcu-speed/runs", "target/mcu-speed/last-run")),
+    Board("ap", RATIO, "ap-matrix", read_ap, AP_INSTRUMENT, sampled=True),
+    Board("router-engines", RATIO, "ap-router-engines", read_swap,
+          (*AP_INSTRUMENT, "scripts/lib/engine_swap_perf_gate.py"), sampled=True),
+    Board("c-engines", RATIO, "pico-parity-c-engines", read_swap,
+          ("scripts/pico-compare.sh", "scripts/host-bench/parity.py", "scripts/lib/engine_swap_perf_gate.py",
+           "scripts/lib/kit_compare.py"), sampled=True, timeout="8h"),
+    Board("rust-engines", RATIO, "fanin-engines", read_swap,
+          ("scripts/pico-compare.sh", "scripts/host-bench/fanin.py", "scripts/lib/engine_swap_perf_gate.py",
+           "scripts/lib/kit_compare.py"), sampled=True, artifacts=("target/pico-compare/last/fanin",)),
 )}
 
 
@@ -949,6 +1054,37 @@ def selftest() -> int:
                and unread(lambda: linux(line(dirty=True), files, "a" * 40))
                and unread(lambda: linux("no line\n", files, "a" * 40)))
 
+        # A reading a run printed whole into its log.
+        printed = 'noise {"x": 1}\n{\n "run": "r",\n "swaps": {"s": {"thr": {"ratio": 1.25, "interval": [1.1, 1.4], ' \
+                  '"better": "higher"}, "lat": {"ratio": 0.8, "interval": [0.7, 0.9], "better": "lower"}, ' \
+                  '"gone": {"ratio": null, "interval": null, "better": "lower"}}},\n "not_measured": {"n": "few"}\n}\nend\n'
+        _, swapped = read_swap(printed, files, "a" * 40)
+        expect("an engine swap's cells are read as the cooperative engine's cost, a rate turned over",
+               swapped["s/lat"] == Row(RATIO, 0.8, 0.7, 0.9)
+               and abs(swapped["s/thr"].point - 0.8) < 1e-9 and abs(swapped["s/thr"].lo - 1 / 1.4) < 1e-9
+               and abs(swapped["s/thr"].hi - 1 / 1.1) < 1e-9
+               and swapped["s/gone"].state == "too-few" and swapped["not-measured/n"].state == "too-few", swapped)
+        expect("a log with no reading of the board is unread",
+               unread(lambda: read_swap('{"run": "r"}\n', files, "a" * 40)))
+        expect("the last reading a log printed is the one read",
+               json_in_log('{"k": 1}\n{"k": 2}\n', lambda d: "k" in d) == {"k": 2})
+        mcu_runs = files / "target/mcu-speed"
+        (mcu_runs / "runs/r1").mkdir(parents=True)
+        (mcu_runs / "runs/r2").mkdir(parents=True)
+        mcu_doc = {"record": {"tree": "a" * 40, "platform": {"qemu_machine": "mps2-an385"}, "zephyr": "z"},
+                   "cells": []}
+        (mcu_runs / "runs/r1/mcu-speed.json").write_text(json.dumps(mcu_doc), encoding="utf-8")
+        (mcu_runs / "runs/r2/mcu-speed.json").write_text(json.dumps(mcu_doc), encoding="utf-8")
+        expect("two MCU runs of one commit and no last-run are not one reading",
+               unread(lambda: read_mcu("", files, "a" * 40)))
+        (mcu_runs / "last-run").write_text("/slot/target/mcu-speed/runs/r2\n", encoding="utf-8")
+        mcu_instrument, _ = read_mcu("", files, "a" * 40)
+        (mcu_runs / "runs/r2/mcu-speed.json").write_text(json.dumps({**mcu_doc, "record": {
+            **mcu_doc["record"], "zephyr": "patched"}}), encoding="utf-8")
+        expect("the MCU run last-run names is read, and its Zephyr tree is its instrument",
+               read_mcu("", files, "a" * 40)[0] != mcu_instrument)
+        expect("an MCU run of another commit is unread", unread(lambda: read_mcu("", files, "b" * 40)))
+
         # A run kept: its log and the files bx brought back, read on this machine.
         log = base / "logs/run.log"
         brought = base / "logs/run.log.artifacts/target/pico-compare/opcount-last/h1"
@@ -1102,10 +1238,15 @@ def selftest() -> int:
     expect("every board reads by a kind this module compares", all(b.kind in (COUNT, RATIO) for b in BOARDS.values()))
     script = (ROOT / "scripts/pico-compare.sh").read_text(encoding="utf-8")
     declared = (ROOT / "bx.toml").read_text(encoding="utf-8")
-    expect("what a board asks bx to bring back is a place its run leaves and its command declares",
-           all(f'"{path}"' in declared and (path.startswith("target/pico-compare/last/") or path in script)
-               for board in BOARDS.values() for path in board.artifacts)
-           and "bench_keep_last" in script)
+
+    def block(command: str) -> str:
+        start = declared.find(f"[commands.{command}]\n")
+        end = declared.find("\n[", start + 1)
+        return declared[start:end] if start >= 0 else ""
+
+    expect("what a board asks bx to bring back is what its command declares, and pico-compare.sh leaves its runs there",
+           all(f'"{path}"' in block(board.command) for board in BOARDS.values() for path in board.artifacts)
+           and "bench_keep_last" in script and all(f"last/{mode}" in declared for mode in ("perf", "opprofile", "fanin")))
 
     if failures:
         print(f"perf-landings selftest: {len(failures)} of {arms} arm(s) FAILED", file=sys.stderr)
