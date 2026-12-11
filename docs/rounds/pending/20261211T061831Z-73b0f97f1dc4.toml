@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A link answers what kind it is without naming its whole subject.
+'''
+changes = '''
+- docs(size): Close three steps the code no longer holds.
+- docs(size): Take the established link's one batch as a step.
+- refactor(session): Settle an established link from one batch.
+- docs(size): Take a link's kind asked alone as a step.
+- refactor(link): Answer a link's kind without its subject.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
