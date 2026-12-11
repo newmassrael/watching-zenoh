@@ -12950,19 +12950,19 @@ fn a_key_step_evicts_a_retired_declaration_only_on_a_full_table() {
     let any = |_: ExprId| true;
     let (first, told) = own_declared(&mut tables, "k/0", any);
     let first = first.expect("room");
-    assert_eq!(told.gone[0], None, "a table with room evicts nothing");
-    assert_eq!(told.tell[0], Some(first.handle), "told as it is made");
+    assert_eq!(told.evicted, None, "a table with room evicts nothing");
+    assert_eq!(told.rows[0], Some(first.handle), "told as it is made");
     let second = own_declared(&mut tables, "k/1", any).0.expect("room");
     let (refused, told) = own_declared(&mut tables, "other", any);
     assert_eq!(
-        (refused.map(|_| ()), told.gone[0]),
+        (refused.map(|_| ()), told.evicted),
         (Err(Unnamed::Table(RegisterError::TableFull)), None),
         "none is retired"
     );
     assert_eq!(tables.let_go_of_keyexpr(first.handle), None);
     let (made, told) = own_declared(&mut tables, "other", any);
     made.expect("the retired row's room");
-    let evicted = told.gone[0].expect("the retired row");
+    let evicted = told.evicted.expect("the retired row");
     assert_eq!((evicted.id, evicted.told), (first.id, true));
     assert_eq!(tables.keyexpr_by_id(first.id), None);
     assert_eq!(
@@ -12990,7 +12990,7 @@ fn a_key_step_refuses_a_gated_key_and_skips_the_shared_ids() {
         });
         let (refused, told) = own_declared(&mut tables, "**/c/*", |_| true);
         assert_eq!(
-            (refused.map(|_| ()), told.gone[0]),
+            (refused.map(|_| ()), told.evicted),
             (Err(Unnamed::Outbound), None)
         );
         assert!(tables.keyexprs().is_empty(), "nothing declared");
@@ -13002,7 +13002,7 @@ fn a_key_step_refuses_a_gated_key_and_skips_the_shared_ids() {
     assert_eq!(made.id, 2, "the shared id 1 is not taken");
     let (again, told) = own_declared(&mut tables, "demo/ok", |_| true);
     assert!(!again.expect("a held key once more").new);
-    assert_eq!((told.tell[0], told.again), (None, None), "told once");
+    assert_eq!((told.rows[0], told.again), (None, None), "told once");
 
     tables.rule_keyexprs(
         DeclaredKeyAnnounce::AtDeclare,
@@ -13020,17 +13020,19 @@ fn own_declared<F: RowCallbacks, P: Storage>(
     tables: &mut SessionTables<F, P>,
     prefix: &str,
     usable: impl Fn(ExprId) -> bool,
-) -> (Result<KeyexprDeclared, own_key::Unnamed>, own_key::KeyNamed) {
-    let mut named = own_key::KeyNamed::default();
-    let made = tables.declare_own(prefix, RowLinks::ANY, usable, &mut named);
-    (made, named)
+) -> (Result<KeyexprDeclared, own_key::Unnamed>, own_key::KeyTold) {
+    let mut told = own_key::KeyTold::default();
+    let made = tables.declare_own(prefix, RowLinks::ANY, usable, &mut told);
+    (made, told)
 }
 
-/// A key step refused: why, and the declarations it wrote as gone on the way.
+/// A key step refused: why, the declaration a full table evicted for room, and those its
+/// give-back let go of.
 #[derive(Debug)]
 struct StepFailed {
     at: own_key::RefusedAt,
-    gone: [Option<KeyexprGone>; 4],
+    evicted: Option<KeyexprGone>,
+    gone: [Option<KeyexprGone>; 3],
 }
 
 /// What a declaration in the tables' tests asks of its key step, its naming among it, as the
@@ -13086,6 +13088,7 @@ fn stepped_by<F: RowCallbacks, P: Storage>(
         Ok(()) => Ok(named),
         Err(at) => Err(StepFailed {
             at,
+            evicted: named.told.evicted,
             gone: named.gone,
         }),
     }
@@ -13108,7 +13111,7 @@ type OrderOf<F> = EntityCallback<
 /// A declaration refused: why, the retractions it answers, and the order left in its place.
 struct StepRefused<F: RowCallbacks> {
     at: own_key::RefusedAt,
-    gone: [Option<KeyexprGone>; 4],
+    gone: [Option<KeyexprGone>; 3],
     back: Option<ListenerAsk<OrderOf<F>>>,
 }
 
@@ -13240,7 +13243,7 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
             refused.at,
             refused.gone.map(|gone| gone.map(|gone| gone.told))
         )),
-        Err((RefusedAt::Id, [None, None, None, Some(false)])),
+        Err((RefusedAt::Id, [None, None, Some(false)])),
         "its key's declaration answered gone, with nothing to retract"
     );
     assert!(
@@ -13252,7 +13255,7 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
     let named = stepped_by(&mut tables, ask(own, false, true)).expect("CONTROL: an id left");
     assert_eq!(named.entity, 5);
     assert!(named.handed && named.made);
-    assert_eq!(named.tell[0], named.own.and_then(|own| own.row));
+    assert_eq!(named.told.rows[0], named.own.and_then(|own| own.row));
 }
 
 /// An entity refused at its id gives back the hold its key step took of a retired declaration it
@@ -13274,7 +13277,7 @@ fn a_refused_id_retires_a_revived_declaration_again() {
     );
     let (made, told) = own_declared(&mut tables, "demo/r", |_| true);
     let handle = made.expect("a key with room").handle;
-    assert_eq!(told.tell[0], Some(handle), "CONTROL: told as it is made");
+    assert_eq!(told.rows[0], Some(handle), "CONTROL: told as it is made");
     assert_eq!(tables.let_go_of_keyexpr(handle), None, "retired, not gone");
     let stage =
         |tables: &SessionTables<Calls, _>| tables.keyexprs().get(handle).map(|row| row.stage());
@@ -13302,7 +13305,10 @@ fn a_refused_id_retires_a_revived_declaration_again() {
     let refused = stepped_by(&mut tables, ask("demo/r"))
         .map(|_| ())
         .expect_err("no id left");
-    assert_eq!((refused.at, refused.gone), (RefusedAt::Id, [None; 4]));
+    assert_eq!(
+        (refused.at, refused.evicted, refused.gone),
+        (RefusedAt::Id, None, [None; 3])
+    );
     assert_eq!(
         stage(&tables),
         Some(KeyexprStage::Retired),
@@ -13314,7 +13320,7 @@ fn a_refused_id_retires_a_revived_declaration_again() {
         .expect_err("no id left");
     assert_eq!(
         refused.gone.map(|gone| gone.map(|gone| gone.told)),
-        [None, None, None, Some(false)],
+        [None, None, Some(false)],
         "made now, it goes untold"
     );
 }
@@ -13352,14 +13358,14 @@ fn a_key_step_gives_back_what_no_peer_was_told() {
     tables.give_back_named(&mut named, (None, None));
     assert_eq!(
         named.gone.map(|gone| gone.map(|gone| gone.told)),
-        [None, None, None, Some(false)],
+        [None, None, Some(false)],
         "untold: it goes with nothing to retract"
     );
     assert!(tables.keyexprs().is_empty());
     assert_eq!(tables.next_entity_id(), next, "its id given back");
 
     let named = stepped_by(&mut tables, ask).expect("named");
-    let own = named.tell[0].expect("made now, told as it is made");
+    let own = named.told.rows[0].expect("made now, told as it is made");
     let stage =
         |tables: &SessionTables<Calls, _>| tables.keyexprs().get(own).expect("its row").stage();
     tables.untell_named(&named, 1);
@@ -13414,7 +13420,7 @@ fn a_declaration_takes_its_key_and_row_in_one_step() {
     );
     assert_eq!(
         refused.gone.map(|gone| gone.map(|gone| gone.told)),
-        [None, None, None, Some(false)],
+        [None, None, Some(false)],
         "its key goes with nothing to retract"
     );
     assert!(
@@ -13465,7 +13471,7 @@ fn a_callers_declaration_goes_to_the_wire_once_its_first_row_stands() {
     let (held, told) = own_declared(&mut tables, "demo/g", |_| true);
     let held = held.expect("a key with room");
     assert_eq!(
-        told.tell[0], None,
+        told.rows[0], None,
         "CONTROL: held local until its first entity"
     );
     let handle = held.handle;
@@ -13506,7 +13512,7 @@ fn a_callers_declaration_goes_to_the_wire_once_its_first_row_stands() {
         ..rows()
     });
     let made = declare_in(&mut tables, ask, subscriber(6)).expect("a row with room");
-    assert_eq!(made.named.tell, [None, Some(handle), None]);
+    assert_eq!(made.named.told.rows, [None, Some(handle), None]);
     assert_eq!(stage(&tables), KeyexprStage::OnWire);
 }
 

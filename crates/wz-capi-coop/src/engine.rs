@@ -97,7 +97,7 @@ use wz_session_core::row_callback::{
 };
 use wz_session_core::session_state::{MatchingRead, SessionParts};
 use wz_session_core::session_tables::own_key::{
-    KeyNamed, KeyNaming, NameAsk, OwnKey, RefusedAt, RetractAs, RowAsk, Unnamed,
+    KeyNamed, KeyNaming, KeyTold, NameAsk, OwnKey, RefusedAt, RetractAs, RowAsk, Unnamed,
 };
 #[cfg(feature = "open-plan")]
 use wz_session_core::session_tables::EntityAsk;
@@ -12237,18 +12237,12 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     where
         C: Clone;
 
-    /// Tell the peers the key expression declarations a key step answered, in order: the
-    /// retraction of the one a full table evicted for room, the one held once more that the
-    /// session tells again, then each row of `rows` as every declaration is told
-    /// (`Replays::announce_whole`). How many of `rows` were told: all of them, or the place of
+    /// Tell the peers the key expression declarations a key step answered (`told`), in order:
+    /// the retraction of the one a full table evicted for room, the one held once more that the
+    /// session tells again, then each of its rows as every declaration is told
+    /// (`Replays::announce_whole`). How many of the rows were told: all of them, or the place of
     /// the first a client's one link refused, the rest untold.
-    fn tell_keys(
-        &mut self,
-        evicted: Option<wz_session_core::session_tables::KeyexprGone>,
-        again: Option<KeyexprHandle>,
-        rows: &[Option<KeyexprHandle>],
-        legs: &mut Legs<'_, C, L, Abi>,
-    ) -> usize
+    fn tell_keys(&mut self, told: &KeyTold, legs: &mut Legs<'_, C, L, Abi>) -> usize
     where
         C: Clone;
 
@@ -12646,25 +12640,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         self.retract_keyexpr(gone, legs);
     }
 
-    fn tell_keys(
-        &mut self,
-        evicted: Option<wz_session_core::session_tables::KeyexprGone>,
-        again: Option<KeyexprHandle>,
-        rows: &[Option<KeyexprHandle>],
-        legs: &mut Legs<'_, C, L, Abi>,
-    ) -> usize
+    fn tell_keys(&mut self, told: &KeyTold, legs: &mut Legs<'_, C, L, Abi>) -> usize
     where
         C: Clone,
     {
-        self.retract_keyexpr(evicted, legs);
-        if let Some(row) = again {
+        self.retract_keyexpr(told.evicted, legs);
+        if let Some(row) = told.again {
             self.announce_again(DeclaredRow::of(row), legs);
         }
-        rows.iter()
+        told.rows
+            .iter()
             .position(|row| {
                 row.is_some_and(|row| self.announce_whole(DeclaredRow::of(row), None, legs))
             })
-            .unwrap_or(rows.len())
+            .unwrap_or(told.rows.len())
     }
 
     #[inline(never)]
@@ -21329,6 +21318,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // A retired declaration a full table evicted on the way, and what the
                     // give-back let go of last, are retracted.
                     Err(at) => {
+                        core.retract_keyexpr(stepped.told.evicted, legs);
                         for gone in stepped.gone {
                             core.retract_keyexpr(gone, legs);
                         }
@@ -21374,8 +21364,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let ask = None;
                 // The key's declarations the step made or moved to the wire go first, in the order
                 // the step made them, then the entity.
-                let told = core.tell_keys(stepped.gone[0], stepped.again, &stepped.tell, legs);
-                if told < stepped.tell.len() || (!interest && core.announce_whole(row, ask, legs)) {
+                let told = core.tell_keys(&stepped.told, legs);
+                if told < stepped.told.rows.len()
+                    || (!interest && core.announce_whole(row, ask, legs))
+                {
                     // A client's one link refused one: the declaration fails whole, as zenoh-pico's
                     // client takes back a subscription its one transport refused and answers the
                     // refusal (`vendor/zenoh-pico/src/net/primitives.c` @
@@ -21389,7 +21381,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         refused = taken;
                     }
                     let why = Declined::ExceedsCapacity;
-                    return Err(if told == 0 && stepped.tell[0].is_some() {
+                    return Err(if told == 0 && stepped.told.rows[0].is_some() {
                         DeclareRefusal::Key(why)
                     } else {
                         DeclareRefusal::Entity(why)
@@ -25325,17 +25317,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut made = None;
         let held = self.planned_whole(|core, legs| -> Result<KeyHold, Declined> {
             let set = link_sets::of_set(links);
-            let mut own = KeyNamed::default();
+            let mut told = KeyTold::default();
             let declared = match key_step(core, |tables, usable| {
-                tables.declare_own(keyexpr, set, usable, &mut own)
+                tables.declare_own(keyexpr, set, usable, &mut told)
             }) {
                 Ok(declared) => declared,
                 Err(why) => {
-                    core.retract_keyexpr(own.gone[0], legs);
+                    core.retract_keyexpr(told.evicted, legs);
                     return Err(unnamed(why));
                 }
             };
-            if core.tell_keys(own.gone[0], own.again, &own.tell[..1], legs) == 0 {
+            if core.tell_keys(&told, legs) == 0 {
                 tables_mut(&mut core.app).undeclare_keyexpr(declared.handle);
                 return Err(Declined::ExceedsCapacity);
             }
