@@ -298,7 +298,6 @@ pub enum ArenaPart {
     PeerDeclarationPools,
     PeerInterestPool,
     PeerRowDirectory,
-    KeptRequestRecord,
     KeptRequests,
     GossipNodes,
     GossipFaces,
@@ -310,8 +309,6 @@ pub enum ArenaPart {
     AbiPlaceRecord(PlacesPer),
     /// The places of a table of the ABI's, and what counts them.
     AbiPlaces(PlacesPer),
-    #[cfg(feature = "lookup-walk")]
-    LookupRecord,
     #[cfg(feature = "lookup-walk")]
     Lookup,
     RuntimeState,
@@ -363,7 +360,6 @@ impl ArenaPart {
             Self::PeerDeclarationPools => ("peer declaration pools", DECL_LIMITS.session.name()),
             Self::PeerInterestPool => ("peer interest pool", INTEREST_LIMITS.session.name()),
             Self::PeerRowDirectory => ("peer row directory", ""),
-            Self::KeptRequestRecord => ("kept request record", ""),
             Self::KeptRequests => ("kept requests", ""),
             Self::GossipNodes => ("gossip nodes", "MAX_GOSSIP_NODES + 1"),
             Self::GossipFaces => ("gossip faces", "MAX_FACES + 1"),
@@ -372,8 +368,6 @@ impl ArenaPart {
             Self::LinkCells => ("link cells", LINK_BASIS),
             Self::AbiPlaceRecord(per) => ("ABI place record", places_basis(per)),
             Self::AbiPlaces(per) => ("ABI places", places_basis(per)),
-            #[cfg(feature = "lookup-walk")]
-            Self::LookupRecord => ("lookup sockets record", ""),
             #[cfg(feature = "lookup-walk")]
             Self::Lookup => ("lookup sockets", ""),
             Self::RuntimeState => ("runtime state", "MAX_TASKS + MAX_TIMERS"),
@@ -522,14 +516,14 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
 /// many as an ABI states at most: none where the tables take their memory on use, whose ABI takes
 /// each place of its own as it fills its tables.
 const ABI_PLACE_ROWS: usize = 2 * MOST_PLACE_ROWS * !cfg!(wz_on_use) as usize;
-/// The record and the place of the sockets a dial walk that looks its node up asks by
+/// The place of the sockets a dial walk that looks its node up asks by
 /// ([`HeldPlaces::with_lookup`]): none where the tables take their memory on use, whose sockets
 /// take a place of their own at the open.
-const LOOKUP_ROWS: usize = 2 * cfg!(all(feature = "lookup-walk", not(wz_on_use))) as usize;
-/// The record and the place of the Requests a session that may open a stream keeps while its links
-/// owe answers (`SessionRows::kept_bytes`): none where the tables take their memory on use, whose
-/// Requests lie in a place of their own taken at the open.
-const KEPT_REQUEST_ROWS: usize = 2 * cfg!(all(feature = "queryable", not(wz_on_use))) as usize;
+const LOOKUP_ROWS: usize = cfg!(all(feature = "lookup-walk", not(wz_on_use))) as usize;
+/// The place of the Requests a session that may open a stream keeps while its links owe answers
+/// (`SessionRows::kept_bytes`): none where the tables take their memory on use, whose Requests lie
+/// in a place of their own taken at the open.
+const KEPT_REQUEST_ROWS: usize = cfg!(all(feature = "queryable", not(wz_on_use))) as usize;
 /// The rows of a session's gossip where it is held in rows (`wz_gossip_rows`): its nodes, its
 /// faces and the span it owes in. None where the tables take their memory on use, whose gossip
 /// takes its rows of the allocator at the open.
@@ -1885,11 +1879,10 @@ impl PlaceRows {
         lookup_bytes: 0,
     };
 
-    /// The table of the lookup's sockets, lent by `lend` where the plan laid it out: a table of
-    /// one buffer, `None` for a plan with no place.
+    /// The bytes of the place of the lookup's sockets ([`HeldPlaces::with_lookup`]), `0` for none.
     #[cfg(all(feature = "lookup-walk", not(wz_on_use)))]
-    pub(crate) fn lookup_from(&self, lend: &mut TableLender<'_>) -> Option<LentByteCells> {
-        (self.lookup_bytes != 0).then(|| lend.byte_cells(self.lookup_bytes, 1))
+    pub(crate) fn lookup_bytes(&self) -> usize {
+        self.lookup_bytes
     }
 }
 
@@ -2429,8 +2422,8 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             // Where the tables take their memory on use the place is taken at the open apart from
             // the arena (`OwnHandle`), and none is laid out.
             #[cfg(not(wz_on_use))]
-            self.put_table(
-                [ArenaPart::KeptRequestRecord, ArenaPart::KeptRequests],
+            self.put(
+                ArenaPart::KeptRequests,
                 1,
                 crate::engine::KEPT_REQUEST_BYTES,
             );
@@ -2499,20 +2492,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// The rows of the ABI's places.
     pub fn places(&self) -> &PlaceRows {
         &self.places
-    }
-
-    /// The one buffer of `lookup`, a table of one buffer the plan's lender lent whole
-    /// ([`PlaceRows::lookup_from`]), claimed for the session's life: the place of the lookup's
-    /// sockets when the plan holds one. The claim is never given back: what holds the buffer holds
-    /// it until the session is let go, and a buffer dropped then would write its table's record
-    /// into an arena given back before it. Refused as an arena with no room for a table lent no
-    /// buffer.
-    #[cfg(all(feature = "lookup-walk", not(wz_on_use)))]
-    pub(crate) fn claim_lookup(
-        &self,
-        lookup: Option<LentByteCells>,
-    ) -> Result<Option<HandlePlace>, ArenaRefused> {
-        claimed_place(lookup, self.places.lookup_bytes)
     }
 
     /// The links the session may hold at once ([`links_of`]), whose buffers the plan holds: the
@@ -2774,11 +2753,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             self.places.lookup_bytes = sockets.size();
             // Taken at the open apart from the arena where the tables take their memory on use.
             #[cfg(not(wz_on_use))]
-            self.put_table(
-                [ArenaPart::LookupRecord, ArenaPart::Lookup],
-                1,
-                sockets.size(),
-            );
+            self.put(ArenaPart::Lookup, 1, sockets.size());
         }
         Ok(())
     }
@@ -4324,9 +4299,9 @@ pub(crate) fn leaked_arena(bytes: usize) -> &'static mut Arena {
     alloc::boxed::Box::leak(alloc::boxed::Box::new(unsafe { Arena::over(base, bytes) }))
 }
 
-/// The place a session's arena lends the sockets of its lookup in ([`ArenaPlan::holding`]):
-/// `bytes` bytes aligned to [`ARENA_ALIGN`], zeroed at the open, which the engine reads and writes
-/// only through the walk it is handed to. It stands while the engine does.
+/// A place a session's arena lends for a use of the engine's own (the lookup's sockets, the kept
+/// Requests): `bytes` bytes aligned to [`ARENA_ALIGN`], written by nothing at the open, which the
+/// engine reads and writes only through what it is handed to. It stands while the engine does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HandlePlace {
     base: NonNull<u8>,
@@ -4334,13 +4309,23 @@ pub struct HandlePlace {
 }
 
 // SAFETY: a place is an address in the session's arena and its length; the engine never touches
-// the bytes but through the one walk that owns them, under the session's lock, so handing the
+// the bytes but through the one owner they were handed to, under that owner's lock, so handing the
 // address to another thread shares nothing.
 unsafe impl Send for HandlePlace {}
 // SAFETY: as for `Send`: the place itself is read only as an address.
 unsafe impl Sync for HandlePlace {}
 
 impl HandlePlace {
+    /// A place of `bytes`, lent by `lend` for the session's life: `None` for none, and for a
+    /// refusal, which the lender answers once, after every table.
+    #[cfg(all(any(feature = "lookup-walk", feature = "queryable"), not(wz_on_use)))]
+    pub(crate) fn lent_from(lend: &mut TableLender<'_>, bytes: usize) -> Option<Self> {
+        if bytes == 0 {
+            return None;
+        }
+        lend.span(bytes).map(|base| Self { base, bytes })
+    }
+
     /// Where the place starts, aligned to [`ARENA_ALIGN`].
     pub fn as_ptr(&self) -> NonNull<u8> {
         self.base
@@ -4429,34 +4414,6 @@ pub(crate) fn kept_place(bytes: usize) -> KeptPlace {
     }
 }
 
-/// The place of `cells`, a table of one buffer of `bytes` the plan laid out, claimed for the
-/// session's life; `None` for no table. Refused as an arena with no room for a table lent no
-/// buffer.
-#[cfg(all(any(feature = "lookup-walk", feature = "queryable"), not(wz_on_use)))]
-pub(crate) fn claimed_place(
-    cells: Option<LentByteCells>,
-    bytes: usize,
-) -> Result<Option<HandlePlace>, ArenaRefused> {
-    match cells.map(claimed) {
-        None => Ok(None),
-        Some(Some((base, bytes))) => Ok(Some(HandlePlace { base, bytes })),
-        Some(None) => Err(ArenaRefused::Lend(LendRefused::Exhausted {
-            asked: Some(bytes),
-            left: 0,
-        })),
-    }
-}
-
-/// The one buffer of `cells`, a table of one buffer, claimed and never given back:
-/// its place and length, `None` for a table lent no buffer.
-#[cfg(all(not(wz_on_use), any(feature = "lookup-walk", feature = "queryable")))]
-fn claimed(cells: LentByteCells) -> Option<(NonNull<u8>, usize)> {
-    let buffer = cells.claim()?;
-    let (base, len) = buffer.raw();
-    core::mem::forget(buffer);
-    Some((NonNull::new(base)?, len))
-}
-
 /// A session's arena: the tail of the session's image, the memory its open reserved by its plan
 /// after the session's state (`crate::image`), and a count of the image's block, given back when
 /// the session lets the arena go. None where the tables take their memory on use: each takes its
@@ -4510,16 +4467,19 @@ impl SessionArena {
         Ok(Self::over(tail))
     }
 
-    /// The span of `bytes` a session's runtime is placed in ([`ArenaPlan::holding_runtime`]), on
-    /// the arena's alignment, and the count of the block that the runtime takes one of its own of:
-    /// the block goes back once the session lets the arena go and the runtime's last holder lets
-    /// go, whichever is last. Refused past what the arena has left.
-    pub(crate) fn runtime_place(&mut self, bytes: usize) -> Result<RuntimePlace, LendRefused> {
-        let at = self.arena.lend_span(Some(bytes))?;
-        // SAFETY: the span is `bytes` of the block, lent to the runtime alone, and the block
-        // stands while a count of it is held, which the arena holds until the session lets it go,
-        // after the runtime is made.
-        Ok(unsafe { RuntimePlace::new(at, bytes, self.hold.kept()) })
+    /// The place a session's runtime is made in ([`ArenaPlan::holding_runtime`]), the `bytes` at
+    /// `at`, and the count of the block that the runtime takes one of its own of: the block goes
+    /// back once the session lets the arena go and the runtime's last holder lets go, whichever is
+    /// last.
+    ///
+    /// # Safety
+    /// The `bytes` at `at`, on the arena's alignment, are a span this arena lent
+    /// ([`TableLender::span`]), to the runtime alone.
+    pub(crate) unsafe fn runtime_place(&self, at: NonNull<u8>, bytes: usize) -> RuntimePlace {
+        // SAFETY: the span is the runtime's alone, by the caller, and the block it lies in stands
+        // while a count of it is held, which the arena holds until the session lets it go, after
+        // the runtime is made.
+        unsafe { RuntimePlace::new(at, bytes, self.hold.kept()) }
     }
 
     /// The bytes reserved: the plan's.
@@ -5200,7 +5160,9 @@ mod tests {
         plan.holding_runtime(bytes).expect("held already");
         assert_eq!(plan.rows().count(), 1, "the span, once");
         let mut arena = SessionArena::reserve(&plan, &CountedReleases).expect("the host has it");
-        let place = arena.runtime_place(bytes).expect("the plan holds the span");
+        let at = arena.lender().span(bytes).expect("the plan holds the span");
+        // SAFETY: the span was lent above, to this runtime alone.
+        let place = unsafe { arena.runtime_place(at, bytes) };
         let (runtime, local) = CoopRuntime::placed(Still, rows, place).expect("the span fits");
         let before = RELEASES.load(core::sync::atomic::Ordering::SeqCst);
         drop(arena);

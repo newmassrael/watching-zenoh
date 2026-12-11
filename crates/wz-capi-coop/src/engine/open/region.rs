@@ -15,7 +15,7 @@ pub(super) type LookupPlace = Option<crate::arena::HandlePlace>;
 /// Lend `links` the records their parts are made of: every part of a link is made of a table the
 /// plan laid out and of nothing else, so a part of a kind the plan laid out no table for is
 /// refused, never made on the heap (`OnLent`'s cells).
-pub(in crate::engine) fn lend_links(links: &mut impl CoopLinks, records: crate::arena::LinkSource) {
+fn lend_links(links: &mut impl CoopLinks, records: crate::arena::LinkSource) {
     #[cfg(wz_links_lent)]
     let buffers = wz_runtime_coop::link_storage::LentBuffers::lent(records.tables);
     #[cfg(wz_link_pipeline)]
@@ -54,7 +54,9 @@ pub(in crate::engine) const fn image_block_layout<
 /// field by field from the local each part was made in, and the table of faces, where it is not
 /// made in this frame, by its maker there (`write_face_table`), after the lend's last refusal: a
 /// refusal leaves nothing written there. What the engine does not keep as it was lent is handed
-/// back beside it ([`LentBeside`]), in the hold of the whole ([`OpenHold`]).
+/// back beside it ([`LentBeside`]), in the hold of the whole ([`OpenHold`]). The session's `links`
+/// are lent their records here too, as the arena lends them: they hold nothing of one before a link
+/// opens, so a refusal of the open after this has nothing of theirs to take back.
 #[inline(never)]
 pub(in crate::engine) fn lend_session<
     L: CoopLinks + 'static,
@@ -62,6 +64,7 @@ pub(in crate::engine) fn lend_session<
     Abi: EngineCallbacks,
 >(
     #[cfg(feature = "udp-listen")] ports_at: &mut core::mem::MaybeUninit<PortsLent>,
+    links: &mut L,
     from: &OpenFrom<'_>,
     memory: &'static dyn ArenaMemory,
     config: &CoopConfig<Counted>,
@@ -114,8 +117,7 @@ pub(in crate::engine) fn lend_session<
     let ports = plan.transport().ports_from(&mut lend);
     // The place of the Requests the reader keeps, none for a session of datagram links alone.
     #[cfg(feature = "queryable")]
-    let kept =
-        (plan.session().kept_bytes() != 0).then(|| lend.byte_cells(plan.session().kept_bytes(), 1));
+    let kept = crate::arena::HandlePlace::lent_from(&mut lend, plan.session().kept_bytes());
     // The rows of the session's gossip, none for a session that does not gossip.
     #[cfg(wz_gossip_rows)]
     let gossip = plan
@@ -126,8 +128,13 @@ pub(in crate::engine) fn lend_session<
     let abi_places =
         <Abi::Places as wz_capi_port::AbiPlaces>::lent_from(&mut lend, &plan.session().kind_rows());
     #[cfg(feature = "lookup-walk")]
-    let lookup = plan.places().lookup_from(&mut lend);
+    let lookup = crate::arena::HandlePlace::lent_from(&mut lend, plan.places().lookup_bytes());
+    // The span of the session's runtime, the last of the arena's tables: none with a refusal,
+    // which the lender answers below.
+    let runtime = lend.span(from.runtime_bytes());
     lend.finish().map_err(ArenaRefused::Lend)?;
+    // SAFETY: the span is the one lent above, to the runtime alone.
+    let runtime = runtime.map(|at| unsafe { arena.runtime_place(at, from.runtime_bytes()) });
     // SAFETY: the block is a zeroed state (`StateLayout`) this open alone reaches; it neither moves
     // nor goes back before the registry and every key of it are let go of, being held after them
     // by what this hands back and then by the session's state; the application's half's rows are
@@ -146,10 +153,6 @@ pub(in crate::engine) fn lend_session<
     // SAFETY: as above, for the rooms' places: the table is held by the rooms, which the session's
     // state drops before the block.
     let room_places = unsafe { StatePlaces::rooms(region_places, plan.peers().sets()) };
-    #[cfg(feature = "lookup-walk")]
-    let lookup = plan.claim_lookup(lookup)?;
-    #[cfg(feature = "queryable")]
-    let kept = crate::arena::claimed_place(kept, plan.session().kept_bytes())?;
     // The lookup's sockets lie in the place the plan laid out for them.
     #[cfg(feature = "lookup-walk")]
     let lookup = look_up(config, lookup)?;
@@ -182,13 +185,6 @@ pub(in crate::engine) fn lend_session<
             tables,
         )
     }?;
-    // The runtime's place, lent before the state's parts: from it on nothing of the lend refuses,
-    // so the parts are written once, where the engine keeps them, and let go of there by the
-    // open's hold alone (`OpenHold`). Every span an arena lends starts on one alignment, so the
-    // order they are lent in moves none of the bytes the plan counts.
-    let runtime = arena
-        .runtime_place(from.runtime_bytes())
-        .map_err(ArenaRefused::Lend)?;
     // A region whose faces come and go lends, after its head, the pools of what the peers write,
     // which each face's tables find through the key arena's directory, and a block for each place
     // of the face table, the place then the span its set is lent its rows from, so a face's bytes
@@ -238,7 +234,7 @@ pub(in crate::engine) fn lend_session<
     let core = unsafe { Session::state_place(NonNull::new_unchecked(engine_at)) }.as_ptr();
     let departed = registry::Departed::new();
     let TransportTables {
-        links,
+        links: records,
         #[cfg(feature = "group")]
         groups,
         // The faces' rows are lent their Routers, or their links their own buffers, over the
@@ -256,6 +252,8 @@ pub(in crate::engine) fn lend_session<
     unsafe {
         let transport = addr_of_mut!((*core).engine.transport);
         addr_of_mut!((*core).engine.face_chains).write(reassembly);
+        #[cfg(wz_links_lent)]
+        addr_of_mut!((*core).engine.rx_shares).write(records.tables.rx());
         addr_of_mut!((*transport).endpoints).write(endpoints);
         // A lock that holds the table, made where it stays; dropped whole, with the table, by a
         // refusal.
@@ -293,14 +291,14 @@ pub(in crate::engine) fn lend_session<
         addr_of_mut!((*core).holds._state).write(state);
         addr_of_mut!((*core).holds.arena).write(arena);
     }
+    lend_links(links, records);
     #[cfg(feature = "udp-listen")]
     ports_at.write(ports);
     Ok(OpenHold {
         beside: core::mem::ManuallyDrop::new(LentBeside {
-            links,
             #[cfg(feature = "group")]
             groups,
-            runtime: Some(runtime),
+            runtime,
             #[cfg(all(
                 not(any(feature = "listen", feature = "group")),
                 feature = "reassembly-router"

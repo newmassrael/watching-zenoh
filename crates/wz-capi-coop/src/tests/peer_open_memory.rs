@@ -4,7 +4,7 @@
 //! What a peer opened from zenoh's configuration document reserves and makes resident on a host:
 //! its arena row by row as the engine plans it (`tests::arena::plan_over`), and the resident set
 //! its open adds over the allocator, whose block the open writes zero wherever a table of buffers
-//! must read empty (`Arena::cell_spans`), and over the system's fresh pages, which it writes only
+//! must read empty (`Arena::lend_zeroed_span`), and over the system's fresh pages, which it writes only
 //! where a row is used. The config is the one the zenoh-c ABI opens a peer with, read by this
 //! engine's factory of the open plan (`PlannedOpen::of`).
 

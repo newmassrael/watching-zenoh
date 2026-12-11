@@ -2772,7 +2772,7 @@ const POOL_PARTS: [&str; 3] = [
 /// The parts of an arena only a session that may open a stream lays out: the Requests its reader
 /// keeps.
 #[cfg(all(feature = "listen", not(wz_link_pipeline)))]
-const KEPT_PARTS: [&str; 2] = ["kept request record", "kept requests"];
+const KEPT_PARTS: [&str; 1] = ["kept requests"];
 
 /// The parts of an arena held once for each link: its transmit ring.
 #[cfg(all(feature = "listen", not(wz_link_pipeline)))]

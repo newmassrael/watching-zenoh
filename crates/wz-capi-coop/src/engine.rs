@@ -7545,10 +7545,10 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     rooms: OwnPlaced<LinkRooms<L::Waits>>,
     /// The pool of the links' receive buffers, which a Push read where its frame lies is found in,
     /// so a subscriber that keeps its payload takes a share of the buffer (`FaceWires::payload_cell`).
-    /// None where the links take their buffers on use. Held only by the form that hands a lent
-    /// Push to its subscribers one at a time (`pinned`), the one that names the buffer.
-    #[cfg(not(wz_on_use))]
-    rx_shares: Option<wz_session_core::byte_cells::CountedByteCells<crate::arena::LinkCellFlag>>,
+    /// Held only where the session lends its links the pool: a link whose buffers are its own
+    /// shares none.
+    #[cfg(wz_links_lent)]
+    rx_shares: wz_session_core::byte_cells::CountedByteCells<crate::arena::LinkCellFlag>,
     /// The session's one entropy source, which every draw of the session goes through: its zid,
     /// the cookie key of each dial and, through each link's handshake binding (a handle on it,
     /// cloned per link), the cookie nonce and challenges of each handshake it accepts.
@@ -7705,12 +7705,11 @@ fn link_peer_of<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCal
 /// The head of the buffer of the links' receive pool `pool` that `payload` lies in, as
 /// [`FaceWires::payload_cell`] names it: one body for a read under the session's hold and for one that
 /// keeps the pool's handle apart from it.
-#[cfg(not(wz_on_use))]
+#[cfg(wz_links_lent)]
 fn payload_cell_in(
-    pool: Option<&wz_session_core::byte_cells::CountedByteCells<crate::arena::LinkCellFlag>>,
+    pool: &wz_session_core::byte_cells::CountedByteCells<crate::arena::LinkCellFlag>,
     payload: &[u8],
 ) -> Option<wz_session_core::byte_cells::PayloadCell> {
-    let pool = pool?;
     if payload.is_empty() || pool.in_use() >= pool.capacity() {
         return None;
     }
@@ -11616,7 +11615,7 @@ trait FaceWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     /// take a share of the buffer rather than copy it: named only while the pool keeps another
     /// buffer free, so the links can read on while the payload is kept, and `None` for an empty
     /// payload or one that lies in no buffer of the pool.
-    #[cfg(not(wz_on_use))]
+    #[cfg(wz_links_lent)]
     fn payload_cell(&self, payload: &[u8]) -> Option<wz_session_core::byte_cells::PayloadCell>;
 
     /// The links of the faces that are up, each with its face's place: what a put is sent over.
@@ -11711,9 +11710,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         place.face.up_wire(place.row)
     }
 
-    #[cfg(not(wz_on_use))]
+    #[cfg(wz_links_lent)]
     fn payload_cell(&self, payload: &[u8]) -> Option<wz_session_core::byte_cells::PayloadCell> {
-        payload_cell_in(self.engine.rx_shares.as_ref(), payload)
+        payload_cell_in(&self.engine.rx_shares, payload)
     }
 
     // Compiled where a walk of every face reads it; the duties of each link walk every link that
@@ -14533,6 +14532,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut held = lend_session::<L, C, Abi>(
             #[cfg(feature = "udp-listen")]
             &mut ports_at,
+            &mut links,
             &from,
             memory,
             &config,
@@ -14568,9 +14568,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // and the runtime takes of it only its span, which has nothing to drop: a refusal lets go
         // of each part where it lies, and gives the engine's place back, by its hold (`OpenHold`),
         // after what the open made beside it since, and of the ports where the build has them,
-        // which the hold holds none of. The links' tables leave it once nothing after them refuses
-        // (below). One refusal for the
-        // three below; the rooms lie in the row the plan laid out for them, or in an allocation of
+        // which the hold holds none of. One refusal for the three
+        // below; the rooms lie in the row the plan laid out for them, or in an allocation of
         // their own where the tables take their memory on use, reserved here and written once
         // nothing after them refuses, a handle at each place a face may hold, the dial role's and
         // each group's among them.
@@ -14692,8 +14691,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // admission through its owner.
         #[cfg(feature = "link-admission")]
         let link_admission = unsafe { admission.share() }.map(as_link_admission::<C>);
-        // The waits a read makes at once, reserved here while the links hold nothing of what was
-        // lent: none grows after.
+        // The waits a read makes at once, reserved here: none grows after.
         let room =
             WaitRoom::reserved(wait_room).ok_or_else(|| {
                 lend_exhausted(wait_room.saturating_mul(core::mem::size_of::<
@@ -14728,11 +14726,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         links.lend_ports(ports).map_err(heap_refused)?;
         // Nothing of the open refuses from here. The hold is given up: the parts the lend wrote stay
         // where they lie, the engine's from here, and what was lent beside them is taken apart once,
-        // below, into the part of the engine that keeps it, the links' tables first. A part added to
-        // what is lent beside the engine and not taken here fails this pattern.
+        // below, into the part of the engine that keeps it. A part added to what is lent beside the
+        // engine and not taken here fails this pattern.
         let (claim, beside) = held.let_go();
         let LentBeside {
-            links: link_tables,
             #[cfg(feature = "group")]
             groups,
             // Taken above by the runtime made there.
@@ -14752,13 +14749,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_gossip_rows)]
                 gossip: _,
         } = beside;
-        #[cfg(wz_links_lent)]
-        let rx_shares = Some(link_tables.tables.rx());
-        #[cfg(all(wz_link_pipeline, not(wz_on_use)))]
-        let rx_shares = None;
-        // Where each part of a link is made: of the tables the plan laid out, or on the heap as
-        // the link opens, as the form of the session's tables says.
-        open::lend_links(&mut links, link_tables);
         #[cfg(feature = "group")]
         links.lend_groups(groups);
         // A stream dial is left under way only under the session's `dial-in-flight` policy, and
@@ -14937,8 +14927,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.port_wake).write(port_wake);
             #[cfg(any(feature = "time-base", feature = "threads"))]
             addr_of_mut!((*at).engine.wake).write(wake);
-            #[cfg(not(wz_on_use))]
-            addr_of_mut!((*at).engine.rx_shares).write(rx_shares);
             addr_of_mut!((*at).engine.entropy).write(entropy);
             #[cfg(feature = "listen")]
             addr_of_mut!((*at).engine.besides).write(faces_added::Besides::at_open(
@@ -15085,7 +15073,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             port_wake: _,
                         #[cfg(any(feature = "time-base", feature = "threads"))]
                             wake: _,
-                        #[cfg(not(wz_on_use))]
+                        #[cfg(wz_links_lent)]
                             rx_shares: _,
                         entropy: _,
                         #[cfg(all(feature = "resource-snapshot", feature = "group"))]

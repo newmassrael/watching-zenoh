@@ -17,8 +17,6 @@ mod region;
 #[cfg(not(wz_on_use))]
 pub(in crate::engine) use region::image_block_layout;
 #[cfg(not(wz_on_use))]
-pub(in crate::engine) use region::lend_links;
-#[cfg(not(wz_on_use))]
 pub(in crate::engine) use region::lend_session;
 #[cfg(all(feature = "lookup-walk", not(wz_on_use)))]
 use region::LookupPlace;
@@ -28,21 +26,16 @@ mod on_use;
 #[cfg(wz_on_use)]
 pub(in crate::engine) use on_use::image_block_layout;
 #[cfg(wz_on_use)]
-pub(in crate::engine) use on_use::lend_links;
-#[cfg(wz_on_use)]
 pub(in crate::engine) use on_use::lend_session;
 #[cfg(all(feature = "lookup-walk", wz_on_use))]
 use on_use::LookupPlace;
 
 /// What the open lent that the engine's place does not keep as it was lent ([`lend_session`]): the
-/// links' tables, which the links are lent once nothing of the open refuses, the counts the faces'
-/// and the groups' rows and the link admission are made by, the places of the faces' rooms, what
-/// the span of the session's runtime where the arena holds it, and the Router of the
+/// counts the faces' and the groups' rows and the link admission are made by, the places of the
+/// faces' rooms, the span of the session's runtime where the arena holds it, and the Router of the
 /// dial role's link where its row lies inline in the engine's place. Everything else the lend made
-/// is written where the engine keeps it ([`OpenHold`]).
+/// is written where the engine keeps it ([`OpenHold`]), or lent the session's links there.
 pub(in crate::engine) struct LentBeside {
-    /// Where the links take their parts ([`lend_links`]).
-    pub(in crate::engine) links: crate::arena::LinkSource,
     /// Where the receive buffers of the groups the session may join come from
     /// (`SessionLinks::lend_groups`).
     #[cfg(feature = "group")]

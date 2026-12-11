@@ -16,7 +16,7 @@ pub(super) type LookupPlace = Option<crate::arena::OwnHandle>;
 
 /// Lend `links` the sizes their buffers are made in (`source`): every part of a link is made on
 /// the heap as the link opens, the plan having laid out no table, and the links' kind names none.
-pub(in crate::engine) fn lend_links(links: &mut impl CoopLinks, source: crate::arena::LinkSource) {
+fn lend_links(links: &mut impl CoopLinks, source: crate::arena::LinkSource) {
     links.lend_buffers(source);
     links.lend_cells(wz_runtime_coop::link_cells::HeapCells);
 }
@@ -46,7 +46,7 @@ pub(in crate::engine) const fn image_block_layout<
 /// and the tables of faces and of the application's half, by their makers there, after the open's
 /// last refusal of the lend: a refusal leaves nothing written there. What the engine does not keep
 /// as it was made is handed back beside it ([`LentBeside`]), in the hold of the whole
-/// ([`OpenHold`]).
+/// ([`OpenHold`]). The session's `links` are told here how their parts are made ([`lend_links`]).
 #[inline(never)]
 pub(in crate::engine) fn lend_session<
     L: CoopLinks + 'static,
@@ -54,6 +54,7 @@ pub(in crate::engine) fn lend_session<
     Abi: EngineCallbacks,
 >(
     #[cfg(feature = "udp-listen")] ports_at: &mut core::mem::MaybeUninit<PortsLent>,
+    links: &mut L,
     from: &OpenFrom<'_>,
     memory: &'static dyn ArenaMemory,
     config: &CoopConfig<Counted>,
@@ -175,7 +176,7 @@ pub(in crate::engine) fn lend_session<
     // The ABI's tables are counted and take each place of their own as the ABI fills them.
     let abi_places = <Abi::Places as wz_capi_port::AbiPlaces>::counted(&plan.session().kind_rows());
     let TransportTables {
-        links,
+        links: source,
         #[cfg(feature = "group")]
         groups,
         // The faces' rows are lent their Routers, or their links their own buffers, over the
@@ -225,11 +226,11 @@ pub(in crate::engine) fn lend_session<
         addr_of_mut!((*core).holds.places).write(abi_places);
         addr_of_mut!((*core).holds._state).write(state);
     }
+    lend_links(links, source);
     #[cfg(feature = "udp-listen")]
     ports_at.write(ports);
     Ok(OpenHold {
         beside: core::mem::ManuallyDrop::new(LentBeside {
-            links,
             #[cfg(feature = "group")]
             groups,
             #[cfg(all(
