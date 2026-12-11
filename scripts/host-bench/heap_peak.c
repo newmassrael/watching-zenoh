@@ -21,6 +21,9 @@
 // Each program the preload reaches truncates the file when it starts: a launcher that executes the
 // program (taskset, stdbuf) leaves the program's figures, not its own.
 //
+// The performance probe (perf_probe.c, under perf_matrix.py run --heap-shim) maps the same file and reads
+// the count at each end of its role's window, so the order of the two words is its interface too.
+//
 // What it does not count: memory a library maps itself (mmap), thread stacks, and the allocator's
 // own overhead and free lists. RSS (getrusage) is the cell that sees those.
 
