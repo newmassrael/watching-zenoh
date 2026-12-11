@@ -38,12 +38,6 @@ description = "R311gp gc-3a — pure generator: wz-switchboard.yaml + forge-ast.
 # The yaml model SSOT — generate() consumes an already-parsed
 # SwitchboardSpec (the build.rs does the YAML read).
 wz-switchboard-schema = { path = "../wz-switchboard-schema" }
-# Reused at BUILD TIME for keyexpr canonicalization: the generator
-# canonicalizes each binding's keyexpr with the SAME canonicalizer the
-# runtime SwitchboardRegistry uses, so static (MCU) and dynamic (AP)
-# stored chunks cannot diverge. Default features (alloc) suffice; no
-# codec features pulled.
-wz-session-core = { path = "../wz-session-core" }
 # forge-ast.v1 envelope is a Serialize-only producer contract on the SCE
 # side (apis/forge-ast.v1.schema.json, docs/SCE_FORGE_AST.md); consumers
 # deserialize the JSON per schema. We deserialize only the statechart

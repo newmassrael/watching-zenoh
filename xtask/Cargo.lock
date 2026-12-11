@@ -113,12 +113,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "critical-section"
-version = "1.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "790eea4361631c5e7d22598ecd5723ff611904e3344ce8720784c93e3d83d40b"
-
-[[package]]
 name = "crypto-common"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -136,7 +130,6 @@ checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
  "block-buffer",
  "crypto-common",
- "subtle",
 ]
 
 [[package]]
@@ -167,12 +160,6 @@ name = "find-msvc-tools"
 version = "0.1.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aedcfb3409746eddb02b9e19ebda1c3394f759a152e48ee875a0844d1b955484"
-
-[[package]]
-name = "foldhash"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
 
 [[package]]
 name = "foldhash"
@@ -233,20 +220,11 @@ dependencies = [
 
 [[package]]
 name = "hashbrown"
-version = "0.15.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
-dependencies = [
- "foldhash 0.1.5",
-]
-
-[[package]]
-name = "hashbrown"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "841d1cc9bed7f9236f321df977030373f4a4163ae1a7dbfe1a51a2c1a51d9100"
 dependencies = [
- "foldhash 0.2.0",
+ "foldhash",
 ]
 
 [[package]]
@@ -272,15 +250,6 @@ checksum = "0bfb9eb618601c89945a70e254898da93b13be0388091d42117462b265bb3fad"
 dependencies = [
  "hash32",
  "stable_deref_trait",
-]
-
-[[package]]
-name = "hmac"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
-dependencies = [
- "digest",
 ]
 
 [[package]]
@@ -538,9 +507,6 @@ name = "portable-atomic"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
-dependencies = [
- "critical-section",
-]
 
 [[package]]
 name = "potential_utf"
@@ -717,7 +683,6 @@ version = "0.1.0"
 dependencies = [
  "getrandom",
  "heapless",
- "log",
  "portable-atomic",
  "sce-contract-observer",
  "sce-forge-runtime",
@@ -850,12 +815,6 @@ name = "streaming-iterator"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2b2231b7c3057d5e4ad0156fb3dc807d900806020c5ffa3ee6ff2c8c76fb8520"
-
-[[package]]
-name = "subtle"
-version = "2.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "syn"
@@ -1146,64 +1105,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
-name = "wz-codecs"
-version = "0.1.0"
-dependencies = [
- "sce-forge-runtime",
- "sce-portable-bytes",
-]
-
-[[package]]
 name = "wz-codegen-build"
 version = "0.1.0"
-
-[[package]]
-name = "wz-heap"
-version = "0.1.0"
-dependencies = [
- "wz-runtime-core",
-]
-
-[[package]]
-name = "wz-keyexpr-match"
-version = "0.1.0"
-dependencies = [
- "sce-forge-runtime",
- "sce-portable-bytes",
-]
-
-[[package]]
-name = "wz-link-cause"
-version = "0.1.0"
-dependencies = [
- "libc",
- "windows-sys",
-]
-
-[[package]]
-name = "wz-runtime-core"
-version = "0.1.0"
-
-[[package]]
-name = "wz-session-core"
-version = "0.1.0"
-dependencies = [
- "hashbrown 0.15.5",
- "heapless",
- "hmac",
- "log",
- "portable-atomic",
- "sce-forge-runtime",
- "sce-portable-bytes",
- "sce-rust-runtime",
- "sha2",
- "wz-codecs",
- "wz-heap",
- "wz-keyexpr-match",
- "wz-link-cause",
- "wz-runtime-core",
- "zeroize",
-]
 
 [[package]]
 name = "wz-switchboard-codegen"
@@ -1211,7 +1114,6 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
- "wz-session-core",
  "wz-switchboard-schema",
 ]
 
@@ -1286,12 +1188,6 @@ dependencies = [
  "syn 3.0.10",
  "synstructure",
 ]
-
-[[package]]
-name = "zeroize"
-version = "1.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e13c156562582aa81c60cb29407084cdb54c4164760106ab78e6c5b0858cf64e"
 
 [[package]]
 name = "zerotrie"

@@ -37,7 +37,6 @@
 //! Usage: `cargo run --manifest-path xtask/Cargo.toml -- codecs`
 //! (or `regen` / no arg = regenerate everything wired so far).
 
-#[cfg(feature = "switchboards")]
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -47,12 +46,10 @@ use sce_build::{
     generator::Language,
     DocumentLabel, ForgeCompileOptions,
 };
-#[cfg(feature = "switchboards")]
 use wz_switchboard_codegen::{
     generate, generate_spec_value, parse_codec_facts, parse_event_schema_facts,
     parse_machine_facts, GenInput,
 };
-#[cfg(feature = "switchboards")]
 use wz_switchboard_schema::SwitchboardSpec;
 
 // libxml2 2.13 and later seeds its random numbers from `BCryptGenRandom`, and the `libxml` crate's
@@ -62,6 +59,11 @@ use wz_switchboard_schema::SwitchboardSpec;
 #[cfg(all(windows, target_env = "msvc"))]
 #[link(name = "bcrypt")]
 extern "system" {}
+
+/// The directory every generated file is written under, one directory a consuming crate below it;
+/// what the landing's derivation of it declares (`[actions.regen-codegen]` of bx.toml) is held to
+/// this by `scripts/lib/derive_outputs_gate.py`.
+const OUT: &str = "out";
 
 /// Codec SCXMLs to emit, in dependency order (leaves first, composers last) so
 /// the importer validates each `<sce:import>` target before its composer. The
@@ -173,7 +175,7 @@ fn repo_root() -> PathBuf {
 /// sidecar whose document no longer states a vector is removed.
 fn regen_codecs(root: &Path) {
     let resource_dir = root.join("sources/codecs");
-    let out_dir = root.join("out/wz-codecs");
+    let out_dir = root.join(OUT).join("wz-codecs");
     std::fs::create_dir_all(&out_dir)
         .unwrap_or_else(|e| panic!("create {}: {e}", out_dir.display()));
 
@@ -533,7 +535,7 @@ fn regen_statecharts_and_pools(root: &Path) {
 
     // wz-session-core statecharts. reassembly_slot lives under sources/network;
     // the session FSMs under sources/session (mirrors build.rs resource_dirs).
-    let sc_out = root.join("out/wz-session-core");
+    let sc_out = root.join(OUT).join("wz-session-core");
     mkdir(&sc_out);
     codegen.emit_statechart("reassembly_slot", &network, &sc_out);
     for stem in [
@@ -647,7 +649,7 @@ fn regen_statecharts_and_pools(root: &Path) {
     // build configuration. Each document names those it calls, and the records it returns, as
     // sibling modules (`super::<name>`), so they are emitted into one directory and included as
     // siblings.
-    let keyexpr_out = root.join("out/wz-keyexpr-match");
+    let keyexpr_out = root.join(OUT).join("wz-keyexpr-match");
     mkdir(&keyexpr_out);
     codegen.emit_algorithm_set(
         &[
@@ -675,7 +677,7 @@ fn regen_statecharts_and_pools(root: &Path) {
     // The receiving judge of end-to-end protected frames (wz-app-frame `e2e_judge`): the step of
     // a counter from its baseline in the counter's own width, and what that step is. And the
     // instance keys' (`instance_key`): whether the drops held are reported now.
-    let app_frame_out = root.join("out/wz-app-frame");
+    let app_frame_out = root.join(OUT).join("wz-app-frame");
     mkdir(&app_frame_out);
     // The replay cache's admission of a reply to that judge (wz-app-frame `replay_admission`):
     // whether a reply is judged, a duplicate of the baseline, or a frame the judge has passed.
@@ -711,7 +713,7 @@ fn regen_statecharts_and_pools(root: &Path) {
         ("session_slot_pool_mcu", "wz-session-core"),
     ];
     for (stem, krate) in pools {
-        let out = root.join("out").join(krate);
+        let out = root.join(OUT).join(krate);
         mkdir(&out);
         codegen.emit_buffer_pool(stem, &network, &out);
     }
@@ -731,7 +733,7 @@ fn regen_statecharts_and_pools(root: &Path) {
         ("volume_abi_verdict", "wz-volume-abi"),
     ];
     for (stem, krate) in crate_algorithms {
-        let out = root.join("out").join(krate);
+        let out = root.join(OUT).join(krate);
         mkdir(&out);
         codegen.emit_algorithm(stem, &algorithms, &out);
     }
@@ -751,7 +753,7 @@ fn regen_statecharts_and_pools(root: &Path) {
         "wz-plugin-abi",
         "wz-volume-abi",
     ] {
-        let _ = std::fs::remove_file(root.join("out").join(krate).join("sce_sourcemap.json"));
+        let _ = std::fs::remove_file(root.join(OUT).join(krate).join("sce_sourcemap.json"));
     }
 
     println!(
@@ -791,14 +793,12 @@ fn repo_relative(root: &Path, p: &Path) -> PathBuf {
 /// Named ONCE here rather than per target: it is not a property of any
 /// switchboard, it is the machine whose lifecycle verbs a sidecar may declare
 /// rows for, and every profile has exactly this one.
-#[cfg(feature = "switchboards")]
 const SESSION_MACHINE: &str = "session_fsm_unicast";
 
 /// One switchboard 2-stage codegen target (R311y22c), mirroring each
 /// switchboard build.rs: stage 1 = sce-codegen `--emit-ast` per source doc
 /// (machine + schemas + codecs); stage 2 = `wz_switchboard_codegen::generate`
 /// over the forge-ASTs + the `wz-switchboard.yaml` sidecar -> dispatch.
-#[cfg(feature = "switchboards")]
 struct Switchboard {
     /// out/<krate> directory + the consuming crate's identity.
     krate: &'static str,
@@ -820,7 +820,6 @@ struct Switchboard {
     spec_value: bool,
 }
 
-#[cfg(feature = "switchboards")]
 const SWITCHBOARDS: &[Switchboard] = &[
     Switchboard {
         krate: "wz-ap-demo-app",
@@ -858,7 +857,6 @@ const SWITCHBOARDS: &[Switchboard] = &[
 /// same sce-codegen `--emit-ast` invocation (+ the same `#![...]` strip) and
 /// the same `wz_switchboard_codegen::generate` call. SOURCE_DATE_EPOCH=0 (set
 /// in `main`) keeps the machine/codec emit's `generated-at` byte-stable.
-#[cfg(feature = "switchboards")]
 fn regen_switchboards(root: &Path) {
     let sce_workspace = root
         .join("vendor/sce")
@@ -944,7 +942,7 @@ fn regen_switchboards(root: &Path) {
         .expect("generate switchboard dispatch");
 
         // Write ONLY the consumed files to out/<krate>.
-        let out = root.join("out").join(sb.krate);
+        let out = root.join(OUT).join(sb.krate);
         mkdir(&out);
         let machine_rs = format!("{}_sm.rs", sb.machine);
         std::fs::copy(tmp.join(&machine_rs), out.join(&machine_rs))
@@ -967,7 +965,6 @@ fn regen_switchboards(root: &Path) {
 
 /// `sce-codegen generate -l rust [--no-std] --emit-ast <ast>` for `<stem>.scxml`
 /// (the SAME invocation the switchboard build.rs used). Returns the AST path.
-#[cfg(feature = "switchboards")]
 fn emit_ast(
     stem: &str,
     src: &Path,
@@ -998,7 +995,6 @@ fn emit_ast(
     ast
 }
 
-#[cfg(feature = "switchboards")]
 fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
@@ -1035,31 +1031,15 @@ fn main() {
     match what.as_str() {
         "codecs" => regen_codecs(&root),
         "statecharts" => regen_statecharts_and_pools(&root),
-        // Stage 1 alone: what a build without `switchboards` can write.
-        "stage1" => {
-            regen_codecs(&root);
-            regen_statecharts_and_pools(&root);
-        }
-        #[cfg(feature = "switchboards")]
         "switchboards" => regen_switchboards(&root),
-        #[cfg(feature = "switchboards")]
         "regen" => {
             regen_codecs(&root);
             regen_statecharts_and_pools(&root);
             regen_switchboards(&root);
         }
-        #[cfg(not(feature = "switchboards"))]
-        "switchboards" | "regen" => {
-            eprintln!(
-                "xtask: '{what}' needs the switchboard generator, which this build leaves out \
-                 (built without the `switchboards` feature); run stage 1 here and \
-                 `switchboards` from a default build"
-            );
-            std::process::exit(2);
-        }
         other => {
             eprintln!(
-                "xtask: unknown target '{other}' (expected: codecs | statecharts | stage1 | switchboards | regen)"
+                "xtask: unknown target '{other}' (expected: codecs | statecharts | switchboards | regen)"
             );
             std::process::exit(2);
         }

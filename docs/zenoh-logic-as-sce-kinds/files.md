@@ -1284,6 +1284,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/key_gate.rs` | S1 | |
 | `crates/wz-session-core/src/key_gate_open.rs` | S1 | |
 | `crates/wz-session-core/src/keyexpr_canon.rs` | S2 | |
+| `crates/wz-session-core/src/keyexpr_canon/pass.rs` | S2 | |
 | `crates/wz-session-core/src/keyexpr_prefix.rs` | S2 | |
 | `crates/wz-session-core/src/lease.rs` | S1 | |
 | `crates/wz-session-core/src/lent_control.rs` | S2 | |

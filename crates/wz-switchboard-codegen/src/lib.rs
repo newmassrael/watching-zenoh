@@ -25,12 +25,12 @@
 //!    concrete injected name), and an event no descriptor accepts is a
 //!    build error, not a silently-ignored runtime no-op.
 //!
-//! 2. **Emission.** Each binding's keyexpr is canonicalized with
-//!    [`wz_session_core::keyexpr_canon::canonize_keyexpr`] — the SAME
-//!    canonicalizer the runtime [`SwitchboardRegistry`] uses, so the
+//! 2. **Emission.** Each binding's keyexpr is canonicalized by the pass of
+//!    `wz_session_core::keyexpr_canon` — the SAME
+//!    canonicalizer the runtime `SwitchboardRegistry` uses, so the
 //!    static (MCU) and dynamic (AP) stored forms cannot diverge —
 //!    then emitted as a `&'static str` keyexpr literal matched by the shared
-//!    no-alloc [`wz_session_core::keyexpr_match::keyexpr_matches`].
+//!    no-alloc `wz_session_core::keyexpr_match::keyexpr_matches`.
 //!    The emitted function mirrors `SwitchboardRegistry::dispatch`:
 //!    every matching row fires in declaration order. A signal row injects an
 //!    empty `_event.data`; a value row decodes the wire payload with its
@@ -42,13 +42,20 @@
 //!
 //! [`SwitchboardSpec`]: wz_switchboard_schema::SwitchboardSpec
 //! [`Binding::event`]: wz_switchboard_schema::Binding::event
-//! [`SwitchboardRegistry`]: wz_session_core::switchboard
 
 use std::collections::BTreeSet;
 use std::fmt;
 
 use serde::Deserialize;
 use wz_switchboard_schema::{Binding, LifecycleBinding, SwitchboardSpec};
+
+// The session core's own file and not the crate: the core compiles the codec tree this generator's
+// caller (xtask) writes, so a generator built on the core could not write that tree again once the
+// codec compiler moves. What the generator never asks for (the dialect of the other C library) is
+// dead here alone.
+#[allow(dead_code)]
+#[path = "../../wz-session-core/src/keyexpr_canon/pass.rs"]
+mod keyexpr_pass;
 
 /// forge-ast.v1 wire version this generator understands. The envelope's
 /// top-level `v` is checked against this so a future non-additive bump
@@ -338,6 +345,27 @@ fn event_descriptor_matches(descriptor: &str, name: &str) -> bool {
     match name.strip_prefix(descriptor) {
         Some(rest) => rest.starts_with('.'),
         None => false,
+    }
+}
+
+/// The form the runtime stores `keyexpr` in, as `canonize_keyexpr` of the session core gives it.
+fn canonical_keyexpr(keyexpr: &str) -> Result<String, CodegenError> {
+    let mut form = String::with_capacity(keyexpr.len());
+    let written = keyexpr_pass::write_canonical(
+        keyexpr,
+        keyexpr_pass::KeyexprDialect::Pico,
+        usize::MAX,
+        &mut |piece| {
+            form.push_str(piece);
+            true
+        },
+    );
+    match written {
+        Ok(()) => Ok(form),
+        Err(e) => Err(CodegenError::Keyexpr {
+            keyexpr: keyexpr.to_string(),
+            reason: e.to_string(),
+        }),
     }
 }
 
@@ -711,11 +739,7 @@ pub fn generate(input: &GenInput) -> Result<String, CodegenError> {
 
         // Canonicalize the keyexpr with the runtime's own canonicalizer
         // (shared SSOT) so the static pattern matches the wire form.
-        let canonical = wz_session_core::keyexpr_canon::canonize_keyexpr(&binding.keyexpr)
-            .map_err(|e| CodegenError::Keyexpr {
-                keyexpr: binding.keyexpr.clone(),
-                reason: e.to_string(),
-            })?;
+        let canonical = canonical_keyexpr(&binding.keyexpr)?;
         let pattern = rust_string_literal(&canonical);
 
         match &binding.codec {
@@ -914,13 +938,7 @@ pub fn generate(input: &GenInput) -> Result<String, CodegenError> {
             });
         }
 
-        let canonical =
-            wz_session_core::keyexpr_canon::canonize_keyexpr(&row.keyexpr).map_err(|e| {
-                CodegenError::Keyexpr {
-                    keyexpr: row.keyexpr.clone(),
-                    reason: e.to_string(),
-                }
-            })?;
+        let canonical = canonical_keyexpr(&row.keyexpr)?;
         let pattern = rust_string_literal(&canonical);
 
         // The ARRIVING key travels with the name, which is what lets the
@@ -1577,6 +1595,16 @@ pub fn switchboard_spec() -> wz_switchboard_schema::SwitchboardSpec {
         let s = spec("m", vec![binding("home/temp", "sensor.temp")]);
         let out = gen_signal(&s, &facts).expect("generate");
         assert!(out.contains("injector.inject(\"sensor.temp\", \"\");"));
+    }
+
+    #[test]
+    fn a_keyexpr_is_emitted_in_the_form_the_runtime_stores() {
+        let canonical = |text: &str| canonical_keyexpr(text).expect("a key expression");
+        assert_eq!(canonical("home/temp"), "home/temp");
+        assert_eq!(canonical("home/**/*/temp"), "home/*/**/temp");
+        assert_eq!(canonical("home/$*$*$*foo"), "home/$*foo");
+        // The wire's dialect, zenoh-pico's: a `$*` chunk ends the wild run.
+        assert_eq!(canonical("**/$*/temp"), "**/*/temp");
     }
 
     #[test]
