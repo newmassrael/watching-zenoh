@@ -3,8 +3,8 @@
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
  * zext/memory.h -- where the library's memory lies: fixed pools for its
- * objects, channels in the program's memory, the TLS library's memory, the
- * most memory a session holds, an advanced publisher's history, a session's
+ * objects, channels in the program's memory, the TLS library's memory, a
+ * program's memory for an area of the library, the most memory a session holds, an advanced publisher's history, a session's
  * region and a scout's window.
  *
  * Memory a program hands to one of these functions is that function's alone
@@ -180,12 +180,13 @@ typedef struct zext_object_pool_class_t {
 ZEXT_API z_result_t ZEXT_CALL zext_object_pool_storage_size(
     const zext_object_pool_counts_t *counts, size_t *out);
 
-/* Reserve the pools of counts from the heap, in one allocation. Z_OK;
+/* Reserve the pools of counts, in one block of the heap or of the memory
+ * zext_memory_provide names for them. Z_OK;
  * ZEXT_ERR_NULL for a NULL counts; ZEXT_ERR_CONFIG_INVALID_VALUE for counts that
- * make no pool; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the heap has not the
+ * make no pool; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when that has not the
  * memory; Z_EINVAL when pools are reserved already, for a struct_size short
  * of the base (THE SIZE), or for a payload_bytes not 0. A refusal leaves the
- * heap as it was. Requires: the object-pool capability. */
+ * memory as it was. Requires: the object-pool capability. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_object_pool_reserve(const zext_object_pool_counts_t *counts);
 
@@ -529,6 +530,71 @@ ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_place(void *base, size_t len);
  * and once the library has started on the placed memory, which it keeps. */
 ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_release(void);
 #endif /* ZEXT_FEATURE_TLS_MBEDTLS */
+
+/* ================================================ a program's memory for an area of the library
+ *
+ * Memory the library reserves for itself, taken instead from a program that
+ * says where its memory lies: an area is one such memory, and
+ * zext_memory_provide states where its blocks come from. An area nothing was
+ * provided for is the library's as it always was. Present only in a build
+ * with the memory-provider capability.
+ *
+ * THE AREAS. ZEXT_MEMORY_OBJECT_POOLS: the pools the objects a program holds
+ * outside a session lie in, one block, reserved by the first object or by
+ * zext_object_pool_reserve, which then takes it from here and not from the
+ * heap, and given back by zext_object_pool_release.
+ * zext_object_pool_storage_size answers what the pools of counts take; a
+ * provided reserve is told what any pools take, as bytes.
+ * zext_object_pool_place names its own memory and reads nothing of this.
+ * ZEXT_MEMORY_TLS: the arena of the TLS library, in a build with the
+ * tls-mbedtls capability: a region whole, as zext_tls_memory_place hands it,
+ * or 4 MiB of a reserve, asked when the library starts, which the first tls/
+ * link makes it do. The library keeps it for the process.
+ *
+ * THE MEMORY is one of two. A region, the len bytes at base, on
+ * ZEXT_MEMORY_ALIGN: one block lies in it at a time, and a block it has no
+ * room for is refused as memory that ran out. Or functions: reserve, called
+ * for each block the area asks, and release, called with the block when the
+ * area lets go of it (NULL to leave it with the library). Both are called
+ * with context last, from any thread that calls the library, and call no
+ * function of it; a reserve with no memory answers NULL, and what asked for it
+ * is refused with ZEXT_ERR_SYSTEM_OUT_OF_MEMORY. A block off the alignment
+ * asked is released at once and counts as none.
+ *
+ * Z_OK; Z_EINVAL for an area with no name here, a memory that states neither a
+ * region nor functions or both, a region off its alignment or of no bytes, a
+ * struct_size short of the struct, and while the area holds a block, of the
+ * program's memory or the library's; ZEXT_ERR_UNSUPPORTED for the TLS area in
+ * a build without the capability, or a member this build lacks. A refused
+ * call changes nothing. A NULL memory gives the area back to the library,
+ * and what was provided before is the program's again.
+ * Since revision @abi-revision(memory-provider). Requires: memory-provider. */
+typedef uint8_t zext_memory_area_t;
+#define ZEXT_MEMORY_OBJECT_POOLS ((zext_memory_area_t)0)
+#define ZEXT_MEMORY_TLS ((zext_memory_area_t)1)
+#define ZEXT_MEMORY_ALIGN ((size_t)16)
+
+/* Gives bytes bytes aligned to align, a power of two, or NULL. */
+typedef void *ZEXT_CALL zext_memory_reserve_fn(size_t bytes, size_t align,
+                                               void *context);
+/* Takes back the bytes bytes at base that a reserve gave. */
+typedef void ZEXT_CALL zext_memory_release_fn(void *base, size_t bytes,
+                                              void *context);
+
+/* A region, its other members zero, or functions, base and len zero. */
+typedef struct zext_memory_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  void *base;         /* the region's first byte; NULL for functions */
+  size_t len;         /* the region's bytes */
+  zext_memory_reserve_fn *reserve; /* gives a block; NULL for a region */
+  zext_memory_release_fn *release; /* takes a block back; may be NULL */
+  void *context;                   /* handed to both */
+} zext_memory_t;
+
+#if defined(ZEXT_FEATURE_MEMORY_PROVIDER) && ZEXT_FEATURE_MEMORY_PROVIDER == 1
+ZEXT_API z_result_t ZEXT_CALL
+zext_memory_provide(zext_memory_area_t area, const zext_memory_t *memory);
+#endif
 
 /* ================================================ the most memory a session holds
  *
@@ -1064,6 +1130,8 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_object_pool_get_kind_t)(
 typedef z_result_t (ZEXT_CALL *zext_pfn_tls_memory_place_t)(
     void *base, size_t len);
 typedef z_result_t (ZEXT_CALL *zext_pfn_tls_memory_release_t)(void);
+typedef z_result_t (ZEXT_CALL *zext_pfn_memory_provide_t)(
+    zext_memory_area_t area, const zext_memory_t *memory);
 typedef z_result_t (ZEXT_CALL *zext_pfn_session_get_memory_t)(
     const z_loaned_session_t *session, zext_session_memory_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_session_get_memory_row_t)(

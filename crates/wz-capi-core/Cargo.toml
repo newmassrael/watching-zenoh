@@ -327,6 +327,9 @@ proto-text = []
 # the capabilities' names, as `e2e-sender`'s does.
 object-pool = []
 object-pool-region = ["object-pool"]
+# A program's own memory for an area of the library, the pico ABI's `zext_memory_provide`; this
+# feature only carries the capability's name.
+memory-provider = []
 # A transport the program supplies: every link a session opens goes over the program's own network
 # stack, through the calls of its port, and over no socket of the system's. The model threads the
 # transport from the stance to each dial and listen config (`OpenStance::app_transport`); the

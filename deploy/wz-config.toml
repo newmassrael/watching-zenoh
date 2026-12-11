@@ -2315,6 +2315,20 @@ implies = ["object-pool"]
 help = "The object pools laid over memory the program hands over in place of one heap allocation (zext_object_pool_place, a wz-own door)."
 
 [[capability]]
+id = "memory-provider"
+kconfig = "WZ_CAP_MEMORY_PROVIDER"
+# Off by default: a build without it takes each area's memory as it always did, and links nothing
+# for it. A program that states where its memory lies, or that serves it from an allocator of its
+# own, provides it for an area (the process pools, the TLS library's arena) before the area is
+# first used.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["unstable-api"]
+help = "A program's own memory, a region or a pair of functions, for an area of the library: the process pools, or the TLS library's arena (zext_memory_provide, a wz-own door)."
+
+[[capability]]
 id = "placed-channels"
 kconfig = "WZ_CAP_PLACED_CHANNELS"
 # Off by default, as zenoh-pico has no such doors: its channels take their cell, their counter, their

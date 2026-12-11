@@ -13656,6 +13656,18 @@ layer_c1co_pico_client_dials_a_listener() {
         cargo test -p wz-capi-pico --no-default-features \
         --features "tls-mbedtls,peer,multi-thread,link-udp,event-ring" \
         "${WZ_TEST_ARGS[@]}"
+    # The memory the TLS library starts on, which starts once for a process, so each door that says
+    # whose it is has a test of its own: the memory a program places (`tls_memory_door`) and the
+    # memory it provides (`memory_provider_tls_door`).
+    local tls_door
+    for tls_door in tls_memory_door memory_provider_tls_door; do
+        wz_test_args wz-capi-pico "$tls_door"
+        _runci_leg "tls-memory.${tls_door//_/-}" -- \
+            _runci_guarded_test "C1co tls memory ${tls_door}" \
+            cargo test -p wz-capi-pico --no-default-features \
+            --features "tls-mbedtls,peer,multi-thread,link-udp,object-pool,memory-provider" \
+            "${WZ_TEST_ARGS[@]}"
+    done
     # A fifth leg: the cooperative client that scouts. A `z_open` that names no locator looks for
     # one over the engine's own window, and finds nobody on a group nobody answers
     # (`crates/wz-capi-pico/tests/open_scouts_for_a_locator.rs`).
