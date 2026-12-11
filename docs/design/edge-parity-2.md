@@ -672,6 +672,12 @@ defaulted, reaches the query the core sends; red if a querier's shape is read fo
 (b) the shape handed to the core as one value its one get body reads (U6-1's inherent get), the
 setter chain deleted from the door. Estimate twin -600 / -1,200, client 0.
 
+Built: the value is `QueryAsk` (`wz-session-core/src/query_parts.rs`), all borrowed and with
+nothing to drop, which the port's `GetOf::Query` carries. The pico door writes it as one literal
+(`GetMoved::ask`) from the shape it read, and the cooperative core copies nothing of it. A
+holder that keeps its options past a call keeps `QueryOptions` and lends them as the same value
+(`QueryOptionsOf::ask`), so a get has one form in the core whichever door asks it.
+
 ### 8.10 AV2, a miss listener a row of the subscriber's place
 
 Today a sample-miss listener is a row of one table the session holds for every advanced subscriber
