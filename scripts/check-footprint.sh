@@ -1212,8 +1212,18 @@ declare -A BASELINE_MC_TEXT=(
     # owned records (917a285666), a group's owned replies queued as sends (9091698cb3) and the
     # no-heap tables keeping one body per operation. data reads 4; bss reads 270120, +8 (INFO).
     # Old: 85116/85152.
-    ["thumbv7m-none-eabi"]=60976
-    ["thumbv7em-none-eabihf"]=60948
+    #
+    # 2026-12-11 -- thumbv7m 60976 -> 59884 (-1092), thumbv7em-hf 60948 -> 59900 (-1048), read by
+    # Layer Q at main (de42310a00, both targets) and on build host pc6 at q-noheap-probe-1211's
+    # e4e79e1e9a (thumbv7m, the same 59884; the run stopped before thumbv7em-hf), rustc 1.100.0 and
+    # gcc 13.2.1, so that branch's commits do not move it. Two terms. Hosted run
+    # 48540162073 at 66025eb6bf (rustc 1.97.0) read 60188 / 60320: -788 / -628 is main's code
+    # after ff3b2724d1. The rest, -304 / -420, came between 66025eb6bf and de42310a00, which hold
+    # the pin to rust 1.100.0 (4ce85799ad) and that day's code; the two were not separated, and
+    # neither term is split by commit or symbol. data reads 4; bss reads 270120 (INFO).
+    # Old: 60976/60948.
+    ["thumbv7m-none-eabi"]=59884
+    ["thumbv7em-none-eabihf"]=59900
 )
 # shellcheck disable=SC2034  # resolved through the `declare -n _bt/_bd/_bb`
                             # namerefs in the `case "$artifact"` dispatch below; shellcheck
