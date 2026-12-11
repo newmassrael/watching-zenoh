@@ -920,6 +920,19 @@ z_timestamp_new gives it. Off as a publisher is declared. A program built before
 struct, whose stated does not name it, and leaves it as it is.
 '''
 
+[[revision]]
+revision = 56
+major = 1
+records = ["config-plan"]
+summary = '''
+What an open of a config takes, asked before it (the config-plan capability):
+`zext_config_get_plan` answers the block `z_open` would ask for the config's session, the region of
+the program's memory that would hold it, the bytes of the process's object pools, and each limit
+that refuses the open, with what was stated and what is held (`zext_config_plan_t`,
+`zext_limit_violation_t`). It runs the open's own path as far as the session's memory, so nothing
+is opened, bound, joined or dialled, and the config is left as it was.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -2033,3 +2046,8 @@ since = 53
 id = 128
 name = "query-request-id"
 since = 53
+
+[[capability]]
+id = 129
+name = "config-plan"
+since = 56

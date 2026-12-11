@@ -9334,6 +9334,37 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5251": {
+      "decision_summary": "The reduced docs parts the planner lists settle by the workspace the lane settles by, read from the manifests.",
+      "changes_bullets": [
+        "fix(ci): Settle a reduced docs part as the lane's own sets settle."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5252": {
+      "decision_summary": "A program can ask what an open takes before it opens, and a build states its plan in a section no image loads.",
+      "changes_bullets": [
+        "feat(capi-pico): State what an open takes before it opens.",
+        "feat(capi-pico): State the build's plan in a section none loads."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

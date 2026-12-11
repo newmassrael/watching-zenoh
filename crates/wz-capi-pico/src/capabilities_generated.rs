@@ -131,6 +131,7 @@ capabilities! {
     126 "link-tcp"
     127 "peer-slots"
     128 "query-request-id"
+    129 "config-plan"
 }
 
 retired_capabilities! {
