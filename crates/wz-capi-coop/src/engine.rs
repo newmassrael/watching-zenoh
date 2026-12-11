@@ -6522,10 +6522,10 @@ fn built_ask<Abi: EngineCallbacks>(
 /// a write filter's key stays the program's where the program lent it.
 enum RowOrder<'w, Abi: EngineCallbacks> {
     /// An entity of a kind this engine keeps a row of, its `ask` as the door made it, its key
-    /// as the wire names it beside its callback ([`built_ask`]), in the caller's place: the
-    /// tables take it from there into the row, and leave it there when they refuse the row, for
-    /// the caller to let go of after the lock.
-    Entity { ask: &'w mut Option<BuiltAsk<Abi>> },
+    /// as the wire names it beside its callback ([`built_ask`]): the declaration puts it in a
+    /// place of its own, which the tables take it from into the row, and leave it in when they
+    /// refuse the row, to be let go of after the lock.
+    Entity { ask: BuiltAsk<Abi> },
     /// The write filter of a publisher or a querier on `plane`, asking the Interest `ask` names,
     /// counting whose declarations its entity's `destination` says: the session's own where it
     /// delivers to them ([`counts_own`]), the peers' unless the entity sends to its own session
@@ -6545,25 +6545,25 @@ impl<Abi: EngineCallbacks> RowOrder<'_, Abi> {
     /// which another crate of the build turned on in the port.
     fn table(&self) -> Option<DeclaredTable> {
         match self {
-            Self::Entity { ask } => ask.as_ref().and_then(|ask| entity_table(ask.kind())),
+            Self::Entity { ask } => entity_table(ask.kind()),
             Self::WriteFilter { .. } => Some(DeclaredTable::Interests),
         }
     }
 
-    /// The entity's ask, `None` for a write filter's order and for an entity's taken already.
+    /// The entity's ask, `None` for a write filter's order.
     #[cfg(any(feature = "router", feature = "open-plan", feature = "liveliness"))]
     fn entity(&self) -> Option<&BuiltAsk<Abi>> {
         match self {
-            Self::Entity { ask } => ask.as_ref(),
+            Self::Entity { ask } => Some(ask),
             Self::WriteFilter { .. } => None,
         }
     }
 
-    /// The key as the wire names it, `None` for an entity's order taken already.
-    fn wire(&self) -> Option<&WireKey> {
+    /// The key as the wire names it.
+    fn wire(&self) -> &WireKey {
         match self {
-            Self::Entity { ask } => ask.as_ref().map(|ask| &ask.callback().0),
-            Self::WriteFilter { wire, .. } => Some(wire),
+            Self::Entity { ask } => &ask.callback().0,
+            Self::WriteFilter { wire, .. } => wire,
         }
     }
 }
@@ -21107,10 +21107,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // are told it, and no group but where they reach the groups (`link_sets`). The key its own
         // declaration names is declared on them.
         links: LinkRestriction,
-        // An entity's order lies in the caller's place, which the tables take it from into the
-        // row: what they refuse is left there, for the caller to let go of after the lock. What a
-        // write filter's order does not take into its row is let go of after the lock, as is a
-        // token's key, which its row does not keep.
+        // An entity's order is put in a place of this call, which the tables take it from into
+        // the row: what they refuse is left there, let go of after the lock. What a write
+        // filter's order does not take into its row is let go of after the lock, as is a token's
+        // key, which its row does not keep.
         mut unmade: Option<RowOrder<'_, Abi>>,
     ) -> Result<RowMade, DeclareRefusal> {
         // A close that has begun takes no new row, though the session is not marked closed until
@@ -21128,6 +21128,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What a refused declaration hands back, the program's callback among it, and the row of
         // one that failed whole once made: let go of after the lock.
         let mut refused = None;
+        // The place an entity's order lies in while the tables take it into the row
+        // ([`RowOrder::Entity`]).
+        let mut entity_place: Option<BuiltAsk<Abi>> = None;
         // A token's key the ABI named it by, which the token's row does not keep: held to the end
         // of the call, past the lock, as what a key keeps may re-enter the session as it goes.
         #[cfg(feature = "liveliness")]
@@ -21217,9 +21220,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 #[cfg(feature = "open-plan")]
                 let mut stands_on: Option<(aggregation::Side, String)> = None;
-                let Some(wire) = order.wire() else {
-                    return Err(DeclareRefusal::Entity(Declined::NoEntityId));
-                };
+                let wire = order.wire();
                 let ask = NameAsk {
                     key: keyexpr,
                     naming,
@@ -21247,17 +21248,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // and a refusal leaves it in the caller's place whole, nothing made.
                 let entity = match order {
                     RowOrder::Entity { ask } => {
+                        entity_place = Some(ask);
                         // One an aggregate includes is told to no peer: the aggregate's row is.
                         #[cfg(feature = "open-plan")]
                         if let (Some(aggregate), Some(samples)) = (
                             aggregate,
-                            ask.as_mut()
+                            entity_place
+                                .as_mut()
                                 .filter(|ask| ask.kind() == ListenerKind::Samples),
                         ) {
                             stands_on = Some(aggregate);
                             samples.make_untold();
                         }
-                        RowAsk::Listener(ask)
+                        RowAsk::Listener(&mut entity_place)
                     }
                     // A full table, a plane at its own bound (a publisher's MAX_PUBLISHERS, a
                     // querier's MAX_QUERIERS, in the one table lent for both), a key the session
@@ -21464,6 +21467,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
         );
         drop(unmade);
+        drop(entity_place);
         drop(refused);
         let (declared, refused_at_write) = match declared {
             Some((Ok(declared), refused_at_write)) => (declared, refused_at_write),
@@ -24122,12 +24126,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<Declared<EntityRow>, DeclareRefusal> {
         // A kind this build keeps no row of, which another crate of the build turned on in the
         // port: what the order handed goes with the refusal, nothing declared.
-        // The order's place, which the row takes it from: what is left in it goes with this call,
-        // after the lock.
-        let mut ask = built_ask(order, wire);
-        let Some(kind) = ask.as_ref().map(|ask| ask.kind()) else {
+        let Some(ask) = built_ask(order, wire) else {
             return Err(DeclareRefusal::Entity(Declined::NotBuilt));
         };
+        let kind = ask.kind();
         let retract = match kind {
             // zenoh-pico's token takes the session's next entity id
             // (`vendor/zenoh-pico/src/net/liveliness.c` @ `uint32_t id = _z_get_entity_id(_Z_RC_IN_VAL(zn));`).
@@ -24142,15 +24144,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A liveliness subscriber's `history`: whether it is handed the tokens the session knows
         // first, once its row stands (`Self::liveliness_subscriber_declared`).
         #[cfg(feature = "liveliness")]
-        let subscribed =
-            (kind == ListenerKind::Tokens).then(|| ask.as_ref().is_some_and(|ask| ask.history()));
+        let subscribed = (kind == ListenerKind::Tokens).then(|| ask.history());
         let declared = self
             .declare_row(
                 keyexpr,
                 naming,
                 retract,
                 links,
-                Some(RowOrder::Entity { ask: &mut ask }),
+                Some(RowOrder::Entity { ask }),
             )?
             .declared;
         #[cfg(feature = "liveliness")]
