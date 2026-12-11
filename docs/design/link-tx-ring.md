@@ -121,6 +121,33 @@ when the session opens, in the memory the open reserves, so nothing is allocated
 | S4 | delete the cooperative lend that the ring replaces: `SlotBook`, `TxRegion`'s transmit forms, `PoolClaim`'s transmit use, `Owed` / `waiting` / `last`, `OwedQueue`, `copied_send`, the flows' slot bookkeeping; lands with S3 on one branch | wz-runtime-coop, wz-capi-coop | the tests of the deleted bodies go with them; the S3 tests stay | twin links job read against 4,555 B of send bodies |
 | S5 | the session's contract named for what it is and the slot lend deleted: `tx_lend` / `tx_slot_send` / `tx_slot_abort` become `tx_reserve` / `tx_commit` / `tx_abort`; `TxLease`, `OpenSlot` and the lend records of `transport_tx` go; the send places write through `RingBatch` over the link's ring, reaching its bytes through the wire for each call (`BatchLend::bytes_on`), so no lender keeps an address of them; the `transport-tx-lend` / `tx-lend-only` selector's sites (about 470 in wz-session-core) are folded into the one ring path; lwIP on the ring. Decided, not optional. Its precondition is T9 (`docs/design/tokio-engine-exit.md`): the tokio engine's slot-lending drivers are the last users of the slot contract | wz-session-core, wz-session-lwip, wz-runtime-coop | the session tests over a ring driver (the S2 tests carried to the link place); the lwIP send test over a span | twin explain at or below S4's; the lanes' own gates |
 
+### 4.1 S5 and the one record (2026-12-11)
+
+The register's `ltx-S5` and `rem-P3` are one lane's, the cooperative side first. The tokio engine's
+deletion (`tokio-T9`) and S5 split the slot contract: T9 deletes `tx_slot_acquire`,
+`tx_slot_storage`, the provided `tx_lend` (`TxLent::of`) and `tx_reserve`, whose only drivers are
+tokio's; nothing below waits for it but the rename of what both engines answer (S5d).
+
+The client's send, read off the symbols of the image without std (2026-12-11, 224,288 B): the send
+place 6,300 B (`TxRoute::write` 2,814, `PlaceState::chain_from` 1,642, `TxRoute::send_lent_on` 602,
+`LinkLend::lend` 413, `send_batch` 265, `emit_on_link` 167, `room_lent` 162), the ring 3,600
+(`TxRing::hand_through` 758 and the book's own bodies), the two links' hand over 2,400. zenoh-pico's
+is one write buffer, one lock and a loop.
+
+The book costs what it does for records the client never holds: `LINK_TX_SLOTS` is one batch, a
+session of one conduit settles its open batch before it opens another, and every frame is lent the
+whole of the ring. The one form that can hold a second record is a control frame of a few bytes
+behind a tail the stream owes, which section 3.3 already lets a full ring refuse: the tail speaks the
+line for a KeepAlive, and a Close is not written to a stream that takes nothing.
+
+| sub-step | change | red test first |
+|---|---|---|
+| S5a | the ring of a build whose links hold one batch and whose session sends on one conduit (`wz_one_record`: lend-only, no QoS conduits, no pipeline, no slot) keeps one record and no book: free, the writer's, or the reader's with its part taken | `tx_ring::one`: the record is reserved again only once the reader took the whole of it (red if `place` answers while it is held, or a part taken gives it back) |
+| S5b | the place's batch is the ring's record: `TxLease`, `OpenSlot`, `LinkLend`'s claim and slot, and `transport_tx`'s `LentRecord` by which a lent slot finds its link again go where there is one record; a batch's bytes are reached through the wire at each call (`BatchLend::bytes_on`) | the S2 tests carried to the link place: `next_sn` unchanged by a push the ring had no room for (red if the number is minted before the reservation); a commit never refused after `Pushed` |
+| S5c | where one thread runs one link, the send waits for room in place, so no chain is kept: `KeptChain`, `MessageDigest`, `resume_chain` and the passes' retry go | a chain goes on within its wait once its link has room (`tests::tx_expiry`) |
+| S5d | `tx_lend` / `tx_slot_send` / `tx_slot_abort` named `ring_reserve` / `ring_commit` / `ring_abort` (`tx_reserve` is taken by a slot kept back for a conduit, `link.rs`), after `tokio-T9` | none: a rename |
+| S5e | the `transport-tx-lend` / `tx-lend-only` selector's sites folded into the one ring path, the selector's features deleted, lwIP on the ring, after `tokio-T9` | a build that names the old features is refused by Cargo; the lwIP send over a span (red if the span is copied into a lent slot) |
+
 ## 5. Open questions
 
 - The ring's size per link is `k` batches. `k = 1` is zenoh-pico's memory and its behaviour: while a
