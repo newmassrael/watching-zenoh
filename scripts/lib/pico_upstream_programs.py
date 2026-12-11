@@ -4461,8 +4461,9 @@ def say_tally(host, subject: Library, scenarios: list[Scenario | ScriptCase], ta
 
 def run_passed(tally: dict[str, int], scenarios: int) -> bool:
     """Whether a run passed: every scenario passed on the library or is one the host is declared not to
-    carry (`HOST_CANNOT_CARRY`); a failure, and a scenario not measured for any other reason, are not."""
-    return tally["PASS"] + tally["NOT-CARRIED"] == scenarios
+    carry (`HOST_CANNOT_CARRY`), and at least one passed; a failure, a scenario not measured for any
+    other reason, and a run in which nothing passed (none played, or every one not carried) are not."""
+    return tally["PASS"] > 0 and tally["PASS"] + tally["NOT-CARRIED"] == scenarios
 
 
 def cmd_list() -> int:
@@ -4787,6 +4788,9 @@ def selftest() -> int:
            run_passed({"PASS": 3, "FAIL": 0, "NOT-MEASURED": 0, "NOT-CARRIED": 1}, 4)
            and not run_passed({"PASS": 3, "FAIL": 0, "NOT-MEASURED": 1, "NOT-CARRIED": 0}, 4)
            and not run_passed({"PASS": 3, "FAIL": 1, "NOT-MEASURED": 0, "NOT-CARRIED": 0}, 4))
+    expect("a run in which nothing passed is no pass: none played, or every one not carried",
+           not run_passed({"PASS": 0, "FAIL": 0, "NOT-MEASURED": 0, "NOT-CARRIED": 0}, 0)
+           and not run_passed({"PASS": 0, "FAIL": 0, "NOT-MEASURED": 0, "NOT-CARRIED": 2}, 2))
     # Red if a program that did not build is said without the compiler's own words, or with more of
     # them than the tail, on the library or on the control.
     cl_said = "\n".join(f"cl line {i}" for i in range(1, 26))
@@ -4962,6 +4966,12 @@ def selftest() -> int:
            {PROGRAMS[sc.subject.program].set for sc in selected("windows", None, None) if isinstance(sc, Scenario)}
            == set(SETS) - {SCRIPTS}
            and any(isinstance(sc, ScriptCase) for sc in selected("windows", None, None)))
+    for host in HOSTS:
+        for multi in BOTH_ARMS:
+            owed = {prog.path for prog in PROGRAM_LIST if prog.set in HOST_SETS[host] and multi in prog.arms}
+            unplayed = sorted(owed - programs_of(selected(host, None, None, multi)))
+            expect(f"every program of a set a {host} host runs is started there in the {ARM_WORDS[multi]} arm, "
+                   "where it plays in that arm", unplayed == [], unplayed)
     expect("the scripts set is the script cases of the host and the arm, and only they",
            [sc.id for sc in selected("linux", [SCRIPTS], None)]
            == [case.id for case in SCRIPT_CASES if "linux" in case.hosts and True in case.arms]
