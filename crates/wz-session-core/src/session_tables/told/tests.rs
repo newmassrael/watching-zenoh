@@ -1057,8 +1057,8 @@ fn a_face_is_owed_the_rows_marked_owed_alone() {
 /// The span of the rows marked owed is let go of at the first row marked while no face may be
 /// owed anything, and not while one may be: the span of a forget stands until then, and a row
 /// marked while a face may be owed widens it. The CONTROL is every place marked once each face
-/// was told everything. Turned red by `owe_row` letting go of the span while a face may be owed,
-/// keeping it once none may be, or not widening it to the row.
+/// was told everything. Turned red by `end_quiet` letting go of the span while a face may be
+/// owed, or keeping it once none may be, or by `owe_row` not widening it to the row.
 #[test]
 fn the_rows_marked_owed_are_let_go_once_no_face_may_be_owed() {
     let mut tables = faces_up();
@@ -1085,6 +1085,26 @@ fn the_rows_marked_owed_are_let_go_once_no_face_may_be_owed() {
         at..place(&second).saturating_add(1),
         "faces 1 to 3 may be owed"
     );
+}
+
+/// A retraction made while no face may be owed anything lets go of the span of the rows marked:
+/// a write of it walks no row after it. The CONTROL is the span of the declaration before it, kept
+/// while a face may be owed. Turned red by `went` joining the faces of the retraction without
+/// letting go of the span (`end_quiet`).
+#[test]
+fn a_retraction_in_a_quiet_spell_lets_go_of_the_rows_marked() {
+    let mut tables = faces_up();
+    for at in 0..FACES {
+        tell_all(&mut tables, at);
+    }
+    let sub = subscribe(&mut tables, "demo/quiet/a");
+    assert!(!tables.told.owed.is_empty(), "CONTROL");
+    for at in 0..FACES {
+        tell_all(&mut tables, at);
+    }
+    let gone = retract(&mut tables, &sub);
+    assert!(tables.told.owed.is_empty(), "no row is owed");
+    assert_eq!(tell_all(&mut tables, 0), [gone]);
 }
 
 /// One write's walk reads on from where it handed the last declaration, and hands each row once;
