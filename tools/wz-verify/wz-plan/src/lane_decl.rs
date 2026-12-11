@@ -970,8 +970,7 @@ mod tests {
         assert_eq!(canonical(&entries[2]), canonical(&unexplained));
         // Red if the declared resources or shards are dropped, or an entry that declares none
         // is given any.
-        let sized: Vec<(Option<(i64, i64)>, Option<i64>)> =
-            entries.iter().map(|e| (e.resources, e.shards)).collect();
+        let sized: Vec<_> = entries.iter().map(|e| (e.resources, e.shards)).collect();
         assert_eq!(
             sized,
             vec![(None, None), (Some((8, 8)), Some(3)), (None, None)]
