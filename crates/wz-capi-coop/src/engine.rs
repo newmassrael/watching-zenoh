@@ -6517,6 +6517,35 @@ impl<'k> Naming<'k> {
         }
     }
 
+    /// On the entity's own declaration of `keyexpr` up to `own`, the caller holding `held`
+    /// ([`wz_capi_port::OwnKeyStep::of`]): its retraction naming that key where `retracts`, the
+    /// entity announced on the caller's key where `announced`, the key gate asked in the role
+    /// `gate` names. A key longer than `longest` is refused at the key, nothing declared.
+    // Out of line: every door that names its entity by its own declaration reads its step here.
+    #[inline(never)]
+    fn own(
+        longest: wz_session_core::limit_binding::Quota,
+        keyexpr: &'k str,
+        own: wz_capi_port::OwnPrefix,
+        held: Option<wz_capi_port::HeldDeclaration>,
+        retracts: bool,
+        announced: bool,
+        gate: Option<wz_session_core::key_gate::EntityKind>,
+    ) -> Result<Self, DeclareRefusal> {
+        let step = wz_capi_port::OwnKeyStep::of(longest, keyexpr, own, held)
+            .map_err(DeclareRefusal::Key)?;
+        Ok(Self {
+            own: OwnKey::Own {
+                prefix: step.prefix,
+                rest: step.rest,
+                named: step.named,
+                retracts,
+            },
+            announced,
+            gate,
+        })
+    }
+
     /// `why`, a refusal before the entity's row, as the step it is read at: the key's where the
     /// declaration declares the key, the entity's where its key is the caller's or named already.
     fn refused(&self, why: Declined) -> DeclareRefusal {
@@ -23749,25 +23778,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             links,
             order,
         } = request;
-        let step = wz_capi_port::OwnKeyStep::of(self.longest_key, keyexpr, own, held)
-            .map_err(DeclareRefusal::Key)?;
-        let gate = order.gated_kind().filter(|_| CLOSED_BUILT);
         // The literal until the key step names the entity's own declaration, unless the entity is
         // announced on the caller's key.
-        let announced = announced_on.is_some();
+        let naming = Naming::own(
+            self.longest_key,
+            keyexpr,
+            own,
+            held,
+            retracts_naming_key,
+            announced_on.is_some(),
+            order.gated_kind().filter(|_| CLOSED_BUILT),
+        )?;
         self.declare_on(
             keyexpr,
             announced_on.unwrap_or_default(),
-            Naming {
-                own: OwnKey::Own {
-                    prefix: step.prefix,
-                    rest: step.rest,
-                    named: step.named,
-                    retracts: retracts_naming_key,
-                },
-                announced,
-                gate,
-            },
+            naming,
             links,
             order,
         )
@@ -23793,27 +23818,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             links,
             node,
         } = request;
-        let step = wz_capi_port::OwnKeyStep::of(
+        let naming = Naming::own(
             self.longest_key,
             keyexpr,
             wz_capi_port::OwnPrefix::Whole,
             held,
-        )
-        .map_err(DeclareRefusal::Key)?;
+            false,
+            false,
+            CLOSED_BUILT.then(|| wz_capi_port::writer_kind(plane)),
+        )?;
         // A filter this build cannot keep is refused before its key is declared.
         filter_built(plane, destination).map_err(DeclareRefusal::Entity)?;
         let made = self.declare_row(
             keyexpr,
-            Naming {
-                own: OwnKey::Own {
-                    prefix: step.prefix,
-                    rest: step.rest,
-                    named: step.named,
-                    retracts: false,
-                },
-                announced: false,
-                gate: CLOSED_BUILT.then(|| wz_capi_port::writer_kind(plane)),
-            },
+            naming,
             RetractAs::ById,
             links,
             Some(RowOrder::WriteFilter {
@@ -23839,10 +23857,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             entity: made.named.entity,
             key: made.declared.key,
             // Every write names the key as the filter's own declaration does, holding nothing:
-            // the filter's row holds the declaration.
+            // the filter's row holds the declaration, which covers the whole key.
             wire: wz_capi_port::OwnDeclaration::named(
                 made.named.own.unwrap_or_default(),
-                step.rest,
+                "",
                 made.named.handed,
             )
             .wire(),
