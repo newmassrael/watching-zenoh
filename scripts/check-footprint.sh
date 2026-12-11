@@ -1222,8 +1222,18 @@ declare -A BASELINE_MC_TEXT=(
     # the pin to rust 1.100.0 (4ce85799ad) and that day's code; the two were not separated, and
     # neither term is split by commit or symbol. data reads 4; bss reads 270120 (INFO).
     # Old: 60976/60948.
-    ["thumbv7m-none-eabi"]=59884
-    ["thumbv7em-none-eabihf"]=59900
+    #
+    # 2026-12-11 -- thumbv7m 59884 -> 60212 (+328), thumbv7em-hf 59900 -> 60132 (+232), read by
+    # Layer Q of q-noheap-probe-1211 at f02c3eda92 (origin/main 6b77a485e6 merged; rustc 1.100.0,
+    # gcc 13.2.1). The growth is main's: the image built at the branch before the merge
+    # (a4268c43ca) and after it on one host, attributed by scripts/lib/footprint_attribution.py,
+    # is +384 B of text over all symbols, of which +322 are two new functions of d14bf67071
+    # (a zenoh group member kept as its JOIN admitted it): MulticastDispatcher::judge_rejoin +178
+    # and multicast_join::judge_join +144; the rest is depart +28, walk_records +26, read_head
+    # +20, fragment_head_in_place +16 against the reassembly walk -52 and read_folded -20.
+    # data reads 4; bss reads 270120 (INFO). Old: 59884/59900.
+    ["thumbv7m-none-eabi"]=60212
+    ["thumbv7em-none-eabihf"]=60132
 )
 # shellcheck disable=SC2034  # resolved through the `declare -n _bt/_bd/_bb`
                             # namerefs in the `case "$artifact"` dispatch below; shellcheck
