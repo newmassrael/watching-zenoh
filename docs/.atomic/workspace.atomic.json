@@ -10079,6 +10079,37 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5294": {
+      "decision_summary": "A build of the zenoh-c form with admission retry, listening and shared memory compiles again, and the minimal client preset names its sieve.",
+      "changes_bullets": [
+        "fix(build): Pin handshake-sieve out of the host comparison preset.",
+        "fix(capi-coop): Read a retried put's shared buffer off its put."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5295": {
+      "decision_summary": "A declaration no write filter meets no longer marks the tables of the links as written.",
+      "changes_bullets": [
+        "fix(engine): Leave a Declare's mark to the Declare's dispatch."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
