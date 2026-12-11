@@ -1008,17 +1008,15 @@ fn a_reading_of_the_routers_faces_holds_no_table_while_it_waits_for_a_face() {
     });
 }
 
-/// A leg of the router that finds a face's send place held by another thread is told as that
-/// thread lets go of it, through the waker the router's egress set on the face: the place, not the
-/// link, is what the leg waits for, and nothing else rings while it is held. Once rung the ask is
-/// spent, so a later hold and let go ring nothing; a face whose watch is let go of rings nothing.
-/// That the try finds no room while the place is held is the control. Turned red by a face whose
-/// watch is set on the link (`CoopFace::watch_link_room` reaching the link's actions, which tell no
-/// room on this engine: nothing rings), a held try that asks nothing (`CoopFace::ask_room` not
-/// called), or a place's let go that tells no ask (`FaceSite::let_go`).
+/// A leg of the router that finds a face's send place held by another thread waits for that
+/// thread to let go of it and then goes on the link, as every other send of the session does: a
+/// place is held for a write that waits for nothing, so a face whose place is held for a moment
+/// has room. That the leg is unanswered while the place is held is the control. Turned red by a
+/// leg that answers a held place as a link with no room (`CoopFace::try_send_network_message_qos`
+/// and `CoopFace::try_send_encoded_push_qos` trying the place), which holds the message in the
+/// router and sends it only on a later turn of the session.
 #[test]
-fn a_leg_that_found_a_faces_place_held_is_told_as_it_is_let_go() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+fn a_leg_that_finds_a_faces_place_held_waits_for_it_and_is_sent() {
     use std::sync::mpsc::channel;
     use std::time::Duration;
 
@@ -1029,24 +1027,12 @@ fn a_leg_that_found_a_faces_place_held_is_told_as_it_is_let_go() {
         let _b = client(&sim, 3, 0xb2, &hub_at);
         let c = client(&sim, 4, 0xc3, &hub_at);
         sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+        let at_c = hearing(&c, KEY);
         sim.turns_to_rest();
         let c_zid = wz_capi_port::SessionApi::zid(&*c);
         let c_zid = &c_zid[..];
         let hub: &IpEngine = &hub;
-        let rang = Arc::new(AtomicUsize::new(0));
-        let ring = Arc::clone(&rang);
-        assert!(
-            hub.watch_room_of_peer(
-                c_zid,
-                Some(Arc::new(move || {
-                    ring.fetch_add(1, Ordering::SeqCst);
-                }))
-            ),
-            "CONTROL: the hub holds a face to C"
-        );
-        let leg = super::push_on_receivers_id(1, b"held");
-        // Hold the place of the hub's face to C on a thread of its own while `inside` runs here.
-        let held_while = |inside: &dyn Fn()| {
+        for (encoded, value) in [(false, b"held-0"), (true, b"held-1")] {
             std::thread::scope(|threads| {
                 let (held, place_held) = channel();
                 let (release, released) = channel::<()>();
@@ -1058,43 +1044,30 @@ fn a_leg_that_found_a_faces_place_held_is_told_as_it_is_let_go() {
                 });
                 place_held
                     .recv_timeout(BOUND)
-                    .expect("CONTROL: the place of the face to C held");
-                inside();
+                    .expect("CONTROL: the hub's face to C is found and its place held");
+                let (sent, answer) = channel();
+                let sender = threads.spawn(move || {
+                    let _ = sent.send(hub.router_try_send_to_peer(c_zid, KEY, value, encoded));
+                });
+                let early = answer.recv_timeout(Duration::from_millis(100));
                 let _ = release.send(());
                 assert!(holder.join().expect("the holder ends"), "a face to C");
+                assert!(
+                    early.is_err(),
+                    "CONTROL: the leg waits for the held place, and answered {early:?}"
+                );
+                assert_eq!(
+                    answer.recv_timeout(BOUND),
+                    Ok(Some(true)),
+                    "the leg goes on the link once the place is let go of"
+                );
+                sender.join().expect("the sender ends");
             });
-        };
-        held_while(&|| {
-            assert_eq!(
-                hub.router_try_send_to_peer(c_zid, &leg),
-                Some(false),
-                "CONTROL: a leg finds no room on a held place"
-            );
-            assert_eq!(
-                rang.load(Ordering::SeqCst),
-                0,
-                "nothing rings while it is held"
-            );
-        });
+        }
+        sim.turns_until("C to hear both legs", || at_c.lock().unwrap().len() == 2);
         assert_eq!(
-            rang.load(Ordering::SeqCst),
-            1,
-            "the let go rang the watcher once"
-        );
-        held_while(&|| {});
-        assert_eq!(
-            rang.load(Ordering::SeqCst),
-            1,
-            "a hold no leg asked of rings nothing"
-        );
-        assert!(hub.watch_room_of_peer(c_zid, None));
-        held_while(&|| {
-            assert_eq!(hub.router_try_send_to_peer(c_zid, &leg), Some(false));
-        });
-        assert_eq!(
-            rang.load(Ordering::SeqCst),
-            1,
-            "a watch let go of rings nothing"
+            *at_c.lock().unwrap(),
+            [b"held-0".to_vec(), b"held-1".to_vec()]
         );
     });
 }

@@ -5092,9 +5092,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     }
 }
 
-// A router's messages to a face, and what the read of a face in the plan form writes it of the
-// declarations it is owed, try the face's place and wait for no other holder.
-#[cfg(any(feature = "router", wz_plans))]
+// What the read of a face in the plan form writes it of the declarations it is owed tries the
+// face's place and waits for no other holder.
+#[cfg(wz_plans)]
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> DirectFace<L, C, Abi> {
     /// [`Self::lend_actions`] that waits for nothing: [`Lend::Held`] while another holder has the
     /// place, [`Lend::Empty`] while it holds no link.
@@ -5114,21 +5114,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
             Lend::Lent(None) | Lend::Empty => Lend::Empty,
             Lend::Held => Lend::Held,
         }
-    }
-
-    /// Have the face's place call `waker` as its holder lets go once a try found it held and
-    /// asked ([`Self::ask_room`]), or stop calling it: the room a router's messages held for this
-    /// face wait for, as a link of this engine has no queue of its own to tell it.
-    #[cfg(feature = "router")]
-    pub(super) fn watch_room(&self, waker: Option<core::task::Waker>) {
-        self.site.watch_room(waker);
-    }
-
-    /// Ask the face's place to tell its watcher as its holder lets go: what a try that found it
-    /// held ([`Lend::Held`]) does before it answers that the face has no room.
-    #[cfg(feature = "router")]
-    pub(super) fn ask_room(&self) {
-        self.site.ask_room();
     }
 }
 
