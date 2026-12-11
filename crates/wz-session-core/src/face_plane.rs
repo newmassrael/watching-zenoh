@@ -52,6 +52,12 @@ const fn list_rows<T, const N: usize>(_: core::marker::PhantomData<heapless::Vec
     N
 }
 
+/// The sinks of the watchers a closed plane held ([`FacePlane::close`]), let go of as this
+/// drops, which its caller does with no lock of the plane held.
+pub struct ClosedWatchers {
+    _sinks: WatcherSinks,
+}
+
 /// The watchers, each under the id that stops it, in the order of their ids.
 struct Watchers {
     /// The id the last watcher was given, `0` before the first.
@@ -278,6 +284,22 @@ impl<K: LockFamily> FacePlane<K> {
             watchers.sinks.retain(|(held, _)| *held != id);
             watchers.sinks.len() != before
         })
+    }
+
+    /// Close the plane with its session: every watcher is stopped, as zenoh's close takes its
+    /// listeners of transports and links out before it closes a transport
+    /// (`zenoh/src/api/session.rs` @
+    /// `std::mem::take(&mut state.transport_events_listeners)`) and zenoh-pico's clears them
+    /// before its transport goes (`vendor/zenoh-pico/src/session/utils.c` @
+    /// `_z_connectivity_transport_listener_intmap_clear(&zn->_connectivity_transport_event_listeners);`),
+    /// so no face the close ends is told. The sinks are handed back, to be let go of with no lock
+    /// held.
+    pub fn close(&self) -> ClosedWatchers {
+        ClosedWatchers {
+            _sinks: K::with(&self.watchers, |watchers| {
+                core::mem::take(&mut watchers.sinks)
+            }),
+        }
     }
 
     /// Whether anything watches, which is whether a face's change is worth holding.
@@ -912,6 +934,35 @@ mod tests {
         );
         assert!(plane.unwatch(second));
         assert!(!plane.watched());
+    }
+
+    /// The close stops every watcher and hands its sink back, so a face the close ends is told to
+    /// none and each sink is let go of where the caller drops what the close handed back.
+    /// CONTROL: both watchers stood and held their sinks. Turned red by a close that leaves a
+    /// watcher, or that lets go of the sinks itself.
+    #[test]
+    fn the_close_stops_every_watcher_and_hands_back_their_sinks() {
+        let plane = plane::<StdLocks>();
+        let told = Arc::default();
+        plane.watch(counting(&told)).unwrap();
+        plane.watch(counting(&told)).unwrap();
+        assert!(plane.watched(), "CONTROL: watched");
+        assert_eq!(
+            Arc::strong_count(&told),
+            3,
+            "CONTROL: each sink holds the count"
+        );
+        let closed = plane.close();
+        assert!(!plane.watched());
+        assert_eq!(
+            Arc::strong_count(&told),
+            3,
+            "the sinks are held by what the close handed back"
+        );
+        drop(closed);
+        assert_eq!(Arc::strong_count(&told), 1);
+        plane.tell(FaceEventKind::Up, &numbered(1));
+        assert_eq!(told.load(Ordering::Relaxed), 0, "no watcher is told");
     }
 
     /// The host's mutex, counting each time a lock of the family is taken.
