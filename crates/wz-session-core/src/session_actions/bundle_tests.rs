@@ -7269,19 +7269,19 @@ mod link_stamps {
         assert_eq!(step(100 + 1 + lease), [LeaseCheckOutcome::Expired]);
     }
 
-    /// The due a step is told is the one the timers hold, read again only where what it was read
-    /// under changed: a stamp changed through its door is answered at once; a receipt, which
-    /// moves the lease only later, leaves the held deadline answered, early and never late, until
-    /// the check at it reads the later one; and after that check a lease cut short through its
-    /// door, which counts no move, leaves the due the check read. The CONTROL is timers that read
-    /// the lease now: they answer the earlier wake. Turned red by a wait that keeps its deadline
-    /// across a door's move (the earlier expiry missed), by one that reads the stamps at every
-    /// call (the receipt's expiry answered before the check), or by a due that reads the stamps
-    /// and the clock at every step between checks.
+    /// The due a step is told is the one the timers hold, read again by the next step only where
+    /// what it was read under changed: a stamp changed through its door has the due at once, for
+    /// the next step to read; a receipt, which moves the lease only later, leaves the held
+    /// deadline answered, early and never late, until the check at it reads the later one; and
+    /// after that check a lease cut short through its door, which counts no move, leaves the due
+    /// the check read. The CONTROL is the lease read now: it wakes earlier. Turned red by a wait
+    /// that keeps its deadline across a door's move (the earlier expiry missed), by one that reads
+    /// the stamps at every call (the receipt's expiry answered before the check), or by a due that
+    /// reads the stamps and the clock between steps.
     #[test]
     fn a_step_is_told_the_due_the_timers_hold() {
         use crate::session_timeouts::SessionTimeouts;
-        use crate::transport_timers::TransportTimers;
+        use crate::transport_timers::{due_ms, TransportTimers};
 
         let (actions, _link) = bundle();
         let mut engine = machine(&actions);
@@ -7290,20 +7290,27 @@ mod link_stamps {
         let lease = actions.adopted_lease_ms();
         assert!(900 < 10 + 1 + lease, "CONTROL: 900 is before either expiry");
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+        assert!(lease_checks(&mut timers, &mut engine, &actions, 900).is_empty());
         assert_eq!(
-            timers.next_due_ms(&engine, &*actions, 900),
+            due_ms(&*actions, 900),
             Some(900 + 1 + lease),
             "the expiry read"
         );
         actions.link.fact_established_at(|slot| *slot = Some(10));
         assert_eq!(
-            timers.next_due_ms(&engine, &*actions, 900),
+            due_ms(&*actions, 900),
+            Some(900),
+            "a door's move has the due at once"
+        );
+        assert!(lease_checks(&mut timers, &mut engine, &actions, 900).is_empty());
+        assert_eq!(
+            due_ms(&*actions, 900),
             Some(10 + 1 + lease),
-            "a door's move is read at once"
+            "and the next step reads it"
         );
         actions.link.note_received_at(950);
         assert_eq!(
-            timers.next_due_ms(&engine, &*actions, 901),
+            due_ms(&*actions, 901),
             Some(10 + 1 + lease),
             "a receipt leaves the held expiry"
         );
@@ -7313,7 +7320,7 @@ mod link_stamps {
         );
         let held = Some(950 + 1 + lease);
         assert_eq!(
-            timers.next_due_ms(&engine, &*actions, 10 + 1 + lease),
+            due_ms(&*actions, 10 + 1 + lease),
             held,
             "and the wait answers the later one"
         );
@@ -7321,54 +7328,49 @@ mod link_stamps {
         let now = crate::drive::lease_wake_deadline(&*actions);
         assert_ne!(now, held, "CONTROL: the lease cut short wakes earlier");
         assert_eq!(
-            timers.next_due_ms(&engine, &*actions, 10 + 1 + lease),
+            due_ms(&*actions, 10 + 1 + lease),
             held,
-            "the step was told a due read anew"
-        );
-        // The due is the link's word, which every timers of the link read: re-armed, it is read
-        // anew by the next step.
-        actions.link.rearm();
-        assert_eq!(
-            timers.next_due_ms(&engine, &*actions, 10 + 1 + lease),
-            now,
-            "CONTROL: timers that read the lease now answer its earlier wake"
+            "the step was told the due the check read"
         );
     }
 
-    /// A duty armed after a check is in the next step's due, its door re-arming the due: the due a
-    /// step is told is never later than the duty's own. The CONTROL is the due
-    /// before the duty is armed: none. Turned red by a due that keeps what the last check read
-    /// after a duty was armed.
+    /// A duty armed after a check has the due at once, its door re-arming it, and the next step
+    /// reads the duty's: the due a step is told is never later than the duty's own. The CONTROL is
+    /// the due before the duty is armed: none. Turned red by a due that keeps what the last check
+    /// read after a duty was armed.
     #[test]
     fn a_duty_armed_after_a_check_is_in_the_next_steps_due() {
         use crate::session_timeouts::SessionTimeouts;
-        use crate::transport_timers::TransportTimers;
+        use crate::transport_timers::{due_ms, TransportTimers};
 
         let (actions, _link) = bundle();
         let mut engine = machine(&actions);
         actions.link.fact_established_at(|slot| *slot = Some(100));
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
         assert!(lease_checks(&mut timers, &mut engine, &actions, 100).is_empty());
-        assert_eq!(
-            timers.next_due_ms(&engine, &*actions, 100),
-            None,
-            "CONTROL: nothing is armed"
-        );
+        assert_eq!(due_ms(&*actions, 100), None, "CONTROL: nothing is armed");
         actions.link.set_lease_armed(true);
         let wake = crate::drive::lease_wake_deadline(&*actions);
         assert!(wake.is_some(), "CONTROL: the armed lease has a wake");
         assert_eq!(
-            timers.next_due_ms(&engine, &*actions, 100),
+            due_ms(&*actions, 100),
+            Some(100),
+            "the duty armed has the due at once"
+        );
+        assert!(lease_checks(&mut timers, &mut engine, &actions, 100).is_empty());
+        assert_eq!(
+            due_ms(&*actions, 100),
             wake,
-            "the step kept the due read before the duty was armed"
+            "the next step read the duty's"
         );
     }
 
     /// A step of the timers in a handshake holds the handshake's bound in the link's word, beside
     /// the lease's and the keep-alive's: a wait that reads the word alone ends at the bound, and
-    /// no reader of the due reads the handshake's tracker itself. The CONTROL is the state, which
-    /// waits on a bound. Turned red by a step that holds the lease's and the keep-alive's due alone
-    /// in a handshake.
+    /// no reader of the due reads the handshake's tracker itself; a step after a re-arm holds the
+    /// bound the state was first seen with. The CONTROL is the state, which waits on a bound, and
+    /// the word before the step, to be read. Turned red by a step that holds the lease's and the
+    /// keep-alive's due alone in a handshake, which a driver that reads the word finds due never.
     #[test]
     fn a_step_in_a_handshake_holds_its_bound_in_the_links_word() {
         use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
@@ -7385,12 +7387,29 @@ mod link_stamps {
         )
         .expect("CONTROL: an opened initiator waits on its handshake's bound")
         .deadline_ms;
+        assert_eq!(
+            actions.link.held_due_ms(),
+            None,
+            "CONTROL: the word is to be read"
+        );
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
         assert!(lease_checks(&mut timers, &mut engine, &actions, 100).is_empty());
         assert_eq!(
             actions.link.held_due_ms(),
             Some(100 + 1 + bound),
             "the word holds the handshake's bound, counted from the end of the step's millisecond"
+        );
+        assert_eq!(
+            crate::transport_timers::due_ms(&*actions, 100),
+            Some(100 + 1 + bound),
+            "and a reader of the due is told it"
+        );
+        actions.link.rearm();
+        assert!(lease_checks(&mut timers, &mut engine, &actions, 110).is_empty());
+        assert_eq!(
+            actions.link.held_due_ms(),
+            Some(100 + 1 + bound),
+            "a later step holds the bound armed when the state was first seen"
         );
     }
 
@@ -7418,9 +7437,7 @@ mod link_stamps {
         );
         actions.link.rearm();
         assert!(
-            timers
-                .next_due_ms(&engine, &*actions, 100)
-                .is_some_and(|due| due <= 100),
+            crate::transport_timers::due_ms(&*actions, 100).is_some_and(|due| due <= 100),
             "a due re-armed is due at once"
         );
         assert_eq!(
@@ -7430,7 +7447,7 @@ mod link_stamps {
         );
         assert!(lease_checks(&mut timers, &mut engine, &actions, 100).is_empty());
         assert_eq!(
-            timers.next_due_ms(&engine, &*actions, 100),
+            crate::transport_timers::due_ms(&*actions, 100),
             wake,
             "the next step read it"
         );
@@ -8427,24 +8444,33 @@ mod unicast_transport {
         assert_eq!(actions.app_wake_deadline_ms(), None, "and spent");
     }
 
-    /// The transport is due when its session is: at the application layer's deadline when no
-    /// timer of the session's is nearer. Turned red by a `due_ms` that leaves the session's
-    /// deadline out.
+    /// The transport is due when its session is: at once before the time handed to it read the
+    /// link's due, then at the application layer's deadline when no timer of the session's is
+    /// nearer. Turned red by a `due_ms` that leaves the session's deadline out, or that reads
+    /// the link's due as held before any step held it.
     #[test]
     fn the_transport_is_due_when_its_session_is() {
         let (actions, _link) = bundle();
-        let engine = engine(&actions);
+        let mut engine = engine(&actions);
         let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
         let transport =
             UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
                 slot.write(())
             })
             .expect("built");
+        assert_eq!(
+            crate::transport_timers::due_ms(&*actions, 0),
+            Some(0),
+            "due at once: no step read the link's due yet"
+        );
+        transport.on_time(&mut engine, &*actions, 0, &mut |_: IterationEvent<
+            '_,
+            '_,
+        >| {});
         actions.set_app_wake_deadline_ms(Some(9));
-        assert!(
-            transport
-                .due_ms(&engine, &*actions, 0)
-                .is_some_and(|due_ms| due_ms <= 9),
+        assert_eq!(
+            crate::transport_timers::due_ms(&*actions, 0),
+            Some(9),
             "the session's deadline bounds the look"
         );
     }
@@ -11270,58 +11296,11 @@ mod lease_expiry {
         frames[before..].to_vec()
     }
 
-    /// A step in a state with a handshake deadline holds the link's due it read, as a step outside
-    /// one does: a driver that waits on the link's word with the handshake's deadline beside it
-    /// waits for the earlier of the two, not for a word left to be read anew, which it would find
-    /// due at every step until a time that then never comes. The CONTROL is the word before the
-    /// step: to be read. Turned red by a step in a handshake that reads the deadlines and holds
-    /// nothing, at the opening's step or at the wait's reading.
-    #[test]
-    fn a_step_in_a_handshake_holds_the_links_due() {
-        let (actions, _link) = bundle();
-        let mut engine =
-            crate::drive::new_session_engine::<PlainRuntime, StillClock>(&actions, NoEntropy);
-        engine.initialize().unwrap_or_else(|never| match never {});
-        for event in [E::OutboundStart, E::LinkOpened] {
-            step_session(&mut engine, event);
-        }
-        assert!(
-            engine.get_current_state() == S::SentInitSyn,
-            "CONTROL: the session waits for its InitAck"
-        );
-        assert_eq!(
-            actions.link.held_due_ms(),
-            None,
-            "CONTROL: the word is to be read"
-        );
-        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
-        let opening_ms = SessionTimeouts::spec_defaults().opening_ms;
-        assert_eq!(
-            timers.next_due_ms(&engine, &*actions, 10),
-            Some(10 + 1 + opening_ms),
-            "the wait is the opening's deadline"
-        );
-        assert_eq!(
-            actions.link.held_due_ms(),
-            Some(u64::MAX),
-            "and the wait's reading held the link's due: no duty armed"
-        );
-        actions.link.rearm();
-        timers.fire_due(&mut engine, &*actions, 20, &mut |_: IterationEvent<
-            '_,
-            '_,
-        >| {});
-        assert_eq!(
-            actions.link.held_due_ms(),
-            Some(u64::MAX),
-            "the step held the link's due it read"
-        );
-    }
-
-    /// A session the lease's expiry left in Closing holds its link's due, which has no duty armed
-    /// once Established is left: its driver waits for the closing's deadline. Turned red by a step
+    /// A session the lease's expiry left in Closing holds its link's due, the closing's deadline,
+    /// no duty being armed once Established is left: its driver waits for it. Turned red by a step
     /// in Closing that leaves the word to be read anew, which a driver that reads the word finds
-    /// due at once, at every step, while the closing's time never comes.
+    /// due at once, at every step, while the closing's time never comes, or one that holds the
+    /// duties' due alone, which a driver finds due never.
     #[cfg(feature = "lease-expiry-close")]
     #[test]
     fn a_closing_session_holds_its_links_due() {
@@ -11342,14 +11321,15 @@ mod lease_expiry {
             '_,
             '_,
         >| {});
+        let closing = Some(now + 1 + SessionTimeouts::spec_defaults().closing_ms);
         assert_eq!(
             actions.link.held_due_ms(),
-            Some(u64::MAX),
-            "the step held the link's due: nothing is armed in Closing"
+            closing,
+            "the step held the closing's deadline: no duty is armed in Closing"
         );
         assert_eq!(
-            timers.next_due_ms(&engine, &*actions, now),
-            Some(now + 1 + SessionTimeouts::spec_defaults().closing_ms),
+            crate::transport_timers::due_ms(&*actions, now),
+            closing,
             "the wait is the closing's deadline"
         );
     }

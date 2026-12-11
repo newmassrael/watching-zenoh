@@ -24,8 +24,8 @@
 //! wait reads the words anew, all of them once, only after one of them was written.
 //!
 //! What the word's value holds: none while no duty is armed ([`NO_DUE`] to a reader), to be read
-//! anew at the next step, being read by the timers, or the first instant either deadline is to be
-//! judged, on the session's clock in the unit of the word's writer: a link's milliseconds, or
+//! anew at the next step, being read by the timers, or the first instant one of the link's
+//! deadlines (the handshake's, the lease's, the keep-alive's) is to be judged, on the session's clock in the unit of the word's writer: a link's milliseconds, or
 //! what the holder of a word of its own ([`hold_own`]) counts in.
 
 use core::ptr::NonNull;
@@ -39,8 +39,9 @@ use crate::session_timers::SessionTimers;
 pub const NO_DUE: u64 = u64::MAX;
 /// The due is to be read anew at the next step: re-armed, or never read.
 pub const DUE_READ_ANEW: u64 = 0;
-/// The timers read the deadlines now. A deadline that came to this instant is read anew at each
-/// step, which costs a read and misses nothing.
+/// The timers read the deadlines now, in a step that holds the link's read slot: the due is that
+/// step's, which holds what it reads and lowers the lender's bound as it does, so a wait reads no
+/// due from the word meanwhile ([`wait_due_ms`]) rather than end at once again and again.
 pub const DUE_READING: u64 = VALUE - 1;
 
 /// Where a word's lend mark starts: the bits below it hold the value.
@@ -65,13 +66,20 @@ const fn next_mark(word: u64) -> u64 {
 }
 
 /// When a wait over `word`, a row's lent due, is to end, on the session's clock in the word's
-/// unit (a link's milliseconds): at once where the due is to be read (re-armed, or being read),
-/// never ([`NO_DUE`]) where none is.
+/// unit (a link's milliseconds): at once where the due is to be read anew (re-armed, or never
+/// read), never ([`NO_DUE`]) where none is or where it is being read ([`DUE_READING`]), whose
+/// reader holds the due it reads and so has the wait read the word again.
 #[inline]
 pub fn wait_due_ms<W: WordCell>(word: &W) -> u64 {
-    match word.load(Ordering::Acquire) & VALUE {
-        DUE_READ_ANEW | DUE_READING => 0,
-        NONE => NO_DUE,
+    wait_value(word.load(Ordering::Acquire))
+}
+
+/// [`wait_due_ms`] of a word read as `seen`, its mark left out.
+#[inline(always)]
+const fn wait_value(seen: u64) -> u64 {
+    match seen & VALUE {
+        DUE_READ_ANEW => 0,
+        DUE_READING | NONE => NO_DUE,
         due => due,
     }
 }
@@ -239,6 +247,15 @@ impl<W: WordCell> DueWord<W> {
         let (word, mark) = self.parts();
         held_marked(word, mark)
     }
+
+    /// When a wait over the link's due is to end, as a wait over a lent row's word reads it
+    /// ([`wait_due_ms`]): never ([`NO_DUE`]) once the word is no longer this link's, whose
+    /// lend ended with its pump.
+    #[inline]
+    pub fn wait_due_ms(&self) -> u64 {
+        let (word, mark) = self.parts();
+        wait_marked(word, mark)
+    }
 }
 
 /// A link's due in a word of its own, where the link's form is lent none (a slot's): what
@@ -282,6 +299,12 @@ impl<W: WordCell> OwnDue<W> {
     pub fn held(&self) -> Option<u64> {
         held_marked(&self.0, OWN_MARK)
     }
+
+    /// [`DueWord::wait_due_ms`].
+    #[inline]
+    pub fn wait_due_ms(&self) -> u64 {
+        wait_marked(&self.0, OWN_MARK)
+    }
 }
 
 /// Write `value` where `word` holds `from` (any value, `None`) and is marked with `mark`: nothing
@@ -299,6 +322,17 @@ fn write_marked<W: WordCell>(word: &W, mark: u64, from: Option<u64>, value: u64)
             Err(now) => seen = now,
         }
     }
+}
+
+/// [`wait_due_ms`] of `word` under `mark`: never ([`NO_DUE`]) where the word is no longer the
+/// mark's.
+#[inline]
+fn wait_marked<W: WordCell>(word: &W, mark: u64) -> u64 {
+    let seen = word.load(Ordering::Acquire);
+    if mark_of(seen) != mark {
+        return NO_DUE;
+    }
+    wait_value(seen)
 }
 
 /// The due `word` holds under `mark` as the timers last held it (`u64::MAX`: no duty armed),
@@ -339,8 +373,8 @@ mod tests {
         link.begin_read();
         assert_eq!(
             wait_due_ms(&row),
-            0,
-            "a due being read ends the wait at once"
+            NO_DUE,
+            "a due being read is its reader's, not the wait's"
         );
         link.hold(1_500);
         assert_eq!(wait_due_ms(&row), 1_500, "the link's due is the lender's");
