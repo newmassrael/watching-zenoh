@@ -128,7 +128,6 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import abi_register  # noqa: E402  the register of the library's ABI numbers
 import capi_c_wz_door_header as door_gate  # noqa: E402
-import wz_config  # noqa: E402  the declaration: which capabilities the c ABI's coop engine alone has
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 # The header that defines `WZ_CAPI_C_ABI_REVISION`, generated from the register and included by
@@ -152,9 +151,6 @@ EXPECTED_SYMBOLS: dict[str, int] = {
 
 PREFIX = "wz_capi_c_"
 
-#: The ABI of the declaration (`deploy/wz-config.toml`) this library is.
-C_ABI = "c"
-
 #: R2309 (item 637) — the profiles this pin must be shown, DECLARED here and
 #: never read off the arguments. A required set derived from what the caller
 #: happened to pass is satisfied by construction and can never fail, which is
@@ -165,92 +161,6 @@ REQUIRED_PROFILES = frozenset({"debug", "release"})
 
 class Fatal(Exception):
     """A derivation that cannot be made. Never a silent pass."""
-
-
-# ── TWO ENGINES, TWO ARTIFACTS. ───────────────────────────────────────────
-#
-# The library is built on one of two engines. A capability the declaration gives the c ABI on its
-# cooperative engine alone (`coop_only_abis`) has doors that are the contract of the build of
-# `os-host` with that feature, and that the build of `engine-tokio` refuses by name: so the
-# lane shows this gate the tokio artifacts, which must export every door of the source but those
-# and NONE of those, and, in a leg of its own (`--coop`), the cooperative artifacts, which must
-# export each of those. Which doors they are is read from the source, the feature a door's module
-# or the door itself stands under, so an artifact cannot decide what it is judged by.
-
-#: `#[cfg(feature = "<id>")]` over a `mod` the crate root declares: every door of that module
-#: stands under the feature.
-MOD_CFG_RE = re.compile(
-    r'#\[cfg\(feature = "([^"]+)"\)\]\s*(?:#\[[^\]]*\]\s*)*'
-    r"(?:pub(?:\([a-z]+\))?\s+)?mod\s+([a-z_0-9]+)\s*;"
-)
-#: `#[cfg(feature = "<id>")]` among the attributes of a door itself.
-DOOR_CFG_RE = re.compile(
-    r'#\[cfg\(feature = "([^"]+)"\)\]\s*(?:#\[[^\]]*\]\s*)*#\[no_mangle\]\s*'
-    r'(?:#\[[^\]]*\]\s*)*pub\s+(?:unsafe\s+)?extern\s+"C"\s+fn\s+([A-Za-z0-9_]+)'
-)
-DOOR_RE = re.compile(
-    r"#\[no_mangle\]\s*(?:#\[[^\]]*\]\s*)*pub\s+(?:unsafe\s+)?extern\s+\"C\"\s+fn\s+([A-Za-z0-9_]+)"
-)
-
-
-def coop_only_features() -> list[str]:
-    """The capabilities the declaration gives the c ABI on its cooperative engine alone, which are
-    the crate's features of the same names."""
-    data = wz_config.read_decl_toml(wz_config.DECL.read_text(encoding="utf-8"))
-    return sorted(c["id"] for c in data["capability"] if C_ABI in c.get("coop_only_abis", []))
-
-
-def gated_doors(lib_text: str, files: dict[str, str], features: set[str]) -> dict[str, str]:
-    """Each door of `files` (each path relative to the crate's `src`) that stands under one of
-    `features`, with the feature: by the `cfg` over its module in the crate root `lib_text`, or
-    by one of its own."""
-    modules = {name: feature for feature, name in MOD_CFG_RE.findall(lib_text) if feature in features}
-    out: dict[str, str] = {}
-    for path, text in files.items():
-        module = pathlib.PurePosixPath(path).parts[0].removesuffix(".rs")
-        if module in modules:
-            for name in DOOR_RE.findall(text):
-                if name.startswith(PREFIX):
-                    out[name] = modules[module]
-        for feature, name in DOOR_CFG_RE.findall(text):
-            if feature in features and name.startswith(PREFIX):
-                out[name] = feature
-    return out
-
-
-def coop_only_doors() -> dict[str, str]:
-    """The doors of this crate's source that stand under a capability of `coop_only_features`."""
-    src = ROOT / door_gate.src_of(door_gate.surface_for(PREFIX))
-    files = {
-        path.relative_to(src).as_posix(): path.read_text(errors="replace")
-        for path in door_gate.tracked(str(src.relative_to(ROOT)))
-        if path.suffix == ".rs"
-    }
-    return gated_doors((src / "lib.rs").read_text(errors="replace"), files, set(coop_only_features()))
-
-
-def tokio_build_findings(built: set[str], gated: dict[str, str]) -> list[str]:
-    """A door of the cooperative engine alone that a tokio build exports."""
-    return [
-        f"{name} is exported, and it is a door of `{gated[name]}`, which the c ABI carries on its "
-        "cooperative engine alone (coop_only_abis): the tokio build refuses the feature by name, "
-        "so a door of it there is a cfg that let it through"
-        for name in sorted(built & set(gated))
-    ]
-
-
-def coop_build_findings(built: set[str], gated: dict[str, str], pinned: dict[str, int]) -> list[str]:
-    """What the cooperative build owes of the doors only it carries: each exported, each pinned."""
-    out = [
-        f"{name} is a door of `{gated[name]}` and NOT exported: the build whose contract it is lacks it"
-        for name in sorted(set(gated) - built)
-    ]
-    out += [
-        f"{name} is exported and NOT in the pin -- declare it in a pending record of the family "
-        "capi-c (docs/abi/pending/, adds)"
-        for name in sorted(set(gated) & built - set(pinned))
-    ]
-    return out
 
 
 def profile_of(cdylib: pathlib.Path) -> str:
@@ -397,9 +307,7 @@ def history(pinned: dict[str, int]) -> str:
     )
 
 
-def run(cdylibs: list[pathlib.Path], coop: bool = False) -> int:
-    """Judge `cdylibs`, one a profile, as the tokio build or, with `coop`, as the cooperative
-    build of the doors the c ABI carries there alone."""
+def run(cdylibs: list[pathlib.Path]) -> int:
     findings: list[str] = list(pin_findings(EXPECTED_SYMBOLS, EXPECTED_REVISION))
 
     by_profile: dict[str, set[str]] = {}
@@ -443,28 +351,9 @@ def run(cdylibs: list[pathlib.Path], coop: bool = False) -> int:
             "artifact means nothing."
         )
 
-    gated = coop_only_doors()
-    if coop:
-        if not gated:
-            findings.append(
-                "no door stands under a capability the c ABI carries on its cooperative engine "
-                "alone (coop_only_abis): the cooperative build is judged by nothing"
-            )
-        findings.extend(profile_findings({p: s & set(gated) for p, s in by_profile.items()}))
-        for profile in sorted(by_profile):
-            findings.extend(
-                f"the cooperative {profile} build: {line}"
-                for line in coop_build_findings(by_profile[profile], gated, EXPECTED_SYMBOLS)
-            )
-    else:
-        findings.extend(profile_findings(by_profile))
-    # The tokio build: every door of the source but the cooperative engine's, and none of those.
-    for profile in [] if coop else sorted(by_profile):
+    findings.extend(profile_findings(by_profile))
+    for profile in sorted(by_profile):
         built = by_profile[profile]
-        findings.extend(
-            f"the {profile} build: {line}" for line in tokio_build_findings(built, gated)
-        )
-        built = built - set(gated)
         if not built:
             findings.append(
                 f"the {profile} artifact defines no `{PREFIX}*` symbol at all. "
@@ -479,7 +368,7 @@ def run(cdylibs: list[pathlib.Path], coop: bool = False) -> int:
                 "tracked source. The source scanner has drifted from what "
                 "actually ships."
             )
-        for name in sorted(from_source - set(gated) - built):
+        for name in sorted(from_source - built):
             findings.append(
                 f"{name} is declared `#[no_mangle]` in source and ABSENT from "
                 f"the {profile} artifact. A cfg or LTO removed it, so a consumer "
@@ -490,12 +379,7 @@ def run(cdylibs: list[pathlib.Path], coop: bool = False) -> int:
         got = revisions[profile]
         findings.extend(
             f"the {profile} build: {line}"
-            for line in drift_findings(
-                built,
-                got,
-                {name: since for name, since in EXPECTED_SYMBOLS.items() if name not in gated},
-                EXPECTED_REVISION,
-            )
+            for line in drift_findings(built, got, EXPECTED_SYMBOLS, EXPECTED_REVISION)
         )
 
     for profile in sorted(by_profile):
@@ -528,13 +412,6 @@ def run(cdylibs: list[pathlib.Path], coop: bool = False) -> int:
         return 1
 
     covered = next(iter(by_profile.values()))
-    if coop:
-        print(
-            f"capi-c-abi-pin: OK -- the cooperative build exports the {len(gated)} door(s) of "
-            f"{', '.join(sorted(set(gated.values())))} in the "
-            f"{', '.join(sorted(by_profile))} artifacts, each pinned at revision {said}"
-        )
-        return 0
     print(
         f"capi-c-abi-pin: OK -- revision {said} covers {len(covered)} "
         f"`{PREFIX}*` door(s), agreed by the sources, the header and the "
@@ -662,42 +539,6 @@ def selftest() -> int:
         print("selftest: a single profile was accepted as a pin", file=sys.stderr)
         return 1
 
-    # The two engines: which doors stand under a capability the cooperative engine alone has,
-    # read from the crate root's module gates and a door's own, a feature of no such capability
-    # left out; the tokio build refused one of them, the cooperative build owed each.
-    lib = (
-        '#[cfg(feature = "lone")]\npub mod lone;\n'
-        '#[cfg(feature = "other")]\npub mod other;\nmod plain;\n'
-    )
-    door = '#[no_mangle]\npub unsafe extern "C" fn {}() {{}}\n'
-    files = {
-        "lone.rs": door.format("wz_capi_c_lone_a"),
-        "other.rs": door.format("wz_capi_c_other_a"),
-        "plain.rs": door.format("wz_capi_c_plain_a")
-        + '#[cfg(feature = "lone")]\n' + door.format("wz_capi_c_lone_b"),
-    }
-    gated = gated_doors(lib, files, {"lone"})
-    if gated != {"wz_capi_c_lone_a": "lone", "wz_capi_c_lone_b": "lone"}:
-        print(f"selftest: the doors of the cooperative engine alone read as {gated}", file=sys.stderr)
-        return 1
-    if tokio_build_findings({"wz_capi_c_plain_a"}, gated):
-        print("selftest: a tokio build without the coop doors was refused", file=sys.stderr)
-        return 1
-    if len(tokio_build_findings({"wz_capi_c_plain_a", "wz_capi_c_lone_b"}, gated)) != 1:
-        print("selftest: a tokio build exporting a coop door was taken", file=sys.stderr)
-        return 1
-    pinned_both = {"wz_capi_c_lone_a": 1, "wz_capi_c_lone_b": 1}
-    if coop_build_findings({"wz_capi_c_lone_a", "wz_capi_c_lone_b"}, gated, pinned_both):
-        print("selftest: a cooperative build with every coop door was refused", file=sys.stderr)
-        return 1
-    if not any("wz_capi_c_lone_b" in f for f in coop_build_findings(
-            {"wz_capi_c_lone_a"}, gated, pinned_both)):
-        print("selftest: a cooperative build missing a coop door was taken", file=sys.stderr)
-        return 1
-    if not any("NOT in the pin" in f for f in coop_build_findings(
-            {"wz_capi_c_lone_a", "wz_capi_c_lone_b"}, gated, {"wz_capi_c_lone_a": 1})):
-        print("selftest: an unpinned coop door was taken", file=sys.stderr)
-        return 1
     print("capi-c-abi-pin: selftest OK")
     return 0
 
@@ -706,28 +547,22 @@ if __name__ == "__main__":
     import tool_memory
 
     tool_memory.hold(__file__)
-    args = [a for a in sys.argv[1:] if a not in ("--selftest", "--coop")]
+    args = [a for a in sys.argv[1:] if a != "--selftest"]
     try:
         if "--selftest" in sys.argv[1:]:
             sys.exit(selftest())
         if sys.argv[1:] == ["--history"]:
             print(history(EXPECTED_SYMBOLS))
             sys.exit(0)
-        if sys.argv[1:] == ["--coop-features"]:
-            # The features the lane builds the cooperative artifacts with, beside `os-host`.
-            print(",".join(coop_only_features()))
-            sys.exit(0)
         if not args:
             print(
-                "usage: capi_c_abi_pin.py [--coop] <libwz_capi_c.so>... | --selftest | --history"
-                " | --coop-features\n"
+                "usage: capi_c_abi_pin.py <libwz_capi_c.so>... | --selftest | --history\n"
                 "  one path per cargo profile; "
-                f"{', '.join(sorted(REQUIRED_PROFILES))} are required; --coop judges the "
-                "build of os-host with the coop-only features",
+                f"{', '.join(sorted(REQUIRED_PROFILES))} are required",
                 file=sys.stderr,
             )
             sys.exit(2)
-        sys.exit(run([pathlib.Path(a) for a in args], coop="--coop" in sys.argv[1:]))
+        sys.exit(run([pathlib.Path(a) for a in args]))
     except Fatal as e:
         print(f"capi-c-abi-pin: FAIL -- {e}", file=sys.stderr)
         sys.exit(1)

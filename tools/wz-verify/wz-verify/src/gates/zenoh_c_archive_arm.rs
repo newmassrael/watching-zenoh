@@ -1499,9 +1499,9 @@ fn good_decl() -> Vec<Switch> {
     ]
 }
 
-/// The fixture's features that select no arm: the two engines, as the script's `ENGINE_FEATURES`.
+/// The fixture's features that select no arm: the engine, as the script's `ENGINE_FEATURES`.
 fn fixture_unarmed() -> BTreeSet<String> {
-    ["engine-tokio", "os-host"].map(str::to_string).into()
+    ["os-host"].map(str::to_string).into()
 }
 
 fn lattice(manifest: &str, runci: &str, decl: Vec<Switch>) -> (u8, String) {
@@ -1557,19 +1557,16 @@ fn lattice_cases() -> Cases {
         "an unclassified feature is refused",
         rc == 1 && why.contains("does not classify"),
     );
-    // Red if an engine is left out of the classification: an engine selects no arm, so a
-    // manifest that declares both engines, the default naming one, passes.
+    // Red if the engine is left out of the classification: it selects no arm, so a manifest that
+    // declares it passes.
     let (rc, _) = lattice(
-        &GOOD_MANIFEST.replace(
-            "\n[dependencies]",
-            "engine-tokio = []\nos-host = []\n\n[dependencies]",
-        ),
+        &GOOD_MANIFEST.replace("\n[dependencies]", "os-host = []\n\n[dependencies]"),
         GOOD_RUNCI,
         good_decl(),
     );
     case(
         &mut cases,
-        "the two engine features are classified, neither an arm",
+        "the engine feature is classified, and no arm",
         rc == 0,
     );
     let (rc, why) = lattice(GOOD_MANIFEST, &GOOD_RUNCI.replace(SHM_LEG, ""), good_decl());

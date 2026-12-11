@@ -3243,11 +3243,10 @@ jobs:
         # toolchain, and no arming flag pretends it can (`armed_skip_guard.py`).
         run: bash scripts/run-ci.sh --layer C1sp
 
-      - name: Layer C1cq — the zenoh-c drop-in's tests on the cooperative engine
+      - name: Layer C1cq — the zenoh-c drop-in's build that only dials
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'capi-c-arms/C1cq') }}
         # In THIS job because it is the zenoh-c drop-in's and needs nothing the job provisions: the
-        # crate's tests in its cooperative build, then the build without `peer` dialling that
-        # build's listener example. It is a step and not a job of its own because the nightly run
+        # build without `peer` dialling the default build's listener example. It is a step and not a job of its own because the nightly run
         # has the room and a push runs none of it. What it costs on a hosted runner is read from
         # the first run rather than stated here.
         run: bash scripts/run-ci.sh --layer C1cq

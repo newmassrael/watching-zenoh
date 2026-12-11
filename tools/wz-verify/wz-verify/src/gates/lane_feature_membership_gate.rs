@@ -93,7 +93,7 @@ static RESOLVED_FEATURES: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
         concat!(
             r#"\b([A-Za-z_][A-Za-z0-9_]*)="\$\((?:[^)]*--(?:resolve-features|resolve-build|build-cargo-args"#,
-            r"|bench-cargo-args|default-on-engine)\b|\s*pico_[a-z_]*args\b)",
+            r"|bench-cargo-args)\b|\s*pico_[a-z_]*args\b)",
         ),
         pyre::NONE,
     )
@@ -1115,20 +1115,20 @@ mod tests {
         ));
     }
 
-    /// Red if a scalar holding a build's resolved cargo arguments by `--default-on-engine` is read
+    /// Red if a scalar holding a build's resolved cargo arguments by `--build-cargo-args` is read
     /// as a filter assembled at runtime.
     #[test]
-    fn lane_feature_membership_gate_reads_an_engines_default_as_cargo_arguments() {
+    fn lane_feature_membership_gate_reads_a_builds_resolved_arguments_as_cargo_arguments() {
         let body = concat!(
-            "    local coop\n",
-            "    coop=\"$(python3 scripts/lib/wz_config.py --default-on-engine c coop)\" || return 1\n",
+            "    local form\n",
+            "    form=\"$(python3 scripts/lib/wz_config.py --build-cargo-args coop)\" || return 1\n",
             "    other=\"$(python3 scripts/lib/wz_config.py --check)\"\n",
         );
         let arrays = cargo_arg_arrays(body);
-        assert!(arrays.contains("coop"));
+        assert!(arrays.contains("form"));
         assert!(!arrays.contains("other"));
         let inv = parse_invocation(
-            "cargo test -p wz-capi-c $coop -- --ignored --quiet",
+            "cargo test -p wz-capi-c $form -- --ignored --quiet",
             &[],
             10,
             &arrays,

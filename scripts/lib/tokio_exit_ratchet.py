@@ -44,8 +44,8 @@ The activate list is the work: each of its features is a capability that has no 
 A dependency is matched by the name the manifest spells (its rename when it has one), as its
 features say it.
 
-This is a reading of what the manifests name, not of what a build compiles: `wz-capi-c` depends on
-`wz-capi-core` without a feature, so every build of it compiles the tokio engine, and the
+This is a reading of what the manifests name, not of what a build compiles: a member that depends
+on one of the two crates without a feature compiles the tokio engine in every build, and the
 dependents row says so. The features row counts what must move off the tokio engine before that
 dependency can go, which is the work A6 measures. `cargo tree` per feature would answer a
 different question (what one build pulls in) at the cost of a resolve for each of some two hundred

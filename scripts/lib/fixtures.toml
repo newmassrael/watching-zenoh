@@ -268,8 +268,8 @@ locate = ["bash", "scripts/build-wz-fixture.sh", "cdylib", "wz-volume-example", 
 
 # The zenoh-c ABI's library in the forms the tests read, each in a target directory of its own
 # (scripts/lib/wz-builds.sh). The oracle form is built in the arm of the zenoh-c oracle the caller
-# compares against and on the engine it names (`WZ_ZENOH_C_PREFIX`, `WZ_CAPI_C_ENGINE`), so its
-# directory is named by both and it is located by asking the recipe where it is.
+# compares against (`WZ_ZENOH_C_PREFIX`), so its directory is named by that arm and it is located
+# by asking the recipe where it is.
 [[fixture]]
 name = "wz-capi-c-oracle"
 store = "cargo"

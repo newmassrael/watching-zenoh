@@ -1266,7 +1266,7 @@ jobs:
             *) verdict "the profile is not on the cooperative engine ($args): FAIL"; exit 1 ;;
           esac
           case "$features" in
-            *,std,*|*,engine-tokio,*) verdict "the profile links std ($args): FAIL"; exit 1 ;;
+            *,std,*) verdict "the profile links std ($args): FAIL"; exit 1 ;;
           esac
           build_env=()
           while IFS= read -r line; do

@@ -391,11 +391,9 @@ CAPABILITY_FEATURES = frozenset({
     "lease-expiry-close",
 })
 
-# The manifest features that select the ENGINE a build's sessions run on, one a build (a build
-# naming both, or neither, is refused by name in `src/lib.rs`): `engine-tokio` and `os-host`. The
-# engine runs behind the same doors and the same types on every arm, so neither moves an axis; the
-# default names `engine-tokio`, and that leaves the default at the origin of both axes.
-ENGINE_FEATURES = frozenset({"engine-tokio", "os-host"})
+# The manifest feature that names the ENGINE a build's sessions run on, the one there is (a build
+# without it is refused by name in `src/lib.rs`). It moves no axis, and the default names it.
+ENGINE_FEATURES = frozenset({"os-host"})
 
 CAPI_C_MANIFEST = "crates/wz-capi-c/Cargo.toml"
 
@@ -1310,13 +1308,13 @@ def cmd_selftest() -> int:
         case("an unclassified feature is refused",
              rc_bad == 1 and "does not classify" in why)
 
-        # Red if an engine is left out of the classification: an engine selects no arm, so a
-        # manifest that declares both engines, the default naming one, passes.
+        # Red if the engine is left out of the classification: it selects no arm, so a manifest
+        # that declares it passes.
         rc_engines, why = lattice(
             good_manifest.replace("\n[dependencies]",
-                                  'engine-tokio = []\nos-host = []\n\n[dependencies]'),
+                                  'os-host = []\n\n[dependencies]'),
             good_runci)
-        case("the two engine features are classified, neither an arm", rc_engines == 0)
+        case("the engine feature is classified, and no arm", rc_engines == 0)
 
         rc_bad, why = lattice(good_manifest, good_runci.replace(
             "    cargo test -p wz-capi-c --features zenoh-c-shared-memory "

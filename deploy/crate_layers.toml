@@ -569,27 +569,13 @@ why = "wz-cdylib-runtime: what a C library without std links."
 [[form]]
 name = "wz-capi-c"
 package = "wz-capi-c"
-about = "The zenoh-c library of the tokio engine (the default form)."
+about = "The zenoh-c library."
 
 [[form]]
 name = "wz-capi-c-identity"
 package = "wz-capi-c"
 features = ["identity-make"]
-about = "The tokio form with the identity door, whose certificate read-back named the cooperative runtime."
-
-[[form]]
-name = "wz-capi-c-coop"
-package = "wz-capi-c"
-default_features = false
-features = ["os-host"]
-about = "The zenoh-c library of the cooperative engine."
-
-[[form]]
-name = "wz-capi-c-coop-identity"
-package = "wz-capi-c"
-default_features = false
-features = ["os-host", "identity-make"]
-about = "The cooperative form with the identity door."
+about = "The zenoh-c library with the identity door."
 
 [[form]]
 name = "wz-capi-pico-lib"
@@ -806,41 +792,6 @@ why = "D2: the shared-memory host layer stands on the zenoh family's segment cra
 rule = "UPWARD"
 subject = "wz-shm-host -> zenoh-shm"
 why = "D2: the shared-memory host layer stands on the zenoh family's segment crates (zenoh-shm, zenoh-core), which link tokio through zenoh-runtime; with shared memory on, the cooperative runtime links tokio. Repaid by a segment layer below the engines that names no runtime."
-
-[[accepted]]
-rule = "EXCLUSIVE"
-subject = "wz-capi-c: app-transport | engine-tokio"
-why = "Paid by the tokio exit: the engine-tokio selection and what it refuses leave with the tokio engine."
-
-[[accepted]]
-rule = "EXCLUSIVE"
-subject = "wz-capi-c: config-drive | engine-tokio"
-why = "Paid by the tokio exit: the engine-tokio selection and what it refuses leave with the tokio engine."
-
-[[accepted]]
-rule = "EXCLUSIVE"
-subject = "wz-capi-c: engine-tokio | os-host"
-why = "Paid by the tokio exit: the engine-tokio selection and what it refuses leave with the tokio engine."
-
-[[accepted]]
-rule = "EXCLUSIVE"
-subject = "wz-capi-c: engine-tokio | reassembly-router"
-why = "Paid by the tokio exit: the engine-tokio selection and what it refuses leave with the tokio engine."
-
-[[accepted]]
-rule = "EXCLUSIVE"
-subject = "wz-capi-c: engine-tokio | session-step"
-why = "Paid by the tokio exit: the engine-tokio selection and what it refuses leave with the tokio engine."
-
-[[accepted]]
-rule = "EXCLUSIVE"
-subject = "wz-capi-c: os-host | transport_serial"
-why = "D3: the cooperative engine of the zenoh-c library has no serial or unixpipe link, so the selection refuses them. Repaid when the engine carries the link and the feature only adds."
-
-[[accepted]]
-rule = "EXCLUSIVE"
-subject = "wz-capi-c: os-host | transport_unixpipe"
-why = "D3: the cooperative engine of the zenoh-c library has no serial or unixpipe link, so the selection refuses them. Repaid when the engine carries the link and the feature only adds."
 
 [[accepted]]
 rule = "EXCLUSIVE"

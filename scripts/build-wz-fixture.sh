@@ -165,8 +165,8 @@ case "${1:-}" in
             lifecycle) wz_build_capi_c_lifecycle "$WZ_ARTIFACTS/crates/target/fixtures/wz-capi-c-lifecycle" ;;
             release) wz_build_capi_c_release "$WZ_ARTIFACTS/crates/target/fixtures/wz-capi-c-release" ;;
             oracle)
-                # Its engine and its arm are the caller's (`WZ_CAPI_C_ENGINE`, `WZ_ZENOH_C_PREFIX`),
-                # so where it is depends on them, and the fixture is located by asking.
+                # Its arm is the caller's (`WZ_ZENOH_C_PREFIX`), so where it is depends on it, and
+                # the fixture is located by asking.
                 if [[ "${3:-}" == --where ]]; then
                     dir="$(wz_capi_c_oracle_dir)"
                     echo "$dir/debug/libwz_capi_c.so"

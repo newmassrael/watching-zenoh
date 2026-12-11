@@ -1191,7 +1191,7 @@ packages = ["crates:wz-ap-demo", "crates:wz-capi-c", "crates:wz-integration-test
 
 [[lane]]
 id = "C1cq"
-fn = "layer_c1cq_capi_c_on_the_coop_engine"
+fn = "layer_c1cq_capi_c_client_only"
 class = "E"
 tier = "postsubmit"
 cadence = "nightly"

@@ -249,13 +249,6 @@ rust_host_triple() {
 # through, and `config-surface` puts the config doors in the library the doors' on form reads.
 WZ_CAPI_C_PLANE="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base,e2e-sender,config-verdict,group,layout-doors,config-surface"
 
-# wz_capi_c_engine: the engine of the oracle form. The caller names it in `WZ_CAPI_C_ENGINE`
-# (tokio or coop); unnamed, it is the cooperative engine, the one Layer C1cc compares the drop-in
-# on, so a test run by name reads the form its lane reads.
-wz_capi_c_engine() {
-    echo "${WZ_CAPI_C_ENGINE:-coop}"
-}
-
 # wz_capi_c_oracle_header: the zenoh-c configuration header whose arm the oracle form is built in.
 # It is the prefix the caller names (`WZ_ZENOH_C_PREFIX`), else the `zenoh-c` fixture's. That is
 # the prefix the twice-and-diff tests compile and compare against (`zenoh_c_locations`), because
@@ -289,31 +282,20 @@ wz_capi_c_over_default() {
     echo "${arm:+$arm,}$WZ_CAPI_C_PLANE"
 }
 
-# wz_capi_c_oracle_words: the cargo words of the oracle form: the engine's, then the features over
-# the default.
+# wz_capi_c_oracle_words: the cargo words of the oracle form: the features over the default.
 wz_capi_c_oracle_words() {
-    local engine over engine_words=""
-    engine="$(wz_capi_c_engine)"
+    local over
     over="$(wz_capi_c_over_default)" || return 1
-    case "$engine" in
-        tokio) ;;
-        coop) engine_words="$(python3 scripts/lib/wz_config.py --default-on-engine c coop)" || return 1 ;;
-        *)
-            echo "wz-builds: WZ_CAPI_C_ENGINE='$engine' names no engine of the zenoh-c ABI (tokio or coop)" >&2
-            return 1
-            ;;
-    esac
-    echo "${engine_words:+$engine_words }--features $over"
+    echo "--features $over"
 }
 
-# wz_capi_c_oracle_dir: the target directory of the oracle form, named by its engine and a digest
-# of its cargo words, so each form has a directory of its own and the same form finds its
-# directory again.
+# wz_capi_c_oracle_dir: the target directory of the oracle form, named by a digest of its cargo
+# words, so each form has a directory of its own and the same form finds its directory again.
 wz_capi_c_oracle_dir() {
     local words digest
     words="$(wz_capi_c_oracle_words)" || return 1
     digest="$(printf '%s' "$words" | sha256sum)"
-    echo "$WZ_ARTIFACTS/crates/target/fixtures/wz-capi-c-oracle/$(wz_capi_c_engine)-${digest:0:12}"
+    echo "$WZ_ARTIFACTS/crates/target/fixtures/wz-capi-c-oracle/${digest:0:12}"
 }
 
 # wz_build_capi_c_oracle: the oracle form, and beside it `capabilities-on`, the features it adds
