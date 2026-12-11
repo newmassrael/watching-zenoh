@@ -1479,8 +1479,8 @@ branch = "group1-1212"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "group1-1212"
-estimate = [800, 1500]
-after = ["GKN-2"]
+estimate = [400, 700]
+after = ["GKN-3"]
 
 [[step]]
 id = "GKN-2"
@@ -1496,16 +1496,17 @@ estimate = [1600, 2100]
 
 [[step]]
 id = "GKN-3"
-title = "a group's endpoint read by the link's one endpoint parse"
+title = "an endpoint's key=value span walked by one body for every reader"
 design = "docs/size/steps/group-face-kind.md"
-section = "6.1"
-status = "not-started"
+section = "6.2"
+status = "branch"
+branch = "group1-gkn1"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
-owner = "size"
-estimate = [1000, 1500]
-after = ["GK3"]
-deletes = ["parse_group_locator"]
+owner = "group1-1212"
+estimate = [200, 500]
+after = ["GKN-2"]
+deletes = ["each endpoint reader's own walk of its pairs"]
 
 [[step]]
 id = "GKN-4"

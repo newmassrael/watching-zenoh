@@ -229,7 +229,7 @@ twin at `83cff1b351`), in three shares:
 |---|---|---:|---|---:|
 | GKN-1, the open: one placing that makes the group's transport and sends its first JOIN, the stack's join of the sockets kept apart (`arch-api-mcast.md` MC-2) | `TransportState::open_group` | 6,695 | `_z_multicast_transport_create` 593, `_z_multicast_open_peer` 438, `_z_open_udp_multicast` 575, `_z_listen_udp_multicast` 1,454 | about 3,600 |
 | GKN-2, the walk: the group step read against `rx.c` and `lease.c` (`arch-api-mcast.md` MC-3) | `GroupStep::read_one`, `::begin`, `::settle` | 6,009 + 2,359 + 675 | `_z_multicast_handle_transport_message` 3,043, `lease.c` 1,928 | about 4,000 |
-| GKN-3, one locator: the group's endpoint read by the link's one endpoint parse | `parse_group_locator`, `is_group_endpoint`, `opened_group` | 1,712 + 98 + 224 | `_z_endpoint_udp_multicast_valid` 172, `__get_ip_from_iface` 310 | about 1,500 |
+| GKN-3, one locator: the group's endpoint read by the link's one endpoint parse | `parse_group_locator`, `is_group_endpoint`, `opened_group` | 1,712 + 98 + 224 | `_z_endpoint_udp_multicast_valid` 172, `__get_ip_from_iface` 310 | about 1,500 (section 6.2: what folds) |
 | GKN-4, one framer: the group's transmit state framed by the link's `TxWire` walk, not its own | `GroupTxCore::{join_at_once, push_encoded, send_unframed, own_sends}`, `multicast_tx_declaration`, `TxWire::offer` | 1,682 + 448 + 298 | the common `tx.c` | about 2,400 |
 | GKN-5, the member table as zenoh-pico's peer list, and the table of groups laid by the arena's plan | `MulticastDispatcher` (`ingest_join_qos`, `find_by_src`, `depart`, `session_duties`, `judge_rejoin`), `let_go_of_member`, `join_patch`, `OpenHold::group_table` | 2,123 + 217 + 201 + 856 | `rx.c`'s peer entries, `_z_multicast_transport_create`'s list | about 2,900 |
 
@@ -242,9 +242,10 @@ the branch's tip, by the explain, before any step is filed for them.
 The scouting port over a group (`scout_port::open<LookMembers>` 2,091 and its family) is the
 `scouting` family's and not this job's.
 
-### 6.2 The two structural steps first, read against zenoh-pico by line
+### 6.2 The structural steps first, read against zenoh-pico by line
 
-The coordinator's order (2026-12-12): the larger structural gap first, GKN-2 then GKN-1, each read
+The coordinator's order (2026-12-12): the larger structural gap first, GKN-2, then GKN-3 (the
+endpoint's readers, read for one parse on the link's side), then GKN-1, each read
 against zenoh-pico's functions by line, with target bytes and the bodies that go; the three GK steps
 after S1R-4. The figures are the explain's attribution of each body's bytes to the source line they
 came from (`d18e3baac2`, case `api`), summed by function; zenoh-pico's are the reference build's
@@ -319,24 +320,61 @@ the start of the step:
 |---|---|---|---:|
 | O1 | one interface selector for both families: `iface_selector_v4`, `iface_selector_v6` and `pinned_by_holder` as one walk of the stated interface | two of the three selectors | -150 to -250 |
 | O2 | `open_group`'s own 886 B read against `_z_multicast_transport_create` and `_z_multicast_open_peer`: the transport made where it lies, the first JOIN owed by the step and not sent by the open | the by-value parts of the open | -400 to -800 |
-| O3 | the receive half split only by a build with a read task (`threads`), the coop step reading the joined socket in place | `split_receive`, `with_rx`'s split form, in an image without `threads` | -250 to -450 |
 
-GKN-1 target: `api` and `pdef` each -800 to -1,500 (the register's estimate before the reading,
+O3, the receive half split only by a build with a read task, is withdrawn: the coop engine sends a
+member's answer from inside the read (`TransportState::open_group`), so the halves are apart in
+every build that answers a member.
+
+GKN-1 target: `api` and `pdef` each -400 to -700 (the register's estimate before the reading,
 2,500 to 3,600, is withdrawn with this one); `nostd` unchanged; the MCU images do not link the
-posix open, so neither moves.
+posix open, so neither moves. It follows GKN-3.
+
+#### GKN-3, one walk of an endpoint's text
+
+Five readers of an endpoint's text are in the `api` image: `parse_group_locator` 1,712 (`read`
+502, its own 357, the joins' `heapless::Vec` 282, `ascii_split::split_once` 128, `kept_metadata`
+69), `locator_text::reading` 724, `scouting_host::parse_multicast_locator` 681,
+`endpoint::read_endpoint` 662 and `EndpointView::link_config` 573. Read by line:
+
+- The text is already cut once, by `read_endpoint`, for all of them: scheme, address, metadata and
+  config are views it gives. That is the link's one endpoint parse, and nothing above it re-cuts
+  the text.
+- Each reader of a `key=value;...` span walked the pairs with a copy of its own: the group's
+  `config_value` and `config_values` and its metadata's `ascii_split` walk, the scout's
+  `pairs` closure, `link_config`, the dial's `metadata_part`, a `tls/` locator's keys, a
+  serial link's options and `names_only`. These fold: `locator_grammar::pairs` is the one walk,
+  each pair cut at its first `=` and an empty one passed over; out of line in a build with
+  groups, where its readers multiply, in line in a build without, where the two left (`link_config`
+  and `metadata_part`) cost less as copies than as calls.
+- The rule each reader applies to the keys does not fold, because each mirrors another reference:
+  `link_config` reads as zenoh-pico's link (up to the first unknown key, the last value standing,
+  a pair with no `=` refusing the endpoint); the group as upstream's `Parameters::get` (the first
+  value standing, every `join`, an unknown key passed over); the scout as zenoh-pico's scouting
+  link (an unknown key and any metadata refused by name); the dial's metadata as upstream's
+  transport (an unknown key passed over and told once). One reader of keys would change one of
+  those answers.
+- `locator_text::reading`'s own 184 B is the dial's scheme match to its link kinds; it reads no
+  group and keeps its place.
+- `parse_group_locator`'s own rest is the group's address (`read_socket_addr`, the shared
+  reader), the one copy of the text its row keeps, and the joins: capability zenoh-pico's 482 B
+  (`_z_endpoint_udp_multicast_valid`, `__get_ip_from_iface`) has not got.
+
+GKN-3 target: `api` and `pdef` each -200 to -500; `nostd` not above base. The register's 1,000 to
+1,500, which assumed the group's keys read by `link_config`, is withdrawn with this reading.
 
 ## 7. Steps on the branch
 
 Each step compiles and keeps every group test by name; the branch's old path is gone at its tip,
 and each tip holds the rows of section 6 for the images. The order is the coordinator's
-(2026-12-12): GKN-2, GKN-1, then the three GK steps once S1R-4, the row's one turn, is on main (or on
+(2026-12-12): GKN-2, GKN-3, GKN-1, then the three GK steps once S1R-4, the row's one turn, is on main (or on
 the branch S1 names). S1R-4 builds the turn and GK2 puts the `Group` arm on it, so the
 choreography is built once (section 8).
 
 | step | change | deletes | tests that hold it | estimate (`api`) |
 |---|---|---|---|---:|
 | GKN-2 | section 6.2: R1, R2, R3 | the unrolled `let_go_every`, the second fragment arm, the inlined lifecycle copies | `face_rejoin`'s (`a_member_that_leaves_gives_its_buffers_back`, `a_member_past_the_fixed_rows_rejoins_in_a_grown_row`, `a_message_in_fragments_is_rejoined_in_its_faces_buffer_and_walked_once`), `group_step`'s and `multicast_dispatch`'s by name, a new one that every fixed and grown row is let go | 1,600 to 2,100 |
-| GKN-1 | section 6.2: O1, O2, O3 | two interface selectors, the open's by-value parts, the split receive where no read task is built | `wz-runtime-posix`'s `multicast` plan tests, `wz-runtime-coop`'s `open_group` tests, `tests::host_group` (lane) | 800 to 1,500 |
+| GKN-3 | section 6.2: one walk of a span's pairs | each endpoint reader's own walk of its pairs | `locator_grammar`'s (`the_pairs_of_a_span_are_cut_at_their_first_equals_and_empty_ones_passed_over`), `group_locator`'s (`two_bad_keys_are_refused_for_the_first_one_judged`), `scouting_host`'s, `endpoint`'s, `locator_text`'s and `tls_config`'s by name | 200 to 500 |
+| GKN-1 | section 6.2: O1, O2 | two interface selectors, the open's by-value parts | `wz-runtime-posix`'s `multicast` plan tests, `wz-runtime-coop`'s `open_group` tests, `tests::host_group` (lane) | 400 to 700 |
 | GK4 | one owed answer: a member's query and Interest answered through the face's records, its owed answer the records' `owed_answer` | `RowReplies`, `StageReplies` | `owed::an_answer_the_socket_refuses_part_of_is_owed_and_written_whole_with_one_final`, `owed::a_final_the_socket_refuses_stays_in_its_row_and_leaves_on_a_later_walk` | 500 to 1,200 |
 | GK3 | the facts of a join written where they lie in the row, not copied in by value | `build_answered_join`, `first_group_steps`, `GroupRow::place`'s by-value parts | `a_join_is_built_in_its_row_and_owes_the_row_nothing`, `a_lost_group_is_joined_again_at_its_rows_due` | 800 to 1,500 |
 | GK2 | the group's look, step and telling as the `Group` arm of the row's one turn (on S1R-4), its send part the row's wire | `Session::group_row_turn`, `lead_group_row`, `group_look`'s and `step_group`'s choreography, `Session::group_step`, `LinkRx::leave_group`, `GroupPlaces::lend_group` | `every_row_a_read_walks_is_turned_by_the_one_row_turn`, `place_tests`, `split_tests`, `side_tests`, `tests::group`, `tests::host_group` (lane) | 2,000 to 3,000 |
