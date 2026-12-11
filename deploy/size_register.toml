@@ -609,6 +609,7 @@ cases = ["pico-api-coop-nostd"]
 owner = "sz-codec-1210"
 estimate = [700, 1500]
 
+# codec-C6 and codec-C9 wait for SCE's SR11 in the pin: sz-codec-c6-1210 (aa32c6cfe0) holds both.
 [[step]]
 id = "codec-C6"
 title = "the readers and consumers read the entries the view keeps"
@@ -640,7 +641,7 @@ title = "the admission rule as document data, judged by the scan"
 design = "docs/size/steps/codec-parity.md"
 section = "11.4"
 status = "branch"
-branch = "sz-codec-c9a-1210"
+branch = "sz-codec-c6-1210"
 families = ["codec"]
 cases = ["pico-api-coop-nostd"]
 owner = "sz-codec-1210"
@@ -1585,6 +1586,18 @@ cases = ["pico-api-coop-nostd"]
 owner = "size"
 
 [[step]]
+id = "AX-4g"
+title = "a get's request sent after its take by the put's walk of the faces"
+design = "docs/size/readings/api-twin-over-peer.md"
+section = "4.4"
+status = "branch"
+branch = "perfget-own"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "perfget"
+estimate = [700, 1300]
+
+[[step]]
 id = "sieve-W"
 title = "the sieve a capability of its own, off in the zenoh-pico preset"
 design = "docs/size/steps/handshake-sieve.md"
@@ -1593,6 +1606,31 @@ status = "not-started"
 families = ["sieve"]
 cases = ["*"]
 owner = "mcuram"
+
+[[step]]
+id = "kx-C1"
+title = "a key's canonical form judged and written in one pass over its bytes"
+design = "docs/size/steps/keyexpr-one-pass.md"
+section = "3"
+status = "branch"
+branch = "kxsize-1210"
+families = ["keyexpr"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
+owner = "kxsize"
+estimate = [900, 1600]
+deletes = ["CanonWalk::next", "Parts::byte"]
+
+[[step]]
+id = "kx-M1"
+title = "the three relations over one chunk programme and one chunk comparator"
+design = "docs/size/steps/keyexpr-one-pass.md"
+section = "4"
+status = "not-started"
+families = ["keyexpr"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop"]
+owner = "kxsize"
+estimate = [900, 1600]
+deletes = ["keyexpr_walk", "keyexpr_chunk_includes", "keyexpr_chunk_matches"]
 
 # ---- documents: every file under docs/size ----
 
@@ -1683,6 +1721,10 @@ about = "The handshake sieve: a cell zenoh-pico counts no body for"
 [[document]]
 path = "docs/size/steps/heap-native.md"
 about = "Migration lane heap-native: the storage policy is the storage shape"
+
+[[document]]
+path = "docs/size/steps/keyexpr-one-pass.md"
+about = "Key expressions: the canonical form in one pass, the three relations over one programme"
 
 [[document]]
 path = "docs/size/steps/mcu-heap-over-pico.md"

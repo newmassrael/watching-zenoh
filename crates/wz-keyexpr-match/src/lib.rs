@@ -838,6 +838,80 @@ mod tests {
         }
     }
 
+    /// A fixed-seed generator (xorshift64) of the sequences the relations are held to beyond the
+    /// table, so a pair a red names is the same pair on every run.
+    struct Sequences(u64);
+
+    impl Sequences {
+        /// Chunks that reach every arm: two literals and a longer one, `*`, `**`, a verbatim
+        /// chunk, `$*` at either end of a chunk, in its middle and alone.
+        const ALPHABET: [&'static str; 10] =
+            ["a", "b", "ab", "*", "**", "@v", "a$*", "$*b", "a$*b", "$*"];
+
+        fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+
+        /// One to eight chunks, at most three of them `**`: the descent the answers are compared
+        /// with branches twice at each `**`.
+        fn sequence(&mut self) -> ([&'static str; 8], usize) {
+            let mut chunks = [""; 8];
+            let len = 1 + self.below(chunks.len());
+            let mut doubles = 0;
+            for slot in chunks[..len].iter_mut() {
+                let mut chunk = Self::ALPHABET[self.below(Self::ALPHABET.len())];
+                while chunk == "**" && doubles == 3 {
+                    chunk = Self::ALPHABET[self.below(Self::ALPHABET.len())];
+                }
+                if chunk == "**" {
+                    doubles += 1;
+                }
+                *slot = chunk;
+            }
+            (chunks, len)
+        }
+    }
+
+    /// The generated relations answer what the hand-written ones answered on 20,000 generated
+    /// pairs of one to eight chunks a side, beyond the table's three: the walk's backtrack over
+    /// several chunks, the programme's rows past three, and `**` on both sides more than once.
+    /// The guard a change of the documents (one programme, one chunk comparator) is held to.
+    #[test]
+    fn the_relations_answer_what_the_descent_answers_on_generated_pairs() {
+        let mut sequences = Sequences(0x9e37_79b9_7f4a_7c15);
+        for _ in 0..20_000 {
+            let (a, a_len) = sequences.sequence();
+            let (b, b_len) = sequences.sequence();
+            let (a, b) = (&a[..a_len], &b[..b_len]);
+            let (a_text, b_text) = (joined(a), joined(b));
+            assert_eq!(
+                keyexpr_intersects(&a_text, &b_text),
+                reference::intersect_by_descent(a, b),
+                "intersects {a:?} {b:?}"
+            );
+            #[cfg(feature = "keyexpr-includes")]
+            assert_eq!(
+                keyexpr_includes(&a_text, &b_text),
+                reference::includes_by_descent(a, b),
+                "includes {a:?} {b:?}"
+            );
+            assert_eq!(
+                keyexpr_matches(&a_text, &b_text),
+                reference::matches_by_walk(a, b),
+                "matches {a:?} {b:?}"
+            );
+        }
+    }
+
     /// The two generated relations `keyexpr_relation` replaced, transcribed from the documents
     /// they were generated from, over the same generated steps: the reference the one document
     /// is held to.

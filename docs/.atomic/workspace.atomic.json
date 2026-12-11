@@ -8170,6 +8170,129 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 5191": {
+      "decision_summary": "Refuse a pin derivation at once when its process dies, and share no lock between a pool's workers.",
+      "changes_bullets": [
+        "fix(tools): Fork a pool whose workers share no lock.",
+        "fix(dll-lanes): Refuse a derivation at once when it dies."
+      ],
+      "verification_bullets": [
+        "jobs, git_tree (41), dll_lanes (58) and lane_digest selftests rc 0; the new cases are red on the old code."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The derivation still holds over 1 GB."
+      ]
+    },
+    "Round 5192": {
+      "decision_summary": "Record that the codec steps wait on an SCE form the pin lacks, and let a pin move commit from a linked worktree.",
+      "changes_bullets": [
+        "docs(size): Say C6 and C9 wait for SCE's SR11 in the pin.",
+        "fix(tools): Read the pinned SCE's own objects under a hook's GIT_DIR."
+      ],
+      "verification_bullets": [
+        "The source-hash gate's selftest is rc 0, red before the fix; four static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "codec-C6 and C9 wait for the SCE pin."
+      ]
+    },
+    "Round 5193": {
+      "decision_summary": "Repair the night run's declared reds.",
+      "changes_bullets": [
+        "fix(pico-upstream): Declare the perf pair not carried on Linux too.",
+        "fix(c11): Generate each generic instance and the charts' one variant.",
+        "build(codegen): Regenerate the charts that read the feature model.",
+        "chore(c11): Record the chart variants, serde units and varint growth.",
+        "fix(pico-upstream): Say it is the router that stops the perf pair."
+      ],
+      "verification_bullets": [
+        "194 selftests pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5194": {
+      "decision_summary": "Let a zenoh-c publisher's bare put take the send place alone, end a put's walk at the last place held, and repair the session-core test build.",
+      "changes_bullets": [
+        "feat(capi-c): Put a publisher's plain puts by its filter's plan.",
+        "test(capi-c): Ask a local subscriber only of a build that has one.",
+        "test(session-core): Read the lifted filter only where one is kept.",
+        "fix(session-core): Name the latch a retired get's call ends by."
+      ],
+      "verification_bullets": [
+        "15 wz-capi-c coop tests, 3 wz-capi-coop and 25 session-core tests pass on the merged tip; 16 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The fan-in cells are measured after landing."
+      ]
+    },
+    "Round 5195": {
+      "decision_summary": "Check a key expression's canonical form in one walk.",
+      "changes_bullets": [
+        "docs(size): Design the key expression steps and file them.",
+        "test(session-core): Hold every key writer to one read of each byte.",
+        "refactor(session-core): Judge and write a key's form in one pass.",
+        "build(bx): Place the regeneration only where libxml2 is installed."
+      ],
+      "verification_bullets": [
+        "The canonical-form tests passed on the same bytes of keyexpr_canon.rs; the crate's test build on main is repaired by another queued item."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "kx-M1 follows once its footprint is recorded."
+      ]
+    },
+    "Round 5196": {
+      "decision_summary": "Write a get's request through the put's own leg body.",
+      "changes_bullets": [
+        "refactor(capi-coop): Send a get's request by the body of a put's legs.",
+        "docs(size): Register the get's send by the put's walk."
+      ],
+      "verification_bullets": [
+        "Seven send-lock tests pass on this tip; clippy was clean on the same change before the rebase."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The size reading of the step is in the queue."
+      ]
+    },
+    "Round 5197": {
+      "decision_summary": "Bound the interface segments a flow keeps when it crosses two taps, close a gap's return, and run the trace replays as fleet actions.",
+      "changes_bullets": [
+        "test(coop): Hear a group member again from its return after a gap.",
+        "build(formal): Write the transport chart's modules by a bx action.",
+        "build(formal): State the memory range of the formal judge's lane.",
+        "fix(capture): Let go of interfaces no held message names.",
+        "build(formal): Run the formal lane by its own tool install.",
+        "test(capture): Let go of the bytes the interface bound reads."
+      ],
+      "verification_bullets": [
+        "7 capture tests and 4 gap-return tests pass; wz-capture clippy and 14 static gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The trace actions themselves have not run yet."
+      ]
     }
   },
   "inventory_entries": {

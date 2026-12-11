@@ -140,6 +140,9 @@ struct RunMap {
     /// The position [`Self::first_ending_after`] found last. An atomic so that a map
     /// that is only read stays `Sync`.
     last_hit: AtomicUsize,
+    /// The runs whose packet is below a packet of a run before them, so the
+    /// oldest packet the map names is read without walking it.
+    floor: crate::packet_floor::PacketFloor,
 }
 
 impl Default for RunMap {
@@ -150,6 +153,7 @@ impl Default for RunMap {
             skipped: VecDeque::new(),
             vouched: VecDeque::new(),
             last_hit: AtomicUsize::new(0),
+            floor: crate::packet_floor::PacketFloor::default(),
         }
     }
 }
@@ -176,6 +180,13 @@ impl RunMap {
         self.log.allocated_bytes()
             + wz_session_core::heap_account::vec_deque_bytes(&self.skipped)
             + wz_session_core::heap_account::vec_deque_bytes(&self.vouched)
+            + self.floor.allocated_bytes()
+    }
+
+    /// The oldest packet a run of the map came in, or `None` for an empty map.
+    fn oldest_packet(&self) -> Option<u64> {
+        let front = self.log.column(0, 2)?;
+        Some(self.floor.oldest(front))
     }
 
     /// How far the bytes `start..end` are known to be their sender's: the
@@ -212,6 +223,7 @@ impl RunMap {
         );
         self.log
             .push_back([run.stream_offset, run.place, run.packet_index, run.at_ns]);
+        self.floor.noted(run.stream_offset, run.packet_index);
         self.end = run.stream_offset + u64::from(run.len);
         if run.segment_offset != 0 {
             self.skipped
@@ -244,6 +256,7 @@ impl RunMap {
         }
         // The entry in force at the new first run stays; the ones before it go.
         let first = run.end() as u64;
+        self.floor.released_before(first);
         while self
             .vouched
             .get(1)
@@ -939,6 +952,18 @@ impl StreamAssembler {
     /// late.
     pub fn held_segments(&self) -> usize {
         self.pending.len()
+    }
+
+    /// The oldest packet whose bytes this direction still holds, in its stream
+    /// or behind a gap, or `None` when it holds none: the oldest packet a
+    /// message read from these bytes can name.
+    pub(crate) fn oldest_packet_held(&self) -> Option<usize> {
+        let streamed = self
+            .runs
+            .oldest_packet()
+            .map(|packet| usize::try_from(packet).unwrap_or(usize::MAX));
+        let waiting = self.pending.iter().map(|held| held.packet_index).min();
+        streamed.into_iter().chain(waiting).min()
     }
 
     /// Whether a FIN was observed on this direction.

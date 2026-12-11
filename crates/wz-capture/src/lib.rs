@@ -415,6 +415,9 @@ mod selector_row_tests;
 // the dissection feature renders them.
 #[cfg(test)]
 mod selector_iface_tests;
+// The interfaces a flow keeps, held to what its ceilings let it hold.
+#[cfg(test)]
+mod interface_runs_tests;
 #[cfg(test)]
 mod selector_time_tests;
 // The selector a field document's node offers: the sentence that filters by,
@@ -613,6 +616,8 @@ mod raweth_capture_fixture;
 // millisecond one.
 #[cfg(test)]
 mod record_clock_tests;
+// The oldest packet a run map still names, beside the map.
+mod packet_floor;
 // The receipt a list hands back when a release of containers takes from it,
 // and the fold that is the only way to be rid of one that counted something.
 mod released;
@@ -1834,6 +1839,9 @@ pub struct QuicStreamDissection {
 struct Carried {
     /// `[stream offset, packet]` of every stretch, oldest first.
     log: wz_session_core::column_log::ColumnLog<2>,
+    /// The stretches whose packet is below a packet of a stretch before them,
+    /// so the oldest packet the map names is read without walking it.
+    floor: packet_floor::PacketFloor,
 }
 
 impl Default for Carried {
@@ -1842,6 +1850,7 @@ impl Default for Carried {
             log: wz_session_core::column_log::ColumnLog::new(
                 [wz_session_core::column_log::Kind::Rising; 2],
             ),
+            floor: packet_floor::PacketFloor::default(),
         }
     }
 }
@@ -1855,8 +1864,17 @@ impl Carried {
         let (at, packet) = (at as u64, packet as u64);
         match self.log.back() {
             Some([from, last]) if from >= at || last == packet => {}
-            _ => self.log.push_back([at, packet]),
+            _ => {
+                self.log.push_back([at, packet]);
+                self.floor.noted(at, packet);
+            }
         }
+    }
+
+    /// The oldest packet a stretch held came in, or `None` when none is held.
+    fn oldest_packet(&self) -> Option<usize> {
+        let front = self.log.column(0, 1)?;
+        usize::try_from(self.floor.oldest(front)).ok()
     }
 
     /// The packet that carried the byte at stream offset `at`, or `None` for
@@ -1876,11 +1894,14 @@ impl Carried {
         while self.log.column(1, 0).is_some_and(|next| next <= at as u64) {
             let _ = self.log.pop_front();
         }
+        if let Some(front) = self.log.column(0, 0) {
+            self.floor.released_before(front);
+        }
     }
 
     /// Bytes the map holds on the heap.
     fn allocated_bytes(&self) -> usize {
-        self.log.allocated_bytes()
+        self.log.allocated_bytes() + self.floor.allocated_bytes()
     }
 }
 
@@ -2026,6 +2047,12 @@ impl QuicStreamDissection {
         Released::of_plaintext(self.plaintext[seat].release_before(at) as u64)
     }
 
+    /// The oldest packet whose plaintext this stream still holds, or `None`
+    /// when it holds none: the oldest packet a message read from it can name.
+    fn oldest_packet_held(&self) -> Option<usize> {
+        self.carried.iter().filter_map(Carried::oldest_packet).min()
+    }
+
     /// The packet the first byte of the oldest message held came in, or `None`
     /// when the list is empty. A first byte no stretch is held for reads as
     /// packet `0`, as a TCP message nothing can place does
@@ -2129,6 +2156,44 @@ impl DatagramDissection {
             ..
         } = self;
         quic_datagrams.discard_oldest(&Self::datagrams(lent))
+    }
+
+    /// The oldest packet anything this flow holds was read from: the first
+    /// message of each of its lists, each anchored at the packet that carried
+    /// it, and the oldest plaintext of each recovered stream. `None` when it
+    /// holds nothing.
+    fn oldest_packet_held(&self) -> Option<usize> {
+        let anchored = [
+            self.frames()
+                .heads_from(0)
+                .next()
+                .map(|head| head.stream_offset),
+            self.quic_datagrams()
+                .heads_from(0)
+                .next()
+                .map(|head| head.stream_offset),
+            self.scouting.oldest_packet(),
+        ];
+        anchored
+            .into_iter()
+            .flatten()
+            .chain(
+                self.quic_streams
+                    .iter()
+                    .filter_map(QuicStreamDissection::oldest_packet_held),
+            )
+            .min()
+    }
+
+    /// Let go of the interfaces of the packets before the oldest one this
+    /// flow holds anything from, before packet `packet` is read: no row can
+    /// name them any more, so the interfaces kept stay within what the flow's
+    /// ceilings let it hold.
+    fn release_interfaces_nothing_names(&mut self, packet: usize) {
+        let floor = self
+            .oldest_packet_held()
+            .map_or(packet, |held| held.min(packet));
+        self.ingest.release_interfaces_before(floor as u64);
     }
 
     /// Let go of what this flow keeps from the packets numbered below
@@ -3875,6 +3940,20 @@ impl FlowDissection {
             ));
         }
         went
+    }
+
+    /// Let go of the interfaces of the packets before the oldest one whose
+    /// bytes this flow still holds, in either direction's stream or behind a
+    /// gap, before packet `packet` is read. A message is read from those bytes,
+    /// so no row can name an earlier packet, and the interfaces kept stay
+    /// within what the flow's ceilings let it hold.
+    fn release_interfaces_nothing_names(&mut self, packet: usize) {
+        let floor = [Direction::A, Direction::B]
+            .into_iter()
+            .filter_map(|direction| self.assembler(direction).oldest_packet_held())
+            .min()
+            .map_or(packet, |held| held.min(packet));
+        self.ingest.release_interfaces_before(floor as u64);
     }
 
     /// The packet the first byte of the oldest message held came in, or
@@ -10192,6 +10271,9 @@ impl Dissection {
         self.touch(Touched::Stream(segment.flow));
         self.flows
             .row_mut(idx)
+            .release_interfaces_nothing_names(packet_index);
+        self.flows
+            .row_mut(idx)
             .ingest
             .begin_packet(packet_index as u64);
         self.flows.row_mut(idx).ingest.observe_ip(
@@ -10727,6 +10809,9 @@ impl Dissection {
             self.drops.scout_askers += evicted;
         }
         self.touch(Touched::Datagram(d.flow));
+        self.datagram_flows
+            .row_mut(idx)
+            .release_interfaces_nothing_names(d.packet_index);
         self.datagram_flows
             .row_mut(idx)
             .ingest

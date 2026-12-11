@@ -242,16 +242,16 @@ SR11 and SR12 are built in SCE (ADR 0199, amendment of 2026-12-10), in the form
 `<sce:body chain="C" id="V" codec="A"/>`: the set names the chain, since a set is handed to every
 chain of a frame. The documents are written against it (section 11.4, C9a).
 
-**SR13 (wanted). A codec's named bound resolved per read.** Extends ADR 0077 section 8. A bound
-that names a limit gets its number when the tree is generated, so one tree has one number; a
-workspace whose builds unify their features links one tree for every deployment (section 7). Asked:
-a named bound whose number the read and the encode are handed, as a read is handed its admission
-set (ADR 0199 D1): the document writes `sce:max-size="schema_max=255"` and marks the limit as
-one a read supplies; the generated decode, every form of it, and the encode take a value that
-answers each such limit (the default where the value names none) and refuse past it as past the
-bound (`LengthOutOfRange`); the size analysis reads the default or a ceiling the build states.
-What wz needs it for: an encoding's schema, bounded to 255 by zenoh and by nothing by zenoh-pico,
-each the contract of its preset (section 12).
+**SR13 (sent). A codec's named bound resolved by the consumer's build.** Extends ADR 0077
+section 8. A bound that names a limit gets its number when the tree is generated, so one committed
+tree has one number. Asked: the document writes `sce:max-size="schema_max=255"` and says the name
+is resolved late; the generated tree then names a constant the consumer's crate supplies (the
+default where it supplies none) wherever it writes the number today, in the decode's refusal
+(`LengthOutOfRange`, every form of the decode) and in the field's `Bounded` type, with an
+assertion at compile time that the length field can say it. A constant and not a value handed to
+each read: every limit of wz is a constant of the build, and the type keeps the bound, so the
+encode stays total (ADR 0065). What wz needs it for: an encoding's schema, bounded to 255 by zenoh
+and by nothing by zenoh-pico, each the contract of its preset (section 12).
 
 ## 7. Tests that keep the wire bytes identical
 
@@ -545,7 +545,7 @@ What C9a must carry besides the documents, read from the runtime at the pin:
   default, where ADR 0201 suggests on: several crates take `wz-codecs` with its defaults
   (`wz-session-core-test-support` among them), and feature unification would turn the marker on
   in a participant built without shared memory.
-- **The documents and the bodies are written** (branch `sz-codec-c9a-1210`): every chain the
+- **The documents and the bodies are written** (branch `sz-codec-c6-1210`): every chain the
   naming table's rows stand for states its known identities, their mandatory marks and the body
   codecs of the identities a hand reader judges (`timestamp_ext`, `source_info_ext` over
   `source_info` and `entity_global_id`, `responder_ext`, `query_target`, `wire_expr_ext`);
@@ -592,7 +592,13 @@ wire-expression entry by a walk of the chain they were handed
 (`declare_ext_keyexpr::keyexpr_ext_walked`), the walk the scan already made. The record a reader
 fills and the record the view holds are one record twice.
 
-**What the documents keep** (branch `sz-codec-c6-1210`, on C9a's): the Push's QoS and timestamp
+**Where it stands.** The documents' half of C9a and of C6 is written on the branch
+`sz-codec-c6-1210` (`aa32c6cfe0`) and waits for SCE's SR11 to reach the pin: the pinned SCE's
+grammar has no `mandatory` on a known identity and no body in a named set, so the tree cannot be
+regenerated from those documents, and the readers below read fields only that tree holds. The
+branch does not land before the pin moves.
+
+**What the documents keep** (same branch, on C9a's): the Push's QoS and timestamp
 stack (`qos`, `ts_stack`); the Put's and the Del's source info and attachment (`source_info`,
 `attachment`); the Request's target, QoS and timestamp stack (`target`, `qos`, `ts_stack`);
 the Query's source info, value and attachment (`source_info`, `value`, `attachment`); the
@@ -649,16 +655,18 @@ debt of its own.
 (the workspace's builds unify their features, so a tree per preset cannot exist: ADR 0077 section 7
 of the pinned SCE). ADR 0077 section 8 lets a bound name a limit (`sce:max-size="schema_max=255"`),
 but the build gives it its number when the tree is generated, so one tree still has one number.
-The admission sets (ADR 0199) are chosen per read and could carry it, but they govern a chain's
-entries, and the schema is a positional field of a body. Neither a lenient and a strict codec
-(two grammars for one language) nor a check in wz's readers after the decode (a second rule beside
-the document's) is the structure: the language is one, and the bound is a value of the deployment.
+The admission sets (ADR 0199) are chosen per read, but they govern a chain's entries, and the
+schema is a positional field of a body. Neither a lenient and a strict codec (two grammars for one
+language) nor a check in wz's readers after the decode (a second rule beside the document's) is
+the structure: the language is one, and the bound is a value of the deployment, as every limit of
+wz is a constant of the build.
 
 **The structure.** One grammar: the schema's length is the ZInt the protocol writes, and the
-bound is a named limit the read and the encode are handed, the number the preset chooses: no bound
-past what the frame holds for the zenoh-pico preset, 255 for the zenoh preset and for a build that
-names none. Past it a frame is refused as past its bound (`LengthOutOfRange`), by every form, a
-view and a lent decode included, and the encode refuses a value past it. The program-side room an
+bound is a named limit the generated tree reads from a constant of the build, the number the preset
+chooses: no bound past what the frame holds for the zenoh-pico preset, 255 for the zenoh preset and
+for a build that names none. Past it a frame is refused as past its bound (`LengthOutOfRange`), by
+every form, a view and a lent decode included, and the field's type holds a value a build may send
+to the same number. The program-side room an
 encoding is built into (`WZ_LIMIT_MAX_ENCODING_SCHEMA_BYTES`, the pool slot of the C ABI) stays a
 capacity of its own, raised past 255 in the zenoh-pico preset so a program builds what zenoh-pico
 lets it build.
@@ -667,8 +675,8 @@ lets it build.
 
 | step | change | needs |
 |---|---|---|
-| SB1 | SCE: a named codec bound resolved by a value the read and the encode are handed, so one tree serves every preset (SR13) | SCE |
-| SB2 | `encoding.scxml` names the bound (`schema_max`); wz hands each read and encode the preset's number from the build's limits; regenerated | SB1 |
+| SB1 | SCE: a named codec bound resolved by a constant the consumer's build supplies, so one tree serves every preset (SR13) | SCE |
+| SB2 | `encoding.scxml` names the bound (`schema_max`); `wz-codecs` supplies the preset's number from the build's limits, and the holders that write 255 as a type's bound name it; regenerated | SB1 |
 | SB3 | wz's holders of a schema (`lent_push`, `lent_request`, `query_parts`, the C ABI's encoding pool) take their room from `WZ_LIMIT_MAX_ENCODING_SCHEMA_BYTES` and refuse past it as a capacity, not as a malformed frame; the limit's range opens past 255 | SB2 |
 | SB4 | the departure leaves the zenoh-pico preset's parity rows | SB3 |
 

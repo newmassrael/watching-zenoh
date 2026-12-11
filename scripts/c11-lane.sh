@@ -31,7 +31,12 @@
 #      both. The generator refuses a whole set when it refuses one document, so a
 #      document deploy/c11/refusals.tsv declares refused by the generator is left out of
 #      its set and generated alone, with that set's arguments, where it must be refused
-#      with the declared words.
+#      with the declared words. The statecharts' set is generated as one variant: every
+#      feature a statechart of it conditions an element on, with each feature it requires
+#      (`--features`, SCE ADR 0057 section 6), which by the model's monotonicity holds every
+#      element of every variant. A generic document is in neither set: its arguments bind
+#      one document and a set refuses them (SCE ADR 0166, D6), so each instance is generated
+#      alone, at every member of its parameter's class.
 #   2. COMPILE. A unit with a translation unit of its own (`<unit>.c`, a statechart's
 #      machine) is compiled as SCE's own gate compiles a machine: that file, with SCE
 #      ADR 0110 D3's flags exactly (Cortex-M4, -ffreestanding -nostdlib -Werror); its
@@ -197,12 +202,89 @@ for path in sys.argv[1:]:
 PY
 }
 
+# The instances of each generic among the documents given, one line an instance: the document,
+# then the `NAME=TYPE` arguments that make it, tab-separated. A generic is instantiated at every
+# member of its type parameters' classes (SCE ADR 0166: a document accepted for `$W` of
+# `unsigned` is accepted at each of `uint8` to `uint64`), so the lane judges every instance a
+# build can make. A generic with a parameter whose arguments are no finite list here (a class
+# that is not numeric, a bound, an algorithm) is printed as `!<document>\t<what>`.
+generic_instances() {
+    python3 - "$@" <<'PY'
+import itertools
+import sys
+import xml.etree.ElementTree as ET
+SCE = "{http://sce.dev/ext}"
+UNSIGNED = ("uint8", "uint16", "uint32", "uint64")
+SIGNED = ("int8", "int16", "int32", "int64")
+MEMBERS = {"unsigned": UNSIGNED, "signed": SIGNED, "integer": UNSIGNED + SIGNED,
+           "float": ("float32", "float64")}
+for path in sys.argv[1:]:
+    params, unlisted = [], []
+    for node in ET.parse(path).getroot():
+        tag = node.tag[len(SCE):] if node.tag.startswith(SCE) else ""
+        if tag == "type-param":
+            classes = (node.get("of") or "").split()
+            if not classes or any(c not in MEMBERS for c in classes):
+                unlisted.append(f"type parameter {node.get('name')} of '{node.get('of') or ''}'")
+                continue
+            members = [t for t in MEMBERS[classes[0]] if all(t in MEMBERS[c] for c in classes)]
+            params.append([f"{node.get('name')}={t}" for t in members])
+        elif tag in ("bound-param", "algorithm-param"):
+            unlisted.append(f"{tag} {node.get('name')}")
+    if unlisted:
+        print("!" + path + "\t" + "; ".join(unlisted))
+    elif params:
+        for args in itertools.product(*params):
+            print("\t".join((path,) + args))
+PY
+}
+
+# The variant a set of the statecharts given is generated as, comma-separated: every feature an
+# element of one of them is conditioned on (`sce:requires`), with each feature it requires in the
+# model they import. Nothing when none imports a feature model; an error when they import more than
+# one, since the one selection is held to each statechart's own model.
+chart_features() {
+    python3 - "$@" <<'PY'
+import os
+import sys
+import xml.etree.ElementTree as ET
+SCE = "{http://sce.dev/ext}"
+models, read = set(), set()
+for path in sys.argv[1:]:
+    root = ET.parse(path).getroot()
+    imported = [n.get("src") for n in root.iter(SCE + "import") if n.get("kind") == "feature-model"]
+    if not imported:
+        continue
+    models.update(os.path.normpath(os.path.join(os.path.dirname(path), src)) for src in imported)
+    for node in root.iter():
+        read.update((node.get(SCE + "requires") or "").split())
+if not models:
+    sys.exit(0)
+if len(models) > 1:
+    sys.exit("the statecharts import more than one feature model: " + ", ".join(sorted(models)))
+(model,) = models
+requires = {n.get("name"): (n.get("requires") or "").split()
+            for n in ET.parse(model).getroot().iter(SCE + "feature")}
+selected, todo = set(), sorted(read)
+while todo:
+    name = todo.pop()
+    if name in selected:
+        continue
+    if name not in requires:
+        sys.exit(f"{model} declares no feature '{name}', which a statechart's condition reaches")
+    selected.add(name)
+    todo.extend(requires[name])
+print(",".join(sorted(selected)))
+PY
+}
+
 # Generate the documents given as one set, with the standard documents they import, into
 # the directory $1, its standard error into the file $2, under the deployment $3 (none when
-# empty). Returns the generator's status.
+# empty), as the variant $4 of its statecharts (`chart_features`; none when empty). Returns
+# the generator's status.
 generate_set() {
-    local into="$1" errf="$2" deploy="$3" doc
-    shift 3
+    local into="$1" errf="$2" deploy="$3" features="$4" doc
+    shift 4
     local args=() standard=()
     mapfile -t standard < <(standard_imports "$@")
     for doc in "$@" "${standard[@]}"; do
@@ -211,6 +293,9 @@ generate_set() {
     if [[ -n "$deploy" ]]; then
         args=(--deploy "$deploy" "${args[@]}")
     fi
+    if [[ -n "$features" ]]; then
+        args=(--features "$features" "${args[@]}")
+    fi
     sce_codegen_spawn "$CODEGEN" "$WZ_SCE_DIR" "$errf" \
         orchestrate -l c11 --input-root sources --output-dir "$into" "${args[@]}"
 }
@@ -218,18 +303,48 @@ generate_set() {
 # ── 1. generate the set ─────────────────────────────────────────────────────────
 mapfile -t SOURCES < <(LC_ALL=C ls sources/*/*.scxml)
 (( ${#SOURCES[@]} > 0 )) || fail "no document under sources/"
-declare -A IS_SOURCE IS_CHART
+declare -A IS_SOURCE IS_CHART IS_GENERIC
 while IFS= read -r doc; do
     [[ -n "$doc" ]] && IS_CHART["$doc"]=1
 done < <(statecharts "${SOURCES[@]}")
+INSTANCES=()
+while IFS= read -r line; do
+    [[ -z "$line" ]] && continue
+    if [[ "$line" == '!'* ]]; then
+        doc="${line#!}"
+        doc="${doc%%$'\t'*}"
+        IS_GENERIC["$doc"]=1
+        FAILURES+=("$doc: a generic whose instances this lane cannot list: ${line#*$'\t'}")
+    else
+        IS_GENERIC["${line%%$'\t'*}"]=1
+        INSTANCES+=("$line")
+    fi
+done < <(generic_instances "${SOURCES[@]}")
+CHARTS=()
+for doc in "${SOURCES[@]}"; do
+    [[ -n "${IS_CHART[$doc]+x}" ]] && CHARTS+=("$doc")
+done
+CHART_FEATURES=""
+if (( ${#CHARTS[@]} > 0 )); then
+    CHART_FEATURES="$(chart_features "${CHARTS[@]}")" || fail "the variant of the statecharts' set could not be read"
+fi
 # DOCUMENTS is every document generated, NODE_DOCUMENTS and CHART_DOCUMENTS its two sets.
 DOCUMENTS=()
 NODE_DOCUMENTS=()
 CHART_DOCUMENTS=()
 for doc in "${SOURCES[@]}"; do
     IS_SOURCE["$doc"]=1
+    if [[ -n "${IS_GENERIC[$doc]+x}" ]]; then
+        [[ -z "${REFUSED_WHERE[$doc]+x}" ]] \
+            || FAILURES+=("$doc: a generic, whose instances are generated alone, and $REFUSALS names the document")
+        continue
+    fi
     deploy="$DEPLOY"
-    [[ -n "${IS_CHART[$doc]+x}" ]] && deploy=""
+    features=""
+    if [[ -n "${IS_CHART[$doc]+x}" ]]; then
+        deploy=""
+        features="$CHART_FEATURES"
+    fi
     if [[ "${REFUSED_WHERE[$doc]:-}" != generate ]]; then
         DOCUMENTS+=("$doc")
         if [[ -n "$deploy" ]]; then
@@ -243,7 +358,8 @@ for doc in "${SOURCES[@]}"; do
     alone="$OUT/refused/$(basename "$doc" .scxml)"
     mkdir -p "$alone"
     rc=0
-    generate_set "$alone" "$alone.stderr" "$deploy" "$doc" >"$alone.stdout" || rc=$?
+    [[ -z "$features" ]] || features="$(chart_features "$doc")" || fail "the variant of $doc could not be read"
+    generate_set "$alone" "$alone.stderr" "$deploy" "$features" "$doc" >"$alone.stdout" || rc=$?
     case "$rc" in
         0)
             FAILURES+=("$doc: generates, and $REFUSALS still names it as refused by the generator; remove its row so it joins the set")
@@ -266,14 +382,14 @@ done
 (( ${#NODE_DOCUMENTS[@]} > 0 )) || fail "every document under sources/ but the statecharts is declared refused"
 mapfile -t STANDARD < <(standard_imports "${DOCUMENTS[@]}")
 rc=0
-generate_set "$GEN" "$OUT/generate.stderr" "$DEPLOY" "${NODE_DOCUMENTS[@]}" >"$OUT/generate.stdout" || rc=$?
+generate_set "$GEN" "$OUT/generate.stderr" "$DEPLOY" "" "${NODE_DOCUMENTS[@]}" >"$OUT/generate.stdout" || rc=$?
 if (( rc != 0 )); then
     cat "$OUT/generate.stderr" >&2
     fail "the C11 generation of the set exited $rc"
 fi
 if (( ${#CHART_DOCUMENTS[@]} > 0 )); then
     rc=0
-    generate_set "$CHARTS_GEN" "$OUT/generate-charts.stderr" "" "${CHART_DOCUMENTS[@]}" \
+    generate_set "$CHARTS_GEN" "$OUT/generate-charts.stderr" "" "$CHART_FEATURES" "${CHART_DOCUMENTS[@]}" \
         >"$OUT/generate-charts.stdout" || rc=$?
     if (( rc != 0 )); then
         cat "$OUT/generate-charts.stderr" >&2
@@ -286,6 +402,36 @@ if (( ${#CHART_DOCUMENTS[@]} > 0 )); then
         cp "$made" "$GEN/"
     done
 fi
+
+# Each instance of a generic, generated alone, as `wz-codegen-build`'s `emit_instance`
+# generates the Rust one. Only its units are taken: each run writes a source map of its own.
+declare -A INSTANCE_OF
+n=0
+for line in "${INSTANCES[@]}"; do
+    IFS=$'\t' read -r -a fields <<<"$line"
+    doc="${fields[0]}"
+    args=()
+    for arg in "${fields[@]:1}"; do
+        args+=(--type-arg "$arg")
+    done
+    n=$((n + 1))
+    into="$OUT/instances/$n"
+    mkdir -p "$into"
+    rc=0
+    sce_codegen_spawn "$CODEGEN" "$WZ_SCE_DIR" "$into.stderr" \
+        generate -l c11 --input-root sources --output-dir "$into" "${args[@]}" "$doc" >"$into.stdout" || rc=$?
+    if (( rc != 0 )); then
+        cat "$into.stderr" >&2
+        fail "the C11 generation of $doc at ${fields[*]:1} exited $rc"
+    fi
+    for made in "$into"/*.h "$into"/*.c; do
+        [[ -e "$made" ]] || continue
+        name="$(basename "$made")"
+        [[ ! -e "$GEN/$name" ]] || fail "$name is written by an instance of $doc and by another unit"
+        cp "$made" "$GEN/"
+        case "$name" in *.h) INSTANCE_OF["${name%.h}"]="$doc" ;; esac
+    done
+done
 
 UNITS=()
 declare -A IS_UNIT
@@ -370,8 +516,10 @@ first_error() {
     printf '# Layer Bc: the C11 emission of the SCE sources\n\n'
     printf -- '- Compiler: %s\n' "$GCC_VERSION"
     printf -- "- Flags: \`%s\`; a header-only unit adds \`%s\`\n" "${D3_FLAGS[*]}" "${KEEP_FLAGS[*]}"
-    printf -- "- Sets: %d documents under deployment \`%s\` and %d statechart(s) under none, with %d standard document(s); %d document(s) left out as refused by the generator\n" \
+    printf -- "- Sets: %d documents under deployment \`%s\` and %d statechart(s) under none, with %d standard document(s); %d document(s) left out as refused by the generator or generic\n" \
         "${#NODE_DOCUMENTS[@]}" "$DEPLOY" "${#CHART_DOCUMENTS[@]}" "${#STANDARD[@]}" "$(( ${#SOURCES[@]} - ${#DOCUMENTS[@]} ))"
+    printf -- "- The statecharts' variant: %s\n" "${CHART_FEATURES:-as written, none imports a feature model}"
+    printf -- "- Instances of generic documents, each generated alone: %d\n" "${#INSTANCES[@]}"
     printf -- "- Seams a unit may leave undefined (\`%s\` defines, SCE's runtime declares): %s\n\n" \
         "${BOARD_SEAMS#"$ROOT"/}" "${SEAMS[*]}"
     printf '| Unit | .text | .rodata | .data | .bss | verdict |\n|---|---|---|---|---|---|\n'
@@ -484,6 +632,7 @@ for sidecar in "$GEN"/*_test.h; do
     for candidate in "${DOCUMENTS[@]}"; do
         [[ "$candidate" == */"$unit".scxml ]] && { doc="$candidate"; break; }
     done
+    [[ -n "$doc" || -z "${INSTANCE_OF[$unit]+x}" ]] || doc="${INSTANCE_OF[$unit]}"
     [[ -n "$doc" ]] || { FAILURES+=("$unit: a vector sidecar of no document of the set"); continue; }
     stated="$(grep -c '<sce:test-vector[ >]' "$doc" || true)"
     # A row reports a failure in a line it opens with its document's line number

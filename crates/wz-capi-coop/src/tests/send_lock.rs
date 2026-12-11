@@ -623,3 +623,89 @@ mod prepared {
         });
     }
 }
+
+/// A get's request that waits for its link's room in the send-lock form, in the simulated world.
+#[cfg(all(feature = "listen", feature = "query"))]
+mod request_room {
+    use wz_runtime_coop::ClockSource;
+    use wz_session_core::policy::SessionPolicy;
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::session_init_params::TxQueueConf;
+
+    use super::super::get::{ask, remote_get};
+    use super::super::sim::{each_seed, Sim, STAND_IN_AT};
+    use super::super::{config_zid, CatchAll, ROUTER_ZID};
+    use crate::CoopConfig;
+
+    /// A blocking message's whole wait for room, in microseconds.
+    const CLOSE_WAIT_US: u64 = 2_000_000;
+    /// The window of a message nothing of which leaves, shorter than the whole wait.
+    const NO_PROGRESS_US: u64 = 500_000;
+    /// How far into the request's wait the peer reads one write: within the window.
+    const READS_AT_US: u64 = 300_000;
+    /// A value whose request leaves as a chain of fragments longer than a lane of two batches.
+    static CHAIN: [u8; 8_000] = [b'c'; 8_000];
+
+    /// A blocking get whose request leaves as a chain, its link's peer reading nothing but one
+    /// write inside the no-progress window, is refused a whole window after that write and not
+    /// before, and before its whole wait is spent: a fragment of it left, as a put's chain that
+    /// goes on gives the put its window back. CONTROL: the peer read its write within the get's
+    /// wait. Turned red by a request whose wait is not told what its face's link made of it
+    /// (`SendWait::answered`, `Session::legs_after_take`), which ends at the window counted from
+    /// its first wait.
+    #[test]
+    fn a_blocking_gets_chain_that_goes_on_is_refused_a_window_after_it() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let asker = sim.open_ip(CoopConfig {
+                zid: config_zid(0xba),
+                tx_queue: TxQueueConf {
+                    sizes: [2; wz_session_core::qos::Priority::NUM],
+                    batching: false,
+                    wait_before_close_us: CLOSE_WAIT_US,
+                    no_progress_us: Some(NO_PROGRESS_US),
+                    expiry_keeps_session: true,
+                    ..TxQueueConf::pico_of_snapshot(
+                        &SessionPolicy::defaults(),
+                        &wz_session_core::limits::SessionLimits::BUILD,
+                    )
+                },
+                endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+                ..sim.config()
+            });
+            sim.rest(&asker);
+            sim.withhold_room(STAND_IN_AT);
+            let clock = sim.clock();
+            let started = clock.now_us();
+            sim.room_for_one_write_at(STAND_IN_AT, started + READS_AT_US);
+            let blocking = remote_get()
+                .with_congestion_control(CongestionControl::Block)
+                .with_payload_lent(&CHAIN);
+            let (asked, leg) = ask(&asker, "demo/room/q", &blocking, None);
+            let took_us = clock.now_us() - started;
+            assert_eq!(
+                sim.rooms_on_the_clock(),
+                0,
+                "CONTROL: the peer read a write within the get's wait (seed {seed:#x})"
+            );
+            assert!(
+                asked.is_err(),
+                "the get whose link had no room is refused: {asked:?} (seed {seed:#x})"
+            );
+            assert!(
+                leg.lock().unwrap().ended,
+                "the refused get ended before it returned (seed {seed:#x})"
+            );
+            assert!(
+                took_us >= READS_AT_US + NO_PROGRESS_US,
+                "refused after {took_us} us, less than a window after its chain went on at \
+                 {READS_AT_US} us (seed {seed:#x})"
+            );
+            assert!(
+                took_us < CLOSE_WAIT_US,
+                "refused after {took_us} us, its whole wait (seed {seed:#x})"
+            );
+        });
+    }
+}
