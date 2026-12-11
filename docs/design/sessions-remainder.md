@@ -641,6 +641,14 @@ room where the wait ends, and the pass is handed none. Beside it, `PosixTcpSocke
 answer past its error's two conversions: `name_of` writes the address where the socket keeps it.
 Estimate: client -200 to -400, the socket's share alone in the others.
 
+**E4, an endpoint's metadata read in one walk (2026-12-11).** The runtime's one reading of an
+endpoint's text (`locator_text::reading`, 870 B on the client, which links no reader of
+`?metadata` keys beside it) walks the `?metadata` span three times: once for its form
+(`pairs_well_formed`), once for a band or class the build refuses, once for the first key no
+reader knows, each walk a cut of the span at `;` of its own, in line. One walk over the pairs now
+reads the three, the form still judged over every pair before a band is refused. Estimate: -100
+to -250 in each case that dials.
+
 ## 6. What this note does not claim
 
 No range here is a reading. Section 1's split by name is approximate by a few hundred bytes a

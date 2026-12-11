@@ -542,6 +542,18 @@ owner = "sessionsback"
 estimate = [200, 400]
 
 [[step]]
+id = "rem-E4"
+title = "an endpoint's metadata span read in one walk of its pairs"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+status = "branch"
+branch = "sessionsback-e4-1211"
+families = ["open-close"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [100, 250]
+
+[[step]]
 id = "rem-U1"
 title = "a listener's row read once as it is undeclared"
 design = "docs/design/sessions-remainder.md"
