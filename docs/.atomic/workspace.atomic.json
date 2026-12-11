@@ -9381,6 +9381,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5254": {
+      "decision_summary": "The pull's tests answer with what became of a record, so the session core's tests build again.",
+      "changes_bullets": [
+        "fix(session-core): Answer the pull's tests with what became of a record."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
