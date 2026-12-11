@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A declaration made while another is owed is told where its row was found: 1,725 and 1,272 fewer bytes in the two coop rows.
+'''
+changes = '''
+- refactor(capi-coop): Tell every face through the one owed writer.
+- docs(size): Hold the told writer's growth as a step of its own.
+- refactor(capi-coop): Open the store of held replies unwritten.
+- refactor(capi-coop): Write a face's owed changes by one path.
+- docs(size): Record the folded told writer on its branch.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
