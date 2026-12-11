@@ -74,7 +74,7 @@
     }
   },
   "transition": {
-    "about": "The boundary before the owner rules moved so that one work is counted in the area the other side counts it in (docs/design/work-census-sessions-driver.md section 4): the table of faces with zenoh-pico's peers in transport, the session's tables and key text with zenoh-pico's collections in language, its pool of fixed blocks with the allocator in heap. Each rule with the area it held; `rebased` restates each case's rows on the new boundary from one build read on both. Removed once a hosted run has read both.",
+    "about": "The boundary before the owner rules moved so that one work is counted in the area the other side counts it in (docs/size/readings/work-census-sessions-driver.md section 4): the table of faces with zenoh-pico's peers in transport, the session's tables and key text with zenoh-pico's collections in language, its pool of fixed blocks with the allocator in heap. Each rule with the area it held; `rebased` restates each case's rows on the new boundary from one build read on both. Removed once a hosted run has read both.",
     "wz": {
       "wz_runtime_coop::faces": "driver",
       "wz_session_core::slot_map": "sessions",

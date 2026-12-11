@@ -202,7 +202,7 @@ byte on either side.
 ## A boundary that moves
 
 The areas are compared so that one work is counted in one area on both sides; where a side counts a
-work in another area than the other, its owner rules move (docs/design/work-census-sessions-driver.md
+work in another area than the other, its owner rules move (docs/size/readings/work-census-sessions-driver.md
 section 4). The ledger's `transition` then names, per side, each owner rule it moves with the area
 that rule held, and the boundary before is read as above. A row's bound is a ratio of its area's
 bytes, so a move that gives an area another work's bytes leaves its bound measuring nothing it was

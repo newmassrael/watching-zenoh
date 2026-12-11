@@ -133,7 +133,7 @@ was the closure analysis's range for an allocator of this class, not a measureme
 ### 3.1 A boundary that moves
 
 The same `transition` key carries a move of owner rules between areas that both exist, where one
-side counts a work in another area than the other (docs/design/work-census-sessions-driver.md
+side counts a work in another area than the other (docs/size/readings/work-census-sessions-driver.md
 section 4). Unlike the heap transition, such a move gives an area bytes it did not hold, so its row
 would read another work against a bound set on the old one. The rows are restated, not raised:
 `--measure` reads one build on both boundaries and prints, per case, every area's bytes before and
