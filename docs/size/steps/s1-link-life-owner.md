@@ -397,9 +397,14 @@ removed, before measurement.
 | S1R-5 | one wait: the wait set and its bound read off the one due word (S1-4) and the faces' sockets, as zenoh-pico's wait iterator walks its peers' sockets | `LinkSupervisor::idle_wait` and its `seen`, `wait`, `put_back`, `put_wait`, `reserved`; the engine's `link_wait`, `pump_wait`, `end_wait`, `Timing::idle_wait`, `dues` | turn | 800 to 1,500 |
 | S1R-6 | a port is a place of the face table whose life listens: its pace the life's `RetryPace`, a connection it takes its input, so a port's again and a dial's again are one body | `PortRow`, `keep_listener`, `accept_at`, `ports_again_us`, `again_us`, `port_due_again`, `port_pace`, `listen_again_at`; the engine's `open_ports`, `listen_retrying`, `listen_again`, `listen_again_pace`, `port_refused_at`; `TransportState::listen_row` | accept | 1,000 to 2,000 |
 | S1R-7 | the faces dialled beside the dial role's are rows of the one walk, as zenoh-pico's pending peers are one list its add-peers task walks; the endpoints' texts read once into the walk's rows | `faces_added::dial_added`, `dial_besides`, `besides_pending`, `note_besides_up`, `besides_short`, `besides_due`; `open_source::write_into`, `write_text` | dial | 600 to 1,200 |
-| S1R-8 | the session's end is the life's `Close` to each face, carried by `carry` as any other input, and a link lost one body where the life and the read's end meet, as `_zp_unicast_failed_result` is | `LinkSupervisor::end_faces`, `keep_dial_only`, `close_turn`; the engine's `let_go_of_rows`, `read_ends`, `drop_recorded_link`, `let_go_link` | end | 400 to 800 |
+| S1R-8 | the session's end is the life's `Close` to each face, carried by the session's look as any other input, and a link lost one body where the life and the read's end meet, as `_zp_unicast_failed_result` is | `LinkSupervisor::end_faces`, `keep_dial_only`, `close_turn`; the engine's `let_go_of_rows`, `read_ends`, `drop_recorded_link`, `let_go_link` | end | 400 to 800 |
 | S1R-9 | the dues of a link (lease, keep-alive, the life's deadlines) one word per row, read by the life | `TransportTimers::check_link_deadlines`, `fire_due`, `next_due_ms`, `earlier`; `session_drive::due_ms`, `wake_budget_ms`, `wait_ms` | machine | 300 to 600 |
 | sum | | | | 4,750 to 9,650 |
+
+S1R-8 keeps one path as it is: a face's row is given back through the registry's `let_go_set`,
+`FaceRow::give_back` and `forget_peer`, which reset the peer's key aliases and the receive
+routes held beside them. The receive lane's tests of a sample after `lose_face`, `remove_face`
+and `faces_ended` (no row reached through the face's old route) are S1R-8's regression check.
 
 S1R-4 and S1R-5 meet the read turn's lane (`docs/size/steps/b1-read-turn.md`) and the group
 lane's turn (lane `group1-1212`, which keeps `row_turn`'s kind branch): each
