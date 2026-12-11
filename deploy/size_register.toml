@@ -2041,6 +2041,18 @@ owner = "kxsize"
 after = ["kx-M1"]
 deletes = ["keyexpr_walk", "keyexpr_relation_dp"]
 
+[[step]]
+id = "rx-route"
+title = "a peer's sample handed by its key's route, not the walk of every row"
+design = "docs/size/readings/rx-sample-cpu-2026-12-11.md"
+section = "6"
+status = "withdrawn"
+reason = "a route is a second hand beside the walk, which every image keeps: it saved about 67 Ir a received message and grew every image in both designs tried (section 6, closed 2026-12-12)"
+families = ["inbound"]
+cases = ["pico-client-coop-nostd", "pico-api-coop-nostd"]
+owner = "rxcpu"
+measured = ["pico-client-coop-nostd=+1901", "pico-api-coop-nostd=+2134"]
+
 # ---- documents: every file under docs/size ----
 
 [[document]]
@@ -2082,6 +2094,10 @@ about = "questions the rows raise that no step answers: the peer reference's que
 [[document]]
 path = "docs/size/readings/gap-2026-12-11.md"
 about = "The client's gap under the ruler of 2026-12-12: where it is, what grew, and the share no step pays"
+
+[[document]]
+path = "docs/size/readings/rx-sample-cpu-2026-12-11.md"
+about = "The CPU a received sample costs, and the two routes built to cut it, measured and closed"
 
 [[document]]
 path = "docs/size/readings/session-job-closure.md"
