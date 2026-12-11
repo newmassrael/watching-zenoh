@@ -394,7 +394,7 @@ fn the_single_threaded_entry_points_answer_a_closed_session() {
 }
 
 /// A peer whose only peer closed its link, on a build with a read task to see the loss.
-#[cfg(feature = "multi-thread")]
+#[cfg(all(feature = "link-tcp", feature = "multi-thread"))]
 mod peer_loss {
     use std::ffi::{c_void, CStr, CString};
     use std::sync::atomic::{AtomicUsize, Ordering};
