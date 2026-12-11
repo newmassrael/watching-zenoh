@@ -1,0 +1,9 @@
+summary = '''
+A receiver's answer to an offer is one of a closed table of results: accepted, no_room, busy,
+unsupported, invalid_size and invalid_parameter, the words a transfer protocol's results name. The
+end of a receiver of a message sent says the one it answered in zext_transfer_endpoint_event_t's
+answer, a zext_transfer_answer_t (ZEXT_TRANSFER_ANSWER_*, NONE where it answered none the protocol
+names), a byte the struct held reserved. A refused receiver still ends ZEXT_TRANSFER_END_REFUSED;
+the answer is its cause.
+'''
+change = "addition"

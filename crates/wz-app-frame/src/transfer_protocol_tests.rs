@@ -9,8 +9,8 @@ use crate::e2e_profile::DocError;
 use crate::message_layout::Unread;
 use crate::transfer_message::{self, Cut, NoPlace};
 use crate::transfer_protocol::{
-    name_of, read, role_cell, value_called, write, Class, IdCount, Message, NoMessage, PieceOrder,
-    PieceSize, Role, To, TransferProtocol,
+    name_of, read, role_cell, value_called, write, Class, IdCount, Message, NoMessage, OfferResult,
+    PieceOrder, PieceSize, Role, To, TransferProtocol,
 };
 
 /// A protocol with every class: control messages in protobuf on two channels, pieces on a third.
@@ -273,10 +273,11 @@ fn a_protocol_and_its_plan_read_and_write_alike() {
     assert_eq!(plan.class(Class::AbortAnswer), None);
     let piece = plan.class(Class::Piece).expect("a piece");
     assert_eq!((piece.channel, piece.to), (2, To::Node));
-    assert_eq!(
-        (plan.accepted, plan.busy, plan.refused),
-        (Some(20), Some(30), Some(40))
-    );
+    let said = OfferResult::ALL.map(|result| plan.result(result));
+    let wanted = [Some(20), Some(40), Some(30), None, None, None];
+    assert_eq!((said, plan.refused), (wanted, Some(40)));
+    assert_eq!(plan.result_of(40), Some(OfferResult::NoRoom));
+    assert_eq!(plan.result_of(41), None);
     assert_eq!(
         (plan.broken, plan.lease),
         (None, None),
@@ -305,8 +306,30 @@ fn a_protocol_and_its_plan_read_and_write_alike() {
     let text = text.replace(r#""late":1"#, r#""broken":8,"lease":9"#);
     let bare = protocol(&text);
     let plan = bare.plan();
-    assert_eq!((plan.busy, plan.refused), (Some(30), None));
+    assert_eq!(
+        (plan.result(OfferResult::Busy), plan.refused),
+        (Some(30), None)
+    );
     assert_eq!((plan.broken, plan.lease), (Some(8), Some(9)));
+}
+
+/// A result is a word of the one table, each named once; any other word is refused where it
+/// stands. Turned red by `read_results` in `transfer_protocol.rs` letting a word through.
+#[test]
+fn the_results_of_an_answer_are_the_words_of_one_table() {
+    let every = r#","no_room":40,"unsupported":41,"invalid_size":42,"invalid_parameter":43"#;
+    let all = protocol(&but(r#","no_room":40"#, every));
+    let plan = all.plan();
+    for (n, result) in OfferResult::ALL.into_iter().enumerate() {
+        let value = plan.result(result).expect("named");
+        assert_eq!(plan.result_of(value), Some(result), "{}", result.word());
+        assert_eq!(OfferResult::of_word(result.word()), Some(result));
+        assert_eq!(OfferResult::ALL[n], result);
+    }
+    assert_eq!(OfferResult::of_word("refused"), None);
+    let (path, reason) = refused(&but(r#""no_room":40"#, r#""refused":40"#));
+    assert_eq!(path, "/transfer/results/refused");
+    assert!(reason.contains("is not a result of an answer"), "{reason}");
 }
 
 /// Where a piece stands, by what is known of its message.
@@ -570,12 +593,11 @@ fn a_protocol_states_its_version_and_keys() {
     assert_eq!((stated.version(), stated.total_max()), (Some(3), 67108864));
     let plan = stated.plan();
     assert_eq!(plan.version, Some(3));
-    assert_eq!((plan.other_version, plan.gone), (Some(4), Some(5)));
+    assert_eq!(plan.gone, Some(5));
     assert!(plan.tells_apart(Role::Key) && plan.tells_apart(Role::Version));
     assert!(!plan.tells_apart(Role::Target) && !plan.tells_apart(Role::Id));
     let partly = protocol(&with(one, r#","version":3"#));
     assert!(!partly.plan().tells_apart(Role::Key), "an end says no key");
-    assert_eq!(partly.plan().other_version, None);
 
     let cases = [
         (

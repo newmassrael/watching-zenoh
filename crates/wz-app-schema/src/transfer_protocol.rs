@@ -63,9 +63,10 @@
 //!   says neither its `index` nor its `offset`, for a link that keeps the order of its samples.
 //! * `id` is the run of the id's bits that counts from one transfer of a sender to its next; the
 //!   others are the sender's own. The whole id by default.
-//! * `results` and `reasons` call the values of those roles by name. `accepted` is the result of an
-//!   answer that takes the transfer, and required with one; `busy` asks to be asked again; any
-//!   other refuses, and the first of them is what an endpoint of wz refuses with. Of the `reasons`,
+//! * `results` and `reasons` call the values of those roles by name. A result is one of the
+//!   words of [`OfferResult`]: `accepted` takes the transfer, and is required with an answer;
+//!   `busy` asks to be asked again; the others refuse it, each for its own cause, and a receiver
+//!   says none the protocol does not name. Of the `reasons`,
 //!   `broken` is why an endpoint gives up a message that cannot become whole, and `lease` one that
 //!   was silent for longer than it may.
 //! * `target` says whose name the `target` role's number is: the table of keys called `keys`, which
@@ -75,8 +76,8 @@
 //!   states them.
 //! * `version` is the number the `version` role holds in every message this protocol writes, and
 //!   required where a message states one. A message of another version is no message of this
-//!   one's: an offer is refused, a piece gives its transfer up (the reason `version`, else
-//!   `broken`), and any other is passed over. `gone` is the reason a transfer is given up for when
+//!   one's: a piece gives its transfer up (the reason `broken`), and any other, an offer too, is
+//!   passed over. `gone` is the reason a transfer is given up for when
 //!   no link reaches its other side any more.
 //! * `total_max` is the largest message moved: [`MAX_TOTAL_BYTES`] (64 MiB) where it is
 //!   left out.
@@ -104,20 +105,11 @@ pub const MAX_CHANNELS: usize = 8;
 /// The most values one protocol names.
 pub const MAX_NAMED: usize = 32;
 
-/// The result that takes a transfer.
-pub const ACCEPTED: &str = "accepted";
-
-/// The result that asks to be asked again.
-pub const BUSY: &str = "busy";
-
 /// The reason of an abort for a message that cannot become whole.
 pub const BROKEN: &str = "broken";
 
 /// The reason of an abort for a transfer silent for longer than it may.
 pub const LEASE: &str = "lease";
-
-/// The reason of an abort for a message written in another version of the protocol.
-pub const VERSION: &str = "version";
 
 /// The reason of an abort for a transfer whose other side no link reaches any more.
 pub const GONE: &str = "gone";
@@ -258,7 +250,9 @@ impl TransferProtocol {
         let (piece_size, order) = read_pieces(body, &path, &rows)?;
         let id_count = read_id(body, &path, &rows)?;
         let results = read_named(body, "results", &path)?;
-        if rows.row(Class::Answer).is_some() && value_called(&results, ACCEPTED).is_none() {
+        read_results(&results, &path.key("results"))?;
+        let accepted = OfferResult::Accepted.word();
+        if rows.row(Class::Answer).is_some() && value_called(&results, accepted).is_none() {
             return Err(path.refuse(
                 "an offer is answered, so `results` names the value of `accepted`, the answer \
                  that takes it",
@@ -336,20 +330,19 @@ impl TransferProtocol {
                 });
             }
         }
-        let accepted = value_called(&self.results, ACCEPTED);
-        let busy = value_called(&self.results, BUSY);
-        let refuses = |value: &u64| ![accepted, busy].contains(&Some(*value));
+        let results = OfferResult::ALL.map(|result| value_called(&self.results, result.word()));
+        let (accepted, busy) = (OfferResult::Accepted, OfferResult::Busy);
+        let said = [accepted, busy].map(|result| results[result as usize]);
+        let refuses = |value: &u64| !said.contains(&Some(*value));
         TransferPlan {
             classes,
             piece_size: self.piece_size,
             order: self.order,
             id_count: self.id_count,
-            accepted,
-            busy,
+            results,
             refused: self.results.iter().map(|(_, value)| *value).find(refuses),
             broken: value_called(&self.reasons, BROKEN),
             lease: value_called(&self.reasons, LEASE),
-            other_version: value_called(&self.reasons, VERSION),
             gone: value_called(&self.reasons, GONE),
             version: self.version,
             total_max: self.total_max,
@@ -804,6 +797,21 @@ fn read_named(body: &Entries, key: &str, path: &Pointer<'_>) -> Result<Named, Do
         named.push((word, value));
     }
     Ok(named)
+}
+
+/// Every word of `results` is one of [`OfferResult`]'s.
+fn read_results(results: &Named, at: &Pointer<'_>) -> Result<(), DocError> {
+    for (word, _) in results {
+        if OfferResult::of_word(word).is_none() {
+            return Err(at.key(word).refuse(sentence![
+                "`",
+                word,
+                "` is not a result of an answer: write \"accepted\", \"no_room\", \"busy\", \
+                 \"unsupported\", \"invalid_size\" or \"invalid_parameter\""
+            ]));
+        }
+    }
+    Ok(())
 }
 
 fn read_target(
