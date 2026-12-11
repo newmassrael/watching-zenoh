@@ -2843,6 +2843,12 @@ pub(crate) struct Takes {
     /// session, to let the session's link go and read the end (`direct`).
     #[cfg(feature = "group")]
     pub(crate) group_end_waits: core::sync::atomic::AtomicUsize,
+    /// The looks of a group's row (`direct`), and the takes of the session's lock they made: one
+    /// each, as a face's look takes it once.
+    #[cfg(feature = "group")]
+    pub(crate) group_looks: core::sync::atomic::AtomicUsize,
+    #[cfg(feature = "group")]
+    pub(crate) group_look_locks: core::sync::atomic::AtomicUsize,
     /// The sends on a face of a plain put written from the head its publisher's plain way made.
     pub(crate) planned: core::sync::atomic::AtomicUsize,
     /// Of those, the sends appended to the frame a link held open in the program's batch window
