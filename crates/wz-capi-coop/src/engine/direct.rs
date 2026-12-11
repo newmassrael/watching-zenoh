@@ -4637,7 +4637,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// that ended or was asked to, a dial the network answered, the node its link reached, the
     /// departure of the link it lost, or only the time, as the supervisor reads every face's link
     /// (`LinkSupervisor::read_face`). A dial that answered hands its link to the face's record, or
-    /// why it was refused to the face's place (`LinkSupervisor::place_answer`).
+    /// why it was refused to the face's place (`LinkSupervisor::answer_dial`).
     fn next_input(&self, core: &mut EngineState<L, C, Abi>, now_us: u64) -> LinkInput {
         // A lookup under way is the dial of the walk's first row, and holds no link yet.
         #[cfg(feature = "lookup-walk")]
@@ -4668,8 +4668,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Dial the endpoint the session writes at `row`, as [`Self::dial_row`] does where no
-    /// lookup is the row's dial: asked once where it is begun, and put in the face only while
-    /// the network has not answered (`LinkSupervisor::ask_dial`).
+    /// lookup is the row's dial: put in the face and asked there once (`LinkSupervisor::ask_dial`).
     // Out of line: the dial of a row and the dial of the node a look found each make one.
     #[inline(never)]
     fn dial_endpoint(&self, state: &mut EngineState<L, C, Abi>, row: usize) -> LinkInput {
@@ -4685,7 +4684,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         transport
             .links
-            .ask_dial(&mut state.faces, at, begun, row, &transport.endpoints)
+            .ask_dial(&mut state.faces, at, begun, &transport.endpoints)
     }
 
     /// Begin the lookup of the node of the dial role's walk, where the session looks it up
