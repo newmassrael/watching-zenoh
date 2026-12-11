@@ -262,7 +262,8 @@ pub unsafe extern "C" fn zext_internal_time_base_check(
     feature = "e2e-supervision",
     feature = "instance-key",
     feature = "message-catalog",
-    feature = "replay-cache"
+    feature = "replay-cache",
+    feature = "transfer-endpoint"
 ))]
 pub(crate) unsafe fn hold_into(
     time_base: *const zext_loaned_time_base_t,
@@ -293,7 +294,8 @@ pub(crate) unsafe fn hold_into(
     feature = "e2e-supervision",
     feature = "instance-key",
     feature = "message-catalog",
-    feature = "replay-cache"
+    feature = "replay-cache",
+    feature = "transfer-endpoint"
 ))]
 pub(crate) unsafe fn now_ms32_into(
     time_base: *const zext_loaned_time_base_t,

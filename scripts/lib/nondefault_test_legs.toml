@@ -4080,6 +4080,11 @@
 "wz-capi-pico:token_state:::f5cfddca switch-doors" = ""
 "wz-capi-pico:token_state:::f5cfddca token-state" = ""
 
+# The transfer endpoint driven from C (`zext_transfer_endpoint_*`): the module's unit tests, two
+# endpoints over the doors on a loopback the test carries, and every door's refusals.
+"wz-capi-pico:transfer_endpoint:::6b804ccc" = "wz-capi-pico|hook|transfer_endpoint::|"
+"wz-capi-pico:transfer_endpoint:::6b804ccc transfer-endpoint" = ""
+
 # The transfer receiver driven from C (`zext_transfer_receiver_*`): the module's unit tests,
 # once with the program's time base, where the silence test runs, and once without, where any
 # time base is refused by name; and the doors' library's view of the transfer closure

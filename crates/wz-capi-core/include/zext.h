@@ -63,6 +63,7 @@
 #include "zext/node.h"
 #include "zext/e2e.h"
 #include "zext/transfer.h"
+#include "zext/transfer_endpoint.h"
 #include "zext/replay.h"
 #include "zext/catalog.h"
 #include "zext/payload.h"

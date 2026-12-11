@@ -298,8 +298,9 @@ pub mod event_log {
     }
 }
 
-/// The ids of the peers of a session (`crate::zid`).
-#[cfg(feature = "replay-cache")]
+/// The ids of the peers of a session (`crate::zid`): the senders a replay subscriber asks and the
+/// nodes a transfer endpoint's samples come from and go to.
+#[cfg(any(feature = "replay-cache", feature = "transfer-endpoint"))]
 pub mod zid {
     /// The bytes of a zenoh id.
     pub const Z_ID_SIZE: usize = 16;

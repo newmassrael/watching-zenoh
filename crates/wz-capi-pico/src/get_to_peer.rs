@@ -34,7 +34,8 @@ use wz_session_core::peer_target::{self, PeerTargetError, TargetPolicy};
             feature = "e2e-supervision",
             feature = "instance-key",
             feature = "message-catalog",
-            feature = "replay-cache"
+            feature = "replay-cache",
+            feature = "transfer-endpoint"
         )
     )
 ))]
@@ -80,7 +81,8 @@ pub(crate) const TARGETED_IN_DOMAIN: bool =
             feature = "e2e-supervision",
             feature = "instance-key",
             feature = "message-catalog",
-            feature = "replay-cache"
+            feature = "replay-cache",
+            feature = "transfer-endpoint"
         )
     )
 ))]
