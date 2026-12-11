@@ -220,8 +220,13 @@ pub struct MulticastParams {
 ///   (`io/zenoh-transport/src/multicast/rx.rs` @
 ///   `if !self.manager.config.multicast.is_qos && join.ext_qos.is_some() {`); zenoh-pico has no
 ///   such rule.
-/// * A known member whose Join changes its terms: zenoh-pico drops the member
-///   (`src/transport/multicast/rx.c` @
+/// * A known member's Join: zenoh-pico takes its next sequence numbers and its lease from it
+///   (`src/transport/multicast/rx.c` @ `_z_conduit_sn_list_copy(&entry->_sn_rx_sns, &msg->_next_sn);`);
+///   zenoh takes nothing, and reads its id, role, lease and QoS offer against the Join that
+///   admitted the member. Of these another id says that another node holds the address, so here
+///   the member is let go as one whose lease ran out and the node admitted in its place.
+/// * A known member whose Join changes its terms: zenoh-pico drops the member whose resolutions or
+///   batch size changed (`src/transport/multicast/rx.c` @
 ///   `_z_transport_peer_multicast_slist_drop_first_filter(ztm->_peers, _z_transport_peer_multicast_eq, entry);`);
 ///   zenoh refuses the Join and keeps the member here. Upstream zenoh then ends its whole
 ///   multicast transport, because the refusal is an error of its receive task

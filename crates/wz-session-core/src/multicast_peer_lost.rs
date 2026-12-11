@@ -117,6 +117,12 @@ pub enum MulticastPeerLostReason {
     /// above because the member neither left, went silent nor changed its
     /// terms: this node judged what it sent incomplete.
     ReliableGap,
+    /// Another node's JOIN came from the member's address, which is one node's
+    /// at a time: the member has gone without a word, and what took its place
+    /// is admitted as a member of its own. Given only under zenoh's rule
+    /// (`GroupJoinRule::Zenoh`); zenoh-pico's reads such a JOIN as the
+    /// member's own.
+    Replaced,
 }
 
 /// R311y784 — one peer's departure from the multicast group: who left and

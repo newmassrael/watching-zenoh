@@ -1521,13 +1521,20 @@ impl KeptChain for Vec<ExtEntryOwned> {
     any(feature = "session-unicast", wz_group_frames)
 ))]
 impl KeptChain for InPlaceExtChain {
+    // A head on the data path rarely carries a chain, so one that carries none is judged in line,
+    // where its message's id is a constant and so is what is kept; the fold is a call.
+    #[inline(always)]
     fn read(
         rules: crate::ext_admit::ChainRules,
         cursor: &mut SceCursor<'_>,
         mid: u8,
         present: bool,
     ) -> Result<Self, InboundParseError> {
-        Self::read_folded(rules, cursor, mid, present)
+        if present {
+            Self::read_folded(rules, cursor, mid)
+        } else {
+            Ok(Self::empty(rules, mid))
+        }
     }
 }
 
@@ -1537,16 +1544,31 @@ impl KeptChain for InPlaceExtChain {
     any(feature = "session-unicast", wz_group_frames)
 ))]
 impl InPlaceExtChain {
-    /// [`KeptChain::read`] of the in-place form: each entry decoded once, by the entry reader the
-    /// header's document decodes it with, and folded as it is decoded. The fold refuses nothing,
-    /// so a chain is refused with the document's error alone, at the entry the document refuses.
+    /// What is kept of the chain of a message of the transport id `mid` that carries none.
+    #[inline(always)]
+    fn empty(rules: crate::ext_admit::ChainRules, mid: u8) -> Self {
+        Self {
+            admission: crate::ext_admit::judge_ext_chain(
+                rules,
+                crate::ext_admit::ExtCarrier::Transport(mid),
+                None,
+            ),
+            #[cfg(feature = "reassembly")]
+            markers: crate::extfragment::FragmentMarkers::NONE,
+            priority: crate::qos::Priority::DEFAULT,
+        }
+    }
+
+    /// [`KeptChain::read`] of a chain the header announces: each entry decoded once, by the entry
+    /// reader the header's document decodes it with, and folded as it is decoded. The fold refuses
+    /// nothing, so a chain is refused with the document's error alone, at the entry the document
+    /// refuses.
     // Out of line: the heads of a Frame and of a Fragment read their chains through one body.
     #[inline(never)]
     fn read_folded(
         rules: crate::ext_admit::ChainRules,
         cursor: &mut SceCursor<'_>,
         mid: u8,
-        present: bool,
     ) -> Result<Self, InboundParseError> {
         let carrier = crate::ext_admit::ExtCarrier::Transport(mid);
         // The rule answers with the first entry it refuses, so that entry's header
@@ -1555,7 +1577,7 @@ impl InPlaceExtChain {
         #[cfg(feature = "reassembly")]
         let mut markers = crate::extfragment::FragmentMarkers::NONE;
         let mut priority = None;
-        let mut more = present;
+        let mut more = true;
         while more {
             let entry = wz_codecs::ext_entry::ExtEntryView::decode(cursor)?;
             more = entry.z();

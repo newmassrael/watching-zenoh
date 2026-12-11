@@ -590,10 +590,26 @@ where
                     // and its rule meets the cap where the member is admitted.
                     // SAFETY (each `exclusive` of this arm): a JOIN changes the table before
                     // anything of it is handed out, and no hand-out is made while the change is.
-                    if params.join_rule == GroupJoinRule::Zenoh
-                        && unsafe { dispatcher.exclusive() }.turn_away_at_capacity(src)
-                    {
-                        return done;
+                    if params.join_rule == GroupJoinRule::Zenoh {
+                        // Whatever it advertises, another node's Join from a member's address
+                        // says that the member is gone: what the member's lease would free only
+                        // once the address falls silent, which the node now there keeps it from.
+                        if dispatcher
+                            .get()
+                            .peer_zid_by_src(src)
+                            .is_some_and(|held| held != zid.as_slice())
+                        {
+                            let_go_of_member::<LENT, MAX_PEERS, _, _, _, _>(
+                                dispatcher,
+                                src,
+                                MulticastPeerLostReason::Replaced,
+                                on_evict,
+                                on_event,
+                            );
+                        }
+                        if unsafe { dispatcher.exclusive() }.turn_away_at_capacity(src) {
+                            return done;
+                        }
                     }
                     // R311y227 — the JOIN `ext_qos` (`None` = a non-qos peer), whose
                     // per-priority next-SNs seed each of the peer's conduits. A build
@@ -606,6 +622,15 @@ where
                     let peer_offers_qos = false;
                     match judge_join(&join, params, peer_offers_qos) {
                         Ok(baseline) => {
+                            // A known member's Join under zenoh's rule admits and seeds
+                            // nothing: it is read against what the member was admitted by.
+                            if params.join_rule == GroupJoinRule::Zenoh
+                                && unsafe { dispatcher.exclusive() }
+                                    .judge_rejoin(&zid, src, &baseline, peer_offers_qos, now_ms)
+                                    .is_some()
+                            {
+                                return done;
+                            }
                             let whatami = baseline.whatami;
                             // R2728 (§5.21 `router-multicast-faces`) — KEEP the
                             // admission outcome: the `Admitted` / `Refreshed` split is
@@ -651,13 +676,13 @@ where
                             // the SAME beacon, after the admission above: the level
                             // is the sole gate on reading its fragment chains under
                             // the `0x2 First` / `0x3 Drop` rules, and both
-                            // references re-copy it from EVERY JOIN rather than only
-                            // the admitting one (pico
-                            // `src/transport/multicast/rx.c` @
-                            // `entry->common._patch = msg->_patch < _Z_CURRENT_PATCH
-                            // ? msg->_patch : _Z_CURRENT_PATCH`, at its refresh site
-                            // beside the lease and SN copies). A refused JOIN leaves
-                            // no slot, so this is a no-op exactly then.
+                            // references read it from the JOIN that admits the member
+                            // (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
+                            // `entry->common._patch = msg->_patch < _Z_CURRENT_PATCH ? msg->_patch : _Z_CURRENT_PATCH;`,
+                            // `io/zenoh-transport/src/multicast/transport.rs` @
+                            // `patch: min(PatchType::CURRENT, join.ext_patch),`). A
+                            // refused JOIN leaves no slot, so this is a no-op exactly
+                            // then.
                             #[cfg(feature = "reassembly")]
                             dispatcher
                                 .get()
@@ -2756,6 +2781,213 @@ mod batch_walk_tests {
             (0, 0),
             "a refresh is not an arrival",
         );
+    }
+
+    /// What the group's walk of one datagram from the member handed on, at `now_ms`.
+    fn heard_of(
+        d: &mut MulticastDispatcher<4>,
+        local: &MulticastParams,
+        unit: &[u8],
+        now_ms: u64,
+    ) -> Heard {
+        let mut heard = Heard::default();
+        dispatch_multicast_inbound(
+            d,
+            local,
+            unit,
+            PEER,
+            now_ms,
+            &mut |event| heard.of(event),
+            &(),
+        );
+        heard
+    }
+
+    /// A member's JOIN that comes late, after frames its numbers precede, moves nothing back under
+    /// zenoh's rule: a frame already handed on is stale and is not handed on again. Under
+    /// zenoh-pico's rule, which re-copies the numbers of every JOIN, it is: the control that the
+    /// JOIN did state numbers behind the frame. Turned red by a Zenoh rule that re-seeds a known
+    /// member's numbers.
+    #[test]
+    fn a_late_join_hands_a_members_frame_on_again_under_picos_rule_only() {
+        for (rule, again) in [(GroupJoinRule::Pico, 1), (GroupJoinRule::Zenoh, 0)] {
+            let mut local = params(&[0x11; 4]);
+            local.join_rule = rule;
+            let mut d = running::<4>();
+            let join = peer_join(&[0x22; 4]);
+
+            assert_eq!(heard_of(&mut d, &local, &join, 1).arrived, 1, "{rule:?}");
+            let frame = frame_at(0, true);
+            assert_eq!(heard_of(&mut d, &local, &frame, 2).polls, 1, "{rule:?}");
+            assert_eq!(
+                heard_of(&mut d, &local, &frame, 3).polls,
+                0,
+                "CONTROL {rule:?}: the same frame is stale"
+            );
+            assert_eq!(heard_of(&mut d, &local, &join, 4), Heard::default());
+            assert_eq!(
+                heard_of(&mut d, &local, &frame, 5).polls,
+                again,
+                "{rule:?}: the frame after the late JOIN"
+            );
+            assert_eq!(heard_of(&mut d, &local, &frame_at(1, true), 6).polls, 1);
+            assert_eq!(d.incompatible_joins(), 0, "{rule:?}: no JOIN was refused");
+        }
+    }
+
+    /// A member's JOIN that states another role or lease than it was admitted under is refused
+    /// under zenoh's rule: it is counted, and the member stands as it was admitted. Under
+    /// zenoh-pico's rule what it states is taken. Turned red by a Zenoh rule that takes either of
+    /// the two, or that refuses a JOIN and does not count it.
+    #[test]
+    fn a_members_join_that_changes_its_terms_is_refused_under_zenohs_rule_only() {
+        fn join_as(whatami: WhatAmI, lease_ms: u64) -> Vec<u8> {
+            let mut p = params(&[0x22; 4]);
+            p.whatami = whatami;
+            p.lease_ms = lease_ms;
+            encode_join(
+                &p,
+                &MulticastTxConduits::new(sn::mask_from_res(p.seq_num_res)),
+            )
+        }
+        let admitted = join_as(WhatAmI::Peer, 5_000);
+        let changed = [
+            ("the role", join_as(WhatAmI::Router, 5_000)),
+            ("the lease", join_as(WhatAmI::Peer, 1_000)),
+        ];
+        /// The member as the table holds it: its role, and whether a quiet 2 s loses it.
+        fn stands(mut d: MulticastDispatcher<4>) -> (WhatAmI, bool) {
+            let member = d.members().next().expect("the member stands");
+            let lost = d.sweep(2_010) != 0;
+            (member.whatami, lost)
+        }
+        let as_admitted = (WhatAmI::Peer, false);
+        for rule in [GroupJoinRule::Pico, GroupJoinRule::Zenoh] {
+            for (what, changed) in &changed {
+                let mut local = params(&[0x11; 4]);
+                local.join_rule = rule;
+                let mut d = running::<4>();
+                assert_eq!(heard_of(&mut d, &local, &admitted, 1).arrived, 1);
+                assert_eq!(heard_of(&mut d, &local, changed, 2), Heard::default());
+                let refused = rule == GroupJoinRule::Zenoh;
+                assert_eq!(
+                    d.incompatible_joins(),
+                    u32::from(refused),
+                    "{rule:?}, {what}"
+                );
+                assert_eq!(stands(d) == as_admitted, refused, "{rule:?}, {what}");
+            }
+        }
+    }
+
+    /// Another node's JOIN from a member's address takes the member's place under zenoh's rule: the
+    /// member's departure is told and what it declared retracted under its tag, the node is
+    /// admitted as a new member, and its frames are heard from the numbers its own JOIN states,
+    /// what it declares under a tag of its own. Turned red by a JOIN refused for its id, under
+    /// which the node's own traffic keeps the gone member standing, or by an admission that keeps
+    /// what the gone member declared.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[test]
+    fn another_nodes_join_takes_the_place_of_the_member_at_its_address_under_zenohs_rule() {
+        use crate::driver_loop::RecordKind;
+
+        let mut local = params(&[0x11; 4]);
+        local.join_rule = GroupJoinRule::Zenoh;
+        let mut d = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000).scoping_members());
+        assert!(d.create().open());
+        assert!(!d.notify_link_ready().release());
+        let mut declaring = frame_sn0();
+        declaring.extend(wz_codecs_test_support::TestWire::wire(
+            &crate::declare_build::build_declare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                9,
+                0,
+                Some("demo/s"),
+            )
+            .expect("a subscription"),
+        ));
+        let mut walked = |unit: &[u8], now_ms: u64| {
+            let (mut heard, mut declares) = (Heard::default(), Vec::new());
+            dispatch_multicast_inbound(
+                &mut d,
+                &local,
+                unit,
+                PEER,
+                now_ms,
+                &mut |event| {
+                    if let IterationEvent::InPlace(record) = &event {
+                        if record.kind() == RecordKind::Declare {
+                            declares.push(record.sender());
+                        }
+                    }
+                    heard.of(event);
+                },
+                &(),
+            );
+            (heard.lost, heard.arrived, declares)
+        };
+
+        assert_eq!(walked(&peer_join(&[0x22; 4]), 1).1, 1);
+        let first = walked(&declaring, 2).2;
+        assert_eq!(first.len(), 1, "CONTROL: the member's declaration is heard");
+        assert!(
+            walked(&declaring, 3).2.is_empty(),
+            "CONTROL: its numbers moved"
+        );
+
+        assert_eq!(
+            walked(&peer_join(&[0x33; 4]), 4),
+            (
+                alloc::vec![MulticastPeerLostReason::Replaced],
+                1,
+                first.clone()
+            ),
+            "the departure, the arrival and the member's declaration retracted"
+        );
+        let second = walked(&declaring, 5).2;
+        assert_eq!(
+            second.len(),
+            1,
+            "the node's frame is heard from its own numbers"
+        );
+        assert_ne!(second, first, "under a tag of its own");
+
+        let members: Vec<_> = d
+            .members()
+            .map(|member| member.peer.as_slice().to_vec())
+            .collect();
+        assert_eq!(members, [alloc::vec![0x33; 4]]);
+        assert_eq!(d.incompatible_joins(), 0, "no JOIN was refused");
+    }
+
+    /// A member's JOIN that offers per-priority conduits, where the JOIN it was admitted by offered
+    /// none or the other way round, is refused under zenoh's rule, its numbers left where they
+    /// were. Turned red by a Zenoh rule that does not compare the offer.
+    #[cfg(feature = "transport-qos")]
+    #[test]
+    fn a_members_join_that_changes_its_qos_offer_is_refused_under_zenohs_rule() {
+        let join_offering = |is_qos: bool| {
+            let mut p = params(&[0x22; 4]);
+            p.is_qos = is_qos;
+            encode_join(
+                &p,
+                &MulticastTxConduits::new(sn::mask_from_res(p.seq_num_res)),
+            )
+        };
+        for admitted in [false, true] {
+            let mut local = params(&[0x11; 4]);
+            local.join_rule = GroupJoinRule::Zenoh;
+            local.is_qos = true;
+            let mut d = running::<4>();
+            assert_eq!(
+                heard_of(&mut d, &local, &join_offering(admitted), 1).arrived,
+                1
+            );
+            heard_of(&mut d, &local, &join_offering(admitted), 2);
+            assert_eq!(d.incompatible_joins(), 0, "CONTROL: the same offer");
+            heard_of(&mut d, &local, &join_offering(!admitted), 3);
+            assert_eq!(d.incompatible_joins(), 1, "admitted with {admitted}");
+        }
     }
 
     /// R2728 — a peer that LEFT and comes back is announced again.
