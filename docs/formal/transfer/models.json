@@ -24,15 +24,18 @@
       "runs": [
         {
           "config": "TransferProtocol.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 261380
         },
         {
           "config": "TransferProtocol_judges.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 298061
         },
         {
           "config": "TransferProtocol_live.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 298061
         },
         {
           "config": "TransferProtocol_live_without_fairness.cfg",

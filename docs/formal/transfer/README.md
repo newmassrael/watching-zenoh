@@ -9,8 +9,21 @@ place, as the machine `sources/session/transfer_receiving.scxml` and the host
 (`sources/session/transfer_peer.scxml`, the host `transfer_endpoint/sending.rs`).
 
 Status, 2026-12-11: the first three runs found `NotHeldIsNot`, `ReleasedIsHeld` and
-`NotHeldIsNot` again broken (below, Found); fixed, and to be run again. The states of the holding runs are recorded in `models.json` once the judge has run
-them.
+`NotHeldIsNot` again broken (below, Found), each fixed in the endpoint and the model. The run of
+the fixed model, with TLC of tla2tools 932d35ec2b9f (`-workers 1 -deadlock`; exit 0 holds, 12 an
+invariant violated, 13 a property violated), found each configuration as it expects:
+
+| Configuration | Exit | States generated | Distinct states | Found |
+|---|---|---|---|---|
+| `TransferProtocol.cfg` | 0 | 1995975 | 261380 | no violation |
+| `TransferProtocol_judges.cfg` | 0 | 2240330 | 298061 | no violation |
+| `TransferProtocol_live.cfg` | 0 | 2240330 | 298061 | no violation |
+| `TransferProtocol_live_without_fairness.cfg` | 13 | 275380 | 51487 | `TransferEnds` |
+| `TransferProtocol_without_quiet_restart.cfg` | 12 | 99732 | 26792 | `ReleasedIsHeld` |
+| `TransferProtocol_without_quiet_time.cfg` | 12 | 12722 | 3983 | `FailedNotReleased` |
+| `TransferProtocol_without_remember_lost.cfg` | 12 | 6134 | 2156 | `FailedNotReleased` |
+
+The states of a violating run are those TLC had found when it stopped, and depend on its workers.
 
 ## Files
 
