@@ -11958,6 +11958,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5398": {
+      "decision_summary": "The feature gate diagnostic records why wz-session-core room-promises gates no public path: it gates a provided trait method and a field present in every build.",
+      "changes_bullets": [
+        "fix(scripts): Say what the session core's room-promises gates."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
