@@ -805,7 +805,8 @@ fn a_pass_on_the_kept_set_reads_no_due_of_the_faces() {
 /// once: the port is in what the quiet read waits on, so the quiet read under way when the client
 /// dials ends at a wait that found the port ready, and none ends at its deadline before the
 /// second face stands. The first client's lease is long, so the listener's keep-alive to it is
-/// due past that deadline too. CONTROL: the first face was found quiet and its quiet read was
+/// due past that deadline too. A wait bounded at nothing, which a due to be read anew asks for, is
+/// a poll that runs to no deadline, and is not counted so. CONTROL: the first face was found quiet and its quiet read was
 /// waiting. Turned red by a quiet pass's wait on its face's link alone
 /// (`LinkSupervisor::idle_wait` leaving the port out), which takes the connection only at its
 /// deadline.

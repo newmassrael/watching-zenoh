@@ -3067,7 +3067,7 @@ pub(crate) struct Takes {
     /// The waits of a quiet pass that found an entry ready.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     pub(crate) quiet_ends_ready: core::sync::atomic::AtomicUsize,
-    /// The waits of a quiet pass that ended at their bound, finding nothing ready.
+    /// The waits of a quiet pass that ended at a bound past their start, finding nothing ready.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     pub(crate) quiet_ends_at_deadline: core::sync::atomic::AtomicUsize,
     /// The reads of the read task that ended where a wait on the kept set spent the session's
@@ -3438,15 +3438,21 @@ impl Takes {
         self.quiet_wait_ended(!wait.found().is_empty());
     }
 
-    /// Note that a quiet pass's wait came back, at an entry it `found` ready or at its bound.
+    /// Note that a quiet pass's wait came back, at an entry it `found` ready or at its bound. A
+    /// wait bounded at nothing that found nothing (`Self::quiet_zero_waits`) is a poll, which ran
+    /// to no deadline: a due to be read anew asks for one, which the next step reads.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     fn quiet_wait_ended(&self, found: bool) {
         let ended = if found {
-            &self.quiet_ends_ready
+            Some(&self.quiet_ends_ready)
+        } else if self.quiet_wait_bound_us.load(Ordering::Relaxed) == 0 {
+            None
         } else {
-            &self.quiet_ends_at_deadline
+            Some(&self.quiet_ends_at_deadline)
         };
-        ended.fetch_add(1, Ordering::Relaxed);
+        if let Some(ended) = ended {
+            ended.fetch_add(1, Ordering::Relaxed);
+        }
         self.quiet_waits_ended.fetch_add(1, Ordering::Release);
     }
 
