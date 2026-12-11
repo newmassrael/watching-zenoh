@@ -13,6 +13,7 @@ use crate::calls::{
 };
 use crate::doc_part_sources;
 use crate::error::Error;
+use crate::formal_units;
 use crate::lane_decl::{self, LaneDecl};
 use crate::lane_graph::{self, Workspace};
 use crate::outside::outside_names;
@@ -63,6 +64,10 @@ pub const PRESENT: &str = "present";
 /// with in place of its blob: this prefix and the sha256 of its leg's name and row
 /// ([`Digester::leg_narrow`]).
 pub const LEG_ROWS: &str = "leg-rows:";
+
+/// `PRODUCT_LINE`: what a part of a lane of [`runci_plan::PRODUCT_PARTED`] lists its product
+/// with: the path the plan lays it at, whose value is its unit's line ([`formal_units::unit_line`]).
+pub const PRODUCT_LINE: &str = "products/formal-units/units.json";
 const SCRIPT_SUFFIX: [&str; 4] = [".sh", ".bash", ".py", ".tcl"];
 
 /// What a machine reports about itself (see `machine_reader`).
@@ -1540,6 +1545,7 @@ fn planner_tables(tables: &Tables) -> runci_plan::LaneTables {
         tools: tables.tools.clone().unwrap_or(own.tools),
         modules: tables.modules.clone().unwrap_or(own.modules),
         resources: own.resources,
+        listed: own.listed,
     }
 }
 
@@ -2041,6 +2047,10 @@ pub struct Digester {
     places: lane_graph::PlaceCache,
     /// `UNKEYED`: why each program `program_record` gave no key has none, by (path, argv, cwd).
     pub unkeyed: HashMap<(String, Vec<String>, String), String>,
+    /// `formal_units.LAY`: how a commit's product is laid, bx's own unless a test gives another
+    pub product_lay: Rc<formal_units::Lay>,
+    /// `formal_units._AT`: the units of each product read, by its key (`product_key`)
+    products: HashMap<String, Rc<Result<Vec<formal_units::Unit>, formal_units::Refused>>>,
 }
 
 impl Digester {
@@ -2069,6 +2079,8 @@ impl Digester {
             places: HashMap::new(),
             unkeyed: HashMap::new(),
             spent: Spent::default(),
+            product_lay: Rc::new(formal_units::bx_product),
+            products: HashMap::new(),
         }
     }
 
@@ -2614,6 +2626,9 @@ impl Digester {
         if runci_plan::LEG_TABLE_PARTED.contains(&lane) {
             return self.leg_narrow(ctx, lane, part, whole);
         }
+        if runci_plan::product_of(lane).is_some() {
+            return self.unit_narrow(ctx, lane, part, whole);
+        }
         let (krate, feature) = self.crate_reach(ctx, lane, entry, part, whole)?;
         let by_member = runci_plan::CRATE_PARTED.contains(&lane);
         let kept = if by_member {
@@ -2739,6 +2754,74 @@ impl Digester {
                 .collect(),
             lock: got.lock.into_iter().collect(),
         })
+    }
+
+    /// `_units`: the units of the product lane `lane` is parted by, at `commit`, once a process for
+    /// each product ([`formal_units::product_key`]).
+    fn units(
+        &mut self,
+        lane: &str,
+        commit: &str,
+    ) -> Result<Rc<Vec<formal_units::Unit>>, formal_units::Refused> {
+        let action = runci_plan::product_of(lane).unwrap_or_default();
+        if action != formal_units::PRODUCT_ACTION {
+            return Err(formal_units::Refused {
+                message: format!("no reader here of the product of action {action}"),
+                unavailable: false,
+            });
+        }
+        let key = formal_units::product_key(&self.root, commit)?;
+        if !self.products.contains_key(&key) {
+            let read = formal_units::units_laid(&self.root, commit, self.product_lay.as_ref());
+            self.products.insert(key.clone(), Rc::new(read));
+        }
+        match self.products[&key].as_ref() {
+            Ok(units) => Ok(Rc::new(units.clone())),
+            Err(err) => Err(err.clone()),
+        }
+    }
+
+    /// `_unit_narrow`: the analysis of a part of a lane of [`runci_plan::PRODUCT_PARTED`], one
+    /// unit of its product, which the judge that made it says reads the files it lists. Of the
+    /// files of the models' directory it keeps those, and it lists the product by its unit's line
+    /// ([`PRODUCT_LINE`]); the rest of the key is the whole lane's. The trace checker's part reads
+    /// the lane whole. An error for a part that is no unit of the product.
+    fn unit_narrow(
+        &mut self,
+        ctx: &Ctx,
+        lane: &str,
+        part: &str,
+        whole: &Analysis,
+    ) -> Result<Analysis, Error> {
+        if part == formal_units::API_TRACE_PART {
+            return Ok(whole.clone());
+        }
+        let commit = commit_of(&ctx.base.tree).to_string();
+        let units = self.units(lane, &commit).map_err(|err| {
+            digest_error(format!(
+                "lane {lane} at {}: its units: {}",
+                short(&commit),
+                err.message
+            ))
+        })?;
+        let Some(unit) = units.iter().find(|u| u.part == part) else {
+            return Err(digest_error(format!(
+                "lane {lane} at {}: part {part} is no unit of its product ({})",
+                short(&commit),
+                formal_units::PRODUCT_ACTION
+            )));
+        };
+        let inputs: BTreeSet<&str> = unit.inputs.iter().map(|(p, _)| p.as_str()).collect();
+        let mut narrowed = whole.clone();
+        narrowed
+            .files
+            .retain(|p| !p.starts_with(formal_units::FORMAL_ROOT) || inputs.contains(p.as_str()));
+        narrowed
+            .scripts
+            .insert(PRODUCT_LINE.to_string(), formal_units::unit_line(unit));
+        let files = &narrowed.files;
+        narrowed.views.retain(|p, _| files.contains(p));
+        Ok(narrowed)
     }
 
     /// `_leg_narrow`: the analysis of a part of a lane of [`runci_plan::LEG_TABLE_PARTED`], one leg
@@ -4508,6 +4591,33 @@ impl Digester {
             .collect();
         if !judged {
             planned.parted = own_parting(&b.text, &planned.parted);
+        }
+        // A lane parted by a product is listed from it. It is planned whole where no product can
+        // be had (a hosted runner has no bx), and at a tree only compared whose product cannot be
+        // made, which was planned whole by its own script then.
+        let commit = commit_of(&b.tree).to_string();
+        let products: Vec<String> = planned
+            .parted
+            .keys()
+            .filter(|lane| runci_plan::product_of(lane).is_some())
+            .cloned()
+            .collect();
+        for lane in products {
+            match self.units(&lane, &commit) {
+                Ok(units) => {
+                    planned.listed.insert(lane, formal_units::parts_of(&units));
+                }
+                Err(err) if judged && !err.unavailable => {
+                    return Err(digest_error(format!(
+                        "the planner refuses the tree of {rev}: lane {lane} at {}: its units: {}",
+                        short(&commit),
+                        err.message
+                    )));
+                }
+                Err(_) => {
+                    planned.parted.shift_remove(&lane);
+                }
+            }
         }
         let since = Instant::now();
         let units = self.plan(rev, &b, planned)?;

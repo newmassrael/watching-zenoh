@@ -1,0 +1,527 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+//! The units of Layer FM as a planner reads them (`scripts/lib/formal_units.py`, its reader's
+//! half): each run the judge of the pinned SCE makes of a model, a part of the lane of its own,
+//! read from the product of bx.toml's action `formal-units` (bx docs/rfc/0105), which bx makes
+//! once for what it is made of and keeps. Which files a unit reads is the judge's to say; nothing
+//! here computes it.
+
+use crate::runci_plan::UNIT_NAME_MAX;
+use serde_json::Value;
+use sha2::{Digest as _, Sha256};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// `PLAN_SCHEMA`: the schema word of a line of the judge's plan.
+pub const PLAN_SCHEMA: &str = "sce-formal-plan/1";
+/// `PRODUCT_SCHEMA`: the schema word of the product.
+pub const PRODUCT_SCHEMA: &str = "wz-formal-units/1";
+/// `PRODUCT_ACTION`: the product action of bx.toml that makes the units.
+pub const PRODUCT_ACTION: &str = "formal-units";
+/// `PRODUCT_DIR` and `PRODUCT_FILE`: where the action lays the units.
+pub const PRODUCT_DIR: &str = "products/formal-units";
+pub const PRODUCT_FILE: &str = "units.json";
+/// `FORMAL_ROOT`: the directory of the models.
+pub const FORMAL_ROOT: &str = "docs/formal/";
+/// `API_TRACE_PART`: the part of the lane's trace checker.
+pub const API_TRACE_PART: &str = "api-trace";
+/// `UNIT_LINE`: what `unit_line` prefixes the hash of a unit's entry with.
+pub const UNIT_LINE: &str = "formal-unit:";
+/// `PRODUCT_INPUTS`: what the product is a function of, as git lists it (`product_key`).
+pub const PRODUCT_INPUTS: [&str; 3] = ["docs/formal", "vendor/sce", "scripts/lib/formal_units.py"];
+const LANE: &str = "FM";
+const SUFFIX_HEX: usize = 10;
+
+/// One unit of the product: its part, its manifest, the judge's name of it, its kind and weight,
+/// its key, and each file the judge reads for it with the sha256 of its content.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unit {
+    pub part: String,
+    pub manifest: String,
+    pub unit: String,
+    pub kind: String,
+    pub weight: u64,
+    pub key: String,
+    pub inputs: Vec<(String, String)>,
+}
+
+/// `Refused` (and `Unavailable`, `unavailable` set): a product this reader does not take, or
+/// none to be had where no bx is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused {
+    pub message: String,
+    pub unavailable: bool,
+}
+
+fn refused(message: String) -> Refused {
+    Refused {
+        message,
+        unavailable: false,
+    }
+}
+
+fn sha(data: &[u8]) -> String {
+    Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn part_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')
+}
+
+/// `part_name`: the part a unit of `manifest` named `unit` (`<module>/<unit>`) is planned by:
+/// `<manifest>.<module>.<unit>` when it is of the characters a unit name holds and fits, else
+/// those characters alone, cut to fit, and `-` and ten hexadecimal digits of the sha256 of the
+/// name in full.
+pub fn part_name(manifest: &str, unit: &str) -> Result<String, Refused> {
+    let Some(where_) = manifest
+        .strip_prefix(FORMAL_ROOT)
+        .and_then(|m| m.strip_suffix("models.json"))
+    else {
+        return Err(refused(format!(
+            "{manifest} is no manifest of {FORMAL_ROOT}"
+        )));
+    };
+    let (module, rest) = unit.split_once('/').unwrap_or((unit, ""));
+    if module.is_empty() || rest.is_empty() {
+        return Err(refused(format!(
+            "{manifest}: unit {unit:?} is no <module>/<unit>"
+        )));
+    }
+    let where_ = where_.trim_matches('/');
+    let named = if where_.is_empty() {
+        "root".to_string()
+    } else {
+        where_.replace('/', ".")
+    };
+    let raw = format!("{named}.{module}.{rest}");
+    let budget = UNIT_NAME_MAX - LANE.len() - 1;
+    let first_alnum = |s: &str| s.chars().next().is_some_and(|c| c.is_ascii_alphanumeric());
+    if raw.chars().all(part_char) && first_alnum(&raw) && raw.len() <= budget {
+        return Ok(raw);
+    }
+    let suffix = format!("-{}", &sha(raw.as_bytes())[..SUFFIX_HEX]);
+    let mut clean = String::new();
+    let mut in_run = false;
+    for c in raw.chars() {
+        if part_char(c) {
+            clean.push(c);
+            in_run = false;
+        } else if !in_run {
+            clean.push('-');
+            in_run = true;
+        }
+    }
+    if !first_alnum(&clean) {
+        clean.insert(0, 'u');
+    }
+    clean.truncate(budget - suffix.len());
+    Ok(clean + &suffix)
+}
+
+/// Whether `path` is a path of the repository as `posixpath.normpath` leaves it: relative, and
+/// no segment empty, `.` or `..`.
+fn repository_path(path: &str) -> bool {
+    !path.contains('\\')
+        && path
+            .split('/')
+            .all(|s| !s.is_empty() && s != "." && s != "..")
+}
+
+fn is_sha256(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// One entry of the product as a [`Unit`].
+fn read_entry(entry: &Value) -> Result<Unit, Refused> {
+    let Some(manifest) = entry.get("manifest").and_then(Value::as_str) else {
+        return Err(refused(format!(
+            "a unit of the product names no manifest: {entry}"
+        )));
+    };
+    let text = |k: &str| entry.get(k).and_then(Value::as_str);
+    let (Some(unit), Some(kind)) = (text("unit"), text("kind").filter(|k| !k.is_empty())) else {
+        return Err(refused(format!(
+            "{manifest}: a plan line names no unit and kind: {entry}"
+        )));
+    };
+    let Some(weight) = entry
+        .get("weight")
+        .and_then(Value::as_u64)
+        .filter(|w| *w >= 1)
+    else {
+        return Err(refused(format!(
+            "{manifest}: unit {unit}: weight is no count from 1"
+        )));
+    };
+    let Some(key) = text("key").filter(|k| !k.is_empty()) else {
+        return Err(refused(format!("{manifest}: unit {unit}: no key")));
+    };
+    let given = entry
+        .get("inputs")
+        .and_then(Value::as_array)
+        .filter(|i| !i.is_empty());
+    let Some(given) = given else {
+        return Err(refused(format!(
+            "{manifest}: unit {unit}: no inputs, though the judge reads its modules"
+        )));
+    };
+    let mut inputs: Vec<(String, String)> = Vec::with_capacity(given.len());
+    for input in given {
+        let fields = input.as_object().filter(|o| o.len() == 2);
+        let path = fields.and_then(|o| o.get("path")).and_then(Value::as_str);
+        let digest = fields.and_then(|o| o.get("sha256")).and_then(Value::as_str);
+        let (Some(path), Some(digest)) = (path, digest) else {
+            return Err(refused(format!(
+                "{manifest}: unit {unit}: input {input} is no {{path, sha256}}"
+            )));
+        };
+        if !is_sha256(digest) {
+            return Err(refused(format!(
+                "{manifest}: unit {unit}: input {path:?} has no sha256"
+            )));
+        }
+        let sorted = inputs.last().is_none_or(|(last, _)| last.as_str() < path);
+        if !repository_path(path) || !sorted {
+            return Err(refused(format!(
+                "{manifest}: unit {unit}: the product's inputs are no sorted paths of the repository"
+            )));
+        }
+        inputs.push((path.to_string(), digest.to_string()));
+    }
+    let part = part_name(manifest, unit)?;
+    if entry.get("part").and_then(Value::as_str) != Some(part.as_str()) {
+        return Err(refused(format!(
+            "{manifest}: unit {unit} is part {}, not {part:?}",
+            entry.get("part").unwrap_or(&Value::Null)
+        )));
+    }
+    Ok(Unit {
+        part,
+        manifest: manifest.to_string(),
+        unit: unit.to_string(),
+        kind: kind.to_string(),
+        weight,
+        key: key.to_string(),
+        inputs,
+    })
+}
+
+/// `read_product`: the units of a product, in its order; refused for one of another schema or
+/// shape, a part that is not its unit's name, or two units of one part, in any case.
+pub fn read_product(text: &str) -> Result<Vec<Unit>, Refused> {
+    let doc: Value = serde_json::from_str(text)
+        .map_err(|err| refused(format!("the product is no JSON: {err}")))?;
+    let units = doc
+        .get("units")
+        .and_then(Value::as_array)
+        .filter(|_| doc.get("schema").and_then(Value::as_str) == Some(PRODUCT_SCHEMA));
+    let Some(units) = units else {
+        return Err(refused(format!(
+            "the product is no {PRODUCT_SCHEMA} document"
+        )));
+    };
+    let mut out: Vec<Unit> = Vec::with_capacity(units.len());
+    for entry in units {
+        let unit = read_entry(entry)?;
+        let lower = unit.part.to_ascii_lowercase();
+        if lower == API_TRACE_PART {
+            return Err(refused(format!(
+                "{}: unit {} takes the part {API_TRACE_PART}, the trace checker's",
+                unit.manifest, unit.unit
+            )));
+        }
+        if let Some(other) = out.iter().find(|u| u.part.to_ascii_lowercase() == lower) {
+            return Err(refused(format!(
+                "units {}:{} and {}:{} are both part {}",
+                other.manifest, other.unit, unit.manifest, unit.unit, unit.part
+            )));
+        }
+        out.push(unit);
+    }
+    Ok(out)
+}
+
+/// `unit_line`: what a unit's part lists the product with: its entry, hashed field by field.
+pub fn unit_line(unit: &Unit) -> String {
+    let mut fields = vec![
+        unit.part.clone(),
+        unit.manifest.clone(),
+        unit.unit.clone(),
+        unit.kind.clone(),
+        unit.weight.to_string(),
+        unit.key.clone(),
+    ];
+    fields.extend(unit.inputs.iter().map(|(p, h)| format!("{p}\0{h}")));
+    format!("{UNIT_LINE}{}", sha(fields.join("\0").as_bytes()))
+}
+
+/// `parts_of`: the parts of the lane, the trace checker's and then each unit's.
+pub fn parts_of(units: &[Unit]) -> Vec<String> {
+    std::iter::once(API_TRACE_PART.to_string())
+        .chain(units.iter().map(|u| u.part.clone()))
+        .collect()
+}
+
+/// `product_key`: what names the product of `commit`: the objects of [`PRODUCT_INPUTS`] there.
+pub fn product_key(root: &Path, commit: &str) -> Result<String, Refused> {
+    let mut args = vec!["ls-tree", "--full-tree", commit, "--"];
+    args.extend(PRODUCT_INPUTS);
+    wz_corpus::git::git(root, &args)
+        .map(|out| String::from_utf8_lossy(&out).into_owned())
+        .map_err(|err| {
+            refused(format!(
+                "git cannot list {}: {err}",
+                crate::digest::short(commit)
+            ))
+        })
+}
+
+/// How a commit's product is laid into a directory: [`bx_product`], or a test's.
+pub type Lay = dyn Fn(&Path, &str, &Path) -> Result<PathBuf, Refused>;
+
+/// `bx_product`: the product of `commit` laid into `into` by bx (`bx --product`); unavailable
+/// where no bx is on PATH.
+pub fn bx_product(root: &Path, commit: &str, into: &Path) -> Result<PathBuf, Refused> {
+    let on_path = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).any(|d| d.join("bx").is_file()))
+        .unwrap_or(false);
+    if !on_path {
+        return Err(Refused {
+            message: format!(
+                "no bx on PATH here to have the product of {} made or read",
+                crate::digest::short(commit)
+            ),
+            unavailable: true,
+        });
+    }
+    let into_text = into.to_string_lossy();
+    let argv = [
+        "bx",
+        "--product",
+        PRODUCT_ACTION,
+        "--at",
+        commit,
+        "--into",
+        &into_text,
+    ];
+    let done = Command::new(argv[0])
+        .args(&argv[1..])
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| refused(format!("`{}` failed: {err}", argv.join(" "))))?;
+    if !done.status.success() {
+        let said = if done.stderr.is_empty() {
+            &done.stdout
+        } else {
+            &done.stderr
+        };
+        return Err(refused(format!(
+            "`{}` failed (exit {}): {}",
+            argv.join(" "),
+            done.status
+                .code()
+                .map_or("-1".to_string(), |c| c.to_string()),
+            String::from_utf8_lossy(said).trim()
+        )));
+    }
+    Ok(into.join(PRODUCT_DIR).join(PRODUCT_FILE))
+}
+
+/// `units_at` without its memory: the units of `commit`, from the product `lay` lays.
+pub fn units_laid(root: &Path, commit: &str, lay: &Lay) -> Result<Vec<Unit>, Refused> {
+    let tmp = wz_corpus::scratch::TempDir::new("wz-formal-units-")
+        .map_err(|err| refused(format!("OSError: {err}")))?;
+    let laid = lay(root, commit, &tmp.path)?;
+    let text = std::fs::read_to_string(&laid).map_err(|err| {
+        refused(format!(
+            "the product of {} is not where it is laid ({}): {err}",
+            crate::digest::short(commit),
+            laid.display()
+        ))
+    })?;
+    read_product(&text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn h(c: char) -> String {
+        std::iter::repeat_n(c, 64).collect()
+    }
+
+    fn entry(unit: &str, inputs: &[(&str, &str)]) -> Value {
+        let manifest = "docs/formal/conn-events/models.json";
+        serde_json::json!({
+            "part": part_name(manifest, unit).unwrap(), "manifest": manifest, "unit": unit,
+            "kind": "run", "weight": 3, "key": "k",
+            "inputs": inputs.iter().map(|(p, s)| serde_json::json!({"path": p, "sha256": s})).collect::<Vec<_>>(),
+        })
+    }
+
+    fn product(entries: Vec<Value>) -> String {
+        serde_json::json!({"schema": PRODUCT_SCHEMA, "units": entries}).to_string()
+    }
+
+    /// Red if a plain name is changed, a name of another character or past the length is kept or
+    /// refused, or the shortened name loses the digest of the whole: the Python's names.
+    #[test]
+    fn formal_units_name_a_part_as_the_python_does() {
+        let conn = "docs/formal/conn-events/models.json";
+        assert_eq!(
+            part_name(conn, "ConnEvents/ConnEvents.cfg").unwrap(),
+            "conn-events.ConnEvents.ConnEvents.cfg"
+        );
+        assert_eq!(
+            part_name("docs/formal/models.json", "WzApi/WzApi_samples.cfg").unwrap(),
+            "root.WzApi.WzApi_samples.cfg"
+        );
+        let raw = "conn-events.ConnEvents.inductive:Typed one";
+        assert_eq!(
+            part_name(conn, "ConnEvents/inductive:Typed one").unwrap(),
+            format!(
+                "conn-events.ConnEvents.inductive-Typed-one-{}",
+                &sha(raw.as_bytes())[..10]
+            )
+        );
+        let long = part_name(conn, &format!("M/{}", "x".repeat(200))).unwrap();
+        assert_eq!(LANE.len() + 1 + long.len(), UNIT_NAME_MAX);
+        assert!(long.starts_with("conn-events.M.xxx") && long.as_bytes()[long.len() - 11] == b'-');
+        assert!(part_name(conn, "M").is_err());
+        assert!(part_name("x/models.json", "M/u").is_err());
+    }
+
+    /// Red if a unit's fields, its sorted inputs or its line are read otherwise than the Python
+    /// writes and hashes them, or a product of another shape is read.
+    #[test]
+    fn formal_units_read_a_product_as_the_python_writes_it() {
+        let a = h('a');
+        let b = h('b');
+        let one = entry(
+            "ConnEvents/ConnEvents.cfg",
+            &[
+                ("docs/formal/WzApi.tla", &b),
+                ("docs/formal/conn-events/ConnEvents.tla", &a),
+            ],
+        );
+        let units = read_product(&product(vec![one.clone()])).unwrap();
+        assert_eq!(units[0].part, "conn-events.ConnEvents.ConnEvents.cfg");
+        assert_eq!(units[0].weight, 3);
+        let fields = [
+            "conn-events.ConnEvents.ConnEvents.cfg".to_string(),
+            "docs/formal/conn-events/models.json".to_string(),
+            "ConnEvents/ConnEvents.cfg".to_string(),
+            "run".to_string(),
+            "3".to_string(),
+            "k".to_string(),
+            format!("docs/formal/WzApi.tla\0{b}"),
+            format!("docs/formal/conn-events/ConnEvents.tla\0{a}"),
+        ];
+        assert_eq!(
+            unit_line(&units[0]),
+            format!("{UNIT_LINE}{}", sha(fields.join("\0").as_bytes()))
+        );
+        assert_eq!(
+            parts_of(&units),
+            vec!["api-trace", "conn-events.ConnEvents.ConnEvents.cfg"]
+        );
+        let mut moved = units[0].clone();
+        moved.key = "other".into();
+        assert_ne!(unit_line(&moved), unit_line(&units[0]));
+        let with = |k: &str, v: Value| {
+            let mut e = one.clone();
+            e[k] = v;
+            product(vec![e])
+        };
+        for (broken, says) in [
+            (with("weight", serde_json::json!(0)), "no count from 1"),
+            (with("weight", serde_json::json!(true)), "no count from 1"),
+            (with("weight", serde_json::json!(1.0)), "no count from 1"),
+            (with("key", serde_json::json!("")), "no key"),
+            (with("inputs", serde_json::json!([])), "no inputs"),
+            (
+                with("part", serde_json::json!("conn-events.other")),
+                "is part",
+            ),
+            (
+                with(
+                    "inputs",
+                    serde_json::json!([{"path": "docs/formal/a.tla", "sha256": "x"}]),
+                ),
+                "has no sha256",
+            ),
+            (
+                with(
+                    "inputs",
+                    serde_json::json!([{"path": "docs/formal/a.tla", "sha256": a, "at": 1}]),
+                ),
+                "is no {path, sha256}",
+            ),
+            (
+                with(
+                    "inputs",
+                    serde_json::json!([{"path": "docs/formal/../x.tla", "sha256": a}]),
+                ),
+                "no sorted paths",
+            ),
+            (
+                with(
+                    "inputs",
+                    serde_json::json!([{"path": "/etc/x", "sha256": a}]),
+                ),
+                "no sorted paths",
+            ),
+            (
+                with(
+                    "inputs",
+                    serde_json::json!([{"path": "docs/formal/b.tla", "sha256": a}, {"path": "docs/formal/a.tla", "sha256": a}]),
+                ),
+                "no sorted paths",
+            ),
+            (product(vec![one.clone(), one.clone()]), "are both part"),
+            (
+                product(vec![
+                    one.clone(),
+                    entry("connEvents/ConnEvents.cfg", &[("docs/formal/a.tla", &a)]),
+                ]),
+                "are both part",
+            ),
+            ("{".to_string(), "no JSON"),
+            (
+                serde_json::json!({"schema": "wz-formal-units/0", "units": []}).to_string(),
+                "no wz-formal-units/1",
+            ),
+        ] {
+            let got = read_product(&broken).expect_err(&broken);
+            assert!(got.message.contains(says), "{broken}: {got:?}");
+        }
+    }
+
+    /// Red if a product that is not where it is laid is read as none, or a lay's refusal is lost.
+    #[test]
+    fn formal_units_read_what_is_laid() {
+        let a = h('a');
+        let text = product(vec![entry(
+            "ConnEvents/ConnEvents.cfg",
+            &[("docs/formal/conn-events/ConnEvents.tla", &a)],
+        )]);
+        let lay = move |_: &Path, _: &str, into: &Path| -> Result<PathBuf, Refused> {
+            let dir = into.join(PRODUCT_DIR);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(PRODUCT_FILE), &text).unwrap();
+            Ok(dir.join(PRODUCT_FILE))
+        };
+        let units = units_laid(Path::new("."), &"c".repeat(40), &lay).unwrap();
+        assert_eq!(units.len(), 1);
+        let none =
+            |_: &Path, _: &str, into: &Path| -> Result<PathBuf, Refused> { Ok(into.join("none")) };
+        let got = units_laid(Path::new("."), &"c".repeat(40), &none).unwrap_err();
+        assert!(got.message.contains("is not where it is laid"), "{got:?}");
+    }
+}

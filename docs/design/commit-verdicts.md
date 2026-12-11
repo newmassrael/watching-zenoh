@@ -104,7 +104,7 @@ The store is the one hosted-verdict-flow 2.7 made, extended, not a second one:
 
 ## 3. Cadences: push, change, nightly
 
-A lane's `cadence` (`scripts/lib/lanes.toml`, schema `wz-lanes/6`) says which hosted run judges it
+A lane's `cadence` (`scripts/lib/lanes.toml`, schema `wz-lanes/7`) says which hosted run judges it
 at a commit of main:
 
 | cadence | judged by | when |

@@ -378,12 +378,7 @@ pub const PARTED_LANES: &[(&str, &str, &[&str])] = &[
     (
         "FM",
         "WZ_FM_PART",
-        &[
-            "python3",
-            "scripts/lib/runci_plan.py",
-            "--shard-parts",
-            "FM",
-        ],
+        &["python3", "scripts/lib/formal_units.py", "parts"],
     ),
     (
         "C1bnl",
@@ -404,7 +399,7 @@ pub const LEG_PARTED: &[&str] = &["C0", "C1ay", "C1mc"];
 /// `INPUT_PARTED`: the parted lanes whose part (`<crate>.<feature>`, or `<crate>` for a lane of
 /// [`CRATE_PARTED`]) reads less of the tree than the lane run whole
 /// ([`crate::digest::Digester::analyse`]).
-pub const INPUT_PARTED: &[&str] = &["C1bzr", "C1bz", "C1ef", "C1bnl"];
+pub const INPUT_PARTED: &[&str] = &["C1bzr", "C1bz", "C1ef", "C1bnl", "FM"];
 
 /// `FEATURE_PART_SEP`: what parts a crate from its feature in a part of [`INPUT_PARTED`]: a unit
 /// carries it ([`is_unit_name`]), a crate's name never holds it and a feature's name holds it only
@@ -433,6 +428,19 @@ pub const CRATE_PARTED: &[&str] = &["C1bz", "C1ef"];
 /// they run ([`crate::row_table::leg_part`]): its key reads the leg's package closure and the
 /// leg's rows alone, so a change runs the legs whose inputs it moved.
 pub const LEG_TABLE_PARTED: &[&str] = &["C1bnl"];
+
+/// `PRODUCT_PARTED`: the lanes of [`INPUT_PARTED`] whose parts are the units of a product of
+/// bx.toml (bx docs/rfc/0105), by the action that makes it: the planner lists them from the product
+/// ([`crate::formal_units`]), and a part's key reads what the product says its unit reads.
+pub const PRODUCT_PARTED: &[(&str, &str)] = &[("FM", "formal-units")];
+
+/// The action whose product parts `lane`, if it is a lane of [`PRODUCT_PARTED`].
+pub fn product_of(lane: &str) -> Option<&'static str> {
+    PRODUCT_PARTED
+        .iter()
+        .find(|(l, _)| *l == lane)
+        .map(|(_, action)| *action)
+}
 
 /// One `_runci_leg` statement: its first and last line, its name and its `--after` legs.
 type LegStatement = (usize, usize, String, Vec<String>);
@@ -1140,6 +1148,9 @@ pub struct LaneTables {
     /// `resources_by_lane`: the (parallelism, mem_gb) the tree's declaration gives each lane's
     /// units; none in the planner's own tables, which hold no declaration.
     pub resources: IndexMap<String, (i64, i64)>,
+    /// `parts`: the parts a caller already read for a lane of `parted`, whose lister is then not
+    /// run (a lane of [`PRODUCT_PARTED`], listed from its product).
+    pub listed: IndexMap<String, Vec<String>>,
 }
 
 impl LaneTables {
@@ -1152,6 +1163,7 @@ impl LaneTables {
             modules: table(LANE_MODULES),
             parted: parted_lanes(),
             resources: IndexMap::new(),
+            listed: IndexMap::new(),
         }
     }
 }
@@ -1174,6 +1186,7 @@ pub fn plan(
         modules: modules_by_lane,
         parted,
         resources,
+        listed,
     } = tables;
     let ids = lanes(text).map_err(Refused)?;
     let unwired: Vec<&String> = ids.iter().filter(|i| !hosted.contains_key(*i)).collect();
@@ -1216,7 +1229,11 @@ pub fn plan(
     let mut unnamed: Vec<String> = vec![];
     for i in &ids {
         if let Some((_, argv)) = parted.get(i) {
-            for part in read_parts(i, argv, cwd, build_checkout)? {
+            let parts = match listed.get(i) {
+                Some(parts) => parts.clone(),
+                None => read_parts(i, argv, cwd, build_checkout)?,
+            };
+            for part in parts {
                 let name = format!("{i}:{part}");
                 if !is_unit_name(&name) {
                     unnamed.push(name);
@@ -1379,6 +1396,37 @@ mod tests {
         );
     }
 
+    /// Red if a lane whose parts a caller read (one parted by a product) has its lister run, or
+    /// is planned by other parts than those; or if Layer FM is not parted by its product.
+    #[test]
+    fn runci_plan_a_lane_listed_by_its_caller_runs_no_lister() {
+        let text =
+            "layer_a() {\n    local part=\"${WZ_A_PART:-}\"\n}\nrun_layer A layer_a || overall=1\n";
+        let hosted: IndexMap<String, Hosted> =
+            IndexMap::from([("A".to_string(), Hosted::default())]);
+        let tables = LaneTables {
+            parted: IndexMap::from([(
+                "A".to_string(),
+                ("WZ_A_PART".to_string(), vec!["false".to_string()]),
+            )]),
+            listed: IndexMap::from([(
+                "A".to_string(),
+                vec!["api-trace".to_string(), "root.M.m.cfg".to_string()],
+            )]),
+            ..LaneTables::default()
+        };
+        let units = plan(text, &hosted, &tables, Path::new("."), None, &[]).expect("the plan");
+        let names: Vec<&str> = units
+            .iter()
+            .map(|u| u.get("name").and_then(J::as_str).unwrap_or(""))
+            .collect();
+        assert_eq!(names, vec!["A:api-trace", "A:root.M.m.cfg"]);
+        assert_eq!(super::product_of("FM"), Some("formal-units"));
+        assert_eq!(super::product_of("C1bnl"), None);
+        assert!(super::INPUT_PARTED.contains(&"FM"));
+        assert!(!super::CRATE_PARTED.contains(&"FM") && !super::LEG_TABLE_PARTED.contains(&"FM"));
+    }
+
     #[test]
     fn runci_plan_tables_match_the_python_modules() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/lib");
@@ -1420,6 +1468,7 @@ mod tests {
             "INPUT_PARTED": super::INPUT_PARTED,
             "CRATE_PARTED": super::CRATE_PARTED,
             "LEG_TABLE_PARTED": super::LEG_TABLE_PARTED,
+            "PRODUCT_PARTED": super::PRODUCT_PARTED.iter().copied().collect::<BTreeMap<_, _>>(),
             "asks": asked,
         });
         // Red if a table of the planner is not this port's, or the planner has a table, or a unit

@@ -211,6 +211,14 @@ budget line in both directions. Its key holds the member's closure and every sou
 doc link a change writes is judged on the landing that writes it; the night documents every
 member at once and judges the budget lines no member reads.
 
+Layer FM is parted by what the judge of its models reads (`PRODUCT_PARTED`): a part is one
+run the pinned SCE makes of a model (`formal_units.py`), or the trace checker. Which units there
+are and which files each reads is the judge's to say, and it says it once for each SCE commit and
+tree of `docs/formal`, in the product of the action `formal-units` of bx.toml, which the plan
+lays and the lister reads (`formal_units.py parts`). A part's key holds the files its unit reads
+and the unit's own line of the product, so a change to one model runs that model's units again,
+and a receipt of a unit no change moved is taken at any commit.
+
 ## A lane a schedule runs
 
 A lane is wired when a step of a hosted workflow runs it, and the hosted workflows are
@@ -482,7 +490,7 @@ PARTED_LANES: dict[str, tuple[str, list[str]]] = {
     "C1bzr": ("WZ_C1BZR_PART", ["python3", "scripts/lib/reduced_docs_gate.py", "parts"]),
     "C1bz": ("WZ_C1BZ_PART", ["python3", "scripts/lib/reduced_docs_gate.py", "parts", "--members"]),
     "C1ef": ("WZ_C1EF_PART", ["python3", "scripts/lib/each_feature.py", "parts"]),
-    "FM": ("WZ_FM_PART", ["python3", "scripts/lib/runci_plan.py", "--shard-parts", "FM"]),
+    "FM": ("WZ_FM_PART", ["python3", "scripts/lib/formal_units.py", "parts"]),
     "C1bnl": ("WZ_C1BNL_PART", ["python3", "scripts/lib/nondefault_legs.py", "parts",
                                 "--table", "scripts/lib/nondefault_test_legs.toml"]),
 }
@@ -509,8 +517,9 @@ LEG_PARTED = ("C0", "C1ay", "C1mc")
 #: The parted lanes whose part reads less of the tree than the lane run whole: a part of one is a
 #: crate and a feature (`<crate>.<feature>`), and its digest reads the crate's closure and, of the
 #: crate's own sources, those `doc_part_sources.py` selects for the feature (`lane_digest._narrow`).
-INPUT_PARTED = ("C1bzr", "C1bz", "C1ef", "C1bnl")
-#: What parts a crate from its feature in a part of `INPUT_PARTED`: a unit carries it (`UNIT_NAME`),
+INPUT_PARTED = ("C1bzr", "C1bz", "C1ef", "C1bnl", "FM")
+#: What parts a crate from its feature in a part of `INPUT_PARTED` of neither `LEG_TABLE_PARTED` nor
+#: `PRODUCT_PARTED`: a unit carries it (`UNIT_NAME`),
 #: a crate's name never holds it and a feature's name holds it only after the crate's.
 FEATURE_PART_SEP = "."
 #: The lanes of `INPUT_PARTED` whose part is a member alone (`<crate>`): it documents the crate in
@@ -520,6 +529,10 @@ CRATE_PARTED = ("C1bz", "C1ef")
 #: (`row_table.leg_part`): its key reads the leg's package closure and the leg's rows alone, so a
 #: change runs the legs whose inputs it moved (docs/design/test-fixtures.md, "A form leg is a unit").
 LEG_TABLE_PARTED = ("C1bnl",)
+#: The lanes of `INPUT_PARTED` whose parts are the units of a product of bx.toml (bx docs/rfc/0105),
+#: by the action that makes it: the plan lays the product (`plan_uses`) and the lister reads it, and
+#: a part's key reads what the product says its unit reads (`lane_digest._unit_narrow`).
+PRODUCT_PARTED: dict[str, str] = {"FM": "formal-units"}
 #: What a leg-parted lane's function reads its part's legs from, after its part key.
 PART_LEGS_SUFFIX = "_LEGS"
 #: The suffix of a lane's part key that names the key of its narrowing (`tests_key`).
@@ -991,34 +1004,6 @@ def lane_resources(decl: str) -> dict[str, tuple[int, int]]:
     entry does not read declares none."""
     entries, _ = lane_decl.parse(decl)
     return {e.id: e.resources for e in entries if e.resources is not None}
-
-
-#: The flag of this module that lists a sharded lane's parts (`PARTED_LANES`).
-SHARD_PARTS_FLAG = "--shard-parts"
-
-
-def shard_parts(decl: str, lane: str) -> list[str]:
-    """The parts of `lane`, cut into the shards its entry of the declaration text `decl` declares
-    (`lane_decl`, `shards`): `shard-K-of-N` for K from 0. ValueError for a lane whose entry does
-    not read or declares no shards."""
-    entries, _ = lane_decl.parse(decl)
-    entry = next((e for e in entries if e.id == lane), None)
-    if entry is None:
-        raise ValueError(f"lane {lane} has no entry of {lane_decl.DECL_PATH} that reads")
-    if entry.shards is None:
-        raise ValueError(f"lane {lane} declares no shards in {lane_decl.DECL_PATH}")
-    return [f"shard-{k}-of-{entry.shards}" for k in range(entry.shards)]
-
-
-def shard_findings(entries: list, parted: dict[str, tuple[str, list[str]]]) -> list[str]:
-    """Each lane whose declared shards no unit would carry: one that declares `shards` and is not
-    listed by `SHARD_PARTS_FLAG` in `parted`, and one so listed that declares none."""
-    sharded = {e.id for e in entries if e.shards is not None}
-    listed = {lane for lane, (_, argv) in parted.items() if argv[-2:] == [SHARD_PARTS_FLAG, lane]}
-    return ([f"SHARDS lane {lane} declares shards in {lane_decl.DECL_PATH} and no lister in PARTED_LANES "
-             f"lists them ({SHARD_PARTS_FLAG} {lane})" for lane in sorted(sharded - listed)]
-            + [f"SHARDS lane {lane} is listed by {SHARD_PARTS_FLAG} and declares no shards in "
-               f"{lane_decl.DECL_PATH}" for lane in sorted(listed - sharded)])
 
 
 def plan(
@@ -1662,18 +1647,18 @@ def selftest() -> int:
     assert "scripts/lib/runci_plan.py --check --tree ':'" in hooks[".githooks/pre-commit"]
     assert "scripts/lib/runci_plan.py --check --tree \"" in hooks[".githooks/pre-push"]
     cases += 1
-    cases += _selftest_resources_and_shards(table, hosted)
+    cases += _selftest_resources_and_product(table, hosted)
     print(f"runci_plan selftest: {cases} cases pass")
     return 0
 
 
-def _selftest_resources_and_shards(table: str, hosted: dict[str, Hosted]) -> int:
-    """The declared resources and shards of a lane, as the plan and `--check` read them; the
-    number of cases. `table` is a dispatch table of lanes A and C1, `hosted` their jobs."""
+def _selftest_resources_and_product(table: str, hosted: dict[str, Hosted]) -> int:
+    """The declared resources of a lane and the lane parted by a product, as the plan and `--check`
+    read them; the number of cases. `table` is a dispatch table of lanes A and C1, `hosted` their
+    jobs."""
     cases = 0
-    decl = ('schema = "wz-lanes/6"\n\n'
-            '[[lane]]\nid = "A"\nfn = "layer_a_x"\nclass = "D"\nresources = { parallelism = 8, mem_gb = 4 }\n'
-            'shards = 3\n\n'
+    decl = ('schema = "wz-lanes/7"\n\n'
+            '[[lane]]\nid = "A"\nfn = "layer_a_x"\nclass = "D"\nresources = { parallelism = 8, mem_gb = 4 }\n\n'
             '[[lane]]\nid = "C1"\nfn = "layer_c1_y"\nclass = "D"\n')
     # Red if the declared resources are dropped, or a lane that declares none is given any.
     assert lane_resources(decl) == {"A": (8, 4)}, lane_resources(decl)
@@ -1681,43 +1666,39 @@ def _selftest_resources_and_shards(table: str, hosted: dict[str, Hosted]) -> int
     cases += 1
     # Red if the plan line loses either, writes them under other names than bx reads
     # (`parallelism`, `mem_gb`), or writes them for a lane that declares none.
-    sized = unit("A", Asks(needs=["gh"]), "shard-1-of-3", (8, 4))
-    assert sized == {"name": "A:shard-1-of-3",
-                     "argv": ["python3", "scripts/lib/runci_plan.py", "--layer", "A", "--part", "shard-1-of-3"],
+    sized = unit("A", Asks(needs=["gh"]), "root.M.m-cfg", (8, 4))
+    assert sized == {"name": "A:root.M.m-cfg",
+                     "argv": ["python3", "scripts/lib/runci_plan.py", "--layer", "A", "--part", "root.M.m-cfg"],
                      "exclusive": [EXCLUSIVE], "needs": ["gh"], "parallelism": 8, "mem_gb": 4}, sized
     assert "parallelism" not in unit("A", Asks()) and "mem_gb" not in unit("A", Asks()), unit("A", Asks())
     cases += 1
-    parted_a = {"A": ("WZ_A_PART", ["python3", "scripts/lib/runci_plan.py", SHARD_PARTS_FLAG, "A"])}
-    shard_table = table.replace("layer_a_x() {\n", 'layer_a_x() {\n    local part="${WZ_A_PART:-}"\n')
-    units = plan(shard_table, None, hosted, {}, {}, parted_a, {"A": shard_parts(decl, "A")}, tools_by_lane={},
+    parted_a = {"A": ("WZ_A_PART", ["python3", "scripts/lib/formal_units.py", "parts"])}
+    parted_table = table.replace("layer_a_x() {\n", 'layer_a_x() {\n    local part="${WZ_A_PART:-}"\n')
+    units = plan(parted_table, None, hosted, {}, {}, parted_a, {"A": ["api-trace", "root.M.m-cfg"]}, tools_by_lane={},
                  modules_by_lane={}, doors=(), resources_by_lane=lane_resources(decl))
     # Red if a part of a sized lane is not given the lane's resources, or another lane is.
     assert [(u["name"], u.get("parallelism"), u.get("mem_gb")) for u in units] == [
-        ("A:shard-0-of-3", 8, 4), ("A:shard-1-of-3", 8, 4), ("A:shard-2-of-3", 8, 4), ("C1", None, None)], units
+        ("A:api-trace", 8, 4), ("A:root.M.m-cfg", 8, 4), ("C1", None, None)], units
     cases += 1
-    # Red if the shards are not counted from 0 to N - 1, or a lane with no shards or no entry is
-    # listed instead of refused (its units would run the lane whole, each of them).
-    assert shard_parts(decl, "A") == ["shard-0-of-3", "shard-1-of-3", "shard-2-of-3"], shard_parts(decl, "A")
-    for lane in ("C1", "Gone"):
-        try:
-            shard_parts(decl, lane)
-        except ValueError:
-            cases += 1
-        else:
-            raise AssertionError(f"lane {lane} was listed shards it does not declare")
-    entries, _ = lane_decl.parse(decl)
-    # Red if a lane's declared shards may go without a lister, or a shard lister without shards.
-    assert shard_findings(entries, parted_a) == [], shard_findings(entries, parted_a)
-    unlisted = shard_findings(entries, {})
-    assert len(unlisted) == 1 and unlisted[0].startswith("SHARDS lane A declares shards"), unlisted
-    parted_c1 = {**parted_a, "C1": ("WZ_C1_PART", ["python3", "scripts/lib/runci_plan.py", SHARD_PARTS_FLAG, "C1"])}
-    unsharded = shard_findings(entries, parted_c1)
-    assert len(unsharded) == 1 and unsharded[0].startswith("SHARDS lane C1 is listed"), unsharded
+    # Red if Layer FM is not listed by its product's units under the key its function reads, or is
+    # not parted by what its parts read (each unit's key would read every model).
+    assert PARTED_LANES["FM"] == ("WZ_FM_PART", ["python3", "scripts/lib/formal_units.py", "parts"]), PARTED_LANES
+    assert PRODUCT_PARTED == {"FM": "formal-units"}, PRODUCT_PARTED
+    assert set(PRODUCT_PARTED) <= set(INPUT_PARTED), PRODUCT_PARTED
+    assert not set(PRODUCT_PARTED) & (set(CRATE_PARTED) | set(LEG_TABLE_PARTED)), PRODUCT_PARTED
     cases += 1
-    # Red if Layer FM is not listed by its declared shards, under the key its function reads.
-    assert PARTED_LANES["FM"] == ("WZ_FM_PART", ["python3", "scripts/lib/runci_plan.py", SHARD_PARTS_FLAG, "FM"])
+    # Red if `--check` asks a lane parted by a product for its parts: no product is laid where a
+    # hook judges a tree, and its lister would refuse every plan there. Parts a caller read stand.
+    assert checked_parts(None) == {"FM": [UNLISTED]}, checked_parts(None)
+    assert checked_parts({"FM": ["api-trace"], "Z8": ["examples"]}) == {"FM": ["api-trace"], "Z8": ["examples"]}
     cases += 1
     return cases
+
+
+def checked_parts(parts: dict[str, list[str]] | None) -> dict[str, list[str]]:
+    """The parts `--check` plans: those a caller read, and a lane parted by a product as one unit
+    (`UNLISTED`) when none were read, since no product is laid where a hook judges a tree."""
+    return {**{lane: [UNLISTED] for lane in PRODUCT_PARTED}, **(parts or {})}
 
 
 def tier_findings(units: list[dict], entries: list[lane_decl.LaneDecl]
@@ -1754,14 +1735,13 @@ def check_texts(
     hosted = hosted_runs(workflows)
     commands, packages, parted, tools, modules = tables if tables is not None else (None,) * 5
     try:
-        units = plan(runci, only, hosted, commands, packages, parted, parts, tools, doors=doors,
+        units = plan(runci, only, hosted, commands, packages, parted, checked_parts(parts), tools, doors=doors,
                      modules_by_lane=modules, resources_by_lane=lane_resources(decl))
     except ValueError as e:
         return 1, [str(e)], ""
     entries, _ = lane_decl.parse(decl)
     findings = upstream_rust_findings(hosted, tool_needed_by(bx, UPSTREAM_RUST_TOOL))
     findings += asked_tool_findings(units, bx)
-    findings += shard_findings(entries, PARTED_LANES if parted is None else parted)
     if findings:
         return 1, [f"FAIL -- {line}" for line in findings], ""
     found, counts = tier_findings(units, entries)
@@ -1857,8 +1837,6 @@ def main() -> int:
     ap.add_argument("--members", metavar="PART", help="with --leg-parts: print the legs of this part")
     ap.add_argument("--scope-parts", metavar="TABLE",
                     help="print the scope names of a JSON table, one per line (Cmut's lister in PARTED_LANES)")
-    ap.add_argument(SHARD_PARTS_FLAG, metavar="LANE", dest="shard_parts",
-                    help="print the shards a lane's entry of lanes.toml declares, one per line (its lister in PARTED_LANES)")
     args = ap.parse_args()
     if args.part is not None and args.layer is None:
         ap.error("--part runs a part of the lane --layer names, and no --layer was given")
@@ -1877,16 +1855,6 @@ def main() -> int:
             names = scope_parts(Path(args.scope_parts).read_text(encoding="utf-8"))
         except (OSError, ValueError) as e:
             print(f"runci_plan: {args.scope_parts}: {e}", file=sys.stderr)
-            return 2
-        for name in names:
-            print(name)
-        return 0
-    if args.shard_parts is not None:
-        decl = Path(lane_decl.DECL_PATH)
-        try:
-            names = shard_parts(decl.read_text(encoding="utf-8"), args.shard_parts)
-        except (OSError, ValueError) as e:
-            print(f"runci_plan: {e}", file=sys.stderr)
             return 2
         for name in names:
             print(name)
