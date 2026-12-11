@@ -38,6 +38,8 @@ pub(crate) struct Weight {
     pub(crate) taken: usize,
     /// The bytes of every allocation given back.
     pub(crate) given_back: usize,
+    /// How many allocations were given: blocks, apart from their bytes.
+    pub(crate) blocks: usize,
 }
 
 /// `run`'s answer, every allocation the calling thread asks for while it runs refused: what a
@@ -86,8 +88,9 @@ fn refusing() -> bool {
         .unwrap_or(false)
 }
 
-/// Count `bytes` taken, or with `back` given back, on a thread whose test weighs them.
-fn weigh(bytes: usize, back: bool) {
+/// Count `bytes` taken, or with `back` given back, on a thread whose test weighs them; a `block`
+/// taken counts as one allocation given, a block grown in place does not.
+fn weigh(bytes: usize, back: bool, block: bool) {
     #[cfg(feature = "alloc")]
     let _ = WEIGHED.try_with(|weight| {
         if let Some(mut now) = weight.get() {
@@ -95,12 +98,13 @@ fn weigh(bytes: usize, back: bool) {
                 now.given_back += bytes;
             } else {
                 now.taken += bytes;
+                now.blocks += usize::from(block);
             }
             weight.set(Some(now));
         }
     });
     #[cfg(not(feature = "alloc"))]
-    let _ = (bytes, back);
+    let _ = (bytes, back, block);
 }
 
 // SAFETY: every call is the system allocator's, with the arguments it was given, or a refusal
@@ -110,7 +114,7 @@ unsafe impl GlobalAlloc for Refusing {
         if refusing() {
             return core::ptr::null_mut();
         }
-        weigh(layout.size(), false);
+        weigh(layout.size(), false, true);
         // SAFETY: the caller's contract, passed on.
         unsafe { System.alloc(layout) }
     }
@@ -119,7 +123,7 @@ unsafe impl GlobalAlloc for Refusing {
         if refusing() {
             return core::ptr::null_mut();
         }
-        weigh(layout.size(), false);
+        weigh(layout.size(), false, true);
         // SAFETY: as above.
         unsafe { System.alloc_zeroed(layout) }
     }
@@ -128,14 +132,14 @@ unsafe impl GlobalAlloc for Refusing {
         if refusing() {
             return core::ptr::null_mut();
         }
-        weigh(layout.size(), true);
-        weigh(new_size, false);
+        weigh(layout.size(), true, false);
+        weigh(new_size, false, false);
         // SAFETY: as above.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        weigh(layout.size(), true);
+        weigh(layout.size(), true, false);
         // SAFETY: as above.
         unsafe { System.dealloc(ptr, layout) }
     }

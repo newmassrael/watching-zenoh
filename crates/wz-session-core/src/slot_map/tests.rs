@@ -1792,8 +1792,11 @@ const fn rows_of_a_page(row: usize) -> usize {
 const BIG_PAGE: usize = rows_of_a_page(core::mem::size_of::<Option<Big>>());
 
 /// An on-use table's first insert takes its metadata column, the list of its rows' pages and the
-/// one page its row lies in, not its whole count of rows. Turned red by a rows' column that takes
-/// all of its count at the first row, or by a page of more rows than one page of memory holds.
+/// one page its row lies in, not its whole count of rows, in two blocks: the metadata column, and
+/// the list with the first page after it, so a table's first row costs the allocations it did
+/// when its rows were taken whole. Turned red by a rows' column that takes all of its count at the
+/// first row, by a page of more rows than one page of memory holds, or by a list taken apart from
+/// the first page.
 #[cfg(feature = "alloc")]
 #[test]
 fn a_paged_table_takes_one_page_at_its_first_insert() {
@@ -1808,6 +1811,10 @@ fn a_paged_table_takes_one_page_at_its_first_insert() {
         "CONTROL: a page holds some of the count's rows, within one page of memory"
     );
     assert_eq!(weight.taken, meta + list + BIG_PAGE * row);
+    assert_eq!(
+        weight.blocks, 2,
+        "the metadata column, and the list with the first page"
+    );
     assert!(
         weight.taken < meta + BIG_ROWS * row,
         "not the whole count of rows"
@@ -1927,33 +1934,37 @@ fn a_paged_table_refused_a_page_keeps_its_rows_and_takes_it_after() {
     assert_eq!(map.len(), BIG_PAGE + 1);
 }
 
-/// An on-use table whose allocator gives its metadata column but refuses its rows' list of pages,
-/// or gives the list and refuses the first page, hands its first row back and keeps none of its
-/// rows' column, the list given back, only the metadata column it was given; given all three, it
-/// takes the row. Turned red by a list kept
-/// for a page that never came, or by a rows' column taken in one allocation.
+/// An on-use table whose allocator gives its metadata column but refuses the block of its rows'
+/// list and first page hands its first row back and keeps none of its rows' column, only the
+/// metadata column it was given; given those two blocks, it takes the row. Turned red by a list
+/// kept for a page that never came, or by a list taken apart from the first page, which a third
+/// allocation would have to give.
 #[cfg(feature = "alloc")]
 #[test]
-fn a_paged_table_refused_its_list_or_first_page_keeps_no_rows() {
+fn a_paged_table_refused_its_list_and_first_page_keeps_no_rows() {
     let meta = BIG_ROWS * core::mem::size_of::<Meta>();
-    for given in [1, 2] {
-        let mut map = BigMap::counted(BIG_ROWS);
-        let (handed_back, weight) = crate::test_heap::weighed(|| {
-            crate::test_heap::refused_after(given, || {
-                map.insert(Big::of(5)).err().map(|CapacityFull(back)| back)
-            })
-        });
-        assert_eq!(handed_back, Some(Big::of(5)), "{given} allocation(s) given");
-        assert_eq!(
-            weight.taken,
-            weight.given_back + meta,
-            "the metadata column kept alone, {given} allocation(s) given"
-        );
-        let after = map
-            .insert(Big::of(6))
-            .expect("a row once the allocator gives");
-        assert_eq!(map.get(after), Some(&Big::of(6)));
-    }
+    let mut two = BigMap::counted(BIG_ROWS);
+    let put = crate::test_heap::refused_after(2, || two.insert(Big::of(4)).is_ok());
+    assert!(
+        put,
+        "the metadata column and the list with its first page hold the first row"
+    );
+    let mut map = BigMap::counted(BIG_ROWS);
+    let (handed_back, weight) = crate::test_heap::weighed(|| {
+        crate::test_heap::refused_after(1, || {
+            map.insert(Big::of(5)).err().map(|CapacityFull(back)| back)
+        })
+    });
+    assert_eq!(handed_back, Some(Big::of(5)), "one allocation given");
+    assert_eq!(
+        weight.taken,
+        weight.given_back + meta,
+        "the metadata column kept alone"
+    );
+    let after = map
+        .insert(Big::of(6))
+        .expect("a row once the allocator gives");
+    assert_eq!(map.get(after), Some(&Big::of(6)));
 }
 
 /// An on-use table's drop drops every row it holds and gives back its metadata column, the pages
@@ -2505,10 +2516,11 @@ fn a_column_takes_its_room_from_its_span() {
 /// A table's rows are found by the layout of its columns' type: one place, a word with no flag or
 /// list beside it, for the tables whose rows follow one another (the fixed and the region
 /// policies', and the growable policy's in a build that refuses its tables), whatever else the build
-/// keeps; and with `alloc` a list of pages and a shift, two words, for the on-use policy's and the
-/// growable one's. The refused growable column has no room for a row. Turned red by a flag or a list
-/// carried by the flat layout, by a policy read by the other layout than its columns lie in, or a
-/// refused column that takes a row.
+/// keeps; and with `alloc` the place of a list of pages, a word too, for the on-use policy's and
+/// the growable one's, the rows a page holds read off the bytes of a row every body is handed. The
+/// refused growable column has no room for a row. Turned red by a flag or a list carried by the
+/// flat layout, by a shift carried beside the list, by a policy read by the other layout than its
+/// columns lie in, or a refused column that takes a row.
 #[test]
 fn a_tables_rows_are_found_by_its_columns_layout() {
     use core::any::TypeId;
@@ -2524,7 +2536,7 @@ fn a_tables_rows_are_found_by_its_columns_layout() {
     );
     #[cfg(feature = "alloc")]
     {
-        assert_eq!(core::mem::size_of::<Paged>(), 2 * word);
+        assert_eq!(core::mem::size_of::<Paged>(), word);
         assert_eq!(
             TypeId::of::<<crate::bounded::OnUse as Storage>::Layout>(),
             TypeId::of::<Paged>()
