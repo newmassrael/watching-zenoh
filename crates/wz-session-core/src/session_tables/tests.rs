@@ -13028,13 +13028,33 @@ fn a_key_step_refuses_a_gated_key_and_skips_the_shared_ids() {
     assert_eq!(told_again.again, Some(made.declared.handle));
 }
 
-/// The key step of `ask` as a declaration takes it, answering what it took.
+/// The key step of `ask` as a declaration takes it, answering what it took, or the step that
+/// refused it.
 fn stepped_by<F: RowCallbacks, P: Storage>(
     tables: &mut SessionTables<F, P>,
     ask: own_key::NameAsk<'_>,
-) -> Result<own_key::KeyNamed, own_key::DeclareRefused> {
+) -> Result<own_key::KeyNamed, own_key::RefusedAt> {
     let mut named = own_key::KeyNamed::default();
     tables.name_key(&ask, &mut named, |_| true).map(|()| named)
+}
+
+/// The declaration of a write filter as `ask` names it, refused before its row: why, and what
+/// the give-back of its key step let go of, as the declaration answers them.
+fn step_refused<F: RowCallbacks, P: Storage>(
+    tables: &mut SessionTables<F, P>,
+    ask: own_key::NameAsk<'_>,
+) -> StepRefused<F> {
+    let filter = Entity::Filter(own_key::RowAsk::WriteFilter {
+        plane: Plane::Subscribers,
+        count_local: false,
+        count_peers: true,
+        ask: None,
+        schema: None,
+    });
+    match declare_in(tables, ask, filter) {
+        Err(refused) => refused,
+        Ok(_) => panic!("refused before its row"),
+    }
 }
 
 /// A declaration made: its row and what its key step took.
@@ -13137,7 +13157,7 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
     };
     let refused = stepped_by(&mut tables, ask(own, true, false));
     assert_eq!(
-        refused.map(|_| ()).map_err(|refused| refused.at),
+        refused.map(|_| ()),
         Err(RefusedAt::Key(Unnamed::SetNotHonoured))
     );
     let named_already = OwnKey::Own {
@@ -13148,19 +13168,19 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
     };
     let refused = stepped_by(&mut tables, ask(named_already, true, false));
     assert_eq!(
-        refused.map(|_| ()).map_err(|refused| refused.at),
+        refused.map(|_| ()),
         Err(RefusedAt::Entity(Unnamed::SetNotHonoured))
     );
     assert!(tables.keyexprs().is_empty(), "nothing declared");
 
     tables.entity_ids_from(None);
-    let refused = stepped_by(&mut tables, ask(own, false, true));
+    let refused = step_refused(&mut tables, ask(own, false, true));
     assert_eq!(
-        refused.map(|_| ()).map_err(|refused| (
+        (
             refused.at,
             refused.gone.map(|gone| gone.map(|gone| gone.told))
-        )),
-        Err((RefusedAt::Id, [None, None, None, Some(false)])),
+        ),
+        (RefusedAt::Id, [None, None, None, Some(false)]),
         "its key's declaration answered gone, with nothing to retract"
     );
     assert!(
@@ -13221,9 +13241,7 @@ fn a_refused_id_retires_a_revived_declaration_again() {
         retract: RetractAs::ById,
     };
     tables.entity_ids_from(None);
-    let refused = stepped_by(&mut tables, ask("demo/r"))
-        .map(|_| ())
-        .expect_err("no id left");
+    let refused = step_refused(&mut tables, ask("demo/r"));
     assert_eq!((refused.at, refused.gone), (RefusedAt::Id, [None; 4]));
     assert_eq!(
         stage(&tables),
@@ -13231,9 +13249,7 @@ fn a_refused_id_retires_a_revived_declaration_again() {
         "the revived declaration retired once more"
     );
 
-    let refused = stepped_by(&mut tables, ask("demo/s"))
-        .map(|_| ())
-        .expect_err("no id left");
+    let refused = step_refused(&mut tables, ask("demo/s"));
     assert_eq!(
         refused.gone.map(|gone| gone.map(|gone| gone.told)),
         [None, None, None, Some(false)],

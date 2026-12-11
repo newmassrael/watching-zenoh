@@ -233,22 +233,13 @@ pub enum RowAsk<'k, 's, C> {
     },
 }
 
-/// A declaration refused ([`SessionTables::declare`], [`SessionTables::name_key`]): the step
-/// that refused it, and the declarations that went on the way, whose retractions the caller
-/// tells: a retired one a full table evicted for room, and each the give-back let go of last.
+/// A declaration refused ([`SessionTables::declare`]): the step that refused it, and the
+/// declarations that went on the way, whose retractions the caller tells: a retired one a full
+/// table evicted for room, and each the give-back let go of last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DeclareRefused {
     pub at: RefusedAt,
     pub gone: [Option<KeyexprGone>; 4],
-}
-
-impl From<NameRefused> for DeclareRefused {
-    fn from(refused: NameRefused) -> Self {
-        Self {
-            at: refused.at,
-            gone: [refused.evicted, None, None, None],
-        }
-    }
 }
 
 /// A key step made ([`SessionTables::name_key`]); the default is a step that took nothing.
@@ -325,17 +316,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// a step that took nothing ([`KeyNamed::default`]): a set the session honours none of refused
     /// by name, the key admitted by the closed key gate in its role, the entity's own declaration
     /// found or made ([`Self::declare_own`]), and the entity's id where it is numbered apart.
-    /// Refused, nothing it took is held, and what went on the way is answered for the caller to
-    /// tell its retraction.
-    // Out of line: every kind's declaration is this one key step. What it took is written where
-    // the caller keeps it, so nothing of it is laid out twice.
-    #[inline(never)]
+    /// Refused, the step that refused it; what it took stays written to `named`, a retired
+    /// declaration a full table evicted among it, for its caller to give back
+    /// ([`Self::give_back_named`]).
+    // Inlined: its one caller, the declaration, gives back every refusal's take by one call.
+    #[inline(always)]
     pub fn name_key(
         &mut self,
         ask: &NameAsk<'_>,
         named: &mut KeyNamed,
         usable: impl Fn(ExprId) -> bool,
-    ) -> Result<(), DeclareRefused> {
+    ) -> Result<(), RefusedAt> {
         if let OwnKey::Own {
             prefix,
             named: held,
@@ -346,21 +337,23 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 None => RefusedAt::Key(why),
                 Some(_) => RefusedAt::Entity(why),
             };
-            let refused = |at| DeclareRefused {
-                at,
-                gone: [None; 4],
-            };
             if ask.restricted && !self.declare_rules.honours {
-                return Err(refused(step(Unnamed::SetNotHonoured)));
+                return Err(step(Unnamed::SetNotHonoured));
             }
             if let (true, Some(kind)) = (CLOSED_BUILT, ask.gate) {
                 self.admit_declared(ask.key, kind)
-                    .map_err(|why| refused(RefusedAt::Entity(Unnamed::Gate(why))))?;
+                    .map_err(|why| RefusedAt::Entity(Unnamed::Gate(why)))?;
             }
             let own = match held {
                 Some(held) => held,
                 None => {
-                    let made = self.declare_own(prefix, ask.links, usable)?;
+                    let made = match self.declare_own(prefix, ask.links, usable) {
+                        Ok(made) => made,
+                        Err(refused) => {
+                            named.evicted = refused.evicted;
+                            return Err(refused.at);
+                        }
+                    };
                     named.handed = true;
                     named.made = made.declared.new;
                     named.tell[0] = made.tell;
@@ -377,15 +370,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             // made, whose Interest takes the next (`vendor/zenoh-pico/src/net/primitives.c` @
             // `publisher->_id = _z_get_entity_id(_Z_RC_IN_VAL(zn));`).
             if ask.numbered {
-                match self.take_entity_id() {
-                    Some(id) => named.entity = id,
-                    None => {
-                        return Err(DeclareRefused {
-                            at: RefusedAt::Id,
-                            gone: self.give_back_named(named, (None, None)),
-                        })
-                    }
-                }
+                named.entity = self.take_entity_id().ok_or(RefusedAt::Id)?;
             }
         }
         Ok(())
@@ -413,12 +398,40 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         named: &mut KeyNamed,
         usable: impl Fn(ExprId) -> bool,
     ) -> Result<DeclaredEntity, DeclareRefused> {
-        self.name_key(ask, named, usable)?;
+        let (at, kept) = match self.name_key(ask, named, usable) {
+            Ok(()) => match self.write_row(ask, entity, make, named) {
+                Ok(row) => {
+                    named.tell[1] = self.tell_keyexpr(ask.given);
+                    named.tell[2] = named.own.and_then(|own| self.tell_keyexpr(own));
+                    return Ok(row);
+                }
+                Err((why, kept)) => (RefusedAt::Entity(Unnamed::Table(why)), kept),
+            },
+            Err(at) => (at, (None, None)),
+        };
+        Err(DeclareRefused {
+            at,
+            gone: self.give_back_named(named, kept),
+        })
+    }
+
+    /// The row of the entity `ask` names, beside its key as the key step `named` left it: an
+    /// entity's, its callback made by `make` where it is written, or a write filter's. Refused,
+    /// why, and the holds the refusal kept.
+    // Inlined: the declaration is its one caller.
+    #[inline(always)]
+    fn write_row<'k, C>(
+        &mut self,
+        ask: &NameAsk<'k>,
+        entity: RowAsk<'k, '_, C>,
+        make: impl FnOnce(C) -> ListenerCallback<F>,
+        named: &KeyNamed,
+    ) -> Result<DeclaredEntity, (RegisterError, HeldKeyexprs)> {
         let (declared, (own, handed)) = ask.row_keys(named);
         let form = self
             .key_form_at(declared, ask.retraction(named.own))
             .owning(self.own_at(own, handed));
-        let written = match entity {
+        match entity {
             // Taken out of the caller's place once the table admits the row, and left there when
             // the table refuses it.
             RowAsk::Listener(place) => {
@@ -451,17 +464,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 self.put_entity_filter(filter, name, form, ask.links)
                     .map_err(|why| (why, (None, None)))
             }
-        };
-        match written {
-            Ok(row) => {
-                named.tell[1] = self.tell_keyexpr(ask.given);
-                named.tell[2] = named.own.and_then(|own| self.tell_keyexpr(own));
-                Ok(row)
-            }
-            Err((why, kept)) => Err(DeclareRefused {
-                at: RefusedAt::Entity(Unnamed::Table(why)),
-                gone: self.give_back_named(named, kept),
-            }),
         }
     }
 
@@ -480,9 +482,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// the entity's id, and each hold let go of as its holder's going does, a declaration made now
     /// going with nothing to retract. What went on the way, for the caller to tell its retraction:
     /// the declaration the step evicted, then each that went with its last hold.
-    // Out of line: a refused row and a refused id give back by this one body, which answers the
-    // refusal's retractions whole where the refusal carries them.
-    #[inline(never)]
+    // Inlined: the declaration gives back every refusal's take by its one call of it, and answers
+    // the refusal's retractions whole where the refusal carries them.
+    #[inline(always)]
     pub fn give_back_named(
         &mut self,
         named: &KeyNamed,
