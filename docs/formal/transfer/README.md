@@ -1,0 +1,61 @@
+# The transfer protocol: a TLA+ model for SCE's formal judge
+
+A promise, a protocol that refines it, and their configurations, in the form of
+`docs/formal/README.md` (SCE ADR 0115: a promise module at level 1, a protocol at level 2, a
+configuration per part that must fail without it, progress with the fairness it stands on). The
+model is of the transfer endpoint (`crates/wz-app-frame/src/transfer_endpoint.rs`): the receiver's
+place, as the machine `sources/session/transfer_receiving.scxml` and the host
+`transfer_endpoint/receiving.rs` keep it, and one receiver's part of a message being sent
+(`sources/session/transfer_peer.scxml`, the host `transfer_endpoint/sending.rs`).
+
+Status, 2026-12-11: written, not yet run; the states of the holding runs are recorded in
+`models.json` once the judge has run them.
+
+## Files
+
+| File | What it is |
+|---|---|
+| `TransferService.tla` | The promise: a message is handed to the receiving program whole at most once, and never after its sender was told it is not there; its sender is told one end of it, released only of a message handed over and not held only of one that was not. |
+| `TransferProtocol.tla` | The protocol: the sender's messages one after another, an endpoint made again whose ids start over, the receiver's one place (free, receiving, judged, kept, returned, failed, lost), and a network that loses and reorders. Refines the promise (`Refines`) and states `AtMostOnce`, `OneMessage`, `ReleasedIsHeld`, `NotHeldIsNot`, `FailedNotReleased`, and the progress `TransferEnds` and `JudgingEnds` under `LiveSpec`. |
+| `TransferProtocol.cfg`, `TransferProtocol_judges.cfg` | Hold: two messages of two pieces, two offers and two ends asked at most, an endpoint made again between them or not; the second with the receiving program judging each message. |
+| `TransferProtocol_live.cfg` | Holds under `LiveSpec`: every message sent comes to an end, none is judged for ever. |
+| `TransferProtocol_live_without_fairness.cfg` | Fails: `TransferEnds` without the fairness of `LiveSpec`. |
+| `TransferProtocol_without_*.cfg` | One part taken out each; below. |
+
+## Time, as the conditions it guarantees
+
+The model counts no time. Each clock of the endpoint is written as the condition its time
+guarantees under the lease contract, a message of a transfer arriving within the transfer's lease
+or never:
+
+- A place lingers (`LingerOver`) only once no word of the transfer it names is on its way and its
+  sender asks no more. The endpoint gets this from lingering twice the lease since the last word of
+  the transfer it heard, a sender asking its end for no longer than the lease after its last piece
+  (`Endpoint::new` refuses `end_ms` times `ends` past `lease_ms`).
+- An endpoint made again sends nothing, and takes nothing it hears, until no word on a former
+  endpoint's transfer is on its way or held back by the receiver (`QuietOver`). The endpoint gets
+  this from a quiet time of three times the lease since it is first told the time: a word's way
+  there, the longest a receiver holds a word back (its lease, which bounds the program's time to
+  judge: `Endpoint::new` refuses a `decide_ms` or `judge_ms` past it), and the way back.
+  `Options::continues` skips it where the program hands the new endpoint the former one's next id.
+
+What the contract cannot hold, and the model does not claim: every word of a transfer from the last
+one heard to an end asked late lost for longer than the place lingers, the end then answered by a
+stranger as done; and two sides whose leases differ where the protocol's offer states none, each
+then counting its own.
+
+## Each part has a configuration that fails without it
+
+| Part (constant) | What it keeps | Without it TLC is to find | Promise |
+|---|---|---|---|
+| `RememberLost` | a failed transfer is remembered as lost while its place lingers, its end answered `not_held` | its end asked again answered by a stranger as done (`FailedNotReleased`) | broken |
+| `QuietTime` | a place lingers until its transfer's words are all heard | the same, the place having stopped lingering early | broken |
+| `Rename` | the first piece of another message under the id of one a place holds renames the place, and the other's end is answered `not_held` | the other's end answered as there (`ReleasedIsHeld`) | broken |
+| `QuietRestart` | an endpoint made again keeps its quiet time | the answer to the former endpoint's end taken for the new message's (`ReleasedIsHeld`) | broken |
+
+A counterexample the model finds is first written as a deterministic test of the endpoint
+(`crates/wz-app-frame/src/transfer_endpoint/tests.rs`, the simulated network `Net`), and then fixed.
+
+Not modelled: a sender that gives a transfer up of its own, several receivers of one message, a
+receiver with several places, a protocol with no offer, and the busy answer, which here is no
+answer: the sender's asking again until it gives up comes to the same end.
