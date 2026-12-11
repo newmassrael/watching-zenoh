@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A round trip's median is read below the microsecond its samples are printed in, and the engine swap cells hold the new reading.
+'''
+changes = '''
+- test(host-bench): Read a round trip's median below a microsecond.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
