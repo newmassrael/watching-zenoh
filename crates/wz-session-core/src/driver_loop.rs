@@ -2251,12 +2251,13 @@ macro_rules! end_lent_walk {
         if !$lends {
             return $walked;
         }
+        let on_event = &mut *$on_event;
         // What the host put off for the records it was handed is owed whatever the walk answers.
-        $on_event.end_records();
+        on_event.end_records();
         let walked = $walked?;
         if !$dispatched {
             #[cfg(feature = "alloc")]
-            $on_event.event(IterationEvent::Poll(&DriverLoopOutcome::FramePayload {
+            on_event.event(IterationEvent::Poll(&DriverLoopOutcome::FramePayload {
                 reliable: $reliable,
                 sn: $sn,
                 messages: FrameRecords::new(),
@@ -2264,7 +2265,7 @@ macro_rules! end_lent_walk {
                 priority: $priority,
             }));
             #[cfg(not(feature = "alloc"))]
-            $on_event.event(IterationEvent::Poll(&DriverLoopOutcome::EmptyFrame {
+            on_event.event(IterationEvent::Poll(&DriverLoopOutcome::EmptyFrame {
                 reliable: $reliable,
                 sn: $sn,
                 priority: $priority,
