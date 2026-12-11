@@ -226,7 +226,8 @@ impl LaneCount {
     }
 
     /// Count one write of the table, and move the word it was told.
-    #[inline]
+    // Out of line: a table is written at many sites, each of which would carry the word's move.
+    #[inline(never)]
     pub fn wrote(&self) {
         self.count.set(self.count.get().wrapping_add(1));
         if let Some(epoch) = self.epoch {
