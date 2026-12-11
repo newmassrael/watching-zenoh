@@ -5083,7 +5083,7 @@ _LATEST: dict[tuple[str, bytes, str | None], list[tuple[str, Analysis]]] = {}
 COUNTS: dict[str, int] = dict.fromkeys(("made", "stored", "carried", "written", "unwritten", "unreadable",
                                          "listed", "told moved", "told unmoved", "digests made", "digests read", "scanned", "records",
                                          "records remembered", "explanations read", "program keys read",
-                                         "texts made", "texts read"),
+                                         "texts made", "texts read", "narrowed"),
                        0)
 
 
@@ -5137,22 +5137,41 @@ class _NarrowedAt(NamedTuple):
     narrowed: Analysis
 
 
+def _alike(a: Analysis, b: Analysis) -> bool:
+    """Whether two analyses say the same of a lane, whatever each asked of its tree's paths: one made
+    again at a tree whose paths answer one question otherwise mostly does."""
+    if a is b:
+        return True
+    key = (id(a), id(b))
+    if key not in _ALIKE:
+        _ALIKE[key] = (a, b, a._replace(probes="") == b._replace(probes=""))
+    return _ALIKE[key][2]
+
+
+#: The answers of `_alike`, by the identities of the two, which are held with each, so an identity
+#: is never another's.
+_ALIKE: dict[tuple[int, int], tuple[Analysis, Analysis, bool]] = {}
+
+
 #: The latest of each (lane, entry, part), as `_LATEST` holds them.
 _NARROWED_AT: dict[tuple[str, bytes, str], list[_NarrowedAt]] = {}
 
 
 def _narrowed(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> Analysis:
-    """`_narrow` of the part at ctx's tree, or the one made at another commit of the run from the
-    same `whole` where nothing that decided it differs: a plan of a change asks the parts of a
+    """`_narrow` of the part at ctx's tree, or the one made at another commit of the run from a
+    `whole` that says the same (`_alike`) where nothing that decided it differs: a plan of a change asks the parts of a
     thousand legs at two commits, and one analysis that stands at both tells what moved without a
     record (`told`)."""
     tree = ctx.tree
     held = _NARROWED_AT.setdefault((lane, canon, part), [])
     for at in held:
-        if at.whole is whole and _narrowed_stands(Path(tree.root), at, tree.commit):
+        if _alike(at.whole, whole) and _narrowed_stands(Path(tree.root), at, tree.commit):
             return at.narrowed
+    started = time.monotonic()
     with git_tree.recording() as asked:
         made, reads, texts = _narrow(ctx, lane, canon, part, whole)
+    COUNTS["narrowed"] += 1
+    SPENT["narrowing"] += time.monotonic() - started
     probes = tuple(p for p in asked if not (p[0] == "at" and _context_path(p[1])))
     held[:] = [_NarrowedAt(tree.commit, whole, reads, texts, probes, made), *held][:_STORE_DEPTH]
     return made
@@ -5546,7 +5565,7 @@ SLOWEST: list[tuple[float, str]] = []
 POOLS: list[int] = []
 #: Each `_make_all`'s analyses and wall seconds, in order.
 MAKES: list[tuple[int, float]] = []
-SPENT = dict.fromkeys(("listing", "scanning", "analysing", "recording"), 0.0)
+SPENT = dict.fromkeys(("listing", "scanning", "analysing", "narrowing", "recording"), 0.0)
 
 
 def _note(wanted: tuple[str, str | None], seconds: float, pid: int) -> None:
@@ -5888,6 +5907,7 @@ def report() -> str:
                f"{' '.join(str(n) for n in POOLS) or '-'}; slowest "
                f"{', '.join(f'{name} {seconds:.1f} s' for seconds, name in SLOWEST)}; seconds listing parts "
                f"{SPENT['listing']:.1f}, scanning {COUNTS['scanned']} Rust source(s) {SPENT['scanning']:.1f}, "
+               f"narrowing {COUNTS['narrowed']} part(s) {SPENT['narrowing']:.1f}, "
                f"analysing {SPENT['analysing']:.1f} "
                f"({', '.join(f'{n} in {seconds:.1f}' for n, seconds in MAKES)})" if MADE_BY else ""))
 
@@ -7938,7 +7958,7 @@ def _version_files(root: Path, base: str, head: str) -> frozenset[str]:
 
 def told(root: Path, base: str, head: str, lane_id: str) -> bool | None:
     """Whether the unit's digest differs between the commits, told without making either record:
-    where one analysis stands at both (`_carried`), it is not opaque and nothing the context or
+    where one analysis stands at both (`_carried`), or the two say the same, it is not opaque and nothing the context or
     the record's env reads differs, the spec and the env are the same at both, and the records
     differ exactly where a file the analysis lists with its blob does (one listed with its view,
     `views`, has the analysis's view at both) or is there at one of the two alone. Where either analysis is opaque and anything differs, the unit
@@ -7957,7 +7977,7 @@ def told(root: Path, base: str, head: str, lane_id: str) -> bool | None:
     if (before.opaque or after.opaque) and d.paths:
         COUNTS["told moved"] += 1
         return True
-    if (d.context or before is not after or after.opaque
+    if (d.context or after.opaque or not _alike(before, after)
             or not d.paths.isdisjoint(_ENV_PATHS | _version_files(root, base, head))):
         return None
     moved = any(p in d.shifted or p not in after.views for p in d.paths & after.files)
@@ -10986,6 +11006,12 @@ def check(root: Path) -> int:
         return 1
     failed = 0
     opaque: list[str] = []
+    began, steps = time.monotonic(), []
+
+    def step(what: str) -> None:
+        # How long the check took so far, less the steps before: what its time limit is spent on.
+        steps.append((what, time.monotonic() - began - sum(seconds for _, seconds in steps)))
+
     # The selection guard plans a change of HEAD, which reads HEAD's units: made with the lanes in
     # one pool, the parts are there to carry to the changed tree, which then makes only the
     # analyses that read what the change touched.
@@ -10993,8 +11019,10 @@ def check(root: Path) -> int:
         units = [_split_id(u["name"]) for u in _planned(root, "HEAD")[1]]
     except (DigestError, lane_graph.GraphError, GitError):
         units = []  # the guard's own plan says why
+    step("planning")
     asked = _asked_of_lanes(list(ctx.dispatch), units)
     analyse_all(ctx, [pair for pairs in asked.values() for pair in pairs] + units)
+    step("analysing")
     for lane, pairs in asked.items():
         try:
             recs = [record(root, "HEAD", lane if part is None else f"{lane}:{part}", env_reader=fixed)
@@ -11008,9 +11036,15 @@ def check(root: Path) -> int:
     for finding in tier_findings(ctx.decls, opaque):
         print(f"lane_digest: FAIL -- {finding}", file=sys.stderr)
         failed += 1
+    step("digesting the lanes")
     failed += _guard_selection(root, ctx)
+    step("the selection guard")
     failed += _guard_records(root, ctx, opaque=tuple(opaque))
+    step("the record guard")
     failed += _guard_programs(root, ctx, env_reader=fixed)
+    step("the program guard")
+    print(f"lane_digest: the check took {time.monotonic() - began:.1f} s: "
+          + ", ".join(f"{what} {seconds:.1f}" for what, seconds in steps), file=sys.stderr)
     if failed:
         return 1
     print(f"lane_digest: OK -- {len(ctx.dispatch)} lane(s) digested at HEAD; {len(opaque)} opaque "
