@@ -430,6 +430,10 @@ unsafe impl<T: ?Sized> ZeroEmpty for PhantomData<T> {}
 // SAFETY: an `AtomicBool` has the layout of a `bool`, whose zero byte is `false`.
 #[cfg(target_has_atomic = "8")]
 unsafe impl ZeroEmpty for core::sync::atomic::AtomicBool {}
+// SAFETY: the core's flag in a wrapper of its layout, whose zero byte is false, free; its drop
+// tells the model's run alone.
+#[cfg(all(feature = "model", any(unix, windows)))]
+unsafe impl ZeroEmpty for wz_host_sync::atomic::AtomicBool {}
 
 /// A value or none, whose all zero bytes are none whatever the value's type: a flag and a place
 /// for the value. An `Option<T>` is `None` at zero bytes only where `T` has a niche the language

@@ -4497,7 +4497,7 @@ mod tests {
     ))]
     #[test]
     fn links_counted_by_several_threads_place_each_link_in_atomic_cells() {
-        use core::sync::atomic::AtomicBool;
+        use crate::atomic::AtomicBool;
         use wz_session_core::bounded::{Arena, ARENA_ALIGN};
 
         use crate::link_cells::Atomic;

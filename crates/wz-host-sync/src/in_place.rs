@@ -21,14 +21,12 @@ use core::mem::{ManuallyDrop, MaybeUninit};
 use core::ops::{Deref, DerefMut};
 use core::ptr::{addr_of_mut, NonNull};
 #[cfg(any(unix, windows))]
-use core::sync::atomic::AtomicU32;
-#[cfg(any(unix, windows))]
 use core::sync::atomic::Ordering;
 #[cfg(any(unix, windows))]
 use core::time::Duration;
 
 #[cfg(any(unix, windows))]
-use crate::{monotonic_ns, sys, RawCondvar};
+use crate::{monotonic_ns, sys, word::AtomicU32, RawCondvar};
 use crate::{ConstRawMutex, HostLock, RawMutex};
 
 /// A value behind a raw lock (`R`, the build's [`HostLock`] unless named), reached through a
@@ -525,21 +523,21 @@ impl RawRwLock {
     /// marks stay, so a waiting writer still comes before a reader that comes now.
     #[inline]
     fn read_unlock(&self) {
+        crate::preempt();
         let state = self.state.fetch_sub(1, Ordering::Release);
         if state & READERS == 1 && state & WAITING != 0 {
             sys::wake_all(&self.state);
         }
-        crate::preempt();
     }
 
     /// Let the writer's hold go. Every mark goes with it, and every thread asleep on the word is
     /// woken: each that still has to wait marks the word again.
     #[inline]
     fn write_unlock(&self) {
+        crate::preempt();
         if self.state.swap(0, Ordering::Release) & WAITING != 0 {
             sys::wake_all(&self.state);
         }
-        crate::preempt();
     }
 }
 

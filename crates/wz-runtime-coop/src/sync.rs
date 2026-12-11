@@ -426,9 +426,9 @@ impl Holders for HeldByThreads {
         crate::session_runtime::try_held_across_threads(OwnerHeld::<S, O>::new(source))
     }
 
-    type Flag = core::sync::atomic::AtomicBool;
-    type Word = core::sync::atomic::AtomicU64;
-    type Count = core::sync::atomic::AtomicU32;
+    type Flag = crate::atomic::AtomicBool;
+    type Word = crate::atomic::AtomicU64;
+    type Count = crate::atomic::AtomicU32;
     type Local<T>
         = wz_host_sync::in_place::Mutex<T>
     where
@@ -1742,11 +1742,13 @@ pub(crate) mod tests {
     }
 }
 
-#[cfg(all(test, feature = "runtime", any(unix, windows)))]
-mod host_profile_lock_tests {
+/// The tests of the profile's lock on a host, whose threads the model checker schedules.
+#[cfg(all(test, feature = "runtime", feature = "model"))]
+mod host_profile_lock_searches {
     extern crate std;
 
-    use std::sync::Arc;
+    use wz_host_sync::model::{check, scope};
+    use wz_host_sync::Parker;
 
     use super::{LockKind, Shared};
 
@@ -1754,71 +1756,64 @@ mod host_profile_lock_tests {
     /// holds one value (as a session does through a write that waits for its peer to read) does
     /// not keep another thread from a second value or from the runtime's critical section. Turned
     /// red by a host's profile lock that is the process's section, under which the second thread
-    /// would wait for the first: two sessions of one program each waiting on the other.
+    /// waits for the first and the first for it: two sessions of one program each waiting on the
+    /// other, a deadlock to the search.
     #[test]
     fn a_wait_inside_one_value_does_not_stop_another_value_or_the_section() {
-        let held = Arc::new(Shared::wrap(0u32));
-        let other = Arc::new(Shared::wrap(0u32));
-        let (inside_tx, inside_rx) = std::sync::mpsc::channel::<()>();
-        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-        let holder = {
-            let held = held.clone();
-            std::thread::spawn(move || {
-                Shared::with(&*held, |value| {
-                    *value += 1;
-                    inside_tx.send(()).expect("the test is listening");
-                    release_rx.recv().expect("the test releases");
+        check(|| {
+            let (held, other) = (Shared::wrap(0u32), Shared::wrap(0u32));
+            let (inside, release) = (Parker::new(), Parker::new());
+            scope(|threads| {
+                threads.spawn(|| {
+                    Shared::with(&held, |value| {
+                        *value += 1;
+                        inside.unpark();
+                        release.park();
+                    });
                 });
-            })
-        };
-        inside_rx.recv().expect("the holder is inside its value");
-        Shared::with(&*other, |value| *value += 1);
-        assert_eq!(
-            crate::cs::with(|_| Shared::with(&*other, |value| *value)),
-            1
-        );
-        release_tx.send(()).expect("the holder is waiting");
-        holder.join().expect("the holder ran");
-        assert_eq!(Shared::with(&*held, |value| *value), 1);
+                inside.park();
+                Shared::with(&other, |value| *value += 1);
+                assert_eq!(crate::cs::with(|_| Shared::with(&other, |value| *value)), 1);
+                release.unpark();
+            });
+            assert_eq!(Shared::with(&held, |value| *value), 1);
+        });
     }
 
     /// A value tried while another thread holds it answers `None` at once and runs nothing; once
     /// the holder lets go it is taken and the closure runs. A value this thread already holds is
-    /// held too: the lock is not reentrant. Turned red by a try that waits for the holder (the
-    /// bounded hold then lets it through with `Some`), or one that runs under a held value.
+    /// held too: the lock is not reentrant. Turned red by a try that waits for the holder, which
+    /// waits for the thread that tries, or one that runs under a held value.
     #[test]
     fn a_held_value_is_tried_without_waiting() {
-        let held = Arc::new(Shared::wrap(0u32));
-        let (inside_tx, inside_rx) = std::sync::mpsc::channel::<()>();
-        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-        let holder = {
-            let held = held.clone();
-            std::thread::spawn(move || {
-                Shared::with(&*held, |value| {
-                    *value += 1;
-                    inside_tx.send(()).expect("the test is listening");
-                    // Bounded, so a try that waited for the holder reads as a wrong answer and
-                    // not as a test that never ends.
-                    let _ = release_rx.recv_timeout(std::time::Duration::from_secs(3));
+        check(|| {
+            let held = Shared::wrap(0u32);
+            let (inside, release) = (Parker::new(), Parker::new());
+            scope(|threads| {
+                threads.spawn(|| {
+                    Shared::with(&held, |value| {
+                        *value += 1;
+                        inside.unpark();
+                        release.park();
+                    });
                 });
-            })
-        };
-        inside_rx.recv().expect("the holder is inside its value");
-        let mut ran = false;
-        let tried = Shared::try_with(&*held, |value| {
-            ran = true;
-            *value
+                inside.park();
+                let mut ran = false;
+                let tried = Shared::try_with(&held, |value| {
+                    ran = true;
+                    *value
+                });
+                assert_eq!(tried, None);
+                assert!(!ran, "nothing ran under a value another thread holds");
+                release.unpark();
+            });
+            assert_eq!(Shared::try_with(&held, |value| *value), Some(1));
+            assert_eq!(
+                Shared::with(&held, |_| Shared::try_with(&held, |value| *value)),
+                None,
+                "a value this thread holds is held"
+            );
         });
-        assert_eq!(tried, None);
-        assert!(!ran, "nothing ran under a value another thread holds");
-        let _ = release_tx.send(());
-        holder.join().expect("the holder ran");
-        assert_eq!(Shared::try_with(&*held, |value| *value), Some(1));
-        assert_eq!(
-            Shared::with(&*held, |_| Shared::try_with(&*held, |value| *value)),
-            None,
-            "a value this thread holds is held"
-        );
     }
 
     /// A value's lock is let go when the closure inside it unwinds, as when it returns: a try on
@@ -1827,29 +1822,32 @@ mod host_profile_lock_tests {
     /// which the try answers `None` and the other thread never takes the value.
     #[test]
     fn a_value_is_let_go_when_its_closure_unwinds() {
-        let cell = Arc::new(Shared::wrap(0u32));
-        let unwound = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
-            Shared::with(&*cell, |value| {
-                *value = 1;
-                panic!("inside the value");
-            })
-        }));
-        assert!(unwound.is_err(), "CONTROL: the closure did unwind");
-        assert_eq!(
-            Shared::try_with(&*cell, |value| *value),
-            Some(1),
-            "the value is free again, with what the closure wrote"
-        );
-        let other = {
-            let cell = cell.clone();
-            std::thread::spawn(move || {
-                Shared::with(&*cell, |value| {
-                    *value += 1;
-                    *value
+        check(|| {
+            let cell = Shared::wrap(0u32);
+            let unwound = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+                Shared::with(&cell, |value| {
+                    *value = 1;
+                    panic!("inside the value");
                 })
-            })
-        };
-        assert_eq!(other.join().expect("the other thread ran"), 2);
+            }));
+            assert!(unwound.is_err(), "CONTROL: the closure did unwind");
+            assert_eq!(
+                Shared::try_with(&cell, |value| *value),
+                Some(1),
+                "the value is free again, with what the closure wrote"
+            );
+            let other = scope(|threads| {
+                threads
+                    .spawn(|| {
+                        Shared::with(&cell, |value| {
+                            *value += 1;
+                            *value
+                        })
+                    })
+                    .join()
+            });
+            assert_eq!(other, 2);
+        });
     }
 }
 
@@ -1865,7 +1863,7 @@ mod held_by_threads_tests {
     use wz_session_core::runtime_cell::{FlagCell, WordCell};
 
     /// The owner of a session several threads drive, each face's holders reaching its values.
-    enum ThreadsOwner {}
+    pub(super) enum ThreadsOwner {}
 
     // SAFETY: the tests below take no value lent in this kind from two threads: their threads
     // write the holders' atomics and the value of a lock of its own, and a face's parts moved whole.
@@ -1874,151 +1872,7 @@ mod held_by_threads_tests {
         type Holders = HeldByThreads;
     }
 
-    type Kind = Confined<ThreadsOwner>;
-
-    /// A transmit conduit of a session several threads drive keeps a lock of its own: a try of
-    /// it while another thread holds it runs nothing, as a dropping send gives up on a conduit
-    /// another send holds, and runs once that thread lets go. Turned red by the threads' holders
-    /// holding a value of its own lock as the owner holds the rest (`HeldByThreads::OwnLock`
-    /// `OwnerHeld`), whose try never finds another holder.
-    #[cfg(not(feature = "session-slot"))]
-    #[test]
-    fn a_conduit_another_thread_holds_is_not_taken_by_a_try() {
-        extern crate std;
-        use wz_session_core::link::{BoxedLinkDriver, SessionRuntime};
-        use wz_session_core::transport_tx::BatchTx;
-
-        struct Still;
-
-        impl crate::ClockSource for Still {
-            fn now_us(&self) -> u64 {
-                0
-            }
-        }
-
-        type Runtime = crate::CoopRuntime<Still, dyn BoxedLinkDriver, Kind>;
-        let conduit = Runtime::own_lock(BatchTx::default());
-        let (held_tx, held_rx) = std::sync::mpsc::channel();
-        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
-        let shared = &conduit;
-        std::thread::scope(|scope| {
-            scope.spawn(move || {
-                Runtime::with_own_lock(shared, |_| {
-                    held_tx.send(()).ok();
-                    go_rx.recv().ok();
-                });
-            });
-            held_rx.recv().ok();
-            assert_eq!(
-                Runtime::try_with_own_lock(&conduit, |_| ()),
-                None,
-                "a try of a conduit another thread holds"
-            );
-            go_tx.send(()).ok();
-        });
-        assert_eq!(Runtime::try_with_own_lock(&conduit, |_| ()), Some(()));
-    }
-
-    /// A publish's leg writes a link's conduit holding the face's send place while the read task,
-    /// holding none of it, writes the same conduit for a send of its own (a keepalive): the
-    /// conduit's own lock keeps the two threads apart, every write kept, which the interpreter
-    /// reads as no race (`miri`, filter `held_by_threads_tests`). Turned red by a conduit held as
-    /// the owner holds the rest (`HeldByThreads::OwnLock` `OwnerHeld`): the lockset check fails
-    /// the second thread's take, and the interpreter reads the two writes as a race.
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn a_leg_is_written_while_the_reader_reads_the_same_link() {
-        extern crate std;
-        use super::FacePlace;
-        const SENDS: u64 = 64;
-        let place = FacePlace::<Kind, u64>::empty();
-        place.hold(0);
-        let conduit = Kind::own_lock(0_u64);
-        let (place_ref, conduit_ref) = (&place, &conduit);
-        std::thread::scope(|scope| {
-            scope.spawn(move || {
-                for _ in 0..SENDS {
-                    place_ref.lend(|legs| {
-                        *legs += 1;
-                        Kind::with_own(conduit_ref, |frames| *frames += 1);
-                    });
-                }
-            });
-            scope.spawn(move || {
-                for _ in 0..SENDS {
-                    Kind::with_own(conduit_ref, |frames| *frames += 1);
-                }
-            });
-        });
-        assert_eq!(Kind::with_own(&conduit, |frames| *frames), 2 * SENDS);
-        assert_eq!(place.lend(|legs| *legs), Some(SENDS));
-    }
-
-    /// A value of a lock of its own is outside the lockset check: two threads take it under no
-    /// lock of the session's, one after the other, and neither take fails, where a value the kind
-    /// lends without a lock fails the second thread's take. Turned red by a value of its own lock
-    /// held as the owner holds the rest (`OwnerHeld`), which the check reads as any other.
-    #[cfg(all(debug_assertions, feature = "std"))]
-    #[test]
-    fn a_value_of_its_own_lock_is_no_value_of_the_lockset_check() {
-        extern crate std;
-        let own = Kind::own_lock(0_u32);
-        let lent = Kind::wrap(0_u32);
-        Kind::with_own(&own, |count| *count += 1);
-        Kind::with(&lent, |count| *count += 1);
-        let (own_ref, lent_ref) = (&own, &lent);
-        let (own_taken, lent_taken) = std::thread::scope(|scope| {
-            let own_taken = scope
-                .spawn(move || Kind::with_own(own_ref, |count| *count += 1))
-                .join()
-                .is_ok();
-            let lent_taken = scope
-                .spawn(move || Kind::with(lent_ref, |count| *count += 1))
-                .join()
-                .is_ok();
-            (own_taken, lent_taken)
-        });
-        assert!(
-            own_taken,
-            "a value of its own lock taken by a second thread"
-        );
-        assert!(
-            !lent_taken,
-            "CONTROL: a lent value a second thread takes under no lock"
-        );
-        assert_eq!(Kind::with_own(&own, |count| *count), 2);
-    }
-
-    /// What a session of several threads holds crosses threads, and a value reached one holder
-    /// at a time, a flag and a word written by four threads at once keep every write. Turned red
-    /// by a kind whose flag, word or local is a cell, which is not `Sync` and loses writes.
-    #[test]
-    fn what_several_threads_hold_keeps_every_write() {
-        extern crate std;
-        fn crosses<T: Send + Sync>() {}
-        crosses::<<Kind as LockKind>::Flag>();
-        crosses::<<Kind as LockKind>::Word>();
-        crosses::<<Kind as LockKind>::Local<u32>>();
-        crosses::<<Kind as LockKind>::Mutex<u32>>();
-        let local = Kind::new_local(0u32);
-        let word = <<Kind as LockKind>::Word as WordCell>::new(0);
-        let flag = <<Kind as LockKind>::Flag as FlagCell>::new(false);
-        std::thread::scope(|scope| {
-            for _ in 0..4 {
-                scope.spawn(|| {
-                    for _ in 0..1000 {
-                        Kind::with_local(&local, |count| *count += 1)
-                            .expect("no access is made inside another");
-                        word.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-                    }
-                    flag.store(true, core::sync::atomic::Ordering::Release);
-                });
-            }
-        });
-        assert_eq!(Kind::with_local(&local, |count| *count), Ok(4000));
-        assert_eq!(word.load(core::sync::atomic::Ordering::Relaxed), 4000);
-        assert!(flag.load(core::sync::atomic::Ordering::Acquire));
-    }
+    pub(super) type Kind = Confined<ThreadsOwner>;
 
     /// What the faces of a session of several threads share is counted as an `Arc`'s is, and a
     /// face's own link handles are counted for one task, their cells given back to tables of
@@ -2036,6 +1890,17 @@ mod held_by_threads_tests {
         assert_eq!(*link, 6);
     }
 
+    /// What a session of several threads holds crosses threads. Turned red by a kind whose flag,
+    /// word or local is a cell, which is not `Sync`.
+    #[test]
+    fn what_several_threads_hold_crosses_threads() {
+        fn crosses<T: Send + Sync>() {}
+        crosses::<<Kind as LockKind>::Flag>();
+        crosses::<<Kind as LockKind>::Word>();
+        crosses::<<Kind as LockKind>::Local<u32>>();
+        crosses::<<Kind as LockKind>::Mutex<u32>>();
+    }
+
     /// What a session runtime of several threads shares between a link's parts is a handle of
     /// the link's face, held with the face's parts and moved with them whole, so the parts' clones
     /// keep one count; a link's actions reach their halves by references that count nothing, the
@@ -2046,10 +1911,11 @@ mod held_by_threads_tests {
     #[cfg(not(feature = "session-slot"))]
     #[test]
     fn a_runtime_of_several_threads_shares_a_links_parts_within_its_face() {
-        extern crate std;
         use crate::link_cells::{Atomic, CellRc, FaceHeld, FaceParts, OneFace};
         use wz_session_core::link::{BoxedLinkDriver, SessionRuntime};
         use wz_session_core::placed::PlacedRef;
+
+        fn crosses_whole<T: Send>(_: T) {}
 
         struct Still;
 
@@ -2071,20 +1937,216 @@ mod held_by_threads_tests {
                 CellRc::<u32, OneFace>::try_on_heap(7).expect("the heap has room");
             Halves(shared.clone(), shared)
         });
-        let read = std::thread::spawn(move || {
-            let read = face.lend(|halves| (*halves.0, CellRc::handles(&halves.1)));
-            drop(face);
-            read
-        })
-        .join()
-        .expect("the other thread read the face's value");
-        assert_eq!(read, (7, 2));
+        assert_eq!(
+            face.lend(|halves| (*halves.0, CellRc::handles(&halves.1))),
+            (7, 2)
+        );
+        crosses_whole(face);
         fn crosses<T: Send + Sync>() {}
         crosses::<<Runtime as SessionRuntime>::EntropyDraw>();
         let _: core::marker::PhantomData<crate::session_runtime::SessionEntropy<Atomic>> =
             core::marker::PhantomData::<<Runtime as SessionRuntime>::EntropyDraw>;
         let _: core::marker::PhantomData<PlacedRef<u32>> =
             core::marker::PhantomData::<<Runtime as SessionRuntime>::Shared<u32>>;
+    }
+
+    /// The kind's values under the threads that reach them at once, every schedule of them run by
+    /// the model checker.
+    #[cfg(feature = "model")]
+    mod searches {
+        extern crate std;
+
+        use super::*;
+        use wz_host_sync::model::{check, scope};
+        use wz_host_sync::Parker;
+
+        /// A transmit conduit of a session several threads drive keeps a lock of its own: a try of
+        /// it while another thread holds it runs nothing, as a dropping send gives up on a conduit
+        /// another send holds, and runs once that thread lets go. Turned red by the threads' holders
+        /// holding a value of its own lock as the owner holds the rest (`HeldByThreads::OwnLock`
+        /// `OwnerHeld`), whose try never finds another holder.
+        #[cfg(not(feature = "session-slot"))]
+        #[test]
+        fn a_conduit_another_thread_holds_is_not_taken_by_a_try() {
+            use wz_session_core::link::{BoxedLinkDriver, SessionRuntime};
+            use wz_session_core::transport_tx::BatchTx;
+
+            struct Still;
+
+            impl crate::ClockSource for Still {
+                fn now_us(&self) -> u64 {
+                    0
+                }
+            }
+
+            type Runtime = crate::CoopRuntime<Still, dyn BoxedLinkDriver, Kind>;
+            check(|| {
+                let conduit = Runtime::own_lock(BatchTx::default());
+                let (held, go) = (Parker::new(), Parker::new());
+                scope(|threads| {
+                    threads.spawn(|| {
+                        Runtime::with_own_lock(&conduit, |_| {
+                            held.unpark();
+                            go.park();
+                        });
+                    });
+                    held.park();
+                    assert_eq!(
+                        Runtime::try_with_own_lock(&conduit, |_| ()),
+                        None,
+                        "a try of a conduit another thread holds"
+                    );
+                    go.unpark();
+                });
+                assert_eq!(Runtime::try_with_own_lock(&conduit, |_| ()), Some(()));
+            });
+        }
+
+        /// A publish's leg writes a link's conduit holding the face's send place while the read
+        /// task, holding none of it, writes the same conduit for a send of its own (a keepalive):
+        /// the conduit's own lock keeps the two threads apart and every write is kept. Turned red
+        /// by a conduit held as the owner holds the rest (`HeldByThreads::OwnLock`
+        /// `OwnerHeld`): the lockset check fails the second thread's take.
+        #[cfg(feature = "alloc")]
+        #[test]
+        fn a_leg_is_written_while_the_reader_reads_the_same_link() {
+            use super::super::FacePlace;
+            check(|| {
+                let place = FacePlace::<Kind, u64>::empty();
+                place.hold(0);
+                let conduit = Kind::own_lock(0_u64);
+                scope(|threads| {
+                    threads.spawn(|| {
+                        for _ in 0..2 {
+                            place.lend(|legs| {
+                                *legs += 1;
+                                Kind::with_own(&conduit, |frames| *frames += 1);
+                            });
+                        }
+                    });
+                    threads.spawn(|| {
+                        for _ in 0..2 {
+                            Kind::with_own(&conduit, |frames| *frames += 1);
+                        }
+                    });
+                });
+                assert_eq!(Kind::with_own(&conduit, |frames| *frames), 4);
+                assert_eq!(place.lend(|legs| *legs), Some(2));
+            });
+        }
+
+        /// A value of a lock of its own is outside the lockset check: two threads take it under no
+        /// lock of the session's, one after the other, and neither take fails, where a value the
+        /// kind lends without a lock fails the second thread's take. Turned red by a value of its
+        /// own lock held as the owner holds the rest (`OwnerHeld`), which the check reads as any
+        /// other.
+        #[cfg(all(debug_assertions, feature = "std"))]
+        #[test]
+        fn a_value_of_its_own_lock_is_no_value_of_the_lockset_check() {
+            use std::panic::{catch_unwind, AssertUnwindSafe};
+            check(|| {
+                let own = Kind::own_lock(0_u32);
+                let lent = Kind::wrap(0_u32);
+                Kind::with_own(&own, |count| *count += 1);
+                Kind::with(&lent, |count| *count += 1);
+                let taken = |take: &(dyn Fn() + Sync)| {
+                    scope(|threads| {
+                        threads
+                            .spawn(|| catch_unwind(AssertUnwindSafe(take)).is_ok())
+                            .join()
+                    })
+                };
+                assert!(
+                    taken(&|| Kind::with_own(&own, |count| *count += 1)),
+                    "a value of its own lock taken by a second thread"
+                );
+                assert!(
+                    !taken(&|| Kind::with(&lent, |count| *count += 1)),
+                    "CONTROL: a lent value a second thread takes under no lock"
+                );
+                assert_eq!(Kind::with_own(&own, |count| *count), 2);
+            });
+        }
+
+        /// A value reached one holder at a time, a flag and a word written by two threads at once
+        /// keep every write. Turned red by a kind whose word or local loses one of two writes that
+        /// meet.
+        #[test]
+        fn what_several_threads_hold_keeps_every_write() {
+            use core::sync::atomic::Ordering;
+            check(|| {
+                let local = Kind::new_local(0u32);
+                let word = <<Kind as LockKind>::Word as WordCell>::new(0);
+                let flag = <<Kind as LockKind>::Flag as FlagCell>::new(false);
+                scope(|threads| {
+                    for _ in 0..2 {
+                        threads.spawn(|| {
+                            for _ in 0..2 {
+                                Kind::with_local(&local, |count| *count += 1)
+                                    .expect("no access is made inside another");
+                                word.fetch_add(1, Ordering::Relaxed);
+                            }
+                            flag.store(true, Ordering::Release);
+                        });
+                    }
+                });
+                assert_eq!(Kind::with_local(&local, |count| *count), Ok(4));
+                assert_eq!(word.load(Ordering::Relaxed), 4);
+                assert!(flag.load(Ordering::Acquire));
+            });
+        }
+    }
+}
+
+/// A value of its own lock taken by two threads at once, read by the interpreter alone (the
+/// `miri` lane), which runs its threads one at a time by a seeded order and tells an access two of
+/// them make with nothing between them: a fact of the memory the model checker, whose runs pass
+/// from thread to thread through a lock, cannot see. Clippy compiles it too, so it is kept.
+#[cfg(all(
+    test,
+    any(unix, windows),
+    feature = "alloc",
+    feature = "session-unicast",
+    target_has_atomic = "8",
+    target_has_atomic = "64"
+))]
+#[cfg(any(miri, clippy))]
+mod held_by_threads_interpreted {
+    extern crate std;
+
+    use super::held_by_threads_tests::Kind;
+    use super::{FacePlace, LockKind};
+
+    /// A publish's leg and the read task write one link's conduit, the leg waiting for it and the
+    /// reader trying it first: every write is kept, and the interpreter reads no race. Turned red
+    /// by a conduit held as the owner holds the rest (`HeldByThreads::OwnLock` `OwnerHeld`),
+    /// whose two writes are a race.
+    #[test]
+    fn a_leg_and_the_reader_write_one_conduit() {
+        const SENDS: u64 = 8;
+        let place = FacePlace::<Kind, u64>::empty();
+        place.hold(0);
+        let conduit = Kind::own_lock(0_u64);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..SENDS {
+                    place.lend(|legs| {
+                        *legs += 1;
+                        Kind::with_own(&conduit, |frames| *frames += 1);
+                    });
+                }
+            });
+            scope.spawn(|| {
+                for _ in 0..SENDS {
+                    let tried = Kind::try_with_own(&conduit, |frames| *frames += 1);
+                    if tried.is_none() {
+                        Kind::with_own(&conduit, |frames| *frames += 1);
+                    }
+                }
+            });
+        });
+        assert_eq!(Kind::with_own(&conduit, |frames| *frames), 2 * SENDS);
+        assert_eq!(place.lend(|legs| *legs), Some(SENDS));
     }
 }
 
@@ -2188,65 +2250,6 @@ mod face_place_tests {
                 "{rank:?} waited on with every mark dropped"
             );
         }
-    }
-
-    /// The send place's column across two threads: a read lends a face's place and waits inside
-    /// for the session's lock, which a call holds; the call tries the place and finds it held, and
-    /// its wait on the place fails at once rather than closing the cycle, after which the read
-    /// takes the lock and its lend ends. Turned red by a wait on a place that is not checked
-    /// against the session's rank, which leaves the two threads waiting on each other, or by a
-    /// try under that rank that fails.
-    #[cfg(all(feature = "std", debug_assertions))]
-    #[test]
-    fn a_call_holding_the_session_fails_its_wait_on_a_place_a_read_lends() {
-        extern crate std;
-        use super::{HoldRank, RankHeld};
-        use std::panic::{catch_unwind, AssertUnwindSafe};
-        use std::sync::{mpsc, Mutex};
-        let place = FacePlace::<super::Shared, u32>::empty();
-        place.hold(3);
-        let session = Mutex::new(0_u32);
-        let (session_held, call_holds) = mpsc::channel();
-        let (place_lent, read_lends) = mpsc::channel();
-        let (place_ref, session_ref) = (&place, &session);
-        std::thread::scope(|scope| {
-            let read = scope.spawn(move || {
-                call_holds.recv().expect("the call holds the session");
-                place_ref.lend(|value| {
-                    place_lent.send(()).expect("the call waits for the lend");
-                    let _rank = RankHeld::waited(HoldRank::Session);
-                    *session_ref.lock().expect("the call let go of the session") = *value;
-                    *value
-                })
-            });
-            let rank = RankHeld::waited(HoldRank::Session);
-            let state = session.lock().expect("nothing holds the session yet");
-            session_held.send(()).expect("the read waits for the call");
-            read_lends.recv().expect("the read lends the place");
-            assert_eq!(
-                place.try_lend(|value| *value),
-                Lend::Held,
-                "the read holds the place"
-            );
-            let waited = catch_unwind(AssertUnwindSafe(|| place.lend(|value| *value)));
-            assert!(
-                waited.is_err(),
-                "a wait on the place under the session fails before it waits"
-            );
-            drop(state);
-            drop(rank);
-            assert_eq!(read.join().expect("the read ends"), Some(3));
-        });
-        assert_eq!(
-            *session.lock().expect("nothing holds the session"),
-            3,
-            "the read took the session inside its lend"
-        );
-        assert_eq!(
-            place.lend(|value| *value),
-            Some(3),
-            "a wait with nothing held"
-        );
     }
 
     /// A place lends nothing before its link is up, lends what it holds after, and keeps what a
@@ -2357,32 +2360,6 @@ mod face_place_tests {
         );
     }
 
-    /// A send that does not wait finds a face another thread holds and runs nothing, and finds
-    /// it again once that thread lets go. Turned red by a try that waits, or one that lends a
-    /// held face.
-    #[cfg(any(unix, windows))]
-    #[test]
-    fn a_try_on_a_face_another_thread_holds_runs_nothing() {
-        extern crate std;
-        let place = FacePlace::<super::Shared, u32>::empty();
-        place.hold(3);
-        let (held_tx, held_rx) = std::sync::mpsc::channel();
-        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
-        let shared = &place;
-        std::thread::scope(|scope| {
-            scope.spawn(move || {
-                shared.lend(|_| {
-                    held_tx.send(()).ok();
-                    go_rx.recv().ok();
-                });
-            });
-            held_rx.recv().ok();
-            assert_eq!(place.try_lend(|transport| *transport), Lend::Held);
-            go_tx.send(()).ok();
-        });
-        assert_eq!(place.try_lend(|transport| *transport), Lend::Lent(3));
-    }
-
     /// A hold that does not wait holds an empty place empty, finds a confined face inside its own
     /// lend held, and holds a free one, which a try then finds held until the hold drops. Turned
     /// red by a try of the place's lock that is answered while the lock is held (a second `&mut`
@@ -2410,40 +2387,104 @@ mod face_place_tests {
         assert_eq!(place.try_lend(|transport| *transport), Lend::Lent(5));
     }
 
-    /// A hold that does not wait finds a face another thread holds and takes nothing, finds it
-    /// again once that thread lets go, and holds it then against that thread's try. Turned red by
-    /// a hold that waits (`FacePlace::try_hold_place`), or one that takes a held face.
-    #[cfg(any(unix, windows))]
-    #[test]
-    fn a_hold_that_does_not_wait_finds_a_face_another_thread_holds() {
+    /// A face's place under the threads that reach it at once, every schedule of them run by the
+    /// model checker.
+    #[cfg(all(feature = "model", any(unix, windows)))]
+    mod searches {
         extern crate std;
-        let place = FacePlace::<super::Shared, u32>::empty();
-        place.hold(3);
-        let (held_tx, held_rx) = std::sync::mpsc::channel();
-        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
-        let shared = &place;
-        std::thread::scope(|scope| {
-            scope.spawn(move || {
-                shared.lend(|_| {
-                    held_tx.send(()).ok();
-                    go_rx.recv().ok();
+
+        use super::*;
+        use wz_host_sync::model::{check, scope};
+        use wz_host_sync::Parker;
+
+        /// The send place's column across two threads: a read lends a face's place and waits
+        /// inside for the session's lock, which a call holds; the call tries the place and finds
+        /// it held, and its wait on the place fails at once rather than closing the cycle, after
+        /// which the read takes the lock and its lend ends. Turned red by a wait on a place that
+        /// is not checked against the session's rank, which leaves the two threads waiting on each
+        /// other, or by a try under that rank that fails.
+        #[cfg(all(feature = "std", debug_assertions))]
+        #[test]
+        fn a_call_holding_the_session_fails_its_wait_on_a_place_a_read_lends() {
+            use super::super::{HoldRank, RankHeld};
+            use std::panic::{catch_unwind, AssertUnwindSafe};
+            check(|| {
+                let place = FacePlace::<super::super::Shared, u32>::empty();
+                place.hold(3);
+                let session = wz_host_sync::Mutex::new(0_u32);
+                let (session_held, place_lent) = (Parker::new(), Parker::new());
+                scope(|threads| {
+                    let read = threads.spawn(|| {
+                        session_held.park();
+                        place.lend(|value| {
+                            place_lent.unpark();
+                            let _rank = RankHeld::waited(HoldRank::Session);
+                            *session.lock() = *value;
+                            *value
+                        })
+                    });
+                    let rank = RankHeld::waited(HoldRank::Session);
+                    let state = session.lock();
+                    session_held.unpark();
+                    place_lent.park();
+                    assert_eq!(
+                        place.try_lend(|value| *value),
+                        Lend::Held,
+                        "the read holds the place"
+                    );
+                    let waited = catch_unwind(AssertUnwindSafe(|| place.lend(|value| *value)));
+                    assert!(
+                        waited.is_err(),
+                        "a wait on the place under the session fails before it waits"
+                    );
+                    drop(state);
+                    drop(rank);
+                    assert_eq!(read.join(), Some(3));
                 });
+                assert_eq!(*session.lock(), 3, "the read took the session in its lend");
+                assert_eq!(
+                    place.lend(|value| *value),
+                    Some(3),
+                    "a wait with nothing held"
+                );
             });
-            held_rx.recv().ok();
-            assert!(place.try_hold_place().is_none());
-            go_tx.send(()).ok();
-        });
-        let Some(held) = place.try_hold_place() else {
-            panic!("the face is free once the other thread let go");
-        };
-        let tried = std::thread::scope(|scope| {
-            scope
-                .spawn(|| shared.try_lend(|transport| *transport))
-                .join()
-                .expect("the other thread tried the face")
-        });
-        assert_eq!(tried, Lend::Held);
-        drop(held);
-        assert_eq!(place.try_lend(|transport| *transport), Lend::Lent(3));
+        }
+
+        /// A send that does not wait finds a face another thread holds and runs nothing, and a
+        /// hold that does not wait takes nothing; each finds it again once that thread lets go,
+        /// and the hold keeps it then against that thread's try. Turned red by a try or a hold
+        /// that waits (`FacePlace::try_hold_place`), or one that takes a held face.
+        #[test]
+        fn a_face_another_thread_holds_is_neither_lent_nor_held_by_a_try() {
+            check(|| {
+                let place = FacePlace::<super::super::Shared, u32>::empty();
+                place.hold(3);
+                let (held, go) = (Parker::new(), Parker::new());
+                scope(|threads| {
+                    threads.spawn(|| {
+                        place.lend(|_| {
+                            held.unpark();
+                            go.park();
+                        });
+                    });
+                    held.park();
+                    assert_eq!(place.try_lend(|transport| *transport), Lend::Held);
+                    assert!(place.try_hold_place().is_none());
+                    go.unpark();
+                });
+                {
+                    let Some(_held) = place.try_hold_place() else {
+                        panic!("the face is free once the other thread let go");
+                    };
+                    let tried = scope(|threads| {
+                        threads
+                            .spawn(|| place.try_lend(|transport| *transport))
+                            .join()
+                    });
+                    assert_eq!(tried, Lend::Held);
+                }
+                assert_eq!(place.try_lend(|transport| *transport), Lend::Lent(3));
+            });
+        }
     }
 }

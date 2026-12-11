@@ -295,6 +295,84 @@ impl WordCell for portable_atomic::AtomicU64 {
     }
 }
 
+// The model checker's atomics, which a runtime's tests bind where its build binds the core's
+// (`crate::atomic`).
+#[cfg(all(feature = "model", any(unix, windows)))]
+mod modelled {
+    use super::{CountCell, FlagCell, Ordering, WordCell};
+    use wz_host_sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
+
+    impl FlagCell for AtomicBool {
+        fn new(value: bool) -> Self {
+            AtomicBool::new(value)
+        }
+
+        fn load(&self, order: Ordering) -> bool {
+            AtomicBool::load(self, order)
+        }
+
+        fn store(&self, value: bool, order: Ordering) {
+            AtomicBool::store(self, value, order);
+        }
+
+        fn reset(&self) -> bool {
+            self.swap(false, Ordering::Relaxed)
+        }
+    }
+
+    impl CountCell for AtomicU32 {
+        fn new(value: u32) -> Self {
+            AtomicU32::new(value)
+        }
+
+        fn load(&self, order: Ordering) -> u32 {
+            AtomicU32::load(self, order)
+        }
+
+        fn add_one(&self, order: Ordering) {
+            self.add(1, order);
+        }
+
+        fn add(&self, n: u32, order: Ordering) {
+            let _ = self.try_update(order, Ordering::Relaxed, |count| {
+                Some(count.saturating_add(n))
+            });
+        }
+    }
+
+    impl WordCell for AtomicU64 {
+        fn new(value: u64) -> Self {
+            AtomicU64::new(value)
+        }
+
+        fn load(&self, order: Ordering) -> u64 {
+            AtomicU64::load(self, order)
+        }
+
+        fn store(&self, value: u64, order: Ordering) {
+            AtomicU64::store(self, value, order);
+        }
+
+        fn fetch_add(&self, value: u64, order: Ordering) -> u64 {
+            AtomicU64::fetch_add(self, value, order)
+        }
+
+        fn fetch_sub(&self, value: u64, order: Ordering) -> u64 {
+            AtomicU64::fetch_sub(self, value, order)
+        }
+
+        fn compare_exchange(
+            &self,
+            current: u64,
+            new: u64,
+            success: Ordering,
+            failure: Ordering,
+        ) -> Result<u64, u64> {
+            AtomicU64::compare_exchange(self, current, new, success, failure)
+        }
+    }
+}
+
 impl WordCell for Cell<u64> {
     #[inline]
     fn new(value: u64) -> Self {

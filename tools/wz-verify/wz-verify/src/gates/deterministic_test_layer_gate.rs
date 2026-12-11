@@ -29,6 +29,10 @@
 //! workers or a blocking pool. A cfg's literal is blanked, so `flavor = "multi_thread"` alone is
 //! not read; the `worker_threads` beside it, or the builder's `new_multi_thread`, is.
 //!
+//! A module under `#[cfg(any(miri, clippy))]` is no module of the population: no test binary holds
+//! it, and the interpreter that runs it (Miri) orders its threads by a seed and keeps a clock of
+//! its own, so what it finds it finds in every run. Clippy compiles it, so it stays well formed.
+//!
 //! # Differences from the script
 //!
 //! 1. The population is the corpus's: the tracked files and the untracked ones git does not
@@ -209,6 +213,9 @@ static MOD_DECL_HINT: LazyLock<Re> = LazyLock::new(|| re(r"\bmod\s+{IDENT}\s*;",
 static PATH_ATTR: LazyLock<Re> =
     LazyLock::new(|| re(r#"#\[\s*path\s*=\s*"([^"\\]*)"\s*\]"#, pyre::NONE));
 static CFG_ATTR: LazyLock<Re> = LazyLock::new(|| re(r"#\[\s*cfg\s*\(([^\]]*)\)\s*\]", pyre::NONE));
+/// The `cfg` of a module the interpreter alone runs, as rustfmt writes it.
+static INTERPRETED: LazyLock<Re> =
+    LazyLock::new(|| re(r"#\[cfg\(any\(miri, clippy\)\)\]", pyre::NONE));
 static NOT_TEST: LazyLock<Re> = LazyLock::new(|| re(r"\bnot\s*\(\s*test\s*\)", pyre::NONE));
 static TEST_WORD: LazyLock<Re> = LazyLock::new(|| re(r"\btest\b", pyre::NONE));
 /// A visibility that ends where an item's keyword starts.
@@ -650,10 +657,14 @@ fn inline_test_modules(text: &str) -> Vec<(Vec<String>, usize, usize)> {
             .map_or(0, |(i, _)| i);
         let vis = VIS_TAIL.search_in(text, window, start);
         let head = attrs_before(text, vis.map_or(start, |m| m.start()));
-        if !under_test_cfg(&text[head..start]) {
+        let attrs = &text[head..start];
+        if !under_test_cfg(attrs) {
             continue;
         }
         taken.push((start, end));
+        if INTERPRETED.is_match(attrs) {
+            continue;
+        }
         let mut chain: Vec<String> = inline
             .iter()
             .filter(|&&(a, b, _)| a < start && start < b)
@@ -2586,6 +2597,19 @@ pub(crate) mod gated_tests {
     }
 }
 
+#[cfg(test)]
+#[cfg(any(miri, clippy))]
+mod interpreted {
+    fn i() {
+        std::thread::spawn(|| {});
+    }
+}
+
+#[cfg(all(test, not(miri)))]
+mod not_interpreted {
+    fn n() {}
+}
+
 mod outer {
     #[cfg(test)]
     mod tests {
@@ -2640,13 +2664,16 @@ fn inline_cases() -> Vec<Case> {
     let lost_row = format!("{}` reaches socket and has no row", module("gated_tests"));
     vec![
         (
-            "each outermost inline test module of a product file of any covered crate is a module",
+            "each outermost inline test module of a product file of any covered crate is a module, \
+             and one the interpreter alone runs is none",
             Py::strs(&inline.keys().collect::<Vec<_>>()),
             Py::strs(&[
                 other("gated_tests"),
+                other("not_interpreted"),
                 other("outer::tests"),
                 other("tests"),
                 module("gated_tests"),
+                module("not_interpreted"),
                 module("outer::tests"),
                 module("tests"),
             ]),
@@ -2690,11 +2717,13 @@ fn inline_cases() -> Vec<Case> {
             Py::strs::<&str>(&[]),
         ),
         (
-            "CONTROL: not(test), no cfg or a comment makes no inline test module",
+            "CONTROL: not(test), no cfg, a comment or the interpreter's cfg makes no inline test \
+             module",
             Py::List(chains),
             Py::List(vec![
                 Py::module(&["tests".to_string()]),
                 Py::module(&["gated_tests".to_string()]),
+                Py::module(&["not_interpreted".to_string()]),
                 Py::module(&["outer".to_string(), "tests".to_string()]),
             ]),
         ),

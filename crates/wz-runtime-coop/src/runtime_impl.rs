@@ -1141,45 +1141,6 @@ mod tests {
         }
     }
 
-    /// On a host the runtime's try answers a value another thread holds with `None` and does not
-    /// wait for it, as the tokio runtime's does: what lets a droppable message give up on a
-    /// conduit a blocking sender holds while it waits for its link's room. Once the holder lets
-    /// go, the try runs.
-    #[cfg(any(unix, windows))]
-    #[test]
-    fn a_value_another_thread_holds_is_tried_without_waiting() {
-        extern crate std;
-        use std::sync::mpsc::channel;
-        type R = CoopRuntime<NopClock>;
-        let value = std::sync::Arc::new(<R as Runtime>::new_mutex(0u32));
-        let (inside_tx, inside_rx) = channel::<()>();
-        let (release_tx, release_rx) = channel::<()>();
-        let holder = {
-            let value = value.clone();
-            std::thread::spawn(move || {
-                <R as Runtime>::with_mutex_mut(&*value, |held| {
-                    *held += 1;
-                    inside_tx.send(()).expect("the test is listening");
-                    // Bounded, so a try that waited for the holder (the trait's default) reads
-                    // as `Some` and not as a test that never ends.
-                    let _ = release_rx.recv_timeout(std::time::Duration::from_secs(3));
-                });
-            })
-        };
-        inside_rx.recv().expect("the holder is inside the value");
-        assert_eq!(
-            <R as Runtime>::try_with_mutex_mut(&*value, |held| *held),
-            None,
-            "a value another thread holds is not waited for"
-        );
-        let _ = release_tx.send(());
-        holder.join().expect("the holder ran");
-        assert_eq!(
-            <R as Runtime>::try_with_mutex_mut(&*value, |held| *held),
-            Some(1)
-        );
-    }
-
     /// A runtime that lends its values under its owner's lock runs each closure on the value and
     /// never finds a holder to wait for, and its tasks run as the shared runtime's do: it is the
     /// same runtime state read under another lock type.
@@ -1518,5 +1479,46 @@ mod tests {
         let rt = CoopRuntime::try_new(NopClock).expect("the heap has room");
         let result = rt.block_on(core::future::pending::<()>());
         assert!(matches!(result, Err(RuntimeError::Stalled)), "{result:?}");
+    }
+
+    /// The runtime's values under two threads, every schedule of them run by the model checker.
+    #[cfg(feature = "model")]
+    mod searches {
+        use super::*;
+        use wz_host_sync::model::{check, scope};
+        use wz_host_sync::Parker;
+
+        /// On a host the runtime's try answers a value another thread holds with `None` and does not
+        /// wait for it, as the tokio runtime's does: what lets a droppable message give up on a
+        /// conduit a blocking sender holds while it waits for its link's room. Once the holder lets
+        /// go, the try runs.
+        #[test]
+        fn a_value_another_thread_holds_is_tried_without_waiting() {
+            type R = CoopRuntime<NopClock>;
+            check(|| {
+                let value = <R as Runtime>::new_mutex(0u32);
+                let (inside, release) = (Parker::new(), Parker::new());
+                scope(|threads| {
+                    threads.spawn(|| {
+                        <R as Runtime>::with_mutex_mut(&value, |held| {
+                            *held += 1;
+                            inside.unpark();
+                            release.park();
+                        });
+                    });
+                    inside.park();
+                    assert_eq!(
+                        <R as Runtime>::try_with_mutex_mut(&value, |held| *held),
+                        None,
+                        "a value another thread holds is not waited for"
+                    );
+                    release.unpark();
+                });
+                assert_eq!(
+                    <R as Runtime>::try_with_mutex_mut(&value, |held| *held),
+                    Some(1)
+                );
+            });
+        }
     }
 }

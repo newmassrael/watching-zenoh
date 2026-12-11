@@ -1273,8 +1273,9 @@ fn a_slot_is_taken_again_only_after_its_last_call_and_a_kept_answer_never_names_
 #[cfg(all(feature = "model", not(feature = "key-set-closed")))]
 #[test]
 fn an_undeclaration_racing_deliveries_lets_each_begin_whole_or_not_at_all() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize as Seen;
     use std::sync::Arc;
+    use wz_host_sync::atomic::{AtomicUsize, Ordering};
     use wz_host_sync::{model, spawn_fn, Mutex};
 
     /// The tables, handed to the reading thread, with whether the row was undeclared and what the
@@ -1291,7 +1292,7 @@ fn an_undeclaration_racing_deliveries_lets_each_begin_whole_or_not_at_all() {
     // the mutex, and a call begun under it is ended by the thread that began it.
     unsafe impl Send for Shared {}
 
-    let across = Arc::new(AtomicUsize::new(0));
+    let across = Arc::new(Seen::new(0));
     let counted = Arc::clone(&across);
     model::check(move || {
         let mut tables = latched_tables();
@@ -1307,7 +1308,8 @@ fn an_undeclaration_racing_deliveries_lets_each_begin_whole_or_not_at_all() {
             released: 0,
         }));
         // The calls begun and not yet at their end, counted down before each ends: what reads one
-        // here reads a call that runs.
+        // here reads a call that runs. Each count is a step the search may run the other thread
+        // before.
         let running = Arc::new(AtomicUsize::new(0));
         let reader = {
             let (shared, running) = (Arc::clone(&shared), Arc::clone(&running));

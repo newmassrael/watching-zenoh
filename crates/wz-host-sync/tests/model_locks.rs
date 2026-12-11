@@ -83,6 +83,52 @@ mod models {
         });
     }
 
+    /// A scope's threads borrow from the thread that opened it, hand back what they made, and have
+    /// all ended when it returns, joined or not. Turned red by a scope that returns with a thread
+    /// still to run: the schedule that runs the unjoined one last then counts one short.
+    #[test]
+    fn a_scope_ends_once_every_thread_it_started_has() {
+        check(|| {
+            let count = Mutex::new(0_u32);
+            let made = model::scope(|scope| {
+                let joined = scope.spawn(|| {
+                    *count.lock() += 1;
+                    7
+                });
+                scope.spawn(|| *count.lock() += 1);
+                joined.join()
+            });
+            assert_eq!((made, *count.lock()), (7, 2));
+        });
+    }
+
+    /// A panic of a thread a scope started fails the run with what it said, as any thread's does,
+    /// and the thread that opened the scope goes no further.
+    #[test]
+    #[should_panic(expected = "said inside a scope's thread")]
+    fn a_panic_in_a_scopes_thread_fails_the_run() {
+        check(|| {
+            let word = 1_u32;
+            model::scope(|scope| {
+                scope.spawn(|| assert_eq!(word, 2, "said inside a scope's thread"));
+            });
+        });
+    }
+
+    /// A panic of the thread that opened a scope fails the run with what it said, though a thread
+    /// it started waits for it and the two would otherwise be a deadlock.
+    #[test]
+    #[should_panic(expected = "said beside a scope's thread")]
+    fn a_panic_beside_a_scopes_thread_fails_the_run_with_what_it_said() {
+        check(|| {
+            let parker = Parker::new();
+            model::scope(|scope| {
+                scope.spawn(|| parker.park());
+                panic!("said beside a scope's thread");
+            });
+        });
+    }
+
     /// Add one to `count` in two steps, a read and a write, with a point between them where the
     /// checker may run the other thread.
     fn add_apart(count: &AtomicU32) {

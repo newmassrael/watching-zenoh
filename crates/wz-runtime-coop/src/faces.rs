@@ -42,6 +42,7 @@ use wz_session_core::resource_snapshot::{BuildMessageReading, BuildReceiveLedger
 use wz_session_core::session_zid::{SessionZid, ZID_MAX};
 use wz_session_core::zid_hex::same_zid;
 
+use crate::atomic::{fence, AtomicU32, Ordering};
 use crate::dial::Begun;
 #[cfg(feature = "dial-in-flight")]
 use crate::dial::HostWalk;
@@ -55,7 +56,6 @@ use crate::session_drive::{LinkListener, Locator, PortOpen};
 use crate::stream_link::DialPeer;
 use crate::sync::{FacePlace, Lend, LockKind, NextWord, PlaceHold, PlaceNext};
 use crate::CoopLocalJoinHandle;
-use core::sync::atomic::{fence, AtomicU32, Ordering};
 #[cfg(feature = "listen")]
 use wz_session_core::link_life::RetryPace;
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -912,16 +912,28 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// Leave `bits` of the next change to the place, and carry them out now where it is free.
     fn leave(&self, bits: u8) {
         self.next.add(bits);
-        // Made by this try where the place is free, else by its holder as it lets go: the
-        // holder's look after it let go (`Self::after_let_go`) and this try are ordered by the
-        // fence of the one and the read-modify-write of the other, so the change is never left
-        // with neither to make it. A place with no parts has no link to make it to.
+        // Made by this try where the place is free, else by its holder as it lets go: the fence
+        // of each orders this try against the holder's look after it let go
+        // (`Self::after_let_go`), so the change is never left with neither to make it. The
+        // read-modify-write above does not: a try that fails is a plain load, which it lets be
+        // made before its write is seen. A place with no parts has no link to make it to.
+        Self::fence_waits();
         if self
             .place
             .try_with_place(|place| self.carry_next(place))
             .is_some()
         {
             self.tell_room();
+        }
+    }
+
+    /// The fence between a write of the place's word and a try of the place, and between a let go
+    /// of the place and a look at the word: nothing in a kind whose values no other thread
+    /// reaches.
+    #[inline(always)]
+    fn fence_waits() {
+        if FacePlace::<K, FaceHeld<P>>::WAITS {
+            fence(Ordering::SeqCst);
         }
     }
 
@@ -1051,9 +1063,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// thread's own hold finds the place held, and that hold tells it as it lets go.
     pub fn ask_room(&self) {
         self.next.add(NEXT_ROOM);
-        if FacePlace::<K, FaceHeld<P>>::WAITS {
-            fence(Ordering::SeqCst);
-        }
+        Self::fence_waits();
         if self
             .place
             .try_with_place(|place| self.carry_next(place))
@@ -1066,9 +1076,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// [`Self::tell_asked`] after a let go that made no look of its own (a placing's, a leave's),
     /// behind the fence the look would have made where another thread may ask.
     fn tell_room(&self) {
-        if FacePlace::<K, FaceHeld<P>>::WAITS {
-            fence(Ordering::SeqCst);
-        }
+        Self::fence_waits();
         self.tell_asked();
     }
 
@@ -1417,13 +1425,13 @@ pub struct SiteFacts {
     node_bytes: [AtomicU32; NODE_WORDS],
     /// Whether this node dialled the link, told with its node.
     #[cfg(feature = "listen")]
-    dialled: core::sync::atomic::AtomicBool,
+    dialled: crate::atomic::AtomicBool,
     /// Whether the link ran the multilink extension with its node, told as it is established.
     #[cfg(all(feature = "listen", feature = "transport-multilink"))]
-    joins: core::sync::atomic::AtomicBool,
+    joins: crate::atomic::AtomicBool,
     /// Whether a teller is in (`Self::one_teller`): a debug build's check of the read's rule.
     #[cfg(debug_assertions)]
-    telling: core::sync::atomic::AtomicBool,
+    telling: crate::atomic::AtomicBool,
 }
 
 impl SiteFacts {
@@ -1437,11 +1445,11 @@ impl SiteFacts {
             node_len: AtomicU32::new(0),
             node_bytes: core::array::from_fn(|_| AtomicU32::new(0)),
             #[cfg(feature = "listen")]
-            dialled: core::sync::atomic::AtomicBool::new(false),
+            dialled: crate::atomic::AtomicBool::new(false),
             #[cfg(all(feature = "listen", feature = "transport-multilink"))]
-            joins: core::sync::atomic::AtomicBool::new(false),
+            joins: crate::atomic::AtomicBool::new(false),
             #[cfg(debug_assertions)]
-            telling: core::sync::atomic::AtomicBool::new(false),
+            telling: crate::atomic::AtomicBool::new(false),
         }
     }
 
@@ -1653,7 +1661,7 @@ impl SiteFacts {
 /// A teller of a site's read facts, in for as long as it lives (`SiteFacts::one_teller`).
 struct OneTeller<'a> {
     #[cfg(debug_assertions)]
-    telling: &'a core::sync::atomic::AtomicBool,
+    telling: &'a crate::atomic::AtomicBool,
     #[cfg(not(debug_assertions))]
     _of: core::marker::PhantomData<&'a SiteFacts>,
 }
@@ -7913,136 +7921,6 @@ mod tests {
         assert!(!site.holds_next(), "nothing left after");
     }
 
-    /// Two threads: a send holds a face's place on one while the other, as a holder of the
-    /// session's lock would, lets the link go and finds a placing's try refused, waiting for
-    /// neither; the next placing then waits for the send, takes the place once it let go and puts
-    /// the next parts in, which the next send writes on, the last parts written only while the
-    /// send held them. Turned red by a let go that waits for the send or that the send's let go
-    /// does not make (`FaceSite::empty_or_next`), a placing's try that takes a held place, or a
-    /// send after the let go that reaches the last parts.
-    #[cfg(any(unix, windows))]
-    #[test]
-    fn a_link_let_go_while_a_send_holds_it_is_never_written_after_and_the_next_one_is() {
-        extern crate std;
-        use std::sync::Barrier;
-        let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
-        let (first, second) = (Ended::default(), Ended::default());
-        let site = FaceSite::<crate::sync::Shared, ApartParts>::empty();
-        assert!(site.hold(sent_parts(&aborted, &ended, &first)).is_none());
-        let next = sent_parts(&aborted, &ended, &second);
-        let (taken, done) = (Barrier::new(2), Barrier::new(2));
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                // SAFETY: the test keeps no handle of the parts past the send.
-                let mut send = unsafe { site.hold_send() }.expect("the place holds parts");
-                taken.wait();
-                done.wait();
-                if let Some(tx) = send.tx() {
-                    tx.fetch_add(1, Ordering::SeqCst);
-                }
-            });
-            taken.wait();
-            site.empty_or_next();
-            assert!(
-                site.try_hold_for_placing().is_none(),
-                "a placing's try finds the place held and waits for nothing"
-            );
-            done.wait();
-            site.hold_for_placing().fill(move || next);
-        });
-        assert_eq!(
-            first.load(Ordering::SeqCst),
-            1,
-            "the last parts written by the send that held them"
-        );
-        // SAFETY: as above.
-        let mut send = unsafe { site.hold_send() }.expect("the parts placed");
-        send.tx()
-            .expect("the placed parts' send part")
-            .fetch_add(1, Ordering::SeqCst);
-        drop(send);
-        assert_eq!(
-            second.load(Ordering::SeqCst),
-            1,
-            "the next send writes on the parts placed"
-        );
-        assert_eq!(first.load(Ordering::SeqCst), 1, "and never on the last");
-    }
-
-    /// A sender whose try found the place held and asked is told once, as the holder lets go, and
-    /// not while the place is held; an ask on a free place is told at once; a let go no sender
-    /// asked of, a try that found the place held, and a place whose watch is let go of tell
-    /// nothing. Turned red by a let go that tells no ask (`FaceSite::let_go`), an ask told twice or
-    /// kept for a later let go (`RoomWatch::tell`), a try that found the place held telling the
-    /// ask (`FaceSite::try_lend`), or an ask on a free place left untold (`FaceSite::ask_room`).
-    #[cfg(any(unix, windows))]
-    #[test]
-    fn a_sender_that_found_the_place_held_is_told_as_its_holder_lets_go() {
-        extern crate std;
-        use std::sync::Barrier;
-        let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
-        let site = FaceSite::<crate::sync::Shared, ApartParts>::empty();
-        assert!(site.hold(held_parts(&aborted, &ended)).is_none());
-        let told = alloc::sync::Arc::new(WakeTally::default());
-        site.watch_room(Some(Waker::from(alloc::sync::Arc::clone(&told))));
-        // The place held by a lend on a thread of its own while `inside` runs here.
-        let held_while = |inside: &dyn Fn()| {
-            let (taken, done) = (Barrier::new(2), Barrier::new(2));
-            std::thread::scope(|scope| {
-                scope.spawn(|| {
-                    let lent = site.lend(|_| {
-                        taken.wait();
-                        done.wait();
-                    });
-                    assert_eq!(lent, Some(()), "the place holds parts");
-                });
-                taken.wait();
-                inside();
-                done.wait();
-            });
-        };
-        held_while(&|| {
-            assert!(
-                matches!(site.try_lend(|_| ()), Lend::Held),
-                "CONTROL: a try finds the place held"
-            );
-            site.ask_room();
-            assert_eq!(
-                told.0.load(Ordering::SeqCst),
-                0,
-                "nothing told while it is held"
-            );
-        });
-        assert_eq!(
-            told.0.load(Ordering::SeqCst),
-            1,
-            "told once as the holder let go"
-        );
-        held_while(&|| {
-            assert!(matches!(site.try_lend(|_| ()), Lend::Held));
-        });
-        assert_eq!(
-            told.0.load(Ordering::SeqCst),
-            1,
-            "a try that asked nothing is told nothing"
-        );
-        site.ask_room();
-        assert_eq!(
-            told.0.load(Ordering::SeqCst),
-            2,
-            "an ask on a free place told at once"
-        );
-        assert_eq!(site.lend(|_| ()), Some(()));
-        assert_eq!(told.0.load(Ordering::SeqCst), 2, "and spent");
-        site.watch_room(None);
-        held_while(&|| site.ask_room());
-        assert_eq!(
-            told.0.load(Ordering::SeqCst),
-            2,
-            "a watch let go of tells no one"
-        );
-    }
-
     /// A place one thread reaches tells an ask its own thread made inside its hold as that hold
     /// lets go, not before, and once: the ask outlives the hold's look at the changes left. Turned
     /// red by a let go of a one-thread place that tells no ask (`FaceSite::let_go` behind the
@@ -8777,126 +8655,6 @@ mod tests {
         assert!(!facts.owes_write(), "a drain begun after it");
     }
 
-    /// Two threads writing one link, one leaving writes owed and one draining, as a send under the
-    /// place and the read's step outside it do, lose no count, and end owing a write exactly
-    /// when the last drain began before the last write left owed. Turned red by a count of the
-    /// writes moved by a load and a store (a lost write), or a drain that stores what it reads as
-    /// it ends.
-    #[cfg(any(unix, windows))]
-    #[test]
-    fn two_writers_of_a_link_end_with_its_last_owed_write_kept() {
-        extern crate std;
-        use std::sync::atomic::AtomicBool as Flag;
-        const WRITES: u32 = 20_000;
-        for _ in 0..8 {
-            let facts = SiteFacts::new();
-            let writing = Flag::new(true);
-            let last_drain = std::thread::scope(|scope| {
-                let drains = scope.spawn(|| {
-                    let mut last = None;
-                    while writing.load(Ordering::Acquire) {
-                        let mark = facts.write_mark();
-                        facts.wrote(mark, false);
-                        last = Some(mark);
-                    }
-                    last
-                });
-                for _ in 0..WRITES {
-                    facts.wrote(facts.write_mark(), true);
-                }
-                writing.store(false, Ordering::Release);
-                drains.join().expect("the drains end")
-            });
-            assert_eq!(
-                facts.written.load(Ordering::SeqCst),
-                WRITES,
-                "no write left owed is lost"
-            );
-            assert_eq!(
-                facts.owes_write(),
-                last_drain != Some(WriteMark(WRITES)),
-                "owed exactly while the last drain began before the last write"
-            );
-        }
-    }
-
-    /// A read of a link's facts takes nothing of the face's place, so a send that tries the place
-    /// while another thread reads the link over and over never finds it held: a droppable send is
-    /// dropped behind a send alone. Turned red by a fact read through a lend of the place, whose
-    /// lends the tries then meet.
-    #[cfg(any(unix, windows))]
-    #[test]
-    fn a_read_of_a_links_facts_never_holds_its_place_against_a_send() {
-        extern crate std;
-        use std::sync::atomic::AtomicBool as Flag;
-        let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
-        let site = FaceSite::<crate::sync::Shared, ApartParts>::empty();
-        assert!(site.hold(held_parts(&aborted, &ended)).is_none());
-        site.facts().tell(ReadFacts {
-            established: true,
-            ..ReadFacts::default()
-        });
-        let reading = Flag::new(true);
-        let held = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                let row = OnSite::new(&site, Rc::new(HeldEnd::default()));
-                // SAFETY: the row outlives every read of the link.
-                let placed = unsafe { PlacedLink::new(&row, None, None) };
-                let at = placed.wire();
-                while reading.load(Ordering::Acquire) {
-                    let _ = (at.look(), at.established(), at.node(), at.close_reason());
-                }
-            });
-            let held = (0..20_000)
-                .filter(|_| site.try_lend(|_| ()) == Lend::Held)
-                .count();
-            reading.store(false, Ordering::Release);
-            held
-        });
-        assert_eq!(held, 0, "no try of the place met a read of its link");
-    }
-
-    /// A link whose place another thread holds reads the facts its read told at once, waiting for
-    /// nothing, as it does once that thread lets go of the place. Turned red by a read that waits
-    /// for the place (the test then never ends), or one that reads a held place as quiet.
-    #[cfg(any(unix, windows))]
-    #[test]
-    fn a_link_another_thread_holds_reads_its_told_facts_and_waits_for_nothing() {
-        extern crate std;
-        use std::sync::Barrier;
-        let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
-        let site = FaceSite::<crate::sync::Shared, ApartParts>::empty();
-        assert!(site.hold(held_parts(&aborted, &ended)).is_none());
-        site.facts().tell(ReadFacts {
-            established: true,
-            holds_input: true,
-            ..ReadFacts::default()
-        });
-        let row = OnSite::new(&site, Rc::new(HeldEnd::default()));
-        // SAFETY: the row outlives every read of the link.
-        let placed = unsafe { PlacedLink::new(&row, None, None) };
-        let at = placed.wire();
-        assert!(at.holds_input(), "CONTROL: a place no thread holds");
-        let (taken, done) = (Barrier::new(2), Barrier::new(2));
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                site.lend(|_| {
-                    taken.wait();
-                    done.wait();
-                });
-            });
-            taken.wait();
-            let read = (at.holds_input(), at.established());
-            done.wait();
-            assert_eq!(
-                read,
-                (true, true),
-                "a place another thread holds reads the facts told"
-            );
-        });
-        assert!(at.holds_input(), "and once the place is let go of");
-    }
-
     /// A second teller of a link's read facts while one is in fails a debug build: the facts have
     /// one writer, the holder of the face's read. Turned red by a tell that does not go through
     /// the one teller (`SiteFacts::one_teller`).
@@ -9018,57 +8776,6 @@ mod tests {
         fn life_mut<'a>(&'a mut self, _: &'a mut ()) -> Option<&'a mut UnicastLink> {
             Some(&mut self.life)
         }
-    }
-
-    /// The faces ended while a read holds a face's place: the face's link is aborted at once and
-    /// its close owed, told exactly once as the read lets go of the place, and not again at a
-    /// later lend. Turned red by a close not made (`FaceSite::carry_next`), made twice, or one told
-    /// through a wait on the held place (the test then never ends).
-    #[cfg(any(unix, windows))]
-    #[test]
-    fn a_close_owed_while_a_read_holds_the_face_is_told_once_as_it_lets_go() {
-        extern crate std;
-        use std::sync::Barrier;
-        let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
-        let end = Rc::new(HeldEnd::default());
-        let row = site_face_row(Some(held_parts(&aborted, &ended)), &end);
-        let site = row.site;
-        let dial = SiteFace {
-            id: 100,
-            link: placed_from(row),
-            life: idle_life(),
-        };
-        let mut faces: Supervised<Net, SiteFace> =
-            Supervised::new(Net, dial, 1, 2).expect("the heap holds two waits");
-        let (taken, done) = (Barrier::new(2), Barrier::new(2));
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                site.lend(|_| {
-                    taken.wait();
-                    done.wait();
-                });
-            });
-            taken.wait();
-            faces.end_faces(&mut (), true, |_| {});
-            assert!(end.aborted.get(), "the link aborted at once, with no lend");
-            assert_eq!(
-                ended.load(Ordering::SeqCst),
-                0,
-                "no close told while the read holds the face"
-            );
-            done.wait();
-        });
-        assert_eq!(
-            ended.load(Ordering::SeqCst),
-            1,
-            "the close told once, as the read let go"
-        );
-        assert!(site.lend(|_| ()).is_some());
-        assert_eq!(
-            ended.load(Ordering::SeqCst),
-            1,
-            "and not again at a later lend"
-        );
     }
 
     /// A link placed again at a face's place is read through the row it was placed from, and the
@@ -12445,5 +12152,346 @@ mod tests {
         let mut placed: Link<u8, ()> = Link::Placed(7);
         assert!(!placed.end_dialing(), "a placed link is no dial");
         assert!(matches!(placed, Link::Placed(7)), "and is left as it is");
+    }
+
+    /// A face's place and its facts under two threads, every schedule of them run by the model checker.
+    #[cfg(all(feature = "model", any(unix, windows)))]
+    mod searches {
+        use super::*;
+        use wz_host_sync::model::{check, scope};
+        use wz_host_sync::Parker;
+
+        /// Two threads: a send holds a face's place on one while the other, as a holder of the
+        /// session's lock would, lets the link go and finds a placing's try refused, waiting for
+        /// neither; the next placing then waits for the send, takes the place once it let go and puts
+        /// the next parts in, which the next send writes on, the last parts written only while the
+        /// send held them. Turned red by a let go that waits for the send or that the send's let go
+        /// does not make (`FaceSite::empty_or_next`), a placing's try that takes a held place, or a
+        /// send after the let go that reaches the last parts.
+        #[test]
+        fn a_link_let_go_while_a_send_holds_it_is_never_written_after_and_the_next_one_is() {
+            check(|| {
+                let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
+                let (first, second) = (Ended::default(), Ended::default());
+                let site = FaceSite::<crate::sync::Shared, ApartParts>::empty();
+                assert!(site.hold(sent_parts(&aborted, &ended, &first)).is_none());
+                let next = sent_parts(&aborted, &ended, &second);
+                let (taken, done) = (Parker::new(), Parker::new());
+                scope(|threads| {
+                    threads.spawn(|| {
+                        // SAFETY: the test keeps no handle of the parts past the send.
+                        let mut send = unsafe { site.hold_send() }.expect("the place holds parts");
+                        taken.unpark();
+                        done.park();
+                        if let Some(tx) = send.tx() {
+                            tx.fetch_add(1, Ordering::SeqCst);
+                        }
+                    });
+                    taken.park();
+                    site.empty_or_next();
+                    assert!(
+                        site.try_hold_for_placing().is_none(),
+                        "a placing's try finds the place held and waits for nothing"
+                    );
+                    done.unpark();
+                    site.hold_for_placing().fill(move || next);
+                });
+                assert_eq!(
+                    first.load(Ordering::SeqCst),
+                    1,
+                    "the last parts written by the send that held them"
+                );
+                // SAFETY: as above.
+                let mut send = unsafe { site.hold_send() }.expect("the parts placed");
+                send.tx()
+                    .expect("the placed parts' send part")
+                    .fetch_add(1, Ordering::SeqCst);
+                drop(send);
+                assert_eq!(
+                    second.load(Ordering::SeqCst),
+                    1,
+                    "the next send writes on the parts placed"
+                );
+                assert_eq!(first.load(Ordering::SeqCst), 1, "and never on the last");
+            });
+        }
+
+        /// A sender whose try found the place held and asked is told once, as the holder lets go, and
+        /// not while the place is held; an ask on a free place is told at once; a let go no sender
+        /// asked of, a try that found the place held, and a place whose watch is let go of tell
+        /// nothing. Turned red by a let go that tells no ask (`FaceSite::let_go`), an ask told twice or
+        /// kept for a later let go (`RoomWatch::tell`), a try that found the place held telling the
+        /// ask (`FaceSite::try_lend`), or an ask on a free place left untold (`FaceSite::ask_room`).
+        #[test]
+        fn a_sender_that_found_the_place_held_is_told_as_its_holder_lets_go() {
+            check(|| {
+                let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
+                let site = FaceSite::<crate::sync::Shared, ApartParts>::empty();
+                assert!(site.hold(held_parts(&aborted, &ended)).is_none());
+                let told = alloc::sync::Arc::new(WakeTally::default());
+                site.watch_room(Some(Waker::from(alloc::sync::Arc::clone(&told))));
+                // The place held by a lend on a thread of its own while `inside` runs here.
+                let held_while = |inside: &dyn Fn()| {
+                    let (taken, done) = (Parker::new(), Parker::new());
+                    scope(|threads| {
+                        threads.spawn(|| {
+                            let lent = site.lend(|_| {
+                                taken.unpark();
+                                done.park();
+                            });
+                            assert_eq!(lent, Some(()), "the place holds parts");
+                        });
+                        taken.park();
+                        inside();
+                        done.unpark();
+                    });
+                };
+                held_while(&|| {
+                    assert!(
+                        matches!(site.try_lend(|_| ()), Lend::Held),
+                        "CONTROL: a try finds the place held"
+                    );
+                    site.ask_room();
+                    assert_eq!(
+                        told.0.load(Ordering::SeqCst),
+                        0,
+                        "nothing told while it is held"
+                    );
+                });
+                assert_eq!(
+                    told.0.load(Ordering::SeqCst),
+                    1,
+                    "told once as the holder let go"
+                );
+                held_while(&|| {
+                    assert!(matches!(site.try_lend(|_| ()), Lend::Held));
+                });
+                assert_eq!(
+                    told.0.load(Ordering::SeqCst),
+                    1,
+                    "a try that asked nothing is told nothing"
+                );
+                site.ask_room();
+                assert_eq!(
+                    told.0.load(Ordering::SeqCst),
+                    2,
+                    "an ask on a free place told at once"
+                );
+                assert_eq!(site.lend(|_| ()), Some(()));
+                assert_eq!(told.0.load(Ordering::SeqCst), 2, "and spent");
+                site.watch_room(None);
+                held_while(&|| site.ask_room());
+                assert_eq!(
+                    told.0.load(Ordering::SeqCst),
+                    2,
+                    "a watch let go of tells no one"
+                );
+            });
+        }
+
+        /// A close left while another thread lets go of the face's place is told once, whichever of
+        /// the two finds it, and none is left to make. Turned red by a holder that does not look
+        /// for a change after it lets go (`FaceSite::after_let_go`), or by either's fence left
+        /// out, the holder's before its look or the leaver's before its try, after which each may
+        /// miss what the other wrote.
+        #[test]
+        fn a_close_left_as_the_place_is_let_go_of_is_told_once() {
+            check(|| {
+                let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
+                let site = FaceSite::<crate::sync::Shared, ApartParts>::empty();
+                assert!(site.hold(held_parts(&aborted, &ended)).is_none());
+                scope(|threads| {
+                    threads.spawn(|| assert_eq!(site.lend(|_| ()), Some(())));
+                    site.close_or_next();
+                });
+                assert_eq!(ended.load(Ordering::SeqCst), 1, "told by one of the two");
+                assert!(!site.holds_next(), "and nothing left to make");
+            });
+        }
+
+        /// A sender that finds the place held and asks is told once, however its ask meets the
+        /// let go. Turned red by an ask the holder's let go misses and the asker does not look
+        /// again for (`FaceSite::ask_room`), or one told by both.
+        #[test]
+        fn an_ask_that_meets_the_let_go_is_told_once() {
+            check(|| {
+                let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
+                let site = FaceSite::<crate::sync::Shared, ApartParts>::empty();
+                assert!(site.hold(held_parts(&aborted, &ended)).is_none());
+                let told = alloc::sync::Arc::new(WakeTally::default());
+                site.watch_room(Some(Waker::from(alloc::sync::Arc::clone(&told))));
+                let asked = scope(|threads| {
+                    threads.spawn(|| assert_eq!(site.lend(|_| ()), Some(())));
+                    let held = matches!(site.try_lend(|_| ()), Lend::Held);
+                    if held {
+                        site.ask_room();
+                    }
+                    held
+                });
+                assert_eq!(told.0.load(Ordering::SeqCst), u32::from(asked));
+            });
+        }
+
+        /// Two threads writing one link, both leaving writes owed and one draining after, as a
+        /// send under the place and the read's step outside it do, lose no count, and end owing a
+        /// write exactly when the last drain began before the last write left owed. Turned red by a
+        /// count of the writes moved by a load and a store (a lost write), or a drain that stores
+        /// what it reads as it ends.
+        #[test]
+        fn two_writers_of_a_link_end_with_its_last_owed_write_kept() {
+            check(|| {
+                const WRITES: u32 = 3;
+                let facts = SiteFacts::new();
+                let last_drain = scope(|threads| {
+                    let drains = threads.spawn(|| {
+                        let mut last = None;
+                        facts.wrote(facts.write_mark(), true);
+                        for _ in 0..2 {
+                            let mark = facts.write_mark();
+                            facts.wrote(mark, false);
+                            last = Some(mark);
+                        }
+                        last
+                    });
+                    for _ in 1..WRITES {
+                        facts.wrote(facts.write_mark(), true);
+                    }
+                    drains.join()
+                });
+                assert_eq!(
+                    facts.written.load(Ordering::SeqCst),
+                    WRITES,
+                    "no write left owed is lost"
+                );
+                assert_eq!(
+                    facts.owes_write(),
+                    last_drain != Some(WriteMark(WRITES)),
+                    "owed exactly while the last drain began before the last write"
+                );
+            });
+        }
+
+        /// A read of a link's facts takes nothing of the face's place, so a send that tries the place
+        /// while another thread reads the link over and over never finds it held: a droppable send is
+        /// dropped behind a send alone. Turned red by a fact read through a lend of the place, whose
+        /// lends the tries then meet.
+        #[test]
+        fn a_read_of_a_links_facts_never_holds_its_place_against_a_send() {
+            check(|| {
+                let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
+                let site = FaceSite::<crate::sync::Shared, ApartParts>::empty();
+                assert!(site.hold(held_parts(&aborted, &ended)).is_none());
+                site.facts().tell(ReadFacts {
+                    established: true,
+                    ..ReadFacts::default()
+                });
+                scope(|threads| {
+                    threads.spawn(|| {
+                        let row = OnSite::new(&site, Rc::new(HeldEnd::default()));
+                        // SAFETY: the row outlives every read of the link.
+                        let placed = unsafe { PlacedLink::new(&row, None, None) };
+                        let at = placed.wire();
+                        let _ = (at.look(), at.established(), at.node(), at.close_reason());
+                    });
+                    for _ in 0..2 {
+                        assert_eq!(
+                            site.try_lend(|_| ()),
+                            Lend::Lent(()),
+                            "no try of the place meets a read of its link"
+                        );
+                    }
+                });
+            });
+        }
+
+        /// A link whose place another thread holds reads the facts its read told at once, waiting for
+        /// nothing, as it does once that thread lets go of the place. Turned red by a read that waits
+        /// for the place (the test then never ends), or one that reads a held place as quiet.
+        #[test]
+        fn a_link_another_thread_holds_reads_its_told_facts_and_waits_for_nothing() {
+            check(|| {
+                let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
+                let site = FaceSite::<crate::sync::Shared, ApartParts>::empty();
+                assert!(site.hold(held_parts(&aborted, &ended)).is_none());
+                site.facts().tell(ReadFacts {
+                    established: true,
+                    holds_input: true,
+                    ..ReadFacts::default()
+                });
+                let row = OnSite::new(&site, Rc::new(HeldEnd::default()));
+                // SAFETY: the row outlives every read of the link.
+                let placed = unsafe { PlacedLink::new(&row, None, None) };
+                let at = placed.wire();
+                assert!(at.holds_input(), "CONTROL: a place no thread holds");
+                let (taken, done) = (Parker::new(), Parker::new());
+                scope(|threads| {
+                    threads.spawn(|| {
+                        site.lend(|_| {
+                            taken.unpark();
+                            done.park();
+                        });
+                    });
+                    taken.park();
+                    let read = (at.holds_input(), at.established());
+                    done.unpark();
+                    assert_eq!(
+                        read,
+                        (true, true),
+                        "a place another thread holds reads the facts told"
+                    );
+                });
+                assert!(at.holds_input(), "and once the place is let go of");
+            });
+        }
+
+        /// The faces ended while a read holds a face's place: the face's link is aborted at once and
+        /// its close owed, told exactly once as the read lets go of the place, and not again at a
+        /// later lend. Turned red by a close not made (`FaceSite::carry_next`), made twice, or one told
+        /// through a wait on the held place (the test then never ends).
+        #[test]
+        fn a_close_owed_while_a_read_holds_the_face_is_told_once_as_it_lets_go() {
+            check(|| {
+                let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
+                let end = Rc::new(HeldEnd::default());
+                let row = site_face_row(Some(held_parts(&aborted, &ended)), &end);
+                let site = row.site;
+                let dial = SiteFace {
+                    id: 100,
+                    link: placed_from(row),
+                    life: idle_life(),
+                };
+                let mut faces: Supervised<Net, SiteFace> =
+                    Supervised::new(Net, dial, 1, 2).expect("the heap holds two waits");
+                let (taken, done) = (Parker::new(), Parker::new());
+                scope(|threads| {
+                    threads.spawn(|| {
+                        site.lend(|_| {
+                            taken.unpark();
+                            done.park();
+                        });
+                    });
+                    taken.park();
+                    faces.end_faces(&mut (), true, |_| {});
+                    assert!(end.aborted.get(), "the link aborted at once, with no lend");
+                    assert_eq!(
+                        ended.load(Ordering::SeqCst),
+                        0,
+                        "no close told while the read holds the face"
+                    );
+                    done.unpark();
+                });
+                assert_eq!(
+                    ended.load(Ordering::SeqCst),
+                    1,
+                    "the close told once, as the read let go"
+                );
+                assert!(site.lend(|_| ()).is_some());
+                assert_eq!(
+                    ended.load(Ordering::SeqCst),
+                    1,
+                    "and not again at a later lend"
+                );
+            });
+        }
     }
 }

@@ -82,6 +82,65 @@ impl CellFlag for Cell<bool> {
     }
 }
 
+/// A flag the last holder of what lies behind it may give back on any thread: [`CellFlag::take`]
+/// and [`CellFlag::Count`] take and count in one atomic step each, ordered as the core's are.
+///
+/// # Safety
+/// The flag's and its count's steps are atomic read-modify-writes of the orders [`CellFlag`] and
+/// [`CountCell`] state, so threads that take and give back through them never hold one cell
+/// together.
+pub unsafe trait AtomicFlag: CellFlag {}
+
+// SAFETY: the core's atomics, taken by a compare-and-swap and counted by fetch-adds.
+#[cfg(target_has_atomic = "8")]
+unsafe impl AtomicFlag for AtomicBool {}
+
+// The model checker's atomics, which a runtime's tests bind where its build binds the core's.
+#[cfg(all(feature = "model", any(unix, windows)))]
+mod modelled {
+    use super::{AtomicFlag, CellFlag, CountCell, Ordering};
+    use wz_host_sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
+
+    impl CellFlag for AtomicBool {
+        type Count = AtomicUsize;
+        type Word = AtomicU64;
+
+        fn take(&self) -> bool {
+            self.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
+        }
+    }
+
+    // SAFETY: the core's atomics in a wrapper of their layout, whose steps are the core's or, on a
+    // thread of a model's run, made one thread at a time under the orders they name.
+    unsafe impl AtomicFlag for AtomicBool {}
+
+    impl CountCell for AtomicUsize {
+        const ATOMIC: bool = true;
+
+        fn zero() -> Self {
+            AtomicUsize::new(0)
+        }
+
+        fn get(&self, order: Ordering) -> usize {
+            self.load(order)
+        }
+
+        fn take(&self) -> bool {
+            self.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
+        }
+
+        fn add(&self) -> usize {
+            self.fetch_add(1, Ordering::Relaxed)
+        }
+
+        fn sub(&self) -> usize {
+            self.fetch_sub(1, Ordering::Release)
+        }
+    }
+}
+
 #[cfg(target_has_atomic = "8")]
 impl CellFlag for AtomicBool {
     type Count = AtomicUsize;
@@ -257,11 +316,9 @@ impl<F: CellFlag> Copy for CountedByteCells<F> {}
 // one, so threads that claim and let go through copies of the handle keep one account of each
 // buffer's holders; a buffer's bytes are written only by the one holder that claimed it while no
 // other holds it, and the memory outlives every copy and every holder (`Self::within`).
-#[cfg(target_has_atomic = "8")]
-unsafe impl Send for CountedByteCells<AtomicBool> {}
+unsafe impl<F: AtomicFlag> Send for CountedByteCells<F> {}
 // SAFETY: as `Send` above; a shared handle claims and reads counts only.
-#[cfg(target_has_atomic = "8")]
-unsafe impl Sync for CountedByteCells<AtomicBool> {}
+unsafe impl<F: AtomicFlag> Sync for CountedByteCells<F> {}
 
 impl<F: CellFlag> CountedByteCells<F> {
     /// The length of a cell a counted table of buffers of `size` bytes is laid out in: the head
@@ -423,8 +480,7 @@ pub struct CountedBuf<F: CellFlag = Cell<bool>> {
 
 // SAFETY: the count is atomic and let go by an ordered step, so the holder that drops this need not
 // be on the thread that claimed it; the bytes move with the claim.
-#[cfg(target_has_atomic = "8")]
-unsafe impl Send for CountedBuf<AtomicBool> {}
+unsafe impl<F: AtomicFlag> Send for CountedBuf<F> {}
 
 impl<F: CellFlag> CountedBuf<F> {
     /// Where the buffer's bytes start, after its head.
@@ -750,11 +806,9 @@ impl<F: CellFlag> Eq for LentByteCells<F> {}
 // twice; a cell's bytes are
 // reached only through the one claim that took it, and the memory outlives every copy and every
 // claim (`Self::over`).
-#[cfg(target_has_atomic = "8")]
-unsafe impl Send for LentByteCells<AtomicBool> {}
+unsafe impl<F: AtomicFlag> Send for LentByteCells<F> {}
 // SAFETY: as `Send` above; a shared handle claims, gives back and counts by the flags only.
-#[cfg(target_has_atomic = "8")]
-unsafe impl Sync for LentByteCells<AtomicBool> {}
+unsafe impl<F: AtomicFlag> Sync for LentByteCells<F> {}
 
 /// The record of a table of no cell, which no call writes: every call reads its count first.
 static NO_CELLS: [u32; 4] = [0; 4];
@@ -1214,8 +1268,7 @@ pub struct ByteBuf<F: CellFlag = Cell<bool>> {
 // SAFETY: the bytes are reached only through this claim, which moves with them, and the flag is
 // given back by an ordered store that the table's claims read atomically, so the thread that drops
 // the claim need not be the one that took it.
-#[cfg(target_has_atomic = "8")]
-unsafe impl Send for ByteBuf<AtomicBool> {}
+unsafe impl<F: AtomicFlag> Send for ByteBuf<F> {}
 
 impl<F: CellFlag> ByteBuf<F> {
     /// The buffer's bytes, mutably. The claim is the only way to them, so there is no other

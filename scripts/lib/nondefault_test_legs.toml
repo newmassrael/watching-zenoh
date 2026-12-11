@@ -4427,6 +4427,7 @@
 # The critical section of an image that states one context (`single-context`): it takes no
 # lock, runs, nests and leaves the cells' own borrow rules (`cs::single_context_tests`).
 "wz-runtime-coop:cs:::24a8305e" = "wz-runtime-coop|hook|cs::|"
+"wz-runtime-coop:cs:::24a8305e model" = ""
 "wz-runtime-coop:cs:::24a8305e single-context" = ""
 "wz-runtime-coop:dial::tests::an_address_without_its_reader_is_the_resolvers_to_read:b2720d1b" = "wz-runtime-coop|hook|dial::tests::an_address_without_its_reader_is_the_resolvers_to_read|"
 "wz-runtime-coop:dial::tests::an_address_without_its_reader_is_the_resolvers_to_read:b2720d1b -default" = ""
@@ -4708,6 +4709,17 @@
 # preset's), at `reassembly_rx::tests::`.
 "wz-runtime-coop:reassembly_rx::tests:::d0d5d718" = "wz-runtime-coop|hook|reassembly_rx::tests::|"
 "wz-runtime-coop:reassembly_rx::tests:::d0d5d718 growing-chains" = ""
+
+# The threads of the crate under the model checker (`model`), in the modules named `searches`:
+# every schedule of a face's place, a link's handles, the values a session's threads share and
+# their entropy (`held-sessions`), the program's transport and its waits (`app-link`, with
+# `link-settings`) and the lockset check (`std`).
+"wz-runtime-coop:searches:::db20442f" = "wz-runtime-coop|hook|searches::|"
+"wz-runtime-coop:searches:::db20442f app-link" = ""
+"wz-runtime-coop:searches:::db20442f held-sessions" = ""
+"wz-runtime-coop:searches:::db20442f link-settings" = ""
+"wz-runtime-coop:searches:::db20442f model" = ""
+"wz-runtime-coop:searches:::db20442f std" = ""
 "wz-runtime-coop:session_drive::locator_kind_tests:::1ed0b3c0" = "wz-runtime-coop|hook|session_drive::locator_kind_tests::|"
 "wz-runtime-coop:session_drive::locator_kind_tests:::1ed0b3c0 quic" = ""
 "wz-runtime-coop:session_drive::locator_kind_tests:::43f3d306" = "wz-runtime-coop|hook|session_drive::locator_kind_tests::|"
