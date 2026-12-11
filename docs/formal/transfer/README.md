@@ -8,8 +8,9 @@ place, as the machine `sources/session/transfer_receiving.scxml` and the host
 `transfer_endpoint/receiving.rs` keep it, and one receiver's part of a message being sent
 (`sources/session/transfer_peer.scxml`, the host `transfer_endpoint/sending.rs`).
 
-Status, 2026-12-11: written, not yet run; the states of the holding runs are recorded in
-`models.json` once the judge has run them.
+Status, 2026-12-11: the first run found `NotHeldIsNot` broken (below, Found); fixed, and to be
+run again. The states of the holding runs are recorded in `models.json` once the judge has run
+them.
 
 ## Files
 
@@ -28,21 +29,27 @@ The model counts no time. Each clock of the endpoint is written as the condition
 guarantees under the lease contract, a message of a transfer arriving within the transfer's lease
 or never:
 
-- A place lingers (`LingerOver`) only once no word of the transfer it names is on its way and its
-  sender asks no more. The endpoint gets this from lingering twice the lease since the last word of
-  the transfer it heard, a sender asking its end for no longer than the lease after its last piece
-  (`Endpoint::new` refuses `end_ms` times `ends` past `lease_ms`).
+- A place lingers (`LingerOver`) only once no word of the transfer it names is on its way and the
+  sender of that message asks no more. The endpoint gets this from lingering twice the lease since
+  the last word of the transfer it heard, however late the place came to linger (one failed when
+  its lease ran out lingers from its last word, not from the failure), a sender asking its end for
+  no longer than the lease after its last piece (`Endpoint::new` refuses `end_ms` times `ends`
+  past `lease_ms`).
 - An endpoint made again sends nothing, and takes nothing it hears, until no word on a former
-  endpoint's transfer is on its way or held back by the receiver (`QuietOver`). The endpoint gets
-  this from a quiet time of three times the lease since it is first told the time: a word's way
-  there, the longest a receiver holds a word back (its lease, which bounds the program's time to
-  judge: `Endpoint::new` refuses a `decide_ms` or `judge_ms` past it), and the way back.
-  `Options::continues` skips it where the program hands the new endpoint the former one's next id.
+  endpoint's transfer is on its way or held back by the receiver, and no place lingers on one
+  (`QuietOver`). The endpoint gets this from a quiet time of three times the lease since it is
+  first told the time: a word's way there, the longest a receiver holds a word back (its lease,
+  which bounds the program's time to judge: `Endpoint::new` refuses a `decide_ms` or `judge_ms`
+  past it), and the way back; a place stops lingering within it, twice the lease after a word that
+  came within the first lease. `Options::continues` skips it where the program hands the new
+  endpoint the former one's next id.
 
 What the contract cannot hold, and the model does not claim: every word of a transfer from the last
 one heard to an end asked late lost for longer than the place lingers, the end then answered by a
-stranger as done; and two sides whose leases differ where the protocol's offer states none, each
-then counting its own.
+stranger as done; two sides whose leases differ where the protocol's offer states none, each then
+counting its own; and a receiver whose `linger_ms` is longer than twice the lease, whose place on
+a failed transfer outlasts the quiet time of a sender made again, that sender's offers under the id
+going unanswered meanwhile as late ones.
 
 ## Each part has a configuration that fails without it
 
@@ -55,6 +62,12 @@ then counting its own.
 
 A counterexample the model finds is first written as a deterministic test of the endpoint
 (`crates/wz-app-frame/src/transfer_endpoint/tests.rs`, the simulated network `Net`), and then fixed.
+
+## Found
+
+| Property | What the model found | Test | Fix |
+|---|---|---|---|
+| `NotHeldIsNot` | an offer made again, its answer late; the end overtakes the pieces and finds one missing, the place fails and its sender is told `not_held`; the first piece then takes the failed transfer up again and the message is handed over | `a_piece_after_its_transfer_failed_takes_nothing_up_again`, `a_late_offer_of_a_failed_transfer_starts_nothing` | a place that remembers a failure takes nothing up again for a first piece or an offer under its id; a sender made again finds it free by its quiet time, a lingering place counting from its last word heard |
 
 Not modelled: a sender that gives a transfer up of its own, several receivers of one message, a
 receiver with several places, a protocol with no offer, and the busy answer, which here is no

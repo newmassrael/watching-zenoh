@@ -17,8 +17,9 @@
 (* on its way and its sender asks no more (twice the lease since the last  *)
 (* word heard, Options::linger_ms). An endpoint made again sends nothing,  *)
 (* and takes nothing it hears, until no word on a former endpoint's        *)
-(* transfer is on its way or held back by the receiver (three times the    *)
-(* lease, Options::continues).                                             *)
+(* transfer is on its way or held back by the receiver, and no place       *)
+(* lingers on one (three times the lease, Options::continues: a place      *)
+(* lingers twice the lease from a word that came within the lease).        *)
 (*                                                                         *)
 (* Parts, each a constant a configuration sets FALSE and must fail without *)
 (* (README.md says what each keeps):                                       *)
@@ -160,7 +161,7 @@ Restart ==
 \* the receiver holds none back (a lease to count out, a program judging).
 FormerHeard ==
     /\ ~\E w \in net : w.m < first
-    /\ ~(named # 0 /\ named < first /\ pst \in {"Receiving", "Judging"})
+    /\ ~(named # 0 /\ named < first /\ pst \in {"Receiving", "Judging"} \cup Lingering)
 
 QuietOver ==
     /\ quiet
@@ -271,8 +272,11 @@ HearOffer(w) ==
               /\ net' = net \ {w}
               /\ UNCHANGED <<pst, pid, named, arrived, renamed, from, endAsked, deliveries,
                              failed, mixed>>
-         \* What failed is not taken up again: offered again, it is another message.
-         [] Names(w) /\ pst = "Lost" -> Open(w)
+         \* An offer of what failed is late while the place lingers: a sender takes the id up
+         \* again only once it has stopped (FormerHeard).
+         [] Names(w) /\ pst = "Lost" ->
+              /\ net' = net \ {w}
+              /\ UNCHANGED receiver
          \* No place names it: a free one, or one that remembers a message there, is taken.
          [] ~Names(w) /\ (pst = "Free" \/ (pst = "Returned" /\ ~renamed)) -> Open(w)
          [] OTHER ->
@@ -280,14 +284,15 @@ HearOffer(w) ==
               /\ UNCHANGED receiver
     /\ UNCHANGED sender
 
-\* The first piece of a transfer offered again starts it over (begin_again).
-StartsOver(w) == w.i = 0 /\ Names(w) /\ again
+\* The first piece of a transfer offered again starts it over (begin_again); of one that failed
+\* it is late, and takes nothing up again.
+StartsOver(w) == w.i = 0 /\ Names(w) /\ again /\ pst # "Lost"
 
 HearPiece(w) ==
     /\ w.k = "piece"
     /\ LET over == StartsOver(w)
-            retake == over /\ pst \in Lingering
-            clear == over /\ pst \in {"Receiving"} \cup Lingering
+            retake == over /\ pst = "Returned"
+            clear == over /\ pst \in {"Receiving", "Returned"}
             pst1 == IF retake THEN "Receiving" ELSE pst
             ren1 == IF over /\ pst \in {"Kept", "Judging"} /\ Rename THEN TRUE
                     ELSE IF retake THEN FALSE ELSE renamed
@@ -389,10 +394,11 @@ FailureTold ==
     /\ UNCHANGED <<pid, named, arrived, again, renamed, from, endAsked, deliveries, failed, mixed,
                    sender, net>>
 
-\* No word of the transfer the place names is on its way, and its sender asks no more.
+\* No word of the transfer the place names is on its way, and its sender asks no more: the sender
+\* of that message, not one made again under its id.
 Heard ==
     /\ ~\E w \in net : w.k \in ToReceiver /\ w.id = pid
-    /\ ~(sid = pid /\ sst \in Active)
+    /\ ~(sm = named /\ sst \in Active)
 
 LingerOver ==
     /\ pst \in Lingering
@@ -423,6 +429,7 @@ LiveSpec ==
     /\ WF_vars(LeaseOver)
     /\ WF_vars(JudgeKeep \/ JudgeDrop)
     /\ WF_vars(FailureTold)
+    /\ WF_vars(LingerOver)
 
 -----------------------------------------------------------------------------
 \* What it keeps.
