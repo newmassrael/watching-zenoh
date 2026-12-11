@@ -528,18 +528,61 @@ where
         self.write_vle_u64(u64::from(v))
     }
 
-    // Out of line, so the narrower forms are a call to this body and not a copy of the trait's
-    // writer at each width. The trait's writer is the encoder: the whole VLE in one append, or
-    // refused whole.
+    // Out of line, so the narrower forms are a call to this body and not a copy of the encoder at
+    // each width. The whole VLE in one append, or refused whole. Encoded on the stack by the loop a
+    // Put's head encodes its payload's length with (`PutHead::write`), and not by the trait's
+    // writer: that one zeroes a buffer of the codec's widest VLE and hands the bytes through a
+    // call of its own, which cost a frame's sequence number some sixty instructions more.
     #[inline(never)]
     fn write_vle_u64(&mut self, v: u64) -> Result<(), CodecError> {
-        self.write_vle_inner(v, 64)
+        let mut out = [0u8; wz_codecs::vle::VLE_LEN];
+        let len = wz_codecs::vle::encode_zint(&mut out, v);
+        self.write_bytes(out.get(..len).unwrap_or(&out))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sink writes each VLE as the codec's own slice sink writes it, at every length up to the
+    /// ninth byte, which carries eight bits. Turned red by an encoding that sets the flag on the
+    /// ninth byte, stops a byte short, or writes part of a VLE the buffer has no room for.
+    #[test]
+    fn a_sink_writes_each_vle_as_the_codec_writes_it() {
+        use sce_forge_runtime::codec::SliceSink;
+        let values = [
+            0u64,
+            0x7F,
+            0x80,
+            0x3FFF,
+            0x4000,
+            0x0FFF_FFFF,
+            0x1000_0005,
+            (1 << 56) - 1,
+            1 << 56,
+            1 << 63,
+            u64::MAX,
+        ];
+        for v in values {
+            let mut storage = [0u8; 16];
+            let mut buf = SliceTxBuf::new(&mut storage);
+            TxSink::over(&mut buf).write_vle_u64(v).unwrap();
+            let mut reference = [0u8; 16];
+            let mut codec = SliceSink::new(&mut reference);
+            codec.write_vle_u64(v).unwrap();
+            let len = codec.position();
+            assert_eq!(buf.as_slice(), &reference[..len], "the VLE of {v:#x}");
+        }
+        // A buffer with no room for the whole VLE is refused it whole.
+        let mut storage = [0u8; 3];
+        let mut buf = SliceTxBuf::new(&mut storage);
+        assert!(TxSink::over(&mut buf).write_vle_u64(0x1000_0005).is_err());
+        assert!(
+            buf.as_slice().is_empty(),
+            "nothing of a refused VLE is written"
+        );
+    }
 
     /// The rest of a slice buffer is one window, up to its hold, which a sink counts as written
     /// until it gives back what it did not fill. Turned red by a `reserve_rest` that leaves the
