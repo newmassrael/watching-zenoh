@@ -10110,6 +10110,22 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5296": {
+      "decision_summary": "A face keeps no word for a change asked inside a hold of its place where none can be asked.",
+      "changes_bullets": [
+        "docs(size): Start e2d-T2-5 on its branch.",
+        "refactor(coop): Keep no change at a place none is asked inside a hold of."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
