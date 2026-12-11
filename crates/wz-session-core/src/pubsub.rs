@@ -495,7 +495,9 @@ struct PeerNaming<P: Storage = Profile> {
     /// Per SESSION for the reason the table above is: our id space is the one of
     /// the session's own bundle, and two sessions have two.
     #[cfg(feature = "alloc")]
-    own_mapping_space: crate::bounded::ZeroOption<SharedOwnMappingSpace>,
+    own_mapping_space: <P::OwnHandle as crate::session_tables::Presence>::Table<
+        crate::bounded::ZeroOption<SharedOwnMappingSpace>,
+    >,
     /// The key ids every node of the deployment shares, when the session holds them
     /// (`shared-key-ids`): an id neither declared space holds is read in it. Installed, as the
     /// own space is, by the engine that opened the session; `None` keeps the two spaces alone.
@@ -3181,7 +3183,7 @@ impl<P: Storage> Default for SubscriberPeer<P> {
                 alias_quota: crate::limits::MaxPeerKeyexprAliasesHeld::build_default(),
                 key_quota: crate::limits::MaxKeyexprBytesHeld::build_default(),
                 #[cfg(feature = "alloc")]
-                own_mapping_space: crate::bounded::ZeroOption::NONE,
+                own_mapping_space: <P::OwnHandle as crate::session_tables::Presence>::empty(),
                 #[cfg(feature = "shared-key-ids")]
                 shared_key_ids: crate::bounded::ZeroOption::NONE,
                 own_zid: OwnZid::NONE,
@@ -3210,6 +3212,13 @@ impl<P: Storage> Default for SubscriberPeer<P> {
         }
     }
 }
+
+// A face of a session's tables is handed that session's own space and keeps no handle on it, so a
+// face's end links no drop of one.
+#[cfg(all(feature = "alloc", feature = "storage-profile", not(test)))]
+const _: () = assert!(!core::mem::needs_drop::<
+    <<Lent as Storage>::OwnHandle as crate::session_tables::Presence>::Table<SharedOwnMappingSpace>,
+>());
 
 impl SubscriberPeer<crate::bounded::Static> {
     /// An empty side of the static policy, for a session that has heard nothing yet.
@@ -3704,7 +3713,10 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     /// module, so an explicit target is a `redundant_explicit_link_target`
     /// error under this workspace's deny-warnings docs policy.)
     #[cfg(feature = "alloc")]
-    pub fn set_own_mapping_space(&mut self, space: SharedOwnMappingSpace) {
+    pub fn set_own_mapping_space(&mut self, space: SharedOwnMappingSpace)
+    where
+        P: Storage<OwnHandle = crate::session_tables::Present>,
+    {
         self.parts().0.set_own_mapping_space(space)
     }
 
@@ -4030,7 +4042,10 @@ impl<P: Storage> SubscriberPeer<P> {
     /// module, so an explicit target is a `redundant_explicit_link_target`
     /// error under this workspace's deny-warnings docs policy.)
     #[cfg(feature = "alloc")]
-    pub fn set_own_mapping_space(&mut self, space: SharedOwnMappingSpace) {
+    pub fn set_own_mapping_space(&mut self, space: SharedOwnMappingSpace)
+    where
+        P: Storage<OwnHandle = crate::session_tables::Present>,
+    {
         self.naming.own_mapping_space.set(Some(space));
     }
 
@@ -4039,7 +4054,11 @@ impl<P: Storage> SubscriberPeer<P> {
     /// session teardown / re-init, exactly as `clear_own_zid` pairs its install.
     #[cfg(feature = "alloc")]
     pub fn clear_own_mapping_space(&mut self) {
-        self.naming.own_mapping_space.set(None);
+        if let Some(own) = <P::OwnHandle as crate::session_tables::Presence>::get_mut(
+            &mut self.naming.own_mapping_space,
+        ) {
+            own.set(None);
+        }
     }
 
     /// Install the key ids every node of the deployment shares: from now on an id that neither
@@ -4563,9 +4582,8 @@ impl<P: Storage> PeerNaming<P> {
         tables: Option<crate::wireexpr_resolve::OwnSpace<'a, O>>,
     ) -> MappingSpaces<'a, P, O> {
         #[cfg(feature = "alloc")]
-        let own = self
-            .own_mapping_space
-            .as_ref()
+        let own = <P::OwnHandle as crate::session_tables::Presence>::get(&self.own_mapping_space)
+            .and_then(|own| own.as_ref())
             .map(|own| {
                 crate::wireexpr_resolve::OwnSpace::of_handle(
                     &**own as &dyn crate::wireexpr_resolve::OwnMappingSpace,
@@ -5748,7 +5766,10 @@ impl<C, P: Storage, I: EntityIdSource> SubscriberRegistry<C, P, I> {
 
     /// [`SubscriberPeer::set_own_mapping_space`] for this registry's peer.
     #[cfg(feature = "alloc")]
-    pub fn set_own_mapping_space(&mut self, space: SharedOwnMappingSpace) {
+    pub fn set_own_mapping_space(&mut self, space: SharedOwnMappingSpace)
+    where
+        P: Storage<OwnHandle = crate::session_tables::Present>,
+    {
         self.peer.set_own_mapping_space(space);
     }
 
@@ -6602,7 +6623,6 @@ mod tests {
             sn: 0,
             messages: vec![NetworkMessage::Push(Box::new(push))],
             has_ext: false,
-            extensions: crate::driver_loop::FrameExtensions::new(),
         };
         // A build that lends every record hands the Push lent, taken by its kind.
         crate::driver_loop::deliver_frame(&outcome, |event| {

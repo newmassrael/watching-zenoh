@@ -426,4 +426,18 @@ per face and the endpoint form are the sessions lane's step rem-P5
 | D5-L1 | D5.1: zero is the build's bound; a table's count is the difference from its `caps` bound, so a table the open does not lower is written by no store | the `counted` constructors as writes | a session image taken zeroed reads each table's room at its build bound with no store of the open (red when a `counted` store is kept: the image's bytes after the open differ from zero at the count's place) | 300 to 500 / 200 to 300 |
 | D5-L2 | D5.6's rest: every allocation of the image through the entry of its kind, the census a ratchet | each remaining direct allocator call's argument setup | the census's ratchet (red on a site added outside `image`, `on_use`, `object`) | 0 to 2,500 / 0 to 1,000 (section 2.4: an entry leaves a site's size as it was) |
 
-Order: after rem-P5, which writes the open these steps read; D5-L1 before D5-L2.
+Order: after rem-P5, which writes the open these steps read; D5-L1 before D5-L2. D5-L1 is on main
+(api -4,311, client -1,466). It did not wait on rem-P5, and D5-L2 does not either where its sites
+are not in the open.
+
+**D5-L2's sites**, by the callers of the allocator in an image of each cell (2026-12-11, lane
+sized-1210): 41 bodies in `pico-client-coop-nostd`, 87 in `pico-api-coop-nostd`. As section 2.4
+says, a site falls only where it goes away, so the step takes the sites of what no build fills:
+
+| part | site | why it goes |
+|---|---|---|
+| D5-L2a | `FrameExtensions`' drop (138 B, 7 callers in the client) | every frame's records are lent, so the outcome it is a field of never holds an entry |
+| D5-L2b | `WaitRoom::reserved`'s own copy of `RawVecInner::finish_grow` (146 B) | a buffer of a known size is one block of `wz-heap`, not a growth |
+| D5-L2c | `Arc<dyn OwnMappingSpace>`'s drop (105 B) in a face row | the cooperative engine reads its own ids from the session's tables and installs no handle |
+| D5-L2d | the growth of `z_encoding_to_string`'s buffer (`push_heap_bytes` 162 B and its `finish_grow` 122 B) | the rendering is at most three parts, written into the string's own block |
+| rest | the session's own drop glue | D8-L2, on the close rem-P5 leaves |

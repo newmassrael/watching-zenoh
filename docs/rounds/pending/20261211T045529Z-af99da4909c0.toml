@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The engine's links and waits carry less code: every image shrinks by more than a kilobyte.
+'''
+changes = '''
+- docs(size): Start D5-L2 and list the sites it takes.
+- refactor(session): Reserve the room of a wait as one block.
+- refactor(session): Own nothing in a frame's outcome.
+- refactor(session): Keep no own-space handle in a lent face.
+- refactor(capi-pico): Write an encoding's text into its string.
+- fix(capi-pico): Sum the parts of a string as the lints ask.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''

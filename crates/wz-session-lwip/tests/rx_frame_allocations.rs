@@ -277,30 +277,6 @@ struct PollTally {
     other: usize,
 }
 
-/// The transport extension chain a `FramePayload` reported, kept in fixed
-/// storage: whether the frame said it had one, how many entries it handed
-/// over, and their header bytes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct FrameExts {
-    has_ext: bool,
-    len: usize,
-    headers: [u8; 8],
-}
-
-impl FrameExts {
-    fn of(has_ext: bool, extensions: &[wz_codecs::ext_entry::ExtEntryOwned]) -> Self {
-        let mut headers = [0u8; 8];
-        for (slot, ext) in headers.iter_mut().zip(extensions) {
-            *slot = ext.header;
-        }
-        Self {
-            has_ext,
-            len: extensions.len(),
-            headers,
-        }
-    }
-}
-
 /// What the subscriber was handed for one Put, recorded into fixed storage so
 /// that recording it allocates nothing inside the measured window: the payload,
 /// the keyexpr's bytes with their length, and the address the payload was
@@ -321,8 +297,6 @@ struct Pair {
     on_event: Box<dyn FnMut(IterationEvent<'_, '_>)>,
     /// What the acceptor's drive reported, by kind, since the last frame turn.
     polls: Rc<Cell<PollTally>>,
-    /// The transport extension chain the latest `FramePayload` reported.
-    frame_exts: Rc<Cell<FrameExts>>,
     /// The initiator's session: whose transmit SN each measured frame takes,
     /// so the acceptor's SN gate admits it as the initiator's next frame.
     initiator: wz_runtime_coop::session_runtime::SessionHandle<Frozen>,
@@ -418,20 +392,11 @@ impl Pair {
         let mut dispatch = app_layer::dispatch_to(observer.clone(), acceptor_actions.clone());
         let polls = Rc::new(Cell::new(PollTally::default()));
         let tally = polls.clone();
-        let frame_exts = Rc::new(Cell::new(FrameExts::default()));
-        let exts = frame_exts.clone();
         let mut on_event: Box<dyn FnMut(IterationEvent<'_, '_>)> = Box::new(move |event| {
             let mut t = tally.get();
             match &event {
                 IterationEvent::Poll(outcome) => match outcome {
-                    DriverLoopOutcome::FramePayload {
-                        has_ext,
-                        extensions,
-                        ..
-                    } => {
-                        t.frame_payload += 1;
-                        exts.set(FrameExts::of(*has_ext, extensions));
-                    }
+                    DriverLoopOutcome::FramePayload { .. } => t.frame_payload += 1,
                     DriverLoopOutcome::RxSnRejected { .. } => t.sn_rejected += 1,
                     DriverLoopOutcome::ParseError(_) => t.parse_error += 1,
                     _ => t.other += 1,
@@ -474,7 +439,6 @@ impl Pair {
             acceptor,
             on_event,
             polls,
-            frame_exts,
             initiator: initiator_actions,
             initiator_pump: initiator,
             delivered,
@@ -1006,18 +970,12 @@ fn a_frame_extension_chain_is_owned_only_when_an_owned_record_needs_it() {
         ..Default::default()
     }
     .encode_to_vec();
-    pair.frame_exts.set(FrameExts::default());
     let chained = frame_wire(pair.next_sn(), &CHAIN, &oam);
     let (_, polls, _) = pair.turn(&chained);
     assert_eq!(
         (polls.frame_payload, polls.in_place),
         (0, 1),
         "the OAM record is lent, as every record of a frame is"
-    );
-    assert_eq!(
-        pair.frame_exts.get(),
-        FrameExts::default(),
-        "no FramePayload owned the frame's chain"
     );
 }
 

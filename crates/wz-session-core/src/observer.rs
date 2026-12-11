@@ -1271,7 +1271,6 @@ mod tests {
                 sn: 0,
                 messages,
                 has_ext: false,
-                extensions: crate::driver_loop::FrameExtensions::new(),
             }
         }
     }
@@ -2343,7 +2342,6 @@ mod sub_interest_reply_tests {
             sn: 0,
             messages: alloc::vec![message],
             has_ext: false,
-            extensions: crate::driver_loop::FrameExtensions::new(),
         };
         let written = Recorder::default();
         crate::driver_loop::deliver_frame(
@@ -2580,7 +2578,6 @@ mod unanswered_interest_tests {
             sn: 0,
             messages: alloc::vec![crate::network_message::NetworkMessage::Interest(interest)],
             has_ext: false,
-            extensions: crate::driver_loop::FrameExtensions::new(),
         };
         let written = crate::declare_reply_sink::Recorder::default();
         crate::driver_loop::deliver_frame(&frame, |event| observer.dispatch_event(event, &written));
@@ -2597,7 +2594,6 @@ mod unanswered_interest_tests {
             sn: 0,
             messages: alloc::vec::Vec::new(),
             has_ext: false,
-            extensions: crate::driver_loop::FrameExtensions::new(),
         };
         observer.dispatch_event(IterationEvent::Poll(&idle), &written);
         assert!(
@@ -2828,7 +2824,6 @@ mod queryable_interest_reply_tests {
             sn: 0,
             messages,
             has_ext: false,
-            extensions: crate::driver_loop::FrameExtensions::new(),
         }
     }
 
@@ -3211,7 +3206,6 @@ mod shared_half_tests {
             sn: 0,
             messages: vec![NetworkMessage::Declare(Box::new(declare))],
             has_ext: false,
-            extensions: crate::driver_loop::FrameExtensions::new(),
         }
     }
 
@@ -3449,7 +3443,6 @@ mod shared_half_window_tests {
             sn: 0,
             messages: vec![NetworkMessage::Request(Box::new(request))],
             has_ext: false,
-            extensions: crate::driver_loop::FrameExtensions::new(),
         }
     }
 
@@ -3595,7 +3588,6 @@ mod shared_half_reconcile_tests {
             sn: 0,
             messages: Vec::new(),
             has_ext: false,
-            extensions: crate::driver_loop::FrameExtensions::new(),
         };
         carrier.dispatch_event(IterationEvent::Poll(&idle), &written);
         assert_eq!(
@@ -3655,7 +3647,6 @@ mod replying_dispatch_tests {
             sn: 0,
             messages: vec![NetworkMessage::Request(Box::new(request))],
             has_ext: false,
-            extensions: crate::driver_loop::FrameExtensions::new(),
         }
     }
 

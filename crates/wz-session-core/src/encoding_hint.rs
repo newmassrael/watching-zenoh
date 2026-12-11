@@ -218,57 +218,40 @@ pub fn parts_to_bytes_in(
     schema: Option<&[u8]>,
     dialect: EncodingDialect,
 ) -> alloc::vec::Vec<u8> {
-    let mut out = alloc::vec::Vec::new();
-    let rendered: Result<(), core::convert::Infallible> =
-        render_parts(packed_id, schema, dialect, |part| {
-            out.extend_from_slice(part);
-            Ok(())
-        });
-    let Ok(()) = rendered;
-    out
+    rendered_parts_in(packed_id, schema, dialect).concat()
 }
 
-/// [`parts_to_bytes`], or `None` when the heap has no room for the rendering: what a door answers
-/// with its out-of-memory code, where [`parts_to_bytes`] would end the program.
-pub fn try_parts_to_bytes(packed_id: u32, schema: Option<&[u8]>) -> Option<alloc::vec::Vec<u8>> {
-    let mut out = alloc::vec::Vec::new();
-    render_parts(packed_id, schema, EncodingDialect::Pico, |part| {
-        crate::bounded::push_heap_bytes(&mut out, part)
-    })
-    .ok()?;
-    Some(out)
+/// The parts zenoh-pico renders an encoding as, in order: the id's table entry, the separator and
+/// the schema's bytes, each empty where the encoding has none. For a door that writes them where
+/// its string lies, with no buffer between.
+pub fn rendered_parts(packed_id: u32, schema: Option<&[u8]>) -> [&[u8]; 3] {
+    rendered_parts_in(packed_id, schema, EncodingDialect::Pico)
 }
 
-/// The rendering of an encoding's parts in `dialect`, handed to `put` a part at a time, in order;
-/// the first refusal of `put` ends it.
-fn render_parts<E>(
+/// [`rendered_parts`] in `dialect`.
+fn rendered_parts_in(
     packed_id: u32,
     schema: Option<&[u8]>,
     dialect: EncodingDialect,
-    mut put: impl FnMut(&[u8]) -> Result<(), E>,
-) -> Result<(), E> {
+) -> [&[u8]; 3] {
+    const SEPARATOR: &[u8] = {
+        assert!(SCHEMA_SEPARATOR.is_ascii());
+        &[SCHEMA_SEPARATOR as u8]
+    };
     let id = (packed_id >> 1) as usize;
     let unknown = dialect == EncodingDialect::ZenohC && id == usize::from(ENCODING_ID_UNKNOWN);
-    if !unknown {
-        if let Some(prefix) = ENCODING_ID_TO_STR.get(id) {
-            put(prefix.as_bytes())?;
-        }
-    }
-    if let Some(schema) = schema {
-        if !schema.is_empty() {
-            if !unknown {
-                let mut sep = [0u8; 4];
-                put(SCHEMA_SEPARATOR.encode_utf8(&mut sep).as_bytes())?;
-            }
-            match dialect {
-                EncodingDialect::Pico => put(schema)?,
-                EncodingDialect::ZenohC => put(core::str::from_utf8(schema)
-                    .unwrap_or(NON_UTF8_SCHEMA)
-                    .as_bytes())?,
-            }
-        }
-    }
-    Ok(())
+    let prefix = match ENCODING_ID_TO_STR.get(id) {
+        Some(prefix) if !unknown => prefix.as_bytes(),
+        _ => &[],
+    };
+    let schema = match (schema, dialect) {
+        (None | Some([]), _) => return [prefix, &[], &[]],
+        (Some(schema), EncodingDialect::Pico) => schema,
+        (Some(schema), EncodingDialect::ZenohC) => core::str::from_utf8(schema)
+            .unwrap_or(NON_UTF8_SCHEMA)
+            .as_bytes(),
+    };
+    [prefix, if unknown { &[] } else { SEPARATOR }, schema]
 }
 
 #[cfg(test)]
@@ -415,9 +398,9 @@ mod tests {
                 );
             }
             assert_eq!(
-                try_parts_to_bytes(packed_id, schema),
-                Some(parts_to_bytes(packed_id, schema)),
-                "the fallible rendering is the same, {packed_id} {schema:?}"
+                rendered_parts(packed_id, schema).concat(),
+                parts_to_bytes(packed_id, schema),
+                "the parts are the rendering, {packed_id} {schema:?}"
             );
         }
         assert_eq!(

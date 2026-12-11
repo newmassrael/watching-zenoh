@@ -190,11 +190,18 @@ impl WaitRoom {
     /// A room for `waits` waits a read makes at once, reserved now; `None` when the heap refuses
     /// it.
     pub fn reserved(waits: usize) -> Option<Self> {
-        let mut waits_room = Vec::new();
-        waits_room.try_reserve_exact(waits).ok()?;
-        Some(Self {
-            waits: Some(waits_room),
-        })
+        let layout = core::alloc::Layout::array::<LinkWait>(waits).ok()?;
+        // A block of the heap's one entry (`wz_heap`): reserving in a list links that list's own
+        // growth, which a buffer of a known count never runs.
+        let room = if layout.size() == 0 {
+            Vec::new()
+        } else {
+            let at = wz_heap::take_block(layout, false)?;
+            // SAFETY: the block is the global allocator's, of the layout of `waits` rows, and the
+            // list, which gives it back by that layout, holds none of them yet.
+            unsafe { Vec::from_raw_parts(at.cast().as_ptr(), 0, waits) }
+        };
+        Some(Self { waits: Some(room) })
     }
 
     /// Take back the buffer `wait` was gathered in, emptied, so the next wait gathers into it what

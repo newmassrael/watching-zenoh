@@ -292,6 +292,12 @@ pub trait Storage: 'static {
     /// Finals in the queryables' plane, so a face's tables there keep neither, in no byte.
     type PeerStages: crate::session_tables::Presence;
 
+    /// Whether a peer's side of this policy may hold a handle on our own id space, which its host
+    /// installs (`SubscriberPeer::set_own_mapping_space`): the policies of a session that owns
+    /// its tables. A face of one session's tables holds none: it is handed that session's own
+    /// space at each read.
+    type OwnHandle: crate::session_tables::Presence;
+
     /// The integer a table of this policy addresses its own bytes with (a span
     /// into an arena). A policy that fixes its capacity in the type needs only as
     /// many bits as the capacity, and its rows are that much smaller; one that
@@ -990,6 +996,7 @@ impl Storage for Heap {
     type KeyLen = u32;
     type Keys = InlineKeys;
     type PeerStages = crate::session_tables::Present;
+    type OwnHandle = crate::session_tables::Present;
     type Offset = u32;
     type Ids<V, const N: usize> = crate::id_map::GrowableIdMap<V>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, Heap>;
@@ -1041,6 +1048,7 @@ impl Storage for Static {
     type KeyLen = crate::caps::KeyLen;
     type Keys = InlineKeys;
     type PeerStages = crate::session_tables::Present;
+    type OwnHandle = crate::session_tables::Present;
     type Offset = u16;
     type Ids<V, const N: usize> = crate::id_map::FixedIdMap<V, N>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, Static>;
@@ -1103,6 +1111,12 @@ impl Storage for Lent {
     type KeyLen = crate::caps::KeyLen;
     type Keys = crate::key_arena::LentKeys;
     type PeerStages = crate::session_tables::Present;
+    #[cfg(not(test))]
+    type OwnHandle = crate::session_tables::Absent;
+    // This crate's tests hand a lent side its own space by a handle, the tables they deliver into
+    // keeping none of their own.
+    #[cfg(test)]
+    type OwnHandle = crate::session_tables::Present;
     // A span of a lent table addresses rows of an arena a host session may size past 64 KiB.
     type Offset = u32;
     #[cfg(feature = "peer-row-pools")]
@@ -1164,6 +1178,7 @@ impl Storage for Region {
     type KeyLen = crate::caps::KeyLen;
     type Keys = crate::key_arena::LentKeys;
     type PeerStages = crate::session_tables::Absent;
+    type OwnHandle = crate::session_tables::Absent;
     type Offset = u32;
     type Ids<V, const N: usize> = crate::id_map::FixedIdMap<V, N>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, Static>;
@@ -1248,6 +1263,7 @@ impl Storage for OnUse {
     type KeyLen = crate::caps::KeyLen;
     type Keys = crate::on_use::BudgetKeys;
     type PeerStages = crate::session_tables::Present;
+    type OwnHandle = crate::session_tables::Absent;
     type Offset = u32;
     type Ids<V, const N: usize> = crate::id_map::CountedIdMap<V, N>;
     type Pooled<T, const N: usize> = crate::row_pool::CountedSeq<T, N>;

@@ -979,7 +979,6 @@ mod enforcement {
             sn: 0,
             messages,
             has_ext: false,
-            extensions: crate::driver_loop::FrameExtensions::new(),
             priority: crate::qos::Priority::DEFAULT,
         }
     }
@@ -1664,7 +1663,6 @@ mod enforcement {
             sn: 0,
             messages,
             has_ext: false,
-            extensions: crate::driver_loop::FrameExtensions::new(),
             priority: crate::qos::Priority::DEFAULT,
         }
     }

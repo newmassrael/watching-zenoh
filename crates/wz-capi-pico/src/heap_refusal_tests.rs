@@ -209,7 +209,7 @@ fn a_full_heap_is_answered_by_the_handler_doors() {
 }
 
 /// An encoding rendered as a string the heap has no room for is refused and the string left null;
-/// with room it is rendered. Turned red by the rendering made with the encoding module's infallible
+/// with room it is rendered. Turned red by the rendering made with the encoding module's
 /// `parts_to_bytes`, which ends the process on the refusal.
 #[test]
 fn a_full_heap_is_answered_by_the_encoding_to_string_door() {
