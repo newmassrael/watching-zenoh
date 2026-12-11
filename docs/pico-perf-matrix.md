@@ -276,6 +276,15 @@ anything. The engine and the standard library the build records do not say whose
 branch and is then handed another would otherwise measure the first. The other modes that read an earlier build
 (`rtt`, `thr`, `nodrop`, `subprofile`, `opprofile`, `batch`, `fanin`) hold it to the same digest.
 
+**A measured lane.** Every run reads its pinned CPUs idle for `QUIET_S` seconds before its first cell and records
+the busiest one's share and the most any one spent in interrupts (`host_quiet`, from `/proc/stat`). Given the word
+`sequential` in place of the repetitions (`perf sequential 8,64,1024`, `perf-pair BASE HEAD sequential`), the run
+is the one a gated lane stands on, as on Windows (section 6): `perf_matrix.py run --sequential` measures nothing on
+a host whose busiest pinned CPU was over the foreign-use limit, runs the cells repetition by repetition, each until
+its sequential test stops it (`run_sequential`, up to the rule's most), runs a cell the host disturbed again within
+its repetition, and records the rule; its gate is `--measured-lane`, which leaves out the rows of a cell the test
+left undecided. The board `pico-linux` (section 7) runs its pair so.
+
 | variable | default | what it sets |
 |---|---|---|
 | `PICO_CMP_PERF_TRANSPORTS` | `tcp,udp,multicast,program` | the transports |
@@ -826,7 +835,8 @@ newest landing against the last reading, board by board, and writes what a landi
 what its run leaves, and the files that are its instrument. `pico-ir` reads the counts of section 3.1, arm W's
 instructions per operation and role, with arm P's apart, and each one's net (the op role less the paced loop, the
 peer role's own net); `pico-linux` measures each landing beside main before it in one run (arm B, the build
-before, from the check set `perf-pair`), the step read as W over B.
+before, from the check set `perf-pair`), the step read as W over B, in a measured lane's run (section 3) whose
+undecided cells have no rows.
 `mcu` reads the MCU speed matrix (docs/mcu-speed-matrix.md) by its gate's readings, `ap` the whole AP superiority
 matrix by its gate's, and `router-engines`, `c-engines` and `rust-engines` the cells of the engine swaps
 (deploy/engine_swap_perf.json) as their runs print them, the cooperative engine's cost over the tokio engine's;

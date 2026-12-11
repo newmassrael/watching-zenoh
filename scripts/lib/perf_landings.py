@@ -427,7 +427,11 @@ def read_perf_pair(platform: str) -> PairReader:
         refusal = pm.base_refusal(before, record)
         if refusal:
             raise Unread(f"the build before {refusal}")
-        cells = doc["cells"]
+        # The run is a measured lane's: a cell its sequential test left undecided has no row.
+        try:
+            cells, _ = pm.measured_lane_cells(record, doc["cells"], platform, str(found[0]))
+        except (pm.Refused, KeyError, TypeError, ValueError) as why:
+            raise Unread(f"the run is no measured lane's: {why}") from None
         # B over P is read as W over P is, B standing in W's place.
         as_w = [dict(c, arm="W") if c.get("arm") == pm.BASE_ARM else c for c in cells if c.get("arm") != "W"]
         try:
@@ -540,9 +544,11 @@ PERF_MATRIX_INSTRUMENT = (
 )
 #: The files of the AP matrix's instrument: its runner and gate, and the rule of the CPUs it runs on.
 AP_INSTRUMENT = ("scripts/host-bench/ap_matrix.py", "scripts/host-bench/cpu_layout.py", "scripts/lib/kit_compare.py")
-WINDOWS_GAP = ("bx places no run of this repository on Windows yet: the Windows machine is no host of bx's registry "
-               "(bx debt 272), and a command of platform windows needs bx.toml in the form of platform tables (bx RFC "
-               "0002 section 7), where it is in the short form of one Linux platform")
+WINDOWS_GAP = ("bx places no run of this repository on Windows yet: bx.toml declares the Linux platform alone, and a "
+               "second platform would make bx refuse every run that names none (bx RFC 0002 section 7), since bx reads "
+               "no default platform a declaration states; a `default_platform` of the declaration was asked of bx on "
+               "2026-12-11, and until it lands the board, whose packages a command of platform windows builds of the "
+               "commit on the Windows measurement machine, is not placed")
 
 #: The table the engine swaps' gate judges each swap's cells by, which holds their targets.
 ENGINE_SWAP_GOALS = "deploy/engine_swap_perf.json"
@@ -578,11 +584,13 @@ BOARDS: dict[str, Board] = {board.name: board for board in (
 
 #: The units of each paired board's check set, by the set, which prints them as its plan (`--pair-units SET`, one
 #: line each) since the floor's reader of bx.toml (scripts/lib/wz_config.py) reads no array of unit tables. A unit
-#: reads the products of the set's two actions, runs on a measurement machine alone, and brings back its run.
+#: reads the products of the set's two actions, runs on a measurement machine alone as a measured lane (its host read
+#: quiet first, each cell to where its sequential test stops it: perf_matrix.py run --sequential), and brings back
+#: its run.
 PAIR_UNITS: dict[str, tuple[dict, ...]] = {
     "perf-pair": ({"name": "pico-linux",
                    "argv": ["bash", "scripts/pico-compare.sh", "perf-pair", "products/perf-base", "products/perf-head",
-                            "3", "8,64,1024"],
+                            "sequential", "8,64,1024"],
                    "only_on": ["measure"], "cache": False, "artifacts": [PERF_PAIR_LAST]},),
 }
 
@@ -1977,14 +1985,23 @@ def selftest() -> int:
         rate_key = pm.row_key("tcp", False, "thr", 8, "msgs_per_s")
 
         def pcell(arm: str, rep: int, rate: float) -> dict:
+            # Arm W costs more than P in every figure the gate holds, so its sequential test stops the cell.
+            cost = 2.0 if arm == "W" else 1.0
             return {"arm": arm, "transport": "tcp", "batching": False, "workload": "thr", "size": 8, "rep": rep,
-                    "status": "measured", "figures": {"msgs_per_s": rate, "cpu_ns_per_msg": 100.0, "rss_kib": 1000}}
+                    "status": "measured",
+                    "figures": {"msgs_per_s": rate, "cpu_ns_per_msg": 100.0 * cost, "rss_kib": 1000 * cost}}
 
+        pair_quiet = {"seconds": pm.QUIET_S, "cpus": "4,5", "busy_share_max": 0.001, "irq_share_max": 0.0,
+                      "limit": pm.FOREIGN_LIMITS["linux"], "quiet": True}
         pair_record = {"platform": "linux", "engine": "coop", "stdlib": "nostd", "preset": "zenoh-pico",
                        "builds": {"commit": "e" * 40},
                        "base_package": {"commit": "s" * 40, "wz_engine": "coop", "wz_stdlib": "nostd",
-                                        "wz_udp_features": []}}
-        pair_cells = [pcell(arm, rep, rate + rep) for rep in (1, 2, 3)
+                                        "wz_udp_features": []},
+                       "host_quiet": pair_quiet, "sequential": pm.sequential_rules()}
+        pair_stop = pm.sequential_stops([pcell(arm, rep, rate) for rep in range(1, pm.SEQUENTIAL_MAX_REPS + 1)
+                                         for arm, rate in (("P", 1000.0), ("W", 500.0))])
+        pair_reps = pair_stop[("tcp", False, "thr", 8)]["stop"]
+        pair_cells = [pcell(arm, rep, rate + rep) for rep in range(1, pair_reps + 1)
                       for arm, rate in (("P", 1000.0), ("B", 1000.0), ("W", 500.0))]
         pair_files = base / "pair-files"
         pair_dir = pair_files / "u0" / PERF_PAIR_LAST / "h1"
@@ -2013,6 +2030,10 @@ def selftest() -> int:
                and pair_unread(base_package={**pair_record["base_package"], "wz_engine": "tokio"})
                and pair_unread(base_package={k: v for k, v in pair_record["base_package"].items()
                                              if k != "wz_udp_features"}))
+        expect("a pair's run is a measured lane's: one whose host was not read quiet, or that states no sequential "
+               "rule, is unread",
+               pair_reps == 10 and pair_unread(host_quiet=None) and pair_unread(sequential=None)
+               and pair_unread(host_quiet=dict(pair_quiet, quiet=False, busy_share_max=0.5)), pair_reps)
         (pair_dir / "perf.json").write_text(pair_result(), encoding="utf-8")
         (pair_files / "u1" / PERF_PAIR_LAST / "h2").mkdir(parents=True)
         (pair_files / "u1" / PERF_PAIR_LAST / "h2" / "perf.json").write_text(pair_result(), encoding="utf-8")
@@ -2123,8 +2144,8 @@ def selftest() -> int:
     expect("the pair's one unit runs on a measurement machine alone, over the two builds, and brings back its run",
            len(units) == 1 and units[0]["name"] == BOARDS["pico-linux"].name and units[0]["only_on"] == ["measure"]
            and units[0]["cache"] is False and units[0]["artifacts"] == [PERF_PAIR_LAST]
-           and units[0]["argv"][:5] == ["bash", "scripts/pico-compare.sh", "perf-pair", "products/perf-base",
-                                        "products/perf-head"]
+           and units[0]["argv"][:6] == ["bash", "scripts/pico-compare.sh", "perf-pair", "products/perf-base",
+                                        "products/perf-head", "sequential"]
            and 'perf-pair) perf_pair "$@" ;;' in script and "bench_keep_last perf-pair" in script, units)
     pair_set = table("checks.perf-pair")
     expect("bx.toml's pair set prints its units and uses two builds, each an action of a commit that makes the "
