@@ -331,8 +331,8 @@ def artifact_features(package: str, features: str) -> str:
 # linker argument is the file's; a case whose configuration gives it is held to a library that has
 # DT_RELR and asks for the C library version that refuses an older loader by name
 # (`link_findings`), and its zenoh-pico reference is linked with it too (`reference_args`).
-PACKED_RELOCS_CONFIG = ".cargo/capi-packed-relocs.toml"
-PACKED_RELOCS_LINK = "-Wl,-z,pack-relative-relocs"
+PACKED_RELOCS_CONFIG = f".cargo/{capi_library_build.PACKED_RELOCS}.toml"
+PACKED_RELOCS_LINK = capi_library_build.PACKED_RELOCS_LINK
 # The version need a linker writes beside DT_RELR when the library asks libc.so.6 for any GLIBC_2
 # version: a C library older than 2.36 has no such version and refuses to load the library, where
 # without it the old loader would ignore DT_RELR and run the library with its pointers unrelocated.
@@ -346,15 +346,15 @@ RELR_VERSION_NEED = "GLIBC_ABI_DT_RELR"
 # given the script's absolute path.
 # The file names GNU ld itself, the one linker that honours the discard, so the form is the same
 # outside this gate.
-DISCARD_UNWIND_CONFIG = ".cargo/capi-discard-unwind-tables.toml"
-DISCARD_UNWIND_SCRIPT = "wz-capi-pico/link/discard-unwind-tables.ld"
+DISCARD_UNWIND_CONFIG = f".cargo/{capi_library_build.DISCARD_UNWIND}.toml"
+DISCARD_UNWIND_SCRIPT = capi_library_build.DISCARD_UNWIND_SCRIPT
 DISCARD_UNWIND_LINK = f"-Wl,-T,{DISCARD_UNWIND_SCRIPT}"
 # The library without `std` on Linux with the code a traced run of the perf matrix executed laid out
 # together ahead of the rest of its text (`crates/.cargo/capi-run-text.toml`,
 # docs/size/win-budget/rss.md section 5.4): where functions lie, not what they are, so a size reading
 # moves by alignment alone. The order is wz's own: its zenoh-pico reference is not linked with the
 # script (`reference_build` passes on no argument it does not name).
-RUN_TEXT_CONFIG = ".cargo/capi-run-text.toml"
+RUN_TEXT_CONFIG = f".cargo/{capi_library_build.RUN_TEXT}.toml"
 RUN_TEXT_SCRIPT = "wz-capi-pico/link/run-text.ld"
 RUN_TEXT_LINK = f"-Wl,-T,{RUN_TEXT_SCRIPT}"
 # The output section the script lays the run's code in, and a line of its list, one a function
@@ -367,16 +367,17 @@ RUN_TEXT_LIST_LINE = re.compile(r"^    \*\(.+\)$", re.MULTILINE)
 # the run's code laid out (the files above), and the names such a library leaves undefined and
 # needs (pico-client-coop-nostd's note says why). One definition, taken by the release client's
 # case and by the Linux twin of the Windows like-for-like library, so the two differ by their
-# features alone and a link choice the release gains reaches both.
+# features alone and a link choice the release gains reaches both, and a pinning repository's build
+# of its library, which names the same list (`capi_library_build.release_configs`).
 NOSTD_RELEASE_FORM: Mapping[str, object] = types.MappingProxyType({
     "profile": "capi-nostd",
-    "cargo_configs": (NOSTD_CONFIG, PACKED_RELOCS_CONFIG, DISCARD_UNWIND_CONFIG, RUN_TEXT_CONFIG),
+    "cargo_configs": (NOSTD_CONFIG, *(f".cargo/{name}.toml" for name in capi_library_build.RELEASE_FORM)),
     "forbid_undefined": (r"^rust_eh_personality$", r"^_Unwind_Resume(@|$)"),
     "require_needed": (r"^libc\.so",),
 })
 # The C compiler's like of `-C force-unwind-tables=no`: code with no unwind tables, the
 # asynchronous ones GCC writes by default on x86_64 included.
-NO_UNWIND_CFLAGS = ("-fno-asynchronous-unwind-tables", "-fno-unwind-tables")
+NO_UNWIND_CFLAGS = capi_library_build.NO_UNWIND_CFLAGS
 # Every library this gate builds is ONE build with its line tables, the shipping entry's
 # (`wz_package.ship_debug_env`), and every figure is read from that build with its debug
 # information taken off (`wz_package.strip_debug`), the file a deployer receives, written apart
@@ -4481,6 +4482,10 @@ def cmd_selftest() -> int:
            == ((PACKED_RELOCS_LINK, absolute), LINE_TABLES_CFLAGS + NO_UNWIND_CFLAGS)
            and reference_build((GNU_LD, PACKED_RELOCS_LINK, GNU_LD))
            == ((GNU_LD, PACKED_RELOCS_LINK), LINE_TABLES_CFLAGS))
+    release_link, release_cflags = capi_library_build.reference_form("x86_64-unknown-linux-gnu")
+    gate_link, gate_cflags = reference_build((GNU_LD, PACKED_RELOCS_LINK, DISCARD_UNWIND_LINK, RUN_TEXT_LINK))
+    expect("the reference a pinning repository builds of the release form is the one this gate builds",
+           set(release_link) == set(gate_link) and LINE_TABLES_CFLAGS + release_cflags == gate_cflags)
     expect("the discard is read by its path from crates/ and by its absolute path alike",
            discards_unwind_tables((DISCARD_UNWIND_LINK,)) and discards_unwind_tables((absolute,))
            and not discards_unwind_tables(("-Wl,-T,other.ld", PACKED_RELOCS_LINK)))

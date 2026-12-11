@@ -505,6 +505,18 @@ so a git pin and a path pin work alike, and it refuses, by name:
 - a package wz patches (`[patch.crates-io]`) in the graph, if M3 shows one there, until the same
   configuration file gives the patch table.
 
+**The form.** On GNU/Linux the library is released in one form, `RELEASE_FORM`: relative relocations
+packed, unwind tables discarded, the run's code laid out together, each a configuration file
+(docs/c-abi-size-diet.md T6, T7; docs/size/win-budget/rss.md section 5.4). `--release-form` names them
+all, and `--without NAME` leaves one out; a build that composes its own command takes the same files
+from `release_configs(target, out_dir, without)`. The size gate's release cases take the same list,
+so what a pinning repository ships and what the gate measures are one form. A build that names
+`capi-nostd.toml` alone has the profile and not the form: a pinning repository's library built so,
+read 2026-12-11, held 236K of unwind tables and 63K of unpacked relocations. The reference such a
+library is measured against is built alike (`reference_form`: linker arguments and C flags).
+`--form-of LIBRARY` reads the linked file back: the oldest glibc that loads it, and a finding for
+each configuration that did not reach it, since a linker that drops one ends 0.
+
 **The lock.** A pinning repository's lock starts from `crates/Cargo.lock` (copied over its own, then
 `cargo metadata`), and starts again so on every pin move: cargo keeps the seeded version of every
 package the crate reaches. Cargo resolves a lockfile with the crate's own features, not the build's,
