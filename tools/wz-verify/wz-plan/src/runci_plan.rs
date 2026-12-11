@@ -283,6 +283,7 @@ pub const LANE_PACKAGES: &[(&str, &[&str])] = &[
             "liblz4-dev",
             "libsnappy-dev",
             "libzstd-dev",
+            "locales",
             "zlib1g-dev",
         ],
     ),

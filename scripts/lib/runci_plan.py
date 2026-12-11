@@ -435,8 +435,10 @@ LANE_PACKAGES: dict[str, list[str]] = {
     "Vtsan": ["libclang-dev"],
     "Vasan": ["libclang-dev"],
     # C1bnl: that engine is built with its five codecs and links them (`CODECS` in
-    # `scripts/lib/rocksdb_engine.py`), as the hosted job's package list provides them.
-    "C1bnl": ["libbz2-dev", "liblz4-dev", "libsnappy-dev", "libzstd-dev", "zlib1g-dev"],
+    # `scripts/lib/rocksdb_engine.py`), as the hosted job's package list provides them. The pico
+    # C ABI's time tests read under a comma-radix locale, which they make from `locales`'s sources
+    # where the machine has none (`in_comma_locale`, crates/wz-capi-pico/src/os/unix.rs).
+    "C1bnl": ["libbz2-dev", "liblz4-dev", "libsnappy-dev", "libzstd-dev", "locales", "zlib1g-dev"],
 }
 
 # Tools of bx.toml (`[tools.<name>]`) a lane asks by name that its function does not say: a lane

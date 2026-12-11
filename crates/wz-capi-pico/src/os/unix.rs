@@ -798,11 +798,13 @@ mod c_number {
         }
     }
 
-    /// Runs `read` with this thread's numeric locale one whose radix is `,`, and gives back what it
-    /// returned. A test of a reader that must not follow the locale a program set; a host with no
-    /// such locale installed fails it, since a test that reads nothing judges nothing.
+    /// Runs `read` with this thread's numeric locale one whose radix is `,`, for the test named
+    /// `test` by its path in this library's unit tests: a test of a reader that must not follow
+    /// the locale a program set. Where the host has no such locale installed, the test makes one
+    /// (`comma_locale_made`) and runs itself again in a process that looks there, as the C
+    /// library reads where its locales lie from the environment the process starts in.
     #[cfg(all(test, any(target_os = "linux", target_vendor = "apple")))]
-    pub(crate) fn in_comma_locale<R>(read: impl FnOnce() -> R) -> R {
+    pub(crate) fn in_comma_locale(test: &str, read: impl FnOnce()) {
         let comma = [
             c"de_DE.UTF-8",
             c"de_DE.utf8",
@@ -816,16 +818,16 @@ mod c_number {
             // SAFETY: `name` is a NUL-terminated string and a null base takes the rest from C.
             unsafe { libc::newlocale(libc::LC_NUMERIC_MASK, name.as_ptr(), core::ptr::null_mut()) }
         })
-        .find(|locale| !locale.is_null())
-        .expect(
-            "a locale whose radix is `,` is installed: on Debian or Ubuntu, `sudo localedef -i \
-             de_DE -f UTF-8 de_DE.UTF-8` makes one from the `locales` package's sources",
-        );
+        .find(|locale| !locale.is_null());
+        let Some(comma) = comma else {
+            again_in_a_made_locale(test);
+            return;
+        };
         // SAFETY: `comma` is a live locale; the thread's locale is set back before it is freed.
         let before = unsafe { libc::uselocale(comma) };
         // SAFETY: a NUL-terminated literal and no end.
         let plain = unsafe { libc::strtod(c"1.5".as_ptr(), core::ptr::null_mut()) };
-        let read = read();
+        read();
         // SAFETY: `before` is the locale the thread had; `comma` is no longer in use.
         unsafe {
             libc::uselocale(before);
@@ -835,7 +837,51 @@ mod c_number {
             plain, 1.0,
             "the comma locale is this thread's while the reader runs"
         );
-        read
+    }
+
+    /// Runs the test named `test` in a process of its own whose C library looks for its locales
+    /// in a directory this makes de_DE.UTF-8 in, whose radix is `,`, with the C library's own
+    /// `localedef` and the sources the `locales` package holds. A run that finds none there
+    /// either fails, since a test that reads nothing judges nothing.
+    #[cfg(all(test, any(target_os = "linux", target_vendor = "apple")))]
+    fn again_in_a_made_locale(test: &str) {
+        use std::process::Command;
+        const LOOKS_IN: &str = "LOCPATH";
+        const MADE: &str = "WZ_COMMA_LOCALE_MADE";
+        assert!(
+            std::env::var_os(MADE).is_none(),
+            "the locale made for this process is one it can read"
+        );
+        let dir =
+            std::env::temp_dir().join(format!("wz-comma-locale-{}-{test}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a directory for the locale");
+        let made = Command::new("localedef")
+            .args(["-i", "de_DE", "-f", "UTF-8"])
+            .arg(dir.join("de_DE.UTF-8"))
+            .output()
+            .expect("`localedef`, the C library's own, runs");
+        let ran = made.status.success().then(|| {
+            Command::new(std::env::current_exe().expect("this test's executable"))
+                .args([test, "--exact"])
+                .env(LOOKS_IN, &dir)
+                .env(MADE, "1")
+                .output()
+                .expect("the test runs again")
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+        let ran = ran.unwrap_or_else(|| {
+            panic!(
+                "no locale whose radix is `,` is installed and `localedef` made none from the \
+                 `locales` package's sources: {}",
+                String::from_utf8_lossy(&made.stderr)
+            )
+        });
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(
+            ran.status.success() && said.contains("1 passed"),
+            "{test} under the locale made for it: {said}{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
     }
 }
 #[cfg(all(

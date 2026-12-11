@@ -201,6 +201,9 @@ _add("bubblewrap", "Layer C1st's facility oracle runs a raw Ethernet group on a 
 _add("bubblewrap", "Layer C1ob builds every consumer bundle in a bwrap sandbox with a network "
      "namespace of its own, no home and the checkout covered, so a build script that fetches "
      "or reads .git fails (scripts/lib/offline_build.py --build).", ["offline-build"])
+_add("locales", "The sources `localedef` makes de_DE.UTF-8 from: the pico C ABI's advanced cache "
+     "reads a time in the C locale whatever locale the program set, and its tests read under "
+     "a comma-radix locale, which the runner image does not have.", ["nondefault-legs"])
 _add("valgrind", "Layer C1cc runs zenoh-c's two leak programs as upstream's CMake does, through "
      "its `run_leak_check.sh` under valgrind (`z_leak_pub_sub_test`, "
      "`z_leak_queryable_get_test`); the job sets WZ_C1CC_REQUIRE.", ["capi-c-arms"])

@@ -1156,8 +1156,8 @@ mod time_head_tests {
 /// A time is read with a point whatever locale the program set: under a locale whose radix is
 /// `,`, which the plain `strtod` follows (`in_comma_locale` holds that it does), the readers
 /// read `1.5` and the grammar's literals as the C locale reads them. Turned red by a reader that
-/// follows the program's locale. A host with no such locale fails both: a lane that runs them
-/// makes one first.
+/// follows the program's locale. On Linux a host with no such locale installed makes one for the
+/// test, from the sources of the `locales` package.
 #[cfg(all(
     test,
     feature = "os-host",
@@ -1166,18 +1166,27 @@ mod time_head_tests {
 mod time_locale_tests {
     #[test]
     fn a_time_is_read_with_a_point_whatever_locale_the_program_set() {
-        let (head, short) =
-            crate::os::in_comma_locale(|| (super::time_head("1.5s"), super::time_head("0.25ms")));
-        assert_eq!(head, 1.5);
-        assert_eq!(short, 0.25);
+        let test = concat!(
+            "advanced_block::time_locale_tests::",
+            "a_time_is_read_with_a_point_whatever_locale_the_program_set"
+        );
+        crate::os::in_comma_locale(test, || {
+            assert_eq!(super::time_head("1.5s"), 1.5);
+            assert_eq!(super::time_head("0.25ms"), 0.25);
+        });
     }
 
     #[cfg(feature = "advanced-time-grammar")]
     #[test]
     fn a_time_literal_is_read_with_a_point_whatever_locale_the_program_set() {
-        let numbers =
-            crate::os::in_comma_locale(|| (super::time_number("2.25"), super::time_number("1e-3")));
-        assert_eq!(numbers, (Ok(2.25), Ok(1e-3)));
+        let test = concat!(
+            "advanced_block::time_locale_tests::",
+            "a_time_literal_is_read_with_a_point_whatever_locale_the_program_set"
+        );
+        crate::os::in_comma_locale(test, || {
+            assert_eq!(super::time_number("2.25"), Ok(2.25));
+            assert_eq!(super::time_number("1e-3"), Ok(1e-3));
+        });
     }
 }
 

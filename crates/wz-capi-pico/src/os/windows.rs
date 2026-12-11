@@ -856,11 +856,11 @@ mod c_number {
         fn crt_strtod(text: *const c_char, end: *mut *mut c_char) -> f64;
     }
 
-    /// Runs `read` with this thread's numeric locale German's, whose radix is `,`, and gives back
-    /// what it returned. A test of a reader that must not follow the locale a program set; a
-    /// runtime that refuses the locale fails it, since a test that reads nothing judges nothing.
+    /// Runs `read` with this thread's numeric locale German's, whose radix is `,`: a test of a
+    /// reader that must not follow the locale a program set. A runtime that refuses the locale
+    /// fails it, since a test that reads nothing judges nothing.
     #[cfg(test)]
-    pub(crate) fn in_comma_locale<R>(read: impl FnOnce() -> R) -> R {
+    pub(crate) fn in_comma_locale(_test: &str, read: impl FnOnce()) {
         /// `_ENABLE_PER_THREAD_LOCALE`: a `setlocale` after it sets this thread's locale alone.
         const PER_THREAD: core::ffi::c_int = 1;
         // SAFETY: plain calls of the runtime with its own constants and NUL-terminated names.
@@ -873,7 +873,7 @@ mod c_number {
         }
         // SAFETY: a NUL-terminated literal and no end.
         let plain = unsafe { crt_strtod(c"1.5".as_ptr(), core::ptr::null_mut()) };
-        let read = read();
+        read();
         // SAFETY: as above; the thread goes back to the C locale and to the process's.
         unsafe {
             crt_setlocale(LC_NUMERIC, c"C".as_ptr());
@@ -883,7 +883,6 @@ mod c_number {
             plain, 1.0,
             "the comma locale is this thread's while the reader runs"
         );
-        read
     }
 }
 #[cfg(all(test, feature = "advanced"))]

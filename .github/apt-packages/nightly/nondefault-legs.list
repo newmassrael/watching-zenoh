@@ -6,6 +6,7 @@ libclang-dev
 liblz4-dev
 libsnappy-dev
 libzstd-dev
+locales
 perl
 pkg-config
 zlib1g-dev
