@@ -89,7 +89,7 @@ pub const MIN_REASONS: usize = 40;
 // budget follows it down in the same commit, so it can only shrink.
 
 /// Line-form upstream claims.
-pub const LINE_BUDGET: usize = 22;
+pub const LINE_BUDGET: usize = 20;
 /// Bare upstream paths, with neither a line nor a needle.
 pub const BARE_BUDGET: usize = 6;
 /// Claims that do not resolve at the pin.
