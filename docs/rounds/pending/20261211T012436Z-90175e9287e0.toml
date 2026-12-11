@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Compile the runtime's items whichever crate enabled them.
+'''
+changes = '''
+- fix(capi-core): Import LinkRestriction only where liveliness uses it.
+- fix(capi-coop): Write the runtime's items whichever crate enabled them.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
