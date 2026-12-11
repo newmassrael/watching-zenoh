@@ -1472,7 +1472,8 @@ impl<S: MulticastSocket> HostGroupTransport<S> {
         rx: GroupRx<Vec<u8>>,
         destinations: Destinations,
     ) -> Self {
-        let receive = HostGroupReceive::beside(read, &write, group, rx, destinations);
+        let receive =
+            HostGroupReceive::beside(read, &write, group, rx, destinations, Carrier::up(), false);
         Self::of_halves(Some(write), group, receive)
     }
 
@@ -1541,29 +1542,45 @@ impl<S: MulticastSocket> Drop for HostGroupReceive<S> {
 #[cfg(feature = "host-multicast")]
 impl<S: MulticastSocket> HostGroupReceive<S> {
     /// The half that reads `read`, joined to `group` beside the send socket `write`, into `rx`,
-    /// dropping what `write` sent and what `destinations` does not keep.
+    /// dropping what `write` sent and what `destinations` does not keep, by the group's carrier
+    /// `carrier`. `wait`: the half's receive waits on the joined socket where the socket can be
+    /// given a time to wait for, as a reader that holds the half apart waits in it.
     fn beside(
         read: S,
         write: &S,
         group: SocketAddr,
         rx: GroupRx<Vec<u8>>,
         destinations: Destinations,
+        carrier: Carrier,
+        wait: bool,
     ) -> Self {
         let own = write.local();
         // Dropped in the kernel where it takes a filter, so the reader is never woken by them; the
         // receive still drops what reaches it.
         read.drop_sent_by(own);
-        Self::of(Some(read), Some(own), group, rx, destinations)
+        let waits = wait && S::CAN_SET_RECEIVE_TIMEOUT && read.make_receive_wait();
+        Self::of(
+            Some(read),
+            Some(own),
+            group,
+            rx,
+            destinations,
+            carrier,
+            waits,
+        )
     }
 
     /// The half that reads `read`, joined to `group`, into `rx`, dropping what `own` sent and
-    /// what `destinations` does not keep.
+    /// what `destinations` does not keep, by the group's carrier `carrier`, its receive waiting
+    /// on the joined socket where `waits`.
     fn of(
         read: Option<S>,
         own: Option<SocketAddr>,
         group: SocketAddr,
         rx: GroupRx<Vec<u8>>,
         destinations: Destinations,
+        carrier: Carrier,
+        waits: bool,
     ) -> Self {
         Self {
             read: ManuallyDrop::new(read),
@@ -1573,8 +1590,8 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
             rx: ManuallyDrop::new(rx),
             lent: None,
             kept: None,
-            carrier: Carrier::up(),
-            waits: false,
+            carrier,
+            waits,
             armed_ms: None,
         }
     }
@@ -1885,13 +1902,13 @@ wz_runtime_coop::with_heap_link_seams! {
         for HostGroupTransport<S>
     {
         type Receive = HostGroupReceive<S>;
-
     }
 
     impl<S: MulticastSocket + 'static> HostGroupTransport<S> {
         /// [`Self::with_rx`] with its two halves made apart, as a session's joiner hands them: the
         /// half's reader is its own, so the joined socket's receive may wait in it, where it can be
-        /// given a time to wait for.
+        /// given a time to wait for. Each half is made where the result holds it: a half made apart
+        /// and moved in is a copy of the whole receive state.
         pub fn halves(
             read: S,
             write: S,
@@ -1899,20 +1916,23 @@ wz_runtime_coop::with_heap_link_seams! {
             rx: GroupRx<Vec<u8>>,
             destinations: Destinations,
         ) -> wz_runtime_coop::group_transport::GroupHalves<Self> {
-            let mut receive = HostGroupReceive::beside(read, &write, group, rx, destinations);
-            receive.waits = S::CAN_SET_RECEIVE_TIMEOUT
-                && receive
-                    .read
-                    .as_ref()
-                    .is_some_and(S::make_receive_wait);
+            let carrier = Carrier::up();
             wz_runtime_coop::group_transport::GroupHalves {
+                receive: HostGroupReceive::beside(
+                    read,
+                    &write,
+                    group,
+                    rx,
+                    destinations,
+                    carrier.clone(),
+                    true,
+                ),
                 transport: Self {
                     write: Some(write),
                     group,
-                    carrier: receive.carrier.clone(),
+                    carrier,
                     receive: None,
                 },
-                receive,
             }
         }
     }
@@ -3315,6 +3335,8 @@ mod tests {
                     peer.local(),
                     GroupRx::lent_or_own(None, Vec::new),
                     Destinations::unjudged(),
+                    Carrier::up(),
+                    false,
                 ),
             );
             let outside = transport.room_wait().expect("a wait from outside");
@@ -3504,6 +3526,8 @@ mod tests {
                 to,
                 GroupRx::lent_or_own(None, || alloc::vec![0; 64]),
                 Destinations::unjudged(),
+                Carrier::up(),
+                false,
             );
             let waits = crate::net::PosixWaits;
             let ready = LinkWait::input(half.input_wait().expect("the joined socket's input"));
@@ -3573,6 +3597,8 @@ mod tests {
                     to,
                     GroupRx::lent_or_own(None, || alloc::vec![0; 64]),
                     Destinations::unjudged(),
+                    Carrier::up(),
+                    false,
                 ),
             );
             let waits = crate::net::PosixWaits;
