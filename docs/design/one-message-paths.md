@@ -28,10 +28,9 @@ decided, and what it stands on moves an epoch the hit reads.
 
 | step | what | saves | put after |
 |---|---|---|---|
-| P1 | a payload no deleter releases is its value's own words: no block taken, none given back | 350 | 1,950 |
-| P2 | a prepared put whose faces each hold a frame open in the caller's window is appended to it: head, payload length, payload, under the conduit's lock, before a room, a deadline or a frame is thought of | 890 | 1,060 |
+| P1 | a payload no deleter releases is held by a block that stands for every such payload: none taken, none given back | 350 | 1,950 |
+| P2 | a prepared put whose faces each hold a frame open in the caller's window is appended to it: head, payload length, payload, under the conduit's lock, before a room, a deadline or a frame is thought of; in the form whose faces each keep a place to send under (`face-send-places`) | 890 | 1,060 |
 | P3 | the prepared put is asked for first, before the put's way, answer and passes are laid out | 150 | 910 |
-| P4 | the C door reads no option field where the options are the defaults | 100 | 810 |
 | P5 | outside a window: the frame's header and the head written into the slot in one walk (`push_whole` with the head), no encoder called through a pointer | 450 of an unbatched put's 2,780 | |
 
 P2 is safe because an open frame is the general path's own answer to every question it skips: the
@@ -44,17 +43,33 @@ whole leaves it to the general path.
 
 | step | what | saves | receive after |
 |---|---|---|---|
-| R1 | a link's reader keeps the last Push it handed on: its bytes up to the payload's length, the row it reached, and the epoch of the tables; a record that begins with those bytes under that epoch is that row's | 1,600 | 1,050 |
-| R2 | a run: the row stays pinned from one record to the next while the records hit, so the session's lock, the pin and the let-go are the run's and not the message's; an undeclaration moves the epoch and waits for the pin as it does now, so it waits for one callback at most | 550 | 500 |
+| R1 | a link's reader keeps the last four Pushes it handed on: the bytes of each up to its payload's length (`RepeatedPush`), the row it reached, and the count of the rows' moves (`RowsMoved`); a record that begins with one's bytes at that count is that row's | 1,600 | 1,050 |
+| R2 | a run: the call on the row is begun once for the records that hit one after another, so the session's lock, the pin and the let-go are the run's and not the message's; an undeclaration moves the count and waits for the call as it does now, so it waits for one callback at most | 550 | 500 |
 
-R1's bytes hold no timestamp (a Push that carries one is not kept), and only a Push that reached
-exactly one subscriber, with no gate that judges a sample by itself, is kept.
+The two are one piece of code (`engine/repeats.rs`, the cfg `wz_push_runs`): the walk of a frame's
+records asks its host what it knows of the bytes it stands at before it reads a record
+(`EventSink::take_repeats`), so a hit runs none of the reader. Built where a read task beside the
+program's calls reads a host's faces, each with a place of its own, with no second link to join.
+
+Kept is a Put that says nothing but its key, its QoS and its payload, on a key its peer names, that
+reached exactly one subscriber; nothing is kept while an interceptor, a sample's judge or the
+node's clock has a say in each sample. What a Push kept stands on, and what forgets it:
+
+| stands on | moves as | forgotten by |
+|---|---|---|
+| the key its id names | the peer declares or undeclares it | each record of the link that is no Push |
+| the face, its link and class | the link comes up or goes | each event of the link |
+| the row the key reaches | a subscriber's row is written, or about to go | the tables' count, told with the session held |
+| the key gate admitting all | a gate replaces it | the same count |
+| the session standing open | it closes | read for each Push |
+
+A frame whose records hit none of the four learns at most four of them and reads the rest through.
 
 ## Size
 
 The caches are host forms': the MCU images must not grow, which each step's reading of the three
 images (`size_verdict`) says. P1 and P2 are the common code's and are weighed there; R1 and R2
-are gated by the threads form.
+are gated by `wz_push_runs`.
 
 ## What is not this document's
 

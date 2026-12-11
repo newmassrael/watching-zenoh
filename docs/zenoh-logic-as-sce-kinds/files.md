@@ -268,6 +268,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/replay.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/replay/at_once.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/replies.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/repeats.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/room_wait.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/router_role.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/runtime_variable.rs` | S7 | |
@@ -397,6 +398,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/peer_open_memory.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/plain_put.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/program_clock.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/push_runs.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/queryable.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/reader_room.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/redial_heap.rs` | excluded: test | Test-only file by its name. |
@@ -1386,6 +1388,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/publish_options.rs` | S2 | |
 | `crates/wz-session-core/src/pubsub.rs` | S2 | |
 | `crates/wz-session-core/src/pubsub/in_place.rs` | S2 | |
+| `crates/wz-session-core/src/pubsub/repeated_push.rs` | S2 | |
 | `crates/wz-session-core/src/push_build.rs` | S2 | |
 | `crates/wz-session-core/src/push_routing_context.rs` | S2 | |
 | `crates/wz-session-core/src/put_payload.rs` | S2 | |
