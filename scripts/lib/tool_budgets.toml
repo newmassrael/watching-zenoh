@@ -1133,6 +1133,14 @@ where = "local"
 mem_mb = 512
 where = "local"
 
+[tool."python_tool.py"]
+mem_mb = 512
+where = "local"
+
+[tool."python_tool.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."quarantine_gate.py"]
 mem_mb = 512
 where = "local"
