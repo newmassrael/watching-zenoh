@@ -11247,14 +11247,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Write every face what it is owed of the declarations, under one take, each change asked for
-    /// room once (`Replays::tell_owed_faces`): what the read of a face left owing writes.
+    /// room once (`Self::tell_faces_owed`): what the read of a face left owing writes.
     #[cfg(not(wz_plans))]
     #[inline(never)]
     fn write_told(&self) {
         let _ = self.live_on_link(|core, tx| {
-            let now_ms = core.now_us() / 1000;
-            core.tell_owed_faces(&mut Legs::now(tx, None), now_ms);
-            let _ = self.note_owing(core);
+            let _ = self.tell_faces_owed(core, &mut Legs::now(tx, None));
         });
     }
 
@@ -12077,9 +12075,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return TurnEnd::Kept;
         }
         let end = core.transfer(at, now_us / 1000, legs);
-        if end == TurnEnd::EndsLink {
-            core.engine.transport.links.abort_link(&core.faces, at);
-        }
         // A paced replay's next turn is a look's, which no other event of the face makes: the
         // life's entry is armed at it, under the hold that turned the replay.
         #[cfg(any(feature = "listen", feature = "group"))]

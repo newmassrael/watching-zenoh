@@ -11,10 +11,13 @@
 //! everything that stands from a told set emptied (`SessionTables::forget_told`).
 
 use wz_session_core::bounded::Storage;
+use wz_session_core::declare_form::DeclaredKind;
 use wz_session_core::link_restriction::FaceLink;
+use wz_session_core::locality::Locality;
 use wz_session_core::named_key::NamedKey;
-use wz_session_core::session_tables::told::{Owed, OwedChange};
-use wz_session_core::session_tables::{RowCallbacks, SessionTables};
+use wz_session_core::session_tables::told::{Owed, OwedAs};
+use wz_session_core::session_tables::{FilterInterest, RowCallbacks, SessionTables, WireForm};
+use wz_session_core::wire_id::{EntityId, ExprId};
 
 use crate::change::Change;
 
@@ -37,92 +40,104 @@ pub enum WriteEnd {
     /// Its link had no room for the next change.
     NoRoom,
     /// Its link refused the next change, which is owed still: the caller's to answer.
-    Refused(Owed),
+    Refused,
     /// The walk told as many changes as it was given and the face may be owed more.
     Spent,
 }
 
-/// The change `owed` is, as a link is told it: a key the tables name no more is `Unnamed`, which
-/// a link refuses.
-pub fn change_of(owed: OwedChange<'_>) -> Change<&str, NamedKey<'_>> {
-    match owed {
-        OwedChange::Keyexpr { id, key } => Change::Keyexpr(id, key),
-        OwedChange::Entity {
-            kind,
-            id,
-            key,
-            complete,
-            origin,
-        } => {
-            #[cfg(not(feature = "group"))]
-            let _ = origin;
-            match key {
-                Some(key) => Change::Entity {
-                    kind,
-                    id,
-                    key,
-                    complete,
-                    #[cfg(feature = "group")]
-                    origin,
-                },
-                None => Change::Unnamed,
-            }
+/// A change as a link is told it, made of what the tables say a face is owed: a key the tables
+/// name no more is `Unnamed`, which a link refuses.
+impl<'t> OwedAs<'t> for Change<&'t str, NamedKey<'t>> {
+    fn keyexpr(id: ExprId, key: &'t str) -> Self {
+        Self::Keyexpr(id, key)
+    }
+
+    fn entity(
+        kind: DeclaredKind,
+        id: EntityId,
+        key: Option<NamedKey<'t>>,
+        complete: bool,
+        origin: Locality,
+    ) -> Self {
+        #[cfg(not(feature = "group"))]
+        let _ = origin;
+        match key {
+            Some(key) => Self::Entity {
+                kind,
+                id,
+                key,
+                complete,
+                #[cfg(feature = "group")]
+                origin,
+            },
+            None => Self::Unnamed,
         }
-        #[cfg(feature = "liveliness")]
-        OwedChange::Ask {
-            id,
-            key,
-            form,
-            history,
-        } => Change::Ask {
+    }
+
+    #[cfg(feature = "liveliness")]
+    fn ask(id: EntityId, key: &'t str, form: WireForm<'t>, history: bool) -> Self {
+        Self::Ask {
             id,
             key,
             form: form.into(),
             history,
-        },
-        // A build that tells no liveliness subscriber has none to ask.
-        #[cfg(not(feature = "liveliness"))]
-        OwedChange::Ask { .. } => Change::Unnamed,
+        }
+    }
+
+    // A build that tells no liveliness subscriber has none to ask.
+    #[cfg(not(feature = "liveliness"))]
+    fn ask(_: EntityId, _: &'t str, _: WireForm<'t>, _: bool) -> Self {
+        Self::Unnamed
+    }
+
+    fn interest(interest: FilterInterest<'t>) -> Self {
         #[cfg(not(feature = "group"))]
-        OwedChange::Interest(interest) => Change::Interest(interest.into()),
+        return Self::Interest(interest.into());
         #[cfg(feature = "group")]
-        OwedChange::Interest(interest) => Change::Filter {
+        Self::Filter {
             links: Some(interest.into()),
             groups: None,
-        },
-        OwedChange::KeyexprGone(id) => Change::KeyexprGone(id),
-        OwedChange::EntityGone {
+        }
+    }
+
+    fn keyexpr_gone(id: ExprId) -> Self {
+        Self::KeyexprGone(id)
+    }
+
+    fn entity_gone(
+        kind: DeclaredKind,
+        id: EntityId,
+        names: Option<(ExprId, &'t str)>,
+        key: Option<&'t str>,
+    ) -> Self {
+        #[cfg(not(feature = "interest-answer"))]
+        let _ = key;
+        Self::EntityGone {
             kind,
             id,
             names,
+            #[cfg(feature = "group")]
+            groups: None,
+            #[cfg(feature = "interest-answer")]
             key,
-        } => {
-            #[cfg(not(feature = "interest-answer"))]
-            let _ = key;
-            Change::EntityGone {
-                kind,
-                id,
-                names,
-                #[cfg(feature = "group")]
-                groups: None,
-                #[cfg(feature = "interest-answer")]
-                key,
-            }
         }
-        OwedChange::InterestEnds(id) => Change::InterestEnds {
+    }
+
+    fn interest_ends(id: EntityId) -> Self {
+        Self::InterestEnds {
             id: u64::from(id),
             #[cfg(feature = "group")]
             links: true,
             #[cfg(feature = "group")]
             groups: None,
-        },
+        }
     }
 }
 
-/// What [`write_owed`] hands each change it writes, with the tables it was read off, and what it
-/// answers of the face's link.
+/// What [`write_owed`] hands each change it writes, with the tables it was read off and what it is
+/// owed for, and what it answers of the face's link.
 pub type OwedSink<'s, F, P> =
-    dyn FnMut(&SessionTables<F, P>, &Change<&str, NamedKey<'_>>) -> Wrote + 's;
+    dyn FnMut(&SessionTables<F, P>, Owed, &Change<&str, NamedKey<'_>>) -> Wrote + 's;
 
 /// Write the face at `at`, whose link is `link`, what it is owed, in the order the tables owe it,
 /// at most `budget` changes: each handed to `sink` with the tables it was read off, and told to
@@ -138,17 +153,17 @@ pub fn write_owed<F: RowCallbacks, P: Storage>(
 ) -> WriteEnd {
     let mut left = budget;
     loop {
-        let Some(owed) = tables.next_owed(at, link) else {
+        let read: &SessionTables<F, P> = tables;
+        let Some((owed, change)) = read.next_owed(at, link) else {
             tables.owes_nothing(at);
             return WriteEnd::Done;
         };
         if left == 0 {
             return WriteEnd::Spent;
         }
-        let read: &SessionTables<F, P> = tables;
-        let wrote = match read.owed_change(owed).map(change_of) {
+        let wrote = match change {
             Some(Change::Unnamed) | None => Wrote::Took,
-            Some(change) => sink(read, &change),
+            Some(change) => sink(read, owed, &change),
         };
         match wrote {
             Wrote::Took => {
@@ -156,7 +171,7 @@ pub fn write_owed<F: RowCallbacks, P: Storage>(
                 left = left.saturating_sub(1);
             }
             Wrote::NoRoom => return WriteEnd::NoRoom,
-            Wrote::Refused => return WriteEnd::Refused(owed),
+            Wrote::Refused => return WriteEnd::Refused,
         }
     }
 }

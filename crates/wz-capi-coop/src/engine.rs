@@ -16619,55 +16619,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Option<(U, bool)> {
         self.live_on_link(|core, tx| {
             let mut legs = Legs::now(tx, own);
-            self.tell_owed_before(core, &mut legs);
+            let _ = self.tell_faces_owed(core, &mut legs);
             let decided = decide(core, &mut legs);
-            let refused = self.tell_owed_after(core, &mut legs);
+            let refused = self.tell_faces_owed(core, &mut legs);
             (decided, refused)
         })
     }
 
-    /// The faces written what they are owed before a decision ([`Self::planned_told`]), those
-    /// whose links had no room for it standing behind it.
+    /// The faces written what they are owed through `legs`, before a decision and after it
+    /// ([`Self::planned_told`]), those whose links had no room for it noted (`Self::note_owing`)
+    /// and standing behind what the operation sends of its own (`Legs::stand_behind`). Whether a
+    /// link refused the declaration the operation fails whole.
     #[cfg(not(wz_plans))]
     #[inline(never)]
-    fn tell_owed_before(&self, core: &mut EngineState<L, C, Abi>, legs: &mut Legs<'_, C, L, Abi>) {
-        let now_ms = core.now_us() / 1000;
-        core.tell_owed_faces(legs, now_ms);
-        legs.stand_behind(core.owing_faces());
-    }
-
-    /// The faces written what they are owed after a decision ([`Self::planned_told`]), which marked
-    /// the faces it may owe something (`Replays::announce`, a row's going). A face the operation's own message was held back from
-    /// (`Legs::own`) is written what it is owed waiting for its link's room, as the message waits,
-    /// then the message. Whether a link refused the declaration the operation fails whole.
-    #[cfg(not(wz_plans))]
-    #[inline(never)]
-    fn tell_owed_after(
+    fn tell_faces_owed(
         &self,
         core: &mut EngineState<L, C, Abi>,
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> bool {
         let now_ms = core.now_us() / 1000;
         let refused = core.tell_owed_faces(legs, now_ms);
-        for at in legs.take_held_own().places() {
-            let turn = core.tell_owed(
-                at,
-                now_ms,
-                &mut |wire, delta| legs.tell_waiting(wire, delta),
-                None,
-            );
-            if turn.end == TurnEnd::EndsLink {
-                core.engine.transport.links.abort_link(&core.faces, at);
-            }
-            let wire = core
-                .faces
-                .place(at)
-                .and_then(|place| place.face.up_wire(place.row));
-            if let Some(wire) = wire {
-                let _ = legs.own(at, &wire, &mut None);
-            }
-        }
-        self.note_owing(core);
+        legs.stand_behind(self.note_owing(core));
         refused
     }
 
@@ -16690,19 +16662,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let core = &mut live.0;
         let now_ms = core.now_us() / 1000;
-        let turn = core.tell_owed(
-            at,
-            now_ms,
-            &mut |_, delta| {
-                let send = replay::TriedSend::new(delta);
-                let took = SendTo::<C, SinkOf<L>>::send_to(&send, actions);
-                send.answer(Some(took))
-            },
-            whole,
-        );
-        if turn.end == TurnEnd::EndsLink {
-            core.engine.transport.links.abort_link(&core.faces, at);
-        }
+        let turn = core.tell_owed(at, now_ms, &replay::Reach::Lent(actions), whole);
+        #[cfg(not(wz_plans))]
+        let _ = turn;
         OwedOn {
             owes: self.note_owing(core).has(at),
             #[cfg(wz_plans)]
@@ -19909,16 +19871,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Write each face what it is owed of the declarations, under the session's lock `core` is
-    /// held by and through `tx`, each change asked for room once (`Replays::tell_owed_faces`),
+    /// held by and through `tx`, each change asked for room once (`Self::tell_faces_owed`),
     /// where any face is owed something: what a put sent under that lock writes first.
     #[cfg(all(not(wz_plans), not(any(wz_face_places, wz_send_lock))))]
     fn write_told_under(&self, core: &mut EngineState<L, C, Abi>, tx: LinkTxOf<'_, C, L>) {
         if !(0..core.faces.places()).any(|at| self.told_owes(at)) {
             return;
         }
-        let now_ms = core.now_us() / 1000;
-        core.tell_owed_faces(&mut Legs::now(tx, None), now_ms);
-        let _ = self.note_owing(core);
+        let _ = self.tell_faces_owed(core, &mut Legs::now(tx, None));
     }
 
     /// How a dropped put names its key to the holder that sends it: its caller's text, or the write
