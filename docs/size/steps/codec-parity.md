@@ -695,6 +695,30 @@ matrix (`read_declare`, 483 Ir an op) stays at or under today's.
 walk to be the hooked one, and C6a reads the regenerated Put view before it removes
 `keep_body_entry`.
 
+**What the branch did** (`sz-codec-c6a-1211`, on `55668ec54d`; measured on the merged tip, not
+before). Each step is a commit of its own:
+
+- C6a: the Push, the Response and the Request's own chain are read off the view's fields.
+  `PushExts` is gone, `ResponseExts` stays only as a test's record of what the view kept, and
+  `ChainAdmission` loses its Push and Response keeping. One record is left: `RequestExts` keeps
+  the Query's attachment, source info and value through `keep_query_entry`. The Query's chain
+  states no admission (SR18), so its view keeps none of them. That record and `keep_in` go with
+  SR18. The open question above is answered by the tests: the Put's kept attachment and source
+  info equal the walk of the entries on either side of the marker, over every `agree` shape.
+- C6b: the in-place Frame and Fragment heads read their document's view under the session's
+  rules (`frame_head_in_place`, `fragment_head_in_place`). The priority comes from the kept
+  `qos`, and the markers from the kept `first` and `drop`. `read_folded` and the `KeptChain`
+  trait are gone, and the owned head keeps its own chain reader.
+  - **The shape changed:** a chain a participant must refuse now ends the head's read with the
+    refusal. It is no longer a head holding a refused verdict, because a read the admission
+    refuses judges nothing more (SCE ADR 0199, D5).
+  - Callers that drop a refused head are unchanged.
+  - The link's receive still counts a chain refusal apart from a head that does not read
+    (`InboundParseError::is_chain_refusal`, `Refused::FrameExt`).
+- C6c: the judged retraction and the token's undeclaration read the kept `wire_expr`, and
+  `keyexpr_ext_walked` is gone. The other consumers the table names take no key from an
+  undeclaration: `RemoteDeclTable` and the liveliness registry read its id alone.
+
 ## 12. An encoding's schema: one grammar, the bound the preset chooses
 
 **The departure.** Every encoding wz reads or writes holds its schema to 255 bytes
