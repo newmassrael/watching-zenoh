@@ -36,7 +36,9 @@ mod tests;
 use wz_session_core::transfer_procedure::PeerState;
 
 use crate::message_layout::written_max;
-use crate::transfer_message::{self, Class, Message, NoMessage, PieceSize, Role, To, TransferPlan};
+use crate::transfer_message::{
+    self, Class, ClassPlan, Message, NoMessage, PieceSize, Role, To, TransferPlan,
+};
 
 pub use receiving::{Failure, PlaceSlot};
 pub use sending::{MessageSlot, ReceiverSlot};
@@ -55,8 +57,18 @@ pub struct Options {
     pub id: u64,
     /// The count of its first transfer's id.
     pub first: u64,
-    /// The most bytes of a message one piece carries; a protocol that states how many overrules it.
+    /// The most bytes of a message one piece carries. A sender offers it and cuts its pieces as long
+    /// as the least its receivers answered; a receiver answers the smaller of it and what was
+    /// offered, and takes no longer piece. 0: the most a piece can carry, which a sample of
+    /// `put_bytes` and the protocol's own fields bound. More than that, or other than the size a
+    /// protocol states, is refused.
     pub piece_bytes: usize,
+    /// The most bytes one sample it puts may have, as the session that carries them takes them. 0:
+    /// the session states no bound.
+    pub put_bytes: usize,
+    /// How long a receiver of a message sent may go with none of its puts taken by the session
+    /// before it is given up, the other receivers going on. At least 1.
+    pub stall_ms: u64,
     /// How long a receiver's answer to an offer is awaited, in milliseconds.
     pub answer_ms: u64,
     /// How often an offer is made in all before its receiver is given up.
@@ -84,6 +96,8 @@ impl Default for Options {
             id: 0,
             first: 1,
             piece_bytes: 0,
+            put_bytes: 1400,
+            stall_ms: 500,
             answer_ms: 1000,
             offers: 3,
             busy_retries: 3,
@@ -116,6 +130,13 @@ pub enum NewRefused {
     NoPiece,
     /// Nothing says how many bytes of a message a piece carries.
     NoPieceBytes,
+    /// The options' `piece_bytes` is more than a piece can carry, or other than the size the
+    /// protocol states.
+    PieceBytes,
+    /// A message of the protocol, or a piece's header, does not fit a sample of `put_bytes`.
+    PutBytes,
+    /// The options' `stall_ms` is 0.
+    StallMs,
 }
 
 /// A node a message goes to.
@@ -168,6 +189,9 @@ pub enum Outcome {
     Sent,
     /// No link reaches whom it is for.
     Unreachable,
+    /// The session could not take it now: it is put again after the next [`Endpoint::poll`], and
+    /// a receiver none of whose puts is taken for `stall_ms` ends [`End::Stalled`].
+    Later,
 }
 
 /// A transfer a sender offers.
@@ -217,11 +241,13 @@ pub enum End {
     Gone,
     /// The program gave the message up, or a number of it outgrew its place.
     Cancelled,
+    /// Nothing it was owed could be put for as long as the endpoint allows.
+    Stalled,
 }
 
 impl End {
     /// Every end.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Released,
         Self::Sent,
         Self::Unconfirmed,
@@ -230,6 +256,7 @@ impl End {
         Self::Aborted,
         Self::Gone,
         Self::Cancelled,
+        Self::Stalled,
     ];
 
     /// The word a machine reads for it.
@@ -243,6 +270,7 @@ impl End {
             Self::Aborted => "aborted",
             Self::Gone => "gone",
             Self::Cancelled => "cancelled",
+            Self::Stalled => "stalled",
         }
     }
 
@@ -257,6 +285,7 @@ impl End {
             PeerState::Aborted => Self::Aborted,
             PeerState::Gone => Self::Gone,
             PeerState::Cancelled => Self::Cancelled,
+            PeerState::Stalled => Self::Stalled,
             PeerState::Offering
             | PeerState::Waiting
             | PeerState::Deferred
@@ -339,6 +368,48 @@ pub struct Endpoint<'s, 'w> {
     handle: u32,
 }
 
+/// The most bytes of a message one piece of `plan`'s protocol carries, `piece` its row, as
+/// `options` asks; `usize::MAX` when nothing bounds it.
+fn piece_bytes(
+    plan: &TransferPlan<'_>,
+    piece: &ClassPlan<'_>,
+    options: Options,
+) -> Result<usize, NewRefused> {
+    // Every sample is one put: a message said whole, or a piece's header and its chunk.
+    let header = written_max(piece.layout);
+    let said = |class: Class| plan.class(class).map_or(0, |row| written_max(row.layout));
+    let mut others = Class::ALL
+        .into_iter()
+        .filter(|class| *class != Class::Piece);
+    let room = match options.put_bytes {
+        0 => usize::MAX,
+        put if header < put && others.all(|class| said(class) <= put) => put - header,
+        _ => return Err(NewRefused::PutBytes),
+    };
+    // A piece is no longer than its chunk's length can say, nor than an offer or an answer can.
+    let cell = |class: Class, role: Role| {
+        let row = plan.class(class).map(|row| row.roles);
+        let cell = row.and_then(|roles| transfer_message::role_cell(roles, role));
+        usize::try_from(cell.map_or(u64::MAX, |cell| cell.max_value())).unwrap_or(usize::MAX)
+    };
+    let most = room
+        .min(cell(Class::Piece, Role::ChunkBytes))
+        .min(cell(Class::Offer, Role::PieceBytes))
+        .min(cell(Class::Answer, Role::PieceBytes));
+    match (plan.piece_size, options.piece_bytes) {
+        (Some(PieceSize::Bytes(stated)), asked) => {
+            let stated = usize::try_from(stated).unwrap_or(usize::MAX);
+            match stated <= most && (asked == 0 || asked == stated) {
+                true => Ok(stated),
+                false => Err(NewRefused::PieceBytes),
+            }
+        }
+        (_, 0) => Ok(most),
+        (_, asked) if asked <= most => Ok(asked),
+        _ => Err(NewRefused::PieceBytes),
+    }
+}
+
 impl<'s, 'w> Endpoint<'s, 'w> {
     /// An endpoint of `plan`'s protocol, in `storage`.
     pub fn new(
@@ -353,14 +424,11 @@ impl<'s, 'w> Endpoint<'s, 'w> {
             room,
         } = storage;
         let piece = plan.class(Class::Piece).ok_or(NewRefused::NoPiece)?;
-        let piece_bytes = match plan.piece_size {
-            Some(PieceSize::Bytes(bytes)) => usize::try_from(bytes).unwrap_or(usize::MAX),
-            _ => options.piece_bytes,
-        };
-        let said = transfer_message::role_cell(piece.roles, Role::ChunkBytes);
-        let most = said.map_or(u64::MAX, |cell| cell.max_value());
-        let piece_bytes = piece_bytes.min(usize::try_from(most).unwrap_or(usize::MAX));
-        if piece_bytes == 0 && !messages.is_empty() {
+        let piece_bytes = piece_bytes(&plan, piece, options)?;
+        if options.stall_ms == 0 {
+            return Err(NewRefused::StallMs);
+        }
+        if piece_bytes == usize::MAX && !messages.is_empty() {
             return Err(NewRefused::NoPieceBytes);
         }
         messages.fill_with(|| None);
@@ -462,6 +530,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     pub fn poll(&mut self, now_ms: u64) {
         for at in 0..self.receivers.len() {
             self.receiver_due(at, now_ms);
+            self.put_again(at);
         }
         for at in 0..self.places.len() {
             self.place_due(at, now_ms);
@@ -504,9 +573,10 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     pub fn settle(&mut self, outcome: Outcome, now_ms: u64) {
         match self.written.take() {
             None => {}
+            // An answer the session could not take is as one lost: its sender asks again.
             Some(Owed::Reply) => self.replied(),
             Some(Owed::Said(at, class)) => self.said(at, class, outcome, now_ms),
-            Some(Owed::Piece(at, to)) => self.piece_put(at, to, outcome),
+            Some(Owed::Piece(at, to)) => self.piece_put(at, to, outcome, now_ms),
         }
     }
 

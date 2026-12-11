@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -47,6 +49,15 @@ const TOLD: &str = r#"{"name":"told","transfer":{
         {"name":"bytes","bytes":2}]}},
     "channels":{"pieces":{"layout":"chunk","classes":{
         "piece":{"roles":{"id":"id","sender":"by","offset":"at","total":"bytes"}}}}},
+    "total_max":1024}}"#;
+
+/// Pieces that say their message's length and no place: each stands after the ones before it.
+const ARRIVING: &str = r#"{"name":"arriving","transfer":{
+    "layouts":{"chunk":{"record":[
+        {"name":"id","bytes":2},{"name":"by","bytes":2},{"name":"bytes","bytes":2}]}},
+    "channels":{"pieces":{"layout":"chunk","classes":{
+        "piece":{"roles":{"id":"id","sender":"by","total":"bytes"}}}}},
+    "pieces":{"order":"arrival"},
     "total_max":1024}}"#;
 
 /// A transfer at a time, whose messages state no id.
@@ -178,6 +189,8 @@ struct Net {
     lost: Vec<(u64, Class, usize, usize)>,
     /// The puts: who, what, and the id it states.
     log: Vec<(u64, Class, u64)>,
+    /// The classes of puts to a receiver, by its number, that the session does not take.
+    stuck: Vec<(u64, Class)>,
 }
 
 impl Net {
@@ -195,6 +208,7 @@ impl Net {
             members: endpoints.into_iter().map(member).collect(),
             lost: Vec::new(),
             log: Vec::new(),
+            stuck: Vec::new(),
         }
     }
 
@@ -237,16 +251,27 @@ impl Net {
 
     /// Put one sample of the member at `at`, when it has one.
     fn step(&mut self, at: usize) -> bool {
-        let mut out = [0; 256];
+        let mut out = [0; 1400];
         let Some(put) = self.members[at].endpoint.pending(&mut out) else {
             return false;
         };
         let (class, channel, to, bytes) = (put.class, put.channel, put.node, put.bytes.to_vec());
         let to = to.filter(|_| put.to == To::Node);
-        self.members[at].endpoint.settle(Outcome::Sent, self.now);
         let from = self.members[at].number;
         let read = transfer_message::read(&self.members[at].endpoint.plan, channel, &bytes);
-        let id = read.expect("a message").role(Role::Id);
+        let message = read.expect("a message");
+        let (id, named) = (message.role(Role::Id), message.role(Role::Receiver));
+        let held = |(number, what): &(u64, Class)| {
+            *what == class && (to == Some(node(*number)) || named == Some(*number))
+        };
+        let outcome = match self.stuck.iter().any(held) {
+            true => Outcome::Later,
+            false => Outcome::Sent,
+        };
+        self.members[at].endpoint.settle(outcome, self.now);
+        if outcome == Outcome::Later {
+            return true;
+        }
         self.log.push((from, class, id.unwrap_or(0)));
         if self.loses(from, class) {
             return true;
@@ -294,6 +319,14 @@ impl Net {
                 break;
             }
         }
+    }
+
+    /// Poll every member now, and put what there is to put.
+    fn drive(&mut self) {
+        for member in &mut self.members {
+            member.endpoint.poll(self.now);
+        }
+        self.settle();
     }
 
     /// Let `ms` go by.
@@ -907,6 +940,71 @@ fn pieces_in_any_order_are_joined() {
     assert_eq!(receiver.whole(0), Some(whole(40)));
 }
 
+/// Pieces in arrival order are joined as they come: the message is whole once the bytes that
+/// arrived are as many as it has, and a piece that would pass its end ends the transfer.
+#[test]
+fn pieces_in_arrival_order_are_joined_as_they_come() {
+    let plan = plan(ARRIVING);
+    let options = Options {
+        piece_bytes: 30,
+        ..options(2)
+    };
+    let mut receiver = endpoint(plan, options, 0, (2, 200));
+    let piece = |id: u64, total: u64, chunk: &[u8]| {
+        let given = [(Role::Id, id), (Role::Sender, 1), (Role::Total, total)];
+        said(&plan, Class::Piece, &given, chunk)
+    };
+    let mut admit = |_: &Offer| Admission::Take;
+    for at in [0, 15, 30] {
+        let chunk = &whole(40)[at..(at + 15).min(40)];
+        assert_eq!(
+            receiver.receive(0, &piece(1, 40, chunk), None, 0, &mut admit),
+            Ok(())
+        );
+    }
+    let offer = |id| Offer {
+        id,
+        sender: Some(1),
+        target: None,
+        key: None,
+        total: Some(40),
+    };
+    let Some(Event::Received { place, offer: of }) = receiver.next_event() else {
+        panic!("a message received");
+    };
+    assert_eq!(of, offer(1));
+    assert_eq!(receiver.whole(place), Some(whole(40)));
+    assert!(receiver.give_back(place, 0));
+
+    // 30 bytes, then 15 more of a message of 40: the last would pass its end.
+    for chunk in [&whole(40)[..30], &whole(40)[..15]] {
+        assert_eq!(
+            receiver.receive(0, &piece(2, 40, chunk), None, 0, &mut admit),
+            Ok(())
+        );
+    }
+    let failed = Event::Failed {
+        offer: offer(2),
+        why: Failure::Broken,
+        reason: None,
+        bytes: 30,
+    };
+    assert_eq!(receiver.next_event(), Some(failed));
+    assert_eq!(receiver.next_event(), None);
+
+    // A message of exactly what arrived is whole with its last piece, however the pieces fall.
+    for chunk in [&whole(20)[..1], &whole(20)[1..19], &whole(20)[19..]] {
+        assert_eq!(
+            receiver.receive(0, &piece(3, 20, chunk), None, 0, &mut admit),
+            Ok(())
+        );
+    }
+    let Some(Event::Received { place, .. }) = receiver.next_event() else {
+        panic!("a message received");
+    };
+    assert_eq!(receiver.whole(place), Some(whole(20)));
+}
+
 /// With no id, one transfer is under way at a time, and a message kept makes the next one wait.
 #[test]
 fn a_protocol_with_no_id_moves_one_message_at_a_time() {
@@ -962,32 +1060,232 @@ fn what_cannot_be_sent_is_refused() {
     );
 }
 
+/// `text` with each `(from, to)` of `edits`, each `from` found once.
+fn edited(text: &str, edits: &[(&str, &str)]) -> &'static str {
+    let mut text = String::from(text);
+    for (from, to) in edits {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        text = text.replace(from, to);
+    }
+    text.leak()
+}
+
+/// [`ASKED`] whose offers propose how long a piece is, in a cell of `bytes`, and whose answers
+/// say how long it is to be when `answered`.
+fn asked_sized(bytes: u8, answered: bool) -> &'static str {
+    let control = format!(r#"{{"name":"ms","bytes":2}},{{"name":"chunk","bytes":{bytes}}}]}}"#);
+    let control: &'static str = control.leak();
+    let offer = r#""lease_ms":"ms","piece_bytes":"chunk"}}"#;
+    let answer = r#""retry_ms":"ms","piece_bytes":"chunk"}}"#;
+    let mut edits = vec![
+        (r#"{"name":"ms","bytes":2}]}"#, control),
+        (r#""lease_ms":"ms"}}"#, offer),
+    ];
+    if answered {
+        edits.push((r#""retry_ms":"ms"}}"#, answer));
+    }
+    edited(ASKED, &edits)
+}
+
+/// How many bytes a sample has at most of an endpoint of `text`'s protocol with `messages` to
+/// send at once, as `piece_bytes` and `put_bytes` say.
+fn sample_bytes(
+    text: &'static str,
+    messages: usize,
+    piece_bytes: usize,
+    put_bytes: usize,
+) -> Result<usize, NewRefused> {
+    let storage = Storage {
+        messages: (0..messages).map(|_| None).collect::<Vec<_>>().leak(),
+        receivers: Vec::new().leak(),
+        places: Vec::new().leak(),
+        room: Vec::new().leak(),
+    };
+    let options = Options {
+        piece_bytes,
+        put_bytes,
+        ..Options::default()
+    };
+    Endpoint::new(plan(text), options, storage).map(|endpoint| endpoint.sample_bytes())
+}
+
 #[test]
 fn an_endpoint_says_how_long_its_samples_are() {
-    let asked = plan(ASKED);
-    let sends = |messages, piece_bytes| {
-        let storage = Storage {
-            messages: (0..messages).map(|_| None).collect::<Vec<_>>().leak(),
-            receivers: Vec::new().leak(),
-            places: Vec::new().leak(),
-            room: Vec::new().leak(),
-        };
-        let options = Options {
-            piece_bytes,
-            ..Options::default()
-        };
-        Endpoint::new(asked, options, storage).map(|endpoint| endpoint.sample_bytes())
-    };
+    let sends = |messages, piece_bytes| sample_bytes(ASKED, messages, piece_bytes, 1400);
     assert_eq!(sends(1, 40), Ok(45));
     assert_eq!(sends(1, 4), Ok(16), "what is said is longer than a piece");
     assert_eq!(sends(0, 40), Ok(16), "what only receives puts no piece");
     assert_eq!(sends(0, 0), Ok(16));
-    assert_eq!(sends(1, 0), Err(NewRefused::NoPieceBytes));
+    assert_eq!(sends(1, 0), Ok(1400), "a piece as long as a sample holds");
     let mut net = Net::of(ASKED, 1);
     net.send(30, &[2]);
     let sender = &mut net.members[0].endpoint;
     assert_eq!(sender.pending(&mut [0; 15]), None, "no room for one");
     assert!(sender.pending(&mut [0; 16]).is_some());
+}
+
+/// A piece is no longer than a sample of `put_bytes` holds after its header (5 bytes here), nor
+/// than the protocol's cells can say; every message of the protocol fits such a sample. Turned
+/// red by a bound left out of `piece_bytes` in `transfer_endpoint.rs`.
+#[test]
+fn the_size_of_a_piece_is_bounded_by_a_sample_and_the_protocol() {
+    let made =
+        |messages, piece_bytes, put_bytes| sample_bytes(ASKED, messages, piece_bytes, put_bytes);
+    assert_eq!(made(1, 0, 100), Ok(100));
+    assert_eq!(made(1, 95, 100), Ok(100));
+    assert_eq!(made(1, 96, 100), Err(NewRefused::PieceBytes));
+    assert_eq!(
+        made(1, 0, 15),
+        Err(NewRefused::PutBytes),
+        "a control message takes 16"
+    );
+    assert_eq!(
+        made(0, 0, 15),
+        Err(NewRefused::PutBytes),
+        "an answer is put too"
+    );
+    assert_eq!(
+        made(1, 0, 5),
+        Err(NewRefused::PutBytes),
+        "no room past a header"
+    );
+    assert_eq!(made(1, 5000, 0), Ok(5005), "0 puts no bound");
+    assert_eq!(made(1, 0, 0), Err(NewRefused::NoPieceBytes));
+    assert_eq!(made(0, 0, 0), Ok(16));
+    // A size the protocol states is the size, which the options may only repeat.
+    let fixed = edited(ASKED, &[(r#""size":"first""#, r#""size":20"#)]);
+    assert_eq!(sample_bytes(fixed, 1, 0, 1400), Ok(25));
+    assert_eq!(sample_bytes(fixed, 1, 20, 1400), Ok(25));
+    assert_eq!(
+        sample_bytes(fixed, 1, 10, 1400),
+        Err(NewRefused::PieceBytes)
+    );
+    assert_eq!(sample_bytes(fixed, 1, 0, 24), Err(NewRefused::PieceBytes));
+    // An offer whose cell for it holds 255 at most proposes no more.
+    let narrow = asked_sized(1, true);
+    assert_eq!(sample_bytes(narrow, 1, 0, 1400), Ok(260));
+    assert_eq!(
+        sample_bytes(narrow, 1, 256, 1400),
+        Err(NewRefused::PieceBytes)
+    );
+}
+
+/// A net of a sender known by 1 whose pieces are `sends` bytes at most, and a receiver known by 2
+/// that takes `takes` at most.
+fn sized_net(text: &'static str, sends: usize, takes: usize) -> Net {
+    let plan = plan(text);
+    let sender = Options {
+        piece_bytes: sends,
+        ..options(1)
+    };
+    let receiver = Options {
+        piece_bytes: takes,
+        ..options(2)
+    };
+    let sender = endpoint(plan, sender, 2, (0, 0));
+    Net::new(vec![sender, endpoint(plan, receiver, 0, (1, 200))])
+}
+
+/// The receiver answers the smaller of the size offered and its own, and the sender cuts its
+/// pieces as answered. Turned red by `piece_bytes_for` in `receiving.rs` answering the offer's.
+#[test]
+fn the_receiver_answers_how_long_a_piece_is_and_the_sender_cuts_it_so() {
+    let text = asked_sized(2, true);
+    for (sends, takes, pieces) in [(30, 10, 6), (10, 30, 6), (30, 0, 2), (0, 30, 2)] {
+        let mut net = sized_net(text, sends, takes);
+        net.send(60, &[2]);
+        net.settle();
+        assert_eq!(net.member(2).received, [whole(60)], "{sends} {takes}");
+        assert_eq!(net.ids(Class::Piece).len(), pieces, "{sends} {takes}");
+        assert_eq!(net.ends(), [(2, End::Released, Some(1))]);
+    }
+}
+
+/// An offer of pieces longer than the receiver takes, whose answer cannot say a shorter size, is
+/// refused; one no longer is taken. Turned red by `piece_bytes_for` taking any offer.
+#[test]
+fn an_offer_of_longer_pieces_than_can_be_answered_is_refused() {
+    let text = asked_sized(2, false);
+    let mut net = sized_net(text, 30, 10);
+    net.send(60, &[2]);
+    net.settle();
+    assert!(net.member(2).received.is_empty());
+    assert_eq!(net.ends(), [(2, End::Refused, Some(3))]);
+    let mut net = sized_net(text, 10, 30);
+    net.send(60, &[2]);
+    net.settle();
+    assert_eq!(net.member(2).received, [whole(60)]);
+}
+
+/// Where nothing is agreed on, a piece longer than the receiver takes breaks its transfer.
+/// Turned red by the length check in `join` in `receiving.rs`.
+#[test]
+fn a_piece_longer_than_the_receiver_takes_breaks_its_transfer() {
+    let mut net = sized_net(ASKED, 30, 10);
+    net.send(60, &[2]);
+    net.settle();
+    assert!(net.member(2).received.is_empty());
+    assert_eq!(net.failures(2), [(Failure::Broken, None)]);
+    assert_eq!(net.ends(), [(2, End::Aborted, Some(7))]);
+}
+
+/// Pieces placed by their offset, of a size agreed on, are each as long as the first but the
+/// last; with none agreed on, a short one stands where it says. Turned red by `cut` in
+/// `receiving.rs` leaving the size agreed on out.
+#[test]
+fn pieces_of_a_size_agreed_on_are_as_long_as_the_first() {
+    let sized = edited(
+        KEYED,
+        &[
+            (
+                r#"{"name":"bytes","bytes":2}]},"#,
+                r#"{"name":"bytes","bytes":2},{"name":"chunk","bytes":2}]},"#,
+            ),
+            (
+                r#""total":"bytes"}},"#,
+                r#""total":"bytes","piece_bytes":"chunk"}},"#,
+            ),
+            (
+                r#""op":2},"roles":{"target":"about","key":"key","result":"bytes"}}"#,
+                r#""op":2},"roles":{"target":"about","key":"key","result":"bytes","piece_bytes":"chunk"}}"#,
+            ),
+        ],
+    );
+    for (text, broken) in [(sized, true), (KEYED, false)] {
+        let plan = plan(text);
+        let mut receiver = endpoint(plan, options(2), 0, (1, 200));
+        let mut take = |_: &Offer| Admission::Take;
+        let mut out = [0; 64];
+        let offer = [
+            (Role::Target, 5),
+            (Role::Key, 0),
+            (Role::Total, 30),
+            (Role::PieceBytes, 10),
+        ];
+        let len = transfer_message::write(&plan, Class::Offer, &offer, &mut out).expect("an offer");
+        let read = receiver.receive(0, &out[..len], Some(node(1)), 0, &mut take);
+        assert_eq!(read, Ok(()));
+        for (offset, chunk) in [(0, 10), (10, 6)] {
+            let given = [(Role::Target, 5), (Role::Key, 0), (Role::Offset, offset)];
+            let header = transfer_message::write(&plan, Class::Piece, &given, &mut out);
+            let end = header.expect("a piece") + chunk;
+            let read = receiver.receive(1, &out[..end], Some(node(1)), 0, &mut take);
+            assert_eq!(read, Ok(()));
+        }
+        let events = core::iter::from_fn(|| receiver.next_event());
+        let failed = events
+            .filter(|event| {
+                matches!(
+                    event,
+                    Event::Failed {
+                        why: Failure::Broken,
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(failed, usize::from(broken), "{text}");
+    }
 }
 
 #[test]
@@ -1188,4 +1486,63 @@ fn transfers_are_told_apart_by_their_key() {
         Err(SendRefused::Key),
         "its messages have no place for a key"
     );
+}
+
+/// A receiver none of whose puts the session takes for `stall_ms` ends stalled, and its abort
+/// is put once; the other receiver of the message gets the rest of it. Turned red by the
+/// `PeerStalled` arm of `receiver_due` in `sending.rs`, or by `owed_piece` putting to a
+/// receiver that waits.
+#[test]
+fn a_receiver_none_of_whose_puts_is_taken_ends_stalled() {
+    let mut net = Net::of(ASKED, 2);
+    net.stuck = vec![(3, Class::Piece), (3, Class::Abort)];
+    net.send(60, &[2, 3]);
+    net.run(499);
+    assert!(net.ends().is_empty());
+    assert_eq!(net.members[0].endpoint.next_due_ms(), Some(500));
+    net.run(1000);
+    assert_eq!(
+        net.ends(),
+        [(3, End::Stalled, Some(1)), (2, End::Released, Some(1))]
+    );
+    assert_eq!(net.member(2).received, [whole(60)]);
+    assert!(net.member(3).received.is_empty());
+    assert!(net.is_over());
+    assert_eq!(
+        net.ids(Class::Abort).len(),
+        0,
+        "the abort was not taken, and not put again"
+    );
+}
+
+/// A put the session takes before `stall_ms` is over keeps its receiver. Turned red by
+/// `Endpoint::poll` not letting a receiver that waits be put to again.
+#[test]
+fn a_receiver_whose_puts_are_taken_again_in_time_goes_on() {
+    let mut net = Net::of(ASKED, 1);
+    net.stuck = vec![(2, Class::Piece)];
+    net.send(60, &[2]);
+    net.run(450);
+    net.stuck.clear();
+    net.drive();
+    net.run(1000);
+    assert_eq!(net.member(2).received, [whole(60)]);
+    assert_eq!(net.ends(), [(2, End::Released, Some(1))]);
+}
+
+/// An endpoint that would give up a receiver at once is refused.
+#[test]
+fn a_stall_of_no_time_is_refused() {
+    let storage = Storage {
+        messages: Vec::new().leak(),
+        receivers: Vec::new().leak(),
+        places: Vec::new().leak(),
+        room: Vec::new().leak(),
+    };
+    let options = Options {
+        stall_ms: 0,
+        ..Options::default()
+    };
+    let made = Endpoint::new(plan(ASKED), options, storage).map(|_| ());
+    assert_eq!(made, Err(NewRefused::StallMs));
 }

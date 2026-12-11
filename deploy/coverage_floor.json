@@ -200,6 +200,16 @@
       "branches": null,
       "functions": null
     },
+    "crates/wz-capi-pico/src/transfer_endpoint.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/transfer_endpoint/binding.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
     "crates/wz-capi-pico/src/transfer_receiver.rs": {
       "lines": null,
       "branches": null,

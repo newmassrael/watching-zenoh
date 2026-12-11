@@ -45,6 +45,9 @@ typedef uint8_t zext_transfer_put_outcome_t;
 #define ZEXT_TRANSFER_PUT_SENT ((zext_transfer_put_outcome_t)0)
 /* no link reaches the node it is for */
 #define ZEXT_TRANSFER_PUT_UNREACHABLE ((zext_transfer_put_outcome_t)1)
+/* the session could not take it now; it is asked for again after the next
+ * poll. Since revision @abi-revision(transfer-endpoint-stall) */
+#define ZEXT_TRANSFER_PUT_LATER ((zext_transfer_put_outcome_t)2)
 
 /* What an event tells (zext_transfer_endpoint_event_t's kind). */
 typedef uint8_t zext_transfer_event_kind_t;
@@ -77,6 +80,9 @@ typedef uint8_t zext_transfer_end_t;
 #define ZEXT_TRANSFER_END_GONE ((zext_transfer_end_t)6)
 /* the program gave the message up, or a number of it outgrew its place */
 #define ZEXT_TRANSFER_END_CANCELLED ((zext_transfer_end_t)7)
+/* nothing it was owed could be put for as long as the endpoint allows; since
+ * revision @abi-revision(transfer-endpoint-stall) */
+#define ZEXT_TRANSFER_END_STALLED ((zext_transfer_end_t)8)
 
 /* What ended a message being received before it was whole. */
 typedef uint8_t zext_transfer_failure_t;
@@ -174,7 +180,7 @@ typedef struct zext_transfer_endpoint_shape_t {
   size_t place_bytes; /* the longest message received, in bytes */
 } zext_transfer_endpoint_shape_t;
 
-/* How an endpoint conducts its transfers: 72 bytes on every target, with no
+/* How an endpoint conducts its transfers: 80 bytes on every target, with no
  * padding. A time is in milliseconds. */
 typedef struct zext_transfer_endpoint_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
@@ -184,8 +190,11 @@ typedef struct zext_transfer_endpoint_options_t {
   uint64_t me;    /* the number this node is known by, sending and receiving */
   uint64_t id;    /* the id its transfers have, their counting bits apart */
   uint64_t first; /* the count of its first transfer's id */
-  uint32_t piece_bytes;  /* the most bytes a piece carries; a protocol that
-                            states a size overrules it */
+  uint32_t piece_bytes;  /* the most bytes a piece carries: offered by a
+                            sender, the most a receiver answers and takes;
+                            0 as many as a sample of put_bytes holds. One
+                            longer, or other than a size the protocol
+                            states, is refused */
   uint32_t answer_ms;    /* how long an answer to an offer is awaited */
   uint32_t offers;       /* how often an offer is made in all */
   uint32_t busy_retries; /* how often a busy receiver is asked again */
@@ -197,6 +206,13 @@ typedef struct zext_transfer_endpoint_options_t {
                             its sender states no time; 0 for ever */
   uint32_t linger_ms;    /* how long a place still names the transfer of a
                             message given back */
+  uint32_t put_bytes;    /* the most bytes of one sample it puts; 0 the
+                            default, 1400. Since revision
+                            @abi-revision(transfer-endpoint-put-bytes) */
+  uint32_t stall_ms;     /* how long a receiver may go with none of its puts
+                            taken before it is given up; 0 the default,
+                            500. Since revision
+                            @abi-revision(transfer-endpoint-stall) */
 } zext_transfer_endpoint_options_t;
 
 /* One receiver of a message sent: 24 bytes on every target. An element of
@@ -279,11 +295,12 @@ typedef struct zext_transfer_binding_options_t {
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_storage_size(
     const zext_transfer_endpoint_shape_t *shape, size_t *out);
 
-/* Known by 0, ids counted from 1, pieces as the protocol states them, an
- * answer awaited 1000 ms and asked for 3 times, a busy receiver asked again
- * 3 times after 100 to 1000 ms, a word on the end awaited 1000 ms and asked
- * for 3 times, a silent transfer given up after 5000 ms, a place named 5000
- * ms after its message is given back. */
+/* Known by 0, ids counted from 1, samples of 1400 bytes at most and pieces as
+ * long as one holds, a receiver none of whose puts is taken for 500 ms given
+ * up, an answer awaited 1000 ms and asked for 3 times, a busy receiver asked
+ * again 3 times after 100 to 1000 ms, a word on the end awaited 1000 ms and
+ * asked for 3 times, a silent transfer given up after 5000 ms, a place named
+ * 5000 ms after its message is given back. */
 ZEXT_API void ZEXT_CALL zext_transfer_endpoint_options_default(
     zext_transfer_endpoint_options_t *this_);
 
@@ -297,9 +314,9 @@ ZEXT_API void ZEXT_CALL zext_transfer_endpoint_options_default(
  * struct_size short of its struct, a shape zext_transfer_endpoint_storage_
  * size refuses, or a storage shorter than it says; ZEXT_ERR_UNSUPPORTED for
  * a reserved byte of the options set; ZEXT_ERR_CONFIG_INVALID_VALUE (-89)
- * for a protocol refused, one with no piece, or one that states no size of a
- * piece with options that state none to an endpoint that sends, refusal
- * saying why. */
+ * for a protocol refused, one with no piece, a piece_bytes longer than a
+ * piece can be or other than the size the protocol states, or a put_bytes
+ * shorter than a message of the protocol, refusal saying why. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_new_in(
     zext_owned_transfer_endpoint_t *this_, uint8_t *storage, size_t len,
     const zext_transfer_endpoint_shape_t *shape, const char *protocol_json,
@@ -407,7 +424,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_next_put(
     const zext_loaned_transfer_endpoint_t *this_, zext_transfer_put_t *out);
 
 /* Say, at now_ms, what came of the sample zext_transfer_endpoint_next_put
- * last wrote; nothing when none is owed. Z_OK; ZEXT_ERR_NULL for a NULL or
+ * last wrote (ZEXT_TRANSFER_PUT_*); nothing when none is owed. Z_OK; ZEXT_ERR_NULL for a NULL or
  * dropped endpoint; Z_EINVAL for an endpoint bound to a session, and for an
  * outcome this library does not know, nothing moved. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_settle(
@@ -485,7 +502,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_bind(
     const zext_transfer_binding_options_t *options, z_owned_string_t *refusal);
 
 /* Drive a bound endpoint at its clock's now: what waited for it happens, and
- * every sample it owes is put. next_ms (may be NULL) receives how many
+ * every sample it owes is put; one the session drops for congestion is put
+ * again at the next drive. next_ms (may be NULL) receives how many
  * milliseconds may pass before it is driven again, UINT64_MAX while nothing
  * waits. Drive it after the session's step, after a send or a cancel, and
  * when next_ms has passed. Z_OK; ZEXT_ERR_NULL for a NULL or dropped

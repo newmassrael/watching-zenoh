@@ -198,6 +198,29 @@ pub enum PieceSize {
     Bytes(u64),
 }
 
+/// Where each piece of a transfer stands, and what a piece out of its turn does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PieceOrder {
+    /// Where its `index` or `offset` says, in whatever order the pieces come.
+    Any,
+    /// Where its `index` or `offset` says, and a piece out of its turn ends the transfer.
+    Strict,
+    /// Right after the bytes that arrived before it: a piece says no place of its own, so the
+    /// link it comes over keeps the pieces in the order they were put.
+    Arrival,
+}
+
+impl PieceOrder {
+    /// The word a description writes for it.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Any => "any",
+            Self::Strict => "strict",
+            Self::Arrival => "arrival",
+        }
+    }
+}
+
 /// The run of an id's bits that counts from one transfer to the next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IdCount {
@@ -239,8 +262,8 @@ pub struct TransferPlan<'t> {
     pub classes: [Option<ClassPlan<'t>>; Class::ALL.len()],
     /// How many bytes every piece but the last has, when a piece says its index.
     pub piece_size: Option<PieceSize>,
-    /// Whether a piece out of its turn ends its transfer.
-    pub strict: bool,
+    /// Where each piece stands, and what a piece out of its turn does.
+    pub order: PieceOrder,
     /// The bits of an id that count; `None` when no message states one.
     pub id_count: Option<IdCount>,
     /// The result that takes a transfer.

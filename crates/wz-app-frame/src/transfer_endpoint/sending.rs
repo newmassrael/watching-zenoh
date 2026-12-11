@@ -53,6 +53,10 @@ pub struct ReceiverSlot {
     result: Option<u64>,
     /// Whether the program was told of its end.
     told: bool,
+    /// Since when none of its puts was taken by the session, while one is not.
+    held: Option<u64>,
+    /// Whether its last put was not taken, so nothing is put to it until the next poll.
+    waits: bool,
 }
 
 impl ReceiverSlot {
@@ -69,6 +73,30 @@ impl ReceiverSlot {
 
     fn takes_pieces(&self) -> bool {
         self.peer.state() == PeerState::Accepted
+    }
+
+    /// What the session made of a put to it, at `now_ms`.
+    fn put(&mut self, outcome: Outcome, now_ms: u64) {
+        match outcome {
+            Outcome::Later => {
+                self.held.get_or_insert(now_ms);
+                self.waits = true;
+            }
+            Outcome::Sent | Outcome::Unreachable => self.held = None,
+        }
+    }
+
+    /// When it is given up for none of its puts being taken, `stall_ms` after the first one was
+    /// not; only while it owes the transfer a put.
+    fn stalls(&self, stall_ms: u64) -> Option<u64> {
+        let state = self.peer.state();
+        let owes = matches!(
+            state,
+            PeerState::Offering | PeerState::Accepted | PeerState::Releasing
+        );
+        self.held
+            .filter(|_| owes)
+            .map(|since| since.saturating_add(stall_ms))
     }
 }
 
@@ -166,6 +194,8 @@ impl<'w> Endpoint<'_, 'w> {
                 piece: None,
                 result: None,
                 told: false,
+                held: None,
+                waits: false,
             });
         }
         if !self.is_writable(at) {
@@ -410,21 +440,48 @@ impl<'w> Endpoint<'_, 'w> {
     /// The message to say to a receiver next.
     pub(super) fn owed_to_receivers(&self) -> Option<Owed> {
         let mut slots = self.receivers.iter().enumerate();
-        slots.find_map(|(of, slot)| Some(Owed::Said(of, slot.as_ref()?.owed_class()?)))
+        slots.find_map(|(of, slot)| {
+            let receiver = slot.as_ref().filter(|r| !r.waits)?;
+            Some(Owed::Said(of, receiver.owed_class()?))
+        })
     }
 
-    /// The piece to put next, of the messages in turn.
+    /// The piece to put next, of the messages in turn; none of one whose next piece goes to a
+    /// receiver that waits.
     pub(super) fn owed_piece(&mut self) -> Option<Owed> {
         let count = self.messages.len();
-        let at = (0..count).map(|n| (self.turn + n) % count).find(|at| {
-            let message = self.messages[*at].as_ref();
-            message.is_some_and(|m| m.sending.state() == SendingState::Moving)
-        })?;
-        let to = match self.plan.class(Class::Piece)?.to {
-            To::Key => None,
-            To::Node => Some(self.next_receiver(at)?),
-        };
-        Some(Owed::Piece(at, to))
+        let to_node = self.plan.class(Class::Piece)?.to == To::Node;
+        for at in (0..count).filter(|_| to_node) {
+            let moving = self.messages[at]
+                .as_ref()
+                .is_some_and(|m| m.sending.state() == SendingState::Moving);
+            // A round whose last receivers came to their end, stalled or gone, is over.
+            let takes = self.receivers_of(at).any(|(_, r)| r.takes_pieces());
+            if moving && takes && self.next_receiver(at).is_none() {
+                self.end_round(at);
+                self.review(at);
+            }
+        }
+        (0..count).map(|n| (self.turn + n) % count).find_map(|at| {
+            let message = self.messages[at].as_ref()?;
+            if message.sending.state() != SendingState::Moving {
+                return None;
+            }
+            let to = match to_node {
+                true => Some(self.next_receiver(at)?),
+                false => None,
+            };
+            let mut takes = self.receivers_of(at).filter(|(_, r)| r.takes_pieces());
+            let waits = takes.any(|(of, r)| r.waits && to.is_none_or(|to| to == of));
+            (!waits).then_some(Owed::Piece(at, to))
+        })
+    }
+
+    /// The receiver at `of` may be put to again.
+    pub(super) fn put_again(&mut self, of: usize) {
+        if let Some(receiver) = &mut self.receivers[of] {
+            receiver.waits = false;
+        }
     }
 
     /// The receiver the next piece of the message at `at` is put to: the first that takes pieces
@@ -533,6 +590,14 @@ impl<'w> Endpoint<'_, 'w> {
             if receiver.owed_class() != Some(class) {
                 continue;
             }
+            receiver.put(outcome, now_ms);
+            if outcome == Outcome::Later {
+                // A receiver come to its end is told so once: its last word is not put again.
+                if receiver.peer.is_over() {
+                    receiver.owed = Duties::default();
+                }
+                continue;
+            }
             receiver.owed = Duties::default();
             if outcome == Outcome::Unreachable {
                 self.drive(other, PeerEvent::PeerGone);
@@ -574,12 +639,28 @@ impl<'w> Endpoint<'_, 'w> {
     }
 
     /// The next piece of the message at `at` was put, to the receiver `to` or to the key.
-    pub(super) fn piece_put(&mut self, at: usize, to: Option<usize>, outcome: Outcome) {
+    pub(super) fn piece_put(
+        &mut self,
+        at: usize,
+        to: Option<usize>,
+        outcome: Outcome,
+        now_ms: u64,
+    ) {
         for of in 0..self.receivers.len() {
             let put_to = to.is_none_or(|to| to == of) && self.is_of(of, at);
-            if put_to && outcome == Outcome::Unreachable {
+            if !put_to {
+                continue;
+            }
+            if let Some(receiver) = self.receivers[of].as_mut().filter(|r| r.takes_pieces()) {
+                receiver.put(outcome, now_ms);
+            }
+            if outcome == Outcome::Unreachable {
                 self.drive(of, PeerEvent::PeerGone);
             }
+        }
+        // The same piece is put again.
+        if outcome == Outcome::Later {
+            return;
         }
         match &mut self.messages[at] {
             Some(message) if message.sending.state() == SendingState::Moving => {
@@ -589,22 +670,29 @@ impl<'w> Endpoint<'_, 'w> {
         }
         self.turn = at.wrapping_add(1);
         if to.is_none() || self.next_receiver(at).is_none() {
-            if let Some(message) = &mut self.messages[at] {
-                message.cursor = 0;
-                message.offset = message.offset.saturating_add(message.piece);
-                if message.offset >= message.whole.len() {
-                    message.offset = message.whole.len();
-                    if message
-                        .sending
-                        .drive(SendingEvent::PiecesSent)
-                        .has(Sending::BEGIN_RELEASE)
-                    {
-                        self.begin_release(at);
-                    }
-                }
-            }
+            self.end_round(at);
         }
         self.review(at);
+    }
+
+    /// Every receiver of the message at `at` that takes pieces has had the one at its offset: the
+    /// next starts a round of its own, or the pieces are all sent.
+    fn end_round(&mut self, at: usize) {
+        let Some(message) = &mut self.messages[at] else {
+            return;
+        };
+        message.cursor = 0;
+        message.offset = message.offset.saturating_add(message.piece);
+        if message.offset >= message.whole.len() {
+            message.offset = message.whole.len();
+            if message
+                .sending
+                .drive(SendingEvent::PiecesSent)
+                .has(Sending::BEGIN_RELEASE)
+            {
+                self.begin_release(at);
+            }
+        }
     }
 
     /// The receiver at `of` has waited long enough for what it waits for, or not.
@@ -617,7 +705,9 @@ impl<'w> Endpoint<'_, 'w> {
         };
         let (at, asked) = (receiver.message, receiver.asked);
         let again = |most: u32| asked < most;
+        let stalls = receiver.stalls(self.options.stall_ms);
         let event = match receiver.peer.state() {
+            _ if stalls.is_some_and(|stalls| stalls <= now_ms) => PeerEvent::PeerStalled,
             PeerState::Offering if again(self.options.offers) => PeerEvent::AnswerLate,
             PeerState::Offering => PeerEvent::AnswerNever,
             PeerState::Releasing if again(self.options.ends) => PeerEvent::EndLate,
@@ -628,15 +718,21 @@ impl<'w> Endpoint<'_, 'w> {
         self.review(at);
     }
 
-    /// When what the receiver at `of` waits for is over. A busy one waits on while another has
-    /// taken the message, which then moves without it.
+    /// When what the receiver at `of` waits for is over, or it is given up for its puts not being
+    /// taken. A busy one waits on while another has taken the message, which then moves without
+    /// it.
     pub(super) fn receiver_wakes(&self, of: usize) -> Option<u64> {
         let receiver = self.receivers[of].as_ref()?;
         let waits = receiver.peer.state() == PeerState::Waiting
             && self
                 .receivers_of(receiver.message)
                 .any(|(_, r)| r.takes_pieces());
-        receiver.due.filter(|_| !waits)
+        let due = receiver.due.filter(|_| !waits);
+        let stalls = receiver.stalls(self.options.stall_ms);
+        match (due, stalls) {
+            (Some(due), Some(stalls)) => Some(due.min(stalls)),
+            (due, stalls) => due.or(stalls),
+        }
     }
 
     /// The message `message` is of, which this node sends.

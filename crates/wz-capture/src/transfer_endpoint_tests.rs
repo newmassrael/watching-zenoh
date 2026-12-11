@@ -90,8 +90,13 @@ struct Loopback {
 
 impl Loopback {
     fn new() -> Self {
+        Self::of(PROTOCOL)
+    }
+
+    /// The link of the endpoints of `protocol`, a protocol called `asked` of two channels.
+    fn of(protocol: &str) -> Self {
         let declarations = alloc::format!(
-            "#asked={PROTOCOL}\n#keys-x={KEYS}\n{CONTROL}=asked@control\n{PIECES}=asked@pieces"
+            "#asked={protocol}\n#keys-x={KEYS}\n{CONTROL}=asked@control\n{PIECES}=asked@pieces"
         );
         let mut map = FormatMap::new();
         map.declare_all(&declarations).expect("declared");
@@ -323,6 +328,35 @@ fn a_message_received_and_released_is_one_transfer_released() {
     assert_eq!(made.target, Some(TARGET));
     assert_eq!(made.key, Ok(String::from("demo/pose")));
     assert!(receiver.abort.is_none() && transfer.abort.is_none());
+}
+
+/// The protocol's pieces stand in the order they arrive, and say no place of their own.
+fn arriving() -> String {
+    let in_turn = PROTOCOL.replace(r#""index":"at","last":"end""#, "");
+    let in_turn = in_turn.replace(r#""id":"id",}"#, r#""id":"id"}"#);
+    in_turn.replace(
+        r#""pieces":{"size":"first","order":"strict"}"#,
+        r#""pieces":{"order":"arrival"}"#,
+    )
+}
+
+#[test]
+fn pieces_in_arrival_order_are_one_transfer_joined_as_they_came() {
+    let mut link = Loopback::of(&arriving());
+    let message = link.send(45);
+    link.run(10_000);
+    assert_eq!(link.peers[1].received, [whole(45)]);
+    assert_eq!(link.ended(message).0, End::Released);
+    let offers = link.offers();
+    assert_eq!(offers.len(), 1);
+    let transfer = link.transfer();
+    agrees(transfer, &offers[0]);
+    assert_eq!(transfer.state(), State::Released);
+    assert_eq!((transfer.pieces.seen, transfer.pieces.bytes), (5, 45));
+    assert_eq!((transfer.pieces.repeated, transfer.pieces.faulty), (0, 0));
+    let made = transfer.whole.as_ref().expect("the message");
+    assert_eq!(made.bytes, 45);
+    assert_eq!(made.key, Ok(String::from("demo/pose")));
 }
 
 #[test]

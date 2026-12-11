@@ -58,7 +58,9 @@
 //!   messages tell apart (`target` below).
 //! * `pieces.size` is needed when a piece says its `index` and not its `offset`: the bytes of every
 //!   piece but the last, a number, or `"first"`, as many as the transfer's first piece has.
-//!   `pieces.order` is `"any"`, the default, or `"strict"`: a piece out of its turn ends the transfer.
+//!   `pieces.order` is `"any"`, the default, `"strict"`: a piece out of its turn ends the transfer,
+//!   or `"arrival"`: each piece stands right after the bytes that arrived before it, so a piece
+//!   says neither its `index` nor its `offset`, for a link that keeps the order of its samples.
 //! * `id` is the run of the id's bits that counts from one transfer of a sender to its next; the
 //!   others are the sender's own. The whole id by default.
 //! * `results` and `reasons` call the values of those roles by name. `accepted` is the result of an
@@ -198,7 +200,7 @@ pub struct TransferProtocol {
     layouts: Vec<(String, MessageLayout)>,
     channels: Vec<Channel>,
     piece_size: Option<PieceSize>,
-    strict: bool,
+    order: PieceOrder,
     id_count: Option<IdCount>,
     results: Named,
     reasons: Named,
@@ -253,7 +255,7 @@ impl TransferProtocol {
         )?;
         let rows = Rows(&channels);
         rows.check(&path)?;
-        let (piece_size, strict) = read_pieces(body, &path, &rows)?;
+        let (piece_size, order) = read_pieces(body, &path, &rows)?;
         let id_count = read_id(body, &path, &rows)?;
         let results = read_named(body, "results", &path)?;
         if rows.row(Class::Answer).is_some() && value_called(&results, ACCEPTED).is_none() {
@@ -283,7 +285,7 @@ impl TransferProtocol {
             layouts,
             channels,
             piece_size,
-            strict,
+            order,
             id_count,
             results,
             reasons,
@@ -340,7 +342,7 @@ impl TransferProtocol {
         TransferPlan {
             classes,
             piece_size: self.piece_size,
-            strict: self.strict,
+            order: self.order,
             id_count: self.id_count,
             accepted,
             busy,
@@ -361,10 +363,10 @@ impl TransferProtocol {
         self.piece_size
     }
 
-    /// Whether a piece out of its turn ends its transfer.
+    /// Where each piece stands, and what a piece out of its turn does.
     #[inline]
-    pub fn is_strict(&self) -> bool {
-        self.strict
+    pub fn order(&self) -> PieceOrder {
+        self.order
     }
 
     /// The bits of an id that count; `None` when no message states one.
@@ -460,11 +462,6 @@ impl<'c> Rows<'c> {
             if class == Class::Answer && row.cell(Role::Result).is_none() {
                 return Err(at.refuse("`answer` has no `result`: it would say nothing"));
             }
-        }
-        if piece.cell(Role::Index).is_some() == piece.cell(Role::Offset).is_some() {
-            return Err(at.refuse(
-                "`piece` states either its `index` or its `offset`: that is what places it",
-            ));
         }
         if !self.states(Role::Total) && piece.cell(Role::Last).is_none() {
             return Err(at.refuse(
@@ -673,60 +670,82 @@ fn read_pieces(
     body: &Entries,
     path: &Pointer<'_>,
     rows: &Rows<'_>,
-) -> Result<(Option<PieceSize>, bool), DocError> {
+) -> Result<(Option<PieceSize>, PieceOrder), DocError> {
     let at = path.key("pieces");
     let entries = match optional(body, "pieces") {
         Some(value) => at.object(value)?,
         None => &[],
     };
     at.check_keys(entries, &["size", "order"])?;
-    let size_at = at.key("size");
-    let indexed = rows
-        .row(Class::Piece)
-        .is_some_and(|(_, row)| row.cell(Role::Index).is_some());
-    let size = match (indexed, optional(entries, "size")) {
-        (false, None) => None,
-        (false, Some(_)) => {
-            return Err(size_at.refuse(
-                "`size` scales the `index` of a piece, and this protocol's say their `offset`",
-            ))
-        }
-        (true, None) => {
-            return Err(path.refuse(
-                "a piece that says its `index` needs `pieces.size`, the bytes of the pieces \
-                 before it",
-            ))
-        }
-        (true, Some(Json5Value::String(word))) if word == "first" => Some(PieceSize::First),
-        (true, Some(value)) => {
-            let bytes = size_at.read_uint(value)?;
-            if bytes == 0 || bytes > MAX_TOTAL_BYTES {
-                return Err(size_at.refuse(sentence![
-                    "`size` is \"first\" or 1 to ",
-                    MAX_TOTAL_BYTES,
-                    " bytes, this one is ",
-                    bytes
-                ]));
-            }
-            Some(PieceSize::Bytes(bytes))
-        }
-    };
     let order_at = at.key("order");
-    let strict = match optional(entries, "order") {
-        None => false,
+    let order = match optional(entries, "order") {
+        None => PieceOrder::Any,
         Some(value) => match order_at.read_string(value)? {
-            "any" => false,
-            "strict" => true,
+            "any" => PieceOrder::Any,
+            "strict" => PieceOrder::Strict,
+            "arrival" => PieceOrder::Arrival,
             other => {
                 return Err(order_at.refuse(sentence![
                     "`",
                     other,
-                    "` is not an order of pieces: write \"any\" or \"strict\""
+                    "` is not an order of pieces: write \"any\", \"strict\" or \"arrival\""
                 ]))
             }
         },
     };
-    Ok((size, strict))
+    let piece = rows.row(Class::Piece).map(|(_, row)| row);
+    let indexed = piece.is_some_and(|row| row.cell(Role::Index).is_some());
+    let placed = indexed || piece.is_some_and(|row| row.cell(Role::Offset).is_some());
+    match order {
+        PieceOrder::Arrival if placed => {
+            return Err(order_at.refuse(
+                "a piece in `arrival` order stands after the ones before it: its `piece` \
+                 states no `index` and no `offset`",
+            ))
+        }
+        PieceOrder::Any | PieceOrder::Strict
+            if indexed == piece.is_some_and(|row| row.cell(Role::Offset).is_some()) =>
+        {
+            return Err(path.key("channels").refuse(
+                "`piece` states either its `index` or its `offset`: that is what places it",
+            ))
+        }
+        _ => {}
+    }
+    let size_at = at.key("size");
+    let size =
+        match (indexed, optional(entries, "size")) {
+            (false, None) => None,
+            (false, Some(_)) => return Err(size_at.refuse(match order {
+                PieceOrder::Arrival => {
+                    "`size` scales the `index` of a piece, and this protocol's stand in the \
+                     order they arrive"
+                }
+                PieceOrder::Any | PieceOrder::Strict => {
+                    "`size` scales the `index` of a piece, and this protocol's say their `offset`"
+                }
+            })),
+            (true, None) => {
+                return Err(path.refuse(
+                    "a piece that says its `index` needs `pieces.size`, the bytes of the pieces \
+                 before it",
+                ))
+            }
+            (true, Some(Json5Value::String(word))) if word == "first" => Some(PieceSize::First),
+            (true, Some(value)) => {
+                let bytes = size_at.read_uint(value)?;
+                if bytes == 0 || bytes > MAX_TOTAL_BYTES {
+                    return Err(size_at.refuse(sentence![
+                        "`size` is \"first\" or 1 to ",
+                        MAX_TOTAL_BYTES,
+                        " bytes, this one is ",
+                        bytes
+                    ]));
+                }
+                Some(PieceSize::Bytes(bytes))
+            }
+        };
+    Ok((size, order))
 }
 
 /// The counting bits of an id: the ones stated, which every id holds, or all the narrowest has.
