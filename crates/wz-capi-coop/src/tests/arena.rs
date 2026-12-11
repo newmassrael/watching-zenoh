@@ -990,18 +990,28 @@ fn the_link_buffers_a_report_reads_are_the_plans_rows() {
     }
 }
 
-/// A report's pool of chains is the session's `REASSEMBLY_CHAINS` however many links the session
-/// holds: one link, a few, and a listener's at the build's `MAX_FACES`. Turned red by a report
-/// that multiplies the pool by the links or the faces.
+/// The chain buffers the pool of a session of `links` links and no group holds: what each link's
+/// stage claims at once (`engine::LINK_CHAINS`), up to the build's `REASSEMBLY_CHAINS`.
+fn chains_of(links: usize) -> usize {
+    crate::engine::LINK_CHAINS
+        .and_then(|each| links.checked_mul(each))
+        .map_or(caps::REASSEMBLY_CHAINS, |claimed| {
+            claimed.min(caps::REASSEMBLY_CHAINS)
+        })
+}
+
+/// A report's pool of chains is what the session's links claim at once, up to its
+/// `REASSEMBLY_CHAINS`: one link, a few, and a listener's at the build's `MAX_FACES`. Turned red
+/// by a report that multiplies the pool by the links or the faces past the stated count.
 #[test]
-fn a_reports_pool_of_chains_is_the_sessions_whatever_its_links() {
+fn a_reports_pool_of_chains_is_what_its_links_claim() {
     let limits = SessionLimits::defaults();
     let batch = client_config().batch_size;
     let report = |links: usize| {
         crate::arena::link_buffers(links, batch, true, &limits).map(|buffers| buffers.chains)
     };
     for links in [1, 4, caps::MAX_FACES.saturating_add(1)] {
-        assert_eq!(report(links), Ok(caps::REASSEMBLY_CHAINS), "{links} links");
+        assert_eq!(report(links), Ok(chains_of(links)), "{links} links");
     }
 }
 
@@ -1720,10 +1730,10 @@ fn a_session_that_sends_each_face_its_own_leg_reserves_no_handed_places() {
     }
 }
 
-/// The session is lent one pool of reassembly buffers its faces share, as many as its
-/// `REASSEMBLY_CHAINS` however many links and faces the session may hold, each as long as the
-/// session's `PICO_FRAG_MAX_BYTES`: the build's count and length for a session that states
-/// neither, the count and the length a session lowers them to, no buffer for a session that states
+/// The session is lent one pool of reassembly buffers its faces share, as many as its links claim
+/// at once up to its `REASSEMBLY_CHAINS`, each as long as the session's `PICO_FRAG_MAX_BYTES`:
+/// the build's count and length for a session that states neither, the count and the length a
+/// session lowers them to, no buffer for a session that states
 /// none, and a value over the build's refuses the plan under its own name. A report reads the same
 /// count (`link_buffers`). Turned red by a table laid out at the build's count whatever the
 /// session states, or one that grows with the links or the faces. A session whose tables take
@@ -1737,7 +1747,8 @@ fn the_session_is_lent_one_table_of_reassembly_buffers_of_the_snapshots_count_an
         ..client_config()
     };
     let built = ArenaPlan::of(&config, &SessionLimits::defaults()).expect("lays an arena out");
-    let chains = caps::REASSEMBLY_CHAINS;
+    let links = crate::arena::links_of(&config).expect("the links are counted");
+    let chains = chains_of(links);
     assert_eq!(row(&built, "reassembly buffers").count, chains);
     assert_eq!(
         row(&built, "reassembly buffers").entry_bytes,
@@ -1754,8 +1765,8 @@ fn the_session_is_lent_one_table_of_reassembly_buffers_of_the_snapshots_count_an
     .expect("lays an arena out");
     assert_eq!(
         one_link.reassembly(),
-        built.reassembly(),
-        "the pool is the same whatever the faces"
+        (caps::PICO_FRAG_MAX_BYTES, chains_of(1)),
+        "the pool of a session of one link"
     );
     let lowered_bytes = lowered(|l| l.select_pico_frag_max_bytes(Quota::at_most(1024)));
     let plan = ArenaPlan::of(&config, &lowered_bytes).expect("lays an arena out");
@@ -1914,11 +1925,7 @@ fn the_arenas_reassembly_bytes_are_the_pool_its_links_claim_times_a_buffer() {
             ..client_config()
         };
         let links = crate::arena::links_of(&config).expect("the links are counted");
-        let claimed = crate::engine::LINK_CHAINS
-            .and_then(|each| links.checked_mul(each))
-            .map_or(caps::REASSEMBLY_CHAINS, |claimed| {
-                claimed.min(caps::REASSEMBLY_CHAINS)
-            });
+        let claimed = chains_of(links);
         let plan = ArenaPlan::of(&config, &SessionLimits::defaults()).expect("lays an arena out");
         let buffers = row(&plan, "reassembly buffers");
         assert_eq!(buffers.count, claimed, "{max_faces} faces");
@@ -2944,6 +2951,10 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
             pooled(preset("RX_POOL_BUFFERS"), faces + handshakes)
         } else if LINK_PARTS.contains(&theirs.part()) {
             ours.count * (faces + handshakes)
+        } else if theirs.part() == "reassembly buffers" {
+            // The pool holds what the links claim at once, up to the build's.
+            assert_eq!(ours.count, chains_of(1));
+            chains_of(faces + handshakes)
         } else if theirs.part() == "peer tables" {
             ours.count * faces
         } else if ["room places", "face rows"].contains(&theirs.part()) {
@@ -4432,8 +4443,8 @@ fn a_session_a_lost_link_ended_reads_closed_through_its_handle() {
 }
 
 /// Each face is read where it lies, and each face's Router stages its chains in
-/// the session's one pool, which holds the session's `REASSEMBLY_CHAINS` however many faces are
-/// read where they lie, and the faces are laid out a row each, of one face's read slot and send
+/// the session's one pool, which holds what its links claim at once up to the session's
+/// `REASSEMBLY_CHAINS`, and the faces are laid out a row each, of one face's read slot and send
 /// place, the dial role's among them. The table of read slots is lent wherever the face table has
 /// places past the dial role's (`TAKES_FACES`), a group's among them, whose row holds the group's
 /// session; a build of the dial role's face alone keeps its one row inline in the engine's place.
@@ -4456,14 +4467,12 @@ fn each_face_read_where_it_lies_claims_its_chains_from_the_sessions_one_pool() {
             "CONTROL: the face table has places past the dial role's"
         );
     }
-    assert_eq!(plan.reassembly().1, caps::REASSEMBLY_CHAINS);
+    let links = crate::arena::links_of(&config).expect("the links are counted");
+    assert_eq!(plan.reassembly().1, chains_of(links));
     // On use, or where chains grow, each chain takes a buffer of its own, so no table of them is
     // laid out.
     #[cfg(all(not(wz_on_use), not(feature = "grow-with-peers")))]
-    assert_eq!(
-        row(&plan, "reassembly buffers").count,
-        caps::REASSEMBLY_CHAINS
-    );
+    assert_eq!(row(&plan, "reassembly buffers").count, chains_of(links));
     #[cfg(any(wz_on_use, feature = "grow-with-peers"))]
     assert!(plan.rows().all(|laid| laid.part() != "reassembly buffers"));
     let direct = plan.rows().find(|row| row.part() == "direct faces");
