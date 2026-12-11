@@ -9690,6 +9690,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5271": {
+      "decision_summary": "A declared node can be written out as a C header, with its sizes and its closed key set checked at compile time.",
+      "changes_bullets": [
+        "feat(wz-node): Write a node's C header from its library's plan."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
