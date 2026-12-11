@@ -158,7 +158,14 @@ cd "$SCE_DIR"
 # build that went quiet for an hour would be ended as hung. `9>&-`: the lock is
 # this script's, and a process the build leaves running (a compiler cache's
 # server) must not keep holding it after this script ends.
-cargo build --release --features cli --bin sce-codegen 9>&-
+# The release profile changed for a generator, from this side (vendor/sce's manifest is SCE's):
+# sixteen codegen units and no LTO, at opt-level 2. vendor/sce's release profile is set for the
+# throughput of its own test suites (one codegen unit, thin LTO, opt-level 3), and under it the
+# compile of sce-build ran on one core for minutes. The settings are text of this file, whose digest
+# names the store entry, so a build made under them is never taken for one made under SCE's.
+cargo build --release --features cli --bin sce-codegen \
+    --config profile.release.codegen-units=16 --config profile.release.lto=false \
+    --config profile.release.opt-level=2 9>&-
 
 if [[ ! -x "$BIN" ]]; then
     echo "build-sce: build succeeded but binary not at expected path" >&2
