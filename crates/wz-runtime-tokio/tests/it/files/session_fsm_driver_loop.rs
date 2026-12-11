@@ -717,14 +717,12 @@ async fn r74_rx_frame_with_empty_payload_surfaces_framepayload() {
             sn,
             ref messages,
             has_ext,
-            ref extensions,
             ..
         } => {
             assert!(!reliable, "no R flag → best-effort");
             assert_eq!(sn, 0);
             assert!(messages.is_empty(), "empty tail → empty batch");
             assert!(!has_ext);
-            assert!(extensions.is_empty());
         }
         _ => panic!("expected FramePayload outcome, got {outcome:?}"),
     }

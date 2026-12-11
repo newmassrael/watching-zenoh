@@ -1393,8 +1393,7 @@ pub mod judged;
 pub mod wire;
 
 // R76 / R83 / R311di-12 — `DriverLoopOutcome` + `IterationEvent`
-// driver-loop observer surface. Wraps `Vec<NetworkMessage>` +
-// `Vec<ExtEntry>` (FramePayload variant) so alloc-gated.
+// driver-loop observer surface.
 // Runtime-agnostic; the wz-runtime-tokio side keeps the concrete
 // `poll_and_dispatch_one` + `drive_session_until_terminal` loop
 // machinery that constructs these values.
