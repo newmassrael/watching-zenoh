@@ -8,12 +8,20 @@
 //!
 //! The router is the world's stand-in (`tests::sim`), under each seed of its list.
 
-use wz_capi_port::{FanoutError, StatementNotHonoured, WireKey};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use wz_capi_port::{FanoutError, StatementNotHonoured, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::qos::CongestionControl;
+use wz_session_core::sink::SampleRef;
+use wz_session_core::WhatAmI;
 
-use super::sim::{each_seed, Sim};
-use super::CatchAll;
+use super::sim::{each_seed, HandedSession, IpEngine, Sim, SESSION_HOST};
+use super::{client_config, config_zid, CatchAll};
+use crate::CoopConfig;
 
 /// The policies of a build's defaults, with `multi-route-atomic-tx` on.
 fn atomic_policy() -> wz_session_core::policy::SessionPolicy {
@@ -69,6 +77,173 @@ fn an_all_or_none_publish_reaches_the_face_of_a_session_that_admits_it() {
             refusing.seen(|s| s.samples.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()),
             vec![b"plain".to_vec()],
             "the refused publish went out on no link"
+        );
+    });
+}
+
+/// More puts than a link's ring holds records (`RING_RECORDS`), so the ring of a link whose
+/// stream takes nothing is full after them.
+const FILLS: usize = 2 * wz_session_core::tx_ring::RING_RECORDS;
+
+/// The batch the tests' sessions negotiate (`client_config`).
+const BATCH: usize = 1024;
+
+/// A listener on the session's host whose policy admits the all-or-none form, writing each
+/// message as it is sent (no batching), so a link whose stream takes nothing fills its ring with
+/// one frame a put, and kept past a send that finds no room: handed to the world, with the
+/// address its port is bound to.
+fn writing_each_put(sim: &Sim) -> (HandedSession, SocketAddr) {
+    let mut config = CoopConfig {
+        whatami: WhatAmI::Peer,
+        zid: config_zid(0xa1),
+        listen: vec![format!("tcp/{SESSION_HOST}:0")],
+        ..client_config()
+    };
+    config.tx_queue.batching = false;
+    config.tx_queue.no_progress_us = None;
+    config.tx_queue.expiry_keeps_session = true;
+    let engine = sim
+        .open_ip_keyed(
+            SESSION_HOST,
+            config,
+            atomic_policy(),
+            crate::OpenKeyIds::none(),
+        )
+        .expect("the session opens");
+    let endpoint = engine.listening().pop().expect("one port is bound");
+    let at = endpoint
+        .trim_start_matches("tcp/")
+        .parse()
+        .expect("a tcp endpoint names an address");
+    (sim.hand(engine), at)
+}
+
+/// A subscriber on `key` of `session`, and how many samples it has heard.
+fn counting(session: &IpEngine, key: &str) -> Arc<AtomicUsize> {
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    session
+        .declare_entity_on_wire(
+            key,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }),
+            ),
+        )
+        .expect("the session declares the subscriber");
+    heard
+}
+
+/// An all-or-none put of `listener`'s of `payload` on `key`, blocking where it is sent, and its
+/// answer.
+fn put_all_or_none(
+    listener: &HandedSession,
+    key: &str,
+    payload: &[u8],
+) -> Result<usize, FanoutError> {
+    listener.publish_on_wire_all(
+        key,
+        &WireKey::literal(),
+        payload,
+        &PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_congestion_control(CongestionControl::Block)
+            .with_atomic_tx(),
+    )
+}
+
+/// An all-or-none put to two faces, one of whose links holds as many frames as its ring takes and
+/// whose stream takes no more, is sent to neither face, and its caller is answered as a put
+/// dropped (`Ok(0)`): a face's promise of room is the room its ring has, so the full face
+/// promises none and the publish gives every promise back. The put is longer than a batch, so it
+/// leaves in a chain of two frames, the first a whole batch, which the full ring has no room for
+/// and the ring with room holds.
+/// Once the full link's stream takes what it holds, the next all-or-none put reaches both faces,
+/// which is the CONTROL that both links still carry the form. Turned red by a link that promises
+/// room its ring does not hold (`BoxedLinkDriver::try_reserve_rooms_for` left at the trivial
+/// promise of a driver with no queue), under which the face with room hears the put, the full
+/// face does not, and the caller is told of the full face's failed send.
+#[test]
+fn an_all_or_none_put_to_a_face_whose_link_is_full_reaches_no_face() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, at) = writing_each_put(&sim);
+        let clients: Vec<HandedSession> = (0..2u8)
+            .map(|n| {
+                let client = sim.hand(sim.open_ip_on(
+                    IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3 + n)),
+                    CoopConfig {
+                        endpoints: vec![format!("tcp/{at}")],
+                        zid: config_zid(0xc1 + n),
+                        ..client_config()
+                    },
+                ));
+                sim.turns_until("the listener to hold the client's face", || {
+                    listener.faces_up() == usize::from(n) + 1
+                });
+                client
+            })
+            .collect();
+        let ready: Vec<Arc<AtomicUsize>> = clients
+            .iter()
+            .map(|client| counting(client, "lab/ready"))
+            .collect();
+        let heard: Vec<Arc<AtomicUsize>> = clients
+            .iter()
+            .map(|client| counting(client, "lab/all/x"))
+            .collect();
+        let ended: Vec<Arc<AtomicUsize>> = clients
+            .iter()
+            .map(|client| counting(client, "lab/all/end"))
+            .collect();
+        let _filled = counting(&clients[1], "lab/fill/**");
+        // The listener learns of each client's subscribers over its link: it puts until both hear.
+        sim.turns_until("both clients to hear the listener", || {
+            let _ = put_all_or_none(&listener, "lab/ready", b"ready");
+            ready.iter().all(|n| n.load(Ordering::SeqCst) > 0)
+        });
+        sim.turns_to_rest();
+        let full = sim
+            .dialled_from(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4)), at)
+            .expect("the second client dialled the listener");
+        sim.withhold_room(full);
+        // Blocking puts only the second client subscribed to, each one frame, until one finds its
+        // link's ring with no room and waits its bound out: the ring is full then.
+        let filled = (0..FILLS).any(|n| {
+            listener
+                .publish_on_wire_all(
+                    &format!("lab/fill/{n}"),
+                    &WireKey::literal(),
+                    b"fill",
+                    &PublishOptions::put()
+                        .with_locality(Locality::Remote)
+                        .with_congestion_control(CongestionControl::Block),
+                )
+                .is_err()
+        });
+        assert!(
+            filled,
+            "CONTROL: a put found the full link's ring without room"
+        );
+        let answer = put_all_or_none(&listener, "lab/all/x", &[b'x'; BATCH + BATCH / 2]);
+        sim.give_room(full);
+        sim.turns_until(
+            "both clients to hear the put after the full link took its fill",
+            || {
+                let _ = put_all_or_none(&listener, "lab/all/end", b"end");
+                ended.iter().all(|n| n.load(Ordering::SeqCst) > 0)
+            },
+        );
+        sim.turns_to_rest();
+        let heard: Vec<usize> = heard.iter().map(|n| n.load(Ordering::SeqCst)).collect();
+        assert_eq!(
+            (answer, heard),
+            (Ok(0), vec![0, 0]),
+            "the put to the full face reached no face, and was answered as dropped"
         );
     });
 }
