@@ -12383,6 +12383,21 @@
       "carry_forward_bullets": [
         "G3c (a join group state made in place) follows after its MCU measurement."
       ]
+    },
+    "Round 5420": {
+      "decision_summary": "A register step names as measured only the cases its reading covers, so the register gate is green on main again.",
+      "changes_bullets": [
+        "fix(size): Keep only the read cases in S1R-4 and S1R-5's measures."
+      ],
+      "verification_bullets": [
+        "size_register_gate --check rc 0 on the item; register rows S1R-4 and S1R-5 name only the cases they were read on; README render matches"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
