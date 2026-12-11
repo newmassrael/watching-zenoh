@@ -512,14 +512,9 @@ impl<'k> OwnKeyStep<'k> {
         self,
         declare: impl FnOnce(&'k str) -> Result<KeyexprRef, E>,
     ) -> Result<OwnDeclaration<'k>, E> {
-        let (declaration, handed) = match self.named {
-            Some(declaration) => (declaration, false),
-            None => (declare(self.prefix)?, true),
-        };
-        Ok(OwnDeclaration {
-            declaration,
-            rest: self.rest,
-            handed,
+        Ok(match self.named {
+            Some(declaration) => OwnDeclaration::named(declaration, self.rest, false),
+            None => OwnDeclaration::named(declare(self.prefix)?, self.rest, true),
         })
     }
 }
@@ -537,7 +532,18 @@ pub struct OwnDeclaration<'k> {
     handed: bool,
 }
 
-impl OwnDeclaration<'_> {
+impl<'k> OwnDeclaration<'k> {
+    /// `declaration` as the entity's own, `rest` the key past it, where an engine's tables made
+    /// the key step under the declaration's own take and say whether it took the hold the entity's
+    /// row takes over (`handed`).
+    pub fn named(declaration: KeyexprRef, rest: &'k str, handed: bool) -> Self {
+        Self {
+            declaration,
+            rest,
+            handed,
+        }
+    }
+
     /// The declaration, the id `0` for none.
     pub fn declaration(&self) -> KeyexprRef {
         self.declaration

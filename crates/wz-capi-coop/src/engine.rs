@@ -12739,9 +12739,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             Err(retraction) => return Ok(retract.of(retraction)),
             Ok(step) => step,
         };
-        let own = step
-            .resolve(|_| Ok::<_, core::convert::Infallible>(named.own.unwrap_or_default()))
-            .unwrap_or_else(|never| match never {});
+        // The tables' key step made or found the declaration and says whether it took the hold.
+        let own = wz_capi_port::OwnDeclaration::named(
+            named.own.unwrap_or_default(),
+            step.rest,
+            named.handed,
+        );
         order.named_by(&own, announced);
         let named = retracts.then(|| own.retraction());
         stepped.own = Some(own);
