@@ -129,7 +129,7 @@ Zephyr and Windows waits, the stand-ins of the tests); a program's bound in mill
 | step | change | test, red when | estimate (api) |
 |---|---|---|---|
 | R1a | `LinkWaits::wait` and `wait_ready` and `IdleWait` carry microseconds; each implementor converts once at its system call | a wait handed 1,500 µs asks its system for 2 ms and one handed 999 µs for 1 ms, never 0 (red when the conversion rounds down: a due under a millisecond would be polled at once, again and again); the implementors' tests restated in microseconds | 0 to 1,682 (the lines whole, section 3) |
-| R1b | the engine's and the life's bounds handed on in microseconds: the `div_ceil(1000)` sites of the read path go | `a_message_reads_no_clock` and the wait tests of `wz-capi-coop` unchanged; a test that the wait the read asks equals the earliest due in microseconds (red when a bound is rounded to a millisecond on the way) | as R1a, the two together |
+| R1b | the engine's and the life's bounds handed on in microseconds: the `div_ceil(1000)` sites of the read path go, and the session's own due word with them (`SessionDue`'s milliseconds and their conversion back, S1-4b, section 7.1 of `docs/size/steps/s1-link-life-owner.md`) | `a_message_reads_no_clock` and the wait tests of `wz-capi-coop` unchanged; a test that the wait the read asks equals the earliest due in microseconds (red when a bound is rounded to a millisecond on the way) | as R1a, the two together |
 
 **R2.** A refusal is a type of its layer and is converted at each `?` that crosses into the next
 (section 3). The step is taken where the layer below has no reader of its kind but the conversion:
@@ -144,3 +144,18 @@ door's code), each crate's conversions one commit.
 
 Order: S1-4 (`docs/size/steps/s1-link-life-owner.md`), then R1, since both write the read's
 wait; R2 after R1.
+
+State: R1a is on branch `sz-dleft-1210`. `LinkWaits::wait`, `wait_ready` and `IdleWait` carry
+microseconds; POSIX, Zephyr and Windows convert once in their wait (`session_drive::wait_ms`,
+rounded up), and so do the engine's sleep (`sleep_us`) and the program's driven wait. Its red test
+is `faces::tests::a_reads_sleep_ends_at_the_faces_time_to_the_microsecond`: a backoff 3,500 us
+away slept `3` ms before. R1b's first part is on the branch too: the engine's own bounds
+(`Timing::idle_wait`, `Dues`, `wait_until`, `group_receive_us`, `wake_beside`, `left_us`)
+and the direct read's (`read_direct`, the kept set, the driven wait) carry microseconds. A
+program's step bound converts once where the step enters (`step_bound_us`); what goes back to
+the program (`StepReport::next_due_ms`, the driven wait) converts once on the way out. The three
+`div_ceil(1000)` of `Timing::dues` are gone. Its red test is
+`tests::get::a_reads_wait_ends_at_a_gets_deadline_to_the_microsecond`: a read 300 us off a
+millisecond waited `51000` us for a get due in `50700` (form `query,queryable`). R1b's
+second part, the session's own due word in microseconds, is S1-4b
+(section 7.1 of `docs/size/steps/s1-link-life-owner.md`), on the branch too: R1 is whole there.

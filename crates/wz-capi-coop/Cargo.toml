@@ -314,13 +314,12 @@ ticker = []
 advanced-cache = []
 # The advanced publishers and subscribers an ABI holds (`MAX_ADVANCED_PUBLISHERS`,
 # `MAX_ADVANCED_SUBSCRIBERS`): a place of the session's arena for each, laid out at its open, and
-# the memory their caches keep their samples in, and the listener rows the session holds for the
-# subscribers' sample-miss listeners (`wz-capi-port`'s `ext-listeners`), in the engine's place and
-# fixed in number; and an advanced subscriber's machine, held as a column of its row
+# the memory their caches keep their samples in; and an advanced subscriber's machine, which holds
+# its sample-miss listeners, held as a column of its row
 # (`wz_capi_port::SessionApi::attach_column`), walked under the session's lock, what it hands on
 # handed as the lock is let go of, in the order of its walks. A build with no advanced plane has no
 # row for them.
-advanced = ["advanced-cache", "wz-capi-port/ext-listeners", "wz-capi-port/column-sides"]
+advanced = ["advanced-cache", "wz-capi-port/column-sides"]
 # Active multicast scouting (`Z_FEATURE_SCOUTING`): one Scout asked of the group, the Hellos that
 # answer collected for a budget, on the host's sockets and the session's own window rules
 # (`wz_session_core::scouting_host`). A window needs no session, so this is a plane beside the

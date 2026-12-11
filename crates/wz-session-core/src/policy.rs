@@ -594,10 +594,6 @@ mod tests {
         carried!(AdvancedSourceRetention, "carries-advanced-source-retention");
         carried!(AdvancedNodeClock, "carries-advanced-node-clock");
         carried!(AdvancedTimeGrammar, "carries-advanced-time-grammar");
-        carried!(
-            AdvancedMissSelfRetract,
-            "carries-advanced-miss-self-retract"
-        );
         carried!(ScoutGroupSocket, "carries-scout-group-socket");
         carried!(ScoutRxVerdicts, "carries-scout-rx-verdicts");
         carried!(ScoutWildcardAsk, "carries-scout-wildcard-ask");

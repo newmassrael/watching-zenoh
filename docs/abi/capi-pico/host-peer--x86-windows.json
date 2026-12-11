@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 51,
+ "revision": 52,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -471,6 +471,15 @@
    "reason": "liveliness-get-on-a-link-set: A break, approved by the owner's delegate, 2026-12-09: On a 32-bit target reserved_size moves ended, destination, fallback and reserved by 4 bytes, so a\nprogram built against the earlier form sets them at other offsets; on a 64-bit target\nreserved_size holds no byte and nothing before links moves.",
    "breaks": [
     "type struct <zext_liveliness_get_options_t>: struct <zext_liveliness_get_options_t> size=20 {struct_size@0:size_t; ended@4:zext_get_end_fn *; destination@8:const z_id_t *; fallback@12:uint8_t; reserved@13:uint8_t[7]} -> struct <zext_liveliness_get_options_t> size=32 {struct_size@0:size_t; reserved_size@4:uint32_t; ended@8:zext_get_end_fn *; destination@12:const z_id_t *; fallback@16:uint8_t; reserved@17:uint8_t[7]; links@24:zext_link_set_t}"
+   ]
+  },
+  {
+   "major": 1,
+   "revision": 52,
+   "reason": "miss-listener-self-retract-everywhere: A break, approved by the owner's delegate, 2026-12-10: The behaviour the capability turned off was only a wait on a lock that never returns, which no\npreset promises; a name that changes nothing would be a false surface, so the capability goes and\nthe API takes its final form, with no freeze.",
+   "breaks": [
+    "macro ZEXT_CAP_ADVANCED_MISS_SELF_RETRACT removed",
+    "macro ZEXT_FEATURE_ADVANCED_MISS_SELF_RETRACT removed"
    ]
   }
  ],
@@ -2664,14 +2673,13 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 51",
+  "ZEXT_ABI_REVISION": "= 52",
   "ZEXT_API": "text __declspec(dllimport)",
   "ZEXT_CALL": "text __cdecl",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",
   "ZEXT_CAP_ACCEPT_PENDING_CLOSE": "= 112",
   "ZEXT_CAP_ADMIN_SPACE": "= 30",
   "ZEXT_CAP_ADVANCED": "= 11",
-  "ZEXT_CAP_ADVANCED_MISS_SELF_RETRACT": "= 15",
   "ZEXT_CAP_ADVANCED_NODE_CLOCK": "= 13",
   "ZEXT_CAP_ADVANCED_NUMBER_AFTER_TIME": "= 100",
   "ZEXT_CAP_ADVANCED_PERIODIC_AT_DECLARE": "= 101",
@@ -2920,7 +2928,6 @@
   "ZEXT_EVENT_TLS_DROP_STALLED": "= 0",
   "ZEXT_FEATURE_ACCEPT_COOKIE": "= 0",
   "ZEXT_FEATURE_ACCEPT_PENDING_CLOSE": "= 0",
-  "ZEXT_FEATURE_ADVANCED_MISS_SELF_RETRACT": "= 0",
   "ZEXT_FEATURE_ADVANCED_NODE_CLOCK": "= 0",
   "ZEXT_FEATURE_ADVANCED_NUMBER_AFTER_TIME": "= 0",
   "ZEXT_FEATURE_ADVANCED_PERIODIC_AT_DECLARE": "= 0",

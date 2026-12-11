@@ -24,7 +24,6 @@
   <sce:feature name="bounded-heapless"/>
   <sce:feature name="carries-accept-pending-close"/>
   <sce:feature name="carries-access-acl-multicast"/>
-  <sce:feature name="carries-advanced-miss-self-retract"/>
   <sce:feature name="carries-advanced-node-clock"/>
   <sce:feature name="carries-advanced-source-retention"/>
   <sce:feature name="carries-advanced-time-grammar"/>
@@ -89,8 +88,6 @@
   <sce:feature name="egress-qos-overwrite" requires="codec-push pubsub-qos reply-egress-gate storage-profile"/>
   <sce:feature name="event-ring"/>
   <sce:feature name="ext-body-rules"/>
-  <sce:feature name="ext-listeners" requires="alloc"/>
-  <sce:feature name="ext-listeners-reentrant" requires="ext-listeners"/>
   <sce:feature name="ext-pubsub-group-membership" requires="alloc wire-bincode"/>
   <sce:feature name="ext-pubsub-serde-codec" requires="alloc"/>
   <sce:feature name="face-departures"/>

@@ -722,7 +722,7 @@ def keep_repay(root: Path, lane_id: str, tip: str, good: str, commit: str, candi
 def repay_line(here: Path) -> str:
     """Where a repay's files are, and the `scripts/land.sh` line that files them with the fix."""
     return (f"postsubmit: the round's files are in {here}; land the fix with\n"
-            f"  bash scripts/land.sh -- --decision-file {here}/decision.txt "
+            f"  bash scripts/land.sh --commit <the fix's commit> -- --decision-file {here}/decision.txt "
             f"--verification-file {here}/verification.txt --carry-file {here}/carry.txt "
             f"--changes-file <the fix's changes> --impact <store section ids>")
 

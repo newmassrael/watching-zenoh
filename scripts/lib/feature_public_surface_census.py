@@ -787,6 +787,9 @@ WZ_EXTENSION: dict[str, frozenset[str]] = {
             "time-base",
         }
     ),
+    # A serializer held to the process's quota of serialized bytes: `try_serialize` refuses a
+    # value past it whole, beside upstream's `serialize`, which refuses nothing.
+    "zenoh-ext": frozenset({"serialize-quota"}),
 }
 
 #: the table of the legs of `nondefault-tests-gate.sh`, which names the feature sets the non-default

@@ -60,6 +60,12 @@ pub enum Entry<'a> {
     },
     /// A run of one of its jobs.
     Tick(Job),
+    /// A call of the machine's owner on a part of it that its walks also reach (a listener of it
+    /// declared or retracted), handed where the machine lies: made in the column's turn, one at a
+    /// time with its walks and from inside one on its own thread, and not at all once the row is
+    /// gone. A machine runs it at once, whatever walk it is inside: the part it reaches is not the
+    /// one a walk holds.
+    Turn(&'a mut dyn FnMut(*mut c_void)),
 }
 
 // What a walk asks of its engine: a get, a source's job to start or stop.

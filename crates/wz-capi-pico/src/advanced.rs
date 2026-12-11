@@ -34,9 +34,8 @@
 //!
 //! Upstream's own `z_advanced_sub.c` declares the subscriber first and
 //! `ze_advanced_subscriber_declare_sample_miss_listener` second, and any number
-//! of listeners may follow. Each C listener is a row of the session's extension listener rows
-//! (`wz_session_core::ext_listeners`) whose owner is the subscriber, and the subscriber's one miss
-//! callback walks its rows.
+//! of listeners may follow. Each C listener is a row of the table the subscriber's part holds
+//! (`wz_ext_pubsub::advanced_subscriber::miss_listeners`), which the subscriber's walks tell.
 //!
 //! R2814 — the listeners replaced a single slot a listener "installed into": a
 //! second listener replaced the first, and dropping the first then silenced
@@ -52,12 +51,13 @@ use core::time::Duration;
 use wz_capi_port::{EntityOrder, EntityRow};
 use wz_ext_pubsub::advanced_cache::{CacheConfig, RepliesConfig};
 use wz_ext_pubsub::advanced_publisher::Sequencing;
+use wz_ext_pubsub::advanced_subscriber::miss_listeners::{ListenerName, MissCallFn, MissCallback};
+use wz_ext_pubsub::advanced_subscriber::{retract_miss_callback, MissRefused};
 use wz_ext_pubsub::advanced_subscriber::{
     AdvancedSubscriberOptions, Callbacks, Declarer, Delivery, EngineSubscriber, EntityRole,
     HistoryConfig, HoldBack, HostError, LentCore, OnSample, PeriodicJobs, RecoveryConfig,
     SubscriberCore, SubscriberDetection,
 };
-use wz_session_core::ext_listeners::{ExtCallFn, ExtListener, ExtListenerRows, ExtRow};
 use wz_session_core::link_restriction::{LinkRestriction, RowLinks};
 use wz_session_core::publish_options::PublishError;
 use wz_session_core::WhatAmI;
@@ -1215,6 +1215,10 @@ pub(crate) struct AdvSubKept {
     /// counts here and `zext_advanced_subscriber_get_losses` reads: kept with the place, so it is read
     /// through the loaned subscriber whatever the engine does with the part.
     losses: AtomicU64,
+    /// The bits of the subscription's row, whose column holds the miss listeners, written as a
+    /// listener is declared: what a listener's handle retracts by after the owner let go, while its
+    /// keep holds the place. `0` before.
+    miss_row: AtomicU64,
     core: SubscriberCore<EngineHold>,
 }
 
@@ -1234,6 +1238,7 @@ impl AdvSubKept {
             core::ptr::addr_of_mut!((*at).core_hold).write(core::mem::MaybeUninit::uninit());
             core::ptr::addr_of_mut!((*at).storage).write(None);
             core::ptr::addr_of_mut!((*at).losses).write(AtomicU64::new(0));
+            core::ptr::addr_of_mut!((*at).miss_row).write(AtomicU64::new(0));
         }
         // Every field is named here, so a field added and not written above fails to compile.
         let _every_field_written = |kept: &Self| {
@@ -1243,6 +1248,7 @@ impl AdvSubKept {
                 core_hold: _,
                 storage: _,
                 losses: _,
+                miss_row: _,
             } = kept;
         };
     }
@@ -1267,28 +1273,15 @@ unsafe fn place_engine<'a>(state: *const AdvSubState) -> &'a EngineHold {
     unsafe { crate::object_slot::entity_engine(state) }
 }
 
-/// The listener rows of the session of the advanced subscriber whose place `state` begins, held
-/// by the engine its place reaches ([`place_engine`]), so they are reached after the state's owner
-/// let go, while the place stands. `None` from an engine that holds none, whose session declares no listener.
+/// Where the advanced subscriber whose place `state` begins keeps its subscription's row for its
+/// miss listeners (`AdvSubKept::miss_row`), read past its owner while the place stands.
 ///
 /// # Safety
 /// `state` begins an [`AdvSubPlace`], which stands for `'a`: its owner holds it, or a hold or a
 /// keep counted in it does.
-unsafe fn listener_rows<'a>(state: *const AdvSubState) -> Option<&'a ExtListenerRows> {
-    // SAFETY: the caller's.
-    let engine = unsafe { place_engine(state) };
-    wz_capi_port::SessionApi::ext_listeners(EngineHold::as_ref(engine))
-}
-
-/// The word the listener rows name the advanced subscriber whose state is `state` by: its
-/// subscription's, so the subscriber's hand-outs call them and its undeclare retracts them; none
-/// once the subscription is retracted.
-///
-/// # Safety
-/// `state` is a live advanced subscriber's state, whose subscriber its owner has not let go of.
-unsafe fn owner_of(state: *const AdvSubState) -> Option<usize> {
-    // SAFETY: the caller's.
-    unsafe { (*state).subscriber() }.listener_owner()
+unsafe fn miss_row_of<'a>(state: *const AdvSubState) -> &'a AtomicU64 {
+    // SAFETY: the caller's: the kept part stands with the place.
+    unsafe { &(*crate::object_slot::kept_at::<AdvSubState, AdvSubKept>(state)).miss_row }
 }
 
 /// How a C advanced subscriber's entities are declared: by the steps of this crate's plain doors,
@@ -1448,9 +1441,9 @@ unsafe fn let_go_adv_sample(context: *mut c_void) {
 }
 
 /// The scope the column's hand-outs call the program's miss callbacks in: inside one of the
-/// program's callbacks, as each of zenoh-pico's is, for a question that names no session. Whether
-/// a retraction made inside one waits is its session's to say (`retract_for`): the engine runs
-/// the hand-out as one of its deliveries.
+/// program's callbacks, as each of zenoh-pico's is, for a question that names no session. A
+/// listener retracted inside one is retracted in the column's turn its call runs in, and its
+/// closure goes as the call returns.
 fn in_callback_scope(tell: &mut dyn FnMut()) {
     crate::ffi::InCallback::run(tell);
 }
@@ -1781,22 +1774,15 @@ unsafe fn give_back_core(context: *mut c_void) {
 
 /// Let go of an advanced subscriber: everything it declared is retracted, which lets the host let
 /// go of its sample callback after the last call; every miss listener it owns, background and
-/// handled, is retracted, as zenoh-pico clears its miss handlers at the undeclare; the release
-/// waits for the closures still running (pico's `_z_sync_group_wait`) unless it is made from
-/// inside a callback of the subscriber's own session, where without `advanced-miss-self-retract`
-/// (the capability, or its policy on the session) it waits for the listener rows' lock as
-/// zenoh-pico's waits for its subscriber's; and the place goes back with the last of the handle, the listeners' handles and
-/// the closures. Answers what the undeclarations of its subscriptions found
-/// (`EngineSubscriber::undeclare`).
+/// handled, is retracted first, as zenoh-pico clears its miss handlers at the undeclare, in the
+/// column's turn, so outside a callback the release waits for a call running one (pico's
+/// `_z_sync_group_wait`) and inside one its closure goes as its call returns; and the place goes
+/// back with the last of the handle, the listeners' handles and the closures. Answers what the
+/// undeclarations of its subscriptions found (`EngineSubscriber::undeclare`).
 ///
 /// # Safety
 /// `state` is a live handle [`declare_subscriber_state`] made, let go of once.
 unsafe fn free_advanced_subscriber(state: *mut AdvSubState) -> wz_capi_port::Retraction {
-    // The listeners first, while their subscription names them, with this release's wait: the
-    // subscriber's own retraction of them after waits for none.
-    if let (Some(rows), Some(owner)) = (listener_rows(state), owner_of(state)) {
-        rows.retract_owner_for(owner, EngineHold::as_ref(place_engine(state)));
-    }
     // The undeclaration joins the engine's let-goes last, so the closures it let go of were
     // dropped when it returns.
     let found = (*state).subscriber.assume_init_read().undeclare();
@@ -1876,17 +1862,17 @@ impl ze_owned_sample_miss_listener_t {
     }
 }
 
-/// The word of an owned listener's handle that names its row of the session's listener rows
-/// ([`ExtRow::word`]): a number, never read through.
-fn row_word(row: ExtRow) -> *mut c_void {
+/// The word of an owned listener's handle that names it in its subscriber's table
+/// ([`ListenerName::word`]): a number, never read through.
+fn name_word(name: ListenerName) -> *mut c_void {
     core::ptr::null_mut::<u8>()
-        .wrapping_add(row.word())
+        .wrapping_add(name.word())
         .cast::<c_void>()
 }
 
-/// The row [`row_word`] names.
-fn row_of(word: *mut c_void) -> ExtRow {
-    ExtRow::from_word(word as usize)
+/// The name [`name_word`] holds.
+fn name_of(word: *mut c_void) -> ListenerName {
+    ListenerName::from_word(word as usize)
 }
 
 /// Install a sample-miss listener (pico
@@ -1916,16 +1902,16 @@ pub unsafe extern "C" fn ze_advanced_subscriber_declare_sample_miss_listener(
         else {
             return Z_ERR_NULL;
         };
-        let row = match declare_miss_row(state, parts) {
-            Ok(row) => row,
+        let name = match declare_miss_row(state, parts) {
+            Ok(name) => name,
             Err(code) => return code,
         };
-        // The handle keeps the subscriber's place, whose kept part holds the engine of the rows, in
-        // its one word, its row's name in the next; the subscriber's undeclare does not wait for it.
+        // The handle keeps the subscriber's place, whose kept part holds the subscription's row,
+        // in its one word, its name in the next; the subscriber's undeclare does not wait for it.
         (*listener).handle = crate::object_slot::keep_entity::<AdvSubState, AdvSubKept>(state)
             .into_place()
             .as_ptr();
-        (*listener)._pad = [row_word(row), core::ptr::null_mut()];
+        (*listener)._pad = [name_word(name), core::ptr::null_mut()];
         Z_OK
     })
 }
@@ -1936,31 +1922,32 @@ pub unsafe extern "C" fn ze_advanced_subscriber_declare_sample_miss_listener(
 ///
 /// # Safety
 /// `callback` must be non-null and point at a valid moved miss closure.
-unsafe fn take_miss_listener(callback: *mut ze_moved_closure_miss_t) -> ExtListener {
+unsafe fn take_miss_listener(callback: *mut ze_moved_closure_miss_t) -> MissCallback {
     let owned = &mut (*callback)._this;
     let listener = miss_listener(owned.context, owned.call, owned.drop);
     *owned = ze_owned_closure_miss_t::null_value();
     listener
 }
 
-/// A row's function for a closure that holds no function: the listener is declared and never
-/// calls the program, and its `drop(context)` runs as it goes.
+/// A listener's function for a closure that holds no function: the listener is declared and
+/// never calls the program, and its `drop(context)` runs as it goes.
 unsafe extern "C" fn no_miss_call(_event: *const c_void, _context: *mut c_void) {}
 
-/// A C miss closure as a listener row's callback: its function over a `ze_miss_t`, called with
-/// the event the subscriber's hand-out hands it, laid out as a `ze_miss_t`
-/// ([`wz_ext_pubsub::advanced_subscriber::MissEvent`]), its context, and its drop, run once by the row.
+/// A C miss closure as a listener's callback: its function over a `ze_miss_t`, called with the
+/// event the subscriber's hand-out hands it, laid out as a `ze_miss_t`
+/// ([`wz_ext_pubsub::advanced_subscriber::MissEvent`]), its context, and its drop, run once by the
+/// listener.
 fn miss_listener(
     context: *mut c_void,
     call: ze_closure_miss_callback_t,
     on_drop: z_closure_drop_callback_t,
-) -> ExtListener {
-    let function: ExtCallFn = match call {
+) -> MissCallback {
+    let function: MissCallFn = match call {
         // SAFETY: two `extern "C"` functions whose arguments differ only in the type a raw pointer
         // points at are called alike (pointers to sized types are ABI-compatible), and the row
         // calls this one with the `ze_miss_t` it reads alone.
         Some(call) => unsafe {
-            core::mem::transmute::<unsafe extern "C" fn(*const ze_miss_t, *mut c_void), ExtCallFn>(
+            core::mem::transmute::<unsafe extern "C" fn(*const ze_miss_t, *mut c_void), MissCallFn>(
                 call,
             )
         },
@@ -1968,36 +1955,38 @@ fn miss_listener(
     };
     // SAFETY: the C program's contract for a closure it hands the session: the function may be
     // called with the context from the session's threads, and the drop runs once, after the last
-    // call, which the row holds to.
-    unsafe { ExtListener::raw(function, context, on_drop) }
+    // call, which the listener holds to.
+    unsafe { MissCallback::raw(function, context, on_drop) }
 }
 
-/// Declare `listener` as a row of the session's listener rows owned by the advanced subscriber
-/// whose state is `state`: its name, or the code it is refused with, its closure let go of here,
-/// unlocked, `Z_ERR_SYSTEM_OUT_OF_MEMORY` one past the subscriber's `MAX_SAMPLE_MISS_LISTENERS`
-/// or past the rows, as zenoh-pico refuses what its heap cannot hold.
+/// Declare `listener` a miss listener of the advanced subscriber whose state is `state`, in the
+/// table its part holds: its name, or the code it is refused with, its closure let go of here,
+/// `Z_ERR_SYSTEM_OUT_OF_MEMORY` one past the subscriber's `MAX_SAMPLE_MISS_LISTENERS`, as
+/// zenoh-pico refuses what its heap cannot hold, and `Z_ERR_GENERIC` once its subscription or
+/// its session is gone.
 ///
 /// # Safety
 /// `state` is a live advanced subscriber's state, whose owner holds its place.
 unsafe fn declare_miss_row(
     state: *const AdvSubState,
-    listener: ExtListener,
-) -> Result<ExtRow, ZResult> {
+    listener: MissCallback,
+) -> Result<ListenerName, ZResult> {
     // SAFETY: the caller's: the owner holds the place and its subscriber.
-    let (Some(rows), Some(owner)) = (unsafe { listener_rows(state) }, unsafe { owner_of(state) })
-    else {
-        drop(listener);
-        return Err(Z_ERR_GENERIC);
-    };
-    rows.insert(
-        owner,
-        listener,
-        wz_session_core::caps::MAX_SAMPLE_MISS_LISTENERS,
-    )
-    .map_err(|refused| {
-        drop(refused);
-        Z_ERR_SYSTEM_OUT_OF_MEMORY
-    })
+    let subscriber = unsafe { (*state).subscriber() };
+    if let Some(row) = subscriber.subscription_row() {
+        // Written before any handle names the listener, which reads it past the owner.
+        // SAFETY: as above.
+        unsafe { miss_row_of(state) }.store(row.bits(), Ordering::Release);
+    }
+    subscriber
+        .declare_miss_callback(listener)
+        .map_err(|refused| match refused {
+            MissRefused::Full(callback) => {
+                drop(callback);
+                Z_ERR_SYSTEM_OUT_OF_MEMORY
+            }
+            MissRefused::Gone => Z_ERR_GENERIC,
+        })
 }
 
 /// Zero an owned sample-miss listener.
@@ -2068,18 +2057,17 @@ pub unsafe extern "C" fn ze_undeclare_sample_miss_listener(
         }
         let handle = (*listener)._this.handle;
         if !handle.is_null() {
-            let [row, _] = (*listener)._this._pad;
+            let [name, _] = (*listener)._this._pad;
             let state = handle.cast::<AdvSubState>();
             // A live listener's handle is a keep of its subscriber's place parted into its word
-            // (`KeptIn::into_place`), taken back once, here, and let go of after its row is
-            // retracted: outside a callback of its session the retraction returns when no call
-            // runs its closure and its `drop(context)` has run, so the engine of the rows stands
-            // until then. A row its subscriber's undeclare retracted first is named by nothing
-            // now, and nothing happens.
+            // (`KeptIn::into_place`), taken back once, here, and let go of after the listener is
+            // retracted in its subscription's column's turn: outside a callback of that column
+            // the retraction returns once no call runs its closure and its `drop(context)` has
+            // run, inside its own call the closure goes as the call returns. A listener its
+            // subscriber's undeclare retracted first is named by no row now, and nothing happens.
             let kept = crate::object_slot::adopt_keep::<AdvSubState, AdvSubKept>(state);
-            if let Some(rows) = listener_rows(state) {
-                rows.retract_for(row_of(row), EngineHold::as_ref(place_engine(state)));
-            }
+            let row = EntityRow::from_bits(miss_row_of(state).load(Ordering::Acquire));
+            retract_miss_callback(place_engine(state), row, name_of(name));
             drop(kept);
             (*listener)._this = ze_owned_sample_miss_listener_t::null_value();
         }
@@ -4366,6 +4354,157 @@ mod tests {
         drop(engine);
         // SAFETY: the session is owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// A miss listener undeclared from inside its own call: the undeclare answers `Z_OK` and
+    /// returns, the closure's drop runs once the call has, and the next hole is told to nobody.
+    /// Turned red (the test never returns) by a walk that calls the listeners under a lock their
+    /// retraction takes, as the pico preset's session held its listener rows.
+    #[cfg(feature = "peer")]
+    #[test]
+    fn a_miss_listener_undeclared_from_its_own_call_returns() {
+        use crate::session::{
+            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
+            z_session_move,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use wz_session_core::sample::{Sample, SourceInfo};
+
+        /// What the listener's closure reads: its own handle, which its first call undeclares,
+        /// and the calls and drops it saw.
+        struct Own {
+            listener: ze_owned_sample_miss_listener_t,
+            calls: AtomicUsize,
+            drops: AtomicUsize,
+        }
+
+        unsafe extern "C" fn undeclare_self(_miss: *const ze_miss_t, context: *mut c_void) {
+            let own = context.cast::<Own>();
+            // SAFETY: the context is the test's `Own`, which outlives the listener.
+            unsafe { (*own).calls.fetch_add(1, Ordering::SeqCst) };
+            // SAFETY: as above; the handle is live until this call moves it out.
+            let code = unsafe {
+                ze_undeclare_sample_miss_listener(ze_sample_miss_listener_move(
+                    core::ptr::addr_of_mut!((*own).listener),
+                ))
+            };
+            assert_eq!(code, Z_OK);
+        }
+
+        unsafe extern "C" fn count_drop(context: *mut c_void) {
+            // SAFETY: as `undeclare_self`'s.
+            unsafe {
+                (*context.cast::<Own>())
+                    .drops
+                    .fetch_add(1, Ordering::SeqCst)
+            };
+        }
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        // SAFETY: as above.
+        let handle = unsafe { session_handle(loaned) };
+        let engine = engine_held(handle.expect("an open session has its handle")).clone();
+        // SAFETY: a view is plain data, and the text is a live C string.
+        let mut view: crate::abi::z_view_keyexpr_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        let viewed = unsafe {
+            crate::keyexpr::z_view_keyexpr_from_str(&mut view, c"demo/adv/self".as_ptr())
+        };
+        assert_eq!(viewed, Z_OK);
+        // SAFETY: the view is live for the rest of the frame.
+        let ke = unsafe { crate::keyexpr::z_view_keyexpr_loan(&view) };
+        let sample_drops = AtomicUsize::new(0);
+        let mut callback = counted_sample_closure(&sample_drops);
+        let mut subscriber = ze_owned_advanced_subscriber_t::null_value();
+        // SAFETY: every pointer is live; null options are pico's defaults.
+        let code = unsafe {
+            ze_declare_advanced_subscriber(
+                loaned,
+                &mut subscriber,
+                ke,
+                &mut callback,
+                core::ptr::null_mut(),
+            )
+        };
+        assert_eq!(code, Z_OK);
+
+        let own = Box::into_raw(Box::new(Own {
+            listener: ze_owned_sample_miss_listener_t::null_value(),
+            calls: AtomicUsize::new(0),
+            drops: AtomicUsize::new(0),
+        }));
+        let mut on_miss = ze_moved_closure_miss_t {
+            _this: ze_owned_closure_miss_t {
+                context: own.cast::<c_void>(),
+                call: Some(undeclare_self),
+                drop: Some(count_drop),
+            },
+        };
+        // SAFETY: the subscriber is live, the closure a valid moved one, and the handle is
+        // written into the `Own` its closure reads.
+        let code = unsafe {
+            ze_advanced_subscriber_declare_sample_miss_listener(
+                ze_advanced_subscriber_loan(&subscriber),
+                core::ptr::addr_of_mut!((*own).listener),
+                &mut on_miss,
+            )
+        };
+        assert_eq!(code, Z_OK);
+
+        // SAFETY: the subscriber is live and owned here.
+        let state = unsafe {
+            crate::abi::handle_at::<ze_loaned_advanced_subscriber_t, AdvSubState>(
+                ze_advanced_subscriber_loan(&subscriber),
+            )
+        }
+        .expect("a live subscriber names its state");
+        // SAFETY: as above.
+        let row = unsafe { (*state).subscriber() }
+            .subscription_row()
+            .expect("its subscription stands");
+        let walk = |sn: u32| {
+            let mut sample = Sample::new_put("demo/adv/self", vec![0u8]);
+            sample.source_info = Some(SourceInfo::new(&[0x02], 7, sn));
+            wz_capi_port::SessionApi::walk_column(
+                EngineHold::as_ref(&engine),
+                row,
+                wz_capi_port::column::Entry::Sample(&sample.record()),
+            );
+        };
+        walk(0);
+        walk(4);
+        // SAFETY: the `Own` stands until this frame frees it below.
+        let after_first = unsafe { (*own).drops.load(Ordering::SeqCst) };
+        walk(8);
+        // SAFETY: as above.
+        let seen = unsafe {
+            (
+                (*own).calls.load(Ordering::SeqCst),
+                after_first,
+                (*own).drops.load(Ordering::SeqCst),
+                ze_internal_sample_miss_listener_check(core::ptr::addr_of!((*own).listener)),
+            )
+        };
+        let (calls, after_first, drops, live) = seen;
+        // SAFETY: the subscriber is live and owned here, and given up by this call.
+        let code = unsafe {
+            ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber))
+        };
+        assert_eq!(code, Z_OK);
+        drop(engine);
+        // SAFETY: the session is owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+        // SAFETY: the listener's closure was let go of, so nothing reads the `Own` now.
+        drop(unsafe { Box::from_raw(own) });
+        assert_eq!(calls, 1, "told the first hole, and not the second");
+        assert_eq!(
+            after_first, 1,
+            "its closure let go of once its call returned"
+        );
+        assert_eq!(drops, 1);
+        assert!(!live, "its handle undeclared");
     }
 
     /// An advanced subscriber's background publisher detection lies in its row, which holds the

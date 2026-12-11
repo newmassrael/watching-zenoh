@@ -249,12 +249,12 @@ wz_fmt_landed() {
     tip="${range##*..}"
     if ! changed="$(git diff --name-only --diff-filter=ACMR "$range" -- '*.rs')"; then
         echo "${who}: \`git diff ${range}\` failed; the landing's Rust sources were not read." >&2
-        return 1
+        return 2
     fi
     [[ -n "$changed" ]] || return 0
     if ! command -v rustfmt >/dev/null 2>&1; then
         echo "${who}: rustfmt not on PATH; the landing's Rust sources were not read." >&2
-        return 1
+        return 2
     fi
     wz_fmt_scope_load "${tip}:" "$who" || return 1
     wz_fmt_grade "${tip}:" "$who" <<<"$changed" || return 1

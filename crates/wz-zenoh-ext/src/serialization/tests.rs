@@ -411,9 +411,9 @@ fn serialize_past_the_quota_panics_naming_it() {
     under(2).serialize(1u32);
 }
 
-/// A build whose serializers keep no quota holds the payload alone and refuses no value, an
-/// appended payload among them. Turned red by a count or a quota kept in a build without the
-/// capability.
+/// A build whose serializers keep no quota holds the payload alone and writes every value, an
+/// appended payload among them, through upstream's `serialize` alone. Turned red by a count or a
+/// quota kept in a build without the capability.
 #[cfg(not(feature = "serialize-quota"))]
 #[test]
 fn a_serializer_without_a_quota_refuses_no_value() {
@@ -423,8 +423,8 @@ fn a_serializer_without_a_quota_refuses_no_value() {
     );
     let mut serializer = ZSerializer::new();
     assert_eq!(serializer.payload.quota(), None);
-    assert!(serializer.try_serialize(1u32).is_ok());
-    assert!(serializer.try_serialize(ZBytes::from(vec![9u8])).is_ok());
+    serializer.serialize(1u32);
+    serializer.serialize(ZBytes::from(vec![9u8]));
     serializer.serialize(5u8);
     assert_eq!(
         serializer.finish().to_bytes().into_owned(),

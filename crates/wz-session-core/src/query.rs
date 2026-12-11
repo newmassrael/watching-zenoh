@@ -6921,7 +6921,8 @@ mod tests {
         ];
         for (at, opts) in carried.iter().enumerate() {
             let body = opts.loopback_query().expect("the builder carries it");
-            let own = opts.own_query(7, "demo/a").expect("the options carry it");
+            let ask = opts.ask();
+            let own = ask.own_query(7, "demo/a").expect("the options carry it");
             let mut replies = KeptReplies::new();
             reg.local_query_with_value(
                 QueryEnvelope {
@@ -6960,7 +6961,7 @@ mod tests {
         ];
         for (at, opts) in refused.iter().enumerate() {
             assert!(opts.loopback_query().is_err(), "case {at}");
-            assert!(opts.own_query(7, "demo/a").is_err(), "case {at}");
+            assert!(opts.ask().own_query(7, "demo/a").is_err(), "case {at}");
         }
     }
 

@@ -73,12 +73,13 @@ use wz_session_core::caps;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::locality::Locality;
 use wz_session_core::query_mode::{ConsolidationMode, QueryTarget};
-use wz_session_core::query_options::QueryOptionsOf;
+use wz_session_core::query_parts::{QueryAsk, QueryParts};
 use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::sample::EntityGlobalId;
 use wz_session_core::sample_kind::SampleKind;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::text_out::FixedText;
+use wz_session_core::timestamp_visibility::ExposeTimestamp;
 
 use super::held::{span_table, Held, HeldRuns, Kept};
 use super::options::{AdvancedSubscriberOptions, PeriodicJobs};
@@ -96,7 +97,7 @@ use super::walked::WalkedSample;
 use crate::advanced_contract::AdvancedContract;
 use crate::prelude::*;
 
-use wz_session_core::ext_listeners::{ExtListener, ExtRow};
+use super::miss_listeners::{ListenerName, MissCallback, MissListeners};
 
 /// Why declaring an advanced subscriber on an engine failed.
 #[derive(Debug, PartialEq, Eq)]
@@ -221,6 +222,8 @@ struct Shared<E: SubscriberHost> {
     /// Where the samples the subscriber loses that no miss listener is told of are counted, when
     /// its host lent a count ([`LentCore::counting_losses_in`]).
     losses: LossesAt,
+    /// The sample-miss listeners, read and written in the column's turn alone ([`in_turn`]).
+    listeners: MissListeners,
 }
 
 /// The count a subscriber's host lent it for the samples it loses that no miss listener is told
@@ -373,6 +376,7 @@ impl<E: SubscriberHost> Shared<E> {
             )));
             addr_of_mut!((*at).place_back).write(place_back);
             addr_of_mut!((*at).losses).write(LossesAt(None));
+            addr_of_mut!((*at).listeners).write(MissListeners::new());
         }
     }
 
@@ -464,14 +468,13 @@ unsafe impl<E: SubscriberHost> Sync for Shared<E> {}
 enum Finish {
     /// The startup get, or a late publisher's whose source is not identified.
     History,
-    /// A sequenced source's recovery or late-publisher get.
-    Sequenced(SourceTag),
-    /// A timestamped late publisher's get.
-    Timestamped(SourceTag),
+    /// A source's get, of either kind: a sequenced source's recovery or late-publisher get, a
+    /// timestamped late publisher's get. The tag names the row, whose key is its kind.
+    Source(SourceTag),
 }
 
 /// The bits of a get's tag its finish's kind takes, below its source's tag.
-const FINISH_KIND_BITS: u32 = 2;
+const FINISH_KIND_BITS: u32 = 1;
 
 const _: () = assert!(
     SourceTag::WORD_BITS + FINISH_KIND_BITS <= u64::BITS,
@@ -482,8 +485,7 @@ impl Finish {
     fn run(self, state: &mut State) {
         match self {
             Self::History => state.finish_history(),
-            Self::Sequenced(tag) => state.finish_recovery(tag),
-            Self::Timestamped(tag) => state.finish_timestamped_recovery(tag),
+            Self::Source(tag) => state.finish_recovery(tag),
         }
     }
 
@@ -491,7 +493,7 @@ impl Finish {
     fn take_back(self, state: &mut State) {
         match self {
             Self::History => state.take_back_history(),
-            Self::Sequenced(tag) | Self::Timestamped(tag) => state.take_back_source(tag),
+            Self::Source(tag) => state.take_back_source(tag),
         }
     }
 
@@ -502,17 +504,14 @@ impl Finish {
     fn tag(self) -> u64 {
         match self {
             Self::History => 0,
-            Self::Sequenced(source) => 1 | (source.word() << FINISH_KIND_BITS),
-            Self::Timestamped(source) => 2 | (source.word() << FINISH_KIND_BITS),
+            Self::Source(source) => 1 | (source.word() << FINISH_KIND_BITS),
         }
     }
 
     /// The finish [`Self::tag`] made `tag` of.
     fn of_tag(tag: u64) -> Self {
-        let source = || SourceTag::of_word(tag >> FINISH_KIND_BITS);
         match tag & ((1 << FINISH_KIND_BITS) - 1) {
-            1 => Self::Sequenced(source()),
-            2 => Self::Timestamped(source()),
+            1 => Self::Source(SourceTag::of_word(tag >> FINISH_KIND_BITS)),
             _ => Self::History,
         }
     }
@@ -673,18 +672,12 @@ unsafe fn on_live<E: SubscriberHost>(context: *mut c_void, view: &SampleRef<'_>)
     shared.walk(Entry::Sample(view));
 }
 
-/// A program's miss callback as a listener row holds it: called by the column's walks alone
+/// A program's miss callback as a listener holds it: called by the column's walks alone
 /// ([`out_miss`]), which the engine makes one at a time, so no call overlaps another and none
 /// needs a lock of its own.
 type MissFn = UnsafeCell<Box<dyn FnMut(Miss) + Send>>;
 
-/// The owner a subscription's listener rows are kept under: its row's word.
-fn owner_of(row: EntityRow) -> usize {
-    // The word as the platform's: a row names its table and its place in the low bits.
-    row.bits() as usize
-}
-
-/// What a listener row of a subscription is called with: the hole's source and count laid out as
+/// What a listener of a subscription is called with: the hole's source and count laid out as
 /// zenoh-pico's `ze_miss_t` is (the zid padded to sixteen bytes, the entity id, the count), so a C
 /// program's row reads it as its own, and the hole as the machine found it, which a Rust row reads.
 #[repr(C)]
@@ -724,7 +717,7 @@ impl MissEvent {
 /// undeclare made from inside one does not wait for itself.
 pub type CallScope = fn(tell: &mut dyn FnMut());
 
-/// A listener row's call of a program's miss callback.
+/// A listener's call of a program's miss callback.
 ///
 /// # Safety
 /// `event` is a [`MissEvent`] that stands for the call; `context` is a [`MissFn`] the row holds.
@@ -741,7 +734,7 @@ unsafe extern "C" fn call_miss(event: *const c_void, context: *mut c_void) {
     unsafe { (*callback.get())(miss) };
 }
 
-/// A listener row's let-go of a program's miss callback.
+/// A listener's let-go of a program's miss callback.
 ///
 /// # Safety
 /// `context` is a [`MissFn`] boxed by [`EngineSubscriber::sample_miss_listener`], let go of once.
@@ -750,30 +743,75 @@ unsafe extern "C" fn drop_miss(context: *mut c_void) {
     drop(unsafe { Box::from_raw(context.cast::<MissFn>()) });
 }
 
-/// A sample-miss listener's retraction: its row of the engine's listener rows, named by its word,
-/// retracted if the engine stands; a row its subscriber already took with it names nothing.
+/// What a sample-miss listener's handle reaches its subscriber by: the engine, held weakly, and
+/// the subscription's row, whose column holds the listeners, as zenoh-pico's listener holds its
+/// subscriber's state weakly (`vendor/zenoh-pico/include/zenoh-pico/api/advanced_subscriber.h` @
+/// `_ze_advanced_subscriber_state_weak_t _statesref;`).
+struct MissReach<E: SubscriberHost> {
+    engine: E::Handle,
+    /// None for a listener the subscriber holds no row of, which retracts nothing.
+    row: Option<EntityRow>,
+}
+
+/// A sample-miss listener's retraction, walked to its subscription's column if the engine stands:
+/// a listener its subscriber already took with it names nothing.
 ///
 /// # Safety
-/// `context` is a box of an engine's handle ([`EngineSubscriber::sample_miss_listener`]) not yet
+/// `context` is a box of a [`MissReach`] ([`EngineSubscriber::sample_miss_listener`]) not yet
 /// let go of.
 unsafe fn retract_miss<E: SubscriberHost>(context: *mut c_void, word: usize) {
     // SAFETY: the caller's.
-    let handle = unsafe { &*context.cast::<E::Handle>() };
-    if let Some(engine) = E::upgrade(handle) {
-        if let Some(rows) = engine.ext_listeners() {
-            // A call of the row may be the one retracting it: its callback goes with that call.
-            rows.retract_waiting(ExtRow::from_word(word), false);
-        }
+    let reach = unsafe { &*context.cast::<MissReach<E>>() };
+    if let (Some(engine), Some(row)) = (E::upgrade(&reach.engine), reach.row) {
+        retract_miss_callback(&engine, row, ListenerName::from_word(word));
     }
 }
 
-/// Let go of a sample-miss listener's box of its engine's handle.
+/// Let go of a sample-miss listener's box of what it reaches its subscriber by.
 ///
 /// # Safety
 /// As [`retract_miss`]'s, called once, last.
 unsafe fn let_go_miss<E: SubscriberHost>(context: *mut c_void) {
     // SAFETY: the caller's.
-    drop(unsafe { Box::from_raw(context.cast::<E::Handle>()) });
+    drop(unsafe { Box::from_raw(context.cast::<MissReach<E>>()) });
+}
+
+/// Run `turn` with the part of the subscription `row` names, in its column's turn
+/// ([`Entry::Turn`]): one at a time with the column's walks, from inside one of them on its own
+/// thread too, and not at all once the row is gone.
+fn in_turn<E: SubscriberHost>(engine: &E, row: EntityRow, turn: impl FnOnce(&Shared<E>)) {
+    let mut turn = Some(turn);
+    engine.walk_column(
+        row,
+        Entry::Turn(&mut |at| {
+            if let Some(turn) = turn.take() {
+                // SAFETY: the column of a subscription's row is its part, which the engine holds
+                // while it walks the column.
+                turn(unsafe { held::<E>(at) });
+            }
+        }),
+    );
+}
+
+/// Retract the sample-miss listener `name` names of the subscription `row` names on `engine`,
+/// if both still stand: its callback let go of here, or by its call as it returns when the
+/// retraction is made from inside it. What a C ABI's listener handle retracts by.
+pub fn retract_miss_callback<E: SubscriberHost>(engine: &E, row: EntityRow, name: ListenerName) {
+    let mut taken = None;
+    in_turn(engine, row, |shared| {
+        // SAFETY: in the column's turn, which alone reads and writes the table.
+        taken = unsafe { shared.listeners.retract(name) };
+    });
+    // Let go of out of the turn, as a callback's drop may reach the session.
+    drop(taken);
+}
+
+/// Why a subscriber holds no listener for a callback, which it hands back.
+pub enum MissRefused {
+    /// Every row of the subscriber's listeners is held: the callback, for the caller to let go of.
+    Full(MissCallback),
+    /// The subscription is retracted, or its session closed: the callback was let go of.
+    Gone,
 }
 
 /// What a subscriber declared on its engine, as the rows of the engine's tables it took and the
@@ -853,11 +891,15 @@ impl<E: SubscriberHost> Rows<E> {
             stop_source_jobs(engine, unsafe { held::<E>(part as *mut c_void) });
         }
         if let Some(row) = self.subscriber.take() {
+            // The listeners first, while the row stands to walk them: from another thread the
+            // turn waits for a walk calling one; from inside one, its call lets it go.
+            let mut taken = None;
+            in_turn(engine, row, |shared| {
+                // SAFETY: in the column's turn, which alone reads and writes the table.
+                taken = Some(unsafe { shared.listeners.retract_all() });
+            });
+            drop(taken);
             found = first_not_ended(found, engine.undeclare_entity(row));
-            // The subscription's listeners go with it.
-            if let Some(rows) = engine.ext_listeners() {
-                rows.retract_owner_waiting(owner_of(row), false);
-            }
         }
         if let Some(job) = self.periodic.take() {
             engine.stop_ticker(job);
@@ -1449,50 +1491,66 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
         self.rows.heartbeat.is_some()
     }
 
-    /// The owner the listener rows of this subscriber's subscription are kept under, in its engine's
-    /// listener rows: a host that declares listener rows of its own declares them under it, so the
-    /// subscriber's walks call them and its undeclare retracts them. None once the subscription
-    /// is retracted.
-    pub fn listener_owner(&self) -> Option<usize> {
-        self.rows.subscriber.map(owner_of)
+    /// The subscription's row, whose column holds the subscriber's part and its listeners: what a
+    /// listener's handle retracts by ([`retract_miss_callback`]). None once the subscription is
+    /// retracted.
+    pub fn subscription_row(&self) -> Option<EntityRow> {
+        self.rows.subscriber
     }
 
-    /// Declare a sample-miss listener. Any number may be declared and each is retracted on its
-    /// own, by dropping the handle or [`SampleMissListener::undeclare`]. The listener is a row of
-    /// the engine's listener rows owned by the subscription's row
-    /// ([`wz_capi_port::SessionApi::ext_listeners`]), and its handle names the engine and that row alone, so a
-    /// listener that outlives its subscriber reaches nothing and retracts nothing. An engine that
-    /// keeps no listener rows, or whose rows are full, holds none: the callback is let go of here.
+    /// Declare `callback` a sample-miss listener of this subscriber, in a row of the table its
+    /// part holds: its name, or why it holds none ([`MissRefused`]).
+    pub fn declare_miss_callback(
+        &self,
+        callback: MissCallback,
+    ) -> Result<ListenerName, MissRefused> {
+        let Some(row) = self.rows.subscriber else {
+            return Err(MissRefused::Gone);
+        };
+        let mut declared = None;
+        // A turn that never runs lets go of the callback with its closure.
+        in_turn(self.engine(), row, |shared| {
+            // SAFETY: in the column's turn, which alone reads and writes the table.
+            declared = Some(unsafe { shared.listeners.insert(callback) });
+        });
+        match declared {
+            Some(Ok(name)) => Ok(name),
+            Some(Err(full)) => Err(MissRefused::Full(full)),
+            None => Err(MissRefused::Gone),
+        }
+    }
+
+    /// Declare a sample-miss listener. Any number up to the subscriber's bound may be declared and
+    /// each is retracted on its own, by dropping the handle or [`SampleMissListener::undeclare`].
+    /// The listener is a row of the table the subscriber's part holds, and its handle names the
+    /// engine and the subscription's row alone, so a listener that outlives its subscriber reaches
+    /// nothing and retracts nothing. One past the bound, or of a subscriber whose subscription is
+    /// gone, holds none: the callback is let go of here.
     pub fn sample_miss_listener(
         &self,
         callback: impl FnMut(Miss) + Send + 'static,
     ) -> SampleMissListener {
-        let engine = self.engine();
-        let declared = self.rows.subscriber.and_then(|row| {
-            let rows = engine.ext_listeners()?;
-            let place: Box<MissFn> = Box::new(UnsafeCell::new(Box::new(callback)));
-            // SAFETY: the context is the boxed callback, which `call_miss` reads through its lock
-            // from any thread, and `drop_miss` lets go of once, after the last call.
-            let listener = unsafe {
-                ExtListener::raw(
-                    call_miss,
-                    Box::into_raw(place).cast::<c_void>(),
-                    Some(drop_miss),
-                )
-            };
-            rows.insert(
-                owner_of(row),
-                listener,
-                wz_session_core::caps::MAX_SAMPLE_MISS_LISTENERS,
+        let place: Box<MissFn> = Box::new(UnsafeCell::new(Box::new(callback)));
+        // SAFETY: the context is the boxed callback, which `call_miss` reads from the column's
+        // walks, one at a time, and `drop_miss` lets go of once, after the last call.
+        let callback = unsafe {
+            MissCallback::raw(
+                call_miss,
+                Box::into_raw(place).cast::<c_void>(),
+                Some(drop_miss),
             )
-            .ok()
-        });
-        let handle = Box::into_raw(Box::new(E::downgrade(engine))).cast::<c_void>();
-        // SAFETY: the context is a box of the engine's handle, which `retract_miss` upgrades from
-        // any thread and `let_go_miss` lets go of once, last.
+        };
+        let declared = self.declare_miss_callback(callback).ok();
+        let reach = MissReach::<E> {
+            engine: E::downgrade(self.engine()),
+            row: self.rows.subscriber.filter(|_| declared.is_some()),
+        };
+        let handle = Box::into_raw(Box::new(reach)).cast::<c_void>();
+        // SAFETY: the context is a box of what the listener reaches its subscriber by, which
+        // `retract_miss` reads from any thread and `let_go_miss` lets go of once, last.
         unsafe {
             SampleMissListener::lent(
-                declared.map_or(0, ExtRow::word),
+                declared.map_or(0, ListenerName::word),
                 handle,
                 retract_miss::<E>,
                 let_go_miss::<E>,
@@ -1636,30 +1694,31 @@ fn declare_detection_token<E: SubscriberHost, D: Declarer<E>>(
         .map(Some)
 }
 
-/// The options every get of this subscriber carries: it reads each reply's timestamp (it is the
+/// What every get of this subscriber asks: it reads each reply's timestamp (it is the
 /// runtime's own query, not an entity of the application), goes where the subscriber was told to,
 /// is bounded by the timeout so a get nobody answers ends, asks every queryable and not the best
 /// match, and takes every sample of a range and not the latest of each key.
-// Out of line, so the five gets of a subscriber share one body of the builder's stores and do not
-// each carry a copy of the chain, whose every step moves the whole options.
-#[inline(never)]
-fn get_options<'a, E: SubscriberHost>(
-    shared: &Shared<E>,
-    parameters: &'a GetParameters,
-) -> QueryOptionsOf<'a> {
-    // `_anyke`: a cached sample comes back on its own key, which a get on the `@adv` namespace
-    // does not intersect; the responder accepts it only with the flag, which the get writes after
-    // the parameters unless they open with it.
-    QueryOptionsOf::get()
-        .with_expose_timestamp(true)
-        .with_allowed_destination(shared.dest)
-        .with_timeout_ms(shared.timeout_ms)
-        .with_parameters_lent_anyke(parameters.as_bytes(), !parameters.carries_anyke())
-        .with_target(QueryTarget::All)
-        .with_consolidation(ConsolidationMode::None)
+fn asked<'a, E: SubscriberHost>(shared: &Shared<E>, parameters: &'a GetParameters) -> QueryAsk<'a> {
+    QueryAsk {
+        expose_timestamp: ExposeTimestamp::Chosen(true),
+        allowed_destination: shared.dest,
+        parts: QueryParts {
+            // `_anyke`: a cached sample comes back on its own key, which a get on the `@adv`
+            // namespace does not intersect; the responder accepts it only with the flag, which
+            // the get writes after the parameters unless they open with it.
+            parameters: parameters.as_bytes(),
+            anyke: !parameters.carries_anyke(),
+            timeout_ms: shared.timeout_ms,
+            target: Some(QueryTarget::All),
+            consolidation: Some(ConsolidationMode::None),
+            ..QueryParts::PLAIN
+        }
+        .composed(),
+        ..QueryAsk::PLAIN
+    }
 }
 
-/// Issue one get on `keyexpr` with `opts`, feeding each reply to the machine and running `finish`
+/// Issue one get of `query` on `keyexpr`, feeding each reply to the machine and running `finish`
 /// when the get is over. MUST be called with the state lock released.
 ///
 /// The get's callback names the subscriber's part, its owner, which the engine holds for the get
@@ -1670,7 +1729,7 @@ fn get_options<'a, E: SubscriberHost>(
 fn issue_get<E: SubscriberHost>(
     shared: &Shared<E>,
     keyexpr: &str,
-    opts: &QueryOptionsOf<'_>,
+    query: &QueryAsk<'_>,
     finish: Finish,
 ) {
     let Some(engine) = E::upgrade(&shared.engine) else {
@@ -1693,7 +1752,7 @@ fn issue_get<E: SubscriberHost>(
         wz_capi_port::GetAsk {
             keyexpr,
             wire: &WireKey::literal(),
-            of: wz_capi_port::GetOf::Query(opts),
+            of: wz_capi_port::GetOf::Query(query),
         },
         None,
         callback,
@@ -1765,7 +1824,7 @@ fn ask<E: SubscriberHost>(
         GetOn::Token(keyexpr) => Ok(keyexpr),
     };
     match keyexpr {
-        Ok(keyexpr) => issue_get(shared, keyexpr, &get_options(shared, parameters), finish),
+        Ok(keyexpr) => issue_get(shared, keyexpr, &asked(shared, parameters), finish),
         Err(_) => finish_get(shared, finish),
     }
 }
@@ -1801,10 +1860,10 @@ fn walk_late_publisher(
     let finish = match &source {
         AdvPublisherSource::Sequenced { zid, eid } => state
             .handle_late_publisher(zid, *eid, now)
-            .map(Finish::Sequenced),
+            .map(Finish::Source),
         AdvPublisherSource::Timestamped { zid } => state
             .handle_late_timestamped_publisher(zid, now)
-            .map(Finish::Timestamped),
+            .map(Finish::Source),
         AdvPublisherSource::Unidentified => {
             // Counted globally, since there is no source to count it against.
             state.open_global_history_slot();
@@ -1859,7 +1918,7 @@ fn mark_alive(state: &mut State, zid: &[u8], eid: Option<u32>) {
 // Out of line: a live sample's gap, a walked one's and a heartbeat's ask through this one body.
 #[inline(never)]
 fn ask_recovery(state: &mut State, request: RecoveryRequest) {
-    let finish = Finish::Sequenced(request.tag);
+    let finish = Finish::Source(request.tag);
     if !state.ask(ask_of_recovery(request)) {
         finish.take_back(state);
     }
@@ -1871,7 +1930,7 @@ fn ask_recovery(state: &mut State, request: RecoveryRequest) {
 #[inline(never)]
 fn ask_of_recovery(request: RecoveryRequest) -> Ask {
     Ask {
-        tag: Finish::Sequenced(request.tag).tag(),
+        tag: Finish::Source(request.tag).tag(),
         on: AskOn::Source(request.source),
         range: Some(SnRange::new(request.from_sn, request.to_sn)),
     }
@@ -2019,6 +2078,11 @@ impl Afters {
 // Out of line: every entry of the machine, on every engine, walks this one body.
 #[inline(never)]
 unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now: u64) {
+    // An owner's call reaches no part a walk holds, so it runs at once, inside a walk too.
+    let entry = match entry {
+        Entry::Turn(turn) => return turn(at),
+        entry => entry,
+    };
     // SAFETY: the caller's.
     let shared = unsafe { held::<E>(at) };
     // SAFETY: the caller's: in the column's turn.
@@ -2114,6 +2178,7 @@ fn walk_entry<E: SubscriberHost>(
         }
         #[cfg(not(feature = "advanced-retention"))]
         Entry::Tick(Job::Retention) => {}
+        Entry::Turn(turn) => turn(shared.place()),
     }
 }
 
@@ -2162,6 +2227,7 @@ unsafe fn keep_reentered<E: SubscriberHost>(shared: &Shared<E>, entry: Entry<'_>
             unsafe { keep_for_turn(shared, Reentered::Tick(job)) };
             return;
         }
+        Entry::Turn(turn) => return turn(shared.place()),
     };
     // SAFETY: the caller's.
     unsafe { keep_lent(shared, &WalkedSample::of(view), of) };
@@ -2370,20 +2436,12 @@ unsafe fn out_sample<E: SubscriberHost>(at: *const (), sample: Delivery<'_>) {
 unsafe fn out_miss<E: SubscriberHost>(at: *const (), miss: Miss) {
     // SAFETY: the caller's.
     let shared = unsafe { held::<E>(at.cast_mut().cast::<c_void>()) };
-    let (Some(engine), Some(row)) = (E::upgrade(&shared.engine), shared.row()) else {
-        return;
-    };
-    let Some(rows) = engine.ext_listeners() else {
-        return;
-    };
     let event = MissEvent::of(miss);
     let event = core::ptr::from_ref(&event).cast::<c_void>();
     let mut tell = || {
-        rows.each(owner_of(row), &mut |listener| {
-            // SAFETY: a row of this owner reads the `MissEvent` it is handed for the call alone;
-            // the rows of one owner are called by its column's walks, one at a time.
-            unsafe { (listener.function())(event, listener.context()) };
-        });
+        // SAFETY: from a walk of the column, in its turn; each listener reads the `MissEvent` it
+        // is handed for its call alone.
+        unsafe { shared.listeners.tell(event) };
     };
     match shared.scope {
         Some(scope) => scope(&mut tell),

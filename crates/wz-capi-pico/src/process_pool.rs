@@ -703,7 +703,7 @@ impl Plan {
         plan = plan.with::<crate::pubsub::KeptSample>(Kind::Sample, objects.samples);
         #[cfg(feature = "query")]
         {
-            plan = plan.with::<crate::get::ReplyMarshal>(Kind::Reply, objects.replies);
+            plan = plan.with::<crate::get::KeptReply>(Kind::Reply, objects.replies);
         }
         #[cfg(feature = "queryable")]
         {
@@ -2622,7 +2622,7 @@ mod tests {
         row(
             "reply",
             Kind::Reply,
-            core::mem::size_of::<crate::get::ReplyMarshal>(),
+            core::mem::size_of::<crate::get::KeptReply>(),
         );
         #[cfg(feature = "queryable")]
         row(

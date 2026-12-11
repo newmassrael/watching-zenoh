@@ -21,7 +21,7 @@ use wz_session_core::link_restriction::RowLinks;
 use wz_session_core::policy::WriteFilterScope;
 use wz_session_core::publish_options::PublishOptions;
 #[cfg(feature = "query")]
-use wz_session_core::query_options::QueryOptionsOf;
+use wz_session_core::query_parts::QueryAsk;
 use wz_session_core::session_tables::Plane;
 use wz_session_core::session_zid::SessionZid;
 
@@ -160,26 +160,26 @@ impl<'k> Reach<'k> {
         }
     }
 
-    /// This reach of a get asked with `opts`: narrowed to the face of the node they address, to
-    /// no group, unless they fall back to the groups that hold it (`Self::fallback_node`), and
-    /// to none of the session's own queryables, where they address one; as it is otherwise, and in
+    /// This reach of a get that asks `query`: narrowed to the face of the node it addresses, to
+    /// no group, unless it falls back to the groups that hold it (`Self::fallback_node`), and
+    /// to none of the session's own queryables, where it addresses one; as it is otherwise, and in
     /// a build that asks no addressed get. A target is a zid by its type, so none is read here as
     /// every node.
     #[cfg(feature = "query")]
-    pub(super) fn of_query(self, opts: &QueryOptionsOf<'_>) -> Self {
+    pub(super) fn of_query(self, query: &QueryAsk<'_>) -> Self {
         #[cfg(feature = "get-to-peer")]
         {
             Self {
-                node: opts.target_peer.or(self.node),
+                node: query.target_peer.or(self.node),
                 #[cfg(feature = "group")]
-                falls_back: opts.node_fallback
+                falls_back: query.node_fallback
                     == wz_session_core::peer_target::NodeFallback::Groups,
                 ..self
             }
         }
         #[cfg(not(feature = "get-to-peer"))]
         {
-            let _ = opts;
+            let _ = query;
             self
         }
     }
@@ -358,15 +358,17 @@ mod query_tests {
     fn a_reach_of_a_get_addressed_to_a_node_takes_its_face_alone() {
         let node = SessionZid::new(&[0xc7, 0xd1]).expect("a zid");
         let other = SessionZid::new(&[0xc7, 0xd2]).expect("a zid");
-        let opts = QueryOptionsOf::default().with_target_peer([0xc7, 0xd1]);
-        let addressed = Reach::every().of_query(&opts);
+        let query = QueryAsk {
+            target_peer: Some(node),
+            ..QueryAsk::PLAIN
+        };
+        let addressed = Reach::every().of_query(&query);
         #[cfg(any(feature = "group", feature = "local-queryable"))]
         assert!(addressed.addresses_a_node());
         assert!(addressed.reaches_peer(|| Some(&node)));
         assert!(!addressed.reaches_peer(|| Some(&other)));
         assert!(!addressed.reaches_peer(|| None));
-        let plain = QueryOptionsOf::default();
-        let every = Reach::every().of_query(&plain);
+        let every = Reach::every().of_query(&QueryAsk::PLAIN);
         #[cfg(any(feature = "group", feature = "local-queryable"))]
         assert!(!every.addresses_a_node(), "CONTROL");
         assert!(every.reaches_peer(|| unreachable!("no node is asked of a get to every node")));

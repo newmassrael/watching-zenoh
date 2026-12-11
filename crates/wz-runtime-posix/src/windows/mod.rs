@@ -761,19 +761,20 @@ impl WindowsWaits {
         }
     }
 
-    /// Wait on `on` for at most `timeout_ms`: the port, once the wait ended. The sockets of `on`
+    /// Wait on `on` for at most `timeout_us`: the port, once the wait ended. The sockets of `on`
     /// the port does not hold yet are associated first, each marked ready by its association so its
     /// first read since is made at once; an entry the port cannot tell of bounds the wait at a look.
     /// `None` where the system made no port, after a look.
     fn waited(
         &self,
         on: &[wz_runtime_coop::session_drive::LinkWait],
-        timeout_ms: u32,
+        timeout_us: u64,
     ) -> Option<&alloc::sync::Arc<posted::Port>> {
-        use wz_runtime_coop::session_drive::WaitOn;
+        use wz_runtime_coop::session_drive::{wait_ms, WaitOn, LOOK_US};
         let Some(port) = self.port.as_ref() else {
+            let look_ms = wait_ms(timeout_us.min(LOOK_US));
             // SAFETY: a plain system call with a value argument.
-            unsafe { windows_sys::Win32::System::Threading::Sleep(timeout_ms.min(1)) };
+            unsafe { windows_sys::Win32::System::Threading::Sleep(look_ms) };
             return None;
         };
         let wake = port.wake_id();
@@ -799,7 +800,11 @@ impl WindowsWaits {
         for socket in fresh.iter().take(fresh_count) {
             look |= !port.hold(*socket);
         }
-        let timeout_ms = if look { timeout_ms.min(1) } else { timeout_ms };
+        let timeout_ms = wait_ms(if look {
+            timeout_us.min(LOOK_US)
+        } else {
+            timeout_us
+        });
         // A socket waited on for its room alone is not ended by its input, which its read leaves
         // where it lies: its key stays ready until that read, and would end every wait at once.
         port.wait_for(timeout_ms, |state| {
@@ -814,12 +819,12 @@ impl WindowsWaits {
 
 #[cfg(feature = "alloc")]
 impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
-    fn wait(&self, on: &[wz_runtime_coop::session_drive::LinkWait], timeout_ms: u32) {
+    fn wait(&self, on: &[wz_runtime_coop::session_drive::LinkWait], timeout_us: u64) {
         use wz_runtime_coop::session_drive::WaitOn;
         if on.is_empty() {
             return;
         }
-        let Some(port) = self.waited(on, timeout_ms) else {
+        let Some(port) = self.waited(on, timeout_us) else {
             return;
         };
         // The wake is taken by the wait that names it, as the step after it reads what it woke for.
@@ -835,13 +840,13 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
     fn wait_ready(
         &self,
         on: &mut [wz_runtime_coop::session_drive::LinkWait],
-        timeout_ms: u32,
+        timeout_us: u64,
     ) -> usize {
         use wz_runtime_coop::session_drive::WaitOn;
         if on.is_empty() {
             return 0;
         }
-        let Some(port) = self.waited(on, timeout_ms) else {
+        let Some(port) = self.waited(on, timeout_us) else {
             return on.len();
         };
         let wake = port.wake_id();
@@ -1069,7 +1074,7 @@ mod tests {
                 if let Some(face) = listener.accept().expect("a sound listener") {
                     return face;
                 }
-                waits.wait_ready(&mut [on], 5);
+                waits.wait_ready(&mut [on], 5_000);
             }
             panic!("no connection came");
         }
@@ -1114,7 +1119,7 @@ mod tests {
                 .all(|wait| matches!(wait.on, WaitOn::Socket(_) | WaitOn::Wake(_))));
             let before = completion::dequeues();
             let started = Instant::now();
-            assert_eq!(waits.wait_ready(&mut set, 50), 0, "nothing completed");
+            assert_eq!(waits.wait_ready(&mut set, 50_000), 0, "nothing completed");
             assert!(
                 started.elapsed() >= Duration::from_millis(40),
                 "the wait slept its time"
@@ -1151,14 +1156,14 @@ mod tests {
                 waker.wake();
             });
             let started = Instant::now();
-            let found = waits.wait_ready(&mut set, 10_000);
+            let found = waits.wait_ready(&mut set, 10_000_000);
             let waited = started.elapsed();
             waking.join().expect("the waking thread");
             assert!(waited >= Duration::from_millis(80), "CONTROL: {waited:?}");
             assert!(waited < Duration::from_secs(2), "the wake ended it: {waited:?}");
             assert_eq!(found, 1);
             assert_eq!(set.first(), Some(&wake_on));
-            assert_eq!(waits.wait_ready(&mut set, 50), 0, "the wake was taken");
+            assert_eq!(waits.wait_ready(&mut set, 50_000), 0, "the wake was taken");
         }
 
         /// A connection ends a wait on its port at once through the `AcceptEx` standing, is taken
@@ -1175,7 +1180,7 @@ mod tests {
                 std::net::TcpStream::connect(("127.0.0.1", port)).expect("a connection")
             });
             let started = Instant::now();
-            let found = waits.wait_ready(&mut [port_on], 10_000);
+            let found = waits.wait_ready(&mut [port_on], 10_000_000);
             let waited = started.elapsed();
             let far = dialing.join().expect("the dialing thread");
             assert!(waited >= Duration::from_millis(80), "CONTROL: {waited:?}");
@@ -1190,7 +1195,7 @@ mod tests {
                 far.local_addr().expect("the dialer's end"),
                 "the taken socket knows its peer"
             );
-            assert_eq!(waits.wait_ready(&mut [port_on], 50), 0, "the port is quiet again");
+            assert_eq!(waits.wait_ready(&mut [port_on], 50_000), 0, "the port is quiet again");
         }
 
         /// Bytes left after a read in the call that took part of them keep the face ready, and a
@@ -1203,13 +1208,13 @@ mod tests {
             let (listener, port, _port_on) = held_port(&waits);
             let (face, mut far, face_on) = quiet_face(&waits, &listener, port);
             far.write_all(b"0123456789").expect("a write");
-            assert_eq!(waits.wait_ready(&mut [face_on], 5_000), 1);
+            assert_eq!(waits.wait_ready(&mut [face_on], 5_000_000), 1);
             let mut part = [0u8; 4];
             assert_eq!(face.try_read(&mut part), Ok(Some(4)));
             assert_eq!(waits.wait_ready(&mut [face_on], 0), 1, "six bytes are left");
             let mut rest = [0u8; 16];
             assert_eq!(face.try_read(&mut rest), Ok(Some(6)));
-            assert_eq!(waits.wait_ready(&mut [face_on], 50), 0, "nothing is left");
+            assert_eq!(waits.wait_ready(&mut [face_on], 50_000), 0, "nothing is left");
         }
 
         /// An end that comes after the bytes were read ends a quiet wait, and stays told after the
@@ -1222,12 +1227,12 @@ mod tests {
             let (listener, port, _port_on) = held_port(&waits);
             let (face, mut far, face_on) = quiet_face(&waits, &listener, port);
             far.write_all(b"bytes").expect("a write");
-            assert_eq!(waits.wait_ready(&mut [face_on], 5_000), 1);
+            assert_eq!(waits.wait_ready(&mut [face_on], 5_000_000), 1);
             let mut buf = [0u8; 16];
             assert_eq!(face.try_read(&mut buf), Ok(Some(5)));
-            assert_eq!(waits.wait_ready(&mut [face_on], 50), 0, "CONTROL: quiet");
+            assert_eq!(waits.wait_ready(&mut [face_on], 50_000), 0, "CONTROL: quiet");
             drop(far);
-            assert_eq!(waits.wait_ready(&mut [face_on], 5_000), 1, "the end is told");
+            assert_eq!(waits.wait_ready(&mut [face_on], 5_000_000), 1, "the end is told");
             assert_eq!(face.try_read(&mut buf), Ok(Some(0)));
             assert_eq!(
                 waits.wait_ready(&mut [face_on], 0),
@@ -1257,7 +1262,7 @@ mod tests {
             assert_eq!(unsafe { face.read_posted(&mut buf) }, Ok(None), "CONTROL");
             assert_eq!(face.posted_read(), PostedRead::Pending);
             far.write_all(b"posted").expect("a write");
-            assert_eq!(waits.wait_ready(&mut [face_on], 5_000), 1);
+            assert_eq!(waits.wait_ready(&mut [face_on], 5_000_000), 1);
             assert_eq!(face.posted_read(), PostedRead::Done);
             // SAFETY: as above.
             assert_eq!(unsafe { face.read_posted(&mut buf) }, Ok(Some(6)));
@@ -1287,7 +1292,7 @@ mod tests {
             far.write_all(b"x").expect("a write");
             let before = completion::dequeues();
             let started = Instant::now();
-            assert_eq!(waits.wait_ready(&mut set, 5_000), 1);
+            assert_eq!(waits.wait_ready(&mut set, 5_000_000), 1);
             assert!(started.elapsed() < Duration::from_secs(2));
             assert!(completion::dequeues() - before <= 2, "not a look per face");
             assert_eq!(set.first(), Some(&last));
@@ -1306,7 +1311,7 @@ mod tests {
             let other = waits.clone();
             let waiting = std::thread::spawn(move || {
                 let started = Instant::now();
-                let found = other.wait_ready(&mut [two_on], 10_000);
+                let found = other.wait_ready(&mut [two_on], 10_000_000);
                 (found, started.elapsed())
             });
             let writing = std::thread::spawn(move || {
@@ -1317,7 +1322,7 @@ mod tests {
                 (far_one, far_two)
             });
             let started = Instant::now();
-            let found = waits.wait_ready(&mut [one_on], 10_000);
+            let found = waits.wait_ready(&mut [one_on], 10_000_000);
             let waited = started.elapsed();
             let (other_found, other_waited) = waiting.join().expect("the waiting thread");
             let _fars = writing.join().expect("the writing thread");
@@ -1336,7 +1341,7 @@ mod tests {
             let waits = WindowsWaits::holding(8);
             let mut set = [LinkWait::input(WaitOn::Socket(0x7fff_fff0))];
             let started = Instant::now();
-            assert_eq!(waits.wait_ready(&mut set, 5_000), 1);
+            assert_eq!(waits.wait_ready(&mut set, 5_000_000), 1);
             assert!(started.elapsed() < Duration::from_secs(1));
         }
 

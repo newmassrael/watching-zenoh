@@ -32,6 +32,8 @@
 "night_dispatch.py" = "4982"
 "no_panic_gate.py" = "5006"
 "out_source_hash_gate.py" = "5038"
+"push-verdict.sh" = "5200"
+"push_verdict_gate.py" = "5200"
 "red_life.py" = "5131"
 "removed_module_callers_gate.py" = "4978"
 "router_pin_warm.py" = "5006"

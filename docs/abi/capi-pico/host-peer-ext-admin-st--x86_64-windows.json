@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 51,
+ "revision": 52,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -483,6 +483,15 @@
     "macro ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK: = 25 -> = 26",
     "macro ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK: = 24 -> = 25",
     "macro ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK: = 23 -> = 24"
+   ]
+  },
+  {
+   "major": 1,
+   "revision": 52,
+   "reason": "miss-listener-self-retract-everywhere: A break, approved by the owner's delegate, 2026-12-10: The behaviour the capability turned off was only a wait on a lock that never returns, which no\npreset promises; a name that changes nothing would be a false surface, so the capability goes and\nthe API takes its final form, with no freeze.",
+   "breaks": [
+    "macro ZEXT_CAP_ADVANCED_MISS_SELF_RETRACT removed",
+    "macro ZEXT_FEATURE_ADVANCED_MISS_SELF_RETRACT removed"
    ]
   }
  ],
@@ -3069,14 +3078,13 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 51",
+  "ZEXT_ABI_REVISION": "= 52",
   "ZEXT_API": "text __declspec(dllimport)",
   "ZEXT_CALL": "text ",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",
   "ZEXT_CAP_ACCEPT_PENDING_CLOSE": "= 112",
   "ZEXT_CAP_ADMIN_SPACE": "= 30",
   "ZEXT_CAP_ADVANCED": "= 11",
-  "ZEXT_CAP_ADVANCED_MISS_SELF_RETRACT": "= 15",
   "ZEXT_CAP_ADVANCED_NODE_CLOCK": "= 13",
   "ZEXT_CAP_ADVANCED_NUMBER_AFTER_TIME": "= 100",
   "ZEXT_CAP_ADVANCED_PERIODIC_AT_DECLARE": "= 101",
@@ -3325,7 +3333,6 @@
   "ZEXT_EVENT_TLS_DROP_STALLED": "= 0",
   "ZEXT_FEATURE_ACCEPT_COOKIE": "= 1",
   "ZEXT_FEATURE_ACCEPT_PENDING_CLOSE": "= 1",
-  "ZEXT_FEATURE_ADVANCED_MISS_SELF_RETRACT": "= 1",
   "ZEXT_FEATURE_ADVANCED_NODE_CLOCK": "= 1",
   "ZEXT_FEATURE_ADVANCED_NUMBER_AFTER_TIME": "= 0",
   "ZEXT_FEATURE_ADVANCED_PERIODIC_AT_DECLARE": "= 0",

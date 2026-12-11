@@ -69,7 +69,7 @@ walk reads on, and the face is waited on for its input or its room.
 
 ### The held rows
 
-- A Final the link had no room for stays in its query's row (stage `Unsent`), as now.
+- A Final the link had no room for stays in its query's row (`FinalHolds::owed_at`), as now.
 - A reply a callback makes on the reader with no room is written whole, as the network message its
   link is handed, into a fixed store made in the engine's place at the open
   (`OwedAnswers` in `crates/wz-capi-coop/src/engine/owed.rs`): the bytes of one reply of
@@ -270,6 +270,17 @@ is not the reader, in a form that writes no plan, sends its reply at once under 
 operation takes, where no wait may be made, so it keeps a reply its link has no room for as the
 reader does; in the plan form it waits for room with nothing held (`Session::write_plan`).
 
+### One writer
+
+What a place is owed is sent by one body (`Session::write_owed`), under the face's send place: the
+replies held for it, then the Final of a Request refused there, then each Final its queries' rows
+owe, up to the first the link has no room for. The walk of what is owed calls it for each place
+(`Session::send_owed_at`), and so do the end of a query, whose Final is owed in its row first
+(`Session::answer`), and a reply that goes behind what is held (`Session::reply_behind_owed`).
+Each reads what is owed, sends it and lets it go under the one hold of the place, so nothing is
+sent twice; what another link's query is owed there is left to the walk, which drops it and counts
+it.
+
 ### The bounds
 
 Every place an answer is kept is fixed when the session opens. Past each, what does not fit is
@@ -283,7 +294,7 @@ made. The tests are `a_reply_past_the_replies_held_for_a_link_with_no_room_is_re
 | What is kept | Where | Bound | Past the bound |
 |---|---|---|---|
 | A reply its link has no room for, made on the reader, by a program that drives the session, or by any writer of a form that writes no plan | `OwedAnswers` (`engine/owed.rs`), one per session | `MAX_PENDING_REPLIES` replies, sharing the bytes of one reply of `MAX_REPLY_PAYLOAD_BYTES` and its head | refused to its maker (`ReplyError::NoRoom`), counted (`OwedAnswers::unheld`); the session stays |
-| A query's Final its link has no room for | the query's row (`FinalHolds`, stage `Unsent`) | the rows, `MAX_PENDING_FINALS` a session | no row is taken past them: the next Request is refused, answered by its Final alone (next rows) |
+| A query's Final its link has no room for | the query's row (`FinalHolds`, stage `Owed`) | the rows, `MAX_PENDING_FINALS` a session | no row is taken past them: the next Request is refused, answered by its Final alone (next rows) |
 | A Request read while its link owes | `KeptRequests` (`engine/parked.rs`), one per session | one receive batch (`caps::PICO_UNICAST_BATCH_BYTES`), and room for one Request of the most bytes past it | not reached: the read stops past the batch and the next Request stays in the stream (section 5) |
 | A refused Request's Final | its face's send place (`RowSend::refused`) | a link's one (`LINK_REFUSED_FINALS`), a group's `REFUSED_FINALS` (four) | a link's: not reached, its read stops while its one Final waits; a group's: dropped and counted among its dropped replies; the session stays |
 

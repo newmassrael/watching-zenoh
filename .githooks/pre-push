@@ -33,6 +33,24 @@
 # Bypass with `git push --no-verify` only for genuine hotfixes.
 set -euo pipefail
 
+# ─── what a run of this hook says ──────────────────────────────────
+# The landing queue's integrator judges a candidate by this hook's exit status (bx RFC 0024, 4.5):
+# 0 it passes, 1 the candidate breaks a gate, 2 or more it was not judged. A candidate that breaks
+# a gate is narrowed to its item and returned; one that was not judged is judged again, as it
+# stands. So a refusal ends in 1 whatever the number of gates that refused, and only what says
+# nothing of the candidate (a tool the machine lacks, a file that could not be read) ends in 2.
+# Each gate's command runs through `_prepush_judged`, whose status says which of the two a failure
+# is, and `_prepush_refuse` records it.
+#
+# The cheap static gates record a refusal and go on, and a settle point refuses once with all of
+# them: a hook that stops at the first shows one refusal per push (item 742). The publication
+# gates (0, 0b, 0b2, 0c), the ref gates and the pin gate settle at once: once one of those trips,
+# nothing more is to be printed. `hook_gate_boundary_gate` reads `_prepush_refuse` as a refusal and
+# refuses a hook that records with no `_prepush_settle` after it -- the hook ends in exit 0, so a
+# recording left unsettled before that would be a pass.
+# shellcheck source=scripts/lib/push-verdict.sh
+source "$(dirname "$0")/../scripts/lib/push-verdict.sh"
+
 # ─── gate 0f — the shell reading the hook is bash at the hooks' floor ──
 # grades: not-a-file
 # The hooks are installed together (`core.hooksPath`), so their floor is one:
@@ -41,38 +59,13 @@ set -euo pipefail
 # shellcheck source=scripts/lib/bash-floor.sh
 if ! source "$(dirname "$0")/../scripts/lib/bash-floor.sh" 4 0; then
     echo "pre-push: [gate 0f] the shell reading this hook is below its floor (above)." >&2
-    exit 1
+    _prepush_refuse 2
+    _prepush_settle
 fi
 
 # ─── the checkout the gates below read ─────────────────────────────
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
-
-# Open-debt item 742 -- the cheap static gates RECORD a refusal and go on, and a
-# settle point refuses once with all of them. A fail-fast hook shows one refusal
-# per push, so a round that tripped three static gates paid three push round
-# trips to learn what one run could have printed. Each recording gate prints its
-# own `[gate N]` reason before it records, so the settle point adds only the
-# count. The publication gates (0, 0b, 0b2, 0c), the ref gates and the pin gate
-# stay fail-fast: once one of those trips, nothing more is to be printed.
-# `hook_gate_boundary_gate.py` reads `_prepush_refuse` as a refusal and refuses a
-# hook that records with no `_prepush_settle` after it -- the hook ends in
-# exit 0, so a recording left unsettled before that would be a pass.
-prepush_refused=0
-_prepush_refuse() {
-    prepush_refused=$((prepush_refused + 1))
-}
-# The status is the number of refusals, held under 126 so that it can never
-# wrap to 0 or read as a shell's own command-not-found status.
-_prepush_settle() {
-    if (( prepush_refused == 0 )); then
-        return 0
-    fi
-    echo "" >&2
-    echo "pre-push: ${prepush_refused} gate(s) above refused this push; each" >&2
-    echo "          printed its own [gate N] reason before it was recorded." >&2
-    exit "$(( prepush_refused > 125 ? 125 : prepush_refused ))"
-}
 
 # ─── gate 0r — the pushed refs, read by kind; empty / delete-only exits (R224a) ──
 # grades: pushed-range
@@ -158,15 +151,17 @@ if [[ ${#queue_pushes[@]} -gt 0 ]]; then
             echo "          what it publishes cannot be graded, so it is refused." >&2
             exit 1
         fi
-        if ! wz_nda_scan "$q_range"; then
+        if ! _prepush_judged wz_nda_scan "$q_range"; then
             echo "pre-push: [gate 0q]confidential-vocabulary gate FAILED on $q_kind $q_range." >&2
-            exit 1
+            _prepush_refuse
+            _prepush_settle
         fi
-        if ! wz_home_path_range 'pre-push' "$q_range"; then
+        if ! _prepush_judged wz_home_path_range 'pre-push' "$q_range"; then
             echo "pre-push: [gate 0q]$q_kind $q_range adds a line naming a home directory." >&2
             echo "          Origin is public and a push does not un-publish. For the queue's" >&2
             echo "          log this means bx wrote an installation's path (RFC 0024 4.3a)." >&2
-            exit 1
+            _prepush_refuse
+            _prepush_settle
         fi
         # The queue's own records are written by bx's fixed identity, which is no person's;
         # a session's item and a commit on the branch are judged by the ordinary rule.
@@ -175,9 +170,10 @@ if [[ ${#queue_pushes[@]} -gt 0 ]]; then
         else
             q_ident_gate=wz_ident_gate_range
         fi
-        if ! "$q_ident_gate" 'pre-push' "$q_range"; then
+        if ! _prepush_judged "$q_ident_gate" 'pre-push' "$q_range"; then
             echo "pre-push: [gate 0q] an identity that must not be public is in $q_range." >&2
-            exit 1
+            _prepush_refuse
+            _prepush_settle
         fi
         echo "pre-push: [gate 0q]$q_kind $q_range: the public gates passed."
     done
@@ -245,10 +241,11 @@ if [[ -z "$nda_base" || "$nda_base" == "$zero_sha" ]]; then
     fi
 fi
 if [[ -n "$nda_base" ]]; then
-    if ! wz_nda_scan "$nda_base..$local_sha"; then
+    if ! _prepush_judged wz_nda_scan "$nda_base..$local_sha"; then
         echo "" >&2
         echo "pre-push: [gate 0] confidential-vocabulary gate FAILED — push refused." >&2
-        exit 1
+        _prepush_refuse
+        _prepush_settle
     fi
 else
     # No base to diff against means the whole history is the range, and a
@@ -270,11 +267,12 @@ if ! source scripts/lib/home-path-scan.sh; then
     echo "pre-push: [gate 0b] scripts/lib/home-path-scan.sh missing or unreadable." >&2
     exit 1
 fi
-if ! wz_home_path_scan "$(git rev-parse --show-toplevel)"; then
+if ! _prepush_judged wz_home_path_scan "$(git rev-parse --show-toplevel)"; then
     echo "pre-push: [gate 0b] a tracked file names this machine's home directory." >&2
     echo "          Origin is public and a push does not un-publish." >&2
     echo "          Bypass with \`git push --no-verify\` only for genuine hotfixes." >&2
-    exit 1
+    _prepush_refuse
+    _prepush_settle
 fi
 
 # ─── gate 0b2 — home-directory paths in each pushed commit (item 791) ─
@@ -301,13 +299,14 @@ for sha in "${push_shas[@]}"; do
         echo "          the per-commit home-path check did NOT run." >&2
         continue
     fi
-    if ! wz_home_path_range 'pre-push' "${hp_base}..${sha}"; then
+    if ! _prepush_judged wz_home_path_range 'pre-push' "${hp_base}..${sha}"; then
         echo "" >&2
         echo "pre-push: [gate 0b2] a pushed commit adds a line naming this home directory." >&2
         echo "          Origin is public and a push does not un-publish; removing the" >&2
         echo "          line in a later commit does not remove it from the earlier one." >&2
         echo "          Bypass with \`git push --no-verify\` only for genuine hotfixes." >&2
-        exit 1
+        _prepush_refuse
+        _prepush_settle
     fi
 done
 
@@ -343,13 +342,14 @@ for sha in "${push_shas[@]}"; do
     if [[ -n "$remote_sha" && "$remote_sha" != "$zero_sha" ]]; then
         ident_range="${remote_sha}..${sha}"
     fi
-    if ! wz_ident_gate_range 'pre-push' "$ident_range"; then
+    if ! _prepush_judged wz_ident_gate_range 'pre-push' "$ident_range"; then
         echo "" >&2
         echo "pre-push: [gate 0c] origin is public and a push does not un-publish." >&2
         echo "          Rewrite the offending commits before pushing:" >&2
         echo "            git rebase -r --exec 'git commit --amend --no-edit --reset-author' <base>" >&2
         echo "          Bypass with \`git push --no-verify\` only for genuine hotfixes." >&2
-        exit 1
+        _prepush_refuse
+        _prepush_settle
     fi
 done
 
@@ -376,7 +376,7 @@ for sha in "${push_shas[@]}"; do
         echo "          the merges of the push were NOT read." >&2
         continue
     fi
-    if ! python3 -I -B scripts/lib/merge_keeps_parents_gate.py --range "${mk_base}..${sha}"; then
+    if ! _prepush_judged python3 -I -B scripts/lib/merge_keeps_parents_gate.py --range "${mk_base}..${sha}"; then
         echo "" >&2
         echo "pre-push: [gate 0m] a pushed merge changes what git merged (above: the file," >&2
         echo "          the lines and the commits that brought them). A merge carries its" >&2
@@ -384,7 +384,8 @@ for sha in "${push_shas[@]}"; do
         echo "          resolve only the conflicts and commit; then commit the adaptation" >&2
         echo "          (git checkout <old merge> -- <file>) as its own commit on top." >&2
         echo "          git reset --soft keeps the refused tree and repairs nothing." >&2
-        exit 1
+        _prepush_refuse
+        _prepush_settle
     fi
 done
 
@@ -402,12 +403,13 @@ if [[ $pushes_main -eq 1 ]]; then
     if [[ -z "$main_base" || "$main_base" == "$zero_sha" ]]; then
         echo "pre-push: [gate 0t] main has no tip on origin to judge the landing on;" >&2
         echo "          the red units were NOT read." >&2
-    elif ! python3 -I -B scripts/lib/red_lanes.py --judge "${main_base}..${main_sha}"; then
+    elif ! _prepush_judged python3 -I -B scripts/lib/red_lanes.py --judge "${main_base}..${main_sha}"; then
         echo "" >&2
         echo "pre-push: [gate 0t] the landing moves a unit red on main without repaying it," >&2
         echo "          or claims to repay one that is not red (above). A commit that repays" >&2
         echo "          a red unit says so in its trailer paragraph: \`Repays: <unit>\`." >&2
-        exit 1
+        _prepush_refuse
+        _prepush_settle
     fi
 fi
 
@@ -421,12 +423,13 @@ if [[ $pushes_main -eq 1 ]]; then
     if [[ -z "$main_base" || "$main_base" == "$zero_sha" ]]; then
         echo "pre-push: [gate 0s] main has no tip on origin to judge the landing on;" >&2
         echo "          the job ceilings were NOT compared." >&2
-    elif ! python3 -I -B scripts/lib/size_ledger_gate.py --ceilings "${main_base}..${main_sha}"; then
+    elif ! _prepush_judged python3 -I -B scripts/lib/size_ledger_gate.py --ceilings "${main_base}..${main_sha}"; then
         echo "" >&2
         echo "pre-push: [gate 0s] the landing raises a job ceiling of deploy/size_ledger.json that" >&2
         echo "          no size trailer accounts for (above): take the bytes back in the job, or" >&2
         echo "          name the job they moved from (\`Size-Move:\`, COMMIT_FORMAT.md 3a)." >&2
-        exit 1
+        _prepush_refuse
+        _prepush_settle
     fi
 fi
 
@@ -442,13 +445,14 @@ if [[ $pushes_main -eq 1 ]]; then
     if [[ -z "$main_base" || "$main_base" == "$zero_sha" ]]; then
         echo "pre-push: [gate 0w] main has no tip on origin to judge the landing on;" >&2
         echo "          the router pin's move was NOT read." >&2
-    elif ! python3 -I -B scripts/lib/router_pin_warm.py --landing "${main_base}..${main_sha}"; then
+    elif ! _prepush_judged python3 -I -B scripts/lib/router_pin_warm.py --landing "${main_base}..${main_sha}"; then
         echo "" >&2
         echo "pre-push: [gate 0w] the landing moves the router pin to a release main did not" >&2
         echo "          declare, or whose router the cache of main does not hold (above):" >&2
         echo "          declare it first (NEXT in scripts/lib/router_pin_warm.py) and land" >&2
         echo "          the move after a run of main's head saved it." >&2
-        exit 1
+        _prepush_refuse
+        _prepush_settle
     fi
 fi
 
@@ -471,11 +475,12 @@ if ! source scripts/lib/schema-pin-gate.sh; then
     exit 1
 fi
 for sha in "${push_shas[@]}"; do
-    if ! wz_schema_pin_gate "${sha}:" 'pre-push' "pushed commit ${sha:0:12}"; then
+    if ! _prepush_judged wz_schema_pin_gate "${sha}:" 'pre-push' "pushed commit ${sha:0:12}"; then
         echo "" >&2
         echo "pre-push: [gate 1] the schema pin refused a pushed commit." >&2
         echo "pre-push: bypass with \`git push --no-verify\` only for genuine hotfixes." >&2
-        exit 1
+        _prepush_refuse
+        _prepush_settle
     fi
 done
 # R311y420 — and grade the PATH binary itself against the pin, using the
@@ -485,11 +490,12 @@ done
 # and it is the last moment before the push where saying so still helps.
 # Index arithmetic rather than `${push_shas[-1]}`: negative subscripts are
 # bash 4.3, newer than this hook's floor.
-if ! wz_local_cli_pin_gate 'pre-push' "${push_shas[$((${#push_shas[@]} - 1))]}:"; then
+if ! _prepush_judged wz_local_cli_pin_gate 'pre-push' "${push_shas[$((${#push_shas[@]} - 1))]}:"; then
     echo "" >&2
     echo "pre-push: [gate 1] the mnemosyne-cli on PATH disagrees with the pin." >&2
     echo "pre-push: bypass with \`git push --no-verify\` only for genuine hotfixes." >&2
-    exit 1
+    _prepush_refuse
+    _prepush_settle
 fi
 
 # ─── gate 1b — main holds no pending ABI record (docs/abi/pending) ──
@@ -501,10 +507,11 @@ fi
 # Read from the commit being pushed to main, not from the checkout.
 if [[ $pushes_main -eq 1 ]]; then
     sha="$main_sha"
-    if ! python3 -I -B scripts/lib/abi_register.py --landed "${sha}:"; then
+    if ! _prepush_judged python3 -I -B scripts/lib/abi_register.py --landed "${sha}:"; then
         echo "pre-push: [gate 1b] the commit for main holds a pending ABI record (above)." >&2
         echo "          It lands through the queue, whose abi-file action files it." >&2
-        exit 1
+        _prepush_refuse
+        _prepush_settle
     fi
 fi
 
@@ -521,7 +528,7 @@ if [[ $pushes_main -eq 1 ]]; then
     else
         # shellcheck disable=SC1091  # constant path, resolved at run time
         if ! source scripts/lib/rust-fmt-scope.sh \
-            || ! wz_fmt_landed 'pre-push: [gate 1c]' "$main_base..$main_sha"; then
+            || ! _prepush_judged wz_fmt_landed 'pre-push: [gate 1c]' "$main_base..$main_sha"; then
             echo "pre-push: [gate 1c] the commit for main carries unformatted Rust (above);" >&2
             echo "          format it on the candidate: rustfmt --edition <edition> <path>." >&2
             _prepush_refuse
@@ -539,7 +546,7 @@ fi
 # known nowhere. Read from the commit being pushed to main, not from the checkout.
 if [[ $pushes_main -eq 1 ]]; then
     sha="$main_sha"
-    if ! python3 -I -B scripts/lib/gate_provenance_lint.py --landed "${sha}:"; then
+    if ! _prepush_judged python3 -I -B scripts/lib/gate_provenance_lint.py --landed "${sha}:"; then
         echo "pre-push: [gate 1d] the commit for main holds a gate header with no round (above)." >&2
         echo "          It lands with a round, whose filing writes its row." >&2
         _prepush_refuse
@@ -565,7 +572,7 @@ for sha in "${push_shas[@]}"; do
         echo "          the modules the push removes were NOT read." >&2
         continue
     fi
-    if ! python3 -I -B scripts/lib/removed_module_callers_gate.py --range "${rm_base}..${sha}"; then
+    if ! _prepush_judged python3 -I -B scripts/lib/removed_module_callers_gate.py --range "${rm_base}..${sha}"; then
         echo "pre-push: [gate 1e] a pushed commit leaves callers of a module it removes (above)." >&2
         echo "          Move each caller off the module in a commit of its own, or keep it." >&2
         _prepush_refuse
@@ -590,7 +597,7 @@ for sha in "${push_shas[@]}"; do
         echo "          the plan the push carries was NOT read." >&2
         continue
     fi
-    if ! python3 -I -B scripts/lib/runci_plan.py --check --tree "${plan_base}..${sha}"; then
+    if ! _prepush_judged python3 -I -B scripts/lib/runci_plan.py --check --tree "${plan_base}..${sha}"; then
         echo "pre-push: [gate 1f] the fleet's planner refuses the plan the push carries (above)." >&2
         echo "          Wire the lane into a workflow, or declare or dispatch what it asks for." >&2
         _prepush_refuse
@@ -612,8 +619,8 @@ if [[ $pushes_main -eq 1 ]]; then
             -- crates docs/deterministic-tests)" ]]; then
         echo "pre-push: [gate 1g] the checkout is not the commit for main ($main_sha), clean;" >&2
         echo "          its test modules were NOT read against their table." >&2
-        _prepush_refuse
-    elif ! bash scripts/wz-verify.sh deterministic_test_layer_gate --check; then
+        _prepush_refuse 2
+    elif ! _prepush_judged bash scripts/wz-verify.sh deterministic_test_layer_gate --check; then
         echo "pre-push: [gate 1g] a test module is outside the layer its table says (above)." >&2
         echo "          Move it to the simulated world, or hold its row to the code:" >&2
         echo "          bash scripts/wz-verify.sh deterministic_test_layer_gate --rows" >&2
@@ -630,7 +637,7 @@ fi
 # another added. Read from the commit being pushed to main, not from the checkout.
 if [[ $pushes_main -eq 1 ]]; then
     sha="$main_sha"
-    if ! python3 -I -B scripts/lib/capi_library_build.py --check "${sha}:"; then
+    if ! _prepush_judged python3 -I -B scripts/lib/capi_library_build.py --check "${sha}:"; then
         echo "pre-push: [gate 1h] the pico ABI crate's pinning-lock misses a feature (above)." >&2
         echo "          Hold the list in crates/wz-capi-pico/Cargo.toml to its features." >&2
         _prepush_refuse
@@ -656,12 +663,13 @@ if ! command -v mnemosyne-cli >/dev/null 2>&1; then
     echo "pre-push: [gate 2] mnemosyne-cli not on PATH — install with" >&2
     echo "  cargo install --path /path/to/mnemosyne/crates/mnemosyne-cli" >&2
     echo "  Bypass with \`git push --no-verify\` only for genuine hotfixes." >&2
-    exit 1
+    _prepush_refuse 2
+    _prepush_settle
 fi
 # Through scripts/lib/validate_once.py, as pre-commit Check 4: a pass recorded
 # for the same checkout, index, committed store and program is replayed.
 echo "pre-push: mnemosyne-cli validate-workspace (SSOT gate) ..."
-if ! python3 -I scripts/lib/validate_once.py; then
+if ! _prepush_judged python3 -I scripts/lib/validate_once.py; then
     echo "" >&2
     echo "pre-push: [gate 2] validate-workspace FAILED — fix before push." >&2
     echo "          Bypass with \`git push --no-verify\` only for genuine hotfixes." >&2

@@ -24,23 +24,34 @@
 #
 # ## What it does
 #
-#   1. refuses a dirty tree (the item is a commit, and the change would not be in it);
+#   1. refuses a call that does not name the commit it submits (`--commit <sha>`), one whose
+#      commit is not the folder's HEAD, and a dirty tree (the item is a commit, and the change
+#      would not be in it). What is submitted is what HEAD is when this runs, and a caller whose
+#      checkout failed before it stands on another commit and cannot see it from here: on
+#      2026-12-11 a script in that state submitted the commit of an item already in the queue four
+#      times, each with another lane's round on it. The name is the sha the caller made, kept when
+#      it made it; a name read from HEAD by the same call (`--commit "$(git rev-parse HEAD)"`)
+#      checks nothing;
 #   2. says before the item waits its turn what the queue would return it for that git alone
 #      decides, and does not submit it (exit 1): a conflict with `origin/main`, a merge of the
 #      item that gate 0m of the integrator's pre-push hook refuses, and a conflict with an open
 #      item ahead of it, each merged in the queue's order as the integrator stacks them
 #      (`scripts/lib/land_preflight.py --check`; its words name the paths, the other side's
-#      commits on them and how to land the item);
+#      commits on them and how to land the item). It refuses too an item that changes nothing,
+#      beside round descriptors, that `origin/main` and the open items do not hold already, and
+#      names the items that hold it: a round on another item's commit. A landing of the ledger
+#      alone says `--ledger-only`, and is refused where it changes anything else of `origin/main`.
+#      And it refuses an item that one of the hook's gates it can run here refuses (`TIP_GATES`);
 #   3. when append-round arguments follow `--`, writes them as a round descriptor
 #      (`docs/rounds/pending/`, `round_descriptor.py write`, which refuses what the
 #      descriptor alone decides: its keys, empty prose, an impact id holding a comma or
 #      white space) and commits it; an item the queue returns keeps that commit, and
-#      `bash scripts/land.sh` alone lands it again (step 2 refuses a new round beside a
+#      `bash scripts/land.sh --commit <sha>`, with no round, lands it again (step 2 refuses a new round beside a
 #      descriptor no open item carries; one an open item carries is that item's round). What the round is judged by against a
 #      store, a tree or the pinned upstream (its impact ids naming sections, its citations,
 #      its prose's shape) is judged once, where it is filed: the integrator's derive runs
 #      `file-round.sh` on the candidate, and returns the item with the gate's words;
-#   4. submits HEAD with `bx --land --submit` (never before the items `--land-after` names),
+#   4. submits that commit (or the descriptor's on it) with `bx --land --submit` (never before the items `--land-after` names),
 #      prints `LAND_ITEM=<id>` and ends: it does not wait.
 #
 # Waiting is a request of its own (docs/design/land-submit-side.md, 7): a session that submits
@@ -74,13 +85,16 @@
 #
 # ## Usage
 #
-#   bash scripts/land.sh                          # commits only, or rounds already
+#   bash scripts/land.sh --commit <sha>           # commits only, or rounds already
 #                                                 # committed as descriptors
-#   bash scripts/land.sh -- --decision-file d --changes-file c \
+#   bash scripts/land.sh --commit <sha> -- --decision-file d --changes-file c \
 #       --verification-file v --carry-file k --impact <id>[,<id>...]
+#   bash scripts/land.sh --commit <sha> --ledger-only [-- ...]
+#                                                 # a round of the ledger with no change beside
+#                                                 # it, from a branch at origin/main
 #   bash scripts/land.sh --wait <item>            # its end; once landed, the branch moves
 #   bash scripts/land.sh --status                 # the queue (`bx --land-queue`)
-#   bash scripts/land.sh --land-after <item>      # never before that open item (repeatable): a
+#   bash scripts/land.sh --commit <sha> --land-after <item>   # never before that open item (repeatable): a
 #                                                 # branch that merged its commit to resolve a
 #                                                 # conflict with it
 #
@@ -94,7 +108,8 @@
 # `bx` is the one on PATH, else `~/.local/bin/bx`.
 #
 # Exit codes, submitting: 0 submitted (or nothing to land); 1 a step refused before anything
-# was submitted; 2 usage, a dirty tree or no bx; 3 the queue did not take the item.
+# was submitted (the commit named is not HEAD, the preflight, the descriptor); 2 usage (no
+# `--commit` among it), a dirty tree or no bx; 3 the queue did not take the item.
 # Waiting: 0 landed; 1 the queue returned the item; 2 usage; 3 it was cancelled, is not in
 # the queue or its end is not known; 4 it landed, and the branch was not moved onto
 # main's tip because that conflicted (aborted) or the tree had uncommitted changes.
@@ -111,6 +126,8 @@ fi
 
 status=0
 wait_item=""
+commit_arg=""
+ledger_only=0
 ledger_args=()
 after_args=()
 while [[ $# -gt 0 ]]; do
@@ -126,6 +143,18 @@ while [[ $# -gt 0 ]]; do
         fi
         wait_item="$2"
         shift 2
+        ;;
+    --commit)
+        if [[ $# -lt 2 || ! "$2" =~ ^[0-9a-f]{7,64}$ ]]; then
+            echo "land: --commit takes the sha of the commit to submit, 7 hex digits or more, and not a name that follows HEAD (see the header of scripts/land.sh)" >&2
+            exit 2
+        fi
+        commit_arg="$2"
+        shift 2
+        ;;
+    --ledger-only)
+        ledger_only=1
+        shift
         ;;
     --land-after)
         if [[ $# -lt 2 ]]; then
@@ -158,8 +187,8 @@ fi
 if [[ $status -eq 1 ]]; then
     exec "$bx_bin" --land-queue
 fi
-if [[ -n "$wait_item" && ( ${#ledger_args[@]} -gt 0 || ${#after_args[@]} -gt 0 ) ]]; then
-    echo "land: --wait waits for an item already submitted; it takes no --land-after and no round" >&2
+if [[ -n "$wait_item" && ( ${#ledger_args[@]} -gt 0 || ${#after_args[@]} -gt 0 || -n "$commit_arg" || $ledger_only -eq 1 ) ]]; then
+    echo "land: --wait waits for an item already submitted; it takes no --commit, --ledger-only, --land-after or round" >&2
     exit 2
 fi
 
@@ -271,6 +300,37 @@ if [[ -n "$wait_item" ]]; then
     exit "$settle_rc"
 fi
 
+# a_commit <rev>: the commit in words, for a reader who checks it is the one meant.
+a_commit() {
+    git log -1 --format='%h "%s"' "$1"
+}
+here="$repo_root, on $(git symbolic-ref -q --short HEAD || echo 'no branch')"
+head="$(git rev-parse HEAD)"
+if [[ -z "$commit_arg" ]]; then
+    {
+        echo "land: not submitted: --commit <sha> names the commit to submit, and this call names none"
+        echo "      this folder ($here) is at $(a_commit "$head")"
+        echo "      by hand, when that is the commit you mean:"
+        echo "        bash scripts/land.sh --commit ${head:0:12}"
+        echo "      in a script: the sha it kept when it made the commit, not HEAD read again here"
+    } >&2
+    exit 2
+fi
+named="$(git rev-parse --verify -q "$commit_arg^{commit}" || true)"
+if [[ -z "$named" || "$named" != "$commit_arg"* ]]; then
+    echo "land: not submitted: --commit $commit_arg is no commit of this clone; this folder ($here) is at $(a_commit "$head")" >&2
+    exit 1
+fi
+if [[ "$named" != "$head" ]]; then
+    {
+        echo "land: not submitted: the commit named is not this folder's"
+        echo "      named:       $(a_commit "$named")"
+        echo "      this folder: $(a_commit "$head") ($here)"
+        echo "      a checkout before this call failed, or the folder moved since; land from the folder that is on the commit named"
+    } >&2
+    exit 1
+fi
+
 if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
     echo "land: the tree has uncommitted changes; commit or set them aside first" >&2
     exit 2
@@ -284,9 +344,10 @@ main_tip="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
 # name no other commit has, which no merge can conflict on.
 preflight_rc=0
 step_begin
-new_round=()
-[[ ${#ledger_args[@]} -eq 0 ]] || new_round=(--new-round)
-python3 -I -B scripts/lib/land_preflight.py --check --bx "$bx_bin" --base "$main_tip" ${new_round[@]+"${new_round[@]}"} || preflight_rc=$?
+preflight_args=(--commit "$named" --base "$main_tip")
+[[ ${#ledger_args[@]} -eq 0 ]] || preflight_args+=(--new-round)
+[[ $ledger_only -eq 0 ]] || preflight_args+=(--ledger-only)
+python3 -I -B scripts/lib/land_preflight.py --check --bx "$bx_bin" "${preflight_args[@]}" || preflight_rc=$?
 step_end preflight "$preflight_rc"
 case "$preflight_rc" in
 0) ;;
@@ -300,6 +361,13 @@ case "$preflight_rc" in
     ;;
 esac
 
+# Another process of this folder can move HEAD under this one; what is submitted is what was named
+# and judged.
+if [[ "$(git rev-parse HEAD)" != "$named" ]]; then
+    echo "land: not submitted: this folder ($repo_root) moved to $(a_commit HEAD) while this ran; the commit named is $(a_commit "$named")" >&2
+    exit 1
+fi
+submitted="$named"
 if [[ ${#ledger_args[@]} -gt 0 ]]; then
     # Named by when and on what it was written, so two sessions' descriptors never share
     # a name and the integrator files them in the order they were made.
@@ -322,9 +390,13 @@ if [[ ${#ledger_args[@]} -gt 0 ]]; then
         echo "land: the commit of the round descriptor was refused; $descriptor is staged" >&2
         exit 1
     fi
+    submitted="$(git rev-parse HEAD)"
+    if [[ "$(git rev-parse HEAD^)" != "$named" ]]; then
+        echo "land: not submitted: the round descriptor was committed on $(a_commit HEAD^), not on the commit named, $(a_commit "$named")" >&2
+        exit 1
+    fi
 fi
 
-submitted="$(git rev-parse HEAD)"
 rc=0
 said=""
 step_begin

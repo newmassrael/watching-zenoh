@@ -6,7 +6,8 @@
 //! an owned message instead, builds that message from (`GetParts::owned_request`). The options a
 //! program states (`QueryOptions::query_parts`) and the metadata a session API hands down
 //! (`QueryParts::of_metadata`) are both read into it, so the wire a query takes does not depend
-//! on which of them it came from.
+//! on which of them it came from. [`QueryAsk`] is that description with what the session itself
+//! reads of the get, which is what an engine is asked.
 
 use crate::query_mode::{ConsolidationMode, QueryTarget};
 use crate::reply_stage::EncodingParts;
@@ -74,6 +75,129 @@ impl<'a> QueryParts<'a> {
     /// from, so the parameters are read once and the sink and the wire cannot be told two modes.
     pub fn sink_consolidation(&self) -> ConsolidationMode {
         self.consolidation.unwrap_or(ConsolidationMode::None)
+    }
+
+    /// This query without the slots the build composes no reading of (`query-target`,
+    /// `query-consolidation`, `query-timeout`), as a program's options are read
+    /// (`QueryOptionsOf::query_parts`): what a door that fills the slots itself passes them
+    /// through, its own crate having no name for those features.
+    pub const fn composed(mut self) -> Self {
+        if cfg!(not(feature = "query-target")) {
+            self.target = None;
+        }
+        if cfg!(not(feature = "query-consolidation")) {
+            self.consolidation = None;
+        }
+        if cfg!(not(feature = "query-timeout")) {
+            self.timeout_ms = 0;
+        }
+        self
+    }
+
+    /// Which replies the query accepts, read in `dialect`, the one the session that asks it
+    /// states: any key where the flag is sent, or where the parameters carry it already.
+    pub fn accepts_in(
+        &self,
+        dialect: crate::reply_acceptance::ReplyKeyDialect,
+    ) -> crate::reply_acceptance::ReplyKeyExpr {
+        use crate::reply_acceptance::ReplyKeyExpr;
+        if self.anyke {
+            return ReplyKeyExpr::Any;
+        }
+        ReplyKeyExpr::from_parameter_bytes_in(dialect, Some(self.parameters))
+    }
+}
+
+/// One query as the engine that asks it reads it: what the peers are told
+/// ([`QueryParts`]) and what the session reads of it itself, every slot borrowed from whoever
+/// asks, for the call. A value with nothing to let go of, which the door that asks writes once
+/// and the engine's one get reads where it lies; an engine that keeps the query past the call
+/// makes options of its own of it (`QueryAsk::to_owned_options`).
+#[derive(Debug, Clone, Copy)]
+pub struct QueryAsk<'a> {
+    /// What the query asks of the peers.
+    pub parts: QueryParts<'a>,
+    /// Whether the query is asked of the peers, of the session's own queryables, or of both.
+    pub allowed_destination: crate::locality::Locality,
+    /// The links the query may go out on (policy `entity-link-restriction`).
+    pub links: crate::link_restriction::LinkRestriction,
+    /// The one node the query is addressed to (policy `targeted-query`).
+    pub target_peer: Option<crate::session_zid::SessionZid>,
+    /// How a query addressed to [`Self::target_peer`] is asked when no link reaches that node.
+    pub node_fallback: crate::peer_target::NodeFallback,
+    /// The caller's report of what became of each send of the query, link by link.
+    #[cfg(feature = "link-report")]
+    pub link_report: Option<&'a dyn crate::link_report::LinkReport>,
+    /// Whether the callback sees the timestamp of the replies.
+    pub expose_timestamp: crate::timestamp_visibility::ExposeTimestamp,
+    /// How the get tells its caller that its deadline passed before its answer did.
+    pub deadline_told: crate::reply_sink::DeadlineTold,
+    /// The timestamp stack the session's own queryables are shown; the one a link carries is
+    /// [`QueryParts::ts_stack`].
+    #[cfg(feature = "pubsub-ts-stack")]
+    pub own_ts_stack: Option<&'a crate::ts_stack::TsStack>,
+    /// What the node records on the timestamp stack of each reply as it arrives.
+    #[cfg(feature = "pubsub-ts-stack")]
+    pub reply_arrival: Option<&'a crate::reply_sink::ReplyArrival>,
+}
+
+// The door's frame holds one for the call with no glue to run at its returns.
+const _: () = assert!(!core::mem::needs_drop::<QueryAsk<'static>>());
+
+impl<'a> QueryAsk<'a> {
+    /// A query that states nothing beyond its key, asked of every peer and of the session itself.
+    pub const PLAIN: Self = Self {
+        parts: QueryParts::PLAIN,
+        allowed_destination: crate::locality::Locality::Any,
+        links: crate::link_restriction::LinkRestriction::Any,
+        target_peer: None,
+        node_fallback: crate::peer_target::NodeFallback::Nothing,
+        #[cfg(feature = "link-report")]
+        link_report: None,
+        expose_timestamp: crate::timestamp_visibility::ExposeTimestamp::OfSession,
+        deadline_told: crate::reply_sink::DeadlineTold::Reply,
+        #[cfg(feature = "pubsub-ts-stack")]
+        own_ts_stack: None,
+        #[cfg(feature = "pubsub-ts-stack")]
+        reply_arrival: None,
+    };
+
+    /// This query with `payload` as its value, under the encoding it states.
+    #[must_use]
+    pub const fn with_payload(mut self, payload: &'a [u8]) -> Self {
+        let encoding = match self.parts.value {
+            Some((encoding, _)) => encoding,
+            None => EncodingParts {
+                packed_id: 0,
+                schema: None,
+            },
+        };
+        self.parts.value = Some((encoding, payload));
+        self
+    }
+
+    /// Whether the query states a report of its sends, link by link: never in a build without
+    /// `link-report`. What an engine that cannot say what became of a send link by link refuses
+    /// by name.
+    pub const fn states_link_report(&self) -> bool {
+        #[cfg(feature = "link-report")]
+        {
+            self.link_report.is_some()
+        }
+        #[cfg(not(feature = "link-report"))]
+        {
+            false
+        }
+    }
+
+    /// The Finals the peers' branch of the query owes: `remote_targets` when its destination
+    /// admits a peer, none when it does not.
+    pub fn remote_finals(&self, remote_targets: u32) -> u32 {
+        if self.allowed_destination.allows_remote() {
+            remote_targets
+        } else {
+            0
+        }
     }
 }
 

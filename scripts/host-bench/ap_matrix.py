@@ -224,6 +224,11 @@ ROUTER_FEATURES = ("routing-router", "zenoh-config")
 #: The engine form of the router pair (run --router-engines): the size case of each arm, U on the tokio
 #: engine and W on the cooperative one, whose package and features capability_cost_gate.py defines.
 ENGINE_ROUTER_CASES = {"U": "capic-router-node", "W": "capic-router-node-coop"}
+#: The capabilities of the C library's default build each arm of the engine form carries past its size
+#: case. The default reads several faces at once, as zenoh-c reads each link on a task of its own: the
+#: tokio engine does whatever is named, the cooperative engine only with the capability, so an arm W
+#: without it reads every face of its router on one thread beside an arm U with a thread each.
+ENGINE_ROUTER_CAPABILITIES = ("concurrent-reads",)
 ENGINE_OF_ARM = {"U": "the tokio engine", "W": "the cooperative engine"}
 #: The program that opens each engine's router node on the router document.
 ROUTER_NODE = HERE / "router_node.c"
@@ -1356,7 +1361,8 @@ def library_of(report: str, name: str) -> pathlib.Path | None:
 def engine_routers(bins: pathlib.Path, logs: pathlib.Path) -> dict:
     """router_U and router_W of the engine form: router_node.c compiled against zenoh-c's headers and
     linked against wz-capi-c built with the package and features of the arm's size case
-    (ENGINE_ROUTER_CASES) in the profile it ships in, and the layout arm of those headers, as
+    (ENGINE_ROUTER_CASES) and the default's capabilities a router's speed rests on
+    (ENGINE_ROUTER_CAPABILITIES), in the profile it ships in, and the layout arm of those headers, as
     scripts/pico-compare.sh builds its engine pair (`parity_build_c_engines`), so the one thing the
     two differ in is the engine."""
     import capability_cost_gate as ccg
@@ -1379,7 +1385,7 @@ def engine_routers(bins: pathlib.Path, logs: pathlib.Path) -> dict:
         if case is None or case.features is None:
             raise Refusal(f"{name} is no size case with features of its own in capability_cost_gate.py")
         package = ccg.artifact_package(case.package)
-        features = ccg.artifact_features(case.package, case.features)
+        features = ccg.artifact_features(case.package, ",".join((case.features, *ENGINE_ROUTER_CAPABILITIES)))
         target = artifact(f"target/ap-matrix/router-{arm}")
         report = capture(["cargo", "build", "--profile", case.profile, "-p", package, "--no-default-features",
                           "--features", features, *layout, "--target-dir", str(target),
@@ -2764,6 +2770,12 @@ def cmd_selftest() -> int:
            and "engine-tokio" in (cases[ENGINE_ROUTER_CASES["U"]].features or "").split(",")
            and "os-host" in (cases[ENGINE_ROUTER_CASES["W"]].features or "").split(",")
            and all("router-node" in (cases[ENGINE_ROUTER_CASES[arm]].features or "").split(",") for arm in ARMS))
+    manifest = (ROOT / "crates" / "wz-capi-c" / "Cargo.toml").read_text(encoding="utf-8")
+    default = re.search(r"^default = \[$(.*?)^\]$", manifest, re.M | re.S)
+    expect("the engine form's routers carry capabilities of the C library's default, and reads of several faces",
+           default is not None
+           and all(re.search(rf'^ +"{name}",$', default.group(1), re.M) for name in ENGINE_ROUTER_CAPABILITIES)
+           and "concurrent-reads" in ENGINE_ROUTER_CAPABILITIES)
     compiler = shutil.which("cc")
     if compiler is None:
         expect("router_node's own selftest needs a C compiler (cc), and none is on PATH", False)

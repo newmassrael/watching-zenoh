@@ -77,7 +77,9 @@ use super::{
 use crate::drive::GroupDeclarations;
 use wz_runtime_tokio::session::{GroupDeclaration, GroupKey, InterestKinds, RetractionKey};
 use wz_session_core::face::GroupMemberLink;
-use wz_session_core::link_restriction::{LinkRestriction, LinkSlot};
+#[cfg(feature = "liveliness")]
+use wz_session_core::link_restriction::LinkRestriction;
+use wz_session_core::link_restriction::LinkSlot;
 use wz_session_core::wire_id::EntityId;
 
 /// One member of a group as the transport both upstreams report it as: the session core's
