@@ -263,6 +263,13 @@ unsafe impl<Pl, const N: usize> PlaceStore<Pl> for Allocated<Pl, N> {
     }
 }
 
+/// A place of a face table made and held by no face ([`FaceTable::make_place`]): what
+/// [`FaceTable::fill`] fills. Not `Copy`, so it fills one face.
+pub struct MadePlace<Pl> {
+    at: usize,
+    place: NonNull<Pl>,
+}
+
 /// The table of the session's faces: at most `N` places of the store `S`, each holding a face's
 /// value `Pl` while its kind is set, `M`, what makes the value of a place as a face takes it
 /// (the session's maker of each face's row), and `R`, the rows of the peers each face holds
@@ -363,12 +370,16 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> FaceTable<Pl, S,
         (1..self.places()).find(|&at| self.kind(at).is_none())
     }
 
-    /// Make place `at` now, where the store makes its places at their first use, so its take
-    /// later takes no memory: whether the place is there, `false` past the places or where the
+    /// Make place `at` now, where the store makes its places at their first use: the place,
+    /// which [`Self::fill`] fills with nothing to refuse, or `None` past the places or where the
     /// store has no room to make it. What lets a caller that cannot refuse when it takes a place
     /// refuse before then.
-    pub fn make_place(&mut self, at: usize) -> bool {
-        at < self.kinds.room() && self.store.place(at).is_some()
+    pub fn make_place(&mut self, at: usize) -> Option<MadePlace<Pl>> {
+        if at >= self.kinds.room() {
+            return None;
+        }
+        let place = self.store.place(at)?;
+        Some(MadePlace { at, place })
     }
 
     /// Take the free place `at` for a face of `kind`, its value written there by `make`, handed
@@ -383,12 +394,30 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> FaceTable<Pl, S,
         kind: FaceKind,
         make: impl FnOnce(&mut MaybeUninit<Pl>, &mut M),
     ) -> Option<&mut Pl> {
-        if at >= self.kinds.room() || self.kind(at).is_some() {
+        if self.kind(at).is_some() {
             return None;
         }
-        let place = self.store.place(at)?;
+        let made = self.make_place(at)?;
+        // SAFETY: the place was made by this table now and holds no face; the caller's contract.
+        Some(unsafe { self.fill(made, kind, make) })
+    }
+
+    /// Take the place `made` for a face of `kind`, its value written there by `make`, handed the
+    /// table's maker, and lend the value: the place is made, so nothing here refuses or asks the
+    /// store for memory.
+    ///
+    /// # Safety
+    /// `made` was made by this table's [`Self::make_place`] and no face took its place since, and
+    /// `make` writes the place it is handed whole.
+    pub unsafe fn fill(
+        &mut self,
+        made: MadePlace<Pl>,
+        kind: FaceKind,
+        make: impl FnOnce(&mut MaybeUninit<Pl>, &mut M),
+    ) -> &mut Pl {
+        let MadePlace { at, place } = made;
         // SAFETY: the store's contract: the place is valid for writes of a `Pl`, aligned, and no
-        // value lies there (its kind is not set), so it is handed out as uninitialised.
+        // value lies there (no face took it), so it is handed out as uninitialised.
         make(
             unsafe { &mut *place.as_ptr().cast::<MaybeUninit<Pl>>() },
             &mut self.maker,
@@ -398,7 +427,7 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> FaceTable<Pl, S,
             *slot = Some(kind);
         }
         // SAFETY: the caller's contract: `make` wrote the value whole; it is borrowed as the table.
-        Some(unsafe { &mut *place.as_ptr() })
+        unsafe { &mut *place.as_ptr() }
     }
 
     /// The value of the face place `at` holds. Out of line, as each lookup below: every reach of a
