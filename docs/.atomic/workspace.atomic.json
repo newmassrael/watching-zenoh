@@ -11439,6 +11439,40 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5371": {
+      "decision_summary": "A package holding the pico library ships its headers and the config.h of its own build, and --verify ties that config.h to the build.",
+      "changes_bullets": [
+        "fix(wz-package): Ship a pico library's headers and its config.h.",
+        "test(wz-package): Add the binaries of the four header damage cases."
+      ],
+      "verification_bullets": [
+        "wz_package --selftest OK with the regenerated fixtures (the 8 new binaries are byte copies of tracked ones); the worker ran 14 static gates. Scripts, docs and fixtures only, no crate, so no image moves."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5372": {
+      "decision_summary": "The session is laid out as declared with its state first, and the lookup table holds 136 B less, so MCU session RAM falls.",
+      "changes_bullets": [
+        "refactor(wz-capi-coop): Lay the session out as declared, state first.",
+        "refactor(wz-capi-coop): Look a node up in a transmit slot.",
+        "refactor(wz-capi-coop): Hold a look's begin and step out of line.",
+        "refactor(wz-capi-coop): Dial a found node through the one dial body."
+      ],
+      "verification_bullets": [
+        "size-verdict 412db383c0 vs 4ad2d0d946: nostd -78, api -452, pdef -999 (Session layout alone was +7 api; with T5a the bundle shrinks every image). Worker ran coop drop/let_go/router/look/walk_lookup tests, pico preset_region, clippy in several forms; offset_of(state)==0 const assert."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
