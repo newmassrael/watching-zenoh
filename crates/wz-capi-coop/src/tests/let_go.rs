@@ -69,7 +69,8 @@ fn a_let_go_that_skips_a_publish_it_was_asked_for_is_caught() {
 /// before it is told to declare, so its answers lie ahead of every declaration on the link, and
 /// the first filter opening is the barrier past which the engine has read them. Turned red by a
 /// Declare's dispatch that marks the tables written whatever the record moved
-/// (`Dispatch::dispatch_declare_record` handing the face out as written).
+/// (`Dispatch::dispatch_declare_record` handing the face out as written), and, in a build with
+/// liveliness, by the read of a Declare's token marking them (`ControlParts::lend_token`).
 #[test]
 fn a_peers_declaration_on_a_key_no_filter_meets_marks_nothing_written() {
     const FIRST: &str = "demo/let-go/first";
