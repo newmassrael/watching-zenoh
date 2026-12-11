@@ -13248,6 +13248,20 @@ fn a_stated_naming_is_cut_measured_and_named_once() {
         own(OwnPrefix::Whole, None).name("demo/long", Quota::at_most(4)),
         Err(RegisterError::KeyexprTooLong)
     );
+    assert_eq!(
+        own(OwnPrefix::Whole, None).measure("demo/long", Quota::at_most(4)),
+        Err(RegisterError::KeyexprTooLong),
+        "the key's refusal read alone is the naming's"
+    );
+    assert_eq!(
+        own(OwnPrefix::Whole, None).measure("demo", Quota::at_most(4)),
+        Ok(())
+    );
+    assert_eq!(
+        StatedNaming::given(None).measure("demo/long", Quota::at_most(4)),
+        Ok(()),
+        "a key the caller declared is not measured"
+    );
     let given = StatedNaming::given(None)
         .name("demo/long", Quota::at_most(4))
         .unwrap();

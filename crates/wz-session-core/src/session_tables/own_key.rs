@@ -102,15 +102,6 @@ pub struct KeyNaming<'k> {
 }
 
 impl KeyNaming<'_> {
-    /// On a key the caller declared itself, its retraction naming `retraction`, `None` for none.
-    pub fn given(retraction: Option<RetractionKey>) -> Self {
-        Self {
-            own: OwnKey::Given { retraction },
-            announced: true,
-            gate: None,
-        }
-    }
-
     /// Whether the key step declares the entity's own key: a refusal before the entity's row is
     /// the key's then, and the entity's where the key is the caller's or named already.
     pub fn declares_key(&self) -> bool {
@@ -194,9 +185,7 @@ impl<'k> OwnCut<'k> {
         own: OwnPrefix,
         held: Option<HeldDeclaration>,
     ) -> Result<Self, RegisterError> {
-        if !longest.admits(key.len()) {
-            return Err(RegisterError::KeyexprTooLong);
-        }
+        measured(longest, key)?;
         let (prefix, rest) = own.split(key);
         // zenoh-pico's `_z_keyexpr_declare_prefix`: an empty prefix declares nothing. Its
         // `_z_declared_keyexpr_is_fully_optimized` and `_is_non_wild_prefix_optimized` arms: the
@@ -212,6 +201,16 @@ impl<'k> OwnCut<'k> {
             rest,
             named,
         })
+    }
+}
+
+/// `key` refused with [`RegisterError::KeyexprTooLong`] where it is longer than `longest`.
+#[inline]
+fn measured(longest: Quota, key: &str) -> Result<(), RegisterError> {
+    if longest.admits(key.len()) {
+        Ok(())
+    } else {
+        Err(RegisterError::KeyexprTooLong)
     }
 }
 
@@ -247,6 +246,16 @@ impl StatedNaming {
             key: KeyStated::Given { retraction },
             announced: true,
             gate: None,
+        }
+    }
+
+    /// The refusal [`Self::name`] answers at the key, read alone: a key the entity's own
+    /// declaration names, longer than `longest`. A door that refuses the entity before its
+    /// naming is read asks this first, so that the key's refusal comes first whatever refuses.
+    pub fn measure(&self, key: &str, longest: Quota) -> Result<(), RegisterError> {
+        match self.key {
+            KeyStated::Own { .. } => measured(longest, key),
+            KeyStated::Given { .. } => Ok(()),
         }
     }
 

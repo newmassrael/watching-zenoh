@@ -572,6 +572,19 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// declaration `declared` names whole, which no group is told of then.
     fn tell_faces_whole(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> bool;
 
+    /// Tell a key expression declaration a key step answered, the row `declared` names: once more
+    /// (`again`), as the program declared what it declares again, to each face
+    /// [`Self::tell_faces_again`] tells, a refusal that link's and the declaration standing where
+    /// it was told before; else as [`Self::announce_whole`] tells a new one. Each group its links
+    /// reach is told either way, in the group's own words. Whether a client's one link failed it
+    /// whole, no group told then.
+    fn announce_key(
+        &mut self,
+        declared: DeclaredRow,
+        again: bool,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) -> bool;
+
     /// A write filter went, with `interest`, the Interest it held last, and `asked_groups`, the id
     /// it asked the groups by, told through the faces `links` (its set, read while it stood)
     /// admits: tell each group asked it its Final through `legs` ([`Self::retract`]); the faces are
@@ -787,6 +800,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return true;
             }
         }
+        false
+    }
+
+    // Out of line where groups are told: a key step's rows and the one it tells again are told by
+    // this one body, the groups' telling laid out once. Without groups the call costs more than
+    // the faces' half it shares.
+    #[cfg_attr(feature = "group", inline(never))]
+    fn announce_key(
+        &mut self,
+        declared: DeclaredRow,
+        again: bool,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) -> bool {
+        if again {
+            self.tell_faces_again(declared, legs);
+        } else if self.tell_faces_whole(declared, legs) {
+            return true;
+        }
+        self.tell_groups_declared(declared, None, legs);
         false
     }
 

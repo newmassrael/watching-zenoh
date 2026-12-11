@@ -12191,7 +12191,7 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     /// Tell the peers the key expression declarations a key step answered (`told`), in order:
     /// the retraction of the one a full table evicted for room, the one held once more that the
     /// session tells again, then each of its rows as every declaration is told
-    /// (`Replays::announce_whole`). How many of the rows were told: all of them, or the place of
+    /// (`Replays::announce_key`). How many of the rows were told: all of them, or the place of
     /// the first a client's one link refused, the rest untold.
     fn tell_keys(&mut self, told: &KeyTold, legs: &mut Legs<'_, C, L, Abi>) -> usize
     where
@@ -12612,22 +12612,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         C: Clone,
     {
         self.retract_keyexpr(told.evicted, legs);
-        // Each row as the program declared it: the one declared again to each face told it again,
-        // a new one as every declaration is told, a client's one link failing it whole and no
-        // group told then; then each group its links reach, in the group's own words.
-        for (at, row) in [told.again].into_iter().chain(told.rows).enumerate() {
-            let Some(row) = row else {
-                continue;
-            };
-            let row = DeclaredRow::of(row);
-            if at == 0 {
-                self.tell_faces_again(row, legs);
-            } else if self.tell_faces_whole(row, legs) {
-                return at.saturating_sub(1);
-            }
-            self.tell_groups_declared(row, None, legs);
+        if let Some(row) = told.again {
+            self.announce_key(DeclaredRow::of(row), true, legs);
         }
-        told.rows.len()
+        told.rows
+            .iter()
+            .position(|row| {
+                row.is_some_and(|row| self.announce_key(DeclaredRow::of(row), false, legs))
+            })
+            .unwrap_or(told.rows.len())
     }
 
     #[inline(never)]
@@ -21169,10 +21162,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the order, `Some` as each kind's call hands it; `None` declares nothing.
     // Out of line: the port's declarations of every kind are this one call.
     #[inline(never)]
-    fn declare_row<'k>(
+    fn declare_row(
         &self,
-        keyexpr: &'k str,
-        naming: KeyNaming<'k>,
+        keyexpr: &str,
+        naming: StatedNaming,
         retract: RetractAs,
         // The links the entity is limited to: its row keeps them, and only the faces they admit
         // are told it, and no group but where they reach the groups (`link_sets`). The key its own
@@ -21184,6 +21177,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // token's key, which its row does not keep.
         mut unmade: Option<RowOrder<'_, Abi>>,
     ) -> Result<RowMade, DeclareRefusal> {
+        // The key read once, before anything else: a key longer than the session holds is
+        // refused at the key, nothing of the session taken.
+        let naming = naming
+            .name(keyexpr, self.longest_key)
+            .map_err(|why| DeclareRefusal::Key(Declined::from(why)))?;
         // A close that has begun takes no new row, though the session is not marked closed until
         // the read task has stopped: the order goes back with the refusal, before anything of the
         // session is taken.
@@ -21609,7 +21607,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let made = self
             .declare_row(
                 keyexpr,
-                KeyNaming::given(None),
+                StatedNaming::given(None),
                 RetractAs::ById,
                 links,
                 Some(RowOrder::WriteFilter {
@@ -24197,17 +24195,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         links: LinkRestriction,
         order: wz_capi_port::EntityOrder<Abi>,
     ) -> Result<Declared<EntityRow>, DeclareRefusal> {
-        // The key read first, as the request's own key step reads it before the entity: a key
-        // longer than the session holds is refused at the key.
-        let naming = naming
-            .name(keyexpr, self.longest_key)
-            .map_err(|why| DeclareRefusal::Key(Declined::from(why)))?;
         // A kind this build keeps no row of, which another crate of the build turned on in the
         // port: what the order handed goes with the refusal, nothing declared.
         // The order's place, which the row takes it from: what is left in it goes with this call,
         // after the lock.
         let mut ask = built_ask(order, wire);
         let Some(kind) = ask.as_ref().map(|ask| ask.kind()) else {
+            // A key the declaration refuses at the key is refused there first, as its key step
+            // reads the key before the entity.
+            naming
+                .measure(keyexpr, self.longest_key)
+                .map_err(|why| DeclareRefusal::Key(Declined::from(why)))?;
             return Err(DeclareRefusal::Entity(Declined::NotBuilt));
         };
         let retract = match kind {
@@ -24441,12 +24439,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
             announced: false,
             gate: CLOSED_BUILT.then(|| wz_capi_port::writer_kind(plane)),
+        };
+        // A filter this build cannot keep is refused before its key is declared, a key refused at
+        // the key first, as the key step reads it before the filter.
+        if let Err(why) = filter_built(plane, destination) {
+            naming
+                .measure(keyexpr, self.longest_key)
+                .map_err(|why| DeclareRefusal::Key(Declined::from(why)))?;
+            return Err(DeclareRefusal::Entity(why));
         }
-        .name(keyexpr, self.longest_key)
-        .map_err(|why| DeclareRefusal::Key(Declined::from(why)))?;
-        // A filter this build cannot keep is refused once its key is measured, before the key is
-        // declared.
-        filter_built(plane, destination).map_err(DeclareRefusal::Entity)?;
         let made = self.declare_row(
             keyexpr,
             naming,
