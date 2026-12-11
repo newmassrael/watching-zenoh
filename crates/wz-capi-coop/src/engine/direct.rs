@@ -6488,6 +6488,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The faces a read turns, in the order of the face table's rows (`PumpRows::faces`): the
     /// dial role's, whose life dials the session's endpoints whether or not it holds a link, then
     /// each past it whose row holds a face; where no row lies past the dial role's, that one.
+    #[cfg(any(feature = "router", all(test, feature = "std")))]
     #[inline(always)]
     pub(super) fn turned(&self) -> impl Iterator<Item = &DirectFace<L, C, Abi>> {
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -8989,8 +8990,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// pump (a callback's) ended the link's life but left the pump, which the read held: each goes
     /// now, once no step of it is under way, with its face's place emptied, or, where a send holds
     /// the place, emptied by that send as it lets go (`DirectFace::drop_link`): through `kept`,
-    /// the slot the read holds across its wait where it
-    /// holds one, and elsewhere through each face's slot, taken again under the seat.
+    /// the slot the read holds across its wait where it holds one, and elsewhere through each
+    /// row's slot, taken again under the seat, as the close lets them go (`Self::let_go_links`).
     ///
     /// Where reads lead and follow each other (`leader_seat`), another read's step may hold a
     /// face's slot with the seat free, and lets that face go itself once it let go of the slot and
@@ -9014,20 +9015,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let turn = self.let_go_turn();
                 self.direct.dial().let_go(&mut held.0, turn.key());
             }
-            None => {
-                for face in self.turned() {
-                    #[cfg(wz_leaders)]
-                    let Some(mut held) = face.try_slot() else {
-                        continue;
-                    };
-                    #[cfg(not(wz_leaders))]
-                    let mut held = face.hold_slot();
-                    let turn = self.let_go_turn();
-                    face.let_go(&mut held.0, turn.key());
-                }
-            }
+            None => self.let_go_links(),
         }
         Err(SessionClosed)
+    }
+
+    /// Let go of the link of each row the session made, at the close, its caller in the reader's
+    /// seat (`Self::let_go_link`, `Self::read_ends`): each row's slot taken again under the seat
+    /// and its link let go of (`DirectFace::let_go`), a place a send holds emptied by that send as
+    /// it lets go (`DirectFace::drop_link`). Where reads lead and follow each other, a row whose
+    /// slot a read's step holds with the seat free is passed over: that read lets it go once its
+    /// step is done (`Self::read_ends`). One body for the close and for the read a close from a
+    /// callback left the links to, so both let go of the same rows; out of line where a read
+    /// reaches it with no slot kept across its wait, as both callers are cold. Where every read
+    /// keeps the one face's slot, the close is its one caller.
+    #[cfg_attr(any(feature = "listen", feature = "group", wz_leaders), inline(never))]
+    fn let_go_links(&self) {
+        for face in self.direct.iter() {
+            #[cfg(wz_leaders)]
+            let Some(mut held) = face.try_slot() else {
+                continue;
+            };
+            #[cfg(not(wz_leaders))]
+            let mut held = face.hold_slot();
+            let turn = self.let_go_turn();
+            face.let_go(&mut held.0, turn.key());
+        }
     }
 
     /// Whether every face a read turns that does not rest is quiet (`Self::face_quiet`), and one
@@ -14845,16 +14858,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(wz_leaders)]
         crate::atomic::fence(Ordering::SeqCst);
-        for face in self.direct.iter() {
-            #[cfg(wz_leaders)]
-            let Some(mut held) = face.try_slot() else {
-                continue;
-            };
-            #[cfg(not(wz_leaders))]
-            let mut held = face.hold_slot();
-            let turn = self.let_go_turn();
-            face.let_go(&mut held.0, turn.key());
-        }
+        self.let_go_links();
     }
 
     /// Run `f` on the session's one reassembly Router with the time now on the epoch its chains
