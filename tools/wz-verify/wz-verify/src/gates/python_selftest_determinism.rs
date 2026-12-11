@@ -57,7 +57,8 @@
 //!    runs (bx RFC 0020): the fleet keeps a unit's pass under what the member's selftest reads and
 //!    the interpreter the unit names (`--python`), and answers an unchanged member from it on any
 //!    machine, so no verdict is kept here. `--table` judges the table against the population and
-//!    runs nothing.
+//!    runs nothing. `--units` prints the units of both, each member's kept under the paths the
+//!    planner reads its selftest reading (`Digester::program_inputs`) and the table.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
@@ -77,6 +78,10 @@ use wz_corpus::trace::{Outside, CLOCK};
 use wz_corpus::Corpus;
 use wz_corpus::{py, pyparse};
 
+use serde_json::{json, Value};
+use wz_plan::digest::Digester;
+use wz_plan::runci_plan::Env;
+
 use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
@@ -89,6 +94,7 @@ pub const READS: Reads = Reads {
         "the clock",
         "the location of the tree",
         "the variables a member's run is given",
+        "the commit the check units' inputs are read at",
     ],
 };
 
@@ -1598,6 +1604,142 @@ fn table_check(cx: &Context) -> Report {
     concluded(report, &found)
 }
 
+/// The pin of the interpreter a check unit names (`scripts/lib/python_tool.py`), which
+/// `[tools.python3]` of bx.toml keeps under the home at `~/.local/python/<version>`.
+const PYTHON_PIN: &str = "scripts/python-tool.json";
+/// The product of bx.toml's `[actions.wz-verify]` a check unit runs this gate with, from the root.
+const PRODUCT: &str = "products/wz-verify";
+/// The product action a check unit uses, and the gate's name on the product's command line.
+const PRODUCT_ACTION: &str = "wz-verify";
+const GATE_NAME: &str = "python_selftest_determinism";
+/// The lane a check unit is a part of: its name is `C0det:<member below scripts/>`.
+const LANE: &str = "C0det";
+/// The longest name bx gives a check unit (bx RFC 0004).
+const UNIT_NAME_MAX: usize = 128;
+
+/// The interpreter of `pin_text`, the text of [`PYTHON_PIN`], at the place bx's store keeps it.
+fn unit_python(pin_text: &str) -> Result<String, String> {
+    let pins: Value =
+        serde_json::from_str(pin_text).map_err(|e| format!("{PYTHON_PIN} is no JSON: {e}"))?;
+    let version = pins
+        .pointer("/python/version")
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+        .ok_or_else(|| format!("{PYTHON_PIN} pins no python version"))?;
+    Ok(format!("~/.local/python/{version}/bin/python3"))
+}
+
+/// The name of the check unit of `member`: its path below `scripts/`, each `/` a `:`, after the
+/// lane's. None for a path bx cannot name a unit by (a character outside `A-Z a-z 0-9 _ . -`, or a
+/// name past [`UNIT_NAME_MAX`]), which the `:` in place of `/` keeps apart from every other.
+fn unit_name(member: &str) -> Option<String> {
+    let rest = member.strip_prefix(&format!("{SCOPE}/"))?;
+    if !rest
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"_.-/".contains(&b))
+    {
+        return None;
+    }
+    let name = format!("{LANE}:{}", rest.replace('/', ":"));
+    (name.len() <= UNIT_NAME_MAX).then_some(name)
+}
+
+/// The command line of a check unit: the product, run over the root, in the mode `mode`.
+fn unit_argv(mode: &[&str]) -> Vec<String> {
+    [PRODUCT, "--root", ".", GATE_NAME]
+        .iter()
+        .chain(mode)
+        .map(|w| w.to_string())
+        .collect()
+}
+
+/// The check units of the fleet (bx RFC 0020) at `rev`, one JSON object a line: one per member,
+/// which runs it twice by the pinned interpreter ([`member_check`]) and is kept under what its
+/// selftest reads at `rev` and the table, and one that judges the table ([`table_check`]). A
+/// member whose reads the planner cannot list all of runs every time (`cache` false), as the
+/// finding on stderr says. A unit run on a checkout that differs from `rev` reads what bx traces
+/// its run reading, so a read the listing does not hold breaks its verdict instead of passing it
+/// (bx RFC 0020, 5.2).
+fn units_check(cx: &Context, rev: &str) -> Report {
+    let fail = |e: &dyn std::fmt::Display| {
+        Report::refused(format!("python-selftest-determinism: FAIL -- {e}"))
+    };
+    let corpus = match cx.corpus() {
+        Ok(corpus) => corpus,
+        Err(e) => return fail(&e),
+    };
+    let python = match corpus.text(PYTHON_PIN) {
+        Ok(Some(text)) => match unit_python(text) {
+            Ok(python) => python,
+            Err(e) => return fail(&e),
+        },
+        Ok(None) => return fail(&format!("{PYTHON_PIN} is missing")),
+        Err(e) => return fail(&e),
+    };
+    let paths = match tracked_sources(corpus) {
+        Ok(sources) => members(&sources).0,
+        Err(e) => return fail(&e),
+    };
+    let given: Env = host_given(cx).into_iter().collect();
+    let mut digester = Digester::new(cx.root());
+    let mut report = Report::default();
+    let mut units = vec![json!({
+        "name": format!("{LANE}:table"),
+        "argv": unit_argv(&["--table"]),
+        "cache": true,
+        "inputs": [TABLE, format!("{SCOPE}/**")],
+        "uses": [PRODUCT_ACTION],
+    })];
+    let mut unnamed = Vec::new();
+    for path in &paths {
+        let Some(name) = unit_name(path) else {
+            unnamed.push(format!(
+                "`{path}` has no name a check unit can take: keep its path to A-Z a-z 0-9 _ . - / \
+                 and the name under {UNIT_NAME_MAX} characters"
+            ));
+            continue;
+        };
+        let argv: Vec<String> = vec!["python3".into(), path.clone(), SELFTEST.into()];
+        let read = digester.program_inputs(rev, path, &argv, "", &given);
+        hold::got_further();
+        let mut unit = json!({
+            "name": name,
+            "argv": unit_argv(&["--member", path.as_str(), "--python", python.as_str()]),
+            "uses": [PRODUCT_ACTION],
+            "tools": ["python3"],
+        });
+        match read {
+            Ok(Some(mut inputs)) => {
+                inputs.push(TABLE.to_string());
+                inputs.sort();
+                inputs.dedup();
+                unit["cache"] = json!(true);
+                unit["inputs"] = json!(inputs);
+            }
+            Ok(None) => {
+                let why = digester
+                    .unkeyed
+                    .get(&(path.clone(), argv, String::new()))
+                    .cloned()
+                    .unwrap_or_else(|| "the planner cannot say all it reads".into());
+                report.err(format!(
+                    "python-selftest-determinism: {path} runs every time: {why}"
+                ));
+                unit["cache"] = json!(false);
+            }
+            Err(e) => return fail(&format!("{path}: what it reads cannot be listed: {e}")),
+        }
+        units.push(unit);
+    }
+    if !unnamed.is_empty() {
+        return concluded(report, &unnamed);
+    }
+    for unit in &units {
+        report.out(unit.to_string());
+    }
+    report
+}
+
 /// How many of the slowest members the summary names.
 const SLOWEST: usize = 5;
 
@@ -1974,6 +2116,12 @@ const CLI: Cli = Cli::new(&[
         "run one member twice against its row, the form a check unit runs; exit 3 when it gives \
          no verdict on this machine",
     ),
+    Arg::flag(&["--units"], "units").help(
+        "print the check units of the fleet, one JSON object a line: one per member, one for the          table",
+    ),
+    Arg::value(&["--rev"], "rev")
+        .default("HEAD")
+        .help("the commit --units reads what each member reads at (default HEAD)"),
     Arg::value(&["--python"], "python")
         .default("python3")
         .help("the interpreter the members run under, first on their PATH (default python3)"),
@@ -1986,7 +2134,7 @@ const CLI: Cli = Cli::new(&[
     "R4745 (no register item) -- a Python selftest ends the same and says the same when it is run",
 )
 .groups(&[Group {
-    dests: &["check", "selftest", "list", "table", "member"],
+    dests: &["check", "selftest", "list", "table", "member", "units"],
     required: true,
 }]);
 
@@ -2035,6 +2183,9 @@ impl Gate for PythonSelftestDeterminism {
         }
         if args.flag("table") {
             return table_check(cx);
+        }
+        if args.flag("units") {
+            return units_check(cx, args.value("rev").unwrap_or("HEAD"));
         }
         let guard = args
             .value("stall")
@@ -2207,7 +2358,7 @@ mod tests {
         let report = GATE.main(&cx, &[]);
         assert_eq!(report.code, 2);
         assert!(report.stderr.contains(
-            "one of the arguments --check --selftest --list --table --member is required"
+            "one of the arguments --check --selftest --list --table --member --units is required"
         ));
     }
 
@@ -2505,6 +2656,129 @@ mod tests {
             report
                 .stderr
                 .contains("`scripts/plain.py` has a row but is not"),
+            "{}",
+            report.stderr
+        );
+    }
+    #[test]
+    fn python_selftest_determinism_names_a_unit_by_its_member() {
+        // Red when a member's unit name holds a `/`, or two members could share one.
+        assert_eq!(unit_name("scripts/a.py").as_deref(), Some("C0det:a.py"));
+        assert_eq!(
+            unit_name("scripts/lib/b-c_d.py").as_deref(),
+            Some("C0det:lib:b-c_d.py")
+        );
+        // Red when a name bx refuses is given: a character outside its set, a path with a `:`,
+        // a name past its length, a path outside the population.
+        assert_eq!(unit_name("scripts/a b.py"), None);
+        assert_eq!(unit_name("scripts/a:b.py"), None);
+        assert_eq!(unit_name(&format!("scripts/{}.py", "x".repeat(130))), None);
+        assert_eq!(unit_name("tools/a.py"), None);
+        // Red when the interpreter a unit names is not the pin's, at the place bx keeps it.
+        assert_eq!(
+            unit_python("{\"python\": {\"version\": \"3.99.1\", \"url\": \"u\"}}"),
+            Ok("~/.local/python/3.99.1/bin/python3".to_string())
+        );
+        assert!(unit_python("{\"python\": {\"version\": \"latest\"}}").is_err());
+        assert!(unit_python("{}").is_err());
+        assert!(unit_python("not json").is_err());
+    }
+
+    #[test]
+    fn python_selftest_determinism_gives_a_unit_to_each_member_and_the_table() {
+        let fx = wz_corpus::scratch::Fixture::new();
+        let selftest =
+            |body: &str| format!("import sys\n\nif \"--selftest\" in sys.argv:\n    {body}\n");
+        let reads = selftest("print(open(\"docs/notes.md\").read())");
+        let runs_a_lane = selftest("import subprocess; subprocess.run([\"bash\", \"scripts/run-ci.sh\", \"--layer\", \"A\"])");
+        let steady = selftest("print(\"one\")");
+        let table = format!("{}\n", HEADER.join("\t"));
+        fx.commit(
+            &[
+                ("scripts/run-ci.sh", Some("#!/usr/bin/env bash\n")),
+                (".github/workflows/ci.yml", Some("name: ci\n")),
+                (
+                    PYTHON_PIN,
+                    Some("{\"python\": {\"version\": \"3.99.1\"}}\n"),
+                ),
+                (TABLE, Some(table.as_str())),
+                ("docs/notes.md", Some("notes\n")),
+                ("docs/other.md", Some("other\n")),
+                ("scripts/a.py", Some(reads.as_str())),
+                ("scripts/lib/b.py", Some(steady.as_str())),
+                ("scripts/runs.py", Some(runs_a_lane.as_str())),
+            ],
+            &[],
+        );
+        let report = run_member(fx.root(), &["--units"]);
+        assert_eq!(report.code, 0, "{}{}", report.stdout, report.stderr);
+        let units: Vec<Value> = report
+            .stdout
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("a unit"))
+            .collect();
+        let names: Vec<&str> = units.iter().map(|u| u["name"].as_str().unwrap()).collect();
+        // Red when a member has no unit, or the table's judgement is no unit of its own.
+        assert_eq!(
+            names,
+            [
+                "C0det:table",
+                "C0det:a.py",
+                "C0det:lib:b.py",
+                "C0det:runs.py"
+            ]
+        );
+        let words = |unit: &Value, key: &str| -> Vec<String> {
+            unit[key]
+                .as_array()
+                .unwrap_or(&Vec::new())
+                .iter()
+                .map(|w| w.as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(
+            words(&units[0], "argv"),
+            [
+                "products/wz-verify",
+                "--root",
+                ".",
+                "python_selftest_determinism",
+                "--table"
+            ]
+        );
+        // Red when a unit does not run its member alone by the pinned interpreter through the
+        // product, or is not kept.
+        assert_eq!(
+            words(&units[1], "argv"),
+            [
+                "products/wz-verify",
+                "--root",
+                ".",
+                "python_selftest_determinism",
+                "--member",
+                "scripts/a.py",
+                "--python",
+                "~/.local/python/3.99.1/bin/python3"
+            ]
+        );
+        assert_eq!(units[1]["cache"], json!(true));
+        assert_eq!(words(&units[1], "uses"), ["wz-verify"]);
+        assert_eq!(words(&units[1], "tools"), ["python3"]);
+        // Red when what a member reads, its own text or the table is not an input, or what it
+        // does not read is one.
+        let inputs = words(&units[1], "inputs");
+        for read in ["scripts/a.py", "docs/notes.md", TABLE] {
+            assert!(inputs.iter().any(|p| p == read), "{read} not in {inputs:?}");
+        }
+        assert!(!inputs.iter().any(|p| p == "docs/other.md"), "{inputs:?}");
+        assert!(!words(&units[2], "inputs")
+            .iter()
+            .any(|p| p == "docs/notes.md"));
+        // Red when a member whose reads cannot be listed is kept, or is not named for it.
+        assert_eq!(units[3]["cache"], json!(false));
+        assert!(units[3].get("inputs").is_none());
+        assert!(
+            report.stderr.contains("scripts/runs.py runs every time: "),
             "{}",
             report.stderr
         );
