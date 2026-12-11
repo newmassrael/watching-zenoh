@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The C header says function, not door, and the release-proof table claims the doors landed this week.
+'''
+changes = '''
+- fix(capi-core): Say function in the endpoint header, claim its row.
+- docs(release-proof): Claim the functions that landed without a row.
+'''
+verification = '''
+- release_proof_ledger_gate --check and capi_manual --check pass on the tip.
+'''
+carry = '''
+- None.
+'''
