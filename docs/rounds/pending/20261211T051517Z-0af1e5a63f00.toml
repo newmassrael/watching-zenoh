@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A gates binary no machine holds is made on the fleet, not on the desk that asks.
+'''
+changes = '''
+- feat(wz-verify): Make a missing gates binary through bx, not here.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
