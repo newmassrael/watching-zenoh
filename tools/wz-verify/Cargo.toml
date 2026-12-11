@@ -57,3 +57,16 @@ unicode_names2 = "4"
 yaml-rust2 = { version = "0.11", default-features = false }
 # hashlib.sha256, for the planner's digests and a file's SHA-256 (wz-corpus). Pinned exactly.
 sha2 = "=0.10.9"
+
+# A hold runs its gate in a test build over the whole repository, and what it waits for there is
+# the reading: the corpus, the planner's digest and what they are built on. Those are optimized in
+# a test build too, with its assertions; the gates themselves are not, so an edit of one builds as
+# fast as it did. Reading the keys of every Python selftest took 500 s unoptimized.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev.package.wz-corpus]
+opt-level = 2
+
+[profile.dev.package.wz-plan]
+opt-level = 2

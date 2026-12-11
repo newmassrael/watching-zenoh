@@ -29,6 +29,10 @@
 //! member known to differ; an untabled difference, a stale row, a row that does not read, a member
 //! not measured, a failing or stalled member and a population of none are findings.
 //!
+//! A member runs in the environment `GIVEN` names and nothing else of this process's, and the
+//! stall guard counts the run's own time (`wz_corpus::own_time`): neither what started the gate
+//! nor how busy the machine is says what a selftest is.
+//!
 //! # Differences from the script
 //!
 //! 1. A file is parsed by `wz_corpus::pyparse` (CPython 3.12's grammar) where the script uses
@@ -48,33 +52,42 @@
 //!    one after the other; the script runs one member at a time. The verdicts are printed in
 //!    path order either way, once every member has run; each member's verdict and seconds also
 //!    go to stderr the moment it ends, and the report names the slowest members.
-//! 7. A member's verdict is filed as a receipt, part `C0det:<member>` of the lane, in the receipt
-//!    store `scripts/verify-once.sh` keeps (`wz_plan::ledger`), under the digest of what its
-//!    selftest reads (`wz_plan::digest::Digester::program_digest`, the key a lane's program has)
-//!    and of this file, which judges the two runs. A member whose every measured verdict at its
+//! 7. A member's verdict is filed soon after it ends as a receipt (`wz_plan::ledger`), part
+//!    `C0det:<member>` of the lane, under the digest of what its selftest reads
+//!    (`wz_plan::digest::Digester::given_program_digest`, with the environment it is given) and
+//!    of this file, which judges the two runs. A member whose every measured verdict at its
 //!    digest is SAME does not run again and is printed with the commit it was judged on; the script
-//!    runs every member. A member the planner gives no key (it reads the environment, builds,
-//!    or does what the planner cannot read) runs every time, and its line says why. A tabled member
+//!    runs every member. So a change runs the members that read it, and a run cut short is taken
+//!    up where it was cut. A member the planner gives no key (it runs a lane or does what the
+//!    planner cannot read) runs every time, and its line says why. A tabled member
 //!    always runs, since its row is what is judged. A checkout that is not its commit inherits and
 //!    files nothing, as `scripts/verify-once.sh` does, and says so.
+//!
+//!    The receipts are the machine's and not the clone's (`machine_store`): a build machine makes
+//!    a clone for each run and none of them would find a receipt of another, where the verdict is of
+//!    the content on that machine's interpreter. A receipt older than `KEPT` is removed.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::OsString;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::{mpsc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use regex::Regex;
 use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::ast::{Tree, C, K};
+use wz_corpus::hold;
+use wz_corpus::own_time::{pace, OwnTime};
 use wz_corpus::py::J;
 use wz_corpus::trace::{Outside, CLOCK};
 use wz_corpus::Corpus;
 use wz_corpus::{py, pyparse};
 use wz_plan::digest::{canon, gate_port, sha, Digester, EnvReader};
 use wz_plan::ledger;
+use wz_plan::runci_plan::Env;
 
 use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 
@@ -87,18 +100,122 @@ pub const READS: Reads = Reads {
         "python3, the selftests it runs and the kill that ends a stalled one",
         "the clock",
         "the location of the tree",
-        "the clone's receipt store and the commit and status of the checkout",
-        "the machine and the variables a program's key names",
+        "the machine's receipt store and the commit and status of the checkout",
+        "the machine and the variables a member's run is given",
     ],
 };
 
 /// The receipt store a member's verdict is filed in, and the checkout state that decides whether
 /// one is: read and written through `wz_plan::ledger`.
-const RECEIPTS: &str = "the clone's receipt store and the commit and status of the checkout";
+const RECEIPTS: &str = "the machine's receipt store and the commit and status of the checkout";
 
-/// What a member's key reads beside the tree of the commit (`Digester::program_digest`): rustc,
-/// cargo, cc, python3, `/etc/machine-id` and the `WZ_`, `CARGO` and `RUST` variables.
-const KEYED_BY: &str = "the machine and the variables a program's key names";
+/// What a member's key reads beside the tree of the commit
+/// (`Digester::given_program_digest`): rustc, cargo, cc, python3, `/etc/machine-id` and the
+/// variables `GIVEN` names.
+const KEYED_BY: &str = "the machine and the variables a member's run is given";
+
+/// The variables of this process's environment a member's run is given: where its user and its
+/// tools are, the words of the language, and (`GIVEN_PREFIXES`) what this tree's own variables say
+/// and what of the machine the run may take. Any other is the caller's own business (a hook's
+/// `GIT_DIR`, what `cargo test` or a hosted job adds), and a selftest that followed it would be
+/// another selftest under another caller.
+const GIVEN: &[&str] = &[
+    "CARGO_HOME",
+    "CARGO_NET_OFFLINE",
+    "HOME",
+    "JAVA_HOME",
+    "LANG",
+    "LANGUAGE",
+    "LOGNAME",
+    "PATH",
+    "PYTHONDONTWRITEBYTECODE",
+    "PYTHONPYCACHEPREFIX",
+    "RUSTUP_HOME",
+    "RUSTUP_TOOLCHAIN",
+    "SHELL",
+    "TZ",
+    "USER",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+];
+const GIVEN_PREFIXES: &[&str] = &["BX_GRANT_", "GIT_CONFIG_", "LC_", "WZ_"];
+
+/// Of the variables given, those no key holds: how much of the machine a run may take, where the
+/// interpreter puts its bytecode, and the places its tools are looked for, which are keyed by what
+/// they answer (`Digester::machine_reader`) as they are for every program.
+const GIVEN_UNKEYED: &[&str] = &[
+    "PATH",
+    "PYTHONDONTWRITEBYTECODE",
+    "PYTHONPYCACHEPREFIX",
+    "WZ_JOBS",
+];
+const GIVEN_UNKEYED_PREFIXES: &[&str] = &["BX_GRANT_", "WZ_TOOL_MEMORY_"];
+
+/// Whether `names` or `prefixes` holds `name`.
+fn named(name: &str, names: &[&str], prefixes: &[&str]) -> bool {
+    names.contains(&name) || prefixes.iter().any(|prefix| name.starts_with(prefix))
+}
+
+/// What a member's run is given of the environment `vars` (`GIVEN`), by name.
+fn given(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = vars
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .filter(|(name, _)| named(name, GIVEN, GIVEN_PREFIXES))
+        .collect();
+    out.sort();
+    out
+}
+
+/// What of a given environment a member's key holds.
+fn keyed_of(given: &[(String, String)]) -> Env {
+    given
+        .iter()
+        .filter(|(name, _)| !named(name, GIVEN_UNKEYED, GIVEN_UNKEYED_PREFIXES))
+        .cloned()
+        .collect()
+}
+
+/// Where the machine keeps the receipts: below `$XDG_CACHE_HOME`, else `~/.cache`, of the variables
+/// a run is given. bx keeps the place across its runs (`[view].shared` of bx.toml).
+fn machine_store(given: &[(String, String)]) -> Result<PathBuf, String> {
+    let value = |name: &str| {
+        given
+            .iter()
+            .find(|(n, value)| n == name && !value.is_empty())
+            .map(|(_, value)| PathBuf::from(value))
+    };
+    value("XDG_CACHE_HOME")
+        .or_else(|| value("HOME").map(|home| home.join(".cache")))
+        .map(|cache| cache.join("watching-zenoh/selftest-twice"))
+        .ok_or_else(|| "neither XDG_CACHE_HOME nor HOME says where the machine keeps one".into())
+}
+
+/// How long a receipt is kept: the content it judged is long gone from main by then.
+const KEPT: Duration = Duration::from_secs(60 * 24 * 60 * 60);
+
+/// Remove from the receipt store `place` each digest whose receipts were written `KEPT` or longer
+/// before `now`. What cannot be read or removed stays: a receipt too many spares a run.
+fn sweep(receipts: Outside<'_>, place: &Path, now: SystemTime) {
+    let below = |dir: &Path| -> Vec<PathBuf> {
+        receipts
+            .read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .collect()
+    };
+    for digest in below(&place.join(LANE)).iter().flat_map(|dir| below(dir)) {
+        let old = receipts
+            .metadata(&digest)
+            .and_then(|found| found.modified())
+            .is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age >= KEPT));
+        if old {
+            let _ = std::fs::remove_dir_all(&digest);
+        }
+    }
+}
 
 const SCOPE: &str = "scripts";
 const SELFTEST: &str = "--selftest";
@@ -701,7 +818,7 @@ const TABLE: &str = "docs/deterministic-tests/python-nondeterministic.tsv";
 const HEADER: [&str; 2] = ["path", "reason"];
 /// The two runs: a hash seed and a name for the run's temporary directory each.
 const RUNS: [(&str, &str); 2] = [("0", "a"), ("1", "b")];
-/// The stall guard of one run, in seconds. A guard only: no verdict is judged by it.
+/// The stall guard of one run, in seconds of its own time. A guard only: no verdict is judged by it.
 const STALL_S: f64 = 300.0;
 const TMP_TOKEN: &str = "$TMPDIR";
 /// What the runs read beyond the tree: the interpreter, the selftests it runs, and the `kill`
@@ -785,34 +902,41 @@ fn drain<R: std::io::Read + Send + 'static>(pipe: Option<R>) -> mpsc::Receiver<V
     rx
 }
 
-/// Both texts of a run, when both pipes reach their end before `until`.
+/// Both texts of a run, when both pipes reach their end before `past`, asked every `pace`.
 fn both(
     out: &mpsc::Receiver<Vec<u8>>,
     err: &mpsc::Receiver<Vec<u8>>,
-    until: Instant,
+    pace: Duration,
+    past: &mut dyn FnMut() -> bool,
 ) -> Option<(Vec<u8>, Vec<u8>)> {
-    let o = out
-        .recv_timeout(until.saturating_duration_since(Instant::now()))
-        .ok()?;
-    let e = err
-        .recv_timeout(until.saturating_duration_since(Instant::now()))
-        .ok()?;
-    Some((o, e))
+    let mut text = |pipe: &mpsc::Receiver<Vec<u8>>| loop {
+        match pipe.recv_timeout(pace) {
+            Ok(text) => return Some(text),
+            Err(mpsc::RecvTimeoutError::Timeout) if !past() => {}
+            Err(_) => return None,
+        }
+    };
+    Some((text(out)?, text(err)?))
 }
 
-/// `python3 <path> --selftest` in `cwd`, in a process group of its own so that the stall guard
-/// ends what it started too. The guard covers the run's exit and the end of both its pipes, as
-/// `communicate(timeout=...)` does.
+/// `python3 <path> --selftest` in `cwd`, in the environment `given` with `env` added, in a process
+/// group of its own so that the stall guard ends what it started too. The guard covers the run's
+/// exit and the end of both its pipes, as `communicate(timeout=...)` does.
 fn host_run(
     runner: Outside<'_>,
     cwd: &Path,
+    given: &[(String, String)],
     path: &str,
     env: &[(&str, String)],
     guard: f64,
 ) -> Result<Run, String> {
     let start = Instant::now();
-    let deadline = start + Duration::from_secs_f64(guard);
+    let guard = Duration::from_secs_f64(guard);
+    let pace = pace(guard);
     let mut command = runner.command("python3");
+    command
+        .env_clear()
+        .envs(given.iter().map(|(name, value)| (name, value)));
     command
         .arg(path)
         .arg(SELFTEST)
@@ -829,6 +953,8 @@ fn host_run(
         .map_err(|e| format!("python3 cannot be started: {e}"))?;
     let out = drain(child.stdout.take());
     let err = drain(child.stderr.take());
+    let mut own = OwnTime::of(child.id(), Some(child.id()));
+    let mut read = Instant::now();
     let exited = loop {
         match child.try_wait() {
             Ok(Some(status)) => {
@@ -838,14 +964,15 @@ fn host_run(
                         .unwrap_or_else(|| -status.signal().unwrap_or(0)),
                 )
             }
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-            Ok(None) => break None,
+            Ok(None) if read.elapsed() < pace => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) if own.spent() > guard => break None,
+            Ok(None) => read = Instant::now(),
             Err(e) => return Err(format!("{path}: its run cannot be waited for: {e}")),
         }
     };
     // The pipes are waited for only once the run exited: a stalled run is killed at once.
     let finished = match exited {
-        Some(rc) => both(&out, &err, deadline).map(|texts| (rc, texts)),
+        Some(rc) => both(&out, &err, pace, &mut || own.spent() > guard).map(|texts| (rc, texts)),
         None => None,
     };
     let (rc, (stdout, stderr)) = match finished {
@@ -866,9 +993,10 @@ fn host_run(
             }
             let _ = child.wait();
             // A process that left the group still holds the pipes: give their text up.
+            let killed = Instant::now();
             (
                 None,
-                both(&out, &err, Instant::now() + DRAIN).unwrap_or_default(),
+                both(&out, &err, pace, &mut || killed.elapsed() > DRAIN).unwrap_or_default(),
             )
         }
     };
@@ -1253,12 +1381,18 @@ fn judge(
     Ok((results, found))
 }
 
-/// The runner of the host: `python3` in `cwd`, read as [`RUNNER`].
+/// What a run of this process gives its members of its environment, read as [`KEYED_BY`].
+fn host_given(cx: &Context) -> Vec<(String, String)> {
+    given(cx.tracer().outside(KEYED_BY).vars_os())
+}
+
+/// The runner of the host: `python3` in `cwd` and the environment `given`, read as [`RUNNER`].
 fn host_runner<'a>(
     cx: &'a Context,
     cwd: &'a Path,
+    given: &'a [(String, String)],
 ) -> impl Fn(&str, &[(&str, String)], f64) -> Result<Run, String> + Sync + 'a {
-    move |path, env, guard| host_run(cx.tracer().outside(RUNNER), cwd, path, env, guard)
+    move |path, env, guard| host_run(cx.tracer().outside(RUNNER), cwd, given, path, env, guard)
 }
 
 /// `os.path.realpath` of a run's temporary directory, read as [`RUNNER`]; a path that cannot
@@ -1302,10 +1436,21 @@ fn check(cx: &Context, guard: f64) -> Report {
     // The receipts only spare runs: a store that cannot be read or written runs every member,
     // and says why.
     let started = ledger::now();
+    let reading = Instant::now();
+    let given = host_given(cx);
     cx.tracer().outside(RECEIPTS).note();
     // This file judges every member's two runs: its source is in every key.
-    let mut store = match Store::open(cx.root(), &gate_port(GATE.name()), None) {
-        Ok(store) => Some(store),
+    let opened = machine_store(&given)
+        .and_then(|place| Store::open(cx.root(), &gate_port(GATE.name()), None, place, &given));
+    let mut store = match opened {
+        Ok(store) => {
+            sweep(
+                cx.tracer().outside(RECEIPTS),
+                &store.place,
+                cx.tracer().now(),
+            );
+            Some(store)
+        }
         Err(why) => {
             report.out(format!(
                 "python-selftest-determinism: no receipt is read or filed, every member runs: \
@@ -1315,36 +1460,41 @@ fn check(cx: &Context, guard: f64) -> Report {
         }
     };
     let keys = match store.as_mut() {
-        Some(store) => {
-            cx.tracer().outside(KEYED_BY).note();
-            match keys_of(store, &paths, &tabled) {
-                Ok(keys) => keys,
-                Err(why) => {
-                    report.out(format!(
-                        "python-selftest-determinism: the receipts cannot be read, every member \
-                         runs: {why}"
-                    ));
-                    Keys::default()
-                }
+        Some(store) => match keys_of(store, &paths, &tabled) {
+            Ok(keys) => keys,
+            Err(why) => {
+                report.out(format!(
+                    "python-selftest-determinism: the receipts cannot be read, every member \
+                     runs: {why}"
+                ));
+                Keys::default()
             }
-        }
+        },
         None => Keys::default(),
     };
+    let filing = store.as_ref().map(|store| store.filing(&keys, &started));
     // Said before the runs, as each run's line is as it ends, so a run cut short still says what
     // it spared and why the rest run.
     for (path, key) in &keys.key {
         if let Key::Unkeyed(why) = key {
-            eprintln!("python-selftest-determinism: no key, runs every time: {path}: {why}");
+            hold::note(&format!(
+                "python-selftest-determinism: no key, runs every time: {path}: {why}"
+            ));
         }
     }
-    eprintln!(
-        "python-selftest-determinism: {} member(s), {} judged by a receipt at their digest",
+    hold::note(&format!(
+        "python-selftest-determinism: {} member(s), {} judged by a receipt at their digest, which \
+         took {:.1}s to read ({})",
         paths.len(),
-        keys.inherited.len()
-    );
+        keys.inherited.len(),
+        reading.elapsed().as_secs_f64(),
+        store
+            .as_ref()
+            .map_or_else(String::new, |store| store.digester.spent.line())
+    ));
     // The seconds each run took are printed.
     cx.tracer().outside(CLOCK).note();
-    let runner = host_runner(cx, cx.root());
+    let runner = host_runner(cx, cx.root(), &given);
     let resolve = host_resolve(cx);
     let mut progress = |result: &Judged, tabled: bool| {
         let (verdict, seconds) = match &result.receipt {
@@ -1374,15 +1524,20 @@ fn check(cx: &Context, guard: f64) -> Report {
             result.path
         ));
     };
-    // Each member's line is written the moment it ends, so a run cut short still says where
-    // its time went; the report below keeps them in path order.
+    // Each member's line is written the moment it ends, and its receipt soon after, so a run cut
+    // short still says where its time went and the next one takes it up; the report below keeps the
+    // lines in path order.
     let ended = |result: &Judged| {
-        eprintln!(
+        hold::note(&format!(
             "python-selftest-determinism: {:<16} {:7.1}s  {}",
             result.verdict.name(),
             result.seconds,
             result.path
-        );
+        ));
+        hold::got_further();
+        if let Some(filing) = &filing {
+            filing.ended(result);
+        }
     };
     let (results, found) = match judge(
         &paths,
@@ -1399,13 +1554,15 @@ fn check(cx: &Context, guard: f64) -> Report {
         Ok(judged) => judged,
         Err(e) => return fail(&e),
     };
-    if let Some(store) = &store {
-        report.out(match file_receipts(store, &keys, &results, &started) {
-            Ok(filed) => format!(
-                "python-selftest-determinism: filed {filed} receipt(s) as parts of lane {LANE}"
-            ),
-            Err(why) => format!("python-selftest-determinism: no receipt is filed: {why}"),
-        });
+    if let Some((filed, refused)) = filing.map(Filing::done) {
+        report.out(format!(
+            "python-selftest-determinism: filed {filed} receipt(s) as parts of lane {LANE}"
+        ));
+        if let Some(why) = refused {
+            report.out(format!(
+                "python-selftest-determinism: not every member that ran has its receipt: {why}"
+            ));
+        }
     }
     let n = |verdict: Verdict| results.iter().filter(|r| r.verdict == verdict).count();
     let different_tabled = results
@@ -1472,9 +1629,12 @@ struct Keys {
     inherited: BTreeMap<String, String>,
 }
 
-/// The receipt store of the clone at `root`, read at the commit the checkout is.
+/// The receipt store `place`, read at the commit the checkout at `root` is, for runs in the
+/// environment whose keyed variables are `given`.
 struct Store<'r> {
     root: PathBuf,
+    place: PathBuf,
+    given: Env,
     head: String,
     judge: String,
     digester: Digester,
@@ -1485,7 +1645,13 @@ impl<'r> Store<'r> {
     /// The store, keyed at HEAD, with `judge` the path of the code that judges two runs. Err says
     /// why there is none: a receipt binds to committed bytes, so a checkout that is not its
     /// commit neither inherits nor files one.
-    fn open(root: &Path, judge: &str, reader: Option<EnvReader<'r>>) -> Result<Self, String> {
+    fn open(
+        root: &Path,
+        judge: &str,
+        reader: Option<EnvReader<'r>>,
+        place: PathBuf,
+        given: &[(String, String)],
+    ) -> Result<Self, String> {
         let head = ledger::resolve(root, "HEAD").map_err(|e| format!("no commit: {e}"))?;
         if !ledger::tree_is_clean(root).map_err(|e| e.to_string())? {
             return Err("the checkout is not its commit (a dirty or untracked file)".into());
@@ -1500,6 +1666,8 @@ impl<'r> Store<'r> {
             .ok_or_else(|| format!("{judge}, which judges the runs, is not in the tree"))?;
         Ok(Store {
             root: root.to_path_buf(),
+            place,
+            given: keyed_of(given),
             head,
             judge,
             digester,
@@ -1507,17 +1675,22 @@ impl<'r> Store<'r> {
         })
     }
 
-    /// The key of `member`: its run's key as a lane's program has one, with the judge's.
+    /// The key of `member`: its run's key in the environment given, with the judge's.
     fn key(&mut self, member: &str) -> Key {
         let argv = argv_of(member);
         let env: Vec<String> = RUNS
             .iter()
             .map(|(seed, _)| format!("PYTHONHASHSEED={seed}"))
             .collect();
-        match self
-            .digester
-            .program_digest(&self.head, member, &argv, "", &env, self.reader)
-        {
+        match self.digester.given_program_digest(
+            &self.head,
+            member,
+            &argv,
+            "",
+            &env,
+            &self.given,
+            self.reader,
+        ) {
             Ok(Some(program)) => Key::Keyed(sha(canon(&J::Dict(vec![
                 ("program".into(), J::s(program)),
                 ("judge".into(), J::s(self.judge.clone())),
@@ -1537,8 +1710,8 @@ impl<'r> Store<'r> {
     /// The commit a pass at `digest` was judged on, when every measured verdict there is a pass:
     /// a key that was once judged otherwise is never inherited.
     fn inherited(&self, member: &str, digest: &str) -> Result<Option<String>, String> {
-        let recs =
-            ledger::receipts(&self.root, &lane_id(member), digest).map_err(|e| e.to_string())?;
+        let recs = ledger::receipts_in(&self.place, &lane_id(member), digest)
+            .map_err(|e| e.to_string())?;
         if ledger::standing(&ledger::verdicts_of(&recs)) != Some("pass") {
             return Ok(None);
         }
@@ -1549,10 +1722,133 @@ impl<'r> Store<'r> {
             .map(|rec| py::py_str(rec.get("commit"))))
     }
 
+    /// What files the receipts of a run that began at `started` under `keys`.
+    fn filing<'f>(&'f self, keys: &'f Keys, started: &'f str) -> Filing<'f> {
+        Filing {
+            root: &self.root,
+            place: &self.place,
+            head: &self.head,
+            keys,
+            started,
+            held: Mutex::new((Instant::now(), Vec::new())),
+            filed: AtomicUsize::new(0),
+            refused: Mutex::new(None),
+        }
+    }
+}
+
+/// How long the receipts of members that ended are held before they are filed: one look at the
+/// checkout, which takes as long as a short member's runs, is enough for all of them.
+const HELD: Duration = Duration::from_secs(20);
+
+/// What files a run's receipts as its members end ([`Store::filing`]).
+struct Filing<'f> {
+    root: &'f Path,
+    place: &'f Path,
+    head: &'f str,
+    keys: &'f Keys,
+    started: &'f str,
+    /// When the receipts were last filed, and those made since.
+    held: Mutex<(Instant, Vec<J>)>,
+    filed: AtomicUsize,
+    /// Why receipts were not filed, the first time it happened.
+    refused: Mutex<Option<String>>,
+}
+
+/// What a lock holds, whatever became of the worker that held it last.
+fn locked<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    lock.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl Filing<'_> {
     /// Whether the checkout is still the commit the keys were read at.
     fn unmoved(&self) -> Result<bool, String> {
-        let head = ledger::resolve(&self.root, "HEAD").map_err(|e| e.to_string())?;
-        Ok(head == self.head && ledger::tree_is_clean(&self.root).map_err(|e| e.to_string())?)
+        let head = ledger::resolve(self.root, "HEAD").map_err(|e| e.to_string())?;
+        Ok(head == self.head && ledger::tree_is_clean(self.root).map_err(|e| e.to_string())?)
+    }
+
+    /// A receipt for a member that ran: SAME a pass, NONDETERMINISTIC a fail, FAILING, STALLED and
+    /// NOT-MEASURED unmeasured, since none is a verdict on determinism. None for a member with no
+    /// key.
+    fn receipt(&self, result: &Judged) -> Option<J> {
+        let Some(Key::Keyed(digest)) = self.keys.key.get(&result.path) else {
+            return None;
+        };
+        let (verdict, why) = match result.verdict {
+            Verdict::Same => ("pass", J::Null),
+            Verdict::Nondeterministic => ("fail", J::Null),
+            Verdict::NotMeasured | Verdict::Failing | Verdict::Stalled => {
+                ("unmeasured", J::s(result.detail.clone()))
+            }
+        };
+        Some(J::Dict(vec![
+            ("schema".into(), J::Int(ledger::SCHEMA)),
+            ("lane".into(), J::s(LANE)),
+            ("lane_id".into(), J::s(lane_id(&result.path))),
+            ("part_or_leg".into(), J::s(result.path.clone())),
+            ("digest".into(), J::s(digest.clone())),
+            ("argv".into(), J::strs(argv_of(&result.path))),
+            ("verdict".into(), J::s(verdict)),
+            ("judged".into(), J::s(result.verdict.name())),
+            ("detail".into(), J::s(result.detail.clone())),
+            ("unmeasured_why".into(), why),
+            (
+                "executor".into(),
+                J::Dict(vec![("kind".into(), J::s("gate"))]),
+            ),
+            ("started".into(), J::s(self.started)),
+            ("ended".into(), J::s(ledger::now())),
+            ("commit".into(), J::s(self.head)),
+            ("recorded_ns".into(), J::Int(ledger::recorded_ns() as i64)),
+        ]))
+    }
+
+    /// A member ended: its receipt is filed, with the others held, once `HELD` has passed since
+    /// any was.
+    fn ended(&self, result: &Judged) {
+        let Some(receipt) = self.receipt(result) else {
+            return;
+        };
+        let due = {
+            let mut held = locked(&self.held);
+            held.1.push(receipt);
+            held.0.elapsed() >= HELD
+        };
+        if due {
+            self.file();
+        }
+    }
+
+    /// File the receipts held, when the checkout is what it was: none is, when it moved.
+    fn file(&self) {
+        let receipts = {
+            let mut held = locked(&self.held);
+            held.0 = Instant::now();
+            std::mem::take(&mut held.1)
+        };
+        if receipts.is_empty() {
+            return;
+        }
+        let filed = self.unmoved().and_then(|unmoved| {
+            if !unmoved {
+                return Err("the checkout moved while the members ran".into());
+            }
+            for receipt in &receipts {
+                ledger::write_receipt_in(self.place, receipt).map_err(|e| e.to_string())?;
+                self.filed.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(())
+        });
+        if let Err(why) = filed {
+            locked(&self.refused).get_or_insert(why);
+        }
+    }
+
+    /// File what is still held: how many receipts were filed, and why any was not.
+    fn done(self) -> (usize, Option<String>) {
+        self.file();
+        (self.filed.into_inner(), locked(&self.refused).take())
     }
 }
 
@@ -1581,63 +1877,9 @@ fn keys_of(
             keys.inherited.insert(path.clone(), commit);
         }
         keys.key.insert(path.clone(), key);
+        hold::got_further();
     }
     Ok(keys)
-}
-
-/// A receipt for each keyed member that ran here: SAME a pass, NONDETERMINISTIC a fail, FAILING
-/// and STALLED unmeasured, since neither is a verdict on determinism. None when the checkout
-/// moved while the members ran. The count filed.
-fn file_receipts(
-    store: &Store<'_>,
-    keys: &Keys,
-    results: &[Judged],
-    started: &str,
-) -> Result<usize, String> {
-    if !store.unmoved()? {
-        return Err("the checkout moved while the members ran".into());
-    }
-    let clone = ledger::clone_id(&store.root).map_err(|e| e.to_string())?;
-    let ended = ledger::now();
-    let mut filed = 0;
-    for result in results.iter().filter(|r| r.receipt.is_none()) {
-        let Some(Key::Keyed(digest)) = keys.key.get(&result.path) else {
-            continue;
-        };
-        let (verdict, why) = match result.verdict {
-            Verdict::Same => ("pass", J::Null),
-            Verdict::Nondeterministic => ("fail", J::Null),
-            Verdict::NotMeasured | Verdict::Failing | Verdict::Stalled => {
-                ("unmeasured", J::s(result.detail.clone()))
-            }
-        };
-        let receipt = J::Dict(vec![
-            ("schema".into(), J::Int(ledger::SCHEMA)),
-            ("lane".into(), J::s(LANE)),
-            ("lane_id".into(), J::s(lane_id(&result.path))),
-            ("part_or_leg".into(), J::s(result.path.clone())),
-            ("digest".into(), J::s(digest.clone())),
-            ("argv".into(), J::strs(argv_of(&result.path))),
-            ("verdict".into(), J::s(verdict)),
-            ("judged".into(), J::s(result.verdict.name())),
-            ("detail".into(), J::s(result.detail.clone())),
-            ("unmeasured_why".into(), why),
-            (
-                "executor".into(),
-                J::Dict(vec![
-                    ("kind".into(), J::s("gate")),
-                    ("clone".into(), J::s(clone.clone())),
-                ]),
-            ),
-            ("started".into(), J::s(started)),
-            ("ended".into(), J::s(ended.clone())),
-            ("commit".into(), J::s(store.head.clone())),
-            ("recorded_ns".into(), J::Int(ledger::recorded_ns() as i64)),
-        ]);
-        ledger::write_receipt(&store.root, &receipt).map_err(|e| e.to_string())?;
-        filed += 1;
-    }
-    Ok(filed)
 }
 
 /// How many of the slowest members the summary names.
@@ -1777,6 +2019,7 @@ fn selftest(cx: &Context) -> Report {
         "# fixtures\n{header}\ntabled_differs.py\thash order of a set\n\
          tabled_steady.py\tno longer differs\n"
     );
+    let given = host_given(cx);
     let judged = wz_corpus::scratch::TempDir::new("wz-selftest-twice-fixtures-")
         .map_err(|e| e.to_string())
         .and_then(|tmp| {
@@ -1797,7 +2040,7 @@ fn selftest(cx: &Context) -> Report {
             judge(
                 &paths,
                 &BTreeMap::new(),
-                &host_runner(cx, &tmp.path),
+                &host_runner(cx, &tmp.path, &given),
                 &table,
                 1.0,
                 Told {
@@ -2082,6 +2325,7 @@ mod tests {
     use std::sync::atomic::AtomicBool;
     use std::sync::Mutex;
     use wz_corpus::scratch::Fixture;
+    use wz_corpus::trace::Tracer;
     use wz_plan::digest::Machine;
 
     #[test]
@@ -2322,12 +2566,14 @@ mod tests {
     const STEADY: &str = "import sys\n\nif \"--selftest\" in sys.argv:\n    print(\"one\")\n";
     const JUDGE: &str = "judge.rs";
 
-    /// The tree a commit needs for the planner to read it, the judge, and four members: two
-    /// steady, one that reads the environment, one with a row.
+    /// The tree a commit needs for the planner to read it, the judge, and five members: two
+    /// steady, one that reads the environment, one that runs a lane, one with a row.
     fn receipt_clone() -> Fixture {
         let fx = Fixture::new();
         let reads_home = "import os\nimport sys\n\nif \"--selftest\" in sys.argv:\n    \
                           print(os.environ.get(\"HOME\", \"\"))\n";
+        let runs_a_lane = "import subprocess\nimport sys\n\nif \"--selftest\" in sys.argv:\n    \
+                           subprocess.run([\"bash\", \"scripts/run-ci.sh\", \"--layer\", \"A\"])\n";
         fx.commit(
             &[
                 ("scripts/run-ci.sh", Some("#!/usr/bin/env bash\n")),
@@ -2336,6 +2582,7 @@ mod tests {
                 ("scripts/a.py", Some(STEADY)),
                 ("scripts/b.py", Some(STEADY)),
                 ("scripts/env.py", Some(reads_home)),
+                ("scripts/runs.py", Some(runs_a_lane)),
                 ("scripts/tabled.py", Some(STEADY)),
             ],
             &[],
@@ -2353,7 +2600,7 @@ mod tests {
                 .collect()
         };
         let reader: EnvReader = &machine;
-        let paths: Vec<String> = ["a", "b", "env", "tabled"]
+        let paths: Vec<String> = ["a", "b", "env", "runs", "tabled"]
             .iter()
             .map(|name| format!("scripts/{name}.py"))
             .collect();
@@ -2362,6 +2609,9 @@ mod tests {
             HEADER.join("\t")
         );
         let tabled: BTreeSet<String> = ["scripts/tabled.py".to_string()].into();
+        let place = wz_corpus::scratch::TempDir::new("psd-receipts-").unwrap();
+        let at_home = |home: &str| vec![("HOME".to_string(), home.to_string())];
+        let home = Mutex::new(at_home("/home/a"));
         let ran = Mutex::new(BTreeSet::new());
         let differ = AtomicBool::new(false);
         let runner = |path: &str, env: &[(&str, String)], _: f64| {
@@ -2381,8 +2631,11 @@ mod tests {
         // One run of the gate over the clone's HEAD: the members that ran, the keys and the
         // receipts filed.
         let round = || {
-            let mut store = Store::open(fx.root(), JUDGE, Some(reader)).expect("a store");
+            let home = home.lock().unwrap().clone();
+            let mut store = Store::open(fx.root(), JUDGE, Some(reader), place.path.clone(), &home)
+                .expect("a store");
             let keys = keys_of(&mut store, &paths, &tabled).expect("the keys");
+            let filing = store.filing(&keys, "now");
             ran.lock().unwrap().clear();
             let (results, _) = judge(
                 &paths,
@@ -2391,13 +2644,14 @@ mod tests {
                 &table,
                 STALL_S,
                 Told {
-                    ended: &|_| {},
+                    ended: &|result: &Judged| filing.ended(result),
                     ordered: &mut |_, _| {},
                 },
                 &itself,
             )
             .expect("a judgement");
-            let filed = file_receipts(&store, &keys, &results, "now").expect("the receipts");
+            let (filed, refused) = filing.done();
+            assert_eq!(refused, None);
             let ran: Vec<String> = ran.lock().unwrap().iter().cloned().collect();
             (ran, keys, filed, results)
         };
@@ -2411,18 +2665,20 @@ mod tests {
                 .collect()
         };
 
-        let (ran, keys, filed, _) = round();
-        assert_eq!(names(&ran), ["a", "b", "env", "tabled"]);
-        // Red when a member that reads the environment is keyed, or says nothing of why not.
-        match keys.key.get("scripts/env.py") {
-            Some(Key::Unkeyed(why)) => assert!(why.contains("HOME"), "{why}"),
-            other => panic!("the member that reads HOME is keyed: {other:?}"),
-        }
-        assert_eq!(filed, 3, "a receipt for each keyed member that ran");
+        let (ran, _, filed, _) = round();
+        assert_eq!(names(&ran), ["a", "b", "env", "runs", "tabled"]);
+        // Red when a member that reads the environment it is given has no key.
+        assert_eq!(filed, 4, "a receipt for each keyed member that ran");
 
         let (ran, keys, filed, results) = round();
-        // Red when a member a pass at its digest judges runs again, or a tabled one does not.
-        assert_eq!(names(&ran), ["env", "tabled"]);
+        // Red when a member a pass at its digest judges runs again, or a tabled one does not, or one
+        // with no key.
+        assert_eq!(names(&ran), ["runs", "tabled"]);
+        // Red when a member with no key says nothing of why.
+        match keys.key.get("scripts/runs.py") {
+            Some(Key::Unkeyed(why)) => assert!(why.contains("lane"), "{why}"),
+            other => panic!("the member that runs a lane is keyed: {other:?}"),
+        }
         let head = ledger::resolve(fx.root(), "HEAD").unwrap();
         assert_eq!(keys.inherited.get("scripts/a.py"), Some(&head));
         let spared = results.iter().find(|r| r.path == "scripts/b.py").unwrap();
@@ -2435,23 +2691,132 @@ mod tests {
         // Red when a member whose own text moved is spared, or one whose text did not runs.
         let moved = STEADY.replace("one", "two");
         fx.commit(&[("scripts/b.py", Some(moved.as_str()))], &[]);
-        assert_eq!(names(&round().0), ["b", "env", "tabled"]);
+        assert_eq!(names(&round().0), ["b", "runs", "tabled"]);
+
+        // Red when a variable a member is given is in no key: it would be judged by a run in
+        // another environment.
+        *home.lock().unwrap() = at_home("/home/b");
+        assert_eq!(names(&round().0), ["a", "b", "env", "runs", "tabled"]);
+        assert_eq!(names(&round().0), ["runs", "tabled"]);
 
         // Red when the code that judges the runs is not in every key.
         fx.commit(&[(JUDGE, Some("// judges two runs again\n"))], &[]);
-        assert_eq!(names(&round().0), ["a", "b", "env", "tabled"]);
+        assert_eq!(names(&round().0), ["a", "b", "env", "runs", "tabled"]);
 
         // Red when a key that was judged NONDETERMINISTIC is inherited after a later pass.
         differ.store(true, Ordering::Relaxed);
         fx.commit(&[(JUDGE, Some("// judges two runs a third way\n"))], &[]);
         let (_, _, filed, results) = round();
-        assert_eq!(filed, 3);
+        assert_eq!(filed, 4);
         assert!(results
             .iter()
             .all(|r| r.verdict == Verdict::Nondeterministic));
         differ.store(false, Ordering::Relaxed);
-        assert_eq!(names(&round().0), ["a", "b", "env", "tabled"]);
-        assert_eq!(names(&round().0), ["a", "b", "env", "tabled"]);
+        assert_eq!(names(&round().0), ["a", "b", "env", "runs", "tabled"]);
+        assert_eq!(names(&round().0), ["a", "b", "env", "runs", "tabled"]);
+    }
+
+    #[test]
+    fn python_selftest_determinism_gives_a_run_the_variables_it_names_and_keys_by_them() {
+        let vars = [
+            ("WZ_JOBS", "4"),
+            ("PATH", "/bin"),
+            ("HOME", "/home/a"),
+            ("GIT_DIR", "/elsewhere"),
+            ("CARGO_MANIFEST_DIR", "/slot/3"),
+            ("BX_GRANT_MEM_MB", "900"),
+            ("WZ_X", "1"),
+            ("LC_ALL", "C"),
+        ];
+        let given = given(
+            vars.iter()
+                .map(|(n, v)| (OsString::from(n), OsString::from(v))),
+        );
+        let names: Vec<&str> = given.iter().map(|(name, _)| name.as_str()).collect();
+        // Red when a variable of the caller's own reaches a member, or one a member needs does not.
+        assert_eq!(
+            names,
+            [
+                "BX_GRANT_MEM_MB",
+                "HOME",
+                "LC_ALL",
+                "PATH",
+                "WZ_JOBS",
+                "WZ_X"
+            ]
+        );
+        // Red when what of the machine a run may take is in its key: each grant would be a run.
+        let keyed = keyed_of(&given);
+        assert_eq!(
+            keyed.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["HOME", "LC_ALL", "WZ_X"]
+        );
+    }
+
+    #[test]
+    fn python_selftest_determinism_runs_a_member_in_the_environment_it_is_given_alone() {
+        let cx = Context::new(PathBuf::from("/nonexistent"));
+        let tmp = wz_corpus::scratch::TempDir::new("psd-given-").unwrap();
+        std::fs::write(
+            tmp.path.join("x.py"),
+            "import os\nprint(sorted(n for n in os.environ if n in ('PSD', 'TMPDIR', 'CARGO_MANIFEST_DIR')))\n",
+        )
+        .unwrap();
+        let mut given = host_given(&cx);
+        given.push(("PSD".into(), "1".into()));
+        let run = host_runner(&cx, &tmp.path, &given)("x.py", &[("TMPDIR", "/t".into())], 300.0)
+            .expect("a run");
+        // Red when a member sees what cargo gave this test (CARGO_MANIFEST_DIR), or lacks what it is
+        // given.
+        assert_eq!(
+            (run.rc, run.stdout.as_str()),
+            (Some(0), "['PSD', 'TMPDIR']\n"),
+            "{}",
+            run.stderr
+        );
+    }
+
+    #[test]
+    fn python_selftest_determinism_keeps_its_receipts_where_the_machine_does() {
+        let given = |vars: &[(&str, &str)]| -> Vec<(String, String)> {
+            vars.iter()
+                .map(|(n, v)| (n.to_string(), v.to_string()))
+                .collect()
+        };
+        let cache = PathBuf::from("/c/watching-zenoh/selftest-twice");
+        assert_eq!(
+            machine_store(&given(&[("HOME", "/h"), ("XDG_CACHE_HOME", "/c")])),
+            Ok(cache)
+        );
+        // Red when an empty variable is taken for a place: the store would be below the working
+        // directory.
+        assert_eq!(
+            machine_store(&given(&[("HOME", "/h"), ("XDG_CACHE_HOME", "")])),
+            Ok(PathBuf::from("/h/.cache/watching-zenoh/selftest-twice"))
+        );
+        assert!(machine_store(&given(&[("HOME", "")])).is_err());
+    }
+
+    #[test]
+    fn python_selftest_determinism_removes_the_receipts_it_has_kept_long_enough() {
+        let place = wz_corpus::scratch::TempDir::new("psd-sweep-").unwrap();
+        let digest = place.path.join(LANE).join("ab").join("abcd");
+        std::fs::create_dir_all(&digest).unwrap();
+        std::fs::write(digest.join("x.json"), "{}").unwrap();
+        let tracer = Tracer::default();
+        let receipts = tracer.outside(RECEIPTS);
+        let written = receipts.metadata(&digest).unwrap().modified().unwrap();
+        // Red when a receipt is removed before its time, or kept past it.
+        sweep(
+            receipts,
+            &place.path,
+            written + KEPT - Duration::from_secs(1),
+        );
+        assert!(receipts.exists(&digest));
+        sweep(receipts, &place.path, written + KEPT);
+        assert!(!receipts.exists(&digest));
+        // A store that is not there yet is nothing to sweep.
+        sweep(receipts, &place.path.join("none"), written);
     }
 
     #[test]
@@ -2460,7 +2825,10 @@ mod tests {
         let machine = |_: Option<&str>| -> Machine { Machine::new() };
         let reader: EnvReader = &machine;
         let paths = vec!["scripts/a.py".to_string()];
-        let mut store = Store::open(fx.root(), JUDGE, Some(reader)).expect("a store");
+        let place = wz_corpus::scratch::TempDir::new("psd-receipts-").unwrap();
+        let open =
+            |judge: &str| Store::open(fx.root(), judge, Some(reader), place.path.clone(), &[]);
+        let mut store = open(JUDGE).expect("a store");
         let keys = keys_of(&mut store, &paths, &BTreeSet::new()).expect("the keys");
         let same = Judged {
             path: "scripts/a.py".into(),
@@ -2471,13 +2839,18 @@ mod tests {
         };
         // Red when a commit made while the members ran still gets their receipts.
         fx.commit(&[("scripts/b.py", Some("X = 2\n"))], &[]);
+        let filing = store.filing(&keys, "now");
+        filing.ended(&same);
         assert_eq!(
-            file_receipts(&store, &keys, &[same], "now"),
-            Err("the checkout moved while the members ran".to_string())
+            filing.done(),
+            (
+                0,
+                Some("the checkout moved while the members ran".to_string())
+            )
         );
         // Red when a checkout that is not its commit reads or files a receipt.
         std::fs::write(fx.root().join("untracked.txt"), "x\n").unwrap();
-        let refused = Store::open(fx.root(), JUDGE, Some(reader)).err();
+        let refused = open(JUDGE).err();
         assert!(
             refused
                 .as_deref()
@@ -2486,7 +2859,7 @@ mod tests {
         );
         // Red when a judge that is not in the tree keys anything.
         std::fs::remove_file(fx.root().join("untracked.txt")).unwrap();
-        let refused = Store::open(fx.root(), "no-judge.rs", Some(reader)).err();
+        let refused = open("no-judge.rs").err();
         assert!(
             refused
                 .as_deref()

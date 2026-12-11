@@ -31,6 +31,7 @@ pub mod item_tables;
 pub mod jobs;
 mod lines;
 mod modules;
+pub mod own_time;
 pub mod parity;
 pub mod py;
 pub mod pyparse;

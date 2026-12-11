@@ -221,6 +221,12 @@ impl Outside<'_> {
         std::fs::canonicalize(path)
     }
 
+    /// `std::env::vars_os`: every variable of the environment, for a reader that picks by the name.
+    pub fn vars_os(&self) -> std::env::VarsOs {
+        self.note();
+        std::env::vars_os()
+    }
+
     /// `Path::exists`.
     pub fn exists(&self, path: impl AsRef<Path>) -> bool {
         self.note();
@@ -316,12 +322,14 @@ mod tests {
         let _ = tracer
             .outside("the upstream checkout")
             .exists("/nonexistent");
+        let _ = tracer.outside("every variable").vars_os();
         let got: Vec<String> = tracer.end().iter().map(ToString::to_string).collect();
         assert_eq!(
             got,
             [
                 "$HOME",
                 "$WZ_TRACE_UNSET_FOR_A_TEST",
+                "every variable",
                 CLOCK,
                 "the upstream checkout",
                 WORKING_DIRECTORY,

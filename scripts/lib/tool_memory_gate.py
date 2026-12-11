@@ -65,8 +65,9 @@ _TREE_PATH = re.compile(r"(?<![\w./-])(?:scripts|docs|deploy|crates|tools)/\w")
 #: How long a run stopped past its cap has to write its sites (`SITES_ENV`) before it is killed.
 SITES_SECONDS = 120.0
 
-# The child: run the script as __main__ and, at exit, write its own peak (KB) to the pipe, which
-# ru_maxrss is not: the kernel starts it at what the process that started this one held.
+# The child: run the script as __main__ and, at exit, write to the pipe its own resident peak, which
+# ru_maxrss is not (the kernel starts it at what the process that started this one held), and the
+# anonymous memory and swap it holds then, which the machine's pressure does not move. In KB.
 _BOOT = (
     "import atexit, os, re, runpy, sys\n"
     "fd = int(sys.argv[1]); script = sys.argv[2]\n"
@@ -75,11 +76,13 @@ _BOOT = (
     "def peak():\n"
     "    try:\n"
     "        with open('/proc/self/status', encoding='ascii', errors='replace') as status:\n"
-    "            return int(re.search(r'VmHWM:\\s+(\\d+)', status.read()).group(1))\n"
+    "            text = status.read()\n"
+    "        kb = [int(re.search(name + r':\\s+(\\d+)', text).group(1)) for name in ('VmHWM', 'RssAnon', 'VmSwap')]\n"
+    "        return kb[0], kb[1] + kb[2]\n"
     "    except (OSError, AttributeError):\n"
     "        import resource\n"
-    "        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss\n"
-    "atexit.register(lambda: os.write(fd, b'%d\\n' % peak()))\n"
+    "        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss, 0\n"
+    "atexit.register(lambda: os.write(fd, b'%d %d\\n' % peak()))\n"
     "runpy.run_path(script, run_name='__main__')\n"
 )
 
@@ -108,10 +111,12 @@ class Measured:
 
 def measure(script: str, args: list[str], cap_mb: int = DEFAULT_CAP_MB,
             timeout: float = DEFAULT_TIMEOUT, cwd: pathlib.Path = ROOT,
-            out: int | None = subprocess.DEVNULL, sites: int = 0) -> Measured:
+            out: int | None = subprocess.DEVNULL, sites: int = 0,
+            seen: Callable[[int, int], None] | None = None) -> Measured:
     """Run `python3 SCRIPT ARGS` from `cwd` and measure it (above); with `sites`, the run and
     each held tool it runs write the `sites` source lines that hold most of what they allocated
-    (`SITES_ENV`) to `out`."""
+    (`SITES_ENV`) to `out`. `seen` is told each reading of the group: what it holds, and what the
+    tool and its forks do, in KB."""
     read_end, write_end = os.pipe()
     start = time.monotonic()
     try:
@@ -137,7 +142,10 @@ def measure(script: str, args: list[str], cap_mb: int = DEFAULT_CAP_MB,
             now = sum(kb for kb, _, _ in parts)
             if now > group:
                 group, biggest = now, _named(parts, line)
-            forks = max(forks, sum(kb for kb, _, argv in parts if argv == line))
+            now_forks = sum(kb for kb, _, argv in parts if argv == line)
+            forks = max(forks, now_forks)
+            if seen is not None:
+                seen(now, now_forks)
         polls += 1
         if max(held, group) > cap_mb * 1024:
             stopped = f"held {max(held, group) // 1024} MB, over the cap of {cap_mb} MB"
@@ -162,7 +170,9 @@ def measure(script: str, args: list[str], cap_mb: int = DEFAULT_CAP_MB,
     seconds = time.monotonic() - start
     with os.fdopen(read_end, "rb") as pipe:
         reported = pipe.read().split()
-    peak = int(reported[-1]) if reported else hwm
+    peak = hwm
+    if len(reported) >= 2:
+        peak, held = int(reported[-2]), max(held, int(reported[-1]))
     return Measured(peak, held, forks, group, None if stopped else child.returncode, stopped, seconds, biggest)
 
 
@@ -351,8 +361,12 @@ def selftest() -> int:
                 + '\n\nif __name__ == "__main__":\n' + ("    tool_memory.hold(__file__)\n" if holds else "")
                 + "    run()\n")
 
-    grow = ("import time\nkept = []\nwhile True:\n    kept.append(bytearray(4 << 20))\n"
-            "    for i in range(0, len(kept[-1]), 4096):\n        kept[-1][i] = 1\n    time.sleep(0.005)")
+    # A time no run comes near: past it a case is one that would never end, on any machine.
+    hang = 300.0
+    # 4 MB at a time to 200, which is past every budget here and short of every cap of a measurement:
+    # a machine that reads it late finds it where one that reads it at once does, stopped by its budget.
+    grow = ("import time\nkept = []\nwhile True:\n    if len(kept) < 50:\n"
+            "        kept.append(bytearray(b'1') * (4 << 20))\n    time.sleep(0.005)")
 
     def table(*rows: tuple[str, int, str]) -> str:
         return render(("# budgets",), [Budget(n, m, w) for n, m, w in rows])
@@ -415,70 +429,75 @@ def selftest() -> int:
         lib = root / LIB
         lib.mkdir(parents=True)
         (lib / "tool_budgets.toml").write_text(table(
-            ("balloons.py", 4000, "local"), ("builds.py", 64, "local"), ("cleans.py", 100, "local"), ("decoy.py", 100, "local"), ("fails.py", 100, "local"), ("fails.py --selftest", 100, "local"),
+            ("balloons.py", 4000, "local"), ("builds.py", 64, "local"), ("cleans.py", 64, "local"), ("decoy.py", 100, "local"), ("fails.py", 100, "local"), ("fails.py --selftest", 100, "local"),
             ("forks.py", 64, "local"), ("forks.py --wide", 400, "local"), ("grows.py", 48, "local"), ("grows.py --selftest", 48, "local"), ("holds.py", 500, "local"),
             ("holds.py --big", 400, "local"), ("holds.py --selftest", 100, "local"),
             ("late.py", 100, "local"), ("lingers.py", 64, "local"), ("missing.py", 10, "local"), ("nester.py", 100, "local"), ("nohold.py", 100, "local"),
             ("nohold.py --check", 10, "local"), ("orphans.py", 100, "local"), ("pathed.py", 100, "local"), ("quiet.py", 100, "local"), ("spawns.py", 400, "local"), ("stampede.py", 150, "local"), ("swallows.py", 48, "local"),
             ("terminated.py", 400, "local"), ("until.py", 100, "local"), ("waits.py", 64, "local")))
-        # A tool that holds N MB of its own (--big: 72, else 8), for S seconds.
+        # A tool that holds N MB of its own (--big: 72, else 8) until it ends (sys.kept), for S seconds
+        # or until a file is there.
         (lib / "holds.py").write_text(tool(
-            "import time\nwords = sys.argv[1:]\nn = 72 if '--big' in words else int(words[0]) if words[:1] and "
+            "import os, time\nwords = sys.argv[1:]\nn = 72 if '--big' in words else int(words[0]) if words[:1] and "
             "words[0].isdigit() else 8\nblock = bytearray(n << 20)\nfor i in range(0, len(block), 4096):\n"
-            "    block[i] = 1\ntime.sleep(float(words[1]) if len(words) > 1 else 0)\nSELFTEST = '--selftest'"))
+            "    block[i] = 1\nsys.kept = block\nuntil = words[1] if len(words) > 1 else '0'\n"
+            "while os.sep in until and not os.path.exists(until):\n    time.sleep(0.02)\n"
+            "time.sleep(0 if os.sep in until else float(until))\nSELFTEST = '--selftest'"))
         (lib / "spawns.py").write_text(tool(
             "import pathlib, subprocess\nhere = pathlib.Path(__file__).parent\n"
-            "subprocess.run([sys.executable, str(here / 'holds.py'), '96', '3'], check=True)"))
+            "subprocess.run([sys.executable, str(here / 'holds.py'), '96', str(here / 'read')], check=True)"))
         # A tool that waits on a fork holding 96 MB until it is ended, its budget 64.
         (lib / "waits.py").write_text(tool(
             "import os, time\npid = os.fork()\nif pid == 0:\n    block = bytearray(b'1') * (96 << 20)\n"
             "    time.sleep(600)\n    os._exit(0)\nos.waitpid(pid, 0)"))
-        # A tool of a 64 MB budget that runs a build: a program holding 96 MB for 2 s.
+        # A tool of a 64 MB budget that runs a build: a program holding 96 MB until it is read.
         (lib / "builds.py").write_text(tool(
             "import pathlib, subprocess\nhere = pathlib.Path(__file__).parent\n"
-            "subprocess.run([sys.executable, str(here / 'sleeps.py'), '96', '2'], check=True)"))
+            "subprocess.run([sys.executable, str(here / 'sleeps.py'), '96', str(here / 'read')], check=True)"))
         # A tool past its budget that swallows what it is told, its program's pid where the selftest
         # reads it.
         (lib / "lingers.py").write_text(tool(
             "import pathlib, subprocess\nhere = pathlib.Path(__file__).parent\n"
-            "child = subprocess.Popen([sys.executable, str(here / 'holds.py'), '8', '30'])\n"
+            "child = subprocess.Popen([sys.executable, str(here / 'holds.py'), '8', '900'])\n"
             "(here / 'lingers.pid').write_text(str(child.pid))\nwhile True:\n    try:\n"
             "        block = bytearray(72 << 20)\n        for i in range(0, len(block), 4096):\n            block[i] = 1\n"
             "        child.wait()\n        break\n    except BaseException:\n        pass"))
         # A tool that forks a worker and is killed: the worker's pid where the selftest reads it.
         (lib / "orphans.py").write_text(tool(
-            "import os, pathlib, signal, time\npid = os.fork()\nif pid == 0:\n    time.sleep(30)\n    os._exit(0)\n"
+            "import os, pathlib, signal, time\npid = os.fork()\nif pid == 0:\n    time.sleep(900)\n    os._exit(0)\n"
             "(pathlib.Path(__file__).parent / 'orphans.pid').write_text(str(pid))\n"
             "os.kill(os.getpid(), signal.SIGKILL)"))
-        # A tool whose three forks hold 100 MB each, its budget 150: in its finally block it writes
-        # how many of them are still running a second after it was stopped.
+        # A tool whose three forks hold 100 MB each, its budget 150: in its finally block it waits for
+        # them, and writes how each ended.
         (lib / "stampede.py").write_text(tool(
             "import os, pathlib, time\nkids = []\nfor _ in range(3):\n    pid = os.fork()\n    if pid == 0:\n"
             "        kept = []\n        for _ in range(50):\n            kept.append(bytearray(2 << 20))\n"
             "            for i in range(0, 2 << 20, 4096):\n                kept[-1][i] = 1\n"
-            "            time.sleep(0.01)\n        time.sleep(30)\n        os._exit(0)\n    kids.append(pid)\n"
-            "try:\n    time.sleep(30)\nfinally:\n    alive = set(kids)\n    for _ in range(20):\n"
-            "        alive = {k for k in alive if os.waitpid(k, os.WNOHANG) == (0, 0)}\n"
-            "        if not alive:\n            break\n        time.sleep(0.05)\n"
-            "    (pathlib.Path(__file__).parent / 'stampede.alive').write_text(str(len(alive)))"))
-        # A tool that waits on a program for 30 s; the selftest ends it with SIGTERM.
+            "            time.sleep(0.01)\n        time.sleep(900)\n        os._exit(0)\n    kids.append(pid)\n"
+            "try:\n    time.sleep(900)\nfinally:\n"
+            "    ends = [os.waitstatus_to_exitcode(os.waitpid(k, 0)[1]) for k in kids]\n"
+            "    (pathlib.Path(__file__).parent / 'stampede.ends').write_text(repr(ends))"))
+        # A tool that waits on a program for 900 s; the selftest ends it with SIGTERM.
         (lib / "terminated.py").write_text(tool(
             "import pathlib, subprocess\nhere = pathlib.Path(__file__).parent\n"
-            "child = subprocess.Popen([sys.executable, str(here / 'holds.py'), '8', '30'])\n"
+            "child = subprocess.Popen([sys.executable, str(here / 'holds.py'), '8', '900'])\n"
             "(here / 'terminated.pid').write_text(str(child.pid))\nchild.wait()"))
         # A tool that says whether it has a timer, a thread of its own or a child it did not start.
         (lib / "quiet.py").write_text(tool(
             "import os, signal, threading\nprint(signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0),"
             " signal.getitimer(signal.ITIMER_PROF) == (0.0, 0.0), threading.active_count() == 1)\n"
             "try:\n    os.waitpid(-1, os.WNOHANG)\n    print(False)\nexcept ChildProcessError:\n    print(True)"))
-        # A tool past its 100 MB whose finally block works for half a second holding 110, unlinking
-        # files, and writes 'done' when it is through.
+        # A tool of 64 MB that holds 103 when it is first read (and is told so in its try), whose
+        # finally block works for half a second holding them, unlinking files, and writes 'done' when
+        # it is through.
         (lib / "cleans.py").write_text(tool(
-            "import os, pathlib, shutil, tempfile, time\ntry:\n    block = bytearray(b'1') * (103 << 20)\n"
-            "    time.sleep(60)\nfinally:\n    end = time.monotonic() + 0.5\n    while time.monotonic() < end:\n"
+            "import os, pathlib, shutil, tempfile, time\ntry:\n    signal.pthread_sigmask(signal.SIG_UNBLOCK, STOP)\n"
+            "    time.sleep(900)\nfinally:\n    end = time.monotonic() + 0.5\n    while time.monotonic() < end:\n"
             "        scratch = tempfile.mkdtemp(dir=pathlib.Path(__file__).parent)\n        for n in range(20):\n"
             "            open(os.path.join(scratch, str(n)), 'w').close()\n        shutil.rmtree(scratch)\n"
-            "    (pathlib.Path(__file__).parent / 'cleans.done').write_text('done')"))
+            "    (pathlib.Path(__file__).parent / 'cleans.done').write_text('done')").replace(
+            "def run():", "import signal\nSTOP = {tool_memory.STOP_SIGNAL}\nsignal.pthread_sigmask(signal.SIG_BLOCK, STOP)\n"
+            "BLOCK = bytearray(b'1') * (103 << 20)\n\n\ndef run():"))
         # A tool that ends when the file it is given the name of is there.
         (lib / "until.py").write_text(tool(
             "import pathlib, time\nwhile not pathlib.Path(sys.argv[1]).exists():\n    time.sleep(0.02)"))
@@ -487,16 +506,17 @@ def selftest() -> int:
             "sys.exit(subprocess.run([sys.executable, str(here / 'until.py'), str(here)]).returncode)"))
         (lib / "balloons.py").write_text(tool(grow))
         (lib / "grows.py").write_text(tool(grow + "\nSELFTEST = '--selftest'"))
+        # A tool that swallows its stop and grows on, 100 MB a second at most: a machine that reads it
+        # late finds it under the measurement's cap all the same.
         (lib / "swallows.py").write_text(tool(
-            "kept = []\nwhile True:\n    try:\n        kept.append(bytearray(4 << 20))\n"
-            "        for i in range(0, len(kept[-1]), 4096):\n            kept[-1][i] = 1\n"
-            "    except BaseException:\n        pass"))
-        # A tool of 40 MB that forks a worker; the worker writes its copy and then works for a while.
+            "import time\nkept = []\nwhile True:\n    try:\n        kept.append(bytearray(b'1') * (1 << 20))\n"
+            "        time.sleep(0.01)\n    except BaseException:\n        pass"))
+        # A tool of 40 MB that forks a worker; the worker writes its copy and waits until it is read.
         (lib / "forks.py").write_text(tool(
-            "import os, time\nWIDE = '--wide'\nblock = bytearray(40 << 20)\nfor i in range(0, len(block), 4096):\n"
+            "import os, pathlib, time\nWIDE = '--wide'\nblock = bytearray(40 << 20)\nfor i in range(0, len(block), 4096):\n"
             "    block[i] = 1\npid = os.fork()\nif pid == 0:\n    for i in range(0, len(block), 4096):\n"
-            "        block[i] = 2\n    start = time.process_time()\n    while time.process_time() - start < 4:\n"
-            "        pass\n    os._exit(0)\n_, status = os.waitpid(pid, 0)\n"
+            "        block[i] = 2\n    while not (pathlib.Path(__file__).parent / 'read').exists():\n"
+            "        time.sleep(0.02)\n    os._exit(0)\n_, status = os.waitpid(pid, 0)\n"
             "sys.exit(os.waitstatus_to_exitcode(status))"))
         (lib / "fails.py").write_text(tool("SELFTEST = '--selftest'\nsys.exit(3)"))
         (lib / "nohold.py").write_text(tool("CHECK = '--check'", holds=False))
@@ -514,18 +534,35 @@ def selftest() -> int:
         (lib / "late.py").write_text(tool("pass").replace("    tool_memory.hold(__file__)\n",
                                                           "    run()\n    tool_memory.hold(__file__)\n"))
         (lib / "untested.py").write_text(tool("SELFTEST = '--selftest'"))
+        # A program that holds N MB, for S seconds or until a file is there.
         (lib / "sleeps.py").write_text(
-            "import sys, time\nblock = bytearray(int((sys.argv[1:] or [0])[0]) << 20)\nfor i in range(0, len(block), 4096):\n"
-            "    block[i] = 1\ntime.sleep(float((sys.argv[2:] or [30])[0]))\n")
+            "import os, sys, time\nblock = bytearray(int((sys.argv[1:] or [0])[0]) << 20)\nfor i in range(0, len(block), 4096):\n"
+            "    block[i] = 1\nuntil = (sys.argv[2:] or ['30'])[0]\n"
+            "while os.sep in until and not os.path.exists(until):\n    time.sleep(0.02)\n"
+            "time.sleep(0 if os.sep in until else float(until))\n")
+
+        def read_at(mb: int, forks: bool, script: str, args: list[str], cap_mb: int = DEFAULT_CAP_MB) -> Measured:
+            """A run whose process of N MB holds it until a reading of the group (or, `forks`, of the
+            tool and its forks) is `mb` or more: however late the machine reads it, it is read."""
+            read = lib / "read"
+            read.unlink(missing_ok=True)
+
+            def seen(group_kb: int, forks_kb: int) -> None:
+                if (forks_kb if forks else group_kb) >= mb << 10:
+                    read.touch()
+
+            return measure(f"{LIB}/{script}", args, cap_mb=cap_mb, timeout=hang, cwd=root, seen=seen)
 
         small = measure(f"{LIB}/holds.py", [], cwd=root)
         large = measure(f"{LIB}/holds.py", ["--big"], cwd=root)
-        # Red if the child's peak were not read: both would read the same.
+        # Red if what the child says it holds were not read: both would read the same. What is resident of
+        # it is the machine's to say, under pressure less than it holds.
         expect("a tool holding 64 MB more is measured 64 MB higher, within 8",
-               56 <= large.peak_kb / 1024 - small.peak_kb / 1024 <= 72, (small, large))
+               56 <= large.held_kb / 1024 - small.held_kb / 1024 <= 72, (small, large))
+        expect("a tool's own peak is read beside what it holds", 0 < small.peak_kb < large.peak_kb, (small, large))
         expect("a tool that ends by itself has its status and no stop", large.rc == 0 and not large.stopped,
                large)
-        spawned = measure(f"{LIB}/spawns.py", [], cwd=root)
+        spawned = read_at(80, False, "spawns.py", [])
         # Red if the own peak began at what the measuring process held (ru_maxrss does): a check
         # that had grown to 100 MB measured every selftest at 100 MB.
         ballast = bytearray(b"\1") * (160 << 20)
@@ -576,35 +613,36 @@ def selftest() -> int:
 
         # Held: red if hold did not read, read against another table, or did not raise.
         grown = subprocess.run([sys.executable, "-I", str(lib / "grows.py")], capture_output=True, text=True,
-                               timeout=60)
+                               timeout=hang)
         expect("a tool past its budget ends OVER_BUDGET, saying why", grown.returncode == OVER_BUDGET
                and "grows.py: holds" in grown.stderr and "over the 48 MB it holds itself to" in grown.stderr,
                (grown.returncode, grown.stderr[-300:]))
         # Red if the hard end were missing: a tool that swallows what it is told grows on.
-        swallowed = measure(f"{LIB}/swallows.py", [], cap_mb=1024, cwd=root)
+        swallowed = measure(f"{LIB}/swallows.py", [], cap_mb=2048, cwd=root)
         expect("a tool that swallows its stop and grows on is killed", swallowed.rc == KILLED
                and not swallowed.stopped, swallowed)
         # Red if the forks were not read: the forked child writes its 40 MB copy, and the two then
         # hold 80 MB of the 64 the budget allows.
-        forked = measure(f"{LIB}/forks.py", [], cap_mb=1024, cwd=root)
+        (lib / "read").unlink(missing_ok=True)
+        forked = measure(f"{LIB}/forks.py", [], cap_mb=1024, timeout=hang, cwd=root)
         expect("a forked worker that takes the group past its budget ends OVER_BUDGET",
                forked.rc == OVER_BUDGET, forked)
-        roomy_fork = measure(f"{LIB}/forks.py", ["--wide"], cap_mb=1024, cwd=root)
+        roomy_fork = read_at(60, True, "forks.py", ["--wide"], cap_mb=1024)
         expect("a tool's forks are what its budget judges", roomy_fork.rc == 0 and roomy_fork.forks_kb >= 60 << 10,
                roomy_fork)
         # Red if what a fork holds were not read while the tool waits on it: the tool would run on
         # until the measurement stops them both.
-        waited = measure(f"{LIB}/waits.py", [], cap_mb=1024, timeout=120, cwd=root)
+        waited = measure(f"{LIB}/waits.py", [], cap_mb=1024, timeout=hang, cwd=root)
         expect("a tool that waits on a fork past its budget ends OVER_BUDGET, the fork with it",
                waited.rc == OVER_BUDGET, waited)
         # Red if hold counted what a program holds: a build of 96 MB stopped a tool of 64.
-        built = measure(f"{LIB}/builds.py", [], cap_mb=1024, cwd=root)
+        built = read_at(80, False, "builds.py", [], cap_mb=1024)
         expect("a tool whose build holds more than its budget runs to its end", built.rc == 0 and built.group_kb >= 80 << 10,
                built)
         # Red if a bx grant were read as a line: it is what bx planned the run with, and the line
         # that ends a run is its cgroup's memory.max (bx RFC 0007). The run's table allows 500 MB.
         granted = subprocess.run([sys.executable, "-I", str(lib / "holds.py"), "120", "1"], capture_output=True,
-                                 text=True, timeout=60, env={**os.environ, GRANT_ENV: "64"})
+                                 text=True, timeout=hang, env={**os.environ, GRANT_ENV: "64"})
         expect("a run granted less than its budget is not stopped at the grant",
                granted.returncode == 0, (granted.returncode, granted.stderr[-300:]))
         # Red if the cgroup's line were not read, or read without what others in it hold.
@@ -630,12 +668,13 @@ def selftest() -> int:
         # Red if a held tool had a timer, whose signal interrupts what the tool is in (an unlink is
         # not retried after EINTR, PEP 475), or a child that a wait for any child of it would take.
         quiet = subprocess.run([sys.executable, "-I", str(lib / "quiet.py")], capture_output=True, text=True,
-                               timeout=60)
+                               timeout=hang)
         expect("a held tool is read by another process: it has no timer, thread or child for it",
                quiet.stdout.split() == ["True"] * 4, (quiet.stdout, quiet.stderr[-300:]))
-        # Red if a stopped tool were told again while its finally block works past its limit.
+        # Red if a stopped tool were told again while its finally block works past its limit, or ended for
+        # how far past it the watcher found it (it once was, at 1.25 times the limit).
         cleaned = subprocess.run([sys.executable, "-I", str(lib / "cleans.py")], capture_output=True, text=True,
-                                 timeout=60)
+                                 timeout=hang)
         expect("a stopped tool is told once: its cleanup past the limit runs to its end, and it ends 75",
                cleaned.returncode == OVER_BUDGET and (lib / "cleans.done").exists(),
                (cleaned.returncode, cleaned.stderr[-300:]))
@@ -651,12 +690,13 @@ def selftest() -> int:
         # Red if the stop left the tool's programs running, or a tool that caught it ended well:
         # it would end and its program stay.
         lingered = subprocess.run([sys.executable, "-I", str(lib / "lingers.py")], capture_output=True, text=True,
-                                  timeout=60)
+                                  timeout=hang)
 
         def gone(pid_file: str) -> bool:
-            """Whether the process of `pid_file` ends, looked for over half a minute: it was told to."""
+            """Whether the process of `pid_file` ends by itself: it was told to."""
             pid = (lib / pid_file).read_text() if (lib / pid_file).exists() else ""
-            for _ in range(300):
+            until = time.monotonic() + hang
+            while time.monotonic() < until:
                 state = _read(f"/proc/{pid}/stat").rpartition(b")")[2].split()[:1] if pid.isdigit() else []
                 if state in ([], [b"Z"]):
                     return True
@@ -668,29 +708,29 @@ def selftest() -> int:
                lingered.returncode in (OVER_BUDGET, KILLED) and gone("lingers.pid"), lingered.returncode)
         # Red if a fork did not end with the process that forked it: killed, the tool would leave
         # its worker running under init.
-        subprocess.run([sys.executable, "-I", str(lib / "orphans.py")], timeout=60)
+        subprocess.run([sys.executable, "-I", str(lib / "orphans.py")], timeout=hang)
         expect("a held tool's fork ends when the tool is killed", gone("orphans.pid"))
         # Red if SIGTERM ended the tool without its finally blocks: its program would run on.
         ended = subprocess.Popen([sys.executable, "-I", str(lib / "terminated.py")])
         while ended.poll() is None and not (lib / "terminated.pid").exists():
             time.sleep(0.02)
         ended.send_signal(signal.SIGTERM)
-        ended_rc = ended.wait(timeout=30)
+        ended_rc = ended.wait(timeout=hang)
         expect("a held tool ended by SIGTERM ends the program it waits on", ended_rc == 128 + signal.SIGTERM
                and gone("terminated.pid"), ended_rc)
         # Red if a stopped tool's forks ran on while its finally blocks waited for them: they grow
         # past its limit until the hard end, and past a grant before it.
-        stampede = subprocess.run([sys.executable, "-I", str(lib / "stampede.py")], timeout=60, capture_output=True)
-        alive = (lib / "stampede.alive").read_text() if (lib / "stampede.alive").exists() else "never written"
+        stampede = subprocess.run([sys.executable, "-I", str(lib / "stampede.py")], timeout=hang, capture_output=True)
+        ends = (lib / "stampede.ends").read_text() if (lib / "stampede.ends").exists() else "never written"
         expect("a tool stopped past its limit ends what it runs before its finally blocks",
-               stampede.returncode == OVER_BUDGET and alive == "0", (stampede.returncode, alive))
+               stampede.returncode == OVER_BUDGET and ends == repr([KILLED] * 3), (stampede.returncode, ends))
         # The machine's share: two tools of 100 MB where 150 may be held run one after the other.
         # Red if hold did not reserve: the second would end long before the first.
         shared = {**os.environ, SHARE_ENV: "150"}
         ledger, release = root / "ledger" / "ledger", root / "release"
         first = subprocess.Popen([sys.executable, "-I", str(lib / "until.py"), str(release)], env=shared)
-        # Neither is waited for past a minute: past it both are let go, and the second has said nothing.
-        give_up = threading.Timer(60, release.touch)
+        # Neither is waited for ever: past that both are let go, and the second has said nothing.
+        give_up = threading.Timer(hang, release.touch)
         give_up.start()
         while first.poll() is None and not (ledger.exists() and " until.py" in ledger.read_text()):
             time.sleep(0.02)
@@ -712,7 +752,7 @@ def selftest() -> int:
         def ends_alone(tool_path: str, env: dict[str, str]) -> object:
             try:
                 return subprocess.run([sys.executable, "-I", str(lib / tool_path), str(root)], env=env,
-                                      timeout=60).returncode
+                                      timeout=hang).returncode
             except subprocess.TimeoutExpired:
                 return "waited for ever"
 

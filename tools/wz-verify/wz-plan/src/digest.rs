@@ -3786,6 +3786,42 @@ impl Digester {
         env: &[String],
         reader: Option<EnvReader>,
     ) -> Result<Option<J>, Error> {
+        self.run_record(rev, path, argv, cwd, env, reader, None)
+    }
+
+    /// The digest of a run of the python program `path` as [`Digester::program_record`] reads it,
+    /// in an environment that is `given` and nothing else: all of it is in the key, so no read of
+    /// it costs one, and what a build of the program reads is in the key as a lane's is. None for
+    /// a program that runs a lane or does what this reader cannot read.
+    #[allow(clippy::too_many_arguments)]
+    pub fn given_program_digest(
+        &mut self,
+        rev: &str,
+        path: &str,
+        argv: &[String],
+        cwd: &str,
+        env: &[String],
+        given: &Env,
+        reader: Option<EnvReader>,
+    ) -> Result<Option<String>, Error> {
+        Ok(self
+            .run_record(rev, path, argv, cwd, env, reader, Some(given))?
+            .map(|rec| sha(canon(&rec).as_bytes())))
+    }
+
+    /// [`Digester::program_record`], of a run in `given` alone where it is named
+    /// ([`Digester::given_program_digest`]).
+    #[allow(clippy::too_many_arguments)]
+    fn run_record(
+        &mut self,
+        rev: &str,
+        path: &str,
+        argv: &[String],
+        cwd: &str,
+        env: &[String],
+        reader: Option<EnvReader>,
+        given: Option<&Env>,
+    ) -> Result<Option<J>, Error> {
         let ctx = self.context(rev, None)?;
         let b = ctx.base.clone();
         let tree = &b.tree;
@@ -3863,8 +3899,23 @@ impl Digester {
                 String::new(),
                 String::new(),
             );
+            let since = Instant::now();
             self.walk(&b, vec![seed], &mut r)?;
+            self.spent.add("program: walk", since);
+            let since = Instant::now();
             narrow_scripts(tree, &mut r, &mut self.reached)?;
+            self.spent.add("program: narrow", since);
+            let since = Instant::now();
+            if given.is_some() {
+                r.environ.clear();
+                let builds = std::mem::take(&mut r.builds);
+                let asks = std::mem::take(&mut r.asks);
+                let got = self.built(&b, &builds, &asks)?;
+                r.files.extend(got.files.iter().cloned());
+                r.links
+                    .extend(got.links.iter().map(|(p, c)| (p.clone(), c.clone())));
+            }
+            self.spent.add("program: builds", since);
         }
         key_libraries(tree, &mut r, &mut self.shell_libraries)?;
         if !r.unresolved.is_empty() || !r.builds.is_empty() || r.runs_runci || !r.environ.is_empty()
@@ -3904,6 +3955,7 @@ impl Digester {
             self.unkeyed.insert(refused, why.join("; "));
             return Ok(None);
         }
+        let since = Instant::now();
         let mut files = r.files.clone();
         let mut links = r.links.clone();
         for d in &r.named_dirs {
@@ -3955,13 +4007,17 @@ impl Digester {
         let mut gitlinks: Vec<[String; 2]> =
             links.iter().map(|(p, c)| [p.clone(), c.clone()]).collect();
         gitlinks.sort();
+        self.spent.add("program: listing", since);
         Ok(Some(J::Dict(vec![
             ("schema".into(), J::s(SCHEMA)),
             ("program".into(), J::s(path)),
             ("cwd".into(), J::s(cwd)),
             ("argv".into(), J::strs(argv.to_vec())),
             ("env".into(), J::strs(env)),
-            ("environ".into(), env_json(&program_environ())),
+            (
+                "environ".into(),
+                env_json(&given.cloned().unwrap_or_else(program_environ)),
+            ),
             ("machine".into(), env_json(&machine)),
             (
                 "scripts".into(),

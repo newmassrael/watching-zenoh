@@ -534,12 +534,13 @@ pub fn hold_over_this_repository(gate: &'static dyn Gate) {
     hold_within(gate, HOLD_RUN_LIMIT);
 }
 
-/// How long one run of a hold over this repository may take before the hold fails and leaves it
-/// running. A run that never ends would otherwise hold the whole test run, and with it every
-/// other hold's result, until whatever runs it gives up. Twelve minutes is over twice the
-/// longest run of a gate that ends, as each hold writes it: 348 s, `prose_named_identifier_gate
-/// --check` in a debug build with eight holds at once. It is under the fifteen minutes a run on
-/// a machine of the fleet may hold it alone (`alone_quiet_within` in bx.toml).
+/// How much time of its own (`wz_corpus::own_time`) one run of a hold over this repository may take
+/// without saying it got further (`wz_corpus::hold::got_further`) before the hold fails and
+/// leaves it running. A run that never ends would otherwise hold the
+/// whole test run, and with it every other hold's result, until whatever runs it gives up. A busy
+/// machine moves no verdict: what it keeps a run waiting is not the run's. Twelve minutes is over
+/// twice the longest run of a gate that ends, as each hold writes it: 348 s,
+/// `prose_named_identifier_gate --check` in a debug build with eight holds at once.
 #[cfg(test)]
 pub const HOLD_RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(720);
 
@@ -1100,7 +1101,7 @@ mod tests {
     fn a_hold_fails_on_a_run_past_its_limit_and_names_it() {
         use std::time::Duration;
         static SLOW: Napper = Napper {
-            nap: Duration::from_secs(3),
+            nap: Duration::from_secs(3600),
             check: 0,
             selftest: 0,
         };
@@ -1113,7 +1114,7 @@ mod tests {
         // Red when a run past the limit holds the hold until it ends, or fails it without naming
         // the gate, the run and the limit.
         assert!(
-            finding.starts_with("napping_gate: the run `--check` was still going after 0.")
+            finding.starts_with("napping_gate: the run `--check` was still going after ")
                 && finding.contains("past the limit of 300ms of one run"),
             "{finding}"
         );
