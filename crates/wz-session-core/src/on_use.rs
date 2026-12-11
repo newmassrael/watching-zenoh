@@ -482,7 +482,7 @@ fn list_layout(pages: usize) -> Option<Layout> {
 /// in pages of [`page_shift`]'s rows taken from the allocator as a row first reaches each, the list
 /// of their places taken with the first. A page once taken is neither moved nor grown, so a row
 /// stays where it was put while it stands, and its place is its page's place and its own in it,
-/// one load, a shift and a mask away ([`crate::slot_map::RowsAt`]). Its count and its zero bytes
+/// one load, a shift and a mask away ([`crate::slot_map::Paged`]). Its count and its zero bytes
 /// are a [`FirstUse`]'s: all zero bytes are an empty column of the build's bound.
 // `repr(C)`: its fields are of no row type, so they lie at the same offsets for every `T` and `N`,
 // and one body grows a column of any of them by its rows' size (`room_for_one_paged`).

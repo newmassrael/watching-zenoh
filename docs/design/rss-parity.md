@@ -350,26 +350,38 @@ row first reaches it, the list of their places taken with the first. Rows never 
 place and a lent row's address stay as they were. The metadata column (8 B a row) is still taken
 whole at the first insert.
 
-Every column is read by one body: `slot_map::RowsAt` is `{first, pages, shift}`, and a row's place
-is `list[at >> shift] + (at & mask) * stride`, where `list` is `pages`, or the one-entry list
-`&first` for a flat column (`shift` the word's bits less one, so every row is in page 0). The
-growable policy's chunked column is the same list, 32 rows to a page, so the flag that told it
-apart is gone. A build without `alloc` keeps `RowsAt` the one place it was.
+How a column's rows lie is a property of its type (`slot_map::RowLayout`, `Storage::Layout`):
+`Flat`, one place the rows follow one another from, a word, read as `first + at * stride` as every
+column was before; and `Paged`, the list of the pages' places and a shift, two words, read as
+`list[at >> shift] + (at & mask) * stride`. The fixed, the lent and the region policies' tables
+are flat; the on-use policy's and the growable policy's chunks (32 rows to a page) are paged. The
+bodies every table shares (`find_row`, `next_row`, `RawSlots`) are one source generic over the
+layout, which the compiler emits once for each layout a build keeps: no flag is read at run time,
+and a build whose tables all lie flat is the code it was. The search of a row by an address inside
+it walks the pages in one out-of-line body (`place_over_pages`).
 
 The forms set aside:
 
+- **V, every column read as a page list, a flat one as the one-entry list `&first`** (three words,
+  `{first, pages, shift}`): one body and no flag, but every build with `alloc` paid the three
+  words and the load for its flat tables too. Measured on the merge base of the time: the
+  client image without the heap +1,272 B and its API twin +1,688 B, neither of which keeps a paged
+  table.
+- **The layout chosen by a cargo feature**: a feature is unified across the build graph, so it
+  leaks into every crate that builds this one, and it cannot tell apart two forms of column kept
+  in one build (a fixed table beside an on-use one). The column's type can.
 - **R, the list's place kept in the table** (one more word a table, read by every `at()`): a
   table's rows would be reached through a field the column writes as it grows, so a lend of the
   rows would need that field in a `Cell` beside the table, 8 B more for every table of every
   build, and a write on a read path.
 - **A, the flat column's place written as a page list of one by its address as an integer**: the
   one-entry list is then an integer turned back into a pointer, which holds only under exposed
-  provenance, which the strict-provenance interpreter (`Vmiri`) refuses. `&first` of the value
-  `RowsAt` itself is a pointer with its provenance, at no cost.
+  provenance, which the strict-provenance interpreter (`Vmiri`) refuses.
 
-The tests (`slot_map::tests::a_paged_*`, `on_use::tests::a_page_holds_*`, the latter in the
+The tests (`slot_map::tests::a_paged_*` and `on_use::tests::a_page_holds_*`, both in the
 interpreter's unit `paged-rows`) read: the first insert takes the metadata column, the list and one
 page; rows across a page's edge read, change and are found by address; earlier rows stay where they
 were; the count bounds the pages; a refused page leaves the table as it was and is taken after; a
-refused list or first page takes nothing; the drop gives back every page taken and drops each row
-once.
+refused list or first page keeps only the metadata column it was given; the drop gives back every
+page taken and drops each row once; and each policy reads its tables by the layout its columns lie
+in (`a_tables_rows_are_found_by_its_columns_layout`).

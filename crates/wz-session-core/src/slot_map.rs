@@ -761,7 +761,7 @@ impl ChainSlots {
                     RawSlots {
                         meta: meta.as_mut_slice(),
                         core: &mut head.core,
-                        rows: RowsAt::flat(first_erased(rows)),
+                        rows: Flat::at(first_erased(rows)),
                         stride,
                     }
                     .take()
@@ -817,7 +817,7 @@ impl ChainSlots {
         self.with(|head| match head.rows.lent_rows() {
             // SAFETY: `rows` is the head's rows column, a live lent table; `at` is a slot taken,
             // below the column's length, so the row lies inside it.
-            Some(rows) => unsafe { RowsAt::flat(first_erased(rows)).row(usize::from(at), stride) },
+            Some(rows) => unsafe { Flat::at(first_erased(rows)).row(usize::from(at), stride) },
             None => NonNull::dangling(),
         })
     }
@@ -861,130 +861,151 @@ pub struct ChainCounts {
     /// The takes refused for want of a row. Saturates at `u16::MAX`.
     pub refused: u32,
 }
-/// Where a column's rows lie, apart from their type: what the bodies every table shares
-/// ([`RawSlots`]) find a row by, with the bytes of one. In a build with `alloc` it is a list of
-/// pages of `1 << shift` rows each, read by one body for every column ([`Self::run_of`]): the
-/// pages of an on-use table (`on_use::PagedRows`), the chunks of a growable one (`Chunked`), and, for
-/// a column whose rows all follow one another, the list of its one page, which is its first row
-/// held here (`pages` none) under a shift no place reaches. A flat column so needs no place of its
-/// own to keep a list in, and its row is found by the same load, shift and mask as a paged one's,
-/// with no flag to branch on. A build without `alloc` keeps no paged column, so its rows lie at
-/// one place.
+/// How a column's rows lie, a property of the column's type ([`RowColumn::Layout`],
+/// [`SlotColumns::Layout`]): where the bodies every table shares ([`RawSlots`]) find a row, with
+/// the bytes of one. Those bodies are one source, compiled for each layout a build keeps, so a row
+/// is found with no flag to branch on, and a build whose tables all lie flat finds its rows as one
+/// that keeps no paged column does.
+pub trait RowLayout: Copy + fmt::Debug + sealed::Sealed + 'static {
+    /// The rows of a column that has made none: read at no place.
+    fn none() -> Self;
+
+    /// The place of the row at `at`, the column's rows `stride` bytes each.
+    ///
+    /// # Safety
+    /// `at` is a place the column has made, and `stride` the bytes of one of its rows.
+    unsafe fn row(self, at: usize, stride: usize) -> NonNull<u8>;
+
+    /// The place, among the first `slots` rows of `stride` bytes, of the row over the address
+    /// `at` (an address inside a row, one of its columns lent out by its address). `None` for an
+    /// address no row of those covers. The address is only compared with where the rows lie, never
+    /// read through.
+    ///
+    /// # Safety
+    /// The column has made `slots` rows.
+    unsafe fn place_over(self, slots: usize, at: usize, stride: usize) -> Option<usize>;
+}
+
+/// The layouts a row is found by are this module's: the bodies that read them trust their places.
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// The rows of a column whose rows all follow one another from its first: a fixed column, one its
+/// set lends it, or one of the policy whose sequences are taken whole. One place, and a row's is
+/// its index times the stride past it.
 #[derive(Clone, Copy, Debug)]
-pub struct RowsAt {
-    /// The first row of a column whose rows all follow one another.
-    first: NonNull<u8>,
-    /// The list of the places of a paged column's pages; `None` for a flat column, whose list is
-    /// `first`.
-    #[cfg(feature = "alloc")]
-    pages: Option<NonNull<NonNull<u8>>>,
-    /// How many rows a page holds, as a power of two's exponent: `FLAT_SHIFT` for a flat column.
-    #[cfg(feature = "alloc")]
+pub struct Flat(NonNull<u8>);
+
+impl Flat {
+    /// The rows of a column whose rows follow one another from `first`.
+    fn at(first: NonNull<u8>) -> Self {
+        Self(first)
+    }
+}
+
+impl sealed::Sealed for Flat {}
+
+impl RowLayout for Flat {
+    fn none() -> Self {
+        Self(NonNull::dangling())
+    }
+
+    unsafe fn row(self, at: usize, stride: usize) -> NonNull<u8> {
+        // SAFETY: the caller's: the place lies among the rows that follow the first, so it is in
+        // the same allocation and not null.
+        unsafe { NonNull::new_unchecked(self.0.as_ptr().add(at.wrapping_mul(stride))) }
+    }
+
+    unsafe fn place_over(self, slots: usize, at: usize, stride: usize) -> Option<usize> {
+        place_in(self.0.as_ptr(), slots, at, stride)
+    }
+}
+
+/// The rows of a column kept in pages of `1 << shift` rows each, the place of each page listed at
+/// `pages`: the pages of an on-use table (`on_use::PagedRows`) and the chunks of a growable one
+/// (`Chunked`). A row's place is its page's, loaded from the list, and its own in that page, a
+/// shift and a mask of its index.
+#[cfg(feature = "alloc")]
+#[derive(Clone, Copy, Debug)]
+pub struct Paged {
+    /// The list of the places of the pages made.
+    pages: NonNull<NonNull<u8>>,
+    /// How many rows a page holds, as a power of two's exponent.
     shift: u32,
 }
 
-/// The shift of a flat column's one page: past every place a column makes, so every row lies in
-/// its first page.
 #[cfg(feature = "alloc")]
-const FLAT_SHIFT: u32 = usize::BITS - 1;
-
-impl RowsAt {
-    /// The rows of a column whose rows follow one another from `first`.
-    fn flat(first: NonNull<u8>) -> Self {
-        Self {
-            first,
-            #[cfg(feature = "alloc")]
-            pages: None,
-            #[cfg(feature = "alloc")]
-            shift: FLAT_SHIFT,
-        }
-    }
-
+impl Paged {
     /// The rows of a column kept in pages of `1 << shift` rows, the place of each listed at
     /// `pages`.
-    #[cfg(feature = "alloc")]
-    fn pages(pages: NonNull<NonNull<u8>>, shift: u32) -> Self {
-        Self {
-            first: NonNull::dangling(),
-            pages: Some(pages),
-            shift,
-        }
+    fn at(pages: NonNull<NonNull<u8>>, shift: u32) -> Self {
+        Self { pages, shift }
     }
 
     /// The first row of the page the row at `at` lies in, and its place in that page.
     ///
     /// # Safety
     /// `at` is a place the column has made.
-    #[cfg(feature = "alloc")]
     unsafe fn run_of(self, at: usize) -> (NonNull<u8>, usize) {
-        let list = self.pages.unwrap_or(NonNull::from(&self.first));
-        // SAFETY: the caller's: the page of a place made was made and its place is listed; a flat
-        // column's one page is `first`, and its shift puts every place made in it.
-        let page = unsafe { list.as_ptr().add(at >> self.shift).read() };
+        // SAFETY: the caller's: the page of a place made was made and its place is listed.
+        let page = unsafe { self.pages.as_ptr().add(at >> self.shift).read() };
         (page, at & (1_usize << self.shift).wrapping_sub(1))
     }
+}
 
-    /// [`Self::run_of`] of a build whose columns are all flat.
-    ///
-    /// # Safety
-    /// As the other form's.
-    #[cfg(not(feature = "alloc"))]
-    unsafe fn run_of(self, at: usize) -> (NonNull<u8>, usize) {
-        (self.first, at)
+#[cfg(feature = "alloc")]
+impl sealed::Sealed for Paged {}
+
+#[cfg(feature = "alloc")]
+impl RowLayout for Paged {
+    fn none() -> Self {
+        Self::at(NonNull::dangling(), 0)
     }
 
-    /// The place of the row at `at`, the column's rows `stride` bytes each.
-    ///
-    /// # Safety
-    /// `at` is a place the column has made, and `stride` the bytes of one of its rows.
     unsafe fn row(self, at: usize, stride: usize) -> NonNull<u8> {
         // SAFETY: the caller's.
         let (first, at) = unsafe { self.run_of(at) };
-        // SAFETY: the caller's: the place lies among the rows that follow `first`, so it is in
-        // the same allocation and not null.
+        // SAFETY: the caller's: the place lies among the rows of its page, so it is in the same
+        // allocation and not null.
         unsafe { NonNull::new_unchecked(first.as_ptr().add(at.wrapping_mul(stride))) }
     }
 
-    /// The place, among the first `slots` rows of `stride` bytes, of the row over the address
-    /// `at` (an address inside a row, one of its columns lent out by its address): read back by
-    /// the first row of each page. `None` for an address no row of those covers. The address is
-    /// only compared with where the rows lie, never read through.
-    ///
-    /// # Safety
-    /// The column has made `slots` rows.
-    #[cfg(feature = "alloc")]
     unsafe fn place_over(self, slots: usize, at: usize, stride: usize) -> Option<usize> {
-        let page_rows = 1_usize << self.shift;
-        let mut first = 0_usize;
-        while first < slots {
-            // SAFETY: the caller's: a page holding a place made was made.
-            let (base, _) = unsafe { self.run_of(first) };
-            let run = slots.wrapping_sub(first).min(page_rows);
-            if let Some(place) = place_in(base.as_ptr(), run, at, stride) {
-                return Some(first.wrapping_add(place));
-            }
-            first = first.saturating_add(page_rows);
-        }
-        None
+        // SAFETY: the caller's.
+        unsafe { place_over_pages(self, slots, at, stride) }
     }
+}
 
-    /// [`Self::place_over`] of a build whose columns are all flat.
-    ///
-    /// # Safety
-    /// As the other form's.
-    #[cfg(not(feature = "alloc"))]
-    unsafe fn place_over(self, slots: usize, at: usize, stride: usize) -> Option<usize> {
-        place_in(self.first.as_ptr(), slots, at, stride)
+/// [`RowLayout::place_over`] of a paged column: read back by the first row of each page. Out of
+/// line, the one body every paged table finds a row by its address through.
+///
+/// # Safety
+/// As [`RowLayout::place_over`]'s.
+#[cfg(feature = "alloc")]
+#[inline(never)]
+unsafe fn place_over_pages(rows: Paged, slots: usize, at: usize, stride: usize) -> Option<usize> {
+    let page_rows = 1_usize << rows.shift;
+    let mut first = 0_usize;
+    while first < slots {
+        // SAFETY: the caller's: a page holding a place made was made.
+        let (base, _) = unsafe { rows.run_of(first) };
+        let run = slots.wrapping_sub(first).min(page_rows);
+        if let Some(place) = place_in(base.as_ptr(), run, at, stride) {
+            return Some(first.wrapping_add(place));
+        }
+        first = first.saturating_add(page_rows);
     }
+    None
 }
 
 /// The place of the row at `place` taken at `generation` while its slot holds it live, or with
 /// `retired_too` retired. One body for every table, which reads the slot and finds the row in one
 /// call, as a lookup did when it found the slot alone.
 #[inline(never)]
-fn find_row(
+fn find_row<L: RowLayout>(
     meta: &[Meta],
-    rows: RowsAt,
+    rows: L,
     stride: usize,
     place: usize,
     generation: u16,
@@ -995,9 +1016,9 @@ fn find_row(
 
 /// The work of [`find_row`].
 #[inline(always)]
-fn find_in(
+fn find_in<L: RowLayout>(
     meta: &[Meta],
-    rows: RowsAt,
+    rows: L,
     stride: usize,
     place: usize,
     generation: u16,
@@ -1015,9 +1036,9 @@ fn find_in(
 /// One body for every table, as [`find_row`] is, which a walk of a table of any row type steps by:
 /// the handle is made here, so a walk inlined in its caller is the call.
 #[inline(never)]
-fn next_row(
+fn next_row<L: RowLayout>(
     meta: &[Meta],
-    rows: RowsAt,
+    rows: L,
     stride: usize,
     cursor: &mut usize,
     state: State,
@@ -1028,9 +1049,9 @@ fn next_row(
 /// The work of [`next_row`]. A slot no handle can name
 /// (past [`MAX_SLOTS`]) is walked past.
 #[inline(always)]
-fn next_in_slots(
+fn next_in_slots<L: RowLayout>(
     meta: &[Meta],
-    rows: RowsAt,
+    rows: L,
     stride: usize,
     cursor: &mut usize,
     state: State,
@@ -1055,10 +1076,10 @@ fn next_in_slots(
 /// type reaches it through. Made by [`SlotsMut::raw`]. A row is
 /// named by a [`RawHandle`] and found as the place of the table's `Option` of its row type, which
 /// holds `Some` while the row stands and `None` in a free slot.
-pub struct RawSlots<'a> {
+pub struct RawSlots<'a, L: RowLayout> {
     meta: &'a mut [Meta],
     core: &'a mut Core,
-    rows: RowsAt,
+    rows: L,
     stride: usize,
 }
 
@@ -1072,7 +1093,7 @@ pub enum RawRemoval {
     AfterCalls,
 }
 
-impl RawSlots<'_> {
+impl<L: RowLayout> RawSlots<'_, L> {
     /// The bytes of one row's place.
     pub fn stride(&self) -> usize {
         self.stride
@@ -1197,7 +1218,7 @@ fn place_in(base: *const u8, len: usize, at: usize, stride: usize) -> Option<usi
 }
 
 /// The column a slot map of a policy whose tables keep their rows themselves keeps its rows in
-/// ([`OwnSlots`]): grown by one row at its end, its rows found by where they lie ([`RowsAt`]). A
+/// ([`OwnSlots`]): grown by one row at its end, its rows found by where they lie ([`RowLayout`]). A
 /// row stays where it was put while it stands, so a holder may reach it by its address.
 pub trait RowColumn<T> {
     /// A column of no rows.
@@ -1214,11 +1235,14 @@ pub trait RowColumn<T> {
     /// ([`Self::room_for_one`]).
     fn push(&mut self, value: T) -> Result<(), CapacityFull<T>>;
 
+    /// How the rows lie.
+    type Layout: RowLayout;
+
     /// Where the rows lie, to read through.
-    fn rows_at(&self) -> RowsAt;
+    fn rows_at(&self) -> Self::Layout;
 
     /// Where the rows lie, to read and change through.
-    fn rows_at_mut(&mut self) -> RowsAt;
+    fn rows_at_mut(&mut self) -> Self::Layout;
 
     /// The column as a lent table apart from its rows' type, where it is one (the lent policy),
     /// so one body grows every table by its rows' stride. `None` for a column that grows by its
@@ -1254,12 +1278,14 @@ impl<T, const N: usize, P: SeqsGrow> RowColumn<T> for BoundedVec<T, N, P> {
         BoundedVec::push(self, value)
     }
 
-    fn rows_at(&self) -> RowsAt {
-        RowsAt::flat(NonNull::from(&**self).cast())
+    type Layout = Flat;
+
+    fn rows_at(&self) -> Flat {
+        Flat::at(NonNull::from(&**self).cast())
     }
 
-    fn rows_at_mut(&mut self) -> RowsAt {
-        RowsAt::flat(NonNull::from(&mut **self).cast())
+    fn rows_at_mut(&mut self) -> Flat {
+        Flat::at(NonNull::from(&mut **self).cast())
     }
 
     fn lent_rows(&mut self) -> Option<NonNull<LentSeq<u8>>> {
@@ -1286,11 +1312,13 @@ impl<T, const N: usize> RowColumn<T> for crate::on_use::PagedRows<T, N> {
         crate::on_use::PagedRows::push(self, value)
     }
 
-    fn rows_at(&self) -> RowsAt {
+    type Layout = Paged;
+
+    fn rows_at(&self) -> Paged {
         paged_at(self.list(), Self::SHIFT)
     }
 
-    fn rows_at_mut(&mut self) -> RowsAt {
+    fn rows_at_mut(&mut self) -> Paged {
         self.rows_at()
     }
 
@@ -1302,10 +1330,10 @@ impl<T, const N: usize> RowColumn<T> for crate::on_use::PagedRows<T, N> {
 /// Where the rows of a paged column whose list is `list` lie, `1 << shift` to a page: none
 /// before the list is taken, when no slot was made.
 #[cfg(feature = "alloc")]
-fn paged_at(list: Option<NonNull<NonNull<u8>>>, shift: u32) -> RowsAt {
+fn paged_at(list: Option<NonNull<NonNull<u8>>>, shift: u32) -> Paged {
     match list {
-        Some(list) => RowsAt::pages(list, shift),
-        None => RowsAt::flat(NonNull::dangling()),
+        Some(list) => Paged::at(list, shift),
+        None => Paged::none(),
     }
 }
 
@@ -1313,7 +1341,7 @@ fn paged_at(list: Option<NonNull<NonNull<u8>>>, shift: u32) -> RowsAt {
 #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 pub const CHUNK_ROWS: usize = 1 << CHUNK_SHIFT;
 
-/// [`CHUNK_ROWS`] as the shift of the pages its column is read by ([`RowsAt`]).
+/// [`CHUNK_ROWS`] as the shift of the pages its column is read by ([`Paged`]).
 #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 const CHUNK_SHIFT: u32 = 5;
 
@@ -1323,7 +1351,7 @@ const CHUNK_SHIFT: u32 = 5;
 /// row's address (a key's declaration, [`KeyexprHead`](crate::session_tables::KeyexprHead)) reads
 /// it there for as long as the row stands, as it does on a policy of a fixed table.
 ///
-/// The chunks are kept as their places alone, so the list of them is what [`RowsAt`] finds a row
+/// The chunks are kept as their places alone, so the list of them is what [`Paged`] finds a row
 /// by apart from its type, and every row is reached through the place its chunk was made at.
 #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 pub struct Chunked<T> {
@@ -1427,11 +1455,13 @@ impl<T> RowColumn<T> for Chunked<T> {
         Ok(())
     }
 
-    fn rows_at(&self) -> RowsAt {
-        RowsAt::pages(NonNull::from(self.chunks.as_slice()).cast(), CHUNK_SHIFT)
+    type Layout = Paged;
+
+    fn rows_at(&self) -> Paged {
+        Paged::at(NonNull::from(self.chunks.as_slice()).cast(), CHUNK_SHIFT)
     }
 
-    fn rows_at_mut(&mut self) -> RowsAt {
+    fn rows_at_mut(&mut self) -> Paged {
         self.rows_at()
     }
 }
@@ -1495,31 +1525,33 @@ impl<T> RowColumn<T> for HeapRowsRefused<T> {
         Err(CapacityFull(value))
     }
 
-    fn rows_at(&self) -> RowsAt {
-        RowsAt::flat(NonNull::dangling())
+    type Layout = Flat;
+
+    fn rows_at(&self) -> Flat {
+        Flat::none()
     }
 
-    fn rows_at_mut(&mut self) -> RowsAt {
-        RowsAt::flat(NonNull::dangling())
+    fn rows_at_mut(&mut self) -> Flat {
+        Flat::none()
     }
 }
 
 /// Where a table's two columns lie for one operation, apart from their rows' type: the first of its
 /// slots' metadata, how many slots it has made, and where its rows lie ([`SlotColumns::at`]).
 #[derive(Clone, Copy, Debug)]
-pub struct SlotsAt {
+pub struct SlotsAt<L> {
     meta: NonNull<Meta>,
     slots: usize,
-    rows: RowsAt,
+    rows: L,
 }
 
-impl SlotsAt {
+impl<L: RowLayout> SlotsAt<L> {
     /// The columns of a table that has made no slot and was lent no rows.
     fn none() -> Self {
         Self {
             meta: NonNull::dangling(),
             slots: 0,
-            rows: RowsAt::flat(NonNull::dangling()),
+            rows: L::none(),
         }
     }
 }
@@ -1531,6 +1563,9 @@ impl SlotsAt {
 pub trait SlotColumns<T> {
     /// What the table's set lends the columns their rows by ([`Storage::Lend`]).
     type Lend: Copy;
+
+    /// How the rows lie ([`Storage::Layout`]).
+    type Layout: RowLayout;
 
     /// Where in the columns a description's lines of them name ([`SeqPlace::seq`]): the metadata
     /// column's sequence or span, and the rows' ([`Described::SET_COLUMN`]).
@@ -1556,10 +1591,10 @@ pub trait SlotColumns<T> {
     }
 
     /// Where the columns lie, to read through, the set lending `lend`.
-    fn at(&self, lend: Self::Lend) -> SlotsAt;
+    fn at(&self, lend: Self::Lend) -> SlotsAt<Self::Layout>;
 
     /// Where the columns lie, to read and change through, the set lending `lend`.
-    fn at_mut(&mut self, lend: Self::Lend) -> SlotsAt;
+    fn at_mut(&mut self, lend: Self::Lend) -> SlotsAt<Self::Layout>;
 
     /// The place of the row at `place` taken at `generation` while its slot holds it live, or
     /// with `retired_too` retired, the set lending `lend`; `stride` the bytes of a row's place.
@@ -1665,6 +1700,7 @@ impl<T, const N: usize, P: SeqsGrow, R: RowColumn<Option<T>>> SlotColumns<T>
     for OwnSlots<T, N, P, R>
 {
     type Lend = ();
+    type Layout = R::Layout;
     const META_AT: usize = core::mem::offset_of!(Self, meta);
     const ROWS_AT: usize = core::mem::offset_of!(Self, rows);
 
@@ -1684,7 +1720,7 @@ impl<T, const N: usize, P: SeqsGrow, R: RowColumn<Option<T>>> SlotColumns<T>
         self.meta.free_slots() != 0 && self.rows.has_room()
     }
 
-    fn at(&self, (): ()) -> SlotsAt {
+    fn at(&self, (): ()) -> SlotsAt<R::Layout> {
         SlotsAt {
             meta: NonNull::from(&*self.meta).cast::<Meta>(),
             slots: self.meta.len(),
@@ -1692,7 +1728,7 @@ impl<T, const N: usize, P: SeqsGrow, R: RowColumn<Option<T>>> SlotColumns<T>
         }
     }
 
-    fn at_mut(&mut self, (): ()) -> SlotsAt {
+    fn at_mut(&mut self, (): ()) -> SlotsAt<R::Layout> {
         let slots = self.meta.len();
         SlotsAt {
             meta: NonNull::from(&mut *self.meta).cast::<Meta>(),
@@ -1750,7 +1786,7 @@ impl SpanCols {
     /// whose set lends it its rows: a read or a change of such a table inlined in its caller is a
     /// call of it.
     #[inline(never)]
-    fn place(&self, lend: SetHandle) -> SlotsAt {
+    fn place(&self, lend: SetHandle) -> SlotsAt<Flat> {
         let Some((meta, rows)) = self.columns(lend) else {
             debug_assert_eq!(self.slots, 0, "a table lent no rows made a slot");
             return SlotsAt::none();
@@ -1758,7 +1794,7 @@ impl SpanCols {
         SlotsAt {
             meta,
             slots: self.slots as usize,
-            rows: RowsAt::flat(rows),
+            rows: Flat::at(rows),
         }
     }
 
@@ -1813,6 +1849,7 @@ unsafe impl<T, const N: usize> ZeroEmpty for SpanSlots<T, N> {}
 
 impl<T, const N: usize> SlotColumns<T> for SpanSlots<T, N> {
     type Lend = SetHandle;
+    type Layout = Flat;
     const META_AT: usize =
         core::mem::offset_of!(Self, cols) + core::mem::offset_of!(SpanCols, meta);
     const ROWS_AT: usize =
@@ -1837,11 +1874,11 @@ impl<T, const N: usize> SlotColumns<T> for SpanSlots<T, N> {
         self.cols.room() as usize
     }
 
-    fn at(&self, lend: SetHandle) -> SlotsAt {
+    fn at(&self, lend: SetHandle) -> SlotsAt<Flat> {
         self.cols.place(lend)
     }
 
-    fn at_mut(&mut self, lend: SetHandle) -> SlotsAt {
+    fn at_mut(&mut self, lend: SetHandle) -> SlotsAt<Flat> {
         self.cols.place(lend)
     }
 
@@ -2117,7 +2154,11 @@ struct RawVacant<'a> {
 /// `at` names a table's columns, of rows of `stride` bytes, which nothing else reaches during the
 /// call; `core` is the table's.
 #[inline(always)]
-unsafe fn take_at<'a>(core: &'a mut Core, at: SlotsAt, stride: usize) -> Option<RawVacant<'a>> {
+unsafe fn take_at<'a, L: RowLayout>(
+    core: &'a mut Core,
+    at: SlotsAt<L>,
+    stride: usize,
+) -> Option<RawVacant<'a>> {
     // SAFETY: the caller's contract.
     let meta = unsafe { core::slice::from_raw_parts_mut(at.meta.as_ptr(), at.slots) };
     let (handle, place) = RawSlots {
@@ -2279,7 +2320,7 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
     /// The table's slots and rows to read, `lend` what its set lends it ([`SlotsRef`]). One body
     /// per table type: the columns' place it reads was a copy at each read of a table.
     #[inline(never)]
-    pub fn lend_ref(&self, lend: SlotsLend<T, N, P>) -> SlotsRef<'_, K, T> {
+    pub fn lend_ref(&self, lend: SlotsLend<T, N, P>) -> SlotsRef<'_, K, T, P::Layout> {
         let at = self.cols.at(lend);
         SlotsRef {
             // SAFETY: the metadata of the slots made, which the table's borrow keeps from change.
@@ -2373,7 +2414,7 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
     /// The table's slots and rows to read and change, `lend` what its set lends it
     /// ([`SlotsMut`]). An insert takes a slot made already; [`Self::lend_for_insert`] adds one
     /// first where none is free.
-    pub fn lend(&mut self, lend: SlotsLend<T, N, P>) -> SlotsMut<'_, K, T> {
+    pub fn lend(&mut self, lend: SlotsLend<T, N, P>) -> SlotsMut<'_, K, T, P::Layout> {
         let at = self.cols.at_mut(lend);
         SlotsMut {
             // SAFETY: the metadata of the slots made, which the table's mutable borrow reaches
@@ -2387,7 +2428,7 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
 
     /// [`Self::lend`], with a slot added first, free, when none is free and the table may still
     /// take a row: what an insert takes its row's slot from.
-    pub fn lend_for_insert(&mut self, lend: SlotsLend<T, N, P>) -> SlotsMut<'_, K, T> {
+    pub fn lend_for_insert(&mut self, lend: SlotsLend<T, N, P>) -> SlotsMut<'_, K, T, P::Layout> {
         if self.core.free == NIL {
             self.add_free_slot(lend);
         }
@@ -2573,22 +2614,22 @@ type LendOf<K, R> = PhantomData<(fn() -> K, R)>;
 /// A table's slots and rows lent for one operation, to read ([`SlotMap::lend_ref`]): every read
 /// of a table of any policy and bound is made through one, so the reads are one body for each row
 /// type. A row is reached through where the lend says the rows lie, never through the table.
-pub struct SlotsRef<'a, K, T> {
+pub struct SlotsRef<'a, K, T, L: RowLayout> {
     meta: &'a [Meta],
     held: u16,
-    rows: RowsAt,
+    rows: L,
     kind: LendOf<K, &'a T>,
 }
 
-impl<K, T> Clone for SlotsRef<'_, K, T> {
+impl<K, T, L: RowLayout> Clone for SlotsRef<'_, K, T, L> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<K, T> Copy for SlotsRef<'_, K, T> {}
+impl<K, T, L: RowLayout> Copy for SlotsRef<'_, K, T, L> {}
 
-impl<'a, K: 'a, T: 'a> SlotsRef<'a, K, T> {
+impl<'a, K: 'a, T: 'a, L: RowLayout> SlotsRef<'a, K, T, L> {
     /// The bytes of one row's place in the rows' column.
     const STRIDE: usize = core::mem::size_of::<Option<T>>();
 
@@ -2746,19 +2787,19 @@ impl<'a, K: 'a, T: 'a> SlotsRef<'a, K, T> {
 /// A table's slots and rows lent for one operation, to read and change ([`SlotMap::lend`]): every
 /// change to a table of any policy and bound is made through one. A row is reached through where
 /// the lend says the rows lie, never through the table.
-pub struct SlotsMut<'a, K, T> {
+pub struct SlotsMut<'a, K, T, L: RowLayout> {
     meta: &'a mut [Meta],
     core: &'a mut Core,
-    rows: RowsAt,
+    rows: L,
     kind: LendOf<K, &'a mut T>,
 }
 
-impl<'a, K: 'a, T: 'a> SlotsMut<'a, K, T> {
+impl<'a, K: 'a, T: 'a, L: RowLayout> SlotsMut<'a, K, T, L> {
     /// The bytes of one row's place in the rows' column.
     const STRIDE: usize = core::mem::size_of::<Option<T>>();
 
     /// This lend again, for a call that ends before the next use of it.
-    pub fn reborrow(&mut self) -> SlotsMut<'_, K, T> {
+    pub fn reborrow(&mut self) -> SlotsMut<'_, K, T, L> {
         SlotsMut {
             meta: &mut *self.meta,
             core: &mut *self.core,
@@ -2768,7 +2809,7 @@ impl<'a, K: 'a, T: 'a> SlotsMut<'a, K, T> {
     }
 
     /// The lend, to read.
-    pub fn read(&self) -> SlotsRef<'_, K, T> {
+    pub fn read(&self) -> SlotsRef<'_, K, T, L> {
         SlotsRef {
             meta: &*self.meta,
             held: self.core.held,
@@ -2778,7 +2819,7 @@ impl<'a, K: 'a, T: 'a> SlotsMut<'a, K, T> {
     }
 
     /// The lend, to read for all it lends.
-    pub fn into_read(self) -> SlotsRef<'a, K, T> {
+    pub fn into_read(self) -> SlotsRef<'a, K, T, L> {
         SlotsRef {
             meta: self.meta,
             held: self.core.held,
@@ -2878,12 +2919,12 @@ impl<'a, K: 'a, T: 'a> SlotsMut<'a, K, T> {
     }
 
     /// The table's slots and the places of its rows, apart from its rows' type ([`RawSlots`]).
-    pub fn raw(&mut self) -> RawSlots<'_> {
+    pub fn raw(&mut self) -> RawSlots<'_, L> {
         self.reborrow().into_raw()
     }
 
     /// [`Self::raw`], for all the lend lends.
-    pub fn into_raw(self) -> RawSlots<'a> {
+    pub fn into_raw(self) -> RawSlots<'a, L> {
         RawSlots {
             meta: self.meta,
             core: self.core,
@@ -3262,11 +3303,11 @@ where
         self.lend_ref(Default::default()).handle_over(at)
     }
 
-    pub(crate) fn raw(&mut self) -> RawSlots<'_> {
+    pub(crate) fn raw(&mut self) -> RawSlots<'_, P::Layout> {
         self.lend(Default::default()).into_raw()
     }
 
-    pub(crate) fn raw_for_insert(&mut self) -> RawSlots<'_> {
+    pub(crate) fn raw_for_insert(&mut self) -> RawSlots<'_, P::Layout> {
         self.lend_for_insert(Default::default()).into_raw()
     }
 }

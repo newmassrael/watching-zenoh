@@ -90,16 +90,16 @@ impl<T, const N: usize> RegionMap<T, N> {
         unsafe { *core::ptr::addr_of!((*self.block.as_ptr()).rows) }
     }
 
-    fn read(&self) -> SlotsRef<'_, Test, T> {
+    fn read(&self) -> SlotsRef<'_, Test, T, Flat> {
         self.table().lend_ref(self.lend())
     }
 
-    fn write(&mut self) -> SlotsMut<'_, Test, T> {
+    fn write(&mut self) -> SlotsMut<'_, Test, T, Flat> {
         let lend = self.lend();
         self.table_mut().lend(lend)
     }
 
-    fn for_insert(&mut self) -> SlotsMut<'_, Test, T> {
+    fn for_insert(&mut self) -> SlotsMut<'_, Test, T, Flat> {
         let lend = self.lend();
         self.table_mut().lend_for_insert(lend)
     }
@@ -1817,7 +1817,7 @@ fn a_paged_table_takes_one_page_at_its_first_insert() {
 
 /// An on-use table reads, finds by address, removes and takes again rows on either side of its
 /// pages' edges, in slot order. Turned red by a row found in the wrong page or at the wrong place
-/// in it (`RowsAt::run_of`'s shift or mask), or by an address read back against one page only.
+/// in it (`Paged::run_of`'s shift or mask), or by an address read back against one page only.
 #[cfg(feature = "alloc")]
 #[test]
 fn a_paged_table_reads_and_changes_rows_across_its_pages() {
@@ -2502,16 +2502,43 @@ fn a_column_takes_its_room_from_its_span() {
     assert_eq!(map.len(), 2);
 }
 
-/// Where a column's rows lie is one place in a build without `alloc`, which keeps no paged column
-/// and whose static tables are as they were, and in a build with it a list of pages, a flat
-/// column's its first row, read by one body: three words, the place, the list and the shift, and no
-/// flag beside them. The refused growable column has no room for a row. Turned red by a flag added
-/// to the paged form, by a paged form in a build without `alloc`, or a refused column that takes a
-/// row.
+/// A table's rows are found by the layout of its columns' type: one place, a word with no flag or
+/// list beside it, for the tables whose rows follow one another (the fixed and the region
+/// policies', and the growable policy's in a build that refuses its tables), whatever else the build
+/// keeps; and with `alloc` a list of pages and a shift, two words, for the on-use policy's and the
+/// growable one's. The refused growable column has no room for a row. Turned red by a flag or a list
+/// carried by the flat layout, by a policy read by the other layout than its columns lie in, or a
+/// refused column that takes a row.
 #[test]
-fn rows_lie_at_one_place_unless_the_build_keeps_paged_columns() {
-    let words = core::mem::size_of::<RowsAt>() / core::mem::size_of::<NonNull<u8>>();
-    assert_eq!(words, if cfg!(feature = "alloc") { 3 } else { 1 });
+fn a_tables_rows_are_found_by_its_columns_layout() {
+    use core::any::TypeId;
+    let word = core::mem::size_of::<NonNull<u8>>();
+    assert_eq!(core::mem::size_of::<Flat>(), word);
+    assert_eq!(
+        TypeId::of::<<Static as Storage>::Layout>(),
+        TypeId::of::<Flat>()
+    );
+    assert_eq!(
+        TypeId::of::<<Region as Storage>::Layout>(),
+        TypeId::of::<Flat>()
+    );
+    #[cfg(feature = "alloc")]
+    {
+        assert_eq!(core::mem::size_of::<Paged>(), 2 * word);
+        assert_eq!(
+            TypeId::of::<<crate::bounded::OnUse as Storage>::Layout>(),
+            TypeId::of::<Paged>()
+        );
+        let heap = if cfg!(feature = "heap-tables-refused") {
+            TypeId::of::<Flat>()
+        } else {
+            TypeId::of::<Paged>()
+        };
+        assert_eq!(
+            TypeId::of::<<crate::bounded::Heap as Storage>::Layout>(),
+            heap
+        );
+    }
     assert_eq!(HEAP_TABLES_REFUSED, cfg!(feature = "heap-tables-refused"));
     // Made apart from the constant whose assertion fails the build.
     #[cfg(all(feature = "alloc", feature = "heap-tables-refused"))]

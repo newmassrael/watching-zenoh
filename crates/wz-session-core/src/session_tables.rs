@@ -98,8 +98,8 @@ use crate::row_callback::{
 use crate::session_zid::SessionZid;
 use crate::sink::{RowAccess, RowPlace};
 use crate::slot_map::{
-    Handle, RawHandle, RawRemoval, RawSlots, Removal, SlotMap, SlotRows, Slots, SlotsLend,
-    SlotsMut, SlotsRef, Vacant,
+    Handle, RawHandle, RawRemoval, RawSlots, Removal, RowLayout, SlotMap, SlotRows, Slots,
+    SlotsLend, SlotsMut, SlotsRef, Vacant,
 };
 use crate::wire_id::{EntityId, ExprId, InterestId, RequestId, SNAPSHOT_INTERESTS};
 use crate::wire_key::MappedId;
@@ -2807,25 +2807,37 @@ pub type ReplyCallback<F> = Latched<<F as RowCallbacks>::Reply, <F as RowCallbac
 pub type PendingGets<F, P> = SlotMap<kind::PendingGet, PendingGet<F, P>, PENDING_GET_ROWS, P>;
 
 /// The key expression declarations lent for one operation, to read.
-pub type KeyexprsRef<'a, P> =
-    SlotsRef<'a, kind::Keyexpr, KeyexprRow<<P as Storage>::Key, <P as Storage>::KeyLen>>;
+pub type KeyexprsRef<'a, P> = SlotsRef<
+    'a,
+    kind::Keyexpr,
+    KeyexprRow<<P as Storage>::Key, <P as Storage>::KeyLen>,
+    <P as Storage>::Layout,
+>;
 /// The key expression declarations lent for one operation, to change.
-pub type KeyexprsMut<'a, P> =
-    SlotsMut<'a, kind::Keyexpr, KeyexprRow<<P as Storage>::Key, <P as Storage>::KeyLen>>;
+pub type KeyexprsMut<'a, P> = SlotsMut<
+    'a,
+    kind::Keyexpr,
+    KeyexprRow<<P as Storage>::Key, <P as Storage>::KeyLen>,
+    <P as Storage>::Layout,
+>;
 /// The one table of entities lent for one operation, to read.
-pub type SubscribersRef<'a, F, P> = SlotsRef<'a, kind::Subscriber, Subscriber<F, P>>;
+pub type SubscribersRef<'a, F, P> =
+    SlotsRef<'a, kind::Subscriber, Subscriber<F, P>, <P as Storage>::Layout>;
 /// The one table of entities lent for one operation, to change.
-pub type SubscribersMut<'a, F, P> = SlotsMut<'a, kind::Subscriber, Subscriber<F, P>>;
+pub type SubscribersMut<'a, F, P> =
+    SlotsMut<'a, kind::Subscriber, Subscriber<F, P>, <P as Storage>::Layout>;
 /// The write filters lent for one operation, to read.
 pub type WriteFiltersRef<'a, P> =
-    SlotsRef<'a, kind::WriteFilter, WriteFilterRow<<P as Storage>::Key>>;
+    SlotsRef<'a, kind::WriteFilter, WriteFilterRow<<P as Storage>::Key>, <P as Storage>::Layout>;
 /// The write filters lent for one operation, to change.
 pub type WriteFiltersMut<'a, P> =
-    SlotsMut<'a, kind::WriteFilter, WriteFilterRow<<P as Storage>::Key>>;
+    SlotsMut<'a, kind::WriteFilter, WriteFilterRow<<P as Storage>::Key>, <P as Storage>::Layout>;
 /// The pending gets lent for one operation, to read.
-pub type PendingGetsRef<'a, F, P> = SlotsRef<'a, kind::PendingGet, PendingGet<F, P>>;
+pub type PendingGetsRef<'a, F, P> =
+    SlotsRef<'a, kind::PendingGet, PendingGet<F, P>, <P as Storage>::Layout>;
 /// The pending gets lent for one operation, to change.
-pub type PendingGetsMut<'a, F, P> = SlotsMut<'a, kind::PendingGet, PendingGet<F, P>>;
+pub type PendingGetsMut<'a, F, P> =
+    SlotsMut<'a, kind::PendingGet, PendingGet<F, P>, <P as Storage>::Layout>;
 
 /// The queryables of a session's history caches ([`SessionTables::history_queryables`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -4211,8 +4223,8 @@ type FoundKeyexpr<'a, Key, Len> = Option<(KeyexprHandle, &'a KeyexprRow<Key, Len
 /// which every lookup that knows only the id reads. Generic over the row's key and not the
 /// storage, so storages that keep the same key share the one body.
 #[inline(never)]
-pub(crate) fn keyexpr_row_by_id<Key, Len: crate::bounded::KeyLength>(
-    keyexprs: SlotsRef<'_, kind::Keyexpr, KeyexprRow<Key, Len>>,
+pub(crate) fn keyexpr_row_by_id<Key, Len: crate::bounded::KeyLength, Rows: RowLayout>(
+    keyexprs: SlotsRef<'_, kind::Keyexpr, KeyexprRow<Key, Len>, Rows>,
     id: ExprId,
 ) -> FoundKeyexpr<'_, Key, Len> {
     keyexprs.iter().find(|(_, row)| row.id() == id)
@@ -4277,7 +4289,7 @@ struct SlotUndeclared {
 // reaches by its row's read and its row's taking alone.
 #[inline(never)]
 fn undeclare_slot<P: Storage>(
-    mut slots: RawSlots<'_>,
+    mut slots: RawSlots<'_, P::Layout>,
     mut keyexprs: KeyexprsMut<'_, P>,
     handle: RawHandle,
     idle: bool,
@@ -4327,7 +4339,7 @@ type UndeclaredRead<X, U, Key> = (X, Option<RetractedUndeclared<U, Key>>);
 /// before it is retired, `before` reads in the same look, handed back with the answer whether
 /// or not the row went: `None` alone for no live row.
 fn undeclare_retracted<'a, K: 'a, R, P, U, X>(
-    mut table: SlotsMut<'a, K, R>,
+    mut table: SlotsMut<'a, K, R, P::Layout>,
     keyexprs: KeyexprsMut<'_, P>,
     handle: Handle<K>,
     rules: KeyexprRules,
@@ -8532,8 +8544,14 @@ impl<
         Q: RowCallback,
         M: RowCallback,
         Lt: RowLatch,
+        Rows: RowLayout,
     > SubscriberRowsView
-    for SlotsRef<'a, kind::Subscriber, SubscriberRow<Key, Latched<Listener<S, L, T, Q, M>, Lt>>>
+    for SlotsRef<
+        'a,
+        kind::Subscriber,
+        SubscriberRow<Key, Latched<Listener<S, L, T, Q, M>, Lt>>,
+        Rows,
+    >
 {
     fn any_row<F: FnMut(RowRef<'_>) -> bool>(&self, mut f: F) -> bool {
         self.iter().any(|(_, row)| {
@@ -8557,8 +8575,14 @@ impl<
         Q: RowCallback,
         M: RowCallback,
         Lt: RowLatch,
+        Rows: RowLayout,
     > SubscriberRowsView
-    for SlotsMut<'a, kind::Subscriber, SubscriberRow<Key, Latched<Listener<S, L, T, Q, M>, Lt>>>
+    for SlotsMut<
+        'a,
+        kind::Subscriber,
+        SubscriberRow<Key, Latched<Listener<S, L, T, Q, M>, Lt>>,
+        Rows,
+    >
 {
     fn any_row<F: FnMut(RowRef<'_>) -> bool>(&self, f: F) -> bool {
         self.read().any_row(f)
@@ -8574,8 +8598,14 @@ impl<
         Q: RowCallback,
         M: RowCallback,
         Lt: RowLatch,
+        Rows: RowLayout,
     > SubscriberRows
-    for SlotsMut<'a, kind::Subscriber, SubscriberRow<Key, Latched<Listener<S, L, T, Q, M>, Lt>>>
+    for SlotsMut<
+        'a,
+        kind::Subscriber,
+        SubscriberRow<Key, Latched<Listener<S, L, T, Q, M>, Lt>>,
+        Rows,
+    >
 {
     type Sink = S;
     type RowId = SubscriberHandle;
