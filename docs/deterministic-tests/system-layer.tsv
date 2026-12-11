@@ -476,6 +476,7 @@ crates/wz-integration-tests/tests/it/files/wz_fragment_tx_to_pico_zsub.rs	system
 crates/wz-integration-tests/tests/it/files/wz_fragment_tx_zenohd_interop.rs	system	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_fs_backend_shares_a_directory_with_upstream.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_gossip_autoconnect_zenohd_interop.rs	system	process	census 2026-11-28: reached before the crate joined the gate
+crates/wz-integration-tests/tests/it/files/wz_group_cut_marker_netns_zenohd_interop.rs	system	clock,socket,thread	a group member's socket filled by a slow qdisc of a network namespace's veth, read there by zenohd: the host's link and its back-pressure are the subject
 crates/wz-integration-tests/tests/it/files/wz_group_membership_zenoh_ext_interop.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_initiator_to_wz_acceptor.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_initiator_to_zsub.rs	system	process	census 2026-11-28: reached before the crate joined the gate

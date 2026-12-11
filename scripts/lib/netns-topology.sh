@@ -129,16 +129,26 @@ _netns_tools_present() {
     return 0
 }
 
-# netns_topology_up <tag> <host-cidr> <peer-cidr>
+# netns_topology_up <tag> <host-cidr> <peer-cidr> [<qdisc>...]
 #
 # Leaves a netns `wzns<tag>` reachable at <peer-cidr> from <host-cidr> on this
 # side. The caller is responsible for `netns_topology_down <tag>`, and should
 # arm it with a trap BEFORE calling this.
+#
+# Words after the addresses are a `tc` qdisc (`tbf rate 800kbit burst 16kb
+# limit 8mb`), installed as the root qdisc of the host end: what this side sends
+# into the namespace leaves at the qdisc's pace, so a sender's socket fills from
+# the link's own back-pressure, which loopback never gives. A qdisc asked of a
+# host with no `tc` is an absence (2); one `tc` refuses is a defect (4).
 netns_topology_up() {
     local tag="$1" host_cidr="$2" peer_cidr="$3"
     local ns="wzns$1"
 
     _netns_tools_present || return 2
+    if (( $# > 3 )) && ! command -v tc >/dev/null 2>&1; then
+        NETNS_TOPOLOGY_WHY="no \`tc\` on PATH for the qdisc asked of the link (iproute2 incomplete)"
+        return 2
+    fi
 
     # From here the tools ARE present, so every failure below is a defect (4)
     # rather than an absence (2). That boundary is the whole point of the split.
@@ -148,11 +158,28 @@ netns_topology_up() {
         return 4
     fi
     _netns_topology_link "$tag" "$host_cidr" "$peer_cidr" || return 4
+    _netns_topology_shape "$tag" "${@:4}" || return 4
     if ! netns_priv ip netns exec "$ns" ip link set lo up 2>/dev/null; then
         NETNS_TOPOLOGY_WHY="\`ip link set lo up\` failed in $ns"
         return 4
     fi
     NETNS_TOPOLOGY_WHY=""
+    return 0
+}
+
+# The qdisc <qdisc>... as the root qdisc of the host end of `wzns<tag>`'s pair;
+# nothing when no word is given. Returns 1 with NETNS_TOPOLOGY_WHY set.
+_netns_topology_shape() {
+    local tag="$1" host
+    shift
+    if (( $# == 0 )); then
+        return 0
+    fi
+    host="$(_netns_ifname "$tag")0"
+    if ! netns_priv tc qdisc add dev "$host" root "$@" 2>/dev/null; then
+        NETNS_TOPOLOGY_WHY="\`tc qdisc add dev $host root $*\` failed"
+        return 1
+    fi
     return 0
 }
 
@@ -178,20 +205,25 @@ _netns_topology_link() {
     return 0
 }
 
-# netns_topology_reattach <tag> <host-cidr> <peer-cidr>
+# netns_topology_reattach <tag> <host-cidr> <peer-cidr> [<qdisc>...]
 #
 # Puts the veth pair of an existing `wzns<tag>` back after its host end was
 # deleted, as an interface that was unplugged is plugged in again: the same
-# names and addresses, new devices. The namespace, and whatever runs in it, are
-# kept. Codes as `up`'s: 2 when the tools are absent, 4 when there is no such
-# namespace or the pair is still there (a re-attach of a link that was never
-# removed is a caller's defect, not something to paper over) or the build failed.
+# names and addresses, new devices, and the qdisc `up` was given, which went
+# with the device. The namespace, and whatever runs in it, are kept. Codes as
+# `up`'s: 2 when the tools are absent, 4 when there is no such namespace or the
+# pair is still there (a re-attach of a link that was never removed is a
+# caller's defect, not something to paper over) or the build failed.
 netns_topology_reattach() {
     local tag="$1" host_cidr="$2" peer_cidr="$3"
     local ns="wzns$1" host
     host="$(_netns_ifname "$tag")0"
 
     _netns_tools_present || return 2
+    if (( $# > 3 )) && ! command -v tc >/dev/null 2>&1; then
+        NETNS_TOPOLOGY_WHY="no \`tc\` on PATH for the qdisc asked of the link (iproute2 incomplete)"
+        return 2
+    fi
     if ! netns_priv ip netns exec "$ns" true 2>/dev/null; then
         NETNS_TOPOLOGY_WHY="no namespace $ns to re-attach a link to"
         return 4
@@ -201,6 +233,7 @@ netns_topology_reattach() {
         return 4
     fi
     _netns_topology_link "$tag" "$host_cidr" "$peer_cidr" || return 4
+    _netns_topology_shape "$tag" "${@:4}" || return 4
     NETNS_TOPOLOGY_WHY=""
     return 0
 }
@@ -568,13 +601,56 @@ _netns_selftest_body() {
             return 1
         fi
         echo "  netns-topology selftest: teardown left nothing behind"
-        return 0
+        _netns_selftest_shaped
+        return $?
     fi
     if (( rc == 4 )); then
         echo "  netns-topology selftest FAIL: $NETNS_TOPOLOGY_WHY" >&2
         return 1
     fi
     echo "  netns-topology selftest SKIP: $NETNS_TOPOLOGY_WHY"
+    return 0
+}
+
+# The shaped half of the selftest: a qdisc asked of the link is the host end's
+# root qdisc, at the first build and at a re-attach, the link still carries
+# traffic, and a qdisc `tc` refuses is a defect (4), never an absence.
+_netns_selftest_shaped() {
+    local host shape=(tbf rate 1mbit burst 32kb limit 1mb)
+    if ! command -v tc >/dev/null 2>&1; then
+        echo "  netns-topology selftest SKIP: no \`tc\` here, so no shaped link"
+        return 0
+    fi
+    trap 'netns_topology_down st; netns_topology_down sq' EXIT
+    host="$(_netns_ifname sq)0"
+    if ! netns_topology_up sq 10.252.1.1/30 10.252.1.2/30 "${shape[@]}"; then
+        echo "  netns-topology selftest FAIL: shaped build: $NETNS_TOPOLOGY_WHY" >&2
+        return 1
+    fi
+    if ! netns_priv tc qdisc show dev "$host" 2>/dev/null | grep -q '^qdisc tbf'; then
+        echo "  netns-topology selftest FAIL: $host carries no tbf root qdisc" >&2
+        return 1
+    fi
+    if ! netns_priv ip netns exec wznssq ping -c1 -W2 10.252.1.1 >/dev/null 2>&1; then
+        echo "  netns-topology selftest FAIL: shaped, but the peer cannot reach 10.252.1.1" >&2
+        return 1
+    fi
+    netns_priv ip link del "$host" 2>/dev/null
+    if ! netns_topology_reattach sq 10.252.1.1/30 10.252.1.2/30 "${shape[@]}" \
+        || ! netns_priv tc qdisc show dev "$host" 2>/dev/null | grep -q '^qdisc tbf'; then
+        echo "  netns-topology selftest FAIL: the re-attached link lost its qdisc: $NETNS_TOPOLOGY_WHY" >&2
+        return 1
+    fi
+    echo "  netns-topology selftest: the shaped link carries its tbf, built and re-attached"
+    netns_topology_down sq
+    local rc=0
+    netns_topology_up sq 10.252.1.1/30 10.252.1.2/30 no-such-qdisc || rc=$?
+    netns_topology_down sq
+    if (( rc != 4 )); then
+        echo "  netns-topology selftest FAIL: a qdisc tc refuses gave rc $rc, not 4" >&2
+        return 1
+    fi
+    echo "  netns-topology selftest: a qdisc tc refuses is a defect (4)"
     return 0
 }
 
