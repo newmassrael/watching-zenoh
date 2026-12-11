@@ -142,6 +142,8 @@ pub enum SendRefused {
     NoRoom,
     /// One of its numbers does not fit its place in the protocol's messages.
     Unwritable,
+    /// It names a key and the protocol's messages have no place for one, or the other way.
+    Key,
 }
 
 /// A sample to put.
@@ -177,6 +179,8 @@ pub struct Offer {
     pub sender: Option<u64>,
     /// The number of the message it moves, when a message says it.
     pub target: Option<u64>,
+    /// The key of the instance of that message it moves, when a message says it.
+    pub key: Option<u64>,
     /// The bytes it moves, when a message says it.
     pub total: Option<u64>,
 }
@@ -412,6 +416,13 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         let for_all = message.class == Class::Piece && message.role(Role::Receiver) == Some(0);
         // A node sends nothing to itself, and takes what is for another for nothing.
         let for_me = sends != Some(true) && (for_all || mine(Role::Receiver) != Some(false));
+        let version = message.role(Role::Version);
+        if version.is_some() && version != plan.version {
+            if for_me {
+                self.other_version(&message, from, now_ms);
+            }
+            return Ok(());
+        }
         match message.class {
             Class::Offer if for_me => self.offered(&message, from, now_ms, admit),
             Class::Piece if for_me => self.take_piece(&message, from, now_ms, admit),
@@ -437,6 +448,14 @@ impl<'s, 'w> Endpoint<'s, 'w> {
         if !sent && for_me {
             self.sender_aborted(message, from, now_ms);
         }
+    }
+
+    /// No link reaches `node` any more, at `now_ms`: every transfer with it is over at once, as if
+    /// it had given each up, and nothing more is awaited of it. `false` when none was with it.
+    pub fn node_gone(&mut self, node: Node, now_ms: u64) -> bool {
+        let sent = self.receivers_gone(node);
+        let received = self.senders_gone(node, now_ms);
+        sent || received
     }
 
     /// Let what waited for `now_ms` happen.

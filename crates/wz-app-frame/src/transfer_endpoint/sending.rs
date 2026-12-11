@@ -17,6 +17,8 @@ pub struct MessageSlot<'w> {
     handle: u32,
     whole: &'w [u8],
     target: u64,
+    /// The key of the instance of the message it is.
+    key: Option<u64>,
     /// The id of the transfer it is in.
     id: u64,
     /// The reason its receivers are told when it is given up.
@@ -73,7 +75,7 @@ impl ReceiverSlot {
 /// A piece of a message being sent.
 struct Piece<'w> {
     /// Its numbers.
-    given: [(Role, u64); 9],
+    given: [(Role, u64); 11],
     chunk: &'w [u8],
     /// The node it is put to, where it is one.
     node: Option<Node>,
@@ -91,14 +93,21 @@ struct Standing {
 }
 
 impl<'w> Endpoint<'_, 'w> {
-    /// Send `whole`, the message its protocol knows by `target`, to the receivers `to`, and answer
-    /// the number its events name it by. The endpoint reads `whole` until [`Event::Over`].
+    /// Send `whole`, the message its protocol knows by `target` and, where its messages state one,
+    /// the instance of it `key` names, to the receivers `to`, and answer the number its events name
+    /// it by. The endpoint reads `whole` until [`Event::Over`].
     pub fn send(
         &mut self,
         whole: &'w [u8],
         target: u64,
+        key: Option<u64>,
         to: &[Receiver],
     ) -> Result<u32, SendRefused> {
+        let mut rows = self.plan.classes.iter().flatten();
+        let keyed = rows.any(|row| transfer_message::role_cell(row.roles, Role::Key).is_some());
+        if key.is_some() != keyed {
+            return Err(SendRefused::Key);
+        }
         if whole.is_empty() {
             return Err(SendRefused::Empty);
         }
@@ -116,7 +125,13 @@ impl<'w> Endpoint<'_, 'w> {
             return Err(SendRefused::SameReceiver);
         }
         let free = self.receivers.iter().filter(|slot| slot.is_none()).count();
-        let alone = self.plan.id_count.is_none() && self.messages.iter().any(Option::is_some);
+        // With no id, two transfers are told apart by what every message states of them.
+        let plan = self.plan;
+        let apart = |m: &MessageSlot<'_>| {
+            (plan.tells_apart(Role::Target) && m.target != target)
+                || (plan.tells_apart(Role::Key) && m.key != key)
+        };
+        let alone = plan.id_count.is_none() && self.messages.iter().flatten().any(|m| !apart(m));
         let at = self.messages.iter().position(Option::is_none);
         let Some(at) = at.filter(|_| free >= to.len() && !alone) else {
             return Err(SendRefused::NoRoom);
@@ -128,6 +143,7 @@ impl<'w> Endpoint<'_, 'w> {
             handle,
             whole,
             target,
+            key,
             id,
             reason: 0,
             sending,
@@ -420,7 +436,7 @@ impl<'w> Endpoint<'_, 'w> {
     }
 
     /// The numbers of a message of `class` to the receiver at `of`, and its node.
-    fn said_of(&self, of: usize, class: Class) -> Option<([(Role, u64); 10], Node)> {
+    fn said_of(&self, of: usize, class: Class) -> Option<([(Role, u64); 12], Node)> {
         let receiver = self.receivers[of].as_ref()?;
         let message = self.messages[receiver.message].as_ref()?;
         let total = message.whole.len() as u64;
@@ -433,6 +449,8 @@ impl<'w> Endpoint<'_, 'w> {
             (Role::Sender, self.options.me),
             (Role::Receiver, receiver.number),
             (Role::Target, message.target),
+            (Role::Key, message.key.unwrap_or(0)),
+            (Role::Version, self.plan.version.unwrap_or(0)),
             (Role::Total, total),
             (Role::PieceBytes, self.piece_bytes as u64),
             (Role::LeaseMs, self.options.lease_ms),
@@ -462,6 +480,8 @@ impl<'w> Endpoint<'_, 'w> {
             // A piece for every receiver names none.
             (Role::Receiver, receiver.map_or(0, |r| r.number)),
             (Role::Target, message.target),
+            (Role::Key, message.key.unwrap_or(0)),
+            (Role::Version, self.plan.version.unwrap_or(0)),
             (Role::Total, message.whole.len() as u64),
             (Role::Index, (message.offset / message.piece) as u64),
             (Role::Offset, message.offset as u64),
@@ -622,11 +642,35 @@ impl<'w> Endpoint<'_, 'w> {
     /// The message `message` is of, which this node sends.
     fn sent_as(&self, message: &Message<'_, '_>) -> Option<usize> {
         let id = message.role(Role::Id);
-        let is = |slot: &Option<MessageSlot<'_>>| {
-            slot.as_ref()
-                .is_some_and(|m| id.is_none_or(|id| m.id == id))
+        let target = message.role(Role::Target);
+        let key = message.role(Role::Key);
+        let is = |m: &MessageSlot<'_>| {
+            id.is_none_or(|id| m.id == id)
+                && target.is_none_or(|target| m.target == target)
+                && key.is_none_or(|key| m.key == Some(key))
         };
-        self.messages.iter().position(is)
+        self.messages
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(is))
+    }
+
+    /// No link reaches `node` any more: every receiver there of a message being sent is gone.
+    /// `false` when none was.
+    pub(super) fn receivers_gone(&mut self, node: Node) -> bool {
+        let mut any = false;
+        for of in 0..self.receivers.len() {
+            let Some(receiver) = &self.receivers[of] else {
+                continue;
+            };
+            if receiver.node != node || receiver.peer.is_over() {
+                continue;
+            }
+            let at = receiver.message;
+            self.drive(of, PeerEvent::PeerGone);
+            self.review(at);
+            any = true;
+        }
+        any
     }
 
     /// The receiver of the message at `at` known by `number`, or its only one.
@@ -705,6 +749,8 @@ impl<'w> Endpoint<'_, 'w> {
         self.reply(Reply {
             class: Class::Abort,
             id: message.role(Role::Id).unwrap_or(0),
+            target: message.role(Role::Target).unwrap_or(0),
+            key: message.role(Role::Key).unwrap_or(0),
             sender: self.options.me,
             receiver: message.role(Role::Receiver).unwrap_or(0),
             node,
@@ -763,6 +809,8 @@ impl<'w> Endpoint<'_, 'w> {
         self.reply(Reply {
             class: Class::AbortAnswer,
             id: message.role(Role::Id).unwrap_or(0),
+            target: message.role(Role::Target).unwrap_or(0),
+            key: message.role(Role::Key).unwrap_or(0),
             sender: self.options.me,
             receiver: number,
             node: Some(node),

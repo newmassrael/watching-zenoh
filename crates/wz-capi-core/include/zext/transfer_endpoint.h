@@ -90,6 +90,12 @@ typedef uint8_t zext_transfer_failure_t;
 #define ZEXT_TRANSFER_FAILURE_LEASE ((zext_transfer_failure_t)3)
 /* the program gave it up */
 #define ZEXT_TRANSFER_FAILURE_CANCELLED ((zext_transfer_failure_t)4)
+/* a piece of it was written in another version of the protocol; since
+ * revision @abi-revision(transfer-endpoint-keys) */
+#define ZEXT_TRANSFER_FAILURE_VERSION ((zext_transfer_failure_t)5)
+/* no link reaches its sender any more; since revision
+ * @abi-revision(transfer-endpoint-keys) */
+#define ZEXT_TRANSFER_FAILURE_GONE ((zext_transfer_failure_t)6)
 
 /* Which numbers of an event a message said (zext_transfer_endpoint_event_t's
  * has, bits). */
@@ -99,6 +105,8 @@ typedef uint8_t zext_transfer_has_t;
 #define ZEXT_TRANSFER_HAS_TOTAL ((zext_transfer_has_t)4)
 #define ZEXT_TRANSFER_HAS_REASON ((zext_transfer_has_t)8)
 #define ZEXT_TRANSFER_HAS_RESULT ((zext_transfer_has_t)16)
+/* since revision @abi-revision(transfer-endpoint-keys) */
+#define ZEXT_TRANSFER_HAS_KEY ((zext_transfer_has_t)32)
 
 /* ================================================ the endpoint
  *
@@ -215,8 +223,10 @@ typedef struct zext_transfer_put_t {
   uint8_t reserved[5];
 } zext_transfer_put_t;
 
-/* What came of a message: 104 bytes on a 64-bit target, 96 on a 32-bit one,
- * with no padding. A number that does not apply is 0. */
+/* What came of a message: 112 bytes on a 64-bit target, 104 on a 32-bit one,
+ * with no padding. A number that does not apply is 0. key is there since
+ * revision @abi-revision(transfer-endpoint-keys): a program built before it
+ * hands a struct_size that ends before it, and it is not written. */
 typedef struct zext_transfer_endpoint_event_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -241,6 +251,7 @@ typedef struct zext_transfer_endpoint_event_t {
   const uint8_t *whole; /* the message received whole, in the storage until
                            it is given back; NULL for another event */
   size_t whole_len;
+  uint64_t key; /* the key of the instance of the message received */
 } zext_transfer_endpoint_event_t;
 
 #if defined(ZEXT_FEATURE_TRANSFER_ENDPOINT) && ZEXT_FEATURE_TRANSFER_ENDPOINT == 1
@@ -300,19 +311,32 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_receive(
 /* Send the len bytes at message, the message the protocol knows by target,
  * to the count receivers at recipients; out_message (may be NULL) receives
  * the number its events name it by. The bytes are read until the message's
- * ZEXT_TRANSFER_EVENT_OVER, or the drop. refusal may be NULL.
+ * ZEXT_TRANSFER_EVENT_OVER, or the drop. refusal may be NULL. A protocol
+ * whose messages state a key sends with zext_transfer_endpoint_send_keyed.
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL or dropped endpoint, or a NULL message or
  * recipients with a length; Z_EINVAL for a message with no bytes or more than
- * the protocol moves, no receiver, one receiver named twice, or a number that
- * does not fit its place in the protocol; ZEXT_ERR_OVERFLOW while the
- * endpoint holds as many messages or receivers as its shape does, or a
- * protocol with no id moves one already. Nothing is sent on a refusal, and
- * refusal says why. */
+ * the protocol moves, no receiver, one receiver named twice, a number that
+ * does not fit its place in the protocol, or a protocol whose messages state
+ * a key; ZEXT_ERR_OVERFLOW while the endpoint holds as many messages or
+ * receivers as its shape does, or a protocol with no id moves the same
+ * message already. Nothing is sent on a refusal, and refusal says why. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_send(
     const zext_loaned_transfer_endpoint_t *this_, const uint8_t *message,
     size_t len, uint64_t target, const zext_transfer_recipient_t *recipients,
     size_t count, uint32_t *out_message, z_owned_string_t *refusal);
+
+/* zext_transfer_endpoint_send of the instance of the message key names, for
+ * a protocol whose messages state a key: transfers of one target under two
+ * keys are two transfers, under way at once. Returns as
+ * zext_transfer_endpoint_send does, and Z_EINVAL for a protocol whose
+ * messages state no key. Since revision
+ * @abi-revision(transfer-endpoint-keys). */
+ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_send_keyed(
+    const zext_loaned_transfer_endpoint_t *this_, const uint8_t *message,
+    size_t len, uint64_t target, uint64_t key,
+    const zext_transfer_recipient_t *recipients, size_t count,
+    uint32_t *out_message, z_owned_string_t *refusal);
 
 /* Give up the message sent numbered message, telling its receivers reason.
  * Z_OK; ZEXT_ERR_NULL for a NULL or dropped endpoint; ZEXT_ERR_NOT_FOUND for
@@ -328,6 +352,16 @@ ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_cancel(
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_cancel_received(
     const zext_loaned_transfer_endpoint_t *this_, uint64_t id,
     const uint64_t *sender, uint64_t reason, uint64_t now_ms);
+
+/* No link reaches the node *node names any more, at now_ms: every transfer
+ * with it is over at once. A message being sent ends for each receiver there
+ * (ZEXT_TRANSFER_END_GONE); one being received from it fails
+ * (ZEXT_TRANSFER_FAILURE_GONE). Z_OK; ZEXT_ERR_NULL for a NULL or dropped
+ * endpoint or a NULL node; ZEXT_ERR_NOT_FOUND when no transfer was with it.
+ * Since revision @abi-revision(transfer-endpoint-keys). */
+ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_node_gone(
+    const zext_loaned_transfer_endpoint_t *this_, const z_id_t *node,
+    uint64_t now_ms);
 
 /* Let what waited for now_ms happen. Z_OK; ZEXT_ERR_NULL for a NULL or
  * dropped endpoint. */
@@ -407,12 +441,20 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_endpoint_send_t)(
     const zext_loaned_transfer_endpoint_t *this_, const uint8_t *message,
     size_t len, uint64_t target, const zext_transfer_recipient_t *recipients,
     size_t count, uint32_t *out_message, z_owned_string_t *refusal);
+typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_endpoint_send_keyed_t)(
+    const zext_loaned_transfer_endpoint_t *this_, const uint8_t *message,
+    size_t len, uint64_t target, uint64_t key,
+    const zext_transfer_recipient_t *recipients, size_t count,
+    uint32_t *out_message, z_owned_string_t *refusal);
 typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_endpoint_cancel_t)(
     const zext_loaned_transfer_endpoint_t *this_, uint32_t message,
     uint64_t reason);
 typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_endpoint_cancel_received_t)(
     const zext_loaned_transfer_endpoint_t *this_, uint64_t id,
     const uint64_t *sender, uint64_t reason, uint64_t now_ms);
+typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_endpoint_node_gone_t)(
+    const zext_loaned_transfer_endpoint_t *this_, const z_id_t *node,
+    uint64_t now_ms);
 typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_endpoint_poll_t)(
     const zext_loaned_transfer_endpoint_t *this_, uint64_t now_ms);
 typedef z_result_t (ZEXT_CALL *zext_pfn_transfer_endpoint_get_next_due_t)(
