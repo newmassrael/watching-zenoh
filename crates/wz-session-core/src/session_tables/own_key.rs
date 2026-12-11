@@ -295,7 +295,6 @@ pub struct KeyTells {
     evicted: Option<KeyexprGone>,
     again: Option<KeyexprHandle>,
     rows: [Option<KeyexprHandle>; 3],
-    at: usize,
 }
 
 impl Iterator for KeyTells {
@@ -308,13 +307,10 @@ impl Iterator for KeyTells {
         if let Some(row) = self.again.take() {
             return Some(KeyTell::Again(row));
         }
-        while let Some(&row) = self.rows.get(self.at) {
-            self.at += 1;
-            if let Some(row) = row {
-                return Some(KeyTell::New(row));
-            }
-        }
-        None
+        self.rows
+            .iter_mut()
+            .find_map(Option::take)
+            .map(KeyTell::New)
     }
 }
 
@@ -325,7 +321,6 @@ impl OwnMade {
             evicted: self.evicted,
             again: self.again,
             rows: [self.tell, None, None],
-            at: 0,
         }
     }
 }
@@ -382,7 +377,6 @@ impl Declaring {
             evicted: self.named.evicted,
             again: self.named.again,
             rows: self.named.tell,
-            at: 0,
         }
     }
 
