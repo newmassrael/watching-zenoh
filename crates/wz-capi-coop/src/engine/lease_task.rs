@@ -19,7 +19,7 @@
 //! due before the next wakes the thread through the waker the session's ledger is given
 //! (`Session::watch_lease`), and the turn is owed at once.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use crate::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Wake, Waker};
 use std::time::Duration;

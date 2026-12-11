@@ -1411,6 +1411,12 @@ timestamping = ["node-clock", "wz-node-time/time-hlc", "wz-router-core?/time-hlc
 # (`zenoh/src/net/routing/dispatcher/pubsub.rs` @ `macro_rules! treat_timestamp {`). zenoh-pico's
 # session stamps nothing it receives, so the pico ABI leaves it off and its text has none of it.
 stamp-received = ["node-clock", "wz-node-time/codec-push"]
+# `model`: the locks, the atomics and the threads of the engine are the model checker's
+# (`wz-host-sync`'s `model`, through the runtime's), so a test that runs a session's calls on two
+# threads under the checker has every schedule of them searched (the test modules named
+# `searches`). Outside a model's run each is the host's. The crate's tests turn it on, on a host;
+# no library a program links carries it.
+model = ["std", "wz-host-sync/model", "wz-runtime-coop/model"]
 
 [dev-dependencies]
 # The serial wire of `tests/host_serial.rs`: two pty pairs whose masters the test pumps.

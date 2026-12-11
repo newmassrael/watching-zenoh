@@ -149,6 +149,8 @@ compile_error!(
 
 // The memory a session's open reserves for what its limits size, and the rows it is laid out by.
 pub mod arena;
+// The atomics of the engine's words, which a build with `model` takes from the model checker.
+mod atomic;
 // The calls the engine's rows are made through, as the queries' plane names them: only a build
 // that keeps queryables names them. A get's call is its row's, read by the read that hands each
 // record out.

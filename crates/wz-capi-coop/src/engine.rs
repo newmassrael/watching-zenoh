@@ -28,16 +28,16 @@
 //! stepped like everything else: a step moves the handshake on and returns, so a program that
 //! steps its session, or its read task, is what brings the link back.
 
+use crate::atomic::{AtomicBool, AtomicU8, Ordering};
 #[cfg(feature = "time-base")]
 use alloc::sync::Arc;
 use core::any::Any;
 use core::num::NonZeroU32;
 use core::ops::{Deref, DerefMut};
 use core::ptr::{addr_of_mut, NonNull};
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 // A 64-bit atomic where the target has one, and a critical section where it does not (a
 // Cortex-M7 has 32-bit atomics only).
-use portable_atomic::AtomicU64;
+use crate::atomic::portable::AtomicU64;
 
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -2269,7 +2269,7 @@ pub struct Session<
     /// `keep_transmit`), `0` while none does: claimed before a place is tried, so two takes
     /// never interleave.
     #[cfg(wz_transmit_hold)]
-    transmit_holder: core::sync::atomic::AtomicUsize,
+    transmit_holder: crate::atomic::AtomicUsize,
     /// The number of the last take of a publish that read which faces are up (`direct`'s
     /// `next_put`).
     #[cfg(wz_face_places)]
@@ -2552,7 +2552,7 @@ pub struct Session<
     /// The run of read tasks, one past each stop: a read task steps the session while the run is
     /// the one it was started in, so a stop needs no word made for it (`ReaderBody`).
     #[cfg(feature = "threads")]
-    reader_run: core::sync::atomic::AtomicUsize,
+    reader_run: crate::atomic::AtomicUsize,
     /// Notified, under the reader's lock, when a read task of the program's thread is withdrawn or
     /// its run returns: what a stop of such a task waits on, as it joins the library's thread.
     #[cfg(feature = "threads")]
@@ -15322,7 +15322,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_face_places)]
             addr_of_mut!((*at).put_takes).write(AtomicU64::new(0));
             #[cfg(wz_transmit_hold)]
-            addr_of_mut!((*at).transmit_holder).write(core::sync::atomic::AtomicUsize::new(0));
+            addr_of_mut!((*at).transmit_holder).write(crate::atomic::AtomicUsize::new(0));
             #[cfg(all(
                 test,
                 feature = "group",
@@ -15425,7 +15425,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 |reader| reader.write(None),
             );
             #[cfg(feature = "threads")]
-            addr_of_mut!((*at).reader_run).write(core::sync::atomic::AtomicUsize::new(0));
+            addr_of_mut!((*at).reader_run).write(crate::atomic::AtomicUsize::new(0));
             #[cfg(feature = "threads")]
             os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).reader_ended)));
             Deliveries::init_at(NonNull::new_unchecked(addr_of_mut!((*at).deliveries)));
@@ -27121,8 +27121,8 @@ mod sending_on_tests {
             "the take that decides a put tries the session again behind a group's send"
         );
     }
+    use crate::atomic::portable::AtomicU64;
     use core::sync::atomic::Ordering;
-    use portable_atomic::AtomicU64;
 
     /// A send inside a publish marks its face and puts the publish's mark back as it ends, and the
     /// publish puts back the mark it found: no send leaves its mark behind.

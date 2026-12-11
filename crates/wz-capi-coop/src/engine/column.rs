@@ -22,7 +22,7 @@ compile_error!(
 use core::sync::atomic::Ordering;
 
 #[cfg(feature = "threads")]
-use portable_atomic::AtomicUsize;
+use crate::atomic::portable::AtomicUsize;
 #[cfg(feature = "threads")]
 use wz_platform::os;
 

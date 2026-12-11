@@ -19,9 +19,9 @@
 //! callback and counted ([`OwedAnswers::unheld`]), as is a refused Request's Final a link's row
 //! had no place for.
 
+use crate::atomic::{AtomicUsize, Ordering};
 use core::mem::MaybeUninit;
 use core::ptr::addr_of_mut;
-use core::sync::atomic::{AtomicUsize, Ordering};
 
 use wz_session_core::caps;
 use wz_session_core::query_plane::UnsentFinal;

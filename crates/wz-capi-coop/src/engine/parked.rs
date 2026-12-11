@@ -25,9 +25,9 @@
 //! first answer it owes, the Request it would read next left in its datagram
 //! (`DirectSink::leaves_request`; the same document, section 5).
 
+use crate::atomic::{AtomicUsize, Ordering};
 use core::mem::MaybeUninit;
 use core::ptr::addr_of_mut;
-use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::arena::KeptPlace;
 use wz_session_core::caps;
