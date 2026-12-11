@@ -3848,7 +3848,7 @@ mod stalled_link {
     /// publisher with two faces, the first stand-in's subscribing `demo/stall` alone and the
     /// second's `demo/beside` alone: a declared publisher's droppable put on `demo/beside` made
     /// while another's blocking put on `demo/stall` waits for room on the first face. What the
-    /// droppable put came to, and how many times the second stand-in heard it.
+    /// droppable put came to, and how many Pushes the second stand-in was sent of it.
     #[cfg(feature = "listen")]
     fn beside_a_wait_on_the_other_face(
         seed: u64,
@@ -3905,12 +3905,7 @@ mod stalled_link {
         let free = declared_put(&publisher, dropping, b"free", CongestionControl::Drop);
         sim.rest(&publisher);
         sim.turn();
-        let heard_free = reading.seen(|seen| {
-            seen.samples
-                .iter()
-                .filter(|(_, payload)| payload.as_slice() == b"free")
-                .count()
-        });
+        let heard_free = reading.seen(|seen| seen.pushes);
         assert!(
             matches!(free, (FilteredPut::Sent(Ok(_)), false)) && heard_free == 1,
             "CONTROL: the put made at rest reaches the second face once: {free:?}, {heard_free}"
@@ -3924,12 +3919,7 @@ mod stalled_link {
         });
         // What the droppable put sent the second face has left: the turn hands it to the stand-in.
         sim.turn();
-        let heard = reading.seen(|seen| {
-            seen.samples
-                .iter()
-                .filter(|(_, payload)| payload.as_slice() == b"beside")
-                .count()
-        });
+        let heard = reading.seen(|seen| seen.pushes) - heard_free;
         let dropped = beside
             .borrow_mut()
             .take()
