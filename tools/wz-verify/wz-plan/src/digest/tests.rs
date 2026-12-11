@@ -2776,6 +2776,23 @@ fn digest_a_program_is_keyed_by_what_it_reads() {
         None
     );
     assert_eq!(pd(&mut dg, &base, "docs/other.md", &run, "", &[]), None);
+    let given = |dg: &mut Digester, rev: &str, path: &str, cc: &str| {
+        let argv: Vec<String> = vec!["python3".into(), path.into()];
+        let env = Env::from([("CC".to_string(), cc.to_string())]);
+        dg.given_program_digest(rev, path, &argv, "", &[], &env, Some(reader))
+            .expect("a given program's key")
+    };
+    // Red if a program that reads its environment has no key where all of it is given, or one that
+    // does not hold it.
+    let reads = given(&mut dg, &base, "scripts/lib/e.py", "cc");
+    assert!(reads.is_some());
+    assert!(reads != given(&mut dg, &base, "scripts/lib/e.py", "clang"));
+    // Red if one that builds has no key there, or one a source its build reads leaves where it was.
+    let builds = given(&mut dg, &base, "scripts/lib/build.py", "cc");
+    assert!(builds.is_some() && builds == given(&mut dg, &base, "scripts/lib/build.py", "cc"));
+    assert!(builds != given(&mut dg, &source, "scripts/lib/build.py", "cc"));
+    // Red if a source it does not build moves the key of a program.
+    assert_eq!(reads, given(&mut dg, &source, "scripts/lib/e.py", "cc"));
 }
 
 #[test]

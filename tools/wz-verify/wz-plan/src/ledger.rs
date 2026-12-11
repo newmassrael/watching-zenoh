@@ -385,11 +385,15 @@ pub fn safe(name: &str) -> String {
 }
 
 pub fn digest_dir(root: &Path, lane_id: &str, digest: &str) -> Result<PathBuf, Error> {
+    Ok(digest_dir_in(&store_root(root)?, lane_id, digest))
+}
+
+fn digest_dir_in(store: &Path, lane_id: &str, digest: &str) -> PathBuf {
     let (lane, _) = split_id(lane_id);
-    Ok(store_root(root)?
+    store
         .join(safe(&lane))
         .join(head_chars(digest, 2))
-        .join(digest))
+        .join(digest)
 }
 
 fn token_hex(n: usize) -> Result<String, Error> {
@@ -432,6 +436,11 @@ pub fn encode(record: &J) -> Vec<u8> {
 }
 
 pub fn write_receipt(root: &Path, record: &J) -> Result<PathBuf, Error> {
+    write_receipt_in(&store_root(root)?, record)
+}
+
+/// `write_receipt` into the receipt store `store`, which need not be a clone's.
+pub fn write_receipt_in(store: &Path, record: &J) -> Result<PathBuf, Error> {
     let data = encode(record);
     let s = |k: &str| {
         record
@@ -439,7 +448,8 @@ pub fn write_receipt(root: &Path, record: &J) -> Result<PathBuf, Error> {
             .map(|v| py::py_str(Some(v)))
             .unwrap_or_default()
     };
-    let path = digest_dir(root, &s("lane_id"), &s("digest"))?.join(format!("{}.json", sha(&data)));
+    let path =
+        digest_dir_in(store, &s("lane_id"), &s("digest")).join(format!("{}.json", sha(&data)));
     publish(&path, &data)?;
     Ok(path)
 }
@@ -479,6 +489,16 @@ fn int_or_zero(value: Option<&J>) -> Result<i128, Error> {
 /// hash to its name, or that names another lane or digest, is reported and left out.
 pub fn receipts(root: &Path, lane_id: &str, digest: &str) -> Result<Vec<J>, Error> {
     sound_receipts(&digest_dir(root, lane_id, digest)?, lane_id, digest, None)
+}
+
+/// `receipts` of the receipt store `store`, which need not be a clone's.
+pub fn receipts_in(store: &Path, lane_id: &str, digest: &str) -> Result<Vec<J>, Error> {
+    sound_receipts(
+        &digest_dir_in(store, lane_id, digest),
+        lane_id,
+        digest,
+        None,
+    )
 }
 
 /// The sound receipts of the directory `here` of one lane at one digest, oldest first. A sound
