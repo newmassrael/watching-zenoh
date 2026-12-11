@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  What one link of a node's link book says of another being admitted (link_rival.scxml): it is
+  no rival (none), it keeps its place and the new link is refused (refuse), or the new link takes
+  its place and it is superseded (replace).
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0"
+       sce:kind="enum"
+       name="link_rival_verdict"
+       sce:underlying-type="uint8">
+  <datamodel>
+    <data id="variants">
+      <sce:variant name="none" value="0"/>
+      <sce:variant name="refuse" value="1"/>
+      <sce:variant name="replace" value="2"/>
+    </data>
+  </datamodel>
+</scxml>

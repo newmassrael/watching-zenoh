@@ -45,14 +45,42 @@ use crate::limit_binding::Quota;
 use crate::limits::SessionLimits;
 use crate::policy::LinkTieOrder;
 
-/// What a session does with a link to a node it already holds a link to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SecondLink {
-    /// Close the new link: the held one stays.
-    Refuse,
-    /// Close the held link: the new one takes its place.
-    Replace,
+mod generated {
+    // Emitted by the xtask (`regen_statecharts_and_pools`) into one directory, so each unit names
+    // the others it uses as `super::<unit>`.
+    macro_rules! generated {
+        ($($name:ident),* $(,)?) => {
+            $(
+                #[allow(dead_code, clippy::all)]
+                pub(super) mod $name {
+                    include!(concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/../../out/wz-session-core/",
+                        stringify!($name),
+                        ".rs"
+                    ));
+                }
+            )*
+        };
+    }
+    generated!(
+        second_link,
+        link_state,
+        link_rival_verdict,
+        judge_second_link,
+        link_rival,
+    );
 }
+
+#[cfg(feature = "alloc")]
+use generated::link_rival_verdict::LinkRivalVerdict;
+#[cfg(feature = "alloc")]
+use generated::link_state::LinkState;
+/// What a session does with a link to a node it already holds a link to: `Refuse` closes the
+/// new link and the held one stays; `Replace` closes the held link and the new one takes its
+/// place. The answer of the SCE `algorithm` document `sources/algorithms/judge_second_link.scxml`,
+/// declared by `sources/algorithms/second_link.scxml`.
+pub use generated::second_link::SecondLink;
 
 /// A zid as the key the build's `link-tie-order` policy orders it by, so that two nodes that state
 /// the same value read the same order of two zids. An id that spells no zid reads as 0.
@@ -66,6 +94,30 @@ fn zid_order_key(order: LinkTieOrder, zid: &[u8]) -> u128 {
         LinkTieOrder::ZidNumber => u128::from_le_bytes(bytes),
         LinkTieOrder::ZidBytes => u128::from_be_bytes(bytes),
     })
+}
+
+/// The ranks of a node's own zid and of a remote's, each [`zid_order_key`] in the two halves the
+/// SCE documents compare, the high half first: what both ends of a link read alike.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Ranks {
+    local_high: u64,
+    local_low: u64,
+    remote_high: u64,
+    remote_low: u64,
+}
+
+impl Ranks {
+    fn of(order: LinkTieOrder, local_zid: &[u8], remote_zid: &[u8]) -> Self {
+        let local = zid_order_key(order, local_zid);
+        let remote = zid_order_key(order, remote_zid);
+        // The shifts keep the high half and the casts the low one: no bit is lost between them.
+        Self {
+            local_high: (local >> 64) as u64,
+            local_low: local as u64,
+            remote_high: (remote >> 64) as u64,
+            remote_low: remote as u64,
+        }
+    }
 }
 
 /// The fate of a NEW link to a node the session already holds a link to, the zids ordered by
@@ -82,17 +134,17 @@ pub fn judge_second_link_by(
     local_zid: &[u8],
     remote_zid: &[u8],
 ) -> SecondLink {
-    if held_dialled == new_dialled {
-        return SecondLink::Refuse;
-    }
-    // The link the lower zid dialled wins: from here, a link this session dialled wins when this
-    // session's zid is the lower one, and a link the node dialled when the node's is.
-    let dialled_wins = zid_order_key(order, local_zid) < zid_order_key(order, remote_zid);
-    if new_dialled == dialled_wins {
-        SecondLink::Replace
-    } else {
-        SecondLink::Refuse
-    }
+    // The rule is `sources/algorithms/judge_second_link.scxml`: the first up of two links that
+    // went the same way, else the link the lower zid dialled.
+    let ranks = Ranks::of(order, local_zid, remote_zid);
+    generated::judge_second_link::judge_second_link(
+        held_dialled,
+        new_dialled,
+        ranks.local_high,
+        ranks.local_low,
+        ranks.remote_high,
+        ranks.remote_low,
+    )
 }
 
 /// The node's say, DURING a link's handshake, on whether the link may become a face.
@@ -286,19 +338,6 @@ impl Drop for LinkLease {
     }
 }
 
-/// Where a link is in its life with the node.
-#[cfg(feature = "alloc")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LinkState {
-    /// Its handshake is running and the node has not yet been asked to let it through.
-    Handshaking,
-    /// Its handshake is through at this end: it is the node's link to its remote.
-    Established,
-    /// A link the rule prefers was admitted while this one was in its handshake, so this one
-    /// ends when its initiator asks to confirm.
-    Superseded,
-}
-
 /// One link's row in a [`LinkBook`].
 #[cfg(feature = "alloc")]
 #[derive(Debug)]
@@ -310,6 +349,7 @@ struct LinkRow {
     /// The remote's zid as [`row_key`] keys it, once the handshake has named it and the link was
     /// admitted.
     zid: Option<[u8; CREDENTIAL_ZID_BYTES]>,
+    /// Where the link is in its life with the node (`sources/algorithms/link_state.scxml`).
     state: LinkState,
     /// Whether the link ran the multilink extension with its remote, told as it is reserved
     /// ([`LinkBook::reserve_joining`]).
@@ -379,33 +419,34 @@ pub fn admitted_links(limits: &SessionLimits) -> Quota {
 }
 
 /// What `rival` says of the link `token`, `dialled` or not and `joining` or not, being admitted
-/// to the node keyed `key` (spelled `remote_zid`) by the node `local_zid` that orders zids by
-/// `order`: `None` when it is no rival of the link (the link itself, one superseded, one to
-/// another node, or one that ran the multilink extension beside a link that ran it too).
+/// to the node keyed `key`, the zids of this node and of that one ranked as `ranks`: `None`
+/// when it is no rival of the link (the link itself, one superseded, one to another node, or one
+/// that ran the multilink extension beside a link that ran it too). The rule is
+/// `sources/algorithms/link_rival.scxml`.
 #[cfg(feature = "alloc")]
 fn rival_says(
-    order: LinkTieOrder,
-    local_zid: &[u8],
+    ranks: Ranks,
     rival: &LinkRow,
     token: u64,
     (dialled, joining): (bool, bool),
     key: &[u8; CREDENTIAL_ZID_BYTES],
-    remote_zid: &[u8],
 ) -> Option<SecondLink> {
-    if rival.token == token || rival.zid.as_ref() != Some(key) || (joining && joins(rival)) {
-        return None;
-    }
-    match rival.state {
-        LinkState::Superseded => None,
-        LinkState::Established => Some(SecondLink::Refuse),
-        LinkState::Handshaking if rival.dialled == dialled => Some(SecondLink::Refuse),
-        LinkState::Handshaking => Some(judge_second_link_by(
-            order,
-            rival.dialled,
-            dialled,
-            local_zid,
-            remote_zid,
-        )),
+    let verdict = generated::link_rival::link_rival(
+        rival.token == token,
+        rival.zid.as_ref() == Some(key),
+        joining && joins(rival),
+        rival.state,
+        rival.dialled,
+        dialled,
+        ranks.local_high,
+        ranks.local_low,
+        ranks.remote_high,
+        ranks.remote_low,
+    );
+    match verdict {
+        LinkRivalVerdict::None => None,
+        LinkRivalVerdict::Refuse => Some(SecondLink::Refuse),
+        LinkRivalVerdict::Replace => Some(SecondLink::Replace),
     }
 }
 
@@ -569,9 +610,8 @@ impl LinkBook {
         let Some(key) = row_key(remote_zid) else {
             return true;
         };
-        let (order, local_zid) = (self.order, self.local_zid);
-        let says =
-            |rival: &LinkRow| rival_says(order, &local_zid, rival, token, way, &key, remote_zid);
+        let ranks = Ranks::of(self.order, &self.local_zid, remote_zid);
+        let says = |rival: &LinkRow| rival_says(ranks, rival, token, way, &key);
         // Every rival is read before any is superseded: a link that is refused changes nothing.
         if self
             .links
@@ -844,6 +884,29 @@ mod tests {
             BY_NUMBER_LOWER,
             BY_NUMBER_HIGHER
         ));
+    }
+
+    /// Two zids whose ranks agree in their high half are ordered by their low half, and two that
+    /// differ in it by the high half alone, whatever their low halves say. Turned red by halves
+    /// compared low first, or by a low half read where the high halves differ.
+    #[test]
+    fn ranks_compare_the_high_half_first() {
+        let order = LinkTieOrder::ZidNumber;
+        // By number the first byte is the lowest of the low half and the ninth the lowest of the
+        // high half.
+        let a: [u8; 9] = [2, 0, 0, 0, 0, 0, 0, 0, 1];
+        let b: [u8; 9] = [1, 0, 0, 0, 0, 0, 0, 0, 1];
+        let c: [u8; 9] = [1, 0, 0, 0, 0, 0, 0, 0, 2];
+        assert!(
+            keeps_its_own_dial(order, &b, &a),
+            "high halves equal: low 1 < low 2"
+        );
+        assert!(!keeps_its_own_dial(order, &a, &b));
+        assert!(
+            keeps_its_own_dial(order, &a, &c),
+            "high 1 < high 2, though the low halves are 2 and 1"
+        );
+        assert!(!keeps_its_own_dial(order, &c, &a));
     }
 
     #[test]
