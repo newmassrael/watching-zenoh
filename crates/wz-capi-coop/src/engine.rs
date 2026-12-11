@@ -16186,32 +16186,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// Stage `count` replies that `reply` makes on each group the session joined, as a group's
-    /// dispatch stages what a member asked for, with no step of the session between them. Compiled
-    /// where its readers are: the tests of a full group's drops, in both forms of the engine's calls
-    /// (`tests::group_congested`, `transport-stats`).
-    #[cfg(all(
-        test,
-        feature = "std",
-        feature = "group",
-        feature = "app-transport",
-        feature = "transport-stats"
-    ))]
-    pub(crate) fn stage_group_replies(
-        &self,
-        count: usize,
-        reply: impl Fn() -> wz_session_core::owned_send::OwnedSend,
-    ) {
-        use wz_session_core::multicast_reply_sink::MulticastReplyEnqueue;
-        if let Some(core) = self.live() {
-            for group in core.0.engine.groups.joins() {
-                for _ in 0..count {
-                    group.reply_stage().enqueue(reply());
-                }
-            }
-        }
-    }
-
     /// The endpoints the session listens on, as bound: a port the config named as 0 is the one
     /// the stack chose. Empty once the session is closed (`listen`).
     #[cfg(feature = "listen")]

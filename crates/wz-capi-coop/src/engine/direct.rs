@@ -198,20 +198,20 @@ impl LinkEnd for DirectEnd {
     }
 }
 
-/// What the records a read hands out of a face are answered through, beside the session's
-/// tables, as the read lends them: a link's actions, which answer its one peer, or a group's
-/// replies, which answer its members on the group's stage, or, in a build that joins groups, the
-/// one of the two the face is (`FaceSink`), so the dispatch of every face's records is one body
-/// and the face's kind is read where an answer is written.
-pub(crate) trait RecordActions:
-    ResponseSink + DeclareReplySink + LivelinessGetPrune
-{
-    /// What the dispatch of the face's records stages its replies and its answers on.
+/// What the records a read hands out of a face are read through, beside the session's tables: a
+/// link's actions, which answer its one peer, or, in a build that joins groups, the one of the two
+/// kinds the face is (`FaceSink`), so the dispatch of every face's records is one body and the
+/// face's kind is read where an answer is written. Only a link's records answer through a sink
+/// under the session's lock; a group's are answered with that lock let go of, under its row's send
+/// place (`group::GroupRecords`).
+pub(crate) trait RecordActions {
+    /// What the dispatch of a link's records stages its replies and its answers on.
     type Sink: ResponseSink + DeclareReplySink + LivelinessGetPrune;
 
-    /// The sink the face's records are answered through.
+    /// The sink the face's records are answered through under the session's lock: `None` for a
+    /// group's, which answers none there.
     #[cfg(any(feature = "queryable", feature = "interest-answer"))]
-    fn sink(&self) -> &Self::Sink;
+    fn sink(&self) -> Option<&Self::Sink>;
 
     /// Whether the face's peer is a client, which a session that asks its faces tells only what
     /// the FUTURE Interests it keeps ask for (`EngineHalf::asks_faces`), and so keeps them of.
@@ -247,8 +247,8 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
 
     #[cfg(any(feature = "queryable", feature = "interest-answer"))]
     #[inline(always)]
-    fn sink(&self) -> &Self::Sink {
-        self
+    fn sink(&self) -> Option<&Self::Sink> {
+        Some(self)
     }
 
     #[cfg(feature = "interest-answer")]
@@ -286,79 +286,34 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
     }
 }
 
-/// A group's records are answered on the group's stage, to its members, none of which is the
-/// one peer a declaration watch is told of, and none of which names a key by the shared
-/// dictionary a reply mirrors.
+/// The records of a face of either kind are read as the kind the face is. A group's are read
+/// beside its row (`group::GroupRecords`): its members are none of them the one peer a
+/// declaration watch is told of, none names a key by the shared dictionary a reply mirrors, and
+/// none negotiates anything with the session, so no handshake stamps its tables.
 #[cfg(feature = "group")]
-impl<K, C, G, Abi: EngineCallbacks> RecordActions for &super::group::GroupReplies<K, C, G, Abi>
+impl<A: RecordActions, K, C, G, Abi: EngineCallbacks> RecordActions
+    for FaceSink<A, &super::group::SlotRef<K, C, G, Abi>>
 where
-    K: ?Sized + wz_runtime_coop::session_drive::DynSink,
-    C: ClockSource + 'static,
-    G: wz_runtime_coop::group_transport::SplitGroup + 'static,
+    K: ?Sized + DynSink,
+    C: ClockSource,
+    G: wz_runtime_coop::group_transport::SplitGroup,
 {
-    type Sink = super::group::GroupReplies<K, C, G, Abi>;
+    type Sink = A::Sink;
 
     #[cfg(any(feature = "queryable", feature = "interest-answer"))]
     #[inline(always)]
-    fn sink(&self) -> &Self::Sink {
-        self
-    }
-
-    #[cfg(feature = "interest-answer")]
-    fn peer_is_client(&self) -> bool {
-        false
-    }
-
-    #[cfg(any(
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
-    ))]
-    fn record_peer(&self) -> Option<wz_session_core::session_zid::SessionZid> {
-        None
-    }
-
-    #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
-    fn keep_request_keys(&self, _event: &IterationEvent<'_, '_>) {}
-
-    // Upstream installs no access control on a multicast transport, and neither does a session
-    // that does not govern its groups; one that does judges each member as the group.
-    #[cfg(feature = "interceptors")]
-    fn ingress_peer(&self) -> Option<&dyn super::ingress::FacePeer> {
-        #[cfg(feature = "access-acl-multicast")]
-        {
-            self.queue()
-                .governed()
-                .map(|peer| peer as &dyn super::ingress::FacePeer)
+    fn sink(&self) -> Option<&A::Sink> {
+        match self {
+            FaceSink::Link(link) => link.sink(),
+            FaceSink::Group(_) => None,
         }
-        #[cfg(not(feature = "access-acl-multicast"))]
-        {
-            None
-        }
-    }
-
-    // A group negotiates nothing with its members, so no handshake stamps its tables.
-    #[cfg(feature = "transport-shm")]
-    fn shm_stamp(&self) -> Option<super::registry::ShmStamp> {
-        None
-    }
-}
-
-/// The records of a face of either kind are answered as the kind the face is.
-#[cfg(feature = "group")]
-impl<A: RecordActions, G: RecordActions> RecordActions for FaceSink<A, G> {
-    type Sink = Self;
-
-    #[cfg(any(feature = "queryable", feature = "interest-answer"))]
-    #[inline(always)]
-    fn sink(&self) -> &Self {
-        self
     }
 
     #[cfg(feature = "interest-answer")]
     fn peer_is_client(&self) -> bool {
         match self {
             FaceSink::Link(link) => link.peer_is_client(),
-            FaceSink::Group(group) => group.peer_is_client(),
+            FaceSink::Group(_) => false,
         }
     }
 
@@ -369,23 +324,29 @@ impl<A: RecordActions, G: RecordActions> RecordActions for FaceSink<A, G> {
     fn record_peer(&self) -> Option<wz_session_core::session_zid::SessionZid> {
         match self {
             FaceSink::Link(link) => link.record_peer(),
-            FaceSink::Group(group) => group.record_peer(),
+            FaceSink::Group(_) => None,
         }
     }
 
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
     fn keep_request_keys(&self, event: &IterationEvent<'_, '_>) {
-        match self {
-            FaceSink::Link(link) => link.keep_request_keys(event),
-            FaceSink::Group(group) => group.keep_request_keys(event),
+        if let FaceSink::Link(link) = self {
+            link.keep_request_keys(event);
         }
     }
 
+    // Upstream installs no access control on a multicast transport, and neither does a session
+    // that does not govern its groups; one that does judges each member as the group.
     #[cfg(feature = "interceptors")]
     fn ingress_peer(&self) -> Option<&dyn super::ingress::FacePeer> {
         match self {
             FaceSink::Link(link) => link.ingress_peer(),
-            FaceSink::Group(group) => group.ingress_peer(),
+            #[cfg(feature = "access-acl-multicast")]
+            FaceSink::Group(group) => group
+                .governed()
+                .map(|peer| peer as &dyn super::ingress::FacePeer),
+            #[cfg(not(feature = "access-acl-multicast"))]
+            FaceSink::Group(_) => None,
         }
     }
 
@@ -393,7 +354,7 @@ impl<A: RecordActions, G: RecordActions> RecordActions for FaceSink<A, G> {
     fn shm_stamp(&self) -> Option<super::registry::ShmStamp> {
         match self {
             FaceSink::Link(link) => link.shm_stamp(),
-            FaceSink::Group(group) => group.shm_stamp(),
+            FaceSink::Group(_) => None,
         }
     }
 }
@@ -406,11 +367,11 @@ type FaceAnswer<'a, L, C> = &'a LinkActions<C, SinkOf<L>>;
 #[cfg(feature = "group")]
 type FaceAnswer<'a, L, C, Abi> = FaceSink<
     &'a LinkActions<C, SinkOf<L>>,
-    &'a super::group::GroupReplies<SinkOf<L>, C, GroupOf<L>, Abi>,
+    &'a super::group::SlotRef<SinkOf<L>, C, GroupOf<L>, Abi>,
 >;
 
 /// What the read hands each step of a face's pump with, beside the engine: the face the pump
-/// serves, what its records are answered through (a link's actions, a group's replies), and the
+/// serves, what its records are read through (a link's actions, a group's row), and the
 /// session's planes the dispatch of a record writes.
 pub(crate) struct FaceRecords<A, Abi: EngineCallbacks> {
     pub(super) face: HeldFace,
@@ -614,16 +575,20 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
         let _ = self.plane.end_arrivals_unsent(self.generation);
     }
 
-    /// The walk of the query `rid` of the face owes its `Final`, of `qos`, and lets go of it: sent
-    /// now when nothing holds the query, and otherwise once the last callback or kept query holding
-    /// it lets go. A Final due now stays in its row, to be sent once the session's lock is let go
-    /// of, as [`Self::end_arrivals`] leaves one.
+    /// The walk of the query `rid` of the face owes its `Final`, of `qos`, and lets go of it: left
+    /// in its row, to leave once the last callback or kept query holding it lets go, and then
+    /// once the session's lock is let go of, as [`Self::end_arrivals`] leaves one
+    /// (`keep_final`).
     #[cfg(feature = "queryable")]
     pub(super) fn owe_final(&self, rid: wz_session_core::wire_id::RequestId, qos: QosLevel) {
-        let due = keep_final(self.plane, self.generation, rid, qos);
-        if let Some(qos) = due {
-            self.answer.sink().send_response_final(rid, qos);
-        }
+        keep_final(
+            self.plane,
+            self.generation,
+            self.face.at(),
+            rid,
+            qos,
+            &self.refused,
+        );
     }
 
     /// Keep the key form of each query `event` carries by an id of the shared dictionary, so a
@@ -638,31 +603,37 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
     pub(super) fn note_requests(&self, _event: &IterationEvent<'_, '_>) {}
 }
 
-/// The walk of the query `rid` of a face of `generation` owes its Final, of `qos`
-/// (`RecordsLent::owe_final`): one due now is left in its row,
-/// the plane told so, to be sent once the session's lock is let go of
-/// (`Session::send_answers_owed`); the QoS to send it with at once where its query holds no
-/// row. Out of line and of no kind of face: every face's records owe their Finals by this body.
+/// The walk of the query `rid` of a face of `generation` at place `at` owes its Final, of `qos`
+/// (`RecordsLent::owe_final`): one due now is left in its row, the plane told so, to be sent once
+/// the session's lock is let go of (`Session::send_answers_owed`). One its query holds no row for
+/// is left in `left`, as the Final of a Request refused for want of a row is, for the face's send
+/// place to keep once that lock is let go of (`Session::keep_refused_final`): a send under the
+/// lock may wait neither for a link's room nor for a group row's send place. None comes here: the
+/// walk owes the Final only of a query its pin took a row for (`Arrival::answering`), and that
+/// row, still arriving, is taken out by nothing before the Final it owes (`FinalHolds::settle`).
+/// Out of line and of no kind of face: every face's records owe their Finals by this body.
 #[cfg(feature = "queryable")]
 #[inline(never)]
 fn keep_final<Abi: EngineCallbacks>(
-    plane: &PlacedRef<QueryPlane<Abi>>,
+    plane: &QueryPlane<Abi>,
     generation: u64,
+    at: usize,
     rid: wz_session_core::wire_id::RequestId,
     qos: QosLevel,
-) -> Option<QosLevel> {
+    left: &core::cell::Cell<Option<wz_session_core::query_plane::UnsentFinal>>,
+) {
     let (held, due) = plane.with_holds(|holds| {
         let held = holds.place_of(generation, rid).is_some();
         let due = holds.keeping_finals(|holds| holds.end_owing(generation, rid, qos));
         (held, due)
     });
-    if !held {
-        return due;
+    match due {
+        Some(qos) if !held => left.set(Some(wz_session_core::query_plane::UnsentFinal::of(
+            generation, rid, at, qos,
+        ))),
+        Some(_) => plane.note_unsent(),
+        None => {}
     }
-    if due.is_some() {
-        plane.note_unsent();
-    }
-    None
 }
 
 /// Whether `event` is one a face's records hand nothing for (`DirectSink::hand`): a verdict of the
@@ -4963,7 +4934,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     }
 }
 
-/// A group's row as the group's replies reach its send place (`group::RowReplies`): the group's
+/// A group's row as the group's step and a member's answer reach its send place: the group's
 /// send part the place holds (`RowTx::Group`), lent by a try of the place or with it waited for.
 #[cfg(feature = "group")]
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
@@ -11838,10 +11809,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Option<super::replay::OwedAnswer> {
         #[cfg(test)]
         self.takes.record_entries[RecordKind::Interest as usize].fetch_add(1, Ordering::Relaxed);
+        // A group's Interest is answered through its row's send place (`Self::answer_member`),
+        // never here.
+        let sink = records.answer.sink()?;
         let keeps = held.0.engine.asks_faces() && records.answer.peer_is_client();
         held.0
             .hand()
-            .answer_link_interest(records.face, record, records.answer.sink(), keeps)
+            .answer_link_interest(records.face, record, sink, keeps)
     }
 
     /// Go on with `owed`, what is left of the answer to a peer's Interest of the face `records`
@@ -11854,9 +11828,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         records: &RecordsLent<'_, X, Abi>,
         owed: super::replay::OwedAnswer,
     ) -> Option<super::replay::OwedAnswer> {
-        held.0
-            .hand()
-            .resume_link_answer(records.face, owed, records.answer.sink())
+        let sink = records.answer.sink()?;
+        held.0.hand().resume_link_answer(records.face, owed, sink)
     }
 
     /// What a look at the life of `face` reads at `now_us` (`DirectFace::next_input`); where a
@@ -14569,6 +14542,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(answer)
     }
 
+    /// Stage `count` replies that `reply` makes on each group the session joined, with no step of
+    /// the session between them: each written onto the group's stage under the group row's send
+    /// place, held as every writer of a group's replies holds it, with no wait for the socket.
+    /// Compiled where its readers are: the tests of a full group's drops, in both forms of the
+    /// engine's calls (`tests::group_congested`, `transport-stats`).
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "group",
+        feature = "app-transport",
+        feature = "transport-stats"
+    ))]
+    pub(crate) fn stage_group_replies(
+        &self,
+        count: usize,
+        reply: impl Fn() -> wz_session_core::owned_send::OwnedSend,
+    ) {
+        for (_, row) in self.direct.group_rows() {
+            let turn = self.place_turn();
+            // SAFETY: the hold lends nothing of the group's send part past this call: no handle on
+            // a cell is made.
+            let mut send = unsafe { row.site.hold_send_under(turn.key()) };
+            let tx = send.as_mut().and_then(|send| send.tx());
+            if let Some(group) = tx.and_then(|tx| tx.group()) {
+                for _ in 0..count {
+                    group.stage_reply(&reply());
+                }
+            }
+        }
+    }
+
     /// The drops the groups' sessions counted, summed (`GroupFace::drops_total`): what a test of a
     /// reply the socket refused reads, to tell an answer owed from one dropped.
     #[cfg(all(
@@ -15111,4 +15115,59 @@ fn refuse_with_reason<P: SharedPump<N>, N: wz_runtime_coop::link_cells::CountKin
         true,
     );
     opened.pump().service();
+}
+
+#[cfg(all(
+    test,
+    feature = "queryable",
+    any(
+        wz_face_spans,
+        all(wz_on_use, feature = "std", feature = "liveliness", feature = "listen")
+    )
+))]
+mod keep_final_tests {
+    use super::keep_final;
+    use core::cell::Cell;
+    use wz_session_core::query_plane::UnsentFinal;
+    use wz_session_core::sample::QosLevel;
+
+    type Abi = wz_capi_port::PortCallbacks;
+
+    /// A Final whose query holds no row is left for the face's send place, which the read holds
+    /// for it once the session's lock is let go of (`Session::keep_refused_final`), and the plane
+    /// is told of no Final left in a row. Turned red by a Final no row holds sent at once under
+    /// the session's lock, which leaves nothing for the place.
+    #[test]
+    fn a_final_no_row_holds_is_left_for_the_faces_send_place() {
+        let plane = crate::engine::query::leaked_plane::<Abi>(1);
+        let left = Cell::new(None);
+        keep_final(&plane, 5, 3, 7, QosLevel::DEFAULT, &left);
+        let qos = plane.with_holds(|holds| holds.final_qos(QosLevel::DEFAULT));
+        assert_eq!(left.get(), Some(UnsentFinal::of(5, 7, 3, qos)));
+        assert!(
+            !plane.with_holds(|holds| holds.has_unsent()),
+            "no row holds the Final"
+        );
+    }
+
+    /// A Final whose query holds its row stays there, owed to the query's place, and nothing is
+    /// left for the face's send place. Turned red by a Final a row holds taken out of it as one
+    /// no row holds.
+    #[test]
+    fn a_final_its_row_holds_stays_in_the_row() {
+        let plane = crate::engine::query::leaked_plane::<Abi>(1);
+        assert!(
+            plane.with_holds(|holds| holds.arrive(5, 7, 3)),
+            "CONTROL: the query takes the row"
+        );
+        let left = Cell::new(None);
+        keep_final(&plane, 5, 3, 7, QosLevel::DEFAULT, &left);
+        assert_eq!(left.get(), None, "nothing is left for the place");
+        let qos = plane.with_holds(|holds| holds.final_qos(QosLevel::DEFAULT));
+        assert_eq!(
+            plane.with_holds(|holds| holds.owed_at(3)),
+            Some(UnsentFinal::of(5, 7, 3, qos)),
+            "the Final is owed in its row"
+        );
+    }
 }

@@ -253,12 +253,13 @@ fn without_the_hold_a_put_on_a_full_socket_waits_until_the_socket_takes_it() {
     SessionDrive::close(&*member);
 }
 
-/// The replies a group's dispatch answers with are sent at once, with no wait, since they are
-/// answered inside the wait a sender of the group waits with: on a full socket each is dropped
-/// and charged to the transport's drops, as the tokio engine's group charges every message it
-/// drops, but the first, whose frame the driver holds where the build has the hold and the
-/// policy turns it on. No read runs, so the held frame does not leave. Turned red by a reply that
-/// waits for the socket, one dropped uncounted or counted twice, or a hold the policy did not ask.
+/// The replies written to a group under its row's send place are offered at once, with no wait
+/// for the socket, which a sender of the group may wait on with that place held: on a full socket
+/// each is dropped and charged to the transport's drops, as the tokio engine's group charges every
+/// message it drops, but the first, whose frame the driver holds where the build has the hold and
+/// the policy turns it on. No read runs, so the held frame does not leave. Turned red by a reply
+/// that waits for the socket, one dropped uncounted or counted twice, or a hold the policy did not
+/// ask.
 #[cfg(feature = "transport-stats")]
 #[test]
 fn replies_the_full_socket_has_no_room_for_are_the_transports_drops() {

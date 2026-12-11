@@ -2344,7 +2344,7 @@ mod asked {
     /// beacons, read while the place is held, owe the read no send, so no step waits for the
     /// place before the query. Turned red by
     /// a Final sent past the held place, or one dropped or left in its row once the place is free
-    /// (`RecordActions::keeps_finals` of a group, `Session::write_owed`), or by a step
+    /// (`keep_final`, `Session::write_owed`), or by a step
     /// that waits for the place once a member's JOIN re-armed its due (`GroupPump::owes_sends`).
     #[cfg(all(
         feature = "threads",
@@ -7111,7 +7111,7 @@ mod member_interest {
         /// Final with no room does, nothing of it sent or counted as dropped, and leaves by the
         /// walk after the socket takes datagrams again, once. CONTROL: the Final is kept while the
         /// socket refuses. Turned red by a group's Final the records answer at once
-        /// (`RecordActions::keeps_finals` of a group), by one no walk sends again
+        /// (`keep_final`), by one no walk sends again
         /// (`Session::write_owed`), or by one sent twice.
         #[cfg(feature = "queryable")]
         #[test]

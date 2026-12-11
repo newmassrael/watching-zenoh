@@ -725,8 +725,8 @@ mod asked {
 
     /// A governed group is not sent a reply on a key the egress rules deny: the asking member's get
     /// on that key ends with the Final and no reply, while its get on the open key is answered.
-    /// Turned red by a governed group's reply not asked of the rules (`StageReplies::offer`,
-    /// `RowReplies::admit`), or a Final held back with the reply it follows.
+    /// Turned red by a governed group's reply not asked of the rules (`StageReplies::offer`), or a
+    /// Final held back with the reply it follows.
     #[test]
     fn a_reply_on_a_denied_key_is_not_sent_to_the_group() {
         let turns = Turns::new(SEED);
