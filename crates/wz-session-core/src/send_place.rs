@@ -283,6 +283,7 @@ pub struct BatchFor {
 }
 
 /// How a claim asks its link for the room of the frame it opens.
+#[cfg(wz_data_send)]
 enum RoomAsk<'d> {
     /// With the bytes, waited for within the deadline (`BatchLend::reserve`).
     Within(&'d mut PushDeadline),
@@ -293,6 +294,7 @@ enum RoomAsk<'d> {
     Promised,
 }
 
+#[cfg(wz_data_send)]
 impl RoomAsk<'_> {
     /// The ask of a frame whose room is not asked with its bytes: asked before the claim, or,
     /// `promised`, held by its sender's promise; a build that splits no lend by promise lends both
