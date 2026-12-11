@@ -3312,6 +3312,16 @@ perf_probe_build() {
         || perf_fail "perf_probe against arm $arm did not build (see $dir/build-probe-$arm.log)"
 }
 
+# perf_wz_probes <dir> <arm> <include>: the probes of a wz arm's three builds (<arm>, <arm>app over the program
+# transport, <arm>udp), each built against wz (-DPERF_WZ_ARM) with the zext headers at <include>, those of the tree
+# the arm was built from. perf_matrix.py's selftest holds every call and this body to that.
+perf_wz_probes() {
+    local dir="$1" as="$2" include="$3"
+    perf_probe_build "$dir" "$as" wz_capi_pico -DPERF_WZ_ARM -I"$include"
+    perf_probe_build "$dir" "${as}app" wz_capi_pico -DPERF_WZ_ARM -DPERF_PROGRAM_TRANSPORT -I"$include"
+    perf_probe_build "$dir" "${as}udp" wz_capi_pico -DPERF_WZ_ARM -I"$include"
+}
+
 # perf_build <dir>: the arms of the perf matrix built into <dir> (reference.json, lib-<arm>, include-<arm>, bin/),
 # or with PICO_CMP_NO_BUILD=1 the ones an earlier build left there, an engine or a standard library other than its
 # record's refused; then the line that names the engine and the standard library arm W was built with.
@@ -3332,10 +3342,7 @@ perf_build() {
         perf_matrix_wz_arm "$dir" Wapp app-transport
         perf_matrix_wz_arm "$dir" Wudp udp-listen
         perf_probe_build "$dir" P zenohpico
-        perf_probe_build "$dir" W wz_capi_pico -DPERF_WZ_ARM -I"$root/crates/wz-capi-core/include"
-        perf_probe_build "$dir" Wapp wz_capi_pico -DPERF_WZ_ARM -DPERF_PROGRAM_TRANSPORT \
-            -I"$root/crates/wz-capi-core/include"
-        perf_probe_build "$dir" Wudp wz_capi_pico -DPERF_WZ_ARM -I"$root/crates/wz-capi-core/include"
+        perf_wz_probes "$dir" W "$root/crates/wz-capi-core/include"
         perf_external_arm "$dir"
         stamp_tree "$dir/tree-digest"
     else
@@ -3399,10 +3406,7 @@ perf_src_arms() {
         mv "$stage/lib-$from" "$dir/lib-$to" && mv "$stage/include-$from" "$dir/include-$to" \
             || perf_fail "arm $to did not move into $dir"
     done
-    perf_probe_build "$dir" "$as" wz_capi_pico -DPERF_WZ_ARM -I"$work/tree/crates/wz-capi-core/include"
-    perf_probe_build "$dir" "${as}app" wz_capi_pico -DPERF_WZ_ARM -DPERF_PROGRAM_TRANSPORT \
-        -I"$work/tree/crates/wz-capi-core/include"
-    perf_probe_build "$dir" "${as}udp" wz_capi_pico -DPERF_WZ_ARM -I"$work/tree/crates/wz-capi-core/include"
+    perf_wz_probes "$dir" "$as" "$work/tree/crates/wz-capi-core/include"
     if [ "$as" = W ]; then
         rm -rf "$dir/lib-P" "$dir/include-P"
         mv "$stage/lib-P" "$dir/lib-P" && mv "$stage/include-P" "$dir/include-P" \

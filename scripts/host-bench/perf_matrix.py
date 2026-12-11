@@ -1009,14 +1009,15 @@ def probe_states_limits(source: str) -> bool:
     return stated is not None and opened != -1 and stated.end() < opened
 
 
-def probe_builds(script: str) -> dict[str, str]:
-    """The words after each `perf_probe_build "$dir" <arm>` of scripts/pico-compare.sh, by arm, its
-    continuation lines joined."""
+def probe_builds(script: str, verb: str = "perf_probe_build") -> dict[str, str]:
+    """The words after each `<verb> "$dir" <arm>` of scripts/pico-compare.sh, by arm as the script spells it, its
+    continuation lines joined: `perf_probe_build` (one probe) or `perf_wz_probes` (a wz arm's three, their
+    headers' directory after the arm)."""
     joined = script.replace("\\\n", " ")
     builds: dict[str, str] = {}
     for line in joined.splitlines():
         words = line.split()
-        if len(words) >= 3 and words[:2] == ["perf_probe_build", '"$dir"']:
+        if len(words) >= 3 and words[:2] == [verb, '"$dir"']:
             builds[words[2]] = " ".join(words[3:])
     return builds
 
@@ -3923,12 +3924,17 @@ def cmd_selftest() -> int:
     expect("a statement that is no NAME=count, or none, is refused",
            lost_value(lambda: probe_session_limits(f'#define {PROBE_LIMITS_MACRO} "MAX_PUBLISHERS"\n'))
            and lost_value(lambda: probe_session_limits("")))
-    builds = probe_builds((ROOT / "scripts" / "pico-compare.sh").read_text(encoding="utf-8"))
+    compare_script = (ROOT / "scripts" / "pico-compare.sh").read_text(encoding="utf-8")
+    builds = probe_builds(compare_script)
+    wz_probes = probe_builds(compare_script, "perf_wz_probes")
     expect("every wz probe is built with the switch and zext.h, and the reference's without the switch",
-           set(builds) == {"P", "W", "Wapp", "Wudp"}
-           and all(f"-D{WZ_PROBE_SWITCH}" in builds[arm] and "crates/wz-capi-core/include" in builds[arm]
-                   for arm in ("W", "Wapp", "Wudp"))
-           and f"-D{WZ_PROBE_SWITCH}" not in builds["P"])
+           set(builds) == {"P", '"$as"', '"${as}app"', '"${as}udp"'}
+           and all(f"-D{WZ_PROBE_SWITCH}" in builds[arm] and '-I"$include"' in builds[arm]
+                   for arm in ('"$as"', '"${as}app"', '"${as}udp"'))
+           and f"-D{WZ_PROBE_SWITCH}" not in builds["P"]
+           and wz_probes == {"W": '"$root/crates/wz-capi-core/include"',
+                             '"$as"': '"$work/tree/crates/wz-capi-core/include"'},
+           (builds, wz_probes))
     windows = (HERE / "windows" / "perf_matrix.ps1").read_text(encoding="utf-8").splitlines()
     windows_arms = {arm: [line for line in windows if f"@{{ Arm = '{arm}';" in line] for arm in ("P", "W", "Wudp")}
     expect("the Windows matrix builds arm W's probes (its udp build's too) with the switch and the reference's "
