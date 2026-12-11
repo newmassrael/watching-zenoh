@@ -18,7 +18,9 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 
-use super::sim::{each_seed, IpEngine, Sim};
+#[cfg(feature = "link-sets")]
+use super::sim::IpEngine;
+use super::sim::{each_seed, Sim};
 use super::CatchAll;
 #[cfg(feature = "link-sets")]
 use wz_capi_port::PeerLists;
