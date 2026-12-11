@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The coop arm of the fan-in builds with the environment of its own build.
+'''
+changes = '''
+- fix(pico-compare): Give the coop arm the environment of its own build.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''

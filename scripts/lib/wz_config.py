@@ -111,6 +111,10 @@ itself (their Kconfig symbol, default and help). This tool is everything that de
                                   the environment CRATE, built with FEATURES (comma-separated)
                                   and linking the session core for itself, is built in beside
                                   that build: its limits, and each policy as the crate carries it
+    --resolve-stand-in-env ABI CRATE FEATURES [PRESET...]
+                                  the environment CRATE, built with FEATURES (comma-separated)
+                                  and standing in for ABI's original on another engine, is
+                                  built in: its limits, and each policy as the crate carries it
     --original-env ORIGINAL       the same defconfig, resolved alone; print what --resolve-env
                                   prints of it. With --original-features, the whole build the
                                   defconfig names: a limit its preset switch sets (the pico
@@ -8017,6 +8021,38 @@ def linked_build_env(decl: dict, kconf, crate: str, features: list[str]) -> list
 ORIGINAL_OF_ABI = {abi: original for original, abi in BASE_ABI.items()}
 
 
+def stand_in_session_core(crate: str, features: list[str], original: str) -> set[str]:
+    """The capabilities whose code the session core carries in a build of `crate` with `features`
+    and no defaults that stands in for `original` (turns on its `original-<original>` of the
+    session core), read as `linked_session_core` reads a crate's graph. A build that does not turn
+    that feature on stands in for no such original, and is refused."""
+    reached = {feature for of, feature in reached_features(crate, ["", *features]) if of == SESSION_CORE}
+    if ORIGINAL_FEATURE_PREFIX + original not in reached:
+        raise ValueError(f"{crate} with {features or 'no feature'} does not turn on "
+                         f"{ORIGINAL_FEATURE_PREFIX}{original} of {SESSION_CORE}: it stands in for no "
+                         f"{original}")
+    return {f.removeprefix(CARRIER_FEATURE_PREFIX) for f in reached if f.startswith(CARRIER_FEATURE_PREFIX)}
+
+
+def stand_in_build_env(decl: dict, kconf, abi: str, crate: str, features: list[str]) -> list[str]:
+    """The environment `crate`, built with `features` and standing in for the original of `abi`
+    on an engine other than the ABI's own build, is built in under the configuration `kconf`: the
+    configuration's limits, and each policy that crate's session core carries
+    (`stand_in_session_core`) by the rule of the ABI's own build (`policy_env`), over the value
+    the crate runs it at unstated, its original's own where it carries the capability
+    (`unstated_policy_value`). The ABI's own environment states the value of every capability the
+    ABI's build carries, which a build without that code refuses; such a crate is told nothing of a
+    policy whose code it has not, and runs upstream's value of it, the one it has."""
+    try:
+        carries = stand_in_session_core(crate, features, ORIGINAL_OF_ABI[abi])
+    except (KeyError, ValueError) as exc:
+        raise PresetError(str(exc)) from exc
+    have = sorted(carries)
+    return resolved_limit_env(decl, kconf) + policy_env(
+        decl, kconf, lambda pol: pol["capability"] in carries,
+        lambda pol, allows: unstated_policy_value(pol, abi, have, allows))
+
+
 def resolved_build(decl: dict, abi: str, kconf) -> tuple[list[str], list[str]]:
     """The whole build a resolved configuration names for `abi`: the cargo arguments of its
     capabilities on the engine it chose, and the `WZ_LIMIT_` and `WZ_POLICY_` environment cargo
@@ -12795,6 +12831,51 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
             expect("a linked crate carries what its features reach of the session core, and one that "
                    "stands in for an original is refused",
                    linked_session_core("wz-capi-pico-ext", []) == set() and stands_in)
+            zenoh_kconf = resolve([], original="zenoh")
+            zenoh_env = env_of_lines(resolved_build(decl, "core", zenoh_kconf)[1])
+            coop_carries = stand_in_session_core("wz-zenoh", ["engine-coop"], "zenoh")
+            coop_env = env_of_lines(stand_in_build_env(decl, zenoh_kconf, "core", "wz-zenoh", ["engine-coop"]))
+            policy_names = {pol["kconfig"]: pol for pol in decl["policies"]}
+            policy_names.update({policy_allows_symbol(pol, v): pol for pol in decl["policies"]
+                                 for v in policy_values(pol)})
+
+            def carried_by_coop(name: str) -> bool:
+                pol = policy_names[name]
+                return "capability" not in pol or pol["capability"] in coop_carries
+
+            def carried_by_both(name: str) -> bool:
+                pol = policy_names[name]
+                return carried_by_coop(name) and (
+                    "capability" not in pol
+                    or zenoh_kconf.syms[policy_carrier_symbol(decl, pol)].tri_value == 2)
+
+            # A policy the crate carries and the preset does not is held to the preset's domain, its
+            # upstream value alone, which the ABI's build, without the code, is never told.
+            expect("the original's crate on another engine is given the preset's limits and, of its "
+                   "policies, the lines of each both builds carry as the ABI's build states them, "
+                   "and none of one whose code it has not",
+                   {k: v for k, v in coop_env.items() if k.startswith("WZ_LIMIT_")}
+                   == {k: v for k, v in zenoh_env.items() if k.startswith("WZ_LIMIT_")}
+                   and all(carried_by_coop(k) for k in coop_env if k in policy_names)
+                   and {k: v for k, v in zenoh_env.items() if k in policy_names and carried_by_both(k)}
+                   == {k: v for k, v in coop_env.items() if k in policy_names and carried_by_both(k)}
+                   and all(k != policy_names[k]["kconfig"] and v == "off"
+                           and k != policy_allows_symbol(policy_names[k], policy_names[k]["default"])
+                           for k, v in coop_env.items() if k in policy_names and not carried_by_both(k)))
+            try:
+                stand_in_build_env(decl, zenoh_kconf, "core", "wz-runtime-coop", ["app-link"])
+                not_standing_in = False
+            except PresetError as exc:
+                not_standing_in = "original-zenoh" in str(exc)
+            expect("a crate that does not turn on the original's feature of the session core stands in "
+                   "for no original and is refused", not_standing_in)
+            stand_in_run = subprocess.run(
+                [sys.executable, __file__, "--resolve-stand-in-env", "core", "wz-zenoh", "engine-coop"],
+                capture_output=True, text=True, check=False)
+            expect("the stand-in environment's mode prints what its function gives",
+                   (stand_in_run.returncode, stand_in_run.stdout)
+                   == (0, "".join(f"{line}\n" for line in stand_in_build_env(
+                       decl, zenoh_kconf, "core", "wz-zenoh", ["engine-coop"]))))
             shipped_args, shipped_env = build_of(decl, "pico", [])
             expect("a build of the pico ABI that names no preset is its defconfig's: the "
                    "arguments --resolve-features gives it and every pico preset limit",
@@ -13105,7 +13186,7 @@ MODE_FLAGS = (
     "--check", "--selftest", "--write", "--emit", "--features", "--check-presets",
     "--check-equivalence", "--resolve-build", "--resolve-features", "--env", "--drop-in-features",
     "--default-on-engine", "--drop-in-forms", "--original-features", "--original-env", "--resolve-env",
-    "--resolve-linked-env", "--resolve-conformance-statement", "--original-conformance-statement",
+    "--resolve-linked-env", "--resolve-stand-in-env", "--resolve-conformance-statement", "--original-conformance-statement",
     "--conformance-statement", "--bench-engine", "--print-preset-features", "--build-cargo-args",
     "--bench-cargo-args", "--bench-config-h", "--pico-config-h",
 )
@@ -13197,6 +13278,22 @@ def main() -> int:
         try:
             kconf = configuration_of(w[0], [pathlib.Path(p) for p in w[3:]])
             env = linked_build_env(decl, kconf, crate, features)
+        except PresetError as exc:
+            print(f"  wz-config FAIL: {exc}", file=sys.stderr)
+            return 1
+        for line in env:
+            print(line)
+        return 0
+    elif args.resolve_stand_in_env:
+        if len(w) < 3 or w[0] not in ABIS:
+            return usage()
+        # The environment of the original's crate built on another engine than the ABI's own build,
+        # under the build --resolve-build names: its limits and the policies that crate carries.
+        decl = load_decl()
+        crate, features = w[1], [f for f in w[2].split(",") if f]
+        try:
+            kconf = configuration_of(w[0], [pathlib.Path(p) for p in w[3:]])
+            env = stand_in_build_env(decl, kconf, w[0], crate, features)
         except PresetError as exc:
             print(f"  wz-config FAIL: {exc}", file=sys.stderr)
             return 1

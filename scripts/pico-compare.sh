@@ -2810,6 +2810,18 @@ parity_preset_env() {
     [[ "$build" != *$'\n'* ]] || printf '%s\n' "${build#*$'\n'}"
 }
 
+# The limits and policies of the family's zenoh built on the engine <engine> under zenoh's preset, one a line: the
+# preset's limits, and each policy as that build's session core carries it (`wz_config.py --resolve-stand-in-env`).
+# The preset's own environment (parity_preset_env) states the value of every capability the core ABI's build carries,
+# which a build without that capability's code refuses at compile time.
+parity_stand_in_env() {
+    local feats
+    feats="$(python3 -I scripts/lib/z8_upstream_suite.py examples-features --arm wz --engine "$1")" \
+        || { echo "pico-compare: NOT-MEASURED, the features of the family's zenoh on the $1 engine were not read" >&2; return 2; }
+    python3 -I scripts/lib/wz_config.py --resolve-stand-in-env core wz-zenoh "$feats" \
+        || { echo "pico-compare: NOT-MEASURED, configs/zenoh_defconfig did not resolve for the $1 engine (wz_config.py --resolve-stand-in-env core wz-zenoh $feats)" >&2; return 2; }
+}
+
 # zenoh-pico: the original is upstream's DEFAULT build (no switch passed; build-zenoh-pico-cli.sh configures that arm
 # as `zenoh-pico-build-default`, and this builds its shared library), wz is wz-capi-pico built for
 # configs/zenoh-pico_defconfig, under the limits and policies it sets, in the form the pico C ABI's release ships, or
@@ -3018,7 +3030,8 @@ wz_build_env=${build_env[*]}"
 # <dir>/bin/<program>_<arm>. P is `stock`, upstream's zenoh; W is `wz`, the family patched in on its default engine,
 # with wz-capi-core given the preset's features; C is the family on the cooperative engine (`--engine coop`: the
 # family's default with `engine-coop` in place of `engine-tokio`), which names no crate of the tokio engine. W and C
-# are built under the preset's limits and policies alike, so the two differ by the engine alone.
+# are built under the preset's limits alike; each is told the preset's policies its own build carries (C by
+# parity_stand_in_env), so the two differ by the engine and by what the cooperative engine does not carry yet.
 parity_build_rust_arm() {
     local dir="$1" variant="$2" args env_lines feats name pkg example programs=() build_env=() generate=()
     shift 2
@@ -3028,10 +3041,12 @@ parity_build_rust_arm() {
         C) name=coop; generate=(--arm wz --engine coop) ;;
         *) parity_fail "no examples arm $variant (P, W or C)" ;;
     esac
-    if [ "$variant" != P ]; then
-        env_lines="$(parity_preset_env zenoh)" || exit 2
-        [ -z "$env_lines" ] || mapfile -t build_env <<<"$env_lines"
-    fi
+    case "$variant" in
+        W) env_lines="$(parity_preset_env zenoh)" || exit 2 ;;
+        C) env_lines="$(parity_stand_in_env coop)" || exit 2 ;;
+        *) env_lines="" ;;
+    esac
+    [ -z "$env_lines" ] || mapfile -t build_env <<<"$env_lines"
     if [ "$variant" = W ]; then
         args="$(parity_preset_args zenoh)" || exit 2
         feats="$(sed -n 's/.*--features \([^ ]*\).*/\1/p' <<<"$args")"
