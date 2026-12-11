@@ -926,7 +926,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_scout_in(z_moved_config_t *config,
  * In a build whose tables take their memory at their first row (the
  * tables-on-use form) the block is what the open takes, and the tables take
  * their own as they are first written. What a program lends apart from a
- * session is stated by the door of each: zext_object_pool_storage_size,
+ * session is stated by the function of each: zext_object_pool_storage_size,
  * zext_history_storage_size, zext_scout_storage_size and their like.
  *
  * Since revision @abi-revision(config-plan). */

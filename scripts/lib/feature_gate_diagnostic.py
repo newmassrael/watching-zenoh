@@ -286,6 +286,10 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # `limits-zenoh` chooses the default a limit is compiled with (`caps_generated.rs`
             # `zenoh_or`, a `cfg!` in a const fn): an expression, no item with a path of its own.
             "limits-zenoh",
+            # `model` turns the atomics of the modules threads share into the model checker's
+            # (`atomic.rs`, `pub(crate)`) and gives them the crate's private traits: no item with a
+            # path of its own.
+            "model",
             # R2386 — `declare-final` LEFT this list. The claim was true when it
             # was written and the round that made it false is the one that
             # removed it: the feature now gates `declare_build::
