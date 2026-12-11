@@ -628,12 +628,28 @@ fn keep_final<Abi: EngineCallbacks>(
         (held, due)
     });
     match due {
-        Some(qos) if !held => left.set(Some(wz_session_core::query_plane::UnsentFinal::of(
-            generation, rid, at, qos,
-        ))),
+        Some(qos) if !held => leave_unheld_final(generation, rid, at, qos, left),
         Some(_) => plane.note_unsent(),
         None => {}
     }
+}
+
+/// `keep_final`'s arm for a Final no row holds: left in `left` for the face's send place.
+/// Cold and out of line, and of no kind of callbacks: no query reaches it (`keep_final`), so its
+/// body is one copy for every engine, kept off the path every Final takes.
+#[cfg(feature = "queryable")]
+#[cold]
+#[inline(never)]
+fn leave_unheld_final(
+    generation: u64,
+    rid: wz_session_core::wire_id::RequestId,
+    at: usize,
+    qos: QosLevel,
+    left: &core::cell::Cell<Option<wz_session_core::query_plane::UnsentFinal>>,
+) {
+    left.set(Some(wz_session_core::query_plane::UnsentFinal::of(
+        generation, rid, at, qos,
+    )));
 }
 
 /// Whether `event` is one a face's records hand nothing for (`DirectSink::hand`): a verdict of the
