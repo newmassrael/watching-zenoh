@@ -603,15 +603,18 @@ pub enum DialSet {
 /// where the session and its remote meet as the peer hat's two north-bound peers
 /// (`wz_session_core::extbound::sends_initial_interest_final`), and only by a build that listens,
 /// joins groups or answers Interests (`wz_initial_final`, build.rs).
+// Ranked by the places a rule spares, so the link-up reads a link's due in one comparison
+// (`Self::owes`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[repr(u8)]
 pub enum InitialFinal {
     /// No link is told it.
     #[default]
-    NoLink,
+    NoLink = 0,
     /// Every peer link, dialled or taken off a port, as zenoh's peer tells every new face
     /// (`zenoh/src/net/routing/hat/peer/mod.rs` @ `let do_initial_interest =`): what a zenoh
     /// peer's open waits for before it returns.
-    EveryPeerLink,
+    EveryPeerLink = 2,
     /// Every peer link but the session's first transport, as zenoh-pico's peer: it opens a
     /// listener it is given first (`vendor/zenoh-pico/src/net/session.c` @
     /// `// First, try to open the optional listen locator.`), its first transport with no push
@@ -624,7 +627,7 @@ pub enum InitialFinal {
     /// The open settles which link that is, once, as zenoh-pico's does: a port it listened on is
     /// the first transport, and every peer link is told the Final; with none, the dial role's link
     /// is, and it alone is told none.
-    BesideTheFirstTransport,
+    BesideTheFirstTransport = 1,
 }
 
 impl InitialFinal {
@@ -643,11 +646,7 @@ impl InitialFinal {
     /// [`Self::BesideTheFirstTransport`] after the open.
     #[cfg(wz_initial_final)]
     pub(crate) const fn owes(self, at: usize) -> bool {
-        match self {
-            Self::NoLink => false,
-            Self::EveryPeerLink => true,
-            Self::BesideTheFirstTransport => at != 0,
-        }
+        self as u8 > (at == 0) as u8
     }
 }
 
@@ -10695,10 +10694,9 @@ trait LinkPlan<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
     /// (`Self::listen_again_pace`), and one whose retry is none, or that no retry mends (an
     /// endpoint that does not parse), is passed over, as zenoh's open steps past a listener it
     /// could not add (`zenoh/src/net/runtime/orchestrator.rs` @
-    /// `// try to add listener and exit immediately without retry`). Whether it listens on the
-    /// port now.
+    /// `// try to add listener and exit immediately without retry`).
     #[cfg(feature = "listen-in-background")]
-    fn listen_behind(&mut self, row: usize) -> bool;
+    fn listen_behind(&mut self, row: usize);
 
     /// Open a listen locator, a port or a group, by `open`, again at the pace of the open's
     /// persistence (`OpenPersistence::listen`) while the network refuses it (`by_network`) and
@@ -10722,7 +10720,9 @@ trait LinkPlan<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCall
     /// Judge the dial role's face before its first dial (`Self::rest_dial`), and answer whether
     /// an end of its walk is then the open's partial connectivity (`dial_refusal`): a port
     /// listens and the session is told to fail on its endpoints to dial. A port whose open is
-    /// still under way does not listen yet, so it makes no partial connectivity.
+    /// still under way does not listen yet, so it makes no partial connectivity, nor is it the
+    /// session's first transport, which a port that listens here is
+    /// (`InitialFinal::past_a_listener`).
     fn rest_or_require(&mut self) -> bool;
 
     /// Whether the session dials nothing and starts alone, whatever else it holds: under the
@@ -10847,7 +10847,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             for row in 0..self.engine.transport.endpoints.listens() {
                 #[cfg(feature = "listen-in-background")]
                 if !persistence.listen_required && self.engine.policy.listen_in_background() {
-                    kept |= self.listen_behind(row);
+                    self.listen_behind(row);
                     continue;
                 }
                 let listened = self.listen_retrying(
@@ -10861,12 +10861,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Err(why) if persistence.listen_required => return Err(why.into()),
                     Err(why) => passed = Some(why),
                 }
-            }
-            // The first transport is settled here, before the first dial, as zenoh-pico opens a
-            // listener it is given before its connect locators.
-            if kept {
-                self.engine.config.initial_final =
-                    self.engine.config.initial_final.past_a_listener();
             }
             let opens_else = self.engine.transport.endpoints.dials() > 0
                 || !self.engine.config.groups.is_empty();
@@ -10885,13 +10879,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(feature = "listen-in-background")]
-    fn listen_behind(&mut self, row: usize) -> bool {
+    fn listen_behind(&mut self, row: usize) {
         let Err(refused) = self.engine.transport.listen_row(row) else {
-            return true;
+            return;
         };
         if !matches!(&refused, TransportRefusal::Listen(why) if matches!(why.why, Refusal::Link(_)))
         {
-            return false;
+            return;
         }
         let now_us = self.now_us();
         if let Some((pace, again_us)) = self.listen_again_pace(None, now_us) {
@@ -10900,7 +10894,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .links
                 .listen_again_at(row, pace, again_us);
         }
-        false
     }
 
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -10934,8 +10927,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.rest_dial();
         #[cfg(feature = "listen")]
         {
-            self.engine.config.persistence.connect_required
-                && self.engine.transport.links.ports_listening()
+            // The first transport is settled here, before the first dial, as zenoh-pico opens a
+            // listener it is given before its connect locators.
+            let listening = self.engine.transport.links.ports_listening();
+            if listening {
+                self.engine.config.initial_final =
+                    self.engine.config.initial_final.past_a_listener();
+            }
+            self.engine.config.persistence.connect_required && listening
         }
         #[cfg(not(feature = "listen"))]
         {
@@ -14088,11 +14087,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ) {
             self.engine.gossip_face_up(id, &who);
         }
-        #[cfg(wz_initial_final)]
-        self.owe_link_initial_final(at, peer_hat);
         // The one link's first turn goes through its wire, which the read takes with the link's
         // place once the look that brought it up has let go of the session's lock
         // (`Session::turn_replay`).
+        #[cfg(wz_initial_final)]
+        self.start_link_replay(at, now_us / 1000, peer_hat);
+        #[cfg(not(wz_initial_final))]
         self.start_replay(at, now_us / 1000);
         #[cfg(feature = "connectivity")]
         if told {

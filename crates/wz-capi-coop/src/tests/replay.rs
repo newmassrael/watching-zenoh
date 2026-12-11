@@ -642,7 +642,7 @@ fn a_paced_replay_sends_the_initial_final_after_its_last_turn() {
 /// client meeting a peer, a peer meeting a router, a peer whose rule tells no link and a pico peer
 /// over the link it dialled with no port listening are each told the subscriber alone. The
 /// CONTROL is the peer meeting a peer under zenoh's rule, told the Final beside it. Turned red by
-/// a Final sent without reading the rule (`config.initial_final` in `owe_link_initial_final`),
+/// a Final sent without reading the rule (`config.initial_final` in `start_link_replay`),
 /// the roles (`meets_remote_as_peer_hat`) or the place.
 #[cfg(wz_initial_final)]
 #[test]
@@ -719,7 +719,7 @@ fn no_initial_final_goes_to_a_face_that_is_not_a_peer_or_when_the_switch_is_off(
 /// Final of the initial interest: a peer meeting a peer with the switch on is told its subscriber
 /// and nothing after it. The CONTROL is the subscriber, which shows the replay ran over the link the
 /// Final would have ended. Turned red by a Final sent from a build without `listen` and without
-/// `interest-answer` (`owe_link_initial_final` or the transfer's `Delta::Final` compiled into it).
+/// `interest-answer` (`start_link_replay` or the transfer's `Delta::Final` compiled into it).
 #[cfg(not(wz_initial_final))]
 #[test]
 fn a_build_that_answers_no_interest_sends_no_initial_final() {
@@ -750,7 +750,7 @@ fn a_build_that_answers_no_interest_sends_no_initial_final() {
 /// the turn that brings what it waits for and each absence is read once the world rests, under
 /// each seed. A zenoh-pico peer's face taken off its port is told the Final as zenoh's is, as
 /// zenoh-pico pushes to each peer it accepts. Turned red by an accepted face whose replay is not
-/// ended with the Final (`owe_link_initial_final` not reached from `bring_up_with` for a link
+/// ended with the Final (`start_link_replay` not reached from `bring_up_with` for a link
 /// taken off a port, or its peer's role not read off that link, or the face read as the first
 /// transport), or ended with it twice.
 #[cfg(feature = "listen")]
@@ -971,7 +971,7 @@ fn a_pico_peer_tells_its_first_transport_no_initial_final() {
 /// `if (listen_exit_on_failure) {`). The CONTROLs are the port listened on, read back from the
 /// session, the refused one held by another node of the world and read back as none, and the
 /// dialled link beside a port it listens on, told the subscriber and one Final. Turned red by a
-/// port listened on that does not settle the rule (`past_a_listener` in `LinkPlan::open_ports`),
+/// port listened on that does not settle the rule (`past_a_listener` in `LinkPlan::rest_or_require`),
 /// or by a port given and refused read as one listened on.
 #[cfg(feature = "listen")]
 #[test]
