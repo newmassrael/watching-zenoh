@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 8801cd30feb101e0c04c6cce19c023eeed8c0c8e0b1fd8dc9bef76130b81b025
+// source-hash: 5a107e143fb507e6e9e72e7dc992f1367c9620f926742dcd8307576debf9dd10
 // source: transfer_peer.scxml
 
 
@@ -81,7 +81,7 @@
 // bytes). A machine of `ap` keeps its collections on the heap and stays held
 // to the lint.
 
-// SCE-MAP: transfer_peer.scxml:76 :: _machine
+// SCE-MAP: transfer_peer.scxml:79 :: _machine
 
 use core::time::Duration;
 use sce_rust_runtime::{Engine, StatePolicy};
@@ -123,6 +123,7 @@ pub enum TransferPeerState {
     Aborted = 10,
     Gone = 11,
     Cancelled = 12,
+    Stalled = 13,
 }
 
 /// Each state's number, as the document's tables and the policy's behaviour
@@ -144,6 +145,7 @@ impl TransferPeerState {
     pub const ID_Aborted: ::sce_rust_runtime::StateId = ::sce_rust_runtime::StateId(Self::Aborted as u16);
     pub const ID_Gone: ::sce_rust_runtime::StateId = ::sce_rust_runtime::StateId(Self::Gone as u16);
     pub const ID_Cancelled: ::sce_rust_runtime::StateId = ::sce_rust_runtime::StateId(Self::Cancelled as u16);
+    pub const ID_Stalled: ::sce_rust_runtime::StateId = ::sce_rust_runtime::StateId(Self::Stalled as u16);
 }
 
 // ======================================================================
@@ -168,13 +170,14 @@ pub enum TransferPeerEvent {
     PeerAborted = 8,
     PeerGone = 9,
     PeerRefused = 10,
-    ReleaseDue = 11,
-    ReleaseNone = 12,
-    RetryDue = 13,
-    TransferMoving = 14,
-    TransferNext = 15,
+    PeerStalled = 11,
+    ReleaseDue = 12,
+    ReleaseNone = 13,
+    RetryDue = 14,
+    TransferMoving = 15,
+    TransferNext = 16,
     /// W3C SCXML 3.13: Sentinel for eventless transition dispatch
-    Null = 16,
+    Null = 17,
 }
 
 /// Each event's number, as the runtime's queues and the policy's behaviour
@@ -195,6 +198,7 @@ impl TransferPeerEvent {
     pub const ID_PeerAborted: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::PeerAborted as u16);
     pub const ID_PeerGone: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::PeerGone as u16);
     pub const ID_PeerRefused: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::PeerRefused as u16);
+    pub const ID_PeerStalled: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::PeerStalled as u16);
     pub const ID_ReleaseDue: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::ReleaseDue as u16);
     pub const ID_ReleaseNone: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::ReleaseNone as u16);
     pub const ID_RetryDue: ::sce_rust_runtime::EventId = ::sce_rust_runtime::EventId(Self::RetryDue as u16);
@@ -300,6 +304,8 @@ pub const TRANSFER_PEER_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
             StateRow::new(None, StateKind::Final, StateId(11), None),
             // 12: Cancelled
             StateRow::new(None, StateKind::Final, StateId(12), None),
+            // 13: Stalled
+            StateRow::new(None, StateKind::Final, StateId(13), None),
         ],
         histories: &[
         ],
@@ -320,62 +326,68 @@ pub const TRANSFER_PEER_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(11)), false, false),
             // 7: Offering, transition 7
             TransitionRow::new(Some(StateId(0)), Target::state(StateId(12)), false, true),
-            // 8: Waiting, transition 0
+            // 8: Offering, transition 8
+            TransitionRow::new(Some(StateId(0)), Target::state(StateId(13)), false, true),
+            // 9: Waiting, transition 0
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(0)), false, false),
-            // 9: Waiting, transition 1
+            // 10: Waiting, transition 1
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(2)), false, false),
-            // 10: Waiting, transition 2
+            // 11: Waiting, transition 2
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(11)), false, false),
-            // 11: Waiting, transition 3
+            // 12: Waiting, transition 3
             TransitionRow::new(Some(StateId(1)), Target::state(StateId(12)), false, false),
-            // 12: Deferred, transition 0
+            // 13: Deferred, transition 0
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(0)), false, false),
-            // 13: Deferred, transition 1
+            // 14: Deferred, transition 1
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(11)), false, false),
-            // 14: Deferred, transition 2
+            // 15: Deferred, transition 2
             TransitionRow::new(Some(StateId(2)), Target::state(StateId(12)), false, false),
-            // 15: Accepted, transition 0
+            // 16: Accepted, transition 0
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(4)), false, false),
-            // 16: Accepted, transition 1
+            // 17: Accepted, transition 1
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(6)), false, false),
-            // 17: Accepted, transition 2
+            // 18: Accepted, transition 2
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(10)), false, false),
-            // 18: Accepted, transition 3
+            // 19: Accepted, transition 3
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(11)), false, false),
-            // 19: Accepted, transition 4
+            // 20: Accepted, transition 4
             TransitionRow::new(Some(StateId(3)), Target::state(StateId(12)), false, true),
-            // 20: Releasing, transition 0
+            // 21: Accepted, transition 5
+            TransitionRow::new(Some(StateId(3)), Target::state(StateId(13)), false, true),
+            // 22: Releasing, transition 0
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(5)), false, false),
-            // 21: Releasing, transition 1
+            // 23: Releasing, transition 1
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(4)), false, false),
-            // 22: Releasing, transition 2
+            // 24: Releasing, transition 2
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(7)), false, false),
-            // 23: Releasing, transition 3
+            // 25: Releasing, transition 3
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(8)), false, false),
-            // 24: Releasing, transition 4
+            // 26: Releasing, transition 4
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(10)), false, false),
-            // 25: Releasing, transition 5
+            // 27: Releasing, transition 5
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(11)), false, false),
-            // 26: Releasing, transition 6
+            // 28: Releasing, transition 6
             TransitionRow::new(Some(StateId(4)), Target::state(StateId(12)), false, true),
-            // 27: the document's initial transition
+            // 29: Releasing, transition 7
+            TransitionRow::new(Some(StateId(4)), Target::state(StateId(13)), false, true),
+            // 30: the document's initial transition
             TransitionRow::new(None, Target::state(StateId(0)), false, false),
         ],
         targets: &[],
-        initial: TransitionId(27),
+        initial: TransitionId(30),
         default_state: ::sce_rust_runtime::StateId(TransferPeerState::Offering as u16),
-        null_event: ::sce_rust_runtime::EventId(16),
+        null_event: ::sce_rust_runtime::EventId(17),
         error_events: &[],
         walk: &::sce_rust_runtime::ROW_WALK,
-        entry_rows: &[EntryRow::at(0), EntryRow::at(2), EntryRow::at(4), EntryRow::at(6), EntryRow::at(8), EntryRow::at(10), EntryRow::at(12), EntryRow::at(14), EntryRow::at(4), EntryRow::at(16), EntryRow::at(12), EntryRow::at(14), EntryRow::at(4), EntryRow::at(12), EntryRow::at(14), EntryRow::at(18), EntryRow::at(20), EntryRow::at(10), EntryRow::at(12), EntryRow::at(14), EntryRow::at(22), EntryRow::at(18), EntryRow::at(24), EntryRow::at(8), EntryRow::at(10), EntryRow::at(12), EntryRow::at(14), EntryRow::at(4)],
-        entry_paths: &[EntryStep::count(1), EntryStep::new(StateId(3), false), EntryStep::count(1), EntryStep::new(StateId(1), false), EntryStep::count(1), EntryStep::new(StateId(0), false), EntryStep::count(1), EntryStep::new(StateId(9), false), EntryStep::count(1), EntryStep::new(StateId(8), false), EntryStep::count(1), EntryStep::new(StateId(10), false), EntryStep::count(1), EntryStep::new(StateId(11), false), EntryStep::count(1), EntryStep::new(StateId(12), false), EntryStep::count(1), EntryStep::new(StateId(2), false), EntryStep::count(1), EntryStep::new(StateId(4), false), EntryStep::count(1), EntryStep::new(StateId(6), false), EntryStep::count(1), EntryStep::new(StateId(5), false), EntryStep::count(1), EntryStep::new(StateId(7), false)],
+        entry_rows: &[EntryRow::at(0), EntryRow::at(2), EntryRow::at(4), EntryRow::at(6), EntryRow::at(8), EntryRow::at(10), EntryRow::at(12), EntryRow::at(14), EntryRow::at(16), EntryRow::at(4), EntryRow::at(18), EntryRow::at(12), EntryRow::at(14), EntryRow::at(4), EntryRow::at(12), EntryRow::at(14), EntryRow::at(20), EntryRow::at(22), EntryRow::at(10), EntryRow::at(12), EntryRow::at(14), EntryRow::at(16), EntryRow::at(24), EntryRow::at(20), EntryRow::at(26), EntryRow::at(8), EntryRow::at(10), EntryRow::at(12), EntryRow::at(14), EntryRow::at(16), EntryRow::at(4)],
+        entry_paths: &[EntryStep::count(1), EntryStep::new(StateId(3), false), EntryStep::count(1), EntryStep::new(StateId(1), false), EntryStep::count(1), EntryStep::new(StateId(0), false), EntryStep::count(1), EntryStep::new(StateId(9), false), EntryStep::count(1), EntryStep::new(StateId(8), false), EntryStep::count(1), EntryStep::new(StateId(10), false), EntryStep::count(1), EntryStep::new(StateId(11), false), EntryStep::count(1), EntryStep::new(StateId(12), false), EntryStep::count(1), EntryStep::new(StateId(13), false), EntryStep::count(1), EntryStep::new(StateId(2), false), EntryStep::count(1), EntryStep::new(StateId(4), false), EntryStep::count(1), EntryStep::new(StateId(6), false), EntryStep::count(1), EntryStep::new(StateId(5), false), EntryStep::count(1), EntryStep::new(StateId(7), false)],
         history: None,
         parallel: None,
         selection: None,
         candidates: Some(CandidateRows {
-            first_cell: &[0, 8, 12, 15, 20, 27, 27, 27, 27, 27, 27, 27, 27, 27],
-            cells: &[CandidateCell::new(EventId(0), 0), CandidateCell::new(EventId(1), 2), CandidateCell::new(EventId(2), 4), CandidateCell::new(EventId(3), 6), CandidateCell::new(EventId(7), 8), CandidateCell::new(EventId(8), 10), CandidateCell::new(EventId(9), 12), CandidateCell::new(EventId(10), 14), CandidateCell::new(EventId(7), 16), CandidateCell::new(EventId(9), 18), CandidateCell::new(EventId(13), 20), CandidateCell::new(EventId(14), 22), CandidateCell::new(EventId(7), 24), CandidateCell::new(EventId(9), 26), CandidateCell::new(EventId(15), 28), CandidateCell::new(EventId(7), 30), CandidateCell::new(EventId(8), 32), CandidateCell::new(EventId(9), 34), CandidateCell::new(EventId(11), 36), CandidateCell::new(EventId(12), 38), CandidateCell::new(EventId(4), 40), CandidateCell::new(EventId(5), 42), CandidateCell::new(EventId(6), 44), CandidateCell::new(EventId(7), 46), CandidateCell::new(EventId(8), 48), CandidateCell::new(EventId(9), 50), CandidateCell::new(EventId(10), 52)],
-            candidates: &[Candidate::count(1), Candidate::new(TransitionId(0)), Candidate::count(1), Candidate::new(TransitionId(1)), Candidate::count(1), Candidate::new(TransitionId(2)), Candidate::count(1), Candidate::new(TransitionId(3)), Candidate::count(1), Candidate::new(TransitionId(7)), Candidate::count(1), Candidate::new(TransitionId(5)), Candidate::count(1), Candidate::new(TransitionId(6)), Candidate::count(1), Candidate::new(TransitionId(4)), Candidate::count(1), Candidate::new(TransitionId(11)), Candidate::count(1), Candidate::new(TransitionId(10)), Candidate::count(1), Candidate::new(TransitionId(8)), Candidate::count(1), Candidate::new(TransitionId(9)), Candidate::count(1), Candidate::new(TransitionId(14)), Candidate::count(1), Candidate::new(TransitionId(13)), Candidate::count(1), Candidate::new(TransitionId(12)), Candidate::count(1), Candidate::new(TransitionId(19)), Candidate::count(1), Candidate::new(TransitionId(17)), Candidate::count(1), Candidate::new(TransitionId(18)), Candidate::count(1), Candidate::new(TransitionId(15)), Candidate::count(1), Candidate::new(TransitionId(16)), Candidate::count(1), Candidate::new(TransitionId(20)), Candidate::count(1), Candidate::new(TransitionId(21)), Candidate::count(1), Candidate::new(TransitionId(22)), Candidate::count(1), Candidate::new(TransitionId(26)), Candidate::count(1), Candidate::new(TransitionId(24)), Candidate::count(1), Candidate::new(TransitionId(25)), Candidate::count(1), Candidate::new(TransitionId(23))],
+            first_cell: &[0, 9, 13, 16, 22, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30],
+            cells: &[CandidateCell::new(EventId(0), 0), CandidateCell::new(EventId(1), 2), CandidateCell::new(EventId(2), 4), CandidateCell::new(EventId(3), 6), CandidateCell::new(EventId(7), 8), CandidateCell::new(EventId(8), 10), CandidateCell::new(EventId(9), 12), CandidateCell::new(EventId(10), 14), CandidateCell::new(EventId(11), 16), CandidateCell::new(EventId(7), 18), CandidateCell::new(EventId(9), 20), CandidateCell::new(EventId(14), 22), CandidateCell::new(EventId(15), 24), CandidateCell::new(EventId(7), 26), CandidateCell::new(EventId(9), 28), CandidateCell::new(EventId(16), 30), CandidateCell::new(EventId(7), 32), CandidateCell::new(EventId(8), 34), CandidateCell::new(EventId(9), 36), CandidateCell::new(EventId(11), 38), CandidateCell::new(EventId(12), 40), CandidateCell::new(EventId(13), 42), CandidateCell::new(EventId(4), 44), CandidateCell::new(EventId(5), 46), CandidateCell::new(EventId(6), 48), CandidateCell::new(EventId(7), 50), CandidateCell::new(EventId(8), 52), CandidateCell::new(EventId(9), 54), CandidateCell::new(EventId(10), 56), CandidateCell::new(EventId(11), 58)],
+            candidates: &[Candidate::count(1), Candidate::new(TransitionId(0)), Candidate::count(1), Candidate::new(TransitionId(1)), Candidate::count(1), Candidate::new(TransitionId(2)), Candidate::count(1), Candidate::new(TransitionId(3)), Candidate::count(1), Candidate::new(TransitionId(7)), Candidate::count(1), Candidate::new(TransitionId(5)), Candidate::count(1), Candidate::new(TransitionId(6)), Candidate::count(1), Candidate::new(TransitionId(4)), Candidate::count(1), Candidate::new(TransitionId(8)), Candidate::count(1), Candidate::new(TransitionId(12)), Candidate::count(1), Candidate::new(TransitionId(11)), Candidate::count(1), Candidate::new(TransitionId(9)), Candidate::count(1), Candidate::new(TransitionId(10)), Candidate::count(1), Candidate::new(TransitionId(15)), Candidate::count(1), Candidate::new(TransitionId(14)), Candidate::count(1), Candidate::new(TransitionId(13)), Candidate::count(1), Candidate::new(TransitionId(20)), Candidate::count(1), Candidate::new(TransitionId(18)), Candidate::count(1), Candidate::new(TransitionId(19)), Candidate::count(1), Candidate::new(TransitionId(21)), Candidate::count(1), Candidate::new(TransitionId(16)), Candidate::count(1), Candidate::new(TransitionId(17)), Candidate::count(1), Candidate::new(TransitionId(22)), Candidate::count(1), Candidate::new(TransitionId(23)), Candidate::count(1), Candidate::new(TransitionId(24)), Candidate::count(1), Candidate::new(TransitionId(28)), Candidate::count(1), Candidate::new(TransitionId(26)), Candidate::count(1), Candidate::new(TransitionId(27)), Candidate::count(1), Candidate::new(TransitionId(25)), Candidate::count(1), Candidate::new(TransitionId(29))],
         }),
     }
 };
@@ -408,6 +420,7 @@ impl TransferPeerEvent {
         TransferPeerEvent::PeerAborted,
         TransferPeerEvent::PeerGone,
         TransferPeerEvent::PeerRefused,
+        TransferPeerEvent::PeerStalled,
         TransferPeerEvent::ReleaseDue,
         TransferPeerEvent::ReleaseNone,
         TransferPeerEvent::RetryDue,
@@ -725,6 +738,7 @@ impl<A: TransferPeerActions + 'static> StatePolicy for TransferPeerPolicy<A> {
         TransferPeerState::Aborted,
         TransferPeerState::Gone,
         TransferPeerState::Cancelled,
+        TransferPeerState::Stalled,
     ];
     const HISTORIES: &'static [Self::History] = &[];
     const EVENTS: &'static [Self::Event] = &[
@@ -739,6 +753,7 @@ impl<A: TransferPeerActions + 'static> StatePolicy for TransferPeerPolicy<A> {
         TransferPeerEvent::PeerAborted,
         TransferPeerEvent::PeerGone,
         TransferPeerEvent::PeerRefused,
+        TransferPeerEvent::PeerStalled,
         TransferPeerEvent::ReleaseDue,
         TransferPeerEvent::ReleaseNone,
         TransferPeerEvent::RetryDue,
@@ -780,6 +795,7 @@ impl<A: TransferPeerActions + 'static> StatePolicy for TransferPeerPolicy<A> {
             10 => TransferPeerState::Aborted,
             11 => TransferPeerState::Gone,
             12 => TransferPeerState::Cancelled,
+            13 => TransferPeerState::Stalled,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -803,12 +819,13 @@ impl<A: TransferPeerActions + 'static> StatePolicy for TransferPeerPolicy<A> {
             8 => TransferPeerEvent::PeerAborted,
             9 => TransferPeerEvent::PeerGone,
             10 => TransferPeerEvent::PeerRefused,
-            11 => TransferPeerEvent::ReleaseDue,
-            12 => TransferPeerEvent::ReleaseNone,
-            13 => TransferPeerEvent::RetryDue,
-            14 => TransferPeerEvent::TransferMoving,
-            15 => TransferPeerEvent::TransferNext,
-            16 => TransferPeerEvent::Null,
+            11 => TransferPeerEvent::PeerStalled,
+            12 => TransferPeerEvent::ReleaseDue,
+            13 => TransferPeerEvent::ReleaseNone,
+            14 => TransferPeerEvent::RetryDue,
+            15 => TransferPeerEvent::TransferMoving,
+            16 => TransferPeerEvent::TransferNext,
+            17 => TransferPeerEvent::Null,
             _ => ::sce_rust_runtime::helpers::tables::row_missing(),
         }
     }
@@ -816,7 +833,7 @@ impl<A: TransferPeerActions + 'static> StatePolicy for TransferPeerPolicy<A> {
     // W3C SCXML 3.4: what this document's state tree bounds, read by the
     // generator and written here so every buffer of the runtime's microstep is
     // this document's size and no larger, in both profiles. Every set of states
-    // the runtime keeps is a bit vector of this document's 13 state(s); a
+    // the runtime keeps is a bit vector of this document's 14 state(s); a
     // configuration holds 1 state(s) at most, the capacity of the
     // `Configuration` a host reads; a selection enables 1 transition(s) at most, one from each atomic state
     // of one configuration; a microstep owes 0 history default(s) at most;
@@ -831,7 +848,7 @@ impl<A: TransferPeerActions + 'static> StatePolicy for TransferPeerPolicy<A> {
     // of its tables, which builds no set of states and walks no stack, so the
     // workspace holds the enabled set alone.
     type Workspace = ::sce_rust_runtime::Workspace<0, 1, 0, 0>;
-    type RunStore = ::sce_rust_runtime::RunStore<{ ::sce_rust_runtime::state_words(13) }, { ::sce_rust_runtime::record_words(13, 0) }, 0>;
+    type RunStore = ::sce_rust_runtime::RunStore<{ ::sce_rust_runtime::state_words(14) }, { ::sce_rust_runtime::record_words(14, 0) }, 0>;
     type Configuration = TransferPeerConfiguration;
     // docs/adr/0096: what refuses this machine's start. One with a script
     // engine is refused when its script session cannot be established; one
@@ -879,6 +896,7 @@ impl<A: TransferPeerActions + 'static> StatePolicy for TransferPeerPolicy<A> {
             TransferPeerEvent::PeerAborted => "peer.aborted",
             TransferPeerEvent::PeerGone => "peer.gone",
             TransferPeerEvent::PeerRefused => "peer.refused",
+            TransferPeerEvent::PeerStalled => "peer.stalled",
             TransferPeerEvent::ReleaseDue => "release.due",
             TransferPeerEvent::ReleaseNone => "release.none",
             TransferPeerEvent::RetryDue => "retry.due",
@@ -901,6 +919,7 @@ impl<A: TransferPeerActions + 'static> StatePolicy for TransferPeerPolicy<A> {
             "peer.aborted" => Some(TransferPeerEvent::PeerAborted),
             "peer.gone" => Some(TransferPeerEvent::PeerGone),
             "peer.refused" => Some(TransferPeerEvent::PeerRefused),
+            "peer.stalled" => Some(TransferPeerEvent::PeerStalled),
             "release.due" => Some(TransferPeerEvent::ReleaseDue),
             "release.none" => Some(TransferPeerEvent::ReleaseNone),
             "retry.due" => Some(TransferPeerEvent::RetryDue),
@@ -922,6 +941,7 @@ impl<A: TransferPeerActions + 'static> StatePolicy for TransferPeerPolicy<A> {
             TransferPeerState::Released => "Released",
             TransferPeerState::Releasing => "Releasing",
             TransferPeerState::Sent => "Sent",
+            TransferPeerState::Stalled => "Stalled",
             TransferPeerState::Unanswered => "Unanswered",
             TransferPeerState::Unconfirmed => "Unconfirmed",
             TransferPeerState::Waiting => "Waiting",
@@ -943,6 +963,7 @@ impl<A: TransferPeerActions + 'static> StatePolicy for TransferPeerPolicy<A> {
             "Released" => Some(TransferPeerState::Released),
             "Releasing" => Some(TransferPeerState::Releasing),
             "Sent" => Some(TransferPeerState::Sent),
+            "Stalled" => Some(TransferPeerState::Stalled),
             "Unanswered" => Some(TransferPeerState::Unanswered),
             "Unconfirmed" => Some(TransferPeerState::Unconfirmed),
             "Waiting" => Some(TransferPeerState::Waiting),
@@ -964,8 +985,8 @@ impl<A: TransferPeerActions + 'static> StatePolicy for TransferPeerPolicy<A> {
 
 
     // W3C SCXML 3.7: Execute <onentry> actions for a state
-    #[doc = "SCE-MAP: transfer_peer.scxml:76 :: _machine"]
-// SCE-MAP: transfer_peer.scxml:76 :: _machine
+    #[doc = "SCE-MAP: transfer_peer.scxml:79 :: _machine"]
+// SCE-MAP: transfer_peer.scxml:79 :: _machine
     fn execute_entry_actions(&mut self, state: ::sce_rust_runtime::StateId, sce_event_data: Self::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
         match state {
             TransferPeerState::ID_Offering => self.sce_on_entry_Offering(sce_event_data, engine, is_default_entry),
@@ -982,8 +1003,8 @@ impl<A: TransferPeerActions + 'static> StatePolicy for TransferPeerPolicy<A> {
     // recorded runs nothing.
 
     // W3C SCXML 3.8: Execute <onexit> actions for a state
-    #[doc = "SCE-MAP: transfer_peer.scxml:76 :: _machine"]
-// SCE-MAP: transfer_peer.scxml:76 :: _machine
+    #[doc = "SCE-MAP: transfer_peer.scxml:79 :: _machine"]
+// SCE-MAP: transfer_peer.scxml:79 :: _machine
     fn execute_exit_actions(
         &mut self,
         state: ::sce_rust_runtime::StateId,
@@ -1003,8 +1024,8 @@ impl<A: TransferPeerActions + 'static> StatePolicy for TransferPeerPolicy<A> {
     // W3C SCXML 3.13: a transition's executable content, run by the engine
     // between the microstep's exits and its entries. `transition` is a
     // written transition's row, one whose row says it has content.
-    #[doc = "SCE-MAP: transfer_peer.scxml:76 :: _machine"]
-// SCE-MAP: transfer_peer.scxml:76 :: _machine
+    #[doc = "SCE-MAP: transfer_peer.scxml:79 :: _machine"]
+// SCE-MAP: transfer_peer.scxml:79 :: _machine
     fn execute_transition_content(
         &mut self,
         transition: ::sce_rust_runtime::TransitionId,
@@ -1013,11 +1034,17 @@ impl<A: TransferPeerActions + 'static> StatePolicy for TransferPeerPolicy<A> {
     ) {
         match transition.0 {
             // Accepted, transition 4
-            19 => self.sce_transition_content_19(sce_event_data, engine),
+            20 => self.sce_transition_content_20(sce_event_data, engine),
+            // Accepted, transition 5
+            21 => self.sce_transition_content_21(sce_event_data, engine),
             // Offering, transition 7
             7 => self.sce_transition_content_7(sce_event_data, engine),
+            // Offering, transition 8
+            8 => self.sce_transition_content_8(sce_event_data, engine),
             // Releasing, transition 6
-            26 => self.sce_transition_content_26(sce_event_data, engine),
+            28 => self.sce_transition_content_28(sce_event_data, engine),
+            // Releasing, transition 7
+            29 => self.sce_transition_content_29(sce_event_data, engine),
             _ => {}
         }
     }
@@ -1040,7 +1067,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerPolicy<A> {
     // W3C SCXML 3.7: what entering `Offering` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_Offering(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
-                // SCE-MAP: transfer_peer.scxml:86 :: Offering :: _state_body
+                // SCE-MAP: transfer_peer.scxml:89 :: Offering :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -1054,7 +1081,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerPolicy<A> {
     // W3C SCXML 3.7: what entering `Releasing` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_Releasing(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
-                // SCE-MAP: transfer_peer.scxml:130 :: Releasing :: _state_body
+                // SCE-MAP: transfer_peer.scxml:139 :: Releasing :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -1068,7 +1095,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerPolicy<A> {
     // W3C SCXML 3.7: what entering `Waiting` runs, a function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_on_entry_Waiting(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>, is_default_entry: bool) {
-                // SCE-MAP: transfer_peer.scxml:104 :: Waiting :: _state_body
+                // SCE-MAP: transfer_peer.scxml:110 :: Waiting :: _state_body
                 // W3C SCXML 3.8: onentry block 1/1
                 // Labeled block allows actions to break out on error (W3C 3.8: error stops block)
                 'action_block: {
@@ -1084,9 +1111,24 @@ impl<A: TransferPeerActions + 'static> TransferPeerPolicy<A> {
     // Accepted, transition 4: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_19(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_peer.scxml:125 :: Accepted :: _transition_4
+    fn sce_transition_content_20(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: transfer_peer.scxml:131 :: Accepted :: _transition_4
                 // W3C SCXML 3.13: Transition 4 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="send_abort">
+            self.actions.send_abort();
+
+                }
+    }
+
+    // Accepted, transition 5: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_21(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: transfer_peer.scxml:134 :: Accepted :: _transition_5
+                // W3C SCXML 3.13: Transition 5 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -1100,8 +1142,23 @@ impl<A: TransferPeerActions + 'static> TransferPeerPolicy<A> {
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
     fn sce_transition_content_7(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_peer.scxml:98 :: Offering :: _transition_7
+                // SCE-MAP: transfer_peer.scxml:101 :: Offering :: _transition_7
                 // W3C SCXML 3.13: Transition 7 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="send_abort">
+            self.actions.send_abort();
+
+                }
+    }
+
+    // Offering, transition 8: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_8(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: transfer_peer.scxml:104 :: Offering :: _transition_8
+                // W3C SCXML 3.13: Transition 8 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -1114,9 +1171,24 @@ impl<A: TransferPeerActions + 'static> TransferPeerPolicy<A> {
     // Releasing, transition 6: its content, a
     // function of its own (docs/adr/0175, D8).
     #[cfg_attr(debug_assertions, inline(never))]
-    fn sce_transition_content_26(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
-                // SCE-MAP: transfer_peer.scxml:141 :: Releasing :: _transition_6
+    fn sce_transition_content_28(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: transfer_peer.scxml:150 :: Releasing :: _transition_6
                 // W3C SCXML 3.13: Transition 6 actions
+                // W3C SCXML 4.9: a transition's content is one block; an error ends it.
+                'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="send_abort">
+            self.actions.send_abort();
+
+                }
+    }
+
+    // Releasing, transition 7: its content, a
+    // function of its own (docs/adr/0175, D8).
+    #[cfg_attr(debug_assertions, inline(never))]
+    fn sce_transition_content_29(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>, engine: &mut sce_rust_runtime::EngineState<Self>) {
+                // SCE-MAP: transfer_peer.scxml:153 :: Releasing :: _transition_7
+                // W3C SCXML 3.13: Transition 7 actions
                 // W3C SCXML 4.9: a transition's content is one block; an error ends it.
                 'action_block: {
 
@@ -1188,7 +1260,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerPolicy<A> {
         }
     }
 
-    fn sce_content_19(&mut self) {
+    fn sce_content_8(&mut self) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="send_abort">
@@ -1197,7 +1269,34 @@ impl<A: TransferPeerActions + 'static> TransferPeerPolicy<A> {
         }
     }
 
-    fn sce_content_26(&mut self) {
+    fn sce_content_20(&mut self) {
+        'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="send_abort">
+            self.actions.send_abort();
+
+        }
+    }
+
+    fn sce_content_21(&mut self) {
+        'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="send_abort">
+            self.actions.send_abort();
+
+        }
+    }
+
+    fn sce_content_28(&mut self) {
+        'action_block: {
+
+            // W3C SCXML G.7: <sce:action name="send_abort">
+            self.actions.send_abort();
+
+        }
+    }
+
+    fn sce_content_29(&mut self) {
         'action_block: {
 
             // W3C SCXML G.7: <sce:action name="send_abort">
@@ -1364,12 +1463,17 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
                     self.sce_effect_7();
                     return;
                 }
+                TransferPeerEvent::PeerStalled => {
+                    self.run.observe(TransferPeerState::Offering, 8);
+                    self.sce_effect_8();
+                    return;
+                }
                 _ => {}
             },
             TransferPeerState::Waiting => match event {
                 TransferPeerEvent::MessageCancelled => {
                     self.run.observe(TransferPeerState::Waiting, 3);
-                    self.sce_effect_8();
+                    self.sce_effect_9();
                     return;
                 }
                 TransferPeerEvent::PeerGone => {
@@ -1384,7 +1488,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
                 }
                 TransferPeerEvent::TransferMoving => {
                     self.run.observe(TransferPeerState::Waiting, 1);
-                    self.sce_effect_9();
+                    self.sce_effect_10();
                     return;
                 }
                 _ => {}
@@ -1392,7 +1496,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
             TransferPeerState::Deferred => match event {
                 TransferPeerEvent::MessageCancelled => {
                     self.run.observe(TransferPeerState::Deferred, 2);
-                    self.sce_effect_8();
+                    self.sce_effect_9();
                     return;
                 }
                 TransferPeerEvent::PeerGone => {
@@ -1410,7 +1514,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
             TransferPeerState::Accepted => match event {
                 TransferPeerEvent::MessageCancelled => {
                     self.run.observe(TransferPeerState::Accepted, 4);
-                    self.sce_effect_10();
+                    self.sce_effect_11();
                     return;
                 }
                 TransferPeerEvent::PeerAborted => {
@@ -1423,14 +1527,19 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
                     self.sce_effect_6();
                     return;
                 }
+                TransferPeerEvent::PeerStalled => {
+                    self.run.observe(TransferPeerState::Accepted, 5);
+                    self.sce_effect_12();
+                    return;
+                }
                 TransferPeerEvent::ReleaseDue => {
                     self.run.observe(TransferPeerState::Accepted, 0);
-                    self.sce_effect_11();
+                    self.sce_effect_13();
                     return;
                 }
                 TransferPeerEvent::ReleaseNone => {
                     self.run.observe(TransferPeerState::Accepted, 1);
-                    self.sce_effect_12();
+                    self.sce_effect_14();
                     return;
                 }
                 _ => {}
@@ -1438,22 +1547,22 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
             TransferPeerState::Releasing => match event {
                 TransferPeerEvent::EndConfirmed => {
                     self.run.observe(TransferPeerState::Releasing, 0);
-                    self.sce_effect_13();
+                    self.sce_effect_15();
                     return;
                 }
                 TransferPeerEvent::EndLate => {
                     self.run.observe(TransferPeerState::Releasing, 1);
-                    self.sce_effect_11();
+                    self.sce_effect_13();
                     return;
                 }
                 TransferPeerEvent::EndNever => {
                     self.run.observe(TransferPeerState::Releasing, 2);
-                    self.sce_effect_14();
+                    self.sce_effect_16();
                     return;
                 }
                 TransferPeerEvent::MessageCancelled => {
                     self.run.observe(TransferPeerState::Releasing, 6);
-                    self.sce_effect_15();
+                    self.sce_effect_17();
                     return;
                 }
                 TransferPeerEvent::PeerAborted => {
@@ -1469,6 +1578,11 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
                 TransferPeerEvent::PeerRefused => {
                     self.run.observe(TransferPeerState::Releasing, 3);
                     self.sce_effect_7();
+                    return;
+                }
+                TransferPeerEvent::PeerStalled => {
+                    self.run.observe(TransferPeerState::Releasing, 7);
+                    self.sce_effect_18();
                     return;
                 }
                 _ => {}
@@ -1536,49 +1650,70 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
     }
 
     fn sce_effect_8(&mut self) {
-        self.run.enter(TransferPeerState::Cancelled);
-        self.run.end_in(TransferPeerState::Cancelled);
+        self.policy.sce_content_8();
+        self.run.enter(TransferPeerState::Stalled);
+        self.run.end_in(TransferPeerState::Stalled);
         self.run.exit();
     }
 
     fn sce_effect_9(&mut self) {
-        self.run.enter(TransferPeerState::Deferred);
-    }
-
-    fn sce_effect_10(&mut self) {
-        self.policy.sce_content_19();
         self.run.enter(TransferPeerState::Cancelled);
         self.run.end_in(TransferPeerState::Cancelled);
         self.run.exit();
     }
 
+    fn sce_effect_10(&mut self) {
+        self.run.enter(TransferPeerState::Deferred);
+    }
+
     fn sce_effect_11(&mut self) {
+        self.policy.sce_content_20();
+        self.run.enter(TransferPeerState::Cancelled);
+        self.run.end_in(TransferPeerState::Cancelled);
+        self.run.exit();
+    }
+
+    fn sce_effect_12(&mut self) {
+        self.policy.sce_content_21();
+        self.run.enter(TransferPeerState::Stalled);
+        self.run.end_in(TransferPeerState::Stalled);
+        self.run.exit();
+    }
+
+    fn sce_effect_13(&mut self) {
         self.sce_entries_2();
         self.run.enter(TransferPeerState::Releasing);
     }
 
-    fn sce_effect_12(&mut self) {
+    fn sce_effect_14(&mut self) {
         self.run.enter(TransferPeerState::Sent);
         self.run.end_in(TransferPeerState::Sent);
         self.run.exit();
     }
 
-    fn sce_effect_13(&mut self) {
+    fn sce_effect_15(&mut self) {
         self.run.enter(TransferPeerState::Released);
         self.run.end_in(TransferPeerState::Released);
         self.run.exit();
     }
 
-    fn sce_effect_14(&mut self) {
+    fn sce_effect_16(&mut self) {
         self.run.enter(TransferPeerState::Unconfirmed);
         self.run.end_in(TransferPeerState::Unconfirmed);
         self.run.exit();
     }
 
-    fn sce_effect_15(&mut self) {
-        self.policy.sce_content_26();
+    fn sce_effect_17(&mut self) {
+        self.policy.sce_content_28();
         self.run.enter(TransferPeerState::Cancelled);
         self.run.end_in(TransferPeerState::Cancelled);
+        self.run.exit();
+    }
+
+    fn sce_effect_18(&mut self) {
+        self.policy.sce_content_29();
+        self.run.enter(TransferPeerState::Stalled);
+        self.run.end_in(TransferPeerState::Stalled);
         self.run.exit();
     }
 
