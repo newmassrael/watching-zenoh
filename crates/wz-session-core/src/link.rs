@@ -1343,6 +1343,19 @@ pub trait BoxedLinkDriver {
         DEFAULT_LINK_MTU
     }
 
+    /// The TCP connection the link runs over, read when the link was made: its
+    /// local address's family and the MSS its socket answered. `None`, the
+    /// default, for a link over none. The session bounds the batch it
+    /// advertises by the MTU its ABI's rule gives the connection
+    /// ([`TcpLinkMtu`](crate::session_init_params::TcpLinkMtu)), as zenoh's TCP
+    /// and TLS links size their MTU when they are made
+    /// (`io/zenoh-links/zenoh-link-tcp/src/unicast.rs` @
+    /// `let mss = socket.mss().unwrap_or(mtu as u32) / 2;`). A driver that
+    /// wraps another forwards it.
+    fn tcp_connection(&self) -> Option<crate::session_init_params::TcpConnection> {
+        None
+    }
+
     /// Whether this link writes every batch behind the
     /// [`STREAM_BATCH_LENGTH_BYTES`] length, as a streamed link does: the
     /// session then spends that many bytes of the negotiated batch on the length

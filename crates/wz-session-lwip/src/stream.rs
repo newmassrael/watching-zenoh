@@ -38,6 +38,7 @@ use wz_link_lwip::tcp::{LwipTcpListener, LwipTcpSocket, TcpError, TcpState};
 use wz_link_lwip::{ipv4_addr_from_octets, ipv4_octets, netif_names_of, route_source, LwipLink};
 use wz_runtime_coop::session_drive::LinkProto;
 use wz_runtime_coop::stream_link::{StreamDial, StreamEnds, StreamListen, StreamSocket};
+use wz_session_core::session_init_params::{TcpConnection, TcpMss};
 use wz_session_core::transport_refusal::LinkOpenError;
 
 /// How long a dial waits for the handshake before it gives the link up.
@@ -90,6 +91,18 @@ where
     }
 
     const WRITES_NOW: bool = true;
+
+    // lwIP holds the MSS a socket's `TCP_MAXSEG` reads elsewhere, so the stream answers it as a
+    // POSIX one does: an IPv4 connection, the port's lwIP having no IPv6, and its MSS, a read
+    // that fails once the connection is gone.
+    fn tcp_connection(&self) -> Option<TcpConnection> {
+        let mss = self
+            .socket
+            .borrow()
+            .mss()
+            .map_or(TcpMss::Failed, |mss| TcpMss::Read(u32::from(mss)));
+        Some(TcpConnection { v6: false, mss })
+    }
 
     // The netifs lwIP lists that hold this end's address. The port's lwIP has no IPv6, so an IPv6
     // address is one it cannot say anything of.
@@ -485,6 +498,27 @@ mod tests {
             dial(&link).dial(SocketAddr::from((core::net::Ipv6Addr::LOCALHOST, 47_301))),
             Err(LinkOpenError::Unsupported)
         ));
+    }
+
+    /// A stream names the TCP connection it is: an IPv4 one, the port's lwIP having no IPv6, and
+    /// the MSS lwIP holds for it, read as a session's MTU rule reads a socket's. Both ends are this
+    /// stack, whose port keeps lwIP's default MSS of 536 bytes and sends no timestamps, so that is
+    /// the MSS each end agrees. Turned red by a stream that answers no connection, or one that
+    /// answers the port's MSS without asking lwIP for the connection's.
+    #[test]
+    fn a_stream_names_its_connection_with_the_mss_lwip_holds() {
+        let (_gate, link) = lwip_test_link();
+        server(47_302);
+        let stream = dial(&link)
+            .dial(SocketAddr::from(([127, 0, 0, 1], 47_302)))
+            .expect("dial");
+        assert_eq!(
+            stream.tcp_connection(),
+            Some(TcpConnection {
+                v6: false,
+                mss: TcpMss::Read(536),
+            })
+        );
     }
 
     #[test]

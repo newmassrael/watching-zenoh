@@ -207,6 +207,9 @@ os-host = [
     # zenoh-pico preset's bounds of the build (`PICO_FRAG_MAX_BYTES`, `MAX_GROUP_MEMBERS`) are
     # not this preset's.
     "wz-capi-coop/grow-with-peers",
+    # The QoS band and class an endpoint states (`prio=`, `rel=`), which upstream reads into every
+    # link's QoS state whatever the build, as the tokio engine's runtime carries them.
+    "wz-capi-coop/session-extqos",
     # A `tcp/` and a `tls/` link's socket buffers, from the endpoint's `#config` laid over the
     # document's `transport/link/{tcp,tls}/so_{sndbuf,rcvbuf}`, as zenoh-c's links size theirs.
     "wz-capi-coop/stream-socket-buffers",

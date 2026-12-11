@@ -996,6 +996,67 @@ impl BoxedLinkDriver for BoundLink {
     }
 }
 
+/// A link over a TCP connection, read as `connection` when it was made.
+struct TcpLink(Option<crate::session_init_params::TcpConnection>);
+
+impl BoxedLinkDriver for TcpLink {
+    fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+        LinkSendOutcome::Sent
+    }
+
+    fn open_blocking(&self) {}
+
+    fn close_blocking(&self) {}
+
+    fn tcp_connection(&self) -> Option<crate::session_init_params::TcpConnection> {
+        self.0
+    }
+}
+
+/// A session over a TCP connection advertises the batch its ABI's rule gives the connection, as
+/// zenoh's link sizes its MTU off its socket before either Init: half the MSS a Linux loopback's
+/// accepting socket reads, 32,768, makes 49,152 under zenoh's rule, a platform that reads no MSS
+/// leaves the widest batch less the IPv6 headers, and zenoh-pico's rule keeps the widest batch. A
+/// link over no TCP connection keeps the configured batch (CONTROL). Turned red by
+/// `own_batch_advertisement` reading the link's receive bound alone.
+#[test]
+fn a_tcp_link_bounds_the_advertised_batch_by_the_sessions_rule() {
+    use crate::session_init_params::{TcpConnection, TcpLinkMtu, TcpMss};
+    let advertised = |link: TcpLink, rule: TcpLinkMtu| {
+        let mut params = params();
+        params.batch_size = u16::MAX;
+        params.link_rx.tcp_mtu = rule;
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(link);
+        SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+            .expect("the heap has room")
+            .own_batch_advertisement()
+    };
+    let loopback = TcpLink(Some(TcpConnection {
+        v6: false,
+        mss: TcpMss::Read(32_768),
+    }));
+    let unread_v6 = TcpLink(Some(TcpConnection {
+        v6: true,
+        mss: TcpMss::Unread,
+    }));
+    assert_eq!(
+        advertised(TcpLink(None), TcpLinkMtu::HalfMssMultiple),
+        u16::MAX,
+        "CONTROL: a link over no TCP connection"
+    );
+    assert_eq!(advertised(loopback, TcpLinkMtu::HalfMssMultiple), 49_152);
+    assert_eq!(advertised(unread_v6, TcpLinkMtu::HalfMssMultiple), 65_475);
+    let loopback = TcpLink(Some(TcpConnection {
+        v6: false,
+        mss: TcpMss::Read(32_768),
+    }));
+    assert_eq!(
+        advertised(loopback, TcpLinkMtu::Widest),
+        u16::MAX,
+        "zenoh-pico's rule"
+    );
+}
+
 /// The source end of `actions`' link, as the session holds it.
 fn held_src(
     actions: &SessionLinkActions<PlainRuntime, StillClock>,

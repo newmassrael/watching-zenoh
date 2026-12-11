@@ -519,6 +519,15 @@ impl<
         }
     }
 
+    // A datagram link runs over no TCP connection.
+    fn tcp_connection(&self) -> Option<wz_session_core::session_init_params::TcpConnection> {
+        match self {
+            LinkBody::Datagram(_) => None,
+            LinkBody::Stream(flow) => flow.tcp_connection(),
+            LinkBody::Added(link) => link.tcp_connection(),
+        }
+    }
+
     // A datagram is a batch whole, with no length before it.
     fn batch_length_prefixed(&self) -> bool {
         match self {

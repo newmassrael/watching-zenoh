@@ -481,6 +481,14 @@ impl StreamSocket for WindowsTcpSocket {
         }
     }
 
+    // Upstream reads the MSS on unix alone, so a Windows connection keeps to the header rule.
+    fn tcp_connection(&self) -> Option<wz_session_core::session_init_params::TcpConnection> {
+        Some(wz_session_core::session_init_params::TcpConnection {
+            v6: self.local.is_ipv6(),
+            mss: wz_session_core::session_init_params::TcpMss::Unread,
+        })
+    }
+
     // The adapter table is read where the host's interfaces are, a module of `host-multicast`;
     // without it the stream's NICs are undetermined.
     #[cfg(feature = "host-multicast")]
@@ -661,6 +669,22 @@ mod tests {
     /// `port` on the IPv4 loopback.
     fn at(port: u16) -> SocketAddr {
         SocketAddr::from((LOOPBACK, port))
+    }
+
+    /// A stream names its connection with no MSS read, as upstream's TCP link reads none off a
+    /// Windows socket, and its own address's family. Turned red by a stream left at the provided
+    /// answer.
+    #[test]
+    fn a_stream_names_its_connection_with_no_mss_read() {
+        use wz_session_core::session_init_params::{TcpConnection, TcpMss};
+        let (near, _far) = pair();
+        assert_eq!(
+            near.tcp_connection(),
+            Some(TcpConnection {
+                v6: false,
+                mss: TcpMss::Unread,
+            })
+        );
     }
 
     /// A connection: this module's socket, and the far end as std accepted it.
