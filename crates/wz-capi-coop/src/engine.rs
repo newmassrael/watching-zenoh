@@ -18281,7 +18281,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // which names how the link is asked for room.
         #[cfg(wz_dial_alone)]
         {
-            #[cfg(not(wz_plans))]
+            #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
             let mut core = core;
             // Marked as the holder for as long as it holds the session: a droppable publish
             // that finds it held between this one's sends tries the session again, where one
