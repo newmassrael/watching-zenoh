@@ -496,7 +496,7 @@ zext_publisher_delete(const z_loaned_publisher_t *publisher,
  * targeted-publication policy: ZEXT_ERR_POLICY_OFF while it is off; Z_EINVAL
  * for an all-zero id; ZEXT_ERR_UNSUPPORTED from an engine that addresses no
  * publisher. The capacities are reserved in the session as the publisher is
- * declared, with the publisher-settings capability (ZEXT_ERR_UNSUPPORTED for
+ * declared, with the publisher-metadata capability (ZEXT_ERR_UNSUPPORTED for
  * one that is not zero without it): ZEXT_ERR_SYSTEM_OUT_OF_MEMORY where the
  * session has no room for them. So are matching_listeners of the session's
  * MAX_MATCHING_LISTENERS: that many may be declared on the publisher while it
@@ -504,11 +504,11 @@ zext_publisher_delete(const z_loaned_publisher_t *publisher,
  * reserved ones are left; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY where too few are.
  * The options' moved encoding is consumed on every path once publisher is a
  * valid out-parameter, and a refused declaration leaves publisher null.
- * Requires: any of publication-options, publisher-settings, switch-doors. */
+ * Requires: any of publication-options, publisher-metadata, switch-doors. */
 #if (defined(ZEXT_FEATURE_PUBLICATION_OPTIONS) && \
      ZEXT_FEATURE_PUBLICATION_OPTIONS == 1) || \
-    (defined(ZEXT_FEATURE_PUBLISHER_SETTINGS) && \
-     ZEXT_FEATURE_PUBLISHER_SETTINGS == 1) || \
+    (defined(ZEXT_FEATURE_PUBLISHER_METADATA) && \
+     ZEXT_FEATURE_PUBLISHER_METADATA == 1) || \
     (defined(ZEXT_FEATURE_SWITCH_DOORS) && ZEXT_FEATURE_SWITCH_DOORS == 1)
 /* Nothing stated, written no further than struct_size, which is kept. */
 ZEXT_API void ZEXT_CALL
@@ -522,10 +522,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_publisher(
 /* ================================================ a live publisher's settings
  *
  * The QoS a publisher sends with, read back and changed for its next writes,
- * the metadata its writes carry, held by the publisher, and the encoding its
- * puts go with, read as its parts. Part of the
- * unstable surface; in a build with the publisher-settings capability, off by
- * default. */
+ * and the encoding its puts go with, read as its parts, in a build with the
+ * publisher-settings capability; the metadata its writes carry, held by the
+ * publisher, in a build with the publisher-metadata capability, which brings
+ * publisher-settings. Part of the unstable surface; each off by default. */
 
 /* The bits of zext_publisher_settings_t::stated naming allowed_destination,
  * is_timestamped and retry; the others are the ZEXT_QOS_* bits above. */
@@ -632,6 +632,10 @@ zext_publisher_set_settings(const z_loaned_publisher_t *publisher,
 ZEXT_API z_result_t ZEXT_CALL
 zext_publisher_get_encoding(const z_loaned_publisher_t *publisher,
                             zext_encoding_parts_t *out);
+#endif
+
+#if defined(ZEXT_FEATURE_PUBLISHER_METADATA) && \
+    ZEXT_FEATURE_PUBLISHER_METADATA == 1
 /* Changes the members stated names of what the publisher's writes carry, from
  * its next write on, each copied: the attachment and the source by each put
  * and delete that states none of its own, the encoding by each put that

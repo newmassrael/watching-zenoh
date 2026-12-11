@@ -1050,6 +1050,12 @@ pub(crate) type Engine = wz_capi_coop::Session<PicoLinks, SessionClockOf, Callba
 /// The cooperative engine lies in its session's arena, counted there by its holders.
 pub(crate) type EngineHold = wz_capi_coop::EngineHold<Engine>;
 
+/// A write filter's row of the engine, lent under one hold of its session
+/// (`wz_capi_coop::Session::change_write_filter`).
+#[cfg(feature = "publisher-settings")]
+pub(crate) type HeldFilter<'a> =
+    wz_capi_coop::HeldWriteFilter<'a, PicoLinks, SessionClockOf, Callbacks>;
+
 /// The cooperative engine is reached through its row of the process's table, which its session's
 /// close vacates: a handle kept past the close reaches nothing. Only a queryable's query keeps one
 /// there (`advanced` and `admin-space` bring `queryable`), and a link value its texts' unused

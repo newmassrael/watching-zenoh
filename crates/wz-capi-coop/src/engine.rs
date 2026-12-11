@@ -6316,6 +6316,63 @@ fn row_of<K>(id: impl Into<u64>) -> Option<Handle<K>> {
     Handle::from_bits(NonZeroU32::new(u32::try_from(id.into()).ok()?)?)
 }
 
+/// A write filter's row, lent under one hold of its session to a change of what its entity sends
+/// with ([`Session::change_write_filter`]). Every read and write of it is made under that hold, so
+/// none of them takes the session again.
+pub struct HeldWriteFilter<
+    'a,
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+> {
+    session: &'a Session<L, C, Abi>,
+    core: &'a EngineState<L, C, Abi>,
+    handle: WriteFilterHandle,
+}
+
+impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    HeldWriteFilter<'a, L, C, Abi>
+{
+    /// The ABI's own tables of the session, as [`Session::with_places`] lends them, to read.
+    pub fn places(&self) -> &'a Abi::Places {
+        &self.core.holds.places
+    }
+
+    /// Whether every write of the entity is addressed to one node
+    /// ([`Session::write_filter_addressed`]).
+    pub fn addressed(&self) -> bool {
+        tables(&self.core.app)
+            .kept_write_filter(self.handle)
+            .is_some_and(|row| row.node().is_some())
+    }
+
+    /// Where the bytes kept with the row lie ([`Session::filter_room`]); `None` before any was
+    /// asked for.
+    #[cfg(feature = "filter-room")]
+    pub fn room(&self) -> Option<NonNull<[u8]>> {
+        tables(&self.core.app).write_filter(self.handle)?.room()
+    }
+
+    /// Keep `bytes` zero bytes with the row, or find those it keeps already
+    /// ([`Session::keep_filter_room`]); refused with nothing kept where the session has no room.
+    #[cfg(feature = "filter-room")]
+    pub fn keep_room(&self, bytes: usize) -> Result<NonNull<[u8]>, Declined> {
+        tables(&self.core.app)
+            .keep_filter_room(self.handle, bytes)
+            .map_err(Declined::from)
+    }
+
+    /// Let go of the plain way the row keeps ([`Session::keep_write_filter_plain`]), the verdicts
+    /// a write reads with nothing taken published at once rather than as the hold lets go: a write
+    /// that reads what the change stores after this, before the hold is let go of, finds no plain
+    /// way and goes the general way.
+    pub fn withdraw_plain(&self) {
+        tables(&self.core.app).keep_write_filter_plain(self.handle, None);
+        self.core.engine.republish();
+        self.core.publish_verdicts(self.session.published());
+    }
+}
+
 /// The row the port names an entity of the session's tables of declarations by: the row's word,
 /// its table and its handle, generation and all ([`DeclaredRow::to_bits`]).
 fn entity_row(row: DeclaredRow) -> EntityRow {
@@ -24269,7 +24326,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`SessionTables::reserve_matching_listeners`): no listener of another is declared in their
     /// place while the filter stands. Refused with nothing reserved for a filter undeclared, on a
     /// closed session, and where the session has too few left.
-    #[cfg(feature = "filter-room")]
+    #[cfg(feature = "filter-listeners")]
     pub fn reserve_matching_listeners(&self, id: FilterId, count: u16) -> Result<(), Declined> {
         let core = self.live().ok_or(Declined::Closed)?;
         let handle = row_of(id).ok_or(Declined::Closed)?;
@@ -24281,7 +24338,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// How many matching listeners are reserved for write filter `id`
     /// ([`Self::reserve_matching_listeners`]); none for a filter undeclared and on a closed
     /// session.
-    #[cfg(feature = "filter-room")]
+    #[cfg(feature = "filter-listeners")]
     pub fn reserved_matching_listeners(&self, id: FilterId) -> u16 {
         let Some(handle) = row_of(id) else {
             return 0;
@@ -24586,19 +24643,58 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(core) = self.live() else {
                 return;
             };
-            let tables = tables(&core.0.app);
-            let Some(plane) = tables.kept_write_filter(handle).map(|row| row.plane()) else {
-                return;
-            };
-            tables.reach_write_filter(
-                handle,
-                delivers_own(plane, &core.0.engine.policy) && destination.allows_local(),
-                destination.allows_remote(),
-            );
-            core.0.engine.republish();
-            self.read_matching(&core.0)
+            self.reach_held(&core.0, handle, destination)
         };
         self.tell_matching(changed);
+    }
+
+    /// Change what write filter `filter`'s entity sends with under one hold of the session:
+    /// `change` is lent the filter's row ([`HeldWriteFilter`]) and answers, beside what it makes,
+    /// the destination it changed the entity's to, which the row is reached to under the same hold
+    /// as [`Self::reach_write_filter`] reaches it, its listeners told once the hold is let go of.
+    /// `None`, `change` not called, for a filter the session does not hold and a closed session.
+    pub fn change_write_filter<R>(
+        &self,
+        filter: FilterId,
+        change: impl FnOnce(&HeldWriteFilter<'_, L, C, Abi>) -> (R, Option<Locality>),
+    ) -> Option<R> {
+        let handle = row_of(filter)?;
+        let (answer, changed) = {
+            let core = self.live()?;
+            tables(&core.0.app).kept_write_filter(handle)?;
+            let (answer, reach) = change(&HeldWriteFilter {
+                session: self,
+                core: &core.0,
+                handle,
+            });
+            let changed =
+                reach.is_some_and(|destination| self.reach_held(&core.0, handle, destination));
+            (answer, changed)
+        };
+        self.tell_matching(changed);
+        Some(answer)
+    }
+
+    /// Have write filter `handle`'s row count what a filter declared with `destination` would,
+    /// under the hold `core` is read under ([`Self::reach_write_filter`]); whether its listeners
+    /// are owed a telling. Nothing for a filter the session does not hold.
+    fn reach_held(
+        &self,
+        core: &EngineState<L, C, Abi>,
+        handle: WriteFilterHandle,
+        destination: Locality,
+    ) -> bool {
+        let tables = tables(&core.app);
+        let Some(plane) = tables.kept_write_filter(handle).map(|row| row.plane()) else {
+            return false;
+        };
+        tables.reach_write_filter(
+            handle,
+            delivers_own(plane, &core.engine.policy) && destination.allows_local(),
+            destination.allows_remote(),
+        );
+        core.engine.republish();
+        self.read_matching(core)
     }
 
     /// The session's [`SessionApi::limit_write_filter_links`].

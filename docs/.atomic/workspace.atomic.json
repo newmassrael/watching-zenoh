@@ -11940,6 +11940,39 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5397": {
+      "decision_summary": "Publisher metadata, its record and the listener reservation at declaration move to their own capability publisher-metadata; set_settings does its work under one engine hold.",
+      "changes_bullets": [
+        "refactor(pico): change a publisher's settings under one hold.",
+        "feat(pico): hold a publisher's metadata in a capability of its own.",
+        "fix(session-core): compile a link's wait only where a send asks it.",
+        "docs(abi): file the publisher-metadata feature macro as an addition."
+      ],
+      "verification_bullets": [
+        "size vs 16c0ee08dc (agent run): 0/0/0; clippy -D in ten forms; eleven named tests ran>=1 (closed-session set_settings returns Z_ERR_GENERIC covered); session-core and wz-capture check rc 0; capi_abi_baseline, abi_register, prose_feature, facade_forward PASS"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5398": {
+      "decision_summary": "The feature gate diagnostic records why wz-session-core room-promises gates no public path: it gates a provided trait method and a field present in every build.",
+      "changes_bullets": [
+        "fix(scripts): Say what the session core's room-promises gates."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
