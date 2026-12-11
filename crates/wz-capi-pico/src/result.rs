@@ -244,6 +244,10 @@ pub const ZEXT_ERR_UNSUPPORTED: ZResult = -10;
 /// door takes, and "none" is an answer a program branches on.
 pub const ZEXT_ERR_NOT_FOUND: ZResult = -11;
 
+/// What the call changes is in use and was left as it was: another thread changes it, or a write is
+/// still being sent with it. The same call is taken once that is over.
+pub const ZEXT_ERR_BUSY: ZResult = -12;
+
 // -17 to -24: a session's open, its scout, its drive and its step.
 
 /// Answered by no door: each scout's window lies in storage lent for its call, so a scout asked
@@ -694,6 +698,7 @@ mod tests {
         for own in [
             ZEXT_ERR_POLICY_OFF,
             ZEXT_ERR_NOT_FOUND,
+            ZEXT_ERR_BUSY,
             ZEXT_ERR_KEY_ROLE_UNDECLARED,
             ZEXT_ERR_PROCESS_NOT_OPEN,
             ZEXT_ERR_PROCESS_RELEASED,

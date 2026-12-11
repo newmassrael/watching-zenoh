@@ -3941,7 +3941,16 @@
 "wz-capi-pico:publish_retry:::723c5b9b session-step" = ""
 "wz-capi-pico:publish_retry:::723c5b9b time-base" = ""
 
-# What a live publisher sends that its word has no bits for (`publisher-settings`).
+# What a live publisher's writes carry that state none of their own, over sessions that hear them,
+# and what a publisher sends that its word has no bits for (`publisher-settings`).
+"wz-capi-pico:publisher_metadata:::31722f2c" = "wz-capi-pico|hook|publisher_metadata::|"
+"wz-capi-pico:publisher_metadata:::31722f2c app-transport" = ""
+"wz-capi-pico:publisher_metadata:::31722f2c config-drive" = ""
+"wz-capi-pico:publisher_metadata:::31722f2c config-limits" = ""
+"wz-capi-pico:publisher_metadata:::31722f2c connectivity" = ""
+"wz-capi-pico:publisher_metadata:::31722f2c publisher-settings" = ""
+"wz-capi-pico:publisher_metadata:::31722f2c session-step" = ""
+"wz-capi-pico:publisher_metadata:::31722f2c time-base" = ""
 "wz-capi-pico:publisher_record:::3d7ebc6a" = "wz-capi-pico|hook|publisher_record::|"
 "wz-capi-pico:publisher_record:::3d7ebc6a publisher-settings" = ""
 "wz-capi-pico:publisher_settings:::3d7ebc6a" = "wz-capi-pico|hook|publisher_settings::|"

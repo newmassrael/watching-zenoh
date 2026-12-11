@@ -547,6 +547,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/proto_file.rs` | S12 | |
 | `crates/wz-capi-pico/src/publication.rs` | S7 | |
 | `crates/wz-capi-pico/src/publish_retry.rs` | S7 | |
+| `crates/wz-capi-pico/src/publisher_metadata.rs` | S7 | |
 | `crates/wz-capi-pico/src/publisher_record.rs` | S7 | |
 | `crates/wz-capi-pico/src/publisher_settings.rs` | S7 | |
 | `crates/wz-capi-pico/src/pubsub.rs` | S7 | |

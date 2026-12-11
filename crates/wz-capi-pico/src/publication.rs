@@ -40,7 +40,11 @@ use wz_session_core::peer_target::PeerTargetError;
 use wz_session_core::qos::{CongestionControl, Priority};
 #[cfg(any(feature = "publication-options", feature = "publisher-settings"))]
 use wz_session_core::reliability::Reliability;
-#[cfg(any(feature = "publication-options", feature = "switch-doors"))]
+#[cfg(any(
+    feature = "publication-options",
+    feature = "publisher-settings",
+    feature = "switch-doors"
+))]
 use wz_session_core::session_zid::SessionZid;
 
 #[cfg(any(
@@ -58,6 +62,7 @@ use crate::door_links::{DoorLinks, DoorRetry};
 #[cfg(any(
     feature = "publication-options",
     feature = "publish-retry",
+    feature = "publisher-settings",
     feature = "switch-doors"
 ))]
 use crate::link_slots::zext_link_set_t;
@@ -1049,12 +1054,13 @@ impl WriteStatements {
 #[cfg(any(
     feature = "publication-options",
     feature = "publish-retry",
+    feature = "publisher-settings",
     feature = "switch-doors"
 ))]
 unsafe fn links_on(
     zs: *const crate::session::z_loaned_session_t,
     links: zext_link_set_t,
-) -> DoorLinks {
+) -> crate::door_links::DoorLinks {
     #[cfg(feature = "switch-doors")]
     {
         // SAFETY: the caller's.
@@ -1063,7 +1069,7 @@ unsafe fn links_on(
     #[cfg(not(feature = "switch-doors"))]
     {
         let _ = (zs, links);
-        DoorLinks::NONE
+        crate::door_links::DoorLinks::NONE
     }
 }
 
@@ -1308,19 +1314,31 @@ pub unsafe extern "C" fn zext_publisher_delete(
 /// [`DoorNode::NONE`]; a build without the door keeps no byte of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DoorNode {
-    #[cfg(any(feature = "publication-options", feature = "switch-doors"))]
+    #[cfg(any(
+        feature = "publication-options",
+        feature = "publisher-settings",
+        feature = "switch-doors"
+    ))]
     stated: Result<Option<SessionZid>, ZResult>,
 }
 
 impl DoorNode {
     /// No node: what every upstream door hands, a publisher for every node.
     pub(crate) const NONE: Self = Self {
-        #[cfg(any(feature = "publication-options", feature = "switch-doors"))]
+        #[cfg(any(
+            feature = "publication-options",
+            feature = "publisher-settings",
+            feature = "switch-doors"
+        ))]
         stated: Ok(None),
     };
 
     /// What `zext_declare_publisher` admitted, or the code it was refused with.
-    #[cfg(any(feature = "publication-options", feature = "switch-doors"))]
+    #[cfg(any(
+        feature = "publication-options",
+        feature = "publisher-settings",
+        feature = "switch-doors"
+    ))]
     pub(crate) const fn of(stated: Result<Option<SessionZid>, ZResult>) -> Self {
         Self { stated }
     }
@@ -1330,11 +1348,19 @@ impl DoorNode {
     pub(crate) const fn admitted(
         self,
     ) -> Result<Option<wz_session_core::session_zid::SessionZid>, ZResult> {
-        #[cfg(any(feature = "publication-options", feature = "switch-doors"))]
+        #[cfg(any(
+            feature = "publication-options",
+            feature = "publisher-settings",
+            feature = "switch-doors"
+        ))]
         {
             self.stated
         }
-        #[cfg(not(any(feature = "publication-options", feature = "switch-doors")))]
+        #[cfg(not(any(
+            feature = "publication-options",
+            feature = "publisher-settings",
+            feature = "switch-doors"
+        )))]
         {
             let _ = self;
             Ok(None)
@@ -1346,7 +1372,11 @@ impl DoorNode {
 /// read from a struct the program sized (`crate::sized_in`), each member's zero its absent value:
 /// properties of the publisher fixed for its life, which no change of its settings moves. The
 /// reserved members keep the struct free of padding on every target and are zero.
-#[cfg(any(feature = "publication-options", feature = "switch-doors"))]
+#[cfg(any(
+    feature = "publication-options",
+    feature = "publisher-settings",
+    feature = "switch-doors"
+))]
 #[repr(C)]
 pub struct zext_publisher_options_t {
     /// The bytes of the struct the program was compiled with.
@@ -1358,11 +1388,21 @@ pub struct zext_publisher_options_t {
     /// The one node every write of the publisher goes to, BORROWED for the call; null for every
     /// node.
     pub destination: *const crate::zid::z_id_t,
-    /// Zero; the struct ends on an 8-byte boundary on every target.
+    /// Zero; the members a program built before `schema_capacity` has end on an 8-byte boundary on
+    /// every target.
     pub reserved_tail: [u8; 8 - core::mem::size_of::<usize>()],
+    /// The most bytes of the schema of an encoding the publisher's metadata may be changed to
+    /// (`crate::publisher_metadata`), reserved as it is declared.
+    pub schema_capacity: u32,
+    /// The most bytes of an attachment its metadata may be changed to, reserved as it is declared.
+    pub attachment_capacity: u32,
 }
 
-#[cfg(any(feature = "publication-options", feature = "switch-doors"))]
+#[cfg(any(
+    feature = "publication-options",
+    feature = "publisher-settings",
+    feature = "switch-doors"
+))]
 impl Default for zext_publisher_options_t {
     /// Nothing stated, in a struct of this build's size.
     fn default() -> Self {
@@ -1372,15 +1412,22 @@ impl Default for zext_publisher_options_t {
             links: crate::link_slots::zext_link_set_t { slots: 0 },
             destination: core::ptr::null(),
             reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
+            schema_capacity: 0,
+            attachment_capacity: 0,
         }
     }
 }
 
-// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its absent values: no slot
-// and a null destination.
-#[cfg(any(feature = "publication-options", feature = "switch-doors"))]
+// SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its absent values: no slot,
+// a null destination and no room for metadata. The members from `schema_capacity` on were added
+// past the struct as it was made.
+#[cfg(any(
+    feature = "publication-options",
+    feature = "publisher-settings",
+    feature = "switch-doors"
+))]
 unsafe impl crate::sized_in::SizedIn for zext_publisher_options_t {
-    const BASE: usize = core::mem::size_of::<Self>();
+    const BASE: usize = core::mem::offset_of!(Self, schema_capacity);
 }
 
 /// The node `destination` names, admitted by `policy`, the snapshot of the session the
@@ -1410,7 +1457,11 @@ unsafe fn declared_node(
 ///
 /// # Safety
 /// `zs` is null or a live loaned session, and `destination` null or a readable id.
-#[cfg(any(feature = "publication-options", feature = "switch-doors"))]
+#[cfg(any(
+    feature = "publication-options",
+    feature = "publisher-settings",
+    feature = "switch-doors"
+))]
 unsafe fn node_on(
     zs: *const crate::session::z_loaned_session_t,
     destination: *const crate::zid::z_id_t,
@@ -1435,27 +1486,36 @@ unsafe fn node_on(
 }
 
 /// What the options at `ext` state, read under the sized-struct rule and admitted on the session
-/// `zs` names, as the door hands them to the declaration body: no set and no node for a null
+/// `zs` names, as the door hands them to the declaration body: nothing stated for a null
 /// `ext`; the size rule's code, and `ZEXT_ERR_UNSUPPORTED` for a reserved byte set or a member
 /// whose capability the build lacks (the set without `switch-doors`, the node without
-/// `publication-options`), handed as the node's refusal.
+/// `publication-options`, room for metadata without `publisher-settings`), handed as the node's
+/// refusal.
 ///
 /// # Safety
 /// `zs` is null or a live loaned session, and `ext` null or as [`zext_declare_publisher`]
 /// requires.
-#[cfg(any(feature = "publication-options", feature = "switch-doors"))]
+#[cfg(any(
+    feature = "publication-options",
+    feature = "publisher-settings",
+    feature = "switch-doors"
+))]
 unsafe fn declared_on(
     zs: *const crate::session::z_loaned_session_t,
     ext: *const zext_publisher_options_t,
-) -> (crate::door_links::DoorLinks, DoorNode) {
-    let none = crate::door_links::DoorLinks::NONE;
+) -> crate::door::Stated {
+    use crate::door::Stated;
+    let refused = |code| Stated {
+        node: DoorNode::of(Err(code)),
+        ..Stated::NONE
+    };
     if ext.is_null() {
-        return (none, DoorNode::NONE);
+        return Stated::NONE;
     }
     // SAFETY: the caller's.
     let read = match unsafe { crate::sized_in::read_in(ext) } {
         Ok(read) => read,
-        Err(code) => return (none, DoorNode::of(Err(code))),
+        Err(code) => return refused(code),
     };
     let reserved = read
         .reserved_size
@@ -1463,21 +1523,32 @@ unsafe fn declared_on(
         .chain(&read.reserved_tail)
         .any(|byte| *byte != 0);
     let lacking = (cfg!(not(feature = "switch-doors")) && read.links.slots != 0)
-        || (cfg!(not(feature = "publication-options")) && !read.destination.is_null());
+        || (cfg!(not(feature = "publication-options")) && !read.destination.is_null())
+        || (cfg!(not(feature = "publisher-settings"))
+            && (read.schema_capacity, read.attachment_capacity) != (0, 0));
     if reserved || lacking {
-        return (none, DoorNode::of(Err(crate::result::ZEXT_ERR_UNSUPPORTED)));
+        return refused(crate::result::ZEXT_ERR_UNSUPPORTED);
     }
     // SAFETY: the caller's.
     unsafe {
-        (
-            links_on(zs, read.links),
-            DoorNode::of(node_on(zs, read.destination)),
-        )
+        Stated {
+            links: links_on(zs, read.links),
+            node: DoorNode::of(node_on(zs, read.destination)),
+            #[cfg(feature = "publisher-settings")]
+            metadata: crate::publisher_record::MetadataRoom {
+                schema: read.schema_capacity,
+                attachment: read.attachment_capacity,
+            },
+        }
     }
 }
 
 /// The defaults [`zext_publisher_options_default`] writes.
-#[cfg(any(feature = "publication-options", feature = "switch-doors"))]
+#[cfg(any(
+    feature = "publication-options",
+    feature = "publisher-settings",
+    feature = "switch-doors"
+))]
 static PUBLISHER_DEFAULTS: crate::option_defaults::Defaults =
     crate::option_defaults::Defaults::sized::<zext_publisher_options_t>(&[]);
 
@@ -1486,7 +1557,11 @@ static PUBLISHER_DEFAULTS: crate::option_defaults::Defaults =
 ///
 /// # Safety
 /// `options` is null or holds `struct_size` writable bytes.
-#[cfg(any(feature = "publication-options", feature = "switch-doors"))]
+#[cfg(any(
+    feature = "publication-options",
+    feature = "publisher-settings",
+    feature = "switch-doors"
+))]
 #[no_mangle]
 pub unsafe extern "C" fn zext_publisher_options_default(options: *mut zext_publisher_options_t) {
     // SAFETY: the caller's.
@@ -1502,13 +1577,18 @@ pub unsafe extern "C" fn zext_publisher_options_default(options: *mut zext_publi
 /// `Z_LOCALITY_REMOTE` (`Z_EINVAL` for options declaring it for the session's own subscribers
 /// alone). Admitted by the session's `targeted-publication` policy (`ZEXT_ERR_POLICY_OFF` while it
 /// is off); an engine that cannot address a publisher refuses it with `ZEXT_ERR_UNSUPPORTED`.
+/// Room for metadata is reserved in the session, whose refusal of it refuses the declaration.
 /// NULL `ext` is `z_declare_publisher`. The options' moved encoding is consumed on every path once
 /// `publisher` is a valid out-parameter, and a refused declaration leaves `publisher` null.
 ///
 /// # Safety
 /// As `z_declare_publisher`'s; `ext` null or a struct of `struct_size` readable bytes whose
 /// destination is null or a readable id.
-#[cfg(any(feature = "publication-options", feature = "switch-doors"))]
+#[cfg(any(
+    feature = "publication-options",
+    feature = "publisher-settings",
+    feature = "switch-doors"
+))]
 #[no_mangle]
 pub unsafe extern "C" fn zext_declare_publisher(
     zs: *const crate::session::z_loaned_session_t,
@@ -1519,7 +1599,7 @@ pub unsafe extern "C" fn zext_declare_publisher(
 ) -> ZResult {
     crate::ffi::guarded(|| {
         // SAFETY: the caller's.
-        let (links, node) = unsafe { declared_on(zs, ext) };
+        let stated = unsafe { declared_on(zs, ext) };
         // SAFETY: the caller's.
         unsafe {
             crate::door::declare_stated(
@@ -1529,7 +1609,7 @@ pub unsafe extern "C" fn zext_declare_publisher(
                 keyexpr,
                 core::ptr::null_mut(),
                 options.cast(),
-                crate::door::Stated { links, node },
+                stated,
             )
         }
     })
@@ -1547,7 +1627,11 @@ mod door_node {
 
     /// A door's admitted node and its refusal are handed on as they were made. Turned red by an
     /// `of` that drops either.
-    #[cfg(any(feature = "publication-options", feature = "switch-doors"))]
+    #[cfg(any(
+        feature = "publication-options",
+        feature = "publisher-settings",
+        feature = "switch-doors"
+    ))]
     #[test]
     fn a_doors_node_and_its_refusal_are_handed_on() {
         let node = SessionZid::new(&[0xc7, 0xd1]).expect("a zid");
@@ -1555,6 +1639,134 @@ mod door_node {
         assert_eq!(
             DoorNode::of(Err(crate::result::ZEXT_ERR_POLICY_OFF)).admitted(),
             Err(crate::result::ZEXT_ERR_POLICY_OFF)
+        );
+    }
+}
+
+/// The options of a publisher's declaration, in every build that has its door.
+#[cfg(all(
+    test,
+    any(
+        feature = "publication-options",
+        feature = "publisher-settings",
+        feature = "switch-doors"
+    )
+))]
+mod publisher_options {
+    use super::*;
+    use crate::result::Z_OK;
+
+    /// `taken` where the build has the capability, `ZEXT_ERR_UNSUPPORTED` where it has not.
+    fn where_built(built: bool, taken: ZResult) -> ZResult {
+        if built {
+            taken
+        } else {
+            crate::result::ZEXT_ERR_UNSUPPORTED
+        }
+    }
+
+    /// What the declaring door hands its body for the options at `at`, on no session.
+    fn declared(at: *const zext_publisher_options_t) -> ZResult {
+        // SAFETY: the caller's: null or a struct of its `struct_size` readable bytes.
+        let crate::door::Stated { links, node, .. } = unsafe { declared_on(core::ptr::null(), at) };
+        links
+            .admitted()
+            .and(node.admitted())
+            .map_or_else(|code| code, |_| Z_OK)
+    }
+
+    /// A publisher's options keep the size rule, and the default door writes nothing stated no
+    /// further than the program's size; a member whose capability the build lacks, or a reserved
+    /// byte, is refused with `ZEXT_ERR_UNSUPPORTED`, and one it has is admitted on the session,
+    /// which a null one is not (`Z_ERR_NULL`). Turned red by a reading that skips `read_in`, or a
+    /// member a build without its capability ignores.
+    #[test]
+    fn the_publisher_options_keep_the_size_rule() {
+        crate::sized_in::the_size_rule_holds(&zext_publisher_options_t::default(), Z_OK, declared);
+        crate::sized_options::the_default_writes_no_further_than_its_size(
+            &PUBLISHER_DEFAULTS,
+            &zext_publisher_options_t::default(),
+            |a, b| {
+                (a.struct_size, a.links.slots, a.destination)
+                    == (b.struct_size, b.links.slots, b.destination)
+                    && (a.reserved_size, a.reserved_tail) == (b.reserved_size, b.reserved_tail)
+                    && (a.schema_capacity, a.attachment_capacity)
+                        == (b.schema_capacity, b.attachment_capacity)
+            },
+            |at| {
+                // SAFETY: the check's buffers hold their `struct_size` bytes.
+                unsafe { zext_publisher_options_default(at) }
+            },
+        );
+        assert_eq!(
+            declared(core::ptr::null()),
+            Z_OK,
+            "NULL is the upstream twin"
+        );
+        let node = crate::zid::z_id_t { id: [1; 16] };
+        let addressed = zext_publisher_options_t {
+            destination: &node,
+            ..zext_publisher_options_t::default()
+        };
+        assert_eq!(
+            declared(&addressed),
+            where_built(
+                cfg!(feature = "publication-options"),
+                crate::result::Z_ERR_NULL
+            )
+        );
+        let linked = zext_publisher_options_t {
+            links: crate::link_slots::zext_link_set_t { slots: 1 },
+            ..zext_publisher_options_t::default()
+        };
+        assert_eq!(
+            declared(&linked),
+            where_built(cfg!(feature = "switch-doors"), crate::result::Z_ERR_NULL)
+        );
+        for (schema_capacity, attachment_capacity) in [(1, 0), (0, 1)] {
+            let roomy = zext_publisher_options_t {
+                schema_capacity,
+                attachment_capacity,
+                ..zext_publisher_options_t::default()
+            };
+            assert_eq!(
+                declared(&roomy),
+                where_built(cfg!(feature = "publisher-settings"), Z_OK)
+            );
+            let older = zext_publisher_options_t {
+                struct_size: <zext_publisher_options_t as crate::sized_in::SizedIn>::BASE,
+                ..roomy
+            };
+            assert_eq!(
+                declared(&older),
+                Z_OK,
+                "a program built before the members states neither"
+            );
+        }
+        let mut reserved = zext_publisher_options_t::default();
+        if let Some(byte) = reserved.reserved_tail.first_mut() {
+            *byte = 1;
+            assert_eq!(declared(&reserved), crate::result::ZEXT_ERR_UNSUPPORTED);
+        }
+    }
+
+    /// The struct has no padding on the target, and the members it was made with end where they
+    /// did, so a program built before the others hands a struct this build reads. Turned red by a
+    /// member whose width leaves a hole, or one moved into the base.
+    #[test]
+    fn the_publisher_options_have_no_padding() {
+        use core::mem::{offset_of, size_of};
+        assert_eq!(offset_of!(zext_publisher_options_t, links), 8);
+        assert_eq!(offset_of!(zext_publisher_options_t, destination), 16);
+        assert_eq!(offset_of!(zext_publisher_options_t, schema_capacity), 24);
+        assert_eq!(
+            offset_of!(zext_publisher_options_t, attachment_capacity),
+            28
+        );
+        assert_eq!(size_of::<zext_publisher_options_t>(), 32);
+        assert_eq!(
+            <zext_publisher_options_t as crate::sized_in::SizedIn>::BASE,
+            24
         );
     }
 }
@@ -1767,71 +1979,6 @@ mod members {
         );
     }
 
-    /// What the declaring door hands its body for the options at `at`, on no session.
-    #[cfg(any(feature = "publication-options", feature = "switch-doors"))]
-    fn declared(at: *const zext_publisher_options_t) -> ZResult {
-        // SAFETY: the caller's: null or a struct of its `struct_size` readable bytes.
-        let (links, node) = unsafe { declared_on(core::ptr::null(), at) };
-        links
-            .admitted()
-            .and(node.admitted())
-            .map_or_else(|code| code, |_| Z_OK)
-    }
-
-    /// A publisher's options keep the size rule, and the default door writes nothing stated no
-    /// further than the program's size; a member whose capability the build lacks, or a reserved
-    /// byte, is refused with `ZEXT_ERR_UNSUPPORTED`, and one it has is admitted on the session,
-    /// which a null one is not (`Z_ERR_NULL`). Turned red by a reading that skips `read_in`, or a
-    /// member a build without its capability ignores.
-    #[cfg(any(feature = "publication-options", feature = "switch-doors"))]
-    #[test]
-    fn the_publisher_options_keep_the_size_rule() {
-        crate::sized_in::the_size_rule_holds(&zext_publisher_options_t::default(), Z_OK, declared);
-        crate::sized_options::the_default_writes_no_further_than_its_size(
-            &PUBLISHER_DEFAULTS,
-            &zext_publisher_options_t::default(),
-            |a, b| {
-                (a.struct_size, a.links.slots, a.destination)
-                    == (b.struct_size, b.links.slots, b.destination)
-                    && (a.reserved_size, a.reserved_tail) == (b.reserved_size, b.reserved_tail)
-            },
-            |at| {
-                // SAFETY: the check's buffers hold their `struct_size` bytes.
-                unsafe { zext_publisher_options_default(at) }
-            },
-        );
-        assert_eq!(
-            declared(core::ptr::null()),
-            Z_OK,
-            "NULL is the upstream twin"
-        );
-        let node = z_id_t { id: [1; 16] };
-        let addressed = zext_publisher_options_t {
-            destination: &node,
-            ..zext_publisher_options_t::default()
-        };
-        assert_eq!(
-            declared(&addressed),
-            where_built(
-                cfg!(feature = "publication-options"),
-                crate::result::Z_ERR_NULL
-            )
-        );
-        let linked = zext_publisher_options_t {
-            links: zext_link_set_t { slots: 1 },
-            ..zext_publisher_options_t::default()
-        };
-        assert_eq!(
-            declared(&linked),
-            where_built(cfg!(feature = "switch-doors"), crate::result::Z_ERR_NULL)
-        );
-        let mut reserved = zext_publisher_options_t::default();
-        if let Some(byte) = reserved.reserved_tail.first_mut() {
-            *byte = 1;
-            assert_eq!(declared(&reserved), ZEXT_ERR_UNSUPPORTED);
-        }
-    }
-
     /// No struct has padding on the target, so a member a later library adds lies past the bytes
     /// of this one. Turned red by a member whose width leaves a hole.
     #[test]
@@ -1879,12 +2026,6 @@ mod members {
                 offset_of!(zext_publisher_delete_options_t, report),
                 offset_of!(zext_delete_options_t, report)
             );
-        }
-        #[cfg(any(feature = "publication-options", feature = "switch-doors"))]
-        {
-            assert_eq!(offset_of!(zext_publisher_options_t, links), 8);
-            assert_eq!(offset_of!(zext_publisher_options_t, destination), 16);
-            assert_eq!(size_of::<zext_publisher_options_t>(), 24);
         }
     }
 }
@@ -2231,17 +2372,17 @@ mod tests {
         // SAFETY: null pointers are the cases under test; the declaration is a live struct.
         unsafe {
             assert_eq!(
-                declared_on(core::ptr::null(), core::ptr::null()).1,
+                declared_on(core::ptr::null(), core::ptr::null()).node,
                 DoorNode::NONE
             );
             assert_eq!(
-                declared_on(core::ptr::null(), &addressed).1.admitted(),
+                declared_on(core::ptr::null(), &addressed).node.admitted(),
                 Err(Z_ERR_NULL),
                 "a destination on no session"
             );
             assert_eq!(
                 declared_on(core::ptr::null(), &zext_publisher_options_t::default())
-                    .1
+                    .node
                     .admitted(),
                 Ok(None)
             );

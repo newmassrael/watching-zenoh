@@ -405,7 +405,9 @@ typedef struct zext_publisher_delete_options_t {
 } zext_publisher_delete_options_t;
 
 /* What a publisher's declaration states beside its upstream options: its
- * properties for its life, which no change of its settings moves. */
+ * properties for its life, which no change of its settings moves. Its base
+ * ends at schema_capacity, which is there since revision
+ * @abi-revision(publisher-metadata). */
 typedef struct zext_publisher_options_t {
   size_t struct_size; /* set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -414,8 +416,11 @@ typedef struct zext_publisher_options_t {
   zext_link_set_t links;     /* no slot for every link */
   const z_id_t *destination; /* borrowed; NULL for every node */
 #if UINTPTR_MAX == 0xFFFFFFFFu
-  uint32_t reserved_tail; /* zero; the struct ends on 8 bytes everywhere */
+  uint32_t reserved_tail; /* zero; the base ends on 8 bytes everywhere */
 #endif
+  uint32_t schema_capacity;     /* the bytes reserved for the schema of an */
+  uint32_t attachment_capacity; /* encoding, and for an attachment, that
+                                   zext_publisher_set_metadata gives it */
 } zext_publisher_options_t;
 
 /* The writes. Each function is its upstream twin when ext is NULL or states
@@ -487,12 +492,17 @@ zext_publisher_delete(const z_loaned_publisher_t *publisher,
  * options declaring it Z_LOCALITY_SESSION_LOCAL). Admitted by the session's
  * targeted-publication policy: ZEXT_ERR_POLICY_OFF while it is off; Z_EINVAL
  * for an all-zero id; ZEXT_ERR_UNSUPPORTED from an engine that addresses no
- * publisher. The options' moved encoding is consumed on every path once
+ * publisher. The capacities are reserved in the session as the publisher is
+ * declared, with the publisher-settings capability (ZEXT_ERR_UNSUPPORTED for
+ * one that is not zero without it): ZEXT_ERR_SYSTEM_OUT_OF_MEMORY where the
+ * session has no room for them. The options' moved encoding is consumed on every path once
  * publisher is a valid out-parameter, and a refused declaration leaves
  * publisher null.
- * Requires: any of publication-options, switch-doors. */
+ * Requires: any of publication-options, publisher-settings, switch-doors. */
 #if (defined(ZEXT_FEATURE_PUBLICATION_OPTIONS) && \
      ZEXT_FEATURE_PUBLICATION_OPTIONS == 1) || \
+    (defined(ZEXT_FEATURE_PUBLISHER_SETTINGS) && \
+     ZEXT_FEATURE_PUBLISHER_SETTINGS == 1) || \
     (defined(ZEXT_FEATURE_SWITCH_DOORS) && ZEXT_FEATURE_SWITCH_DOORS == 1)
 /* Nothing stated, written no further than struct_size, which is kept. */
 ZEXT_API void ZEXT_CALL
@@ -506,7 +516,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_declare_publisher(
 /* ================================================ a live publisher's settings
  *
  * The QoS a publisher sends with, read back and changed for its next writes,
- * and the encoding it was declared with, read as its parts. Part of the
+ * the metadata its writes carry, held by the publisher, and the encoding its
+ * puts go with, read as its parts. Part of the
  * unstable surface; in a build with the publisher-settings capability, off by
  * default. */
 
@@ -535,6 +546,40 @@ typedef struct zext_publisher_settings_t {
   uint8_t reserved_end[7];
   zext_retry_t retry;            /* each write's retry; all zero: none */
 } zext_publisher_settings_t;
+
+/* The bits of zext_publisher_metadata_t::stated and
+ * zext_publisher_capacity_t::metadata. */
+#define ZEXT_METADATA_ENCODING ((uint32_t)1u << 0)
+#define ZEXT_METADATA_ATTACHMENT ((uint32_t)1u << 1)
+#define ZEXT_METADATA_SOURCE_INFO ((uint32_t)1u << 2)
+
+/* A publisher's metadata, what its writes that state none of their own carry.
+ * A struct the library writes and reads, under the SIZED STRUCTS rule, since
+ * revision @abi-revision(publisher-metadata). Each member is BORROWED: from
+ * the program for a change, which copies it; from the publisher for a read,
+ * until the publisher's metadata is changed again or it is undeclared. */
+typedef struct zext_publisher_metadata_t {
+  size_t struct_size; /* set by the program */
+  uint32_t stated;    /* ZEXT_METADATA_* of the members it holds */
+  uint32_t reserved;  /* zero */
+  const z_loaned_encoding_t *encoding; /* NULL for none */
+  const uint8_t *attachment;           /* NULL for none */
+  size_t attachment_len;               /* its bytes; 0 for NULL */
+  const z_source_info_t *source_info;  /* NULL for none */
+} zext_publisher_metadata_t;
+
+/* What a publisher's metadata may be, fixed when it is declared
+ * (zext_publisher_options_t). A struct the library writes, under the SIZED
+ * STRUCTS rule, since revision @abi-revision(publisher-metadata). */
+typedef struct zext_publisher_capacity_t {
+  size_t struct_size;           /* set by the program */
+  uint32_t metadata;            /* ZEXT_METADATA_* a change may state: each
+                                   but the attachment of a publisher with no
+                                   room for one */
+  uint32_t schema_capacity;     /* the most bytes of an encoding's schema */
+  uint32_t attachment_capacity; /* the most bytes of an attachment */
+  uint32_t reserved;            /* zero */
+} zext_publisher_capacity_t;
 
 #if defined(ZEXT_FEATURE_PUBLISHER_SETTINGS) && ZEXT_FEATURE_PUBLISHER_SETTINGS == 1
 /* Writes every member the struct holds, stated naming them all. Z_OK;
@@ -568,13 +613,43 @@ zext_publisher_get_settings(const z_loaned_publisher_t *publisher,
 ZEXT_API z_result_t ZEXT_CALL
 zext_publisher_set_settings(const z_loaned_publisher_t *publisher,
                             const zext_publisher_settings_t *settings);
-/* Writes the encoding the publisher was declared with as
- * zext_encoding_get_parts writes one, its schema valid while the publisher
- * stands. ZEXT_ERR_NOT_FOUND for a publisher declared with none, nothing
- * written. */
+/* Writes the encoding the publisher's puts that state none go with, the one
+ * its metadata was changed to or else the one it was declared with, as
+ * zext_encoding_get_parts writes one, its schema valid until the publisher's
+ * metadata is changed or it is undeclared. ZEXT_ERR_NOT_FOUND for a publisher
+ * with none, nothing written. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_publisher_get_encoding(const z_loaned_publisher_t *publisher,
                             zext_encoding_parts_t *out);
+/* Changes the members stated names of what the publisher's writes carry, from
+ * its next write on, each copied: the attachment and the source by each put
+ * and delete that states none of its own, the encoding by each put that
+ * states none. A member stated and NULL is carried no more, a source of an
+ * all-zero id is none, and an encoding no more carried leaves the one the
+ * publisher was declared with; a write in flight on another thread carries
+ * wholly what stood before or wholly what stands after. The metadata read
+ * back is taken whole. Refused, nothing changes: ZEXT_ERR_NULL for a NULL
+ * argument; Z_EINVAL for a short struct or a length with no attachment;
+ * ZEXT_ERR_UNSUPPORTED for a stated bit or a reserved byte this library does
+ * not have; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a schema or an attachment past
+ * the publisher's capacity (never cut to it), and where the session has no
+ * room left to keep the rest; ZEXT_ERR_BUSY while another thread changes the
+ * publisher's metadata, and while a write is still sent with what the change
+ * before this one replaced. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_publisher_set_metadata(const z_loaned_publisher_t *publisher,
+                            const zext_publisher_metadata_t *metadata);
+/* Writes the metadata zext_publisher_set_metadata gave the publisher, stated
+ * naming the members it holds. Z_OK; ZEXT_ERR_NULL for a NULL argument;
+ * Z_EINVAL for a short struct. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_publisher_get_metadata(const z_loaned_publisher_t *publisher,
+                            zext_publisher_metadata_t *out);
+/* Writes what the publisher's metadata may be. Z_OK; ZEXT_ERR_NULL for a NULL
+ * argument; Z_EINVAL for a short struct. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_publisher_get_capacity(const z_loaned_publisher_t *publisher,
+                            zext_publisher_capacity_t *out);
 #endif
 
 /* ================================================ pointer types of the functions */
@@ -655,6 +730,13 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_publisher_set_settings_t)(
     const zext_publisher_settings_t *settings);
 typedef z_result_t (ZEXT_CALL *zext_pfn_publisher_get_encoding_t)(
     const z_loaned_publisher_t *publisher, zext_encoding_parts_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_publisher_set_metadata_t)(
+    const z_loaned_publisher_t *publisher,
+    const zext_publisher_metadata_t *metadata);
+typedef z_result_t (ZEXT_CALL *zext_pfn_publisher_get_metadata_t)(
+    const z_loaned_publisher_t *publisher, zext_publisher_metadata_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_publisher_get_capacity_t)(
+    const z_loaned_publisher_t *publisher, zext_publisher_capacity_t *out);
 
 #ifdef __cplusplus
 }

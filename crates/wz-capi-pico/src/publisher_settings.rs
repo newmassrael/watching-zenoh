@@ -331,11 +331,13 @@ pub unsafe extern "C" fn zext_publisher_set_settings(
     })
 }
 
-/// Write the parts of the encoding `publisher` was declared with into `out`, as
-/// `zext_encoding_get_parts` writes an encoding's: the text of its id in the library's table and
-/// its schema where the publisher keeps it, valid while the publisher stands. `Z_OK`; `Z_ERR_NULL`
+/// Write the parts of the encoding `publisher`'s puts that state none go with into `out`, as
+/// `zext_encoding_get_parts` writes an encoding's: the one its metadata was changed to
+/// (`crate::publisher_metadata`), or the one it was declared with. The text is of its id in the
+/// library's table and the schema lies where the publisher keeps it, valid until its metadata is
+/// changed or it is undeclared. `Z_OK`; `Z_ERR_NULL`
 /// for a null `publisher` or `out`; `Z_EINVAL` for a `struct_size` short of the struct;
-/// `ZEXT_ERR_NOT_FOUND` for a publisher declared with no encoding. Nothing is written when refused.
+/// `ZEXT_ERR_NOT_FOUND` for a publisher with no encoding. Nothing is written when refused.
 ///
 /// # Safety
 /// `publisher` is null or a live loaned publisher; `out` is null or a struct of `struct_size`
@@ -355,7 +357,8 @@ pub unsafe extern "C" fn zext_publisher_get_encoding(
             Ok(out) => out,
             Err(code) => return code,
         };
-        match handle.declared_encoding() {
+        // SAFETY: the parts are copied here, and the program reads the schema under the rule above.
+        match unsafe { handle.encoding() } {
             Some(encoding) => {
                 out.put(&parts_of(encoding.packed_id, encoding.schema));
                 Z_OK

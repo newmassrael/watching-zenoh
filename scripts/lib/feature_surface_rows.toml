@@ -511,8 +511,10 @@
 # `pub mod link_settings` (`zext_link_settings_default`, `zext_config_set_link_settings`);
 # `open-declared` `pub mod open_declared` (`zext_open`, `zext_close`);
 # `publisher-settings` `pub mod publisher_settings` (`zext_publisher_get_settings`,
-# `zext_publisher_set_settings`, `zext_publisher_get_encoding`) and, beside
-# `publication-options`, the `ZEXT_QOS_*` mask of `pub mod publication`;
+# `zext_publisher_set_settings`, `zext_publisher_get_encoding`) and `pub mod
+# publisher_metadata` (`zext_publisher_set_metadata`, `zext_publisher_get_metadata`,
+# `zext_publisher_get_capacity`) and, beside `publication-options`, the `ZEXT_QOS_*` mask and
+# `zext_declare_publisher` with its `*_options_default` door of `pub mod publication`;
 # `publication-options` the doors of `pub mod publication` (`zext_put`, `zext_delete`,
 # `zext_publisher_put`, `zext_publisher_delete`, `zext_declare_publisher` and their
 # `*_options_default` doors) with the `ZEXT_SEND_*` outcomes and the `zext_qos_t` they

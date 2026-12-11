@@ -121,6 +121,9 @@ pub(crate) struct Stated {
     pub(crate) links: DoorLinks,
     /// The node, admitted, or the code of its refusal; none from every door but a publisher's.
     pub(crate) node: DoorNode,
+    /// The room a publisher is to have for its metadata; none from every door but a publisher's.
+    #[cfg(feature = "publisher-settings")]
+    pub(crate) metadata: crate::publisher_record::MetadataRoom,
 }
 
 impl Stated {
@@ -128,6 +131,8 @@ impl Stated {
     pub(crate) const NONE: Self = Self {
         links: DoorLinks::NONE,
         node: DoorNode::NONE,
+        #[cfg(feature = "publisher-settings")]
+        metadata: crate::publisher_record::MetadataRoom::NONE,
     };
 
     /// A set of links and no node: what every door on a set but a publisher's states.
@@ -135,7 +140,7 @@ impl Stated {
     const fn on(links: DoorLinks) -> Self {
         Self {
             links,
-            node: DoorNode::NONE,
+            ..Self::NONE
         }
     }
 }
@@ -202,9 +207,17 @@ pub(crate) unsafe fn declare(
 ) -> ZResult {
     // With doors that state a set or a node the body is theirs, called here with neither, so it
     // is one copy.
-    #[cfg(any(feature = "switch-doors", feature = "publication-options"))]
+    #[cfg(any(
+        feature = "publication-options",
+        feature = "publisher-settings",
+        feature = "switch-doors"
+    ))]
     let body = declare_stated;
-    #[cfg(not(any(feature = "switch-doors", feature = "publication-options")))]
+    #[cfg(not(any(
+        feature = "publication-options",
+        feature = "publisher-settings",
+        feature = "switch-doors"
+    )))]
     let body = declare_with;
     // SAFETY: the caller's.
     unsafe { body(row, zs, out, keyexpr, callback, options, Stated::NONE) }
@@ -242,7 +255,11 @@ pub(crate) unsafe fn declare_on(
 ///
 /// # Safety
 /// As [`declare`]'s.
-#[cfg(any(feature = "switch-doors", feature = "publication-options"))]
+#[cfg(any(
+    feature = "publication-options",
+    feature = "publisher-settings",
+    feature = "switch-doors"
+))]
 #[inline(never)]
 pub(crate) unsafe fn declare_stated(
     row: &DeclareRow,
@@ -582,15 +599,19 @@ mod tests {
     /// admission answered, which it refuses with, its block left null. Turned red by a body that
     /// hands its kind no node for a door that stated one, a node for a door that stated none, or
     /// that writes over a refused block.
-    #[cfg(any(feature = "switch-doors", feature = "publication-options"))]
+    #[cfg(any(
+        feature = "publication-options",
+        feature = "publisher-settings",
+        feature = "switch-doors"
+    ))]
     #[test]
     fn a_kind_that_writes_its_handle_is_handed_its_doors_node() {
         /// `declare_stated` of the written row for `node`, into a fresh block of four words.
         fn stating(node: DoorNode) -> (ZResult, [usize; 4]) {
             let mut out = [0xAAusize; 4];
             let stated = Stated {
-                links: DoorLinks::NONE,
                 node,
+                ..Stated::NONE
             };
             // SAFETY: a live block of this frame; the kind reads no pointer but `out`.
             let rc = unsafe {
