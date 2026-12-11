@@ -8293,6 +8293,21 @@
       "carry_forward_bullets": [
         "The trace actions themselves have not run yet."
       ]
+    },
+    "Round 5198": {
+      "decision_summary": "Drop the action key the landing integrator refuses from bx.toml: the strict reader returns every item while it stands.",
+      "changes_bullets": [
+        "fix(bx): Drop the action key the landing integrator refuses."
+      ],
+      "verification_bullets": [
+        "The key is removed; the declaration parses with the strict reader of the landing integrator."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
