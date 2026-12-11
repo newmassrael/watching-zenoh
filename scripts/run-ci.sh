@@ -6714,18 +6714,23 @@ layer_cmut_code_mutation() {
 # _cmut_surroundings <dir>
 #
 # The directory a scope's copy of `crates/` is made in: a link to every top-level entry of the
-# checkout but `crates` (the copy stands for it), `target` (each copy builds its own) and `.git`
-# (no build reads the checkout's history, and a copy must not write it).
+# checkout but `crates`, `target` (each copy builds its own) and `.git` (no build reads the
+# checkout's history, and a copy must not write it). The copy is what is built, under a name
+# cargo-mutants gives it; a test that reads a file of `crates/` by its tree path
+# (`wz_codegen_build::data`) asks this directory for it, so `crates` here is a directory of links
+# to the checkout's own, with no `target`, which no test may write into the checkout.
 _cmut_surroundings() {
-    local dir="$1" entry name
-    mkdir -p "$dir" || return 1
-    for entry in "$repo_root"/* "$repo_root"/.[!.]*; do
-        [[ -e "$entry" ]] || continue
-        name="${entry##*/}"
-        case "$name" in
-            crates | target | .git) continue ;;
-        esac
-        ln -s "$entry" "$dir/$name" || return 1
+    local dir="$1" from entry name
+    mkdir -p "$dir/crates" || return 1
+    for from in "$repo_root" "$repo_root/crates"; do
+        for entry in "$from"/* "$from"/.[!.]*; do
+            [[ -e "$entry" ]] || continue
+            name="${entry##*/}"
+            case "${entry#"$repo_root"/}" in
+                crates | target | crates/target | .git) continue ;;
+            esac
+            ln -s "$entry" "$dir${from#"$repo_root"}/$name" || return 1
+        done
     done
 }
 

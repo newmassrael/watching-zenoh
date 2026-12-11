@@ -150,5 +150,7 @@ path (wz-codecs includes `../../out/wz-codecs/*.rs`, and path dependencies go in
 which a bare copy would not find. The lane therefore makes the copy inside a directory holding a link
 to every other top-level entry of the checkout (`out`, `vendor`, `deploy`, `rust-toolchain.toml`,
 `.cargo`, ...), so that from the copy `..` is what it is from `crates/`, and points cargo-mutants'
-temporary directory at it. Each copy builds in a target directory of its own: the lane clears any
+temporary directory at it. A test that reads a file of `crates/` by its path in the tree reads it
+there too: `crates` in that directory is a directory of links to the checkout's own entries, all but
+`target`, so what such a test reads is the unmutated file. Each copy builds in a target directory of its own: the lane clears any
 target directory a caller chose, which every copy would otherwise share.
