@@ -1054,34 +1054,35 @@ fn a_face_is_owed_the_rows_marked_owed_alone() {
     );
 }
 
-/// The rows marked owed are let go of at the first row marked while no face may be owed
-/// anything, and not while one may be: the marks of a forget stand until then, and a row marked
-/// while a face may be owed is added to the marks. The CONTROL is every place marked once each
-/// face was told everything. Turned red by `owe_row` letting go of the marks while a face may be
-/// owed, or keeping them once none may be.
+/// The span of the rows marked owed is let go of at the first row marked while no face may be
+/// owed anything, and not while one may be: the span of a forget stands until then, and a row
+/// marked while a face may be owed widens it. The CONTROL is every place marked once each face
+/// was told everything. Turned red by `owe_row` letting go of the span while a face may be owed,
+/// keeping it once none may be, or not widening it to the row.
 #[test]
 fn the_rows_marked_owed_are_let_go_once_no_face_may_be_owed() {
     let mut tables = faces_up();
     for at in 0..FACES {
         tell_all(&mut tables, at);
     }
-    let every = RowPlaces([u64::MAX; PLACE_WORDS]);
-    assert_eq!(tables.told.owed, every, "CONTROL");
+    assert_eq!(tables.told.owed, 0..usize::MAX, "CONTROL");
     let first = subscribe(&mut tables, "demo/marks/a");
-    let marked = |rows: &[&Declared<kind::Subscriber>]| {
-        let mut places = RowPlaces::default();
-        for row in rows {
-            let (table, place, _) = told_slot(sub_row(row)).expect("a told row");
-            places.mark(table, place, true);
-        }
-        places
+    let place = |row: &Declared<kind::Subscriber>| {
+        let (table, place, _) = told_slot(sub_row(row)).expect("a told row");
+        places_before(table).saturating_add(place)
     };
-    assert_eq!(tables.told.owed, marked(&[&first]), "no face may be owed");
-    tell_all(&mut tables, 0);
-    let second = subscribe(&mut tables, "demo/marks/b");
+    let at = place(&first);
     assert_eq!(
         tables.told.owed,
-        marked(&[&first, &second]),
+        at..at.saturating_add(1),
+        "no face may be owed"
+    );
+    tell_all(&mut tables, 0);
+    let second = subscribe(&mut tables, "demo/marks/b");
+    assert!(place(&second) > at, "a later slot");
+    assert_eq!(
+        tables.told.owed,
+        at..place(&second).saturating_add(1),
         "faces 1 to 3 may be owed"
     );
 }

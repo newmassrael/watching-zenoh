@@ -17,16 +17,17 @@
 //! the slot is let go of. So the retractions owed are as many as the tables' rows at most, and a
 //! table whose slots wait on them refuses the next row as a full table does. The tables keep one
 //! set of the faces that may be owed anything (`owes`), which a writer clears once it found a face
-//! owed nothing, and one set of the places that may hold a row owed (`owed`): a row's as it is
-//! declared or told again, every place as a face is forgotten, and those of the rows before let go
-//! of where a row is marked while no face may be owed anything. A writer's walk of the rows starts
-//! each step at the next of those places.
+//! owed nothing, and one span of the places that may hold a row owed (`owed`): widened to a
+//! row's place as it is declared or told again, to every place as a face is forgotten, and made
+//! the row's alone where it is marked while no face may be owed anything. A writer's walk of the
+//! rows starts each step in that span and ends at its end.
 //!
 //! A build that keeps none of this (`Untold`) has a state of no bytes, and every read of it finds
 //! every face told nothing and owed nothing.
 
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
+use core::ops::Range;
 
 use crate::bounded::ZeroEmpty;
 use crate::caps;
@@ -215,7 +216,7 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
     fn owe_every(&mut self);
 
     /// The row at `place` of `table` may be owed to a face. Made while no face may be owed
-    /// anything, it is the one row that may be: the marks of the rows before it are let go of.
+    /// anything, it is the one row that may be: the rows marked before it are let go of.
     fn owe_row(&mut self, table: ToldTable, place: usize);
 
     /// The first place at or after `from`, in the order a face is told the rows, that may hold a
@@ -554,9 +555,10 @@ pub struct ToldRows<K, const WORDS: usize> {
     /// what a face is owed first, and the slots kept for them, are read off these, the debts, and
     /// not off the column's bound.
     gone: RowPlaces,
-    /// The places of each column that may hold a row owed to a face: what a write of what a face
-    /// is owed steps through, and not every slot of the tables.
-    owed: RowPlaces,
+    /// The span of places, in the order a face is told the rows, that may hold a row owed to a
+    /// face: where a write of what a face is owed starts and ends, and not every slot of the
+    /// tables. A span and not a set of the places: as few bytes of code as its two bounds.
+    owed: Range<usize>,
     owes: FaceBits<WORDS>,
     /// The faces whose link came up, each as it is forgotten: the faces a change of the
     /// declarations may be owed to, so that once each is told everything none may be owed.
@@ -576,7 +578,7 @@ impl<K, const WORDS: usize> Default for ToldRows<K, WORDS> {
             gone_filters: [0; FILTER_ROWS],
             named: RowPlaces::default(),
             gone: RowPlaces::default(),
-            owed: RowPlaces::default(),
+            owed: 0..0,
             owes: FaceBits::NONE,
             up: FaceBits::NONE,
             went: 0,
@@ -748,19 +750,20 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
     }
 
     fn owe_row(&mut self, table: ToldTable, place: usize) {
-        // The marks are let go of here and not as the last face is settled: once per quiet spell,
+        let at = places_before(table).saturating_add(place);
+        // The span is let go of here and not as the last face is settled: once per quiet spell,
         // in the one body a declaration marks by, and not on every write that finds a face owed
         // nothing.
         if self.owes.is_empty() {
-            self.owed = RowPlaces::default();
+            self.owed = at..at;
         }
-        // By the place in the order of every table's: a place past its table's words would mark
-        // one of the next table's, which a walk only starts at, so no bound of the table is read.
-        set_bit(&mut self.owed.0, places_before(table).saturating_add(place));
+        self.owed.start = self.owed.start.min(at);
+        self.owed.end = self.owed.end.max(at.saturating_add(1));
     }
 
     fn owed_from(&self, from: usize) -> Option<usize> {
-        first_bit_from(&self.owed.0, from)
+        let from = from.max(self.owed.start);
+        (from < self.owed.end).then_some(from)
     }
 
     fn settled(&mut self, at: usize) {
@@ -781,7 +784,7 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
         }
         self.owes.set(at);
         self.up.set(at);
-        self.owed = RowPlaces([u64::MAX; PLACE_WORDS]);
+        self.owed = 0..usize::MAX;
         emptied
     }
 
