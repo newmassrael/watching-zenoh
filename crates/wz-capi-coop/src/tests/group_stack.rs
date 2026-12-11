@@ -232,8 +232,7 @@ pub(super) fn open_member(
 }
 
 /// [`open_member`] under `policy`, the session's policies in place of the build's defaults: what
-/// the write filter's scope tests open a member with (`tests/filter_scope.rs`, a listen build's),
-/// and the tests of a member let go of for a gap (`tests/group.rs`).
+/// the tests of a member let go of for a gap open a member with (`tests/group.rs`).
 #[cfg(feature = "threads")]
 pub(super) fn open_member_under(
     network: &Arc<Network>,
@@ -312,7 +311,7 @@ impl Turns {
     }
 
     /// [`Self::open`] under `policy`, the session's policies in place of the build's defaults.
-    #[cfg(feature = "access-acl-multicast")]
+    #[cfg(any(feature = "access-acl-multicast", feature = "listen"))]
     pub(super) fn open_under(
         &self,
         network: &Arc<Network>,
