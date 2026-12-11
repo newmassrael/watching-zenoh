@@ -12482,6 +12482,21 @@
       "carry_forward_bullets": [
         "S1R-8 (the session end through each face life) and the kept pass of pump follow."
       ]
+    },
+    "Round 5425": {
+      "decision_summary": "A kept pass of pump hands back what it read and builds no walk state; a whole walk builds its state in the walk alone.",
+      "changes_bullets": [
+        "refactor(capi-coop): Build a whole walk's state in the walk alone."
+      ],
+      "verification_bullets": [
+        "listen and udp-listen forms 134 passed, group form 94 passed; clippy no-default, default, listen, group; static gates 0; size vs c4ba1cef8d nostd 0, pdef -26, api -34; pc5 receive net 3,948.3 Ir against zenoh-pico 4,042.5 (was 3,962.1), put 2,834.9 equal to main"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "S1R-8: end_looks first, then the departure in the link life source and the narrower face capabilities."
+      ]
     }
   },
   "inventory_entries": {
