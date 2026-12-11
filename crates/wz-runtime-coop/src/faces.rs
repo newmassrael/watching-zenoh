@@ -261,6 +261,10 @@ pub trait FaceRecord<N: CountKind = OneTask>: 'static {
     /// The life of the face's link, in its row `row`, to give an input.
     fn life_mut<'a>(&'a mut self, row: &'a mut Self::Row) -> Option<&'a mut UnicastLink>;
 
+    /// Hold `opened`, the link the face's dial made, for its handshake: made to the endpoint
+    /// `named` names apart, or to the session's own its life dials where it names none.
+    fn hold_made(&mut self, opened: OpenedLink<Self::Pump, N>, named: DialNamed);
+
     /// Whether the face holds the departure of its lost link untold to the session's watchers of
     /// its faces, as its place's told mark `told` says: the dial role's face dials again only once
     /// it does not, so its one place never holds the next arrival beside that departure. A record
@@ -336,6 +340,12 @@ pub trait FaceWire: FaceSession {
 
     /// End the link's session, whatever it is doing.
     fn abort(&self);
+
+    /// Whether the link's session has ended or was asked to end ([`LinkEnd::over`]): what the
+    /// life of the face that holds it reads as its end ([`LinkSupervisor::read_face`]).
+    fn over(&self) -> bool {
+        self.finished()
+    }
 
     /// Whether the link holds input it has already taken from its stack.
     fn holds_input(&self) -> bool;
@@ -443,6 +453,13 @@ pub trait LinkEnd {
     /// End the link's session, whatever it is doing. One a step of its owner is running ends
     /// once that step has returned.
     fn abort(&self);
+
+    /// Whether the link's session has ended or was asked to end ([`Self::abort`]): what a look at
+    /// the link's life reads as its end, so that an end asked for while a step of its owner runs
+    /// is not read after that step only. An end that cannot tell the two apart reads its end.
+    fn over(&self) -> bool {
+        self.finished()
+    }
 }
 
 /// Whether `link` has input in its stack it cannot read until another link gives a receive buffer
@@ -1737,6 +1754,10 @@ impl<R: SiteRow> FaceWire for SiteWire<'_, R> {
         self.row().end().abort();
     }
 
+    fn over(&self) -> bool {
+        self.row().end().over()
+    }
+
     fn holds_input(&self) -> bool {
         self.facts().holds_input
     }
@@ -2265,7 +2286,7 @@ impl<D> Dial<D> {
     /// pass to, and its refusal is the dial's: the IP stack's dial is answered in the call that
     /// begins it, whose walk met every refusal already. A link made is answered as it comes. Out
     /// of line: a face's read, a dial asked once as it begins and a face's dial asked by its own
-    /// slot ([`LinkSupervisor::answer_face_dial`]) share it. The next address is begun as an
+    /// slot ([`LinkSupervisor::read_face`]) share it. The next address is begun as an
     /// address of the endpoint the dial reaches, as the first was (`crate::dial::begin`): the one
     /// it names apart, or the session's own to dial in `row` of `texts` ([`Self::endpoint_text`]).
     #[inline(never)]
@@ -2349,11 +2370,6 @@ fn dial_peer<'a, Q: Storage>(
 /// The answer of a face's dial under way: the link it made, the refusal, or `None` while it is
 /// still being made.
 pub type DialAnswer<P, N = OneTask> = Option<Result<OpenedLink<P, N>, LinkOpenError>>;
-
-/// What a face's dial asked where it lies in the face answered
-/// ([`LinkSupervisor::answer_face_dial`]): the link it made or the refusal, with the endpoint it
-/// dialled.
-pub type FaceDialAnswer<P, N = OneTask> = (Result<OpenedLink<P, N>, LinkOpenError>, DialEndpoint);
 
 /// Which links to a node [`LinkSupervisor`]'s scan of the faces answers.
 #[cfg(feature = "listen")]
@@ -3815,8 +3831,8 @@ impl<
         at: usize,
         link: Link<F::Placed, L::Dial>,
     ) {
-        if let Some(row) = self.relink(faces, at, link) {
-            Dial::let_go_in(row);
+        if let Some(place) = self.relink(faces, at, link) {
+            Dial::let_go_in(place.dials);
         }
     }
 
@@ -3829,14 +3845,15 @@ impl<
         at: usize,
         dial: Dial<L::Dial>,
     ) {
-        if let Some(row) = self.relink(faces, at, Link::Dialing(DialRow(core::marker::PhantomData)))
+        if let Some(place) =
+            self.relink(faces, at, Link::Dialing(DialRow(core::marker::PhantomData)))
         {
-            *row = Some(dial);
+            *place.dials = Some(dial);
         }
     }
 
-    /// Give the face at `at` `link`, in place of the one it held, which is let go of: the
-    /// place's row of the dials, for the caller to write; `None` past the table.
+    /// Give the face at `at` `link`, in place of the one it held, which is let go of: the face's
+    /// place, its row of the dials for the caller to write; `None` past the table.
     // Always inlined: it has few callers, each writing a link it knows (no link, often), and out
     // of line its body is larger than the calls would save. The dial is written by the caller,
     // from its own frame, so it is moved through no call.
@@ -3846,18 +3863,16 @@ impl<
         faces: &'a mut P,
         at: usize,
         link: Link<F::Placed, L::Dial>,
-    ) -> Option<&'a mut DialPlace<L::Dial>> {
+    ) -> Option<PlaceMut<'a, F, L::Dial, N>> {
         self.regenerated();
         self.moved();
-        let PlaceMut {
-            face, dials: row, ..
-        } = faces.place_mut(at)?;
+        let place = faces.place_mut(at)?;
         #[cfg(feature = "resource-snapshot")]
-        if let Some(gone) = counted(face.link()) {
+        if let Some(gone) = counted(place.face.link()) {
             self.receive_ledger.retire(&gone);
         }
-        *face.link_mut() = link;
-        Some(row)
+        *place.face.link_mut() = link;
+        Some(place)
     }
 
     /// The dial under way of the face at `at`, in its place's row of the dials: `None` for a
@@ -3903,67 +3918,29 @@ impl<
         Dial::end_in(dials, row)
     }
 
-    /// Ask the dial `begun` of one of the session's endpoints for the face at `at` once, the
-    /// endpoint the session dials in `row` of `texts`, the row the face's life dials. A dial the
-    /// network has not answered yet is put in the face's row of the dials ([`Self::put_dial`]), and
-    /// `None` is handed back; one answered at once is let go of, before its link is opened, and
-    /// its answer is handed back, the face keeping what it held. A dial for a face past the table
-    /// is let go of. The time the dial is given up at is its face's life's, read once the ask
-    /// returned, so a host whose ask blocks (a refused loopback connect on Windows) does not spend
-    /// the dial's time on it.
+    /// Put the dial `begun` of one of the session's endpoints in the face at `at`, in place of the
+    /// link it holds ([`Self::put_dial`]), and ask it there once ([`Self::answer_dial`]): the input
+    /// the face's life takes, the dial under way while the network has not answered. The endpoint
+    /// is the one the face's life dials, which `texts` writes. A dial for a face past the table
+    /// is let go of, and reads as under way. The time the dial is given up at is its face's
+    /// life's, read once the ask returned, so a host whose ask blocks (a refused loopback connect
+    /// on Windows) does not spend the dial's time on it.
     pub fn ask_dial<P: FacePlaces<F, N, Dial = L::Dial>, Q: Storage>(
         &mut self,
         faces: &mut P,
         at: usize,
         begun: Begun<L::Dial>,
-        row: usize,
         texts: &EndpointTexts<Q>,
-    ) -> DialAnswer<L::Pump, N> {
-        // A dial that answered has handed out all it held (the socket, the link's buffers, the
-        // program's link), and keeps only handles that own nothing, so it is let go of here with
-        // nothing to observe: every stack's dial takes those out as it answers. One refused at
-        // once has passed to its host's next address already, which is the dial put in the face.
-        let mut dial = Dial::begun(begun);
-        if let Some(answer) = dial.answer_on::<N, L, Q>(&self.links, row, texts) {
-            return Some(answer);
-        }
-        // Written into the face's place's row from the dial this frame holds, and not handed back
-        // through the transport and the session's dial, each of which would move it once more.
-        self.put_dial(faces, at, dial);
-        None
-    }
-
-    /// Ask the dial under way in the face at `at` once over these links ([`Dial::answer_on`]),
-    /// where it lies: with `dial-in-flight`, a refused address passes it to its host's next. Once the network answered,
-    /// the dial is let go of, the face holds no link, and the answer is handed back with the
-    /// endpoint it dialled, named by the row the face's life dials unless the dial names one
-    /// apart. `None` while the network has not answered, and for a face that holds no dial or
-    /// lies past the table. `texts` are the session's endpoints, which a refused address's next is
-    /// begun as an address of ([`Dial::answer_on`]).
-    pub fn answer_face_dial<P: FacePlaces<F, N, Dial = L::Dial>, Q: Storage>(
-        &mut self,
-        faces: &mut P,
-        at: usize,
-        texts: &EndpointTexts<Q>,
-    ) -> Option<FaceDialAnswer<L::Pump, N>> {
-        self.moved();
-        // The faces apart from the links, so that a refused address can begin its host's next on
-        // the links while its face is held.
-        let links = &self.links;
-        let PlaceMut {
-            face, row, dials, ..
-        } = faces.place_mut(at)?;
-        // Read before the dial is asked: a face whose row is not there leaves its answer unasked.
-        let endpoint_row = face.life(row)?.endpoint_row();
-        // A place's row holds a dial only while its face's link is that dial (`Self::put_dial`).
-        let dial = dials.as_mut()?;
-        let answer = dial.answer_on::<N, L, Q>(links, endpoint_row, texts)?;
-        // Taken from the dial in hand, not looked up in the row again: a second look would keep
-        // a path, never taken, that lets go of the answer.
-        let endpoint = dial.take_endpoint(endpoint_row);
-        Dial::let_go_in(dials);
-        face.link_mut().end_dialing();
-        Some((answer, endpoint))
+    ) -> LinkInput {
+        // The dial is written into the place the link it takes the place of is let go of from,
+        // and asked there.
+        let dialing = Link::Dialing(DialRow(core::marker::PhantomData));
+        let Some(place) = self.relink(faces, at, dialing) else {
+            return LinkInput::DialPending;
+        };
+        *place.dials = Some(Dial::begun(begun));
+        self.answer_dial(place.face, place.row, place.up, place.dials, texts)
+            .unwrap_or(LinkInput::DialPending)
     }
 
     /// The face at `at`, whose handshake completed, holds its link up: the link it holds is the
@@ -3998,40 +3975,34 @@ impl<
         }
     }
 
-    /// What the face at `at`, numbered `id`, holds: its role, and what its link came to since it
+    /// What the face at `at` holds: its role, and what its link came to since it
     /// was last read at `now_us`, as the input its life takes. The answer of a dial under way is
-    /// asked here; once it answers, the dial is let go of, its answer written to `answer` and the
-    /// endpoint it dialled to `dialled`, kept there for the link it made. A handshake that
+    /// asked here; once it answers, the dial is let go of and its answer placed
+    /// ([`Self::answer_dial`]). A handshake that
     /// completed is read as established even when its link ended after. A face past the table
     /// reads as one taken besides the dial role's whose link moved nothing. The role is the
     /// place's: the first is the dial role's, placed by [`Self::new`] and never dropped
     /// ([`Self::drop_face`]). A table of the dial role's face alone reads every place in that role,
     /// and holds no other face to hold a node. `texts` are the session's endpoints, as
-    /// [`Self::answer_face_dial`] reads them.
-    // Out of line, so its caller reads the role as a value and takes one path for either role.
-    #[allow(clippy::too_many_arguments)]
-    #[inline(never)]
+    /// [`Dial::answer_on`] reads them. This is the one reading of a face's link for its life: every
+    /// owner that steps a face's life reads it here.
+    // Always inlined: an engine reads its faces in one place, its look at a face's life, which
+    // this is the body of.
+    #[inline(always)]
     pub fn read_face<P: FacePlaces<F, N, Dial = L::Dial>, Q: Storage>(
         &mut self,
         faces: &mut P,
         at: usize,
-        id: FaceId,
         now_us: u64,
-        answer: &mut DialAnswer<L::Pump, N>,
-        dialled: &mut Option<DialEndpoint>,
         texts: &EndpointTexts<Q>,
     ) -> FaceRead {
         let role = P::role_at(at);
-        // The faces apart from the links, so that a refused dial can begin its next address on
-        // the links while its face is held.
-        self.moved();
-        let links = &self.links;
         let Some(PlaceMut {
             face,
             row: face_row,
             told,
-            dials: row,
-            ..
+            up,
+            dials,
         }) = faces.place_mut(at)
         else {
             return FaceRead {
@@ -4047,36 +4018,27 @@ impl<
                 input: LinkInput::Tick,
             };
         };
-        // What the node's reading asks: whether the dial role's face stands by.
+        // What the node's reading asks: the face's number, and whether the dial role's face stands
+        // by.
         #[cfg(feature = "listen")]
-        let phase = life.phase();
-        let endpoint_row = life.endpoint_row();
-        // A place's row holds a dial only while its face's link is that dial (`Self::put_dial`).
-        // The endpoint is taken from the dial in hand, as `Self::answer_face_dial` takes it.
-        let asked = row.as_mut().and_then(|dial| {
-            let answered = dial.answer_on::<N, L, Q>(links, endpoint_row, texts)?;
-            Some((answered, dial.take_endpoint(endpoint_row)))
-        });
-        if let Some((answered, endpoint)) = asked {
-            let input = if answered.is_ok() {
-                LinkInput::DialMade
-            } else {
-                LinkInput::DialRefused
-            };
-            *answer = Some(answered);
-            *dialled = Some(endpoint);
-            Dial::let_go_in(row);
-            face.link_mut().end_dialing();
-            return FaceRead { role, input };
-        }
+        let (id, phase) = (face.id(face_row).unwrap_or_default(), life.phase());
         // The life reads its link off the wire: an establishment only in its handshake, whose end
         // alone can find the node it reached held by another face, and an end at every phase.
         // A face that holds no link reads the departure of the one it lost, which the dial role's
         // face waits for before it dials again where its departures are held for watchers.
-        let LinkRead { input, over } = match face.link().wire() {
-            Some(wire) => face.life(face_row).map_or(LinkRead::NOTHING, |life| {
-                life.read_link(now_us, || wire.established(), || wire.finished())
-            }),
+        let read = face
+            .link()
+            .wire()
+            .map(|wire| life.read_link(now_us, || wire.established(), || wire.over()));
+        // A place's row holds a dial only while its face's link is that dial, which has no wire
+        // (`Self::put_dial`).
+        if read.is_none() {
+            if let Some(input) = self.answer_dial(face, face_row, up, dials, texts) {
+                return FaceRead { role, input };
+            }
+        }
+        let LinkRead { input, over } = match read {
+            Some(read) => read,
             #[cfg(feature = "connectivity")]
             None => LinkRead {
                 input: face.read_departure(face_row, told),
@@ -4088,8 +4050,57 @@ impl<
         #[cfg(feature = "listen")]
         let input = self.read_node(faces, at, id, role, phase, LinkRead { input, over });
         #[cfg(not(feature = "listen"))]
-        let _ = (id, over);
+        let _ = over;
         FaceRead { role, input }
+    }
+
+    /// Ask the dial under way in `dials`, the row of the dials of the place of `face` (its row
+    /// `row`, what its life left of its link `up`), once over these links ([`Dial::answer_on`]),
+    /// where it lies, and place what the network answered: the link it made held in the face's
+    /// record for its handshake ([`FaceRecord::hold_made`]), or why it refused kept in the face's
+    /// place ([`FaceUp::keep`]), named by the endpoint the dial reached, the session's own its
+    /// face's life dials unless the dial names one apart; the dial let go of and the face holding
+    /// no link. The input its life takes; `None` while the network has not answered, and for a
+    /// face that holds no dial or no life. `texts` are the session's endpoints, which
+    /// a refused address's next is begun as an address of. Out of line and cold: a dial asked as
+    /// it is put and one under way at a read of its face take their answer in this one body, and
+    /// no read once a link is made reaches it.
+    #[cold]
+    #[inline(never)]
+    fn answer_dial<Q: Storage>(
+        &mut self,
+        face: &mut F,
+        row: &F::Row,
+        up: &mut FaceUp,
+        dials: &mut DialPlace<L::Dial>,
+        texts: &EndpointTexts<Q>,
+    ) -> Option<LinkInput> {
+        // The faces lie apart from the links, so that a refused address can begin its host's next
+        // on the links while its face is held.
+        let links = &self.links;
+        // Read before the dial is asked: a face whose row is not there leaves its answer unasked.
+        let endpoint_row = face.life(row)?.endpoint_row();
+        let dial = dials.as_mut()?;
+        let answer = dial.answer_on::<N, L, Q>(links, endpoint_row, texts)?;
+        // Taken from the dial in hand, not looked up in the row again: a second look would keep
+        // a path, never taken, that lets go of the answer.
+        let endpoint = dial.take_endpoint(endpoint_row);
+        Dial::let_go_in(dials);
+        face.link_mut().end_dialing();
+        let input = match answer {
+            Ok(opened) => {
+                face.hold_made(opened, endpoint.into_named());
+                LinkInput::DialMade
+            }
+            Err(refused) => {
+                up.keep(EndpointAt::from(&endpoint), Refusal::Link(refused));
+                LinkInput::DialRefused
+            }
+        };
+        // Only an answered dial changes the face: a read that finds it as it was moves nothing,
+        // so a session whose faces are settled stays settled across its reads.
+        self.moved();
+        Some(input)
     }
 
     /// What the node a face reached makes of what was read of its link (`read`: its input, and
@@ -4290,26 +4301,6 @@ impl<
             };
             found.then_some((place_at, dialled))
         })
-    }
-
-    /// The reading of the node a face's link reached that [`Self::read_face`] makes, for an
-    /// owner that reads each face's link itself and tells its life what it read: `input`, read
-    /// off the face at `at`, numbered `id`, in `phase`, `over` once its handshake is over. The
-    /// dial role's face stands by for a node another face holds and dials again once none does; a
-    /// face beside it whose handshake is over at such a node is held elsewhere as well, and goes.
-    #[cfg(feature = "listen")]
-    #[allow(clippy::too_many_arguments)]
-    pub fn read_dial_node<P: FacePlaces<F, N>>(
-        &mut self,
-        faces: &P,
-        at: usize,
-        id: FaceId,
-        phase: LinkPhase,
-        input: LinkInput,
-        over: bool,
-    ) -> LinkInput {
-        let role = P::role_at(at);
-        self.read_node(faces, at, id, role, phase, LinkRead { input, over })
     }
 
     /// The node the link of the face at `at`, numbered `id`, reached, when another face holds
@@ -4589,6 +4580,7 @@ mod tests {
     use wz_session_core::driver_loop::DriverOutcome;
     #[cfg(feature = "listen")]
     use wz_session_core::policy::SessionPolicy;
+    use wz_session_core::transport_refusal::TransportRefusal;
 
     struct Still;
 
@@ -4878,14 +4870,22 @@ mod tests {
             self.links.end_dial(&mut self.table, at, row)
         }
 
-        fn ask_dial(&mut self, at: usize, begun: Begun<L::Dial>) -> DialAnswer<L::Pump> {
-            self.links
-                .ask_dial(&mut self.table, at, begun, 0, &self.texts)
+        fn ask_dial(&mut self, at: usize, begun: Begun<L::Dial>) -> LinkInput {
+            self.links.ask_dial(&mut self.table, at, begun, &self.texts)
         }
 
-        fn answer_face_dial(&mut self, _: &(), at: usize) -> Option<FaceDialAnswer<L::Pump>> {
-            self.links
-                .answer_face_dial(&mut self.table, at, &self.texts)
+        /// What the dial under way in the face at `at` came to, as the one reading of the face
+        /// reads it (`LinkSupervisor::read_face`): `None` for a face that holds no dial, or one
+        /// the network has not answered.
+        fn answer_face_dial(&mut self, _: &(), at: usize) -> Option<LinkInput> {
+            self.face_dial(at)?;
+            let read = self.links.read_face(&mut self.table, at, 0, &self.texts);
+            matches!(read.input, LinkInput::DialMade | LinkInput::DialRefused).then_some(read.input)
+        }
+
+        /// Why the last endpoint the face at `at` tried came to no link, as its place keeps it.
+        fn refusal(&self, at: usize) -> Option<TransportRefusal> {
+            FacePlaces::place(&self.table, at).and_then(|place| place.up.refusal.clone())
         }
 
         fn establish(&mut self, at: usize) {
@@ -4919,24 +4919,9 @@ mod tests {
             })
         }
 
-        fn read_face(
-            &mut self,
-            _: &(),
-            at: usize,
-            id: FaceId,
-            now_us: u64,
-            answer: &mut DialAnswer<L::Pump>,
-            dialled: &mut Option<DialEndpoint>,
-        ) -> FaceRead {
-            self.links.read_face(
-                &mut self.table,
-                at,
-                id,
-                now_us,
-                answer,
-                dialled,
-                &self.texts,
-            )
+        fn read_face(&mut self, _: &(), at: usize, now_us: u64) -> FaceRead {
+            self.links
+                .read_face(&mut self.table, at, now_us, &self.texts)
         }
 
         #[cfg(feature = "listen")]
@@ -4949,8 +4934,9 @@ mod tests {
             input: LinkInput,
             over: bool,
         ) -> LinkInput {
+            let role = <TestTable<F, L::Dial, NP> as FacePlaces<F>>::role_at(at);
             self.links
-                .read_dial_node(&self.table, at, id, phase, input, over)
+                .read_node(&self.table, at, id, role, phase, LinkRead { input, over })
         }
 
         fn held_node(&self, _: &(), at: usize, id: FaceId) -> Option<SessionZid> {
@@ -5236,6 +5222,10 @@ mod tests {
             (**self).abort();
         }
 
+        fn over(&self) -> bool {
+            (**self).over()
+        }
+
         fn holds_input(&self) -> bool {
             (**self).holds_input()
         }
@@ -5405,6 +5395,8 @@ mod tests {
         fn life_mut<'a>(&'a mut self, _: &'a mut ()) -> Option<&'a mut UnicastLink> {
             Some(&mut self.life)
         }
+
+        fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}
     }
 
     /// A link that reads nothing, holding input or not.
@@ -6992,6 +6984,8 @@ mod tests {
         fn life_mut<'a>(&'a mut self, _: &'a mut ()) -> Option<&'a mut UnicastLink> {
             Some(&mut self.life)
         }
+
+        fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}
     }
 
     /// A face whose link is held as a handle of the record's own kind, not as the link's parts,
@@ -7017,8 +7011,7 @@ mod tests {
         assert!(!faces.holds_input(), "CONTROL: a link that holds no input");
         faces.put_link(0, Link::Placed(apart(true, true)));
         assert!(faces.holds_input(), "the handle's input read");
-        let (mut answer, mut dialled) = (None, None);
-        let read = faces.read_face(&(), 0, 100, 0, &mut answer, &mut dialled);
+        let read = faces.read_face(&(), 0, 0);
         assert!(read.input == LinkInput::Ended, "the handle's end read");
         assert_eq!(aborted.get(), 0, "CONTROL: nothing ended the link yet");
         faces.end_faces(&mut (), |_| {});
@@ -7260,6 +7253,8 @@ mod tests {
         fn life_mut<'a>(&'a mut self, _: &'a mut ()) -> Option<&'a mut UnicastLink> {
             Some(&mut self.life)
         }
+
+        fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}
     }
 
     /// The waits of a stack each of whose waits finds room after a millisecond of the clock it
@@ -8964,6 +8959,8 @@ mod tests {
         fn life_mut<'a>(&'a mut self, _: &'a mut ()) -> Option<&'a mut UnicastLink> {
             Some(&mut self.life)
         }
+
+        fn hold_made(&mut self, _: OpenedLink<Self::Pump>, _: DialNamed) {}
     }
 
     /// A link placed again at a face's place is read through the row it was placed from, and the
@@ -9123,7 +9120,7 @@ mod tests {
         let start = faces.generation();
         assert!(faces.face_mut(0).is_some());
         assert_eq!(faces.faces_mut().count(), 1);
-        let _ = faces.read_face(&(), 0, 0, 100, &mut None, &mut None);
+        let _ = faces.read_face(&(), 0, 100);
         assert_eq!(
             faces.generation(),
             start,
@@ -9220,7 +9217,7 @@ mod tests {
     }
 
     /// A face is read as the input its life takes: a dial's answer once, its dial then let go of
-    /// and its endpoint handed over; a handshake's establishment before its end; an established
+    /// and its refusal kept in the face's place; a handshake's establishment before its end; an established
     /// link's end; and nothing for a face whose link moved, or one past the table. Turned red by a
     /// read that keeps an answered dial in the face, or reads an ended handshake that completed
     /// as ended.
@@ -9230,17 +9227,22 @@ mod tests {
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let mut faces = supervisor(Link::Idle, 2);
         faces.put_dial(0, dialing(Some(Err(LinkOpenError::Refused))));
-        let (mut answer, mut dialled) = (None, None);
-        let read = faces.read_face(&(), 0, 100, 0, &mut answer, &mut dialled);
+        let read = faces.read_face(&(), 0, 0);
         assert_eq!(read.input, LinkInput::DialRefused);
-        assert!(matches!(answer, Some(Err(LinkOpenError::Refused))));
-        assert_eq!(dialled, Some(DialEndpoint::Listed(0)));
+        assert_eq!(
+            faces.refusal(0),
+            Some(TransportRefusal::unreachable(
+                EndpointAt::Dial(0),
+                Refusal::Link(LinkOpenError::Refused)
+            )),
+            "the refusal is kept in the face's place, named by the endpoint dialled"
+        );
         assert!(
             matches!(dial(&faces).link, Link::Idle),
             "the dial is let go of"
         );
         assert!(faces.face_dial(0).is_none(), "and its row with it");
-        let again = faces.read_face(&(), 0, 100, 0, &mut None, &mut None);
+        let again = faces.read_face(&(), 0, 0);
         assert_eq!(again.input, LinkInput::Tick, "answered once");
 
         // The dial role's life is walked to its handshake, as the session's carrying out does.
@@ -9252,13 +9254,13 @@ mod tests {
             0,
             Link::Placed(wire(&local, session(true, None), false, true)),
         );
-        let read = faces.read_face(&(), 0, 100, 0, &mut None, &mut None);
+        let read = faces.read_face(&(), 0, 0);
         assert_eq!(read.input, LinkInput::Established, "before its end");
 
         let face = faces.face_mut(0).expect("the dial role's face");
         let _ = face.life.input(LinkInput::Established, 0);
         assert_eq!(face.life.phase(), LinkPhase::Up);
-        let read = faces.read_face(&(), 0, 100, 0, &mut None, &mut None);
+        let read = faces.read_face(&(), 0, 0);
         assert_eq!(
             read.input,
             LinkInput::Ended,
@@ -9268,10 +9270,10 @@ mod tests {
             0,
             Link::Placed(wire(&local, session(true, None), false, false)),
         );
-        let read = faces.read_face(&(), 0, 100, 0, &mut None, &mut None);
+        let read = faces.read_face(&(), 0, 0);
         assert_eq!(read.input, LinkInput::Tick);
 
-        let past = faces.read_face(&(), 9, 9, 0, &mut None, &mut None);
+        let past = faces.read_face(&(), 9, 0);
         assert_eq!(past.input, LinkInput::Tick, "past the table");
     }
 
@@ -9297,10 +9299,10 @@ mod tests {
             faces.face(0).map(|face| face.life.phase()),
             Some(LinkPhase::Departing)
         );
-        let read = faces.read_face(&(), 0, 100, 0, &mut None, &mut None);
+        let read = faces.read_face(&(), 0, 0);
         assert_eq!(read.input, LinkInput::DepartureTold);
         set_life(&mut faces, backing_off());
-        let read = faces.read_face(&(), 0, 100, 0, &mut None, &mut None);
+        let read = faces.read_face(&(), 0, 0);
         assert_eq!(read.input, LinkInput::Tick, "a wait reads only the time");
     }
     /// A face is read in the role of its row: the first, which the table never lets go of, is the
@@ -9315,33 +9317,18 @@ mod tests {
             link: Link::Idle,
         };
         assert!(faces.place_face(1, taken).is_ok());
-        assert_eq!(
-            faces.read_face(&(), 0, 100, 0, &mut None, &mut None).role,
-            LinkRole::Dial
-        );
+        assert_eq!(faces.read_face(&(), 0, 0).role, LinkRole::Dial);
         #[cfg(feature = "listen")]
         {
-            assert_eq!(
-                faces.read_face(&(), 1, 1, 0, &mut None, &mut None).role,
-                LinkRole::Taken
-            );
-            assert_eq!(
-                faces.read_face(&(), 9, 9, 0, &mut None, &mut None).role,
-                LinkRole::Taken
-            );
+            assert_eq!(faces.read_face(&(), 1, 0).role, LinkRole::Taken);
+            assert_eq!(faces.read_face(&(), 9, 0).role, LinkRole::Taken);
         }
         // Without `listen` no face is taken besides the dial: a place past the first is read in the
         // one role there is.
         #[cfg(not(feature = "listen"))]
         {
-            assert_eq!(
-                faces.read_face(&(), 1, 1, 0, &mut None, &mut None).role,
-                LinkRole::Dial
-            );
-            assert_eq!(
-                faces.read_face(&(), 9, 9, 0, &mut None, &mut None).role,
-                LinkRole::Dial
-            );
+            assert_eq!(faces.read_face(&(), 1, 0).role, LinkRole::Dial);
+            assert_eq!(faces.read_face(&(), 9, 0).role, LinkRole::Dial);
         }
     }
 
@@ -9371,19 +9358,10 @@ mod tests {
             supervisor(Link::Idle, 2).takes_faces(),
             "CONTROL: a table of many faces takes them"
         );
-        assert_eq!(
-            faces.read_face(&(), 0, 100, 0, &mut None, &mut None).role,
-            LinkRole::Dial
-        );
-        assert_eq!(
-            faces.read_face(&(), 1, 1, 0, &mut None, &mut None).role,
-            LinkRole::Dial
-        );
+        assert_eq!(faces.read_face(&(), 0, 0).role, LinkRole::Dial);
+        assert_eq!(faces.read_face(&(), 1, 0).role, LinkRole::Dial);
         #[cfg(feature = "listen")]
-        assert_eq!(
-            faces.read_face(&(), 0, 100, 0, &mut None, &mut None).input,
-            LinkInput::Tick
-        );
+        assert_eq!(faces.read_face(&(), 0, 0).input, LinkInput::Tick);
     }
 
     /// A dial that is over is let go of and hands over the endpoint it dialled, the session's own
@@ -9421,15 +9399,17 @@ mod tests {
         assert!(matches!(dial(&faces).link, Link::Idle));
     }
 
-    /// A dial is asked once where it is put: one under way is put in the face, and one answered
-    /// at once is handed back with its answer, the face keeping the dial it held. Turned red by an
-    /// answered dial put in the face, or one under way handed back and not put there.
+    /// A dial is put in its face and asked there once: one under way stays there and reads as under
+    /// way, and one answered at once is let go of and placed, its refusal kept in the face's
+    /// place, the dial it took the place of let go of. Turned red by an answered dial left in the
+    /// face, one under way not put there, or a refusal at once not kept (`ask_dial` not asking the
+    /// dial through `LinkSupervisor::answer_dial`).
     #[test]
-    fn a_dial_under_way_is_put_in_its_face_and_one_answered_is_handed_back() {
+    fn a_dial_under_way_is_put_in_its_face_and_one_answered_at_once_is_placed() {
         let (asks, answered_asks) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
         let mut faces = supervisor(Link::Idle, 1);
         let answered = faces.ask_dial(0, Begun::alone(Answer(None, Some(asks.clone()))));
-        assert!(answered.is_none(), "the dial is under way");
+        assert_eq!(answered, LinkInput::DialPending, "the dial is under way");
         assert_eq!(asks.get(), 1, "asked once");
         assert!(matches!(dial(&faces).link, Link::Dialing(_)));
         assert!(
@@ -9449,25 +9429,35 @@ mod tests {
                 Some(answered_asks.clone()),
             )),
         );
-        assert!(matches!(answered, Some(Err(LinkOpenError::Refused))));
+        assert_eq!(answered, LinkInput::DialRefused);
+        assert_eq!(
+            faces.refusal(0),
+            Some(TransportRefusal::unreachable(
+                EndpointAt::Dial(0),
+                Refusal::Link(LinkOpenError::Refused)
+            )),
+            "the refusal is kept in the face's place"
+        );
         assert_eq!(answered_asks.get(), 1, "asked once");
         assert_eq!(
             Rc::strong_count(&answered_asks),
             1,
-            "an answered dial is not put in the face"
+            "an answered dial is not left in the face"
         );
+        assert!(faces.face_dial(0).is_none(), "the face holds no dial");
         assert_eq!(
             Rc::strong_count(&asks),
-            2,
-            "the face keeps the dial it held"
+            1,
+            "the dial the answered one took the place of is let go of"
         );
     }
 
     /// A dial under way is asked where it lies in its face: unanswered, it stays there; answered,
-    /// it is let go of, the face holds no link, and the answer is handed back with the endpoint it
-    /// dialled. A face that holds no dial and one past the table answer nothing, and nothing is
-    /// asked of them. Turned red by an answered dial left in its face, or by one taken out of it
-    /// while the network has not answered (`LinkSupervisor::answer_face_dial`).
+    /// it is let go of, the face holds no link, and its refusal is kept in the face's place, named
+    /// by the endpoint it dialled. A face that holds no dial and one past the table answer
+    /// nothing, and nothing is asked of them. Turned red by an answered dial left in its face, by
+    /// one taken out of it while the network has not answered, or a refusal named by another
+    /// endpoint than the one its face's life dials (`LinkSupervisor::read_face`).
     #[test]
     fn a_dial_is_answered_where_it_lies_in_its_face() {
         let asks = Rc::new(Cell::new(0));
@@ -9490,14 +9480,18 @@ mod tests {
         life.input(LinkInput::DialRefused, 0);
         let refused = Answer(Some(Err(LinkOpenError::Refused)), Some(asks.clone()));
         faces.put_dial(0, Dial::new(refused));
-        let Some((answer, endpoint)) = faces.answer_face_dial(&(), 0) else {
-            panic!("the network answered");
-        };
-        assert!(matches!(answer, Err(LinkOpenError::Refused)));
         assert_eq!(
-            endpoint,
-            DialEndpoint::Listed(1),
-            "the endpoint its face's life dials"
+            faces.answer_face_dial(&(), 0),
+            Some(LinkInput::DialRefused),
+            "the network answered"
+        );
+        assert_eq!(
+            faces.refusal(0),
+            Some(TransportRefusal::unreachable(
+                EndpointAt::Dial(1),
+                Refusal::Link(LinkOpenError::Refused)
+            )),
+            "named by the endpoint its face's life dials"
         );
         assert_eq!(asks.get(), 2, "asked once more");
         assert!(
@@ -10137,7 +10131,7 @@ mod tests {
             ]),
         );
         assert_eq!(
-            faces.read_face(&(), 0, 100, 0, &mut None, &mut None).input,
+            faces.read_face(&(), 0, 0).input,
             LinkInput::Ended,
             "CONTROL: no other face holds the node"
         );
@@ -10147,22 +10141,19 @@ mod tests {
             link: Link::Placed(wire(&local, session(true, Some(&node)), false, false)),
         };
         assert!(faces.place_face(1, other).is_ok());
-        let read = faces.read_face(&(), 0, 100, 0, &mut None, &mut None);
+        let read = faces.read_face(&(), 0, 0);
         assert_eq!(read.input, LinkInput::HeldElsewhere);
         let face = faces.face_mut(0).expect("the dial role's face");
         assert!(face.life.input(read.input, 0).end_handshake().is_some());
         assert_eq!(face.life.phase(), LinkPhase::Held);
         faces.put_link(0, Link::Idle);
         assert_eq!(
-            faces.read_face(&(), 0, 100, 0, &mut None, &mut None).input,
+            faces.read_face(&(), 0, 0).input,
             LinkInput::Tick,
             "the other face holds the node still"
         );
         assert!(faces.drop_face(&(), 1).is_some());
-        assert_eq!(
-            faces.read_face(&(), 0, 100, 0, &mut None, &mut None).input,
-            LinkInput::NodeFree
-        );
+        assert_eq!(faces.read_face(&(), 0, 0).input, LinkInput::NodeFree);
     }
 
     /// An owner that reads each face's link itself has the node of the dial role's face read as
@@ -10295,7 +10286,7 @@ mod tests {
             assert!(faces.place_face(1, taken).is_ok());
 
             assert!(faces.place_face(2, added(&free)).is_ok());
-            let read = faces.read_face(&(), 2, 2, 0, &mut None, &mut None);
+            let read = faces.read_face(&(), 2, 0);
             assert_eq!(
                 read.input,
                 LinkInput::Ended,
@@ -10313,7 +10304,7 @@ mod tests {
             assert!(faces.drop_face(&(), 2).is_some());
 
             assert!(faces.place_face(2, added(&node)).is_ok());
-            let read = faces.read_face(&(), 2, 2, 0, &mut None, &mut None);
+            let read = faces.read_face(&(), 2, 0);
             assert_eq!(
                 read.input,
                 LinkInput::HeldElsewhere,
@@ -10423,7 +10414,7 @@ mod tests {
                 .place_face(1, taken_in_its_handshake(&local, &node))
                 .is_ok());
 
-            let read = faces.read_face(&(), 0, 100, 0, &mut None, &mut None);
+            let read = faces.read_face(&(), 0, 0);
             assert_eq!(
                 read.input,
                 LinkInput::HeldElsewhere,
@@ -10458,7 +10449,7 @@ mod tests {
                 .life
                 .input(LinkInput::Established, 0);
             assert_eq!(
-                faces.read_face(&(), 0, 100, 0, &mut None, &mut None).input,
+                faces.read_face(&(), 0, 0).input,
                 LinkInput::Tick,
                 "admitting {admits:?}: the dial role stands by while that link is up"
             );
@@ -10490,7 +10481,7 @@ mod tests {
         assert!(faces
             .place_face(1, taken_in_its_handshake(local, node))
             .is_ok());
-        let read = faces.read_face(&(), 0, 100, 0, &mut None, &mut None);
+        let read = faces.read_face(&(), 0, 0);
         assert_eq!(
             read.input,
             LinkInput::HeldElsewhere,
@@ -10538,7 +10529,7 @@ mod tests {
                 );
             }
             assert!(faces.drop_face(&(), 1).is_some());
-            let read = faces.read_face(&(), 0, 100, NOW_US, &mut None, &mut None);
+            let read = faces.read_face(&(), 0, NOW_US);
             let face = faces.face_mut(0).expect("the dial role's face");
             let answered = face.life.input(read.input, NOW_US);
             (answered, face.life.phase())
