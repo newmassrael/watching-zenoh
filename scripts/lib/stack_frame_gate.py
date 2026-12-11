@@ -163,7 +163,22 @@ IMAGES = (
         # `hmac_key_block` 352 and SHA-256's two frames. The task's frame fell with the receive
         # that lends each record where its datagram lies; the commits that moved it were not
         # separated.
-        peak=6956,
+        #
+        # 2026-12-11 -- 5,708 bytes over 11 frames (-1,248), read by Layer Q on build host pc6 at
+        # `e4e79e1e9a` (main with this figure's two commits, rust 1.100.0), 3 calls through a
+        # register on the path not followed: `wz_task` 3,200, `PumpRx::take_held` 128,
+        # `StreamFlow::receive` 176, `dispatch_datagram` 192, `control_unit` 120,
+        # `dispatch_control_in_place` 80, `read_control_in_place` 576, `decode_accept_cookie` 616,
+        # `signing_key::keyed` 256 and SHA-256's two frames. Main read 7,476 before them. Of the
+        # growth since the last figure, the pin to rust 1.100.0 (`4ce85799ad`) is 176: 7,292 the
+        # tree before it and 7,468 at it, `wz_task` 4,616 -> 4,864 and `admit_open_syn` inlined
+        # into `read_control_in_place` (304 + 320 -> 576); the rest is the code before it, the
+        # receive that walks the face, which put `take_held` and `StreamFlow::receive` on the
+        # chain. Then `b899eea5df` writes a held session's link and kernel in their heap cells,
+        # not on the task's frame (`wz_task` 4,864 -> 3,200), and `e4e79e1e9a` hashes a long
+        # signing key where it is made, so no MAC hashes one (`hmac_key_block` 352 ->
+        # `keyed` 256).
+        peak=5708,
     ),
     Image(
         key="frt2",
