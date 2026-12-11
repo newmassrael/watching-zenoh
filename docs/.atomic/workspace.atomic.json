@@ -11285,6 +11285,26 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5362": {
+      "decision_summary": "A link lends a send place from its ring of records; a frame is claimed as its batch is, and a lent transport message is written in its record.",
+      "changes_bullets": [
+        "refactor(session-core): Write a link's batch in its ring record.",
+        "docs(census): Place the ring's lender in the transport's slice.",
+        "refactor(session-core): Write the ring's record where it lies.",
+        "refactor(session-core): Claim a ring's frame as its batch is claimed.",
+        "refactor(session-core): Lend a transport message from the link's ring.",
+        "docs(size): Fold the cooperative links' ring step into the rename."
+      ],
+      "verification_bullets": [
+        "size-verdict against R1 f2f6480c41: nostd -959, api -1427, pdef -1121; the worker ran session-core ring/ring+qos/lend-only tests, capi-coop 112 and clippy in four forms."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
