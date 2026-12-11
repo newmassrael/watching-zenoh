@@ -12514,6 +12514,21 @@
       "carry_forward_bullets": [
         "z_open allocation faults at points 18, 19 and 26 to 31 answer -102 where zenoh-pico answers -78 and -99: a link error for heap exhaustion is next."
       ]
+    },
+    "Round 5427": {
+      "decision_summary": "A close lets go of the rows links by one body, and the read end of a close inside a callback lets go of every row the close does.",
+      "changes_bullets": [
+        "refactor(capi-coop): Let go of the rows' links at the close by one body."
+      ],
+      "verification_bullets": [
+        "listen, connectivity and udp form 124 test modules by name 605 passed; group 104; concurrent-reads 43; close set 54; clippy six forms; static gates 0; size vs 993bedf217 nostd 0, pdef -179, api -37"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "S1R-8: the departure in the link life source and the narrower face capabilities follow."
+      ]
     }
   },
   "inventory_entries": {
