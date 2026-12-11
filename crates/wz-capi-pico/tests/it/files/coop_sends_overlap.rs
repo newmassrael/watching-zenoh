@@ -87,14 +87,10 @@ const RUN: Duration = Duration::from_secs(10);
 /// How long past the threads' last put a get may still be pending: what the sessions take to read
 /// out what their streams hold then, at their own pace. A get waits its turn in two streams, its
 /// Request behind the puts its session sent before it and its Final behind the puts its peer sent
-/// before that, and how much a stream holds is the host's kernel's to bound, not the run's: a
-/// Linux default lets a sender's buffer grow to 4 MiB (`net.ipv4.tcp_wmem`), some 15,000 of the
-/// run's puts at their 245 bytes on average. At a slow subscriber's pace ([`SLOW_EVERY`] samples
-/// a [`SLOW_FOR`], which the listener's links share) that is some 14 s a stream, and more on a
-/// host whose buffers are deeper or whose processor is shared. So the subscribers are slow only
-/// while the threads put ([`slow_now`]) and the gets are held to the end of the run, not to a
-/// time of their own: the depth of a host's buffers then weighs what a read with nothing slow
-/// takes to cross it.
+/// before that. Windows bounds what a stream holds, and how soon one read again says so; elsewhere
+/// the run states it ([`STREAM_BUFFER`]). So the subscribers are slow only while the threads put
+/// ([`slow_now`]) and the gets are held to the end of the run, not to a time of their own: what a
+/// stream holds then weighs what a read with nothing slow takes to cross it.
 const READ_OUT: Duration = Duration::from_secs(20);
 
 /// When every get has ended, counted from the threads' start.
@@ -133,6 +129,15 @@ const LINK_SILENCE: Duration = Duration::from_secs(1);
 /// default (`transport/link/tx/queue/congestion_control/block/wait_before_close`).
 const WAIT_BEFORE_CLOSE: Duration =
     Duration::from_micros(wz_session_core::session_init_params::WAIT_BEFORE_CLOSE_US);
+
+/// The bytes each end of the run's streams buffers, where the host's kernel would choose it and
+/// grow it to megabytes: at a slow subscriber's pace ([`SLOW_EVERY`]
+/// samples a [`SLOW_FOR`], which the listener's links share) a stream so deep holds many seconds
+/// of reading, and how long a put waits for room is then as much the kernel's doing, which says
+/// when some of it was read, as the session's. Both buffers of this size hold less reading than
+/// [`WAIT_BEFORE_CLOSE`] at that pace, so a put that waits it out is the session's doing.
+#[cfg(unix)]
+const STREAM_BUFFER: i32 = 64 * 1024;
 
 /// The sizes of the run's payloads, the same on every run.
 const SEED: u64 = 0x5EED_B10C_0004;
@@ -873,6 +878,12 @@ fn sends_that_overlap_on_a_sessions_faces_each_reach_their_peer() {
     let port = free_port();
     // SAFETY: every handle is made here and let go of once at the end, after every thread ended.
     let nodes: Vec<Node> = (0..NODES).map(|at| unsafe { node(at, port) }).collect();
+    // Both ends of each dialler's connection.
+    #[cfg(unix)]
+    assert!(
+        wz_host_test_support::socket_buffers::hold_sockets_of(port, STREAM_BUFFER) >= 2 * DIALLERS,
+        "the run states what each of its streams holds"
+    );
     // The listener hears every dialler, and every dialler hears the listener.
     let pairs: Vec<(usize, usize)> = (1..NODES)
         .map(|dialler| (dialler, 0))

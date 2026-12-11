@@ -16,7 +16,7 @@ use std::sync::Mutex;
 pub mod stream_relay;
 
 // The kernel buffers of this process's own sockets, found by their port.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub mod socket_buffers;
 
 /// Ports this process has already handed out. See [`free_port`].
