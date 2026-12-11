@@ -283,6 +283,14 @@ mod resident {
     /// that takes it writes (`CountedByteCells::claim`).
     const LINK_PARTS: [&str; 2] = ["link transmit slots", "link receive buffers"];
 
+    /// The rows the open lends before every other, in the order it lends them.
+    const LENT_FIRST: [&str; 4] = [
+        "link receive buffers",
+        "link receive heads",
+        "link transmit record",
+        "link transmit slots",
+    ];
+
     /// A peer that listens with the faces and handshakes the build admits, on the largest batch
     /// it admits, so the tables of buffers span many pages.
     fn listening() -> CoopConfig {
@@ -298,7 +306,8 @@ mod resident {
     /// The bytes of the whole pages of each of the rows `parts` names and the bytes of them that
     /// are resident, a pair for each in the order named, once [`listening`] is opened over
     /// `memory`. The arena is the block's last bytes, after the session's image
-    /// (`image::take_block`), its rows in the plan's order.
+    /// (`image::take_block`), and starts with the tables of the links' buffers, which the open
+    /// lends first (`TransportRows::links_from`).
     fn pages_once_opened(memory: &'static Recorded, parts: &[&str]) -> Vec<(usize, usize)> {
         let plan = host_plan(&listening()).expect("the build's limits lay an arena out");
         let reserved = plan.reserved_bytes().expect("within the address space");
@@ -322,7 +331,7 @@ mod resident {
         let page = pages::page_bytes();
         let mut at = base + block - reserved;
         let mut read = std::vec![None; parts.len()];
-        for row in plan.rows() {
+        for row in plan.rows().filter(|row| LENT_FIRST.contains(&row.part())) {
             let span = row.span().expect("within the address space");
             if let Some(named) = parts.iter().position(|part| *part == row.part()) {
                 let bytes = row.bytes().expect("within the address space");
@@ -344,13 +353,13 @@ mod resident {
     }
 
     /// An open of a listener over the system's fresh pages said zero makes no page of its links'
-    /// slots or of their receive pool resident: it lays its arena over the block as it lies and writes no table whose empty rows are
-    /// zero bytes, so of the arena only what the session uses is resident. The CONTROL is the
+    /// slots or of their receive pool resident: it lays its arena over the block as it lies and
+    /// writes no table whose empty rows are zero bytes, so of the arena only what the session uses is resident. The CONTROL is the
     /// same open over the same pages said not zero, which writes each of those tables zero, so
     /// every page of them is resident. Turned red by an open that writes its tables over memory
     /// said zero (`Arena::lend_zeroed_span`'s `self.zeroed`, the `zeroed` of the image's tail),
-    /// by a pool whose making writes its heads (`CountedByteCells::within`), or by a block whose first write makes a huge page resident (`pages`'s
-    /// `MADV_NOHUGEPAGE`).
+    /// by a pool whose making writes its heads (`CountedByteCells::within`), or by a block whose
+    /// first write makes a huge page resident (`pages`'s `MADV_NOHUGEPAGE`).
     #[test]
     fn an_open_over_fresh_pages_leaves_its_links_buffers_unwritten() {
         let unwritten = pages_once_opened(&SAID_ZERO, &LINK_PARTS);
