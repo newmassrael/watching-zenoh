@@ -333,12 +333,17 @@ publish-statements = []
 
 # `filter-room`: bytes a write filter's row keeps for the C ABI that declared its entity, asked for
 # as the program states what it needs kept (`SessionTables::keep_filter_room`): what a live
-# publisher is changed to send with; and the matching listeners reserved for that entity
-# (`SessionTables::reserve_matching_listeners`). Without it a row keeps no column of either. Off by
-# default, as zenoh-pico's publisher keeps nothing a program changes and reserves no listener; named
-# by the cooperative engine's feature of the same name, which the pico ABI's `publisher-settings`
-# selects.
+# publisher is changed to send with. Without it a row keeps no such column. Off by default, as
+# zenoh-pico's publisher keeps nothing a program changes; named by the cooperative engine's feature
+# of the same name, which the pico ABI's `publisher-settings` selects.
 filter-room = []
+
+# `filter-listeners`: the matching listeners reserved for a write filter's entity
+# (`SessionTables::reserve_matching_listeners`), which every declaration of a matching listener
+# then counts. Without it a row keeps no such column and a listener's declaration counts none. Off
+# by default, as zenoh-pico reserves no listener; named by the cooperative engine's feature of the
+# same name, which the pico ABI's `publisher-metadata` selects.
+filter-listeners = []
 
 # `addressed-gets`: a pending get may take the replies and the Final of one node alone, by the
 # member of a group each came from (`SessionTables::admit_answers_only_of`): what an engine sets

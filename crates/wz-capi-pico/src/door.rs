@@ -122,10 +122,10 @@ pub(crate) struct Stated {
     /// The node, admitted, or the code of its refusal; none from every door but a publisher's.
     pub(crate) node: DoorNode,
     /// The room a publisher is to have for its metadata; none from every door but a publisher's.
-    #[cfg(feature = "publisher-settings")]
+    #[cfg(feature = "publisher-metadata")]
     pub(crate) metadata: crate::publisher_record::MetadataRoom,
     /// The matching listeners reserved for a publisher; none from every door but a publisher's.
-    #[cfg(feature = "publisher-settings")]
+    #[cfg(feature = "publisher-metadata")]
     pub(crate) matching_listeners: u32,
 }
 
@@ -134,9 +134,9 @@ impl Stated {
     pub(crate) const NONE: Self = Self {
         links: DoorLinks::NONE,
         node: DoorNode::NONE,
-        #[cfg(feature = "publisher-settings")]
+        #[cfg(feature = "publisher-metadata")]
         metadata: crate::publisher_record::MetadataRoom::NONE,
-        #[cfg(feature = "publisher-settings")]
+        #[cfg(feature = "publisher-metadata")]
         matching_listeners: 0,
     };
 
@@ -214,13 +214,13 @@ pub(crate) unsafe fn declare(
     // is one copy.
     #[cfg(any(
         feature = "publication-options",
-        feature = "publisher-settings",
+        feature = "publisher-metadata",
         feature = "switch-doors"
     ))]
     let body = declare_stated;
     #[cfg(not(any(
         feature = "publication-options",
-        feature = "publisher-settings",
+        feature = "publisher-metadata",
         feature = "switch-doors"
     )))]
     let body = declare_with;
@@ -262,7 +262,7 @@ pub(crate) unsafe fn declare_on(
 /// As [`declare`]'s.
 #[cfg(any(
     feature = "publication-options",
-    feature = "publisher-settings",
+    feature = "publisher-metadata",
     feature = "switch-doors"
 ))]
 #[inline(never)]
@@ -606,7 +606,7 @@ mod tests {
     /// that writes over a refused block.
     #[cfg(any(
         feature = "publication-options",
-        feature = "publisher-settings",
+        feature = "publisher-metadata",
         feature = "switch-doors"
     ))]
     #[test]

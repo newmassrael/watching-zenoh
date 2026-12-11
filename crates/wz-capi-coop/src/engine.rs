@@ -24171,7 +24171,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`SessionTables::reserve_matching_listeners`): no listener of another is declared in their
     /// place while the filter stands. Refused with nothing reserved for a filter undeclared, on a
     /// closed session, and where the session has too few left.
-    #[cfg(feature = "filter-room")]
+    #[cfg(feature = "filter-listeners")]
     pub fn reserve_matching_listeners(&self, id: FilterId, count: u16) -> Result<(), Declined> {
         let core = self.live().ok_or(Declined::Closed)?;
         let handle = row_of(id).ok_or(Declined::Closed)?;
@@ -24183,7 +24183,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// How many matching listeners are reserved for write filter `id`
     /// ([`Self::reserve_matching_listeners`]); none for a filter undeclared and on a closed
     /// session.
-    #[cfg(feature = "filter-room")]
+    #[cfg(feature = "filter-listeners")]
     pub fn reserved_matching_listeners(&self, id: FilterId) -> u16 {
         let Some(handle) = row_of(id) else {
             return 0;

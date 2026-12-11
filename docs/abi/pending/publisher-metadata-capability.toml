@@ -1,0 +1,17 @@
+summary = '''
+The publisher-metadata capability (id given at filing) holds zext_publisher_set_metadata,
+zext_publisher_get_metadata, zext_publisher_get_capacity and the capacities of
+zext_declare_publisher's options; it brings publisher-settings. publisher-settings keeps
+zext_publisher_get_settings, zext_publisher_set_settings and zext_publisher_get_encoding, and a
+publisher's retry where publish-retry is built too. zext_publisher_set_settings answers
+Z_ERR_GENERIC for a publisher of a closed session.
+'''
+change = "meaning"
+reason = '''
+A program that changes a publisher's QoS alone carries no metadata record, no room kept in the
+session for it and no matching listeners reserved for its publishers; the doors that hold them are a
+capability of their own. Every profile that built publisher-settings builds publisher-metadata too,
+so the functions such a library exports are the same.
+'''
+approved_by = "the owner's delegate, 2026-12-11"
+adds = ["publisher-metadata"]

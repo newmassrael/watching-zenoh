@@ -52,7 +52,7 @@ use crate::keyexpr::DeclaredKeyexpr;
 // the port's trait's alone, which is in scope for them.
 #[cfg(any(feature = "matching-links", feature = "link-set-reads"))]
 use crate::prelude::*;
-#[cfg(feature = "publisher-settings")]
+#[cfg(wz_publisher_record)]
 use crate::refusal::refusal_code;
 use crate::refusal::{declare_refusal_code, Door};
 use crate::result::{ZResult, Z_ERR_GENERIC};
@@ -359,8 +359,10 @@ impl WriteFilter {
         engine.change_write_filter(self.id, change)
     }
 
-    /// [`Self::keep_room`] under the hold `held` is lent under, with the code it is refused with.
-    #[cfg(feature = "publisher-settings")]
+    /// Keep `bytes` zero bytes with the filter's row under the hold `held` is lent under, or find
+    /// those it keeps already, as [`Self::room`] reads them; the refusal's code where the session
+    /// has no room for them.
+    #[cfg(wz_publisher_record)]
     pub(crate) fn keep_room_held(
         held: &crate::session::HeldFilter<'_>,
         bytes: usize,
@@ -414,7 +416,7 @@ impl WriteFilter {
     /// `bytes` zero bytes the filter's record on `engine` keeps for this ABI while the filter
     /// stands, at one address, or those it keeps already (`wz_capi_coop::Session::keep_filter_room`);
     /// the refusal's code where the session is closed or has no room for them.
-    #[cfg(feature = "publisher-settings")]
+    #[cfg(feature = "publisher-metadata")]
     pub(crate) fn keep_room(
         &self,
         engine: &EngineHold,
@@ -427,7 +429,7 @@ impl WriteFilter {
 
     /// The bytes the filter's record on `engine` keeps for this ABI ([`Self::keep_room`]); `None`
     /// as [`Self::key_loan`] answers none, and where none was asked for.
-    #[cfg(feature = "publisher-settings")]
+    #[cfg(wz_publisher_record)]
     pub(crate) fn room(&self, engine: &EngineHold) -> Option<core::ptr::NonNull<[u8]>> {
         row_read();
         engine.filter_room(self.id)
@@ -436,7 +438,7 @@ impl WriteFilter {
     /// Reserve `count` of the session's matching listeners for this filter's entity
     /// (`wz_capi_coop::Session::reserve_matching_listeners`); the refusal's code where the session
     /// is closed or has too few left.
-    #[cfg(feature = "publisher-settings")]
+    #[cfg(feature = "publisher-metadata")]
     pub(crate) fn reserve_listeners(&self, engine: &EngineHold, count: u32) -> Result<(), ZResult> {
         if count == 0 {
             return Ok(());
@@ -450,7 +452,7 @@ impl WriteFilter {
 
     /// How many matching listeners are reserved for this filter's entity
     /// ([`Self::reserve_listeners`]).
-    #[cfg(feature = "publisher-settings")]
+    #[cfg(feature = "publisher-metadata")]
     pub(crate) fn reserved_listeners(&self, engine: &EngineHold) -> u32 {
         row_read();
         u32::from(engine.reserved_matching_listeners(self.id))

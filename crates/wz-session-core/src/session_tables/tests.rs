@@ -10815,7 +10815,7 @@ fn a_write_filters_row_keeps_room_of_zero_bytes_for_its_abi() {
 /// A declaration that reads no reservation reds `reserved`; one that counts a filter's own against
 /// itself reds `its own`; a reservation that counts the listeners standing on its filter twice
 /// reds `stands`.
-#[cfg(feature = "filter-room")]
+#[cfg(feature = "filter-listeners")]
 #[test]
 fn a_filters_reserved_listeners_are_taken_by_no_other() {
     let mut tables = of_build::<Calls>();

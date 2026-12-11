@@ -29,7 +29,7 @@ pub(crate) struct SessionValue {
     #[cfg(feature = "publisher-settings")]
     time: SessionTime,
     /// Held while a publisher's word and its record are read or changed together.
-    #[cfg(feature = "publisher-settings")]
+    #[cfg(wz_publisher_record)]
     settings: wz_platform::sync::Lock<()>,
 }
 
@@ -59,10 +59,9 @@ impl SessionValue {
                 limits,
             );
             #[cfg(feature = "publisher-settings")]
-            {
-                addr_of_mut!((*place.as_ptr()).time).write(time);
-                addr_of_mut!((*place.as_ptr()).settings).write(wz_platform::sync::Lock::new(()));
-            }
+            addr_of_mut!((*place.as_ptr()).time).write(time);
+            #[cfg(wz_publisher_record)]
+            addr_of_mut!((*place.as_ptr()).settings).write(wz_platform::sync::Lock::new(()));
         }
         session.with_places(place, PicoPlaces::keep_value);
         // SAFETY: made just above; it stands while the session's places do, so while the engine
@@ -80,7 +79,7 @@ impl SessionValue {
 
     /// The value the session whose write filter's row `held` lends keeps ([`Self::of`]), read
     /// under that hold, borrowed while the row is lent.
-    #[cfg(feature = "publisher-settings")]
+    #[cfg(wz_publisher_record)]
     pub(crate) fn in_held<'a>(held: &crate::session::HeldFilter<'a>) -> Option<&'a Self> {
         let at = held.places().value_at()?;
         // SAFETY: as in [`Self::of`]: the places stand while the engine whose hold lends them does.
@@ -95,7 +94,7 @@ impl SessionValue {
 
     /// The lock the session's publishers' records are read and changed under, taken with no other
     /// lock inside it.
-    #[cfg(feature = "publisher-settings")]
+    #[cfg(wz_publisher_record)]
     pub(crate) fn settings(&self) -> &wz_platform::sync::Lock<()> {
         &self.settings
     }

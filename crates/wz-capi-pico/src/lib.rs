@@ -533,10 +533,11 @@ pub mod publication;
 pub mod publisher_settings;
 // What a live publisher's writes that state none of their own carry, changed and read: wz doors
 // (`zext.h`) of the unstable surface.
-#[cfg(feature = "publisher-settings")]
+#[cfg(feature = "publisher-metadata")]
 pub mod publisher_metadata;
-// What a live publisher's settings have it send that its handle has no bits for.
-#[cfg(feature = "publisher-settings")]
+// What a live publisher's settings have it send that its handle has no bits for: its metadata, or
+// the retry its settings give it.
+#[cfg(wz_publisher_record)]
 mod publisher_record;
 // zenoh-pico's reading of an endpoint's text, for the cooperative engine's open and the link a
 // group is reported by.
@@ -641,7 +642,7 @@ pub mod link_sets;
     feature = "matching-links",
     feature = "publication-options",
     feature = "publish-retry",
-    feature = "publisher-settings",
+    feature = "publisher-metadata",
     all(
         feature = "query",
         any(feature = "get-options", feature = "get-to-peer")
@@ -895,7 +896,7 @@ mod sized_in;
     feature = "declarations-synced-event",
     feature = "publication-options",
     feature = "publish-retry",
-    feature = "publisher-settings",
+    feature = "publisher-metadata",
     feature = "open-declared",
     all(
         not(wz_additional_apart),

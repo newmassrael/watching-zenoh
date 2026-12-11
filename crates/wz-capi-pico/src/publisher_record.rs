@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What a live publisher's settings have it send that its handle's word has no bits for
-//! (`crate::pubsub::PlainPublisher`): the retry of its writes for links with no room, and the
-//! metadata of the writes that state none, an encoding, an attachment and a source
-//! (`crate::publisher_metadata`). It lies in bytes the publisher's filter's row keeps
+//! (`crate::pubsub::PlainPublisher`): the retry of its writes for links with no room
+//! (`publish-retry`), and the metadata of the writes that state none, an encoding, an attachment
+//! and a source (`crate::publisher_metadata`, `publisher-metadata`). It lies in bytes the publisher's filter's row keeps
 //! (`wz_session_core::session_tables::SessionTables::keep_filter_room`), taken as the publisher is
 //! declared with room for a schema or an attachment, and otherwise at the first change that states
 //! something for it, so a publisher neither reached takes none.
@@ -18,30 +18,40 @@
 //! change writes the other and then has it stand ([`Changing`]). A change is refused while a write
 //! still holds what it would write over, so neither waits for the other.
 
-use core::cell::{Cell, UnsafeCell};
+use core::cell::Cell;
+#[cfg(feature = "publisher-metadata")]
+use core::cell::UnsafeCell;
 use core::mem::{align_of, size_of};
 use core::ptr::NonNull;
 
 use wz_platform::sync::Lock;
 use wz_session_core::admission_retry::AdmissionRetry;
+#[cfg(feature = "publisher-metadata")]
 use wz_session_core::publish_options::PublishOptions;
+#[cfg(feature = "publisher-metadata")]
 use wz_session_core::sample::EncodingRef;
 
+#[cfg(feature = "publisher-metadata")]
 use crate::encoding::{z_loaned_encoding_t, EncodingState};
+#[cfg(feature = "publisher-metadata")]
 use crate::pubsub::z_source_info_t;
-use crate::result::{ZResult, ZEXT_ERR_BUSY, Z_ERR_GENERIC, Z_ERR_SYSTEM_OUT_OF_MEMORY};
+#[cfg(feature = "publisher-metadata")]
+use crate::result::ZEXT_ERR_BUSY;
+use crate::result::{ZResult, Z_ERR_GENERIC, Z_ERR_SYSTEM_OUT_OF_MEMORY};
 use crate::session::EngineHold;
 use crate::session_value::SessionValue;
 use crate::write_filter::WriteFilter;
 
 /// The most bytes a publisher's metadata may hold of an encoding's schema and of an attachment, as
 /// its declaration stated them: none of either for a publisher whose declaration stated none.
+#[cfg(feature = "publisher-metadata")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct MetadataRoom {
     pub(crate) schema: u32,
     pub(crate) attachment: u32,
 }
 
+#[cfg(feature = "publisher-metadata")]
 impl MetadataRoom {
     /// Room for neither.
     pub(crate) const NONE: Self = Self {
@@ -67,6 +77,7 @@ impl MetadataRoom {
 const FIELDS_BYTES: usize = size_of::<Fields>() + align_of::<Fields>() - 1;
 
 /// One copy of a publisher's metadata, beside its bytes.
+#[cfg(feature = "publisher-metadata")]
 #[repr(C)]
 struct Stored {
     /// The writes being sent with it.
@@ -82,8 +93,10 @@ struct Stored {
 }
 
 /// The members a copy holds, as bits.
+#[cfg(feature = "publisher-metadata")]
 struct Holds;
 
+#[cfg(feature = "publisher-metadata")]
 impl Holds {
     const ENCODING: u32 = 1;
     const ATTACHMENT: u32 = 1 << 1;
@@ -99,13 +112,19 @@ pub(crate) struct Fields {
     /// The retry of each write, its attempts above its delay's sixteen bits; 0 for none, as a
     /// retry of no attempts is none.
     retry: Cell<u32>,
+    #[cfg(feature = "publisher-metadata")]
     schema_room: Cell<u32>,
+    #[cfg(feature = "publisher-metadata")]
     attachment_room: Cell<u32>,
     /// Whether the second copy stands, and not the first.
+    #[cfg(feature = "publisher-metadata")]
     second_stands: Cell<bool>,
     /// Whether a change is writing the copy that does not stand.
+    #[cfg(feature = "publisher-metadata")]
     changing: Cell<bool>,
+    #[cfg(feature = "publisher-metadata")]
     first: Stored,
+    #[cfg(feature = "publisher-metadata")]
     second: Stored,
 }
 
@@ -125,10 +144,15 @@ impl Fields {
 
     /// Whether the record says something of what each write is sent with.
     pub(crate) fn says(&self) -> bool {
-        self.retry.get() != 0 || self.copy(self.second_stands.get()).holds.get() != 0
+        #[cfg(feature = "publisher-metadata")]
+        let holds = self.copy(self.second_stands.get()).holds.get() != 0;
+        #[cfg(not(feature = "publisher-metadata"))]
+        let holds = false;
+        self.retry.get() != 0 || holds
     }
 
     /// The second copy, or the first.
+    #[cfg(feature = "publisher-metadata")]
     fn copy(&self, second: bool) -> &Stored {
         if second {
             &self.second
@@ -140,6 +164,7 @@ impl Fields {
 
 /// A publisher's metadata: what a write that states no such member of its own carries. A member
 /// absent is one it carries none of.
+#[cfg(feature = "publisher-metadata")]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Metadata<'a> {
     pub(crate) encoding: Option<EncodingRef<'a>>,
@@ -147,6 +172,7 @@ pub(crate) struct Metadata<'a> {
     pub(crate) source_info: Option<z_source_info_t>,
 }
 
+#[cfg(feature = "publisher-metadata")]
 impl<'a> Metadata<'a> {
     /// Lay these under `opts`: each member it states none of.
     pub(crate) fn lay_under(self, opts: &mut PublishOptions<'a>) {
@@ -166,6 +192,7 @@ impl<'a> Metadata<'a> {
 }
 
 /// A change of a publisher's metadata: each member stated, to be held or, `None`, held no more.
+#[cfg(feature = "publisher-metadata")]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct MetadataChange<'a> {
     pub(crate) encoding: Option<Option<EncodingRef<'a>>>,
@@ -173,6 +200,7 @@ pub(crate) struct MetadataChange<'a> {
     pub(crate) source_info: Option<Option<z_source_info_t>>,
 }
 
+#[cfg(feature = "publisher-metadata")]
 impl<'a> MetadataChange<'a> {
     /// Whether `room` holds what the change states: `_Z_ERR_SYSTEM_OUT_OF_MEMORY` where it does
     /// not.
@@ -201,6 +229,7 @@ impl<'a> MetadataChange<'a> {
 }
 
 /// Where a publisher's metadata lies, as a program reads it: each member null where none is held.
+#[cfg(feature = "publisher-metadata")]
 pub(crate) struct MetadataAt {
     pub(crate) encoding: *const z_loaned_encoding_t,
     pub(crate) attachment: *const u8,
@@ -213,6 +242,7 @@ pub(crate) struct MetadataAt {
 pub(crate) struct Record<'h> {
     fields: &'h Fields,
     /// Where the copies' bytes start: the first's schema, its attachment, then the second's.
+    #[cfg(feature = "publisher-metadata")]
     bytes: NonNull<u8>,
     held: &'h Lock<()>,
 }
@@ -221,12 +251,14 @@ impl<'h> Record<'h> {
     /// The record of the publisher `filter` is of, made, saying nothing, with room for no schema
     /// and no attachment, where it had none. The refusal's code where the session has no room for
     /// it or is closed.
+    #[cfg(feature = "publisher-metadata")]
     pub(crate) fn kept(filter: &'h WriteFilter, engine: &'h EngineHold) -> Result<Self, ZResult> {
         Self::with_room(filter, engine, MetadataRoom::NONE)
     }
 
     /// Make the record of the publisher `filter` is of, which has none yet, with `room` for its
     /// metadata; none is made for room for nothing. Refused as [`Self::kept`].
+    #[cfg(feature = "publisher-metadata")]
     pub(crate) fn reserve(
         filter: &'h WriteFilter,
         engine: &'h EngineHold,
@@ -252,13 +284,12 @@ impl<'h> Record<'h> {
         unsafe { Self::in_room(room, held) }
     }
 
-    /// [`Self::kept`] of the publisher whose write filter's row `held` lends, under that hold.
+    /// The record of the publisher whose write filter's row `held` lends, under that hold, made,
+    /// saying nothing, with room for no metadata, where it had none. Refused as [`Self::of`] is
+    /// answered none, and where the session has no room for it.
     pub(crate) fn kept_held(held: &crate::session::HeldFilter<'h>) -> Result<Self, ZResult> {
         let lock = SessionValue::in_held(held).ok_or(Z_ERR_GENERIC)?.settings();
-        let bytes = MetadataRoom::NONE
-            .record_bytes()
-            .ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
-        let at = WriteFilter::keep_room_held(held, bytes)?;
+        let at = WriteFilter::keep_room_held(held, FIELDS_BYTES)?;
         // SAFETY: as in [`Self::of`].
         unsafe { Self::in_room(at, lock) }.ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)
     }
@@ -273,6 +304,7 @@ impl<'h> Record<'h> {
 
     /// The record of the publisher `filter` is of, made in bytes enough for `room` where it had
     /// none.
+    #[cfg(feature = "publisher-metadata")]
     fn with_room(
         filter: &'h WriteFilter,
         engine: &'h EngineHold,
@@ -302,6 +334,7 @@ impl<'h> Record<'h> {
         Some(unsafe {
             Self {
                 fields: start.add(before).cast::<Fields>().as_ref(),
+                #[cfg(feature = "publisher-metadata")]
                 bytes: start.add(end),
                 held,
             }
@@ -315,6 +348,7 @@ impl<'h> Record<'h> {
     }
 
     /// The room its publisher was declared with.
+    #[cfg(feature = "publisher-metadata")]
     pub(crate) fn room(&self) -> MetadataRoom {
         MetadataRoom {
             schema: self.fields.schema_room.get(),
@@ -324,6 +358,7 @@ impl<'h> Record<'h> {
 
     /// The metadata that stands, lent to a write until what is answered is let go; `None` for
     /// none. `fields` is what [`Self::with`] handed.
+    #[cfg(feature = "publisher-metadata")]
     pub(crate) fn lend(&self, fields: &Fields) -> Option<Lent<'h>> {
         let second = fields.second_stands.get();
         let copy = fields.copy(second);
@@ -337,6 +372,7 @@ impl<'h> Record<'h> {
     }
 
     /// The metadata that stands, where it lies. `fields` is what [`Self::with`] handed.
+    #[cfg(feature = "publisher-metadata")]
     pub(crate) fn read(&self, fields: &Fields) -> MetadataAt {
         let second = fields.second_stands.get();
         let copy = fields.copy(second);
@@ -367,6 +403,7 @@ impl<'h> Record<'h> {
     ///
     /// # Safety
     /// The publisher stands for `'a`, and its metadata is not changed while the answer is read.
+    #[cfg(feature = "publisher-metadata")]
     pub(crate) unsafe fn encoding<'a>(&self, fields: &Fields) -> Option<EncodingRef<'a>> {
         // SAFETY: the caller's.
         unsafe { self.metadata(fields.second_stands.get()) }.encoding
@@ -374,6 +411,7 @@ impl<'h> Record<'h> {
 
     /// Begin a change of the metadata: `ZEXT_ERR_BUSY` while another runs, and while a write is
     /// still sent with the copy it would write over.
+    #[cfg(feature = "publisher-metadata")]
     pub(crate) fn change(&self) -> Result<Changing<'h>, ZResult> {
         self.with(|fields| {
             let second = !fields.second_stands.get();
@@ -389,6 +427,7 @@ impl<'h> Record<'h> {
     }
 
     /// Where the second copy's schema starts, or the first's.
+    #[cfg(feature = "publisher-metadata")]
     fn schema_at(&self, second: bool) -> NonNull<u8> {
         // The room was asked for with twice these bytes past the fields, so each sum holds.
         let before = if second {
@@ -401,6 +440,7 @@ impl<'h> Record<'h> {
     }
 
     /// Where the second copy's attachment starts, or the first's.
+    #[cfg(feature = "publisher-metadata")]
     fn attachment_at(&self, second: bool) -> NonNull<u8> {
         let schema = usize::try_from(self.room().schema).unwrap_or(0);
         // SAFETY: as in [`Self::schema_at`].
@@ -412,6 +452,7 @@ impl<'h> Record<'h> {
     /// # Safety
     /// The publisher stands for `'a`, and the copy is not written while the answer is read: it is
     /// lent, or it stands and no change of it is begun.
+    #[cfg(feature = "publisher-metadata")]
     unsafe fn metadata<'a>(&self, second: bool) -> Metadata<'a> {
         let copy = self.fields.copy(second);
         let held = |member: u32| copy.holds.get() & member != 0;
@@ -433,11 +474,13 @@ impl<'h> Record<'h> {
 }
 
 /// A publisher's metadata lent to a write: no change writes over it until this is let go.
+#[cfg(feature = "publisher-metadata")]
 pub(crate) struct Lent<'h> {
     record: Record<'h>,
     second: bool,
 }
 
+#[cfg(feature = "publisher-metadata")]
 impl Lent<'_> {
     /// The metadata.
     ///
@@ -449,6 +492,7 @@ impl Lent<'_> {
     }
 }
 
+#[cfg(feature = "publisher-metadata")]
 impl Drop for Lent<'_> {
     fn drop(&mut self) {
         self.record.with(|fields| {
@@ -460,12 +504,14 @@ impl Drop for Lent<'_> {
 
 /// A change of a publisher's metadata begun: the one that writes the copy that does not stand, let
 /// go with nothing changed where it is not ended ([`Self::end`]).
+#[cfg(feature = "publisher-metadata")]
 pub(crate) struct Changing<'h> {
     record: Record<'h>,
     /// Whether the copy written is the second.
     second: bool,
 }
 
+#[cfg(feature = "publisher-metadata")]
 impl Changing<'_> {
     /// Write what stands with `change` laid over it into the copy that does not stand.
     ///
@@ -516,6 +562,7 @@ impl Changing<'_> {
     }
 }
 
+#[cfg(feature = "publisher-metadata")]
 impl Drop for Changing<'_> {
     fn drop(&mut self) {
         self.record.with(|fields| fields.changing.set(false));
@@ -527,12 +574,14 @@ mod tests {
     use super::*;
 
     /// Bytes for a record of `room` wherever it starts in them, all zero.
+    #[cfg(feature = "publisher-metadata")]
     fn bytes(room: MetadataRoom) -> std::vec::Vec<u8> {
         let asked = room.record_bytes().expect("a room the target can address");
         std::vec![0; asked + align_of::<Fields>()]
     }
 
     /// A source with `sn`.
+    #[cfg(feature = "publisher-metadata")]
     fn source(sn: u32) -> z_source_info_t {
         z_source_info_t {
             _source_id: crate::entity::z_entity_global_id_t {
@@ -547,6 +596,7 @@ mod tests {
     ///
     /// # Safety
     /// `bytes` are zero and reached no other way while the record is.
+    #[cfg(feature = "publisher-metadata")]
     unsafe fn record<'h>(
         bytes: &'h mut [u8],
         room: MetadataRoom,
@@ -562,6 +612,7 @@ mod tests {
     }
 
     /// Change what `record` holds.
+    #[cfg(feature = "publisher-metadata")]
     fn change(record: &Record<'_>, change: MetadataChange<'_>) -> Result<(), ZResult> {
         change.fits(record.room())?;
         let changing = record.change()?;
@@ -578,13 +629,14 @@ mod tests {
     #[test]
     fn a_record_reads_back_what_it_was_given() {
         let held = Lock::new(());
-        let asked = MetadataRoom::NONE.record_bytes().expect("addressable");
-        let mut bytes = bytes(MetadataRoom::NONE);
+        let asked = FIELDS_BYTES;
+        let mut bytes = std::vec![0; asked + align_of::<Fields>()];
         for from in 0..align_of::<Fields>() {
             bytes.fill(0);
             // SAFETY: the bytes are this frame's, zero, and borrowed no other way meanwhile.
             let record =
-                unsafe { record(&mut bytes[from..from + asked], MetadataRoom::NONE, &held) };
+                unsafe { Record::in_room(NonNull::from(&mut bytes[from..from + asked]), &held) }
+                    .expect("room for one");
             assert!(core::ptr::from_ref(record.fields).is_aligned());
             record.with(|fields| {
                 assert_eq!(fields.retry(), None, "zero says nothing");
@@ -610,6 +662,7 @@ mod tests {
     /// and what a write is lent are the same bytes; and a change past the room is refused, all of
     /// it, however little of it is past. Turned red by a member not carried into the other copy, a
     /// place shared by two of them, or a bound read as the other's.
+    #[cfg(feature = "publisher-metadata")]
     #[test]
     fn metadata_is_held_until_a_change_states_none_of_it() {
         let held = Lock::new(());
@@ -709,6 +762,7 @@ mod tests {
     /// stands is taken, one more is refused until that write is over, and the write reads what it
     /// was lent throughout; a change begun refuses another until it is over, and one let go half
     /// done changes nothing. Turned red by a copy written while it is lent.
+    #[cfg(feature = "publisher-metadata")]
     #[test]
     fn a_change_writes_over_nothing_a_write_is_sent_with() {
         let held = Lock::new(());
@@ -746,6 +800,7 @@ mod tests {
 
     /// Room past what the target can address is refused rather than asked for short. Turned red
     /// by a sum that wraps.
+    #[cfg(feature = "publisher-metadata")]
     #[test]
     fn room_past_the_target_is_refused() {
         let most = MetadataRoom {

@@ -435,7 +435,8 @@
 "off_axis wz-capi-coop auth-pubkey" = "`auth-pubkey` gates `SessionPubKey`, the public-key authentication `CoopConfig::pubkey` runs on each link (an empty enum of the same name without it), which the crate's own `tests::rsa_identity` runs between two sessions of the simulated world"
 "off_axis wz-capi-coop auth-usrpwd" = "`auth-usrpwd` gates `SessionUsrPwd`, the user-password authentication `CoopConfig::usrpwd` runs on each link (an empty enum of the same name without it), which the crate's own `tests::user_password` runs between two sessions of the simulated world"
 "off_axis wz-capi-coop driven-reader" = "`driven-reader` gates `Session::arm_driven_reader`, `arm_driven_team`, `driven_turn` and `end_driven_reader` and the engine's `wz_capi_port::DrivenSession`, the session's read made turn by turn by a driver of the program's executor in place of a read task, and `drive_read_team`, the process's owners of faces turned by such a driver, which the crate's own `tests::driven_host` runs over loopback and the zenoh-compatible Rust API's cooperative session on a POSIX host is read by"
-"off_axis wz-capi-coop filter-room" = "`filter-room` gates `Session::keep_filter_room` and `Session::filter_room`, the bytes a write filter's row keeps for the C ABI that declared its entity, and `Session::reserve_matching_listeners` and `Session::reserved_matching_listeners`, the matching listeners reserved for it, which the pico ABI's `publisher-settings` turns on for what a live publisher is changed to send with and the crate's own `tests::entity_tables::a_filters_row_keeps_its_entitys_schema_and_words` runs"
+"off_axis wz-capi-coop filter-listeners" = "`filter-listeners` gates `Session::reserve_matching_listeners` and `Session::reserved_matching_listeners`, the matching listeners reserved for a write filter's entity, which the pico ABI's `publisher-metadata` turns on for what a publisher is declared with and the crate's own `tests::entity_tables::a_filters_row_keeps_its_entitys_schema_and_words` runs"
+"off_axis wz-capi-coop filter-room" = "`filter-room` gates `Session::keep_filter_room` and `Session::filter_room`, the bytes a write filter's row keeps for the C ABI that declared its entity, which the pico ABI's `publisher-settings` turns on for what a live publisher is changed to send with and the crate's own `tests::entity_tables::a_filters_row_keeps_its_entitys_schema_and_words` runs"
 "off_axis wz-capi-coop gossip" = "`gossip` gates `GossipAsk`, the policy the session gossips under, which the pico ABI's open resolves from the config's document and hands the engine, and which the crate's own `tests::gossip` and the pico ABI's `coop_gossip_mesh` run between peers that each dial a third"
 "off_axis wz-capi-coop group" = ""
 "off_axis wz-capi-coop group-host" = "`group-host` gates `host_group::HostGroups`, the groups a session joins on the host's own sockets, which `host_group`'s unit tests run and Layer M runs over a real group"
@@ -509,10 +510,11 @@
 # `pub mod link_settings` (`zext_link_settings_default`, `zext_config_set_link_settings`);
 # `open-declared` `pub mod open_declared` (`zext_open`, `zext_close`);
 # `publisher-settings` `pub mod publisher_settings` (`zext_publisher_get_settings`,
-# `zext_publisher_set_settings`, `zext_publisher_get_encoding`) and `pub mod
-# publisher_metadata` (`zext_publisher_set_metadata`, `zext_publisher_get_metadata`,
-# `zext_publisher_get_capacity`) and, beside `publication-options`, the `ZEXT_QOS_*` mask and
-# `zext_declare_publisher` with its `*_options_default` door of `pub mod publication`;
+# `zext_publisher_set_settings`, `zext_publisher_get_encoding`) and the `ZEXT_QOS_*` mask of
+# `pub mod publication`; `publisher-metadata` `pub mod publisher_metadata`
+# (`zext_publisher_set_metadata`, `zext_publisher_get_metadata`, `zext_publisher_get_capacity`)
+# and, beside `publication-options`, `zext_declare_publisher` with its `*_options_default` door
+# of `pub mod publication`;
 # `publication-options` the doors of `pub mod publication` (`zext_put`, `zext_delete`,
 # `zext_publisher_put`, `zext_publisher_delete`, `zext_declare_publisher` and their
 # `*_options_default` doors) with the `ZEXT_SEND_*` outcomes and the `zext_qos_t` they
@@ -713,6 +715,7 @@
 # `zext_config_set_entity_links` and the row it takes. All declared in `zext.h`; off by
 # default, as upstream has no such doors.
 "off_axis wz-capi-pico publish-retry" = ""
+"off_axis wz-capi-pico publisher-metadata" = ""
 "off_axis wz-capi-pico publisher-settings" = ""
 
 # `query-request-id` gates `pub mod request_id`, wz's own door `zext_query_get_request_id`,
