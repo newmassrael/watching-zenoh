@@ -1137,12 +1137,13 @@ fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() 
     });
 }
 
-/// A listener opened under `held-publish-drop = every-face`, with room for two faces.
+/// A listener opened under `held-publish-drop = every-face`, with room for two faces, handed to
+/// the world.
 #[cfg(all(debug_assertions, feature = "std", wz_face_places, wz_drops_whole))]
-fn every_face_listener(sim: &Sim) -> (EngineHold<IpEngine>, String) {
+fn every_face_listener(sim: &Sim) -> (HandedSession, String) {
     use wz_session_core::policy::HeldPublishDrop;
 
-    world_listener_under(
+    let (engine, endpoint) = world_listener_under(
         sim,
         SESSION_HOST,
         |config| config.max_faces = 2,
@@ -1153,7 +1154,8 @@ fn every_face_listener(sim: &Sim) -> (EngineHold<IpEngine>, String) {
                 .expect("the build's domain holds both values");
             policy
         },
-    )
+    );
+    (sim.hand(engine), endpoint)
 }
 
 /// Under `held-publish-drop = every-face` a droppable put of a listener with two clients that

@@ -4413,7 +4413,7 @@ impl WaitingOnSet {
 
 /// Whether `faces` names more than one face, or every face: a put that reaches one face has no
 /// other to be dropped on with it, and is judged there alone.
-#[cfg(wz_drops_whole)]
+#[cfg(all(wz_drops_whole, any(wz_face_places, wz_send_lock)))]
 fn several(faces: &DroppedOn) -> bool {
     faces.is_every() || faces.len() > 1
 }
