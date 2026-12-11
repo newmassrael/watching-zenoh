@@ -973,6 +973,23 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         self.engine.tell_decl_watches();
     }
 
+    /// Hand out the retraction of every declaration the group's member tagged `sender`, which
+    /// left, still held, each as a record the member sent.
+    // Out of line: a departure is never a record's path.
+    #[cfg(feature = "group")]
+    #[inline(never)]
+    fn retract_member(&mut self, sender: u64) {
+        let face = self.records.face;
+        let mut rows = wz_session_core::multicast_member_scope::MemberRows::of(sender);
+        while let Some(retraction) = self
+            .engine
+            .live()
+            .and_then(|mut held| held.0.hand().next_member_row(face, &mut rows))
+        {
+            retraction.lend(|record| self.hand_record(record));
+        }
+    }
+
     /// Hand `record`, a record of a frame lent where it lies, by its kind ([`Self::on_record`]),
     /// and call after it what its dispatch left the program owed ([`AfterRecord`]).
     #[inline(always)]
@@ -1507,7 +1524,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(feature = "threads")]
         let held = self.let_go();
+        #[cfg(feature = "group")]
+        let left = match &event {
+            IterationEvent::MulticastPeerLost(lost) => Some(lost.sender),
+            _ => None,
+        };
         self.hand(event);
+        #[cfg(feature = "group")]
+        if let Some(sender) = left {
+            self.retract_member(sender);
+        }
         #[cfg(feature = "threads")]
         self.hold_again(held);
     }

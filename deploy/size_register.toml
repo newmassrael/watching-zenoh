@@ -1192,12 +1192,12 @@ id = "D2-left"
 title = "multicast the session's one transport: the steps its design's state still leaves"
 design = "docs/design/d2-multicast-one-transport.md"
 section = "8.3"
-status = "not-started"
+status = "branch"
+branch = "sized-d2-1210"
 families = ["multicast"]
 cases = ["*"]
 owner = "sized-1210"
-estimate = [3000, 7000]
-after = ["D5-left"]
+estimate = [1100, 2500]
 
 [[step]]
 id = "D3-left"

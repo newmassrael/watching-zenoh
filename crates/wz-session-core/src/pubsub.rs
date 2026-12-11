@@ -1999,15 +1999,6 @@ impl<Q: Storage> SubscriberPeer<Q> {
     ) {
         #[cfg(feature = "codec-declare")]
         if let Some(declare) = record.declare() {
-            #[cfg(all(
-                feature = "session-multicast",
-                feature = "alloc",
-                feature = "codec-declare",
-            ))]
-            if record.is_past_sender_bound() {
-                self.naming.aliases_mut(keys).count_refused();
-                return;
-            }
             self.absorb_declare_view(keys, &declare.body, subs.own_space(), record.sender());
         }
         // A build without declarations reads none.
@@ -4392,6 +4383,24 @@ impl<P: Storage> SubscriberPeer<P> {
         }
     }
 
+    /// The key of every alias the peer declared ([`crate::wire_id::sender_peer_key`]), in no
+    /// stated order.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn alias_ids<'a>(&'a self, keys: &'a P::Keys) -> impl Iterator<Item = u64> + 'a {
+        self.naming
+            .aliases_ref(keys)
+            .into_entries()
+            .map(|(id, _)| id)
+    }
+
     /// [`Self::absorb_declare`] for a `Declare` the in-place receive path lends
     /// ([`IterationEvent::InPlace`]): the same two arms by the same rules, over the
     /// declaration as it is decoded where its frame lies. The keyexpr a `DeclKexpr`
@@ -4413,6 +4422,20 @@ impl<P: Storage> SubscriberPeer<P> {
         use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
         match body {
             DeclareVariant::CodecZenohDeclKexpr(d) => {
+                let key = crate::wire_id::declared_sender_peer_key(sender, d.id);
+                // One a group's member declared past those it may hold is refused as one the
+                // table has no room for is.
+                #[cfg(all(
+                    feature = "session-multicast",
+                    feature = "alloc",
+                    feature = "codec-frame",
+                    feature = "codec-join",
+                    feature = "codec-close",
+                ))]
+                if crate::multicast_member_scope::past_member_keyexprs(key, self.alias_ids(keys)) {
+                    self.naming.aliases_mut(keys).count_refused();
+                    return;
+                }
                 let mut frame = Default::default();
                 let literal = match crate::wireexpr_resolve::resolve_declared_keyexpr_viewed_over(
                     &d.keyexpr.body,
@@ -4437,11 +4460,10 @@ impl<P: Storage> SubscriberPeer<P> {
                 };
                 // A refusal is counted by the table itself, as for the owned form.
                 let quota = self.naming.alias_quota;
-                let _ = self.naming.aliases_mut(keys).bind_within(
-                    crate::wire_id::declared_sender_peer_key(sender, d.id),
-                    text,
-                    |count| quota.admits(count),
-                );
+                let _ = self
+                    .naming
+                    .aliases_mut(keys)
+                    .bind_within(key, text, |count| quota.admits(count));
             }
             DeclareVariant::CodecZenohUndeclKexpr(u) => {
                 self.naming
@@ -7520,15 +7542,6 @@ mod tests {
         )
         .sent_by(3);
         let mut registry = SubscriberRegistry::new();
-        registry.dispatch_record(&record.past_sender_bound());
-        assert_eq!(
-            (
-                registry.peer().alias_count(),
-                registry.peer().alias_refusals()
-            ),
-            (0, 1),
-            "past the member's bound: nothing bound, one refusal counted"
-        );
         registry.dispatch_record(&record);
         let spaces = registry.mapping_spaces();
         assert_eq!(
@@ -7539,6 +7552,49 @@ mod tests {
         assert!(
             spaces.peer().get(&7).is_none(),
             "the one peer of a link reads nothing of a member's id"
+        );
+        let most = u16::try_from(crate::caps::MAX_MEMBER_KEYEXPRS).expect("the bound fits an id");
+        let mut declare = |id: u16| {
+            let wire = crate::declare_build::build_declare_kexpr(
+                crate::policy::DeclareQosExt::Stamped,
+                id,
+                "theirs/more",
+            )
+            .expect("a keyexpr")
+            .try_as_borrowed()
+            .expect("a borrowed view")
+            .encode_to_vec();
+            let declare = wz_codecs::declare::DeclareView::decode(
+                &mut sce_forge_runtime::codec::SceCursor::new(&wire),
+            )
+            .expect("it decodes");
+            registry.dispatch_record(
+                &InPlaceRecord::of_frame(
+                    crate::driver_loop::RecordView::Declare(&declare),
+                    true,
+                    0,
+                    crate::qos::Priority::DEFAULT,
+                )
+                .sent_by(3),
+            );
+            (
+                registry.peer().alias_count(),
+                registry.peer().alias_refusals(),
+            )
+        };
+        // The id above is one of the member's.
+        for id in 100..100 + most - 1 {
+            assert_eq!(declare(id).1, 0, "id {id} is within the member's bound");
+        }
+        assert_eq!(
+            declare(99),
+            (crate::caps::MAX_MEMBER_KEYEXPRS, 1),
+            "past the member's bound: nothing bound, one refusal counted"
+        );
+        assert_eq!(
+            declare(7),
+            (crate::caps::MAX_MEMBER_KEYEXPRS, 1),
+            "CONTROL: an id it holds is declared again"
         );
     }
 

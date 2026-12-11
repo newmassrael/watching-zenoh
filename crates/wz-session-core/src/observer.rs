@@ -830,6 +830,24 @@ impl ApplicationLayerObserver {
         self.peers.queries.set_unanswerable_final(value);
     }
 
+    /// The next declaration of `rows` the observer's face still holds: what a host told that a
+    /// member of its group left hands the observer the retraction of, one by one.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub fn next_member_row(
+        &self,
+        rows: &mut crate::multicast_member_scope::MemberRows,
+    ) -> Option<crate::multicast_member_scope::Retraction> {
+        rows.next_in(&self.peers)
+    }
+
     /// State how the session about to be dispatched reads which reply keys a query of its peer
     /// accepts, the dialect of the API it was opened through, into the observer's one face
     /// ([`crate::query::QueryPeer::set_reply_keys`]), as [`Self::set_unanswerable_final`] states

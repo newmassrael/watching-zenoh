@@ -4397,6 +4397,18 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
             self.transport.keyexprs.asked(&event);
             self.transport.tx.request_join();
         }
+        // What a member that left declared goes with it, and every member's with the link: the
+        // rows of the observer are walked once it is told, below.
+        #[cfg(feature = "codec-declare")]
+        let left = {
+            use wz_session_core::driver_loop::IterationEvent;
+            use wz_session_core::multicast_member_scope::MemberRows;
+            match &event {
+                IterationEvent::MulticastPeerLost(lost) => Some(MemberRows::of(lost.sender)),
+                IterationEvent::MulticastLinkLost => Some(MemberRows::of_every_member()),
+                _ => None,
+            }
+        };
         // Nothing leaves the group from under the observer: a push waits for room on its lane
         // ([`SessionInner::declaration_order`]). A queryable answers from its job, once the
         // observer is let go, and a reply made under it is refused (`NoReplyUnderLock`). The
@@ -4439,6 +4451,18 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
             });
         });
         self.drain_deferred_fires();
+        #[cfg(feature = "codec-declare")]
+        if let Some(mut rows) = left {
+            while let Some(retraction) =
+                R::with_mutex_mut(&self.observer, |obs| obs.next_member_row(&mut rows))
+            {
+                retraction.lend(|record| {
+                    self.dispatch_multicast_iteration_event(
+                        wz_session_core::driver_loop::IterationEvent::InPlace(record),
+                    );
+                });
+            }
+        }
     }
 
     /// R311ou — declare a LOCAL-only [`Subscriber`] on a MULTICAST session.

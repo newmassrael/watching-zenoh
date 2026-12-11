@@ -124,11 +124,8 @@ impl<P: Storage> Default for PeerTables<P> {
 }
 
 impl<P: Storage> PeerTables<P> {
-    /// Count a declaration of `kind` refused before it reached the table of its kind (one a
-    /// group member made past the ids it may hold of the kind), with that table's refusals, as
-    /// one past the table's own room is counted.
+    /// The id of every declaration of `kind` the tables hold, in no stated order.
     #[cfg(all(
-        wz_lent_records,
         feature = "session-multicast",
         feature = "alloc",
         feature = "codec-declare",
@@ -137,8 +134,27 @@ impl<P: Storage> PeerTables<P> {
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    pub(crate) fn count_refused(&mut self, kind: crate::declare::remote::DeclKind) {
-        self.remote.count_refused(&self.keys, kind);
+    pub(crate) fn declared_ids(
+        &self,
+        kind: crate::declare::remote::DeclKind,
+    ) -> impl Iterator<Item = u64> + '_ {
+        self.remote
+            .iter_declared(&self.keys, kind)
+            .map(|(id, _)| id)
+    }
+
+    /// The key of every keyexpr the tables hold, in no stated order.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn alias_ids(&self) -> impl Iterator<Item = u64> + '_ {
+        self.subscribers.alias_ids(&self.keys)
     }
 
     /// Empty tables, for a peer that has said nothing yet, written field by field into `place`,

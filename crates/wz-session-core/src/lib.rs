@@ -3060,9 +3060,8 @@ mod multicast_peer_rows;
 pub mod table_growth;
 
 // Open-debt item 913 — each multicast member's declarations kept apart for the session's
-// observer, which sees no member: the dispatcher scopes their ids by member and retracts what a
-// departing member held. Crate-private; reached through
-// `multicast_dispatch::MulticastDispatcher::scope_member_declarations`.
+// observer: the walk of a group's records scopes their ids by member, and the observer walks what
+// a member that left declared by the member's tag (`MemberRows`).
 #[cfg(all(
     feature = "session-multicast",
     feature = "alloc",
@@ -3072,7 +3071,7 @@ pub mod table_growth;
     feature = "codec-close",
     feature = "storage-profile"
 ))]
-mod multicast_member_scope;
+pub mod multicast_member_scope;
 
 // R311kt — the multicast JOIN datagram surface (encode the periodic TX
 // beacon, decode the RX classify view, validate the §3.2 rejection

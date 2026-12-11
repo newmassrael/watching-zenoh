@@ -2412,6 +2412,25 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         queries.pin_request_in_place(record, spaces, room, finals)
     }
 
+    /// The next declaration of `rows` the peer of face `face` still holds
+    /// (`MemberRows::next_in`): `None` with none left, or a face the face table no longer holds.
+    #[cfg(feature = "group")]
+    pub(super) fn next_member_row(
+        &mut self,
+        face: HeldFace,
+        rows: &mut wz_session_core::multicast_member_scope::MemberRows,
+    ) -> Option<wz_session_core::multicast_member_scope::Retraction> {
+        let looked = face_set(
+            #[cfg(all(test, feature = "std"))]
+            &mut self.state.delivery.counts,
+            &self.state.matching,
+            &mut self.state.faces,
+            face,
+            false,
+        )?;
+        rows.next_in(&looked.peer)
+    }
+
     /// The key the Request of face `face` that `record` lends names, read over the aliases of the
     /// face's peer and the session's own under one lookup of the face, as its dispatch reads it
     /// (`Self::pin_request`): what a Request the reader keeps for its dispatch later is kept under

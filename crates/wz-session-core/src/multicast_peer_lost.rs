@@ -133,6 +133,11 @@ pub struct MulticastPeerLost {
     pub peer: MulticastPeerId,
     /// Announced departure vs inferred silence.
     pub reason: MulticastPeerLostReason,
+    /// The tag the peer's records reached the observer under
+    /// (`crate::driver_loop::InPlaceRecord::sender`), by which the observer finds what the peer
+    /// declared among the rows of its group's session: 0 where the group's members are not kept
+    /// apart.
+    pub sender: u64,
 }
 
 #[cfg(test)]
@@ -149,6 +154,7 @@ mod tests {
         let lost = MulticastPeerLost {
             peer: MulticastPeerId::from_wire(&[0xAA, 0xBB, 0xCC]),
             reason: MulticastPeerLostReason::Closed,
+            sender: 0,
         };
         assert_eq!(lost.peer.as_slice(), &[0xAA, 0xBB, 0xCC]);
         assert_eq!(lost.reason, MulticastPeerLostReason::Closed);

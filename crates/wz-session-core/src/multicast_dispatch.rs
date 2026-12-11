@@ -216,11 +216,16 @@ pub struct MulticastConfig {
     /// See [`MulticastDispatcher::member_cap`] for what a table makes of it, which depends on
     /// whether the table grows ([`TableGrowth`]).
     pub max_sessions: Option<usize>,
-    /// Whether the dispatcher keeps each member's declarations apart from the moment it is built,
-    /// as `MulticastDispatcher::scope_member_declarations` does for one already built: a host
-    /// whose dispatcher is built where its task keeps it (`new_in_place`) states it here, before
-    /// the dispatcher exists. A build without `alloc` and `codec-declare` has no member
-    /// declarations to keep apart, and nothing reads it there.
+    /// Whether each member's declarations are kept apart for the session's observer: every record
+    /// a member sends reaches it under the member's tag (`multicast_member_scope`), which the
+    /// member's departure names (`MulticastPeerLost::sender`). A host whose observer is one
+    /// session's, as a C session's group face is, wants it: two zenoh-pico members number their
+    /// entities alike, and zenoh-pico keys what a member declared by the member as well as the id
+    /// (`vendor/zenoh-pico/src/net/filtering.c` @
+    /// `_z_filter_target_t target = {.decl_id = msg->id, .peer = (uintptr_t)peer};`). A host that
+    /// hands the ids on, as a router does to its other faces, must not: the scoped ids are wider
+    /// than the 32 bits both upstreams number an entity in. A build without `alloc` and
+    /// `codec-declare` has no member declarations to keep apart.
     pub scope_members: bool,
     /// The rules the records of the group's members are judged by: the group's link's
     /// ([`crate::session_init_params::LinkRxConf::chain_rules`]) where the config is a group
@@ -565,18 +570,6 @@ impl MulticastPeerActions for PeerBinding {
 /// holds a live peer (FSM != Free) and `None` when the slot is free.
 struct PeerSlot<W: WordCell> {
     engine: MulticastPeerMachine<PeerBinding>,
-    /// Open-debt item 913 — the declarations this member handed the session's observer, while
-    /// the dispatcher keeps members apart ([`MulticastDispatcher::scope_member_declarations`]).
-    /// `None` for a free slot and on a dispatcher that does not.
-    #[cfg(all(
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    member: core::cell::RefCell<Option<crate::multicast_member_scope::MemberDeclarations>>,
     /// The peer's transport SOURCE ADDRESS — the slot's primary key. `Some`
     /// while allocated, `None` when Free. Multicast Frame / KeepAlive /
     /// Close carry no zid on the wire, so the peer is FOUND by its datagram
@@ -610,7 +603,7 @@ struct PeerSlot<W: WordCell> {
     /// first strip for this peer and CLEARED on [`Self::evict`] so a recycled
     /// slot never inherits a dead peer's blocked-id state.
     ///
-    /// In a cell, as the member's declarations are, so the walk of a lent frame reads it through
+    /// In a cell, so the walk of a lent frame reads it through
     /// the table it holds shared while it hands records out.
     #[cfg(feature = "routing-namespace")]
     namespace_ingress: core::cell::RefCell<Option<NamespaceIngress>>,
@@ -668,15 +661,6 @@ impl<W: WordCell> PeerSlot<W> {
         let _fields_are_written = |free: &Self| {
             let Self {
                 engine: _,
-                #[cfg(all(
-                    feature = "alloc",
-                    feature = "codec-declare",
-                    feature = "codec-frame",
-                    feature = "codec-join",
-                    feature = "codec-close",
-                    feature = "storage-profile"
-                ))]
-                    member: _,
                 src: _,
                 rx: _,
                 #[cfg(feature = "transport-qos")]
@@ -703,15 +687,6 @@ impl<W: WordCell> PeerSlot<W> {
                     PeerBinding::default(),
                 ),
             );
-            #[cfg(all(
-                feature = "alloc",
-                feature = "codec-declare",
-                feature = "codec-frame",
-                feature = "codec-join",
-                feature = "codec-close",
-                feature = "storage-profile"
-            ))]
-            addr_of_mut!((*at).member).write(core::cell::RefCell::new(None));
             addr_of_mut!((*at).src).write(None);
             addr_of_mut!((*at).rx).write(crate::peer_rx::PeerRx::new(0));
             #[cfg(feature = "transport-qos")]
@@ -842,12 +817,17 @@ impl<W: WordCell> PeerSlot<W> {
     /// here would mean the peer table's own `src.is_some() iff zid.is_some()`
     /// invariant had broken, and a departure event carrying an empty zid is a
     /// legible symptom where a panic in a sweep is not.
-    fn departure(&self, reason: MulticastPeerLostReason) -> MulticastPeerLost {
+    /// `sender` is the tag its records reached the observer under.
+    fn departure(&self, reason: MulticastPeerLostReason, sender: u64) -> MulticastPeerLost {
         let peer = match self.rx.zid() {
             Some(zid) => MulticastPeerId::from_wire(zid),
             None => MulticastPeerId::from_wire(&[]),
         };
-        MulticastPeerLost { peer, reason }
+        MulticastPeerLost {
+            peer,
+            reason,
+            sender,
+        }
     }
 
     /// Free the member's row ([`Self::leave`]) and answer its departure. The caller has already
@@ -857,8 +837,8 @@ impl<W: WordCell> PeerSlot<W> {
     /// no peer left to name, and answered when `peer.lost` performed `emit_peer_lost`. The
     /// caller tells it: no observer is compiled into the slot's eviction, so every departure
     /// shares this one body.
-    fn evict(&mut self, reason: MulticastPeerLostReason) -> Option<MulticastPeerLost> {
-        let departure = self.departure(reason);
+    fn evict(&mut self, reason: MulticastPeerLostReason, sender: u64) -> Option<MulticastPeerLost> {
+        let departure = self.departure(reason, sender);
         self.leave().then_some(departure)
     }
 
@@ -963,30 +943,6 @@ pub struct MulticastDispatcher<
     /// [`Self::set_ingress_gate`].
     #[cfg(feature = "multicast-ingress-gate")]
     ingress_gate: Option<MulticastIngressGate>,
-    /// Open-debt item 913 — the tags members are admitted under, while the dispatcher keeps
-    /// their declarations apart ([`Self::scope_member_declarations`]); `None` while it does not.
-    #[cfg(all(
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    member_tags: Option<crate::multicast_member_scope::MemberTags>,
-    /// The members that left holding declarations, kept whole until the host takes their
-    /// undeclarations ([`Self::lend_member_retractions`]): a row each, as many rows as the
-    /// members have, since a member that left keeps its place among them until its
-    /// undeclarations are handed (`Self::has_room`), so no departure finds every row taken.
-    #[cfg(all(
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    departed: PeerRows<Option<crate::multicast_member_scope::MemberDeclarations>, MAX_PEERS, Grow>,
     /// Whether a member was admitted, or restated its lease, since the host last asked
     /// ([`Self::take_lapse_rearm`]): the first lapse of a member (`Self::lapse_due_ms`) may have
     /// come earlier than the due the host holds. A receipt only moves a lapse later and sets
@@ -1005,7 +961,7 @@ pub struct MulticastDispatcher<
 /// A group's member table as the walk of its datagrams holds it ([`crate::multicast_rx`]): read
 /// through a shared reference while the walk hands its records out ([`Self::get`]), and changed
 /// exclusively ([`Self::exclusive`]) only where no hand-out is under way. What the walk writes for
-/// each record (a member's gates, the instant it was heard, its declarations) lies in cells, so the walk writes it through a shared reference too; what changes
+/// each record (a member's gates, the instant it was heard) lies in cells, so the walk writes it through a shared reference too; what changes
 /// the rows (a member admitted on its JOIN, a member let go, the table renewed) is made at a point
 /// between two hand-outs, before the record that caused it is handed out. So a reader that reaches
 /// the table while a record is handed out (its callback, or another thread under the session's lock
@@ -1499,24 +1455,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
                     namespace: _,
                 #[cfg(feature = "multicast-ingress-gate")]
                     ingress_gate: _,
-                #[cfg(all(
-                    feature = "alloc",
-                    feature = "codec-declare",
-                    feature = "codec-frame",
-                    feature = "codec-join",
-                    feature = "codec-close",
-                    feature = "storage-profile"
-                ))]
-                    member_tags: _,
-                #[cfg(all(
-                    feature = "alloc",
-                    feature = "codec-declare",
-                    feature = "codec-frame",
-                    feature = "codec-join",
-                    feature = "codec-close",
-                    feature = "storage-profile"
-                ))]
-                    departed: _,
                 lapse_rearmed: _,
                 #[cfg(feature = "transport-keepalive")]
                     least_lease_ms: _,
@@ -1553,39 +1491,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             addr_of_mut!((*at).namespace).write(None);
             #[cfg(feature = "multicast-ingress-gate")]
             addr_of_mut!((*at).ingress_gate).write(None);
-            #[cfg(all(
-                feature = "alloc",
-                feature = "codec-declare",
-                feature = "codec-frame",
-                feature = "codec-join",
-                feature = "codec-close",
-                feature = "storage-profile"
-            ))]
-            addr_of_mut!((*at).member_tags).write(
-                config
-                    .scope_members
-                    .then(crate::multicast_member_scope::MemberTags::new),
-            );
-            #[cfg(all(
-                feature = "alloc",
-                feature = "codec-declare",
-                feature = "codec-frame",
-                feature = "codec-join",
-                feature = "codec-close",
-                feature = "storage-profile"
-            ))]
-            PeerRows::init_in(
-                &mut *addr_of_mut!((*at).departed).cast::<MaybeUninit<
-                    PeerRows<
-                        Option<crate::multicast_member_scope::MemberDeclarations>,
-                        MAX_PEERS,
-                        Grow,
-                    >,
-                >>(),
-                |row| {
-                    row.write(None);
-                },
-            );
             addr_of_mut!((*at).lapse_rearmed).write(false);
             #[cfg(feature = "transport-keepalive")]
             addr_of_mut!((*at).least_lease_ms).write(u64::MAX);
@@ -1598,36 +1503,22 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             .unwrap_or_else(|never| match never {});
         dispatcher
     }
-    /// Open-debt item 913 — keep each member's declarations apart for the session's observer
-    /// (call on the owned dispatcher before the drive loop spins, as [`Self::set_namespace`]
-    /// is): every subscriber, queryable and token id a member declares or retracts reaches the
-    /// observer scoped by the member as the walk lends it, and when the member leaves
-    /// or the link goes, an undeclaration of each it still holds is made
-    /// ([`Self::lend_member_retractions`]). A host whose observer is one session's, as a C
-    /// session's group face is, wants it: two zenoh-pico members number their entities alike,
-    /// and zenoh-pico keys what a member declared by the member as well as the id
-    /// (`vendor/zenoh-pico/src/net/filtering.c` @
-    /// `_z_filter_target_t target = {.decl_id = msg->id, .peer = (uintptr_t)peer};`). A host
-    /// that hands the ids on, as a router does to its other faces, must not: the scoped ids are
-    /// wider than the 32 bits both upstreams number an entity in.
-    #[cfg(all(
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    pub fn scope_member_declarations(&mut self) {
-        if self.member_tags.is_none() {
-            self.member_tags = Some(crate::multicast_member_scope::MemberTags::new());
+    /// The tag the records of the member in row `idx` reach the observer under, by which it keeps
+    /// what each member declared apart ([`MulticastConfig::scope_members`]): the row's place,
+    /// counted from one, so no two members that stand have one tag. 0 where the group's members
+    /// are not kept apart.
+    fn sender_at(&self, idx: usize) -> u64 {
+        if self.config.scope_members {
+            // A usize fits 64 bits on every target.
+            (idx as u64).saturating_add(1)
+        } else {
+            0
         }
     }
 
-    /// Hand `sink` the undeclarations of what the members that left since the last call held,
-    /// each lent under its member's tag as the Declare a frame read in place carries, as the walk
-    /// of a group's frame hands a member's records. A host that drives the group's link itself
-    /// calls it where a member left (a Close, a lapsed lease, the link lost).
+    /// The tag of the member at `src` ([`Self::sender_at`]), under which the walk hands its
+    /// records: `None` where the group's members are not kept apart, or for an address no member
+    /// holds.
     #[cfg(all(
         feature = "alloc",
         feature = "codec-declare",
@@ -1636,120 +1527,9 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    pub fn lend_member_retractions<S: crate::driver_loop::EventSink + ?Sized>(
-        &mut self,
-        sink: &mut S,
-    ) {
-        while let Some(member) = self.take_departed() {
-            for retraction in member.retracted() {
-                let declare = retraction.lent();
-                sink.record(
-                    crate::driver_loop::InPlaceRecord::of_frame(
-                        crate::driver_loop::RecordView::Declare(&declare),
-                        true,
-                        0,
-                        crate::qos::Priority::DEFAULT,
-                    )
-                    .sent_by(retraction.sender()),
-                );
-            }
-        }
-    }
-
-    /// Hold the undeclarations of what the member in slot `idx` declared, for
-    /// [`Self::lend_member_retractions`]; the slot is about to be freed.
-    #[cfg(all(
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    fn retire_member(&mut self, idx: usize) {
-        let departing = self
-            .peers
-            .get_mut(idx)
-            .and_then(|peer| peer.member.get_mut().take());
-        // A member that holds nothing is let go of with its row: it owes no undeclaration.
-        if let Some(member) =
-            departing.filter(crate::multicast_member_scope::MemberDeclarations::owes_retractions)
-        {
-            let refused = self.hold_departed(member);
-            debug_assert!(
-                refused.is_none(),
-                "a member that left found every departed row taken"
-            );
-        }
-    }
-
-    /// Hold the declarations of a member that left in the first free row of the departed, or in
-    /// a row added past them where the table grows; the declarations are handed back, whole, when
-    /// every row is taken. Handed back as an `Option`, not as an `Err`: they are a member's rows
-    /// inline, as large as the argument, and the caller decides what a refused member becomes.
-    #[cfg(all(
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    #[must_use = "a member no row holds is handed back"]
-    fn hold_departed(
-        &mut self,
-        member: crate::multicast_member_scope::MemberDeclarations,
-    ) -> Option<crate::multicast_member_scope::MemberDeclarations> {
-        if let Some(row) = self.departed.iter_mut().find(|row| row.is_none()) {
-            *row = Some(member);
-            return None;
-        }
-        let mut member = Some(member);
-        // SAFETY: the closure writes a whole row.
-        unsafe {
-            self.departed.grow_with(|row| {
-                row.write(member.take());
-            })
-        };
-        member
-    }
-
-    /// The declarations of the member at `src`, by which a lent Declare it sent is scoped (the
-    /// column `walk_lent_payload` is handed): `None` on a dispatcher that does not keep its
-    /// members apart, or for an address no member holds.
-    #[cfg(all(
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    pub(crate) fn member_scope(
-        &self,
-        src: SocketAddr,
-    ) -> Option<core::cell::RefMut<'_, crate::multicast_member_scope::MemberDeclarations>> {
+    pub(crate) fn member_sender(&self, src: SocketAddr) -> Option<u64> {
         let idx = self.find_by_src(src)?;
-        core::cell::RefMut::filter_map(self.peers.get(idx)?.member.borrow_mut(), Option::as_mut)
-            .ok()
-    }
-
-    /// The declarations of a member that left whose undeclarations are not handed yet, the one in
-    /// the lowest row, taken out: what a build whose group lends its records hands, each lent as the Declare a
-    /// frame read in place carries, once the table is no longer held
-    /// ([`Self::lend_member_retractions`] hands them all).
-    #[cfg(all(
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    pub(crate) fn take_departed(
-        &mut self,
-    ) -> Option<crate::multicast_member_scope::MemberDeclarations> {
-        self.departed.iter_mut().find_map(Option::take)
+        self.config.scope_members.then(|| self.sender_at(idx))
     }
 
     /// Install the admission gate over this group's inbound messages (call on the owned
@@ -1790,20 +1570,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         self.config.chain_rules
     }
 
-    /// Whether the table admits one more member: the members that stand, with those that left
-    /// whose undeclarations are not handed yet, are fewer than [`Self::member_cap`].
+    /// Whether the table admits one more member: the members that stand are fewer than
+    /// [`Self::member_cap`].
     fn has_room(&self) -> bool {
-        let held = self.active_peers();
-        #[cfg(all(
-            feature = "alloc",
-            feature = "codec-declare",
-            feature = "codec-frame",
-            feature = "codec-join",
-            feature = "codec-close",
-            feature = "storage-profile"
-        ))]
-        let held = held.saturating_add(self.departed.iter().filter(|row| row.is_some()).count());
-        held < self.member_cap()
+        self.active_peers() < self.member_cap()
     }
 
     /// Count a JOIN turned away for want of room.
@@ -1836,7 +1606,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// The namespace ingress of the member at `src`, seeded from the session's namespace the first
     /// time, which the walk of a frame it sent asks of each record before it is lent: `None` on a
     /// dispatcher with no namespace, or for an address no member holds. Through the table held
-    /// shared, as the member's scope is (`member_scope`).
+    /// shared.
     #[cfg(all(
         feature = "routing-namespace",
         feature = "codec-frame",
@@ -2093,19 +1863,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         let release = duties.has(SessionBinding::RELEASE_LINK);
         if release {
             self.running = false;
-            // Open-debt item 913 — the members go with the link, and what they declared with
-            // them, as zenoh-pico drops a peer's targets when its connection drops.
-            #[cfg(all(
-                feature = "alloc",
-                feature = "codec-declare",
-                feature = "codec-frame",
-                feature = "codec-join",
-                feature = "codec-close",
-                feature = "storage-profile"
-            ))]
-            for idx in 0..self.peers.len() {
-                self.retire_member(idx);
-            }
             // No member is left to hold an index past the fixed rows, so the grown ones go
             // before the rest are made free.
             self.peers.shed_grown();
@@ -2221,17 +1978,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             return JoinOutcome::Refused(JoinRefuse::PeerTableFull);
         };
         peer.admit(src, zid, baseline, qos_next_sns, now_ms);
-        #[cfg(all(
-            feature = "alloc",
-            feature = "codec-declare",
-            feature = "codec-frame",
-            feature = "codec-join",
-            feature = "codec-close",
-            feature = "storage-profile"
-        ))]
-        if let Some(tags) = &mut self.member_tags {
-            *peer.member.get_mut() = Some(tags.admit());
-        }
         self.by_src.admitted(src, idx);
         self.members = self.members.saturating_add(1);
         self.lapse_rearmed = true;
@@ -2312,24 +2058,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             namespace,
             #[cfg(feature = "multicast-ingress-gate")]
             ingress_gate,
-            #[cfg(all(
-                feature = "alloc",
-                feature = "codec-declare",
-                feature = "codec-frame",
-                feature = "codec-join",
-                feature = "codec-close",
-                feature = "storage-profile"
-            ))]
-            member_tags,
-            #[cfg(all(
-                feature = "alloc",
-                feature = "codec-declare",
-                feature = "codec-frame",
-                feature = "codec-join",
-                feature = "codec-close",
-                feature = "storage-profile"
-            ))]
-            departed,
             lapse_rearmed,
             #[cfg(feature = "transport-keepalive")]
             least_lease_ms,
@@ -2362,23 +2090,6 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         #[cfg(feature = "multicast-ingress-gate")]
         {
             *ingress_gate = None;
-        }
-        #[cfg(all(
-            feature = "alloc",
-            feature = "codec-declare",
-            feature = "codec-frame",
-            feature = "codec-join",
-            feature = "codec-close",
-            feature = "storage-profile"
-        ))]
-        {
-            *member_tags = config
-                .scope_members
-                .then(crate::multicast_member_scope::MemberTags::new);
-            for row in departed.iter_mut() {
-                *row = None;
-            }
-            departed.shed_grown();
         }
         *lapse_rearmed = false;
         #[cfg(feature = "transport-keepalive")]
@@ -2657,27 +2368,19 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         }
     }
 
-    /// Let the member in row `idx` go for `reason`: what it declared is held for its retraction,
-    /// its address leaves the index, its machine is left Free and it is counted out. One body for
+    /// Let the member in row `idx` go for `reason`: its address leaves the index, its machine is
+    /// left Free and it is counted out. One body for
     /// a Close, a JOIN whose terms changed and a lease that ran out, out of line as a departure
     /// is never a sample's path. The caller has aborted the row's chains, and tells the departure
     /// this answers: `None` for a row no member holds, or whose machine owes none.
     #[inline(never)]
     fn depart(&mut self, idx: usize, reason: MulticastPeerLostReason) -> Option<MulticastPeerLost> {
-        #[cfg(all(
-            feature = "alloc",
-            feature = "codec-declare",
-            feature = "codec-frame",
-            feature = "codec-join",
-            feature = "codec-close",
-            feature = "storage-profile"
-        ))]
-        self.retire_member(idx);
+        let sender = self.sender_at(idx);
         let peer = self.peers.get_mut(idx)?;
         if let Some(src) = peer.src {
             self.by_src.left(&src);
         }
-        let lost = peer.evict(reason);
+        let lost = peer.evict(reason, sender);
         self.members = self.members.saturating_sub(1);
         lost
     }
@@ -2952,7 +2655,7 @@ where
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    let mut scope = dispatcher.get().member_scope(src);
+    let sender = dispatcher.get().member_sender(src);
     // A completed chain that does not decode ends its walk where it fails, and nothing more is
     // owed to the sender of a datagram on a group: the error is not reported. A member's chain is
     // read whole, so no record buffer is kept for it across fragments.
@@ -2977,7 +2680,7 @@ where
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    let face = face.with_member(scope.as_deref_mut());
+    let face = face.with_member(sender);
     // The member's declarations and namespace, and its aliases, ask of each record of the chain as
     // of a `Frame`'s.
     #[cfg(feature = "multicast-declarations")]
@@ -6582,8 +6285,11 @@ mod tests {
         );
     }
 
-    /// A config that scopes members builds a dispatcher that keeps their declarations apart from
-    /// the start, as one told so after it was built does; the plain config keeps none apart.
+    /// The records of each member of a group that keeps them apart come under a tag of the
+    /// member's own, and its departure names the tag, by which the observer finds what it
+    /// declared; the member that stays keeps its own. A group that keeps none apart tags none.
+    /// Turned red by one tag for two members, or a departure that names another's (`depart`'s
+    /// `sender_at(idx)`).
     #[cfg(all(
         feature = "alloc",
         feature = "codec-declare",
@@ -6593,21 +6299,32 @@ mod tests {
         feature = "storage-profile"
     ))]
     #[test]
-    fn a_config_that_scopes_members_builds_a_dispatcher_that_keeps_them_apart() {
-        let plain = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        assert!(plain.member_tags.is_none());
-        let scoped = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000).scoping_members());
-        assert!(scoped.member_tags.is_some());
-        let mut told = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        told.scope_member_declarations();
-        assert!(told.member_tags.is_some());
-        assert!(
-            MulticastConfig::new(5_000)
-                .with_max_sessions(Some(3))
-                .scoping_members()
-                .scope_members,
+    fn a_members_departure_names_the_tag_its_records_came_under() {
+        let config = MulticastConfig::new(5_000)
+            .with_max_sessions(Some(2))
+            .scoping_members();
+        assert_eq!(
+            config.max_sessions,
+            Some(2),
             "the builders keep each other's fields"
         );
+        let mut d = running_with::<2>(config);
+        d.ingest_join(ZID_A, SRC_A, sn0(), 0);
+        d.ingest_join(ZID_B, SRC_B, sn0(), 0);
+        let (first, second) = (d.member_sender(SRC_A), d.member_sender(SRC_B));
+        assert!(first.is_some_and(|tag| tag != 0), "0 is no member's tag");
+        assert_ne!(first, second, "a tag each");
+        let mut lost = None;
+        assert!(d.close_by_src_with(SRC_A, |gone| lost = Some(gone.sender)));
+        assert_eq!(lost, first, "the departure names the tag");
+        assert_eq!(d.member_sender(SRC_A), None, "no member, no tag");
+        assert_eq!(d.member_sender(SRC_B), second, "the one that stays");
+
+        let mut plain = running_with::<2>(MulticastConfig::new(5_000));
+        plain.ingest_join(ZID_A, SRC_A, sn0(), 0);
+        assert_eq!(plain.member_sender(SRC_A), None);
+        assert!(plain.close_by_src_with(SRC_A, |gone| lost = Some(gone.sender)));
+        assert_eq!(lost, Some(0), "its members are not kept apart");
     }
 
     /// A group's config is its parameters' lease and member cap, with its members kept apart as
@@ -6642,141 +6359,5 @@ mod tests {
             assert_eq!(config.max_sessions, Some(9));
             assert_eq!(config.scope_members, scope);
         }
-    }
-
-    /// The undeclarations of what a member that left held are lent to the host, each a Declare
-    /// under the member's tag, and taken once: a second call hands nothing. Turned red by a
-    /// retraction handed under no tag, one handed owned, or a departed member kept after its
-    /// retractions were lent.
-    #[cfg(all(
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    #[test]
-    fn a_departed_members_retractions_are_lent_under_its_tag_once() {
-        use crate::driver_loop::{IterationEvent, RecordKind};
-        fn lend(d: &mut MulticastDispatcher<4>) -> std::vec::Vec<(RecordKind, u64)> {
-            let mut lent = std::vec::Vec::new();
-            d.lend_member_retractions(&mut |event: IterationEvent<'_, '_>| match event {
-                IterationEvent::InPlace(record) => lent.push((record.kind(), record.sender())),
-                IterationEvent::Poll(_) => panic!("a retraction is handed lent, not as a batch"),
-                _ => {}
-            });
-            lent
-        }
-        let mut d = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
-        let mut member = crate::multicast_member_scope::MemberTags::new().admit();
-        let wire = crate::declare_build::build_declare_subscriber(
-            crate::policy::DeclareQosExt::Stamped,
-            2,
-            0,
-            Some("demo/mc/a"),
-        )
-        .expect("the subscriber builds")
-        .try_as_borrowed()
-        .expect("a view")
-        .encode_to_vec();
-        let declare = wz_codecs::declare::DeclareView::decode(
-            &mut sce_forge_runtime::codec::SceCursor::new(&wire),
-        )
-        .expect("it decodes");
-        assert!(
-            member
-                .scope_lent(&declare)
-                .expect("within the member's bound")
-                .is_some(),
-            "the subscriber is scoped under the member"
-        );
-        let tag = member.tag();
-        assert!(d.hold_departed(member).is_none(), "a free row holds it");
-        assert_eq!(
-            lend(&mut d),
-            [(RecordKind::Declare, tag)],
-            "its subscriber's undeclaration, under its tag"
-        );
-        assert!(lend(&mut d).is_empty(), "taken once");
-    }
-
-    /// A table that does not grow holds a departed member in each of its rows and hands one past
-    /// them back; they are taken lowest row first, and a row taken is free again. Turned red by a
-    /// departure that takes a row already held, or one held past the rows.
-    #[cfg(all(
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    #[test]
-    fn a_fixed_table_holds_a_departure_per_row_and_refuses_one_past_them() {
-        let mut d = MulticastDispatcher::<2>::new(MulticastConfig::new(5_000).scoping_members());
-        let mut tags = crate::multicast_member_scope::MemberTags::new();
-        assert!(d.hold_departed(tags.admit()).is_none());
-        assert!(d.hold_departed(tags.admit()).is_none());
-        let past = d.hold_departed(tags.admit()).expect("both rows are held");
-        assert_eq!(past.tag(), 3, "the refused member is handed back whole");
-        assert_eq!(d.take_departed().map(|member| member.tag()), Some(1));
-        assert!(
-            d.hold_departed(past).is_none(),
-            "the row taken is free again"
-        );
-        assert_eq!(d.take_departed().map(|member| member.tag()), Some(3));
-        assert_eq!(d.take_departed().map(|member| member.tag()), Some(2));
-        assert!(d.take_departed().is_none(), "each is taken once");
-    }
-
-    /// A table that grows adds a departed row past its fixed ones rather than refuse one, and a
-    /// renewal lets them all go. Turned red by a growing table that refuses a departure.
-    #[cfg(all(
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    #[test]
-    fn a_growing_table_adds_a_departed_row_past_its_fixed_ones() {
-        let mut d = running_growing::<1>(MulticastConfig::new(5_000).scoping_members());
-        let mut tags = crate::multicast_member_scope::MemberTags::new();
-        for _ in 0..3 {
-            assert!(d.hold_departed(tags.admit()).is_none(), "a row is added");
-        }
-        assert_eq!(d.take_departed().map(|member| member.tag()), Some(1));
-        d.renew(MulticastConfig::new(5_000).scoping_members());
-        assert!(
-            d.take_departed().is_none(),
-            "a renewed table lets the rest go"
-        );
-    }
-
-    /// A member that left keeps its place among the members until its undeclarations are handed,
-    /// so the departed rows, as many as the members', always have one for the next departure.
-    /// Turned red by a table whose room counts only the members that stand.
-    #[cfg(all(
-        feature = "alloc",
-        feature = "codec-declare",
-        feature = "codec-frame",
-        feature = "codec-join",
-        feature = "codec-close",
-        feature = "storage-profile"
-    ))]
-    #[test]
-    fn a_departed_member_keeps_its_place_until_its_undeclarations_are_handed() {
-        let mut d = running_with::<1>(MulticastConfig::new(5_000).scoping_members());
-        let member = crate::multicast_member_scope::MemberTags::new().admit();
-        assert!(d.hold_departed(member).is_none());
-        assert_eq!(
-            d.ingest_join(ZID_A, SRC_A, sn0(), 0),
-            JoinOutcome::Refused(JoinRefuse::PeerTableFull),
-            "the one place is the departed member's"
-        );
-        assert!(d.take_departed().is_some());
-        assert_eq!(d.ingest_join(ZID_A, SRC_A, sn0(), 1), JoinOutcome::Admitted);
     }
 }
