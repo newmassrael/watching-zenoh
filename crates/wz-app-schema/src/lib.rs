@@ -14,6 +14,7 @@
 //! | `e2e_profile` | the profile of an end-to-end protection header: its data model and its reader | `alloc` |
 //! | `layout_table` | where the numbers of one kind of message stand in its bytes, as plain data | always |
 //! | `message_layout` | the reader of such a layout | `alloc` |
+//! | `transfer_protocol` | how an application moves a message larger than a sample: its data model and its reader | `alloc` |
 //! | `segment_profile` | the profile of the header in front of each piece of a split message: its data model and its reader | `alloc` |
 //! | `judge_config` | what a receiver's judge of a stream of frames is configured with | always |
 //! | `json_doc` | a JSON document read under a bound on its nesting, the pointer a reader walks it with, and the refusal at that pointer | `alloc` |
@@ -59,3 +60,5 @@ pub mod proto_schema;
 pub mod proto_types;
 #[cfg(feature = "alloc")]
 pub mod segment_profile;
+#[cfg(feature = "alloc")]
+pub mod transfer_protocol;

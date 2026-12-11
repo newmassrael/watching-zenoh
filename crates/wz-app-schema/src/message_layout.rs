@@ -12,7 +12,7 @@
 //!
 //! {"protobuf": [                               // numbered fields, whatever else the message has
 //!    {"name": "kind", "number": 1},
-//!    {"name": "id",   "number": 4, "wire": "fixed64"} ]}
+//!    {"name": "id",   "number": 9, "wire": "fixed64"} ]}
 //! ```
 //!
 //! * a `record` field is a segment profile's field (`bytes` 1 to 8, `order` `"big"`, the
