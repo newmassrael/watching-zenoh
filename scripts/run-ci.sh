@@ -18736,13 +18736,14 @@ layer_c2_cargo_clippy() {
             return 1
         }
         mapfile -t zephyr_values <<<"$standins"
-        # Each whole, so the lane's key holds these and not every file of deploy/, the records a
-        # landing writes there among them.
-        for image in deploy/zephyr-app/rust deploy/zephyr-admin-loopback/rust deploy/zephyr-tls-loopback/rust; do
+        # The manifest's word spells more than its first directory, which would otherwise be read as
+        # the one it names: the lane's key would hold all of deploy/, the records a landing writes
+        # there among it.
+        for image in app admin-loopback tls-loopback; do
             if ! env "${zephyr_values[@]}" cargo clippy --locked --quiet \
-                --manifest-path "$image/Cargo.toml" --target thumbv7m-none-eabi \
+                --manifest-path "deploy/zephyr-$image/rust/Cargo.toml" --target thumbv7m-none-eabi \
                 -- -D warnings; then
-                refused_images+=("$image")
+                refused_images+=("zephyr-$image")
             fi
         done
         if [[ ${#refused_images[@]} -gt 0 ]]; then
