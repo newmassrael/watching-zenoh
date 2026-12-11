@@ -133,6 +133,7 @@ capabilities! {
     128 "query-request-id"
     129 "config-plan"
     130 "handshake-sieve"
+    131 "memory-provider"
 }
 
 retired_capabilities! {

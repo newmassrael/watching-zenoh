@@ -957,6 +957,18 @@ zenoh-pico refuses a handshake message longer than its batch. No door and no lay
 release profiles turn it on.
 '''
 
+[[revision]]
+revision = 59
+major = 1
+records = ["memory-provider"]
+summary = '''
+A program's own memory for an area of the library (the memory-provider capability):
+zext_memory_provide takes a region or a pair of functions (zext_memory_t) that the area's memory
+comes from in place of the library's, for the process pools (ZEXT_MEMORY_OBJECT_POOLS) and the TLS
+library's arena (ZEXT_MEMORY_TLS) and the block of each open session (ZEXT_MEMORY_SESSION). Off, as in the zenoh-pico preset, the door is not in the
+library.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -2080,3 +2092,8 @@ since = 56
 id = 130
 name = "handshake-sieve"
 since = 58
+
+[[capability]]
+id = 131
+name = "memory-provider"
+since = 59
