@@ -265,8 +265,8 @@ pub const LANE_COMMANDS: &[(&str, &[&str])] = &[
     ("E", &["clang"]),
     ("C1ob", &["ar", "as", "bwrap", "c++", "cc", "ld"]),
     ("Vcov", &["rustup"]),
-    ("Vtsan", &["cc", "cmake", "rustup"]),
-    ("Vasan", &["cc", "cmake", "rustup"]),
+    ("Vtsan", &["bwrap", "c++", "cc", "cmake", "rustup"]),
+    ("Vasan", &["bwrap", "c++", "cc", "cmake", "rustup"]),
     ("Vmiri", &["rustup"]),
     ("C1bnl", &["c++", "cmake", "curl"]),
 ];
@@ -293,7 +293,7 @@ pub const LANE_PACKAGES: &[(&str, &[&str])] = &[
 /// not say: a lane whose function runs the Kconfig provisioner asks its tool by
 /// `KCONFIG_PROVISIONER`, and these lanes run it by another way (`scripts/verify.sh`).
 pub const LANE_TOOLS: &[(&str, &[&str])] = &[
-    ("C0det", &["jre", "tlc"]),
+    ("C0det", &["jdk", "tlc"]),
     ("Vcov", &[KCONFIG_TOOL]),
     ("Vtsan", &[KCONFIG_TOOL]),
     ("Vasan", &[KCONFIG_TOOL]),
