@@ -146,6 +146,10 @@ const CODECS: &[&str] = &[
     "linkstate_list",
 ];
 
+/// A part of the regeneration, run on the repository root; `regen` runs each and says how long it
+/// took, which is what tells where a regeneration's time goes.
+type Leg = fn(&Path);
+
 fn repo_root() -> PathBuf {
     // CARGO_MANIFEST_DIR = <repo>/xtask; the repo root is its parent.
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -824,7 +828,7 @@ fn main() {
         "statecharts" => regen_statecharts_and_pools(&root),
         "switchboards" => regen_switchboards(&root),
         "regen" => {
-            let legs: [(&str, fn(&Path)); 3] = [
+            let legs: [(&str, Leg); 3] = [
                 ("codecs", regen_codecs),
                 ("statecharts", regen_statecharts_and_pools),
                 ("switchboards", regen_switchboards),
