@@ -10602,6 +10602,32 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5323": {
+      "decision_summary": "The release library keeps its sanitizer, Windows ASan and DLL fuzzing lanes on the current structure.",
+      "changes_bullets": [
+        "feat(ci): Let a run-end listener read every run not yet read.",
+        "fix(ci): Queue run-end listeners one deep, and fetch what they read.",
+        "feat(pico-upstream): Build the host library under a sanitizer.",
+        "feat(verify): Run the release library's own code under sanitizers.",
+        "build(nightly): Give the sanitizer jobs a namespace sandbox.",
+        "docs(release-proof): Cite the sanitizer runs of the release build.",
+        "feat(pico-upstream): Build the DLL under AddressSanitizer on Windows.",
+        "docs(release-proof): Say how a Windows host runs the DLL under ASan.",
+        "test(pico-upstream): Hold the ASan run to a global-overflow control.",
+        "docs(release-proof): Name the global-overflow control of the ASan run.",
+        "docs(logic-census): Exclude the ASan control probe as a test crate.",
+        "fix(msvc-runtime): Link the toolset's C runtime under a sanitizer."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
