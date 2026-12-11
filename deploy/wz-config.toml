@@ -42,10 +42,7 @@
 # capability is exported (core is the model under both ABIs and always has it). `default` is
 # whether a build that names nothing has it: on unless declared `default = "off"`, and
 # `default_off_abis` names the ABIs whose build that names nothing leaves an otherwise default-on
-# capability off. `coop_only_abis` names the ABIs of two engines (the zenoh-c ABI's) that carry the
-# capability on their cooperative engine alone: their feature of it hands the tokio engine nothing,
-# and their crate refuses a build of it on that engine by name (docs/design/tokio-engine-exit.md A8:
-# no door is ported onto the engine that is leaving). A build of the pico ABI that names nothing
+# capability off. A build of the pico ABI that names nothing
 # is zenoh-pico's own default build, and one of the zenoh-c ABI zenoh-c's: a capability is on
 # there exactly where `upstream_on` names that
 # original, so no extension of wz's is on until a build or a document turns it on (owner,
@@ -233,10 +230,9 @@ core = ["rx-busy-poll", "open-plan"]
 # pico ABI has no other engine.
 pico = ["os-host"]
 
-# `engine-tokio`: the engine a zenoh-c build runs its sessions on (docs/design/tokio-engine-exit.md,
-# T3). Not a capability, as pico's `os-host` is not: every capability of this ABI turns it on until
-# its doors run on the cooperative engine too, and a build that selects none names it here.
-c = ["engine-tokio"]
+# `os-host`: the engine a zenoh-c build runs its sessions on, the cooperative one on the host's
+# `std`. Not a capability, as pico's is not, and this ABI has no other engine.
+c = ["os-host"]
 
 # The operating-system facilities every HOST build asks for whatever its capabilities
 # (docs/target-build-contract.md T9): the runtime keeps threads, dials TCP, and draws entropy for
@@ -1608,14 +1604,12 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
-coop_only_abis = ["c"]
 implies = ["multi-thread"]
 help = "One step of a session the program runs on its own cycle, and what it left (zext_session_step and wz_capi_c_session_step and their reports, wz-own doors)."
 
 # How the session a config opens is driven (zext_config_set_drive, wz_capi_c_config_drive): by the
 # library's read task, or by the application on the one thread that opened it. Off in a build that
-# names nothing, as in the zenoh-pico, zenoh-c and zenoh presets, which have no such door. The
-# zenoh-c ABI carries it, and the step, on the cooperative engine alone.
+# names nothing, as in the zenoh-pico, zenoh-c and zenoh presets, which have no such door.
 [[capability]]
 id = "config-drive"
 kconfig = "WZ_CAP_CONFIG_DRIVE"
@@ -1623,7 +1617,6 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
-coop_only_abis = ["c"]
 implies = ["multi-thread"]
 help = "A session driven by the application on the thread that opened it, chosen per config (zext_config_set_drive and wz_capi_c_config_drive, wz-own doors)."
 
@@ -2260,12 +2253,11 @@ kconfig = "WZ_CAP_APP_TRANSPORT"
 # system: the program's stack carries the links. The pico ABI's doors are zext_* and part of its
 # unstable surface, the zenoh-c ABI's are wz_capi_c_*, the one port of the program's calls both
 # make (`wz-capi-coop`'s `program_port`); the model threads the transport to each dial and listen
-# of a session. The cooperative engine alone carries it: the zenoh-c ABI's tokio build refuses it.
+# of a session.
 default = "off"
 os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
-coop_only_abis = ["c"]
 implies = ["unstable-api"]
 help = "A transport the program supplies in place of the system's sockets: the session calls the program's open, send and close, and the program hands in what its stack received and what happened to each link (zext_transport_*, zext_config_set_transport, wz_capi_c_transport_* and wz_capi_c_config_transport, wz-own doors)."
 
@@ -3131,12 +3123,10 @@ default = "off"
 # (`io/zenoh-transport/src/common/defragmentation.rs` @ `pub(crate) struct DefragBuffer {`), which
 # is the cooperative engine's own stage, and zenoh-c's session is zenoh's. A behaviour of the
 # cooperative engine (wz-capi-coop's feature of the same name), chosen at a session's open, which a
-# session turns on with its policy of the same name. The zenoh-c ABI carries it on that engine
-# alone: the tokio engine's runtime keeps its Router whatever is named.
+# session turns on with its policy of the same name.
 os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
-coop_only_abis = ["c"]
 implies = []
 help = "A link's fragmented messages rejoin in its face's reassembly Router: the session's pool of chain buffers shared by its faces, a quota of chains a face, a deadline a chain, and a reliable first fragment that finds no buffer free left unread on its link until one is given back, for a session whose policy of the same name is on (wz-own). Off, or with the policy off, as zenoh-pico, a link rejoins its messages in one buffer for each reliability, claimed of the session's chain buffers at a message's first fragment, with no quota and no deadline, and a first fragment that finds none free closes the session."
 
