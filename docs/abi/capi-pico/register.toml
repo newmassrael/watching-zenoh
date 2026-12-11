@@ -1028,6 +1028,19 @@ zext_transfer_endpoint_node_gone ends every transfer with a node no link reaches
 (ZEXT_TRANSFER_HAS_KEY). A program built before it hands a shorter struct, and key is not written.
 '''
 
+[[revision]]
+revision = 64
+major = 1
+records = ["transfer-endpoint-binding"]
+summary = '''
+A transfer endpoint can be bound to a session, which then carries its samples and keeps its time:
+zext_transfer_endpoint_bind subscribes to each channel's key, receives each sample from the node at
+the far end of its link and ends every transfer with a node whose transport closed;
+zext_transfer_endpoint_drive puts what the endpoint owes, to one node through zext_put's
+destination where the protocol says so (zext_transfer_binding_options_t names the clock). On a
+bound endpoint the doors that hand it samples, puts or a time are refused with Z_EINVAL.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
