@@ -10010,6 +10010,26 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5290": {
+      "decision_summary": "A session may declare a key expression only at its first use, the on-use value of the key-wire-form policy.",
+      "changes_bullets": [
+        "refactor(session): Split the key-wire forms from the shared key ids.",
+        "feat(session): Add keyexpr-declare-on-use, keys declared at first use.",
+        "test(capi-coop): Open a node under the on-use key-wire form.",
+        "fix(scripts): Hold the key-wire form capabilities to main's gates.",
+        "build(codegen): Declare the key-wire form features to the machines.",
+        "test(integration): Give the on-use key-wire interop its layer row."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

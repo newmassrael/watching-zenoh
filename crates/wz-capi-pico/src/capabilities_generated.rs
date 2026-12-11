@@ -134,6 +134,8 @@ capabilities! {
     129 "config-plan"
     130 "handshake-sieve"
     131 "memory-provider"
+    132 "key-wire-forms"
+    133 "keyexpr-declare-on-use"
 }
 
 retired_capabilities! {
