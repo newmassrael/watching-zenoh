@@ -10,48 +10,9 @@
 
 pub use wz_app_schema::transfer_protocol::*;
 
-use crate::message_layout::{self, Unread, Values};
+pub use crate::transfer_message::{Message, NoMessage};
 
-/// Why a payload is no message of a channel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NoMessage {
-    /// The channel's layout does not read it.
-    Unread(Unread),
-    /// It is none of the channel's classes.
-    NoClass,
-    /// It says another length of chunk than follows its header.
-    LengthMismatch,
-}
-
-impl NoMessage {
-    /// The word a machine reads for this reason.
-    pub const fn word(self) -> &'static str {
-        match self {
-            Self::Unread(why) => why.word(),
-            Self::NoClass => "no_class",
-            Self::LengthMismatch => "length_mismatch",
-        }
-    }
-}
-
-/// One payload read as a message of a transfer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Message<'t, 'p> {
-    /// What it is, and where its numbers stand.
-    pub row: &'t ClassRow,
-    /// Its numbers.
-    pub values: Values,
-    /// The chunk of a piece; empty for another class.
-    pub chunk: &'p [u8],
-}
-
-impl Message<'_, '_> {
-    /// The number that plays `role`, when the protocol gives its class one.
-    #[inline]
-    pub fn role(&self, role: Role) -> Option<u64> {
-        Some(self.values.get(self.row.cell(role)?))
-    }
-}
+use crate::transfer_message::{self, read_by};
 
 /// Read `payload` as a message of `channel`, one of `protocol`'s.
 pub fn read<'t, 'p>(
@@ -59,41 +20,21 @@ pub fn read<'t, 'p>(
     channel: &'t Channel,
     payload: &'p [u8],
 ) -> Result<Message<'t, 'p>, NoMessage> {
-    let (values, chunk) = message_layout::read(protocol.layout(channel).table(), payload)
-        .map_err(NoMessage::Unread)?;
-    let is = |row: &&ClassRow| row.when().iter().all(|(cell, v)| values.get(*cell) == *v);
-    let row = channel
-        .classes()
-        .iter()
-        .find(is)
-        .ok_or(NoMessage::NoClass)?;
-    let message = Message { row, values, chunk };
-    match message.role(Role::ChunkBytes) {
-        Some(said) if said != chunk.len() as u64 => Err(NoMessage::LengthMismatch),
-        _ => Ok(message),
-    }
+    let rows = channel.classes().iter();
+    read_by(
+        protocol.layout(channel).table(),
+        rows.map(|row| (row.class(), row.when(), row.roles())),
+        payload,
+    )
 }
 
-/// Write a message of `class` with the numbers `given` into the start of `out`, and answer how many
-/// bytes that took; a piece's chunk follows them. `None` when the protocol has no such message, a
-/// number does not fit its place or the message does not fit `out`. A role the class does not have
-/// a place for is left out.
+/// Write a message of `class` with the numbers `given` into the start of `out`
+/// ([`transfer_message::write`]).
 pub fn write(
     protocol: &TransferProtocol,
     class: Class,
     given: &[(Role, u64)],
     out: &mut [u8],
 ) -> Option<usize> {
-    let (channel, row) = protocol.class(class)?;
-    let mut values = Values::default();
-    let held = row.when().iter().copied();
-    let roles = given
-        .iter()
-        .filter_map(|(role, value)| Some((row.cell(*role)?, *value)));
-    for (cell, value) in held.chain(roles) {
-        if !values.set(cell, value) {
-            return None;
-        }
-    }
-    message_layout::write(protocol.layout(channel).table(), &values, out)
+    transfer_message::write(&protocol.plan(), class, given, out)
 }

@@ -188,6 +188,9 @@ take_generation_result	162	0	0	0
 tick_elapsed	12	0	0	0
 tick_until_due	14	0	0	0
 timestamp	336	8	0	0
+transfer_peer_sm	5982	1210	0	4
+transfer_receiving_sm	5546	1008	0	4
+transfer_sending_sm	4828	881	0	4
 transport_close	934	20	0	0
 transport_ext_id_v1_valid	38	0	0	0
 transport_fragment_header	976	20	0	0

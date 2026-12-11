@@ -2610,9 +2610,8 @@ mod unit_walk;
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 pub mod transport_timers;
 
-// The receive half of a unicast session's transport, as one value: the reassembly Router, the
-// record buffer and the path counts of a receive in place (`rx-in-place`), which a driver hands
-// bytes and the time. Gated like [`drive`], whose dispatch it sequences.
+// The receive half of a unicast session's transport, as one value: the reassembly Router and the
+// record buffer of a receive in place (`rx-in-place`), which a driver hands bytes and the time. Gated like [`drive`], whose dispatch it sequences.
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 pub mod unicast_rx;
 
@@ -2773,7 +2772,8 @@ pub mod peer_connection {
     feature = "supervision",
     feature = "e2e-supervision",
     feature = "app-link",
-    feature = "replay-cache"
+    feature = "replay-cache",
+    feature = "transfer-endpoint"
 ))]
 pub mod duty_outbox;
 
@@ -2932,6 +2932,86 @@ pub mod replay_publisher;
 // round ends. Gated as the machine is. Documented in its own `//!`; see the note at `event_ring`.
 #[cfg(feature = "replay-cache")]
 pub mod replay_subscriber;
+
+/// SCE-generated statechart of one receiver of a message sent over a transfer protocol, from
+/// `sources/session/transfer_peer.scxml`, COMMITTED at `out/wz-session-core/transfer_peer_sm.rs`
+/// and `include!`-ed from there. Exposes `TransferPeerState` / `TransferPeerEvent`, the
+/// `TransferPeerActions` host trait and the `TransferPeerPolicy<A>` policy, driven by
+/// [`transfer_procedure`]. Engine-free and allocation-free; gated on `transfer-endpoint`, which
+/// brings the SCE runtime in. The lint allows are restored as outer attributes, as for the other
+/// generated machines.
+#[cfg(feature = "transfer-endpoint")]
+#[allow(non_snake_case)]
+#[allow(unused_imports)]
+#[allow(dead_code)]
+#[allow(unused_variables)]
+#[allow(unused_mut)]
+#[allow(unused_labels)]
+#[allow(unreachable_patterns)]
+#[allow(unreachable_code)]
+#[allow(clippy::all)]
+pub mod transfer_peer {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-session-core",
+        "/transfer_peer_sm.rs"
+    ));
+}
+
+/// SCE-generated statechart of a message sent over a transfer protocol, from
+/// `sources/session/transfer_sending.scxml`, COMMITTED at `out/wz-session-core/transfer_sending_sm.rs`
+/// and `include!`-ed from there. Exposes `TransferSendingState` / `TransferSendingEvent`, the
+/// `TransferSendingActions` host trait and the `TransferSendingPolicy<A>` policy, driven by
+/// [`transfer_procedure`]. Engine-free and allocation-free; gated on `transfer-endpoint`, which
+/// brings the SCE runtime in. The lint allows are restored as outer attributes, as for the other
+/// generated machines.
+#[cfg(feature = "transfer-endpoint")]
+#[allow(non_snake_case)]
+#[allow(unused_imports)]
+#[allow(dead_code)]
+#[allow(unused_variables)]
+#[allow(unused_mut)]
+#[allow(unused_labels)]
+#[allow(unreachable_patterns)]
+#[allow(unreachable_code)]
+#[allow(clippy::all)]
+pub mod transfer_sending {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-session-core",
+        "/transfer_sending_sm.rs"
+    ));
+}
+
+/// SCE-generated statechart of a place a message received over a transfer protocol is joined in, from
+/// `sources/session/transfer_receiving.scxml`, COMMITTED at `out/wz-session-core/transfer_receiving_sm.rs`
+/// and `include!`-ed from there. Exposes `TransferReceivingState` / `TransferReceivingEvent`, the
+/// `TransferReceivingActions` host trait and the `TransferReceivingPolicy<A>` policy, driven by
+/// [`transfer_procedure`]. Engine-free and allocation-free; gated on `transfer-endpoint`, which
+/// brings the SCE runtime in. The lint allows are restored as outer attributes, as for the other
+/// generated machines.
+#[cfg(feature = "transfer-endpoint")]
+#[allow(non_snake_case)]
+#[allow(unused_imports)]
+#[allow(dead_code)]
+#[allow(unused_variables)]
+#[allow(unused_mut)]
+#[allow(unused_labels)]
+#[allow(unreachable_patterns)]
+#[allow(unreachable_code)]
+#[allow(clippy::all)]
+pub mod transfer_receiving {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../out/wz-session-core",
+        "/transfer_receiving_sm.rs"
+    ));
+}
+
+// The three transfer machines as the endpoint of a transfer protocol drives them. Gated as they
+// are. Documented in its own `//!`; see the note at `event_ring`.
+#[cfg(feature = "transfer-endpoint")]
+pub mod transfer_procedure;
 
 /// SCE-generated lifecycle of one link over a transport the program supplies, from
 /// `sources/session/app_link.scxml`, COMMITTED at `out/wz-session-core/app_link_sm.rs` and

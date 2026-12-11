@@ -41,6 +41,7 @@
 //! | `segment_chain` | the joining state of those pieces: a transfer per stream, a verdict per piece, the whole message on the piece that completes it | `alloc` |
 //! | `segment_sender` | the writer of those pieces: one message cut under a segment profile | `alloc` |
 //! | `key_table` | the keys an application's messages are put on, by number (`wz-app-schema`'s) | `alloc` |
+//! | `transfer_message` | one message of such a transfer, read and written by that description as plain data, and where a piece stands | always |
 //! | `transfer_protocol` | the description of how an application moves a message larger than a sample (read by `wz-app-schema`), and its messages read and written | `alloc` |
 //! | `transfer_reassembly` | the joining of one stream's protected segments into storage the caller lends, with no allocation | always |
 //! | `transfer_sender` | one message cut into segments, each protected on one stream and handed out as its own frame, written into an area the caller holds | `alloc` |
@@ -171,6 +172,7 @@ pub mod segment_profile;
 pub mod segment_sender;
 #[cfg(feature = "alloc")]
 pub use wz_app_schema::key_table;
+pub mod transfer_message;
 #[cfg(feature = "alloc")]
 pub mod transfer_protocol;
 // The model tests of the transfer protocols: their refusals, and unlike protocols in one language.

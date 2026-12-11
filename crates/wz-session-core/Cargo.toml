@@ -768,6 +768,12 @@ rx-control = []
 # lent datagram record by record. A driver whose receive is in place selects it (`wz-runtime-coop`'s
 # `rx-in-place` forwards here); without it the receive is the copying one alone.
 rx-in-place = ["codec-frame"]
+# The receive in place counts the units it dispatched by the path each took
+# (`unicast_rx::RxPathCounts`): how much of a session's traffic is read in place, and why the rest
+# is not. An instrument of the tests that read it and of a profiling build: the count is a store on
+# the path of every datagram, so no library that ships carries it. It names no other feature, and
+# without `rx-in-place` there is nothing to count.
+rx-path-counts = []
 # The in-place receive delivers only what it can lend: a Push or a Response read where its frame lies
 # that the lent form cannot carry (a payload that is a list of shared-memory slices, a key past the
 # bounded buffer, a message that carries a timestamp stack) is refused and counted
@@ -1151,6 +1157,13 @@ e2e-supervision = ["dep:sce-rust-runtime"]
 # Every table is the caller's storage, so neither allocates; the machines are engine-free, so it
 # pulls the SCE runtime and nothing else.
 replay-cache = ["dep:sce-rust-runtime"]
+
+# transfer-endpoint (a message larger than a sample, moved by a transfer protocol) — the three
+# machines of the procedure (`sources/session/transfer_{peer,sending,receiving}.scxml`): one
+# receiver of a message being sent, the message over all of its receivers, and a place a message
+# received is joined in; and the module that drives them. Engine-free and allocation-free like the
+# other generated machines, so it pulls the SCE runtime and nothing else.
+transfer-endpoint = ["dep:sce-rust-runtime"]
 
 # app-link (a transport the program supplies) — the app-link statechart
 # (`sources/session/app_link.scxml`): the lifecycle of one link over the program's own network
@@ -2065,11 +2078,12 @@ libc = { version = "0.2", default-features = false, optional = true }
 # Round 3170 follow-up — this crate's own unit tests drive the lending form of
 # the encoders (a fixed `SliceTxBuf` slot, `dyn TxBuf`), which exists only
 # with `transport-tx-lend`, and read the action counters, which exist only
-# with `action-trace`. A dev-dependency on itself turns the features on for
+# with `action-trace`, and the receive's path counts (`rx-path-counts`). A
+# dev-dependency on itself turns the features on for
 # the test build alone; the library an image links is unchanged. The tests
 # select every value of a policy, which `policy-selection` keeps in its domain, and
 # read the process's snapshot of its runtime limits, which `process-runtime` holds.
-wz-session-core = { path = ".", default-features = false, features = ["transport-tx-lend", "action-trace", "policy-selection", "process-runtime"] }
+wz-session-core = { path = ".", default-features = false, features = ["transport-tx-lend", "action-trace", "rx-path-counts", "policy-selection", "process-runtime"] }
 # The host's lock for the process's snapshot in the test build (`process-runtime`), which links no
 # critical-section implementation.
 wz-platform = { path = "../wz-platform", features = ["std"] }

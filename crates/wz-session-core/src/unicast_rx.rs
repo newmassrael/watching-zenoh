@@ -3,8 +3,9 @@
 
 //! The receive half of a unicast session's transport, as one value the session core owns: the
 //! reassembly Router its fragments are staged in, and, for a receive in place (`rx-in-place`),
-//! the one-record buffer each record is decoded into, where the dispatch of a datagram its link
-//! keeps stopped, and the count of the paths its units took.
+//! the one-record buffer each record is decoded into and where the dispatch of a datagram its link
+//! keeps stopped. The count of the paths its units took (`rx-path-counts`) is an instrument of the
+//! tests and of a profiling build: it is a store on the path of every datagram.
 //!
 //! A driver holds a [`UnicastRx`] beside the session's engine and hands it the bytes its link
 //! lends and the time; it keeps no state of the receive between two datagrams. Every step of the
@@ -23,10 +24,12 @@ use wz_runtime_core::TimeSource;
 
 #[cfg(feature = "reassembly")]
 use crate::chain_staging::ChainStaging;
+#[cfg(all(feature = "rx-in-place", feature = "rx-path-counts"))]
+use crate::drive::Refused;
 #[cfg(feature = "rx-in-place")]
 use crate::drive::SessionEngine;
 #[cfg(feature = "rx-in-place")]
-use crate::drive::{DatagramPath, DatagramReader, Refused};
+use crate::drive::{DatagramPath, DatagramReader};
 use crate::driver_loop::EventSink;
 #[cfg(feature = "reassembly")]
 use crate::driver_loop::IterationEvent;
@@ -323,7 +326,7 @@ where
 /// lost: it is read where the link holds it as one transport message, refused whole as the
 /// session's `framing.error`, or, a compressed batch, inflated first, and this is where a profile
 /// sees how often that happens.
-#[cfg(feature = "rx-in-place")]
+#[cfg(all(feature = "rx-in-place", feature = "rx-path-counts"))]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct RxPathCounts {
     /// Units that began with an admissible `Frame`, read in place.
@@ -361,7 +364,7 @@ pub struct RxPathCounts {
     pub fragment_closed: u32,
 }
 
-#[cfg(feature = "rx-in-place")]
+#[cfg(all(feature = "rx-in-place", feature = "rx-path-counts"))]
 impl RxPathCounts {
     /// Count one unit that took `path`.
     pub fn count(&mut self, path: DatagramPath) {
@@ -409,7 +412,7 @@ pub struct UnicastRx<Router> {
     /// keeps stopped.
     #[cfg(feature = "rx-in-place")]
     reader: DatagramReader,
-    #[cfg(feature = "rx-in-place")]
+    #[cfg(all(feature = "rx-in-place", feature = "rx-path-counts"))]
     paths: RxPathCounts,
 }
 
@@ -420,7 +423,7 @@ impl<Router> UnicastRx<Router> {
             router,
             #[cfg(feature = "rx-in-place")]
             reader: DatagramReader::new(),
-            #[cfg(feature = "rx-in-place")]
+            #[cfg(all(feature = "rx-in-place", feature = "rx-path-counts"))]
             paths: RxPathCounts::default(),
         }
     }
@@ -453,7 +456,7 @@ impl<Router> UnicastRx<Router> {
         unsafe {
             #[cfg(feature = "rx-in-place")]
             core::ptr::addr_of_mut!((*at).reader).write(DatagramReader::new());
-            #[cfg(feature = "rx-in-place")]
+            #[cfg(all(feature = "rx-in-place", feature = "rx-path-counts"))]
             core::ptr::addr_of_mut!((*at).paths).write(RxPathCounts::default());
             Some(place.assume_init_mut())
         }
@@ -465,7 +468,7 @@ impl<Router> UnicastRx<Router> {
     }
 
     /// The units this receive dispatched in place so far, by the path they took.
-    #[cfg(feature = "rx-in-place")]
+    #[cfg(all(feature = "rx-in-place", feature = "rx-path-counts"))]
     pub fn path_counts(&self) -> RxPathCounts {
         self.paths
     }
@@ -503,7 +506,8 @@ impl<Router: RxReassembly> UnicastRx<Router> {
 
     /// One datagram dispatched where the link holds it, record by record, its fragments staged
     /// into this receive's Router (`crate::drive::dispatch_datagram` and its reassembling form),
-    /// and the path it took counted. `on_event` runs inside the link's lend.
+    /// and the path it took counted where the build counts it (`rx-path-counts`). `on_event`
+    /// runs inside the link's lend.
     #[cfg(feature = "rx-in-place")]
     #[inline(never)]
     pub fn dispatch_datagram<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
@@ -522,6 +526,7 @@ impl<Router: RxReassembly> UnicastRx<Router> {
             now_ms,
             on_event,
         );
+        #[cfg(feature = "rx-path-counts")]
         self.paths.count(path);
         path
     }
@@ -648,7 +653,7 @@ mod tests {
         let mut place = MaybeUninit::<UnicastRx<u32>>::uninit();
         let rx = UnicastRx::init_in(&mut place, |slot| slot.write(7)).expect("written in place");
         assert_eq!(*rx.router(), 7);
-        #[cfg(feature = "rx-in-place")]
+        #[cfg(all(feature = "rx-in-place", feature = "rx-path-counts"))]
         assert_eq!(rx.path_counts(), RxPathCounts::default());
     }
 
@@ -795,7 +800,7 @@ mod tests {
 
     /// Each path a unit takes is counted under its own name, and the total not read in place is the
     /// sum of those paths alone.
-    #[cfg(feature = "rx-in-place")]
+    #[cfg(all(feature = "rx-in-place", feature = "rx-path-counts"))]
     #[test]
     fn each_path_is_counted_under_its_own_name() {
         let mut counts = RxPathCounts::default();

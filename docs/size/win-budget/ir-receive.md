@@ -195,9 +195,8 @@ The structure:
   units, and `DatagramResume`, `holds_datagram`, `takes_another` and `set_datagram_resume` go with
   the round (architecture step 8.11.5). The units loop is generic over the sink, not `?Sized` behind
   `dyn EventSink`.
-- **The path counter is a diagnostic.** `RxPathCounts` is kept behind the feature that already
-  gates the in-place path (`rx-in-place`) in test and diagnostic builds and is not in the shipped
-  preset.
+- **The path counter is a diagnostic.** `RxPathCounts` is behind a feature of its own
+  (`rx-path-counts`), which test and profiling builds name and no shipped preset does.
 - **One carrier shape.** `RecordCarrier` is one struct in every build (the `alloc` and non-`alloc`
   destructurings of `walk_records_in_place`, `wz-session-core/src/drive.rs:2919`, become one).
 

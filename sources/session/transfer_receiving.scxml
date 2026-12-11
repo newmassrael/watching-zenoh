@@ -1,0 +1,154 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  Transfer receiving - one place a message received over a transfer protocol is joined in.
+
+  A node that receives such messages lends a number of places, each room for one message. This
+  machine is the life of one place: free, taken by a transfer, whole and lent to the program, and
+  kept a while after so that a question about the transfer is answered as it was before.
+
+  The states:
+    Free      - no transfer holds the place.
+    Receiving - a transfer holds it and its pieces are joined. Present until the message is whole,
+                or the transfer fails.
+    Held      - the message is whole and the program's, until it gives it back.
+    Lingering - the message was given back. The place still names the transfer, so a late question
+                of its sender gets the same answer and a late piece starts nothing, until the
+                time of that is over or another transfer needs the place.
+    Failed    - the transfer ended before the message was whole, and the program is to be told.
+
+  Division of labour with the host:
+    - Which place a message of a sender is for, whether a transfer offered is taken (the room it
+      needs, what the program says of it), where a piece goes and whether it is wrong, and the
+      clocks are the host's. A transfer that is not taken is answered with no place.
+    - What an answer says is the host's, by the state the place is in when it performs the duty:
+      an end is confirmed in Held and Lingering and refused in Failed.
+    - An end asked of no place is refused, and a piece for none is dropped.
+
+  Engine-free: every effect is a no-arg `<sce:action>` host-trait call, so the generated
+  `TransferReceivingPolicy<A>` carries no `IScriptEngine` and compiles `no_std`.
+
+  Host duties (the generated `TransferReceivingActions` trait):
+    send_accept       - say the transfer is taken.
+    count_lease       - Receiving.onentry: count the time the transfer may be silent.
+    hand_over         - Held.onentry: the message is whole, tell the program.
+    answer_end        - answer that the message is there, or that it is not.
+    answer_abort      - answer that the transfer is given up.
+    send_abort        - the transfer is given up on this side: tell the sender.
+    count_linger      - Lingering.onentry: count the time the place still names the transfer.
+    tell_failure      - Failed.onentry: tell the program.
+
+  Events raised by the host:
+    offer.taken        - a transfer is given the place.
+    offer.repeated     - the sender of its transfer offers it again.
+    piece.taken        - a piece of it was joined.
+    message.whole      - the piece joined was the last one missing.
+    piece.wrong        - a piece says the message cannot become whole.
+    end.asked          - the sender asks whether the message is there.
+    sender.aborted     - the sender gives the transfer up.
+    lease.over         - the transfer has been silent for longer than it may.
+    receiver.cancelled - the program gives the transfer up.
+    message.returned   - the program gave the message back.
+    linger.over        - the time the place names the transfer is over, or the place is needed.
+    failure.told       - the program was told.
+-->
+<!--
+  Queue depth: the host raises one event at a time and no transition raises or sends another, so
+  each queue holds one event at most (`sce:capacity`, as peer_connection.scxml says why).
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+       xsi:schemaLocation="http://sce.dev/ext sce-forge.xsd"
+       sce:kind="statechart"
+       sce:capacity="2"
+       name="transfer_receiving"
+       version="1.0"
+       initial="Free">
+
+  <state id="Free">
+    <transition event="offer.taken" target="Receiving">
+      <sce:action name="send_accept" effect="duty"/>
+    </transition>
+  </state>
+
+  <state id="Receiving">
+    <onentry>
+      <sce:action name="count_lease" effect="duty"/>
+    </onentry>
+    <!-- Targetless: an offer again is answered again, and moves no clock. -->
+    <transition event="offer.repeated">
+      <sce:action name="send_accept" effect="duty"/>
+    </transition>
+    <!-- An external self-transition: entering Receiving again counts the silence again. -->
+    <transition event="piece.taken" target="Receiving"/>
+    <transition event="message.whole" target="Held"/>
+    <transition event="piece.wrong" target="Failed">
+      <sce:action name="send_abort" effect="duty"/>
+    </transition>
+    <!-- The sender says it has sent every piece, and one is missing. -->
+    <transition event="end.asked" target="Failed">
+      <sce:action name="answer_end" effect="duty"/>
+    </transition>
+    <transition event="sender.aborted" target="Failed">
+      <sce:action name="answer_abort" effect="duty"/>
+    </transition>
+    <transition event="lease.over" target="Failed">
+      <sce:action name="send_abort" effect="duty"/>
+    </transition>
+    <transition event="receiver.cancelled" target="Failed">
+      <sce:action name="send_abort" effect="duty"/>
+    </transition>
+  </state>
+
+  <!-- The message is whole, so nothing the sender says takes it away: its abort is answered and
+       the message stays. -->
+  <state id="Held">
+    <onentry>
+      <sce:action name="hand_over" effect="duty"/>
+    </onentry>
+    <transition event="offer.repeated">
+      <sce:action name="send_accept" effect="duty"/>
+    </transition>
+    <transition event="end.asked">
+      <sce:action name="answer_end" effect="duty"/>
+    </transition>
+    <transition event="sender.aborted">
+      <sce:action name="answer_abort" effect="duty"/>
+    </transition>
+    <transition event="message.returned" target="Lingering"/>
+  </state>
+
+  <state id="Lingering">
+    <onentry>
+      <sce:action name="count_linger" effect="duty"/>
+    </onentry>
+    <transition event="offer.repeated">
+      <sce:action name="send_accept" effect="duty"/>
+    </transition>
+    <transition event="end.asked">
+      <sce:action name="answer_end" effect="duty"/>
+    </transition>
+    <transition event="sender.aborted">
+      <sce:action name="answer_abort" effect="duty"/>
+    </transition>
+    <transition event="linger.over" target="Free"/>
+  </state>
+
+  <state id="Failed">
+    <onentry>
+      <sce:action name="tell_failure" effect="duty"/>
+    </onentry>
+    <transition event="end.asked">
+      <sce:action name="answer_end" effect="duty"/>
+    </transition>
+    <transition event="sender.aborted">
+      <sce:action name="answer_abort" effect="duty"/>
+    </transition>
+    <transition event="failure.told" target="Free"/>
+  </state>
+
+</scxml>

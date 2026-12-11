@@ -62,11 +62,8 @@ use wz_session_core::session_fsm_unicast::SessionFsmUnicastEvent;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::text_out::{FixedText, TextOut};
 use wz_session_core::transport_refusal::LinkOpenError;
-use wz_session_core::unicast_rx::RxReassembly;
+use wz_session_core::unicast_rx::{RxReassembly, UnicastRx};
 use wz_session_core::unicast_transport::{InputTurn, UnicastTransport};
-
-// The units a pump dispatched in place, by the path they took: the session receive's count.
-pub use wz_session_core::unicast_rx::RxPathCounts;
 
 #[cfg(all(feature = "reassembly", feature = "reassembly-slots"))]
 use crate::reassembly_rx::{in_place_reassembly, InPlaceReassembly, PoolStorage, ReassemblyArena};
@@ -2856,10 +2853,9 @@ pub struct SessionPump<
     /// machine, which the pump's transport is handed at each step.
     session: LinkSession<C, L, D, K>,
     /// The session's transport over the link it was handed made: its receive (the reassembly
-    /// Router its fragments are staged in, the record buffer each inbound record is decoded into
-    /// and the count of the paths its units took) and its timers, which
-    /// the pump asks how long its link may wait and hands the time, keeping no deadline of its
-    /// own. Under `session-slot` it lives in the pump, and the pump in a cell of a `PumpSlots`
+    /// Router its fragments are staged in and the record buffer each inbound record is decoded
+    /// into) and its timers, which the pump asks how long its link may wait and hands the time,
+    /// keeping no deadline of its own. Under `session-slot` it lives in the pump, and the pump in a cell of a `PumpSlots`
     /// table, so a datagram costs the heap nothing.
     transport: UnicastTransport<R>,
 }
@@ -3142,9 +3138,10 @@ impl<
         self.session.link()
     }
 
-    /// The units this session dispatched so far, by the path they took ([`RxPathCounts`]).
-    pub fn rx_path_counts(&self) -> RxPathCounts {
-        self.transport.rx().path_counts()
+    /// The session's receive: what a build that counts the paths of the units it read reads them
+    /// off (`UnicastRx::path_counts`, the session core's `rx-path-counts`).
+    pub fn receive(&self) -> &UnicastRx<R> {
+        self.transport.rx()
     }
 
     /// Whether the last datagram's dispatch stopped at a reliable fragment that waits for a chain

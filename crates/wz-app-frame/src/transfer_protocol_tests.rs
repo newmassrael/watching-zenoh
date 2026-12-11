@@ -7,9 +7,10 @@ use alloc::vec::Vec;
 
 use crate::e2e_profile::DocError;
 use crate::message_layout::Unread;
+use crate::transfer_message::{self, Cut, NoPlace};
 use crate::transfer_protocol::{
-    name_of, read, value_called, write, Class, IdCount, Message, NoMessage, PieceSize, Role, To,
-    TransferProtocol,
+    name_of, read, role_cell, value_called, write, Class, IdCount, Message, NoMessage, PieceSize,
+    Role, To, TransferProtocol,
 };
 
 /// A protocol with every class: control messages in protobuf on two channels, pieces on a third.
@@ -114,7 +115,7 @@ fn a_message_is_read_as_its_class() {
         0x58, 8, // 11: kind
     ];
     let read_back = message(&full, "open", &offer).expect("an offer");
-    assert_eq!(read_back.row.class(), Class::Offer);
+    assert_eq!(read_back.class, Class::Offer);
     for (role, wanted) in [
         (Role::Id, Some(0x0102_0304_0506_0708)),
         (Role::Sender, Some(3)),
@@ -129,20 +130,14 @@ fn a_message_is_read_as_its_class() {
     let mut answer = offer;
     answer[17] = 9;
     assert_eq!(
-        message(&full, "open", &answer)
-            .expect("an answer")
-            .row
-            .class(),
+        message(&full, "open", &answer).expect("an answer").class,
         Class::Answer
     );
     let mut neither = offer;
     neither[17] = 5;
     assert_eq!(message(&full, "open", &neither), Err(NoMessage::NoClass));
     assert_eq!(
-        message(&full, "close", &neither)
-            .expect("an end")
-            .row
-            .class(),
+        message(&full, "close", &neither).expect("an end").class,
         Class::End
     );
     assert_eq!(
@@ -158,7 +153,7 @@ fn a_message_is_read_as_its_class() {
         b'a', b'b', b'c',
     ];
     let read_back = message(&full, "pieces", &piece).expect("a piece");
-    assert_eq!(read_back.row.class(), Class::Piece);
+    assert_eq!(read_back.class, Class::Piece);
     assert_eq!(read_back.role(Role::Id), Some(0x0102));
     assert_eq!(read_back.role(Role::Index), Some(0x0104));
     assert_eq!(read_back.role(Role::Last), Some(1));
@@ -193,9 +188,9 @@ fn a_message_written_is_read_back() {
     ] {
         let bytes = written(&full, class, &given);
         let read_back = message(&full, channel, &bytes).expect("a message");
-        assert_eq!(read_back.row.class(), class);
+        assert_eq!(read_back.class, class);
         for (role, value) in given {
-            let wanted = read_back.row.cell(role).map(|_| value);
+            let wanted = role_cell(read_back.roles, role).map(|_| value);
             assert_eq!(read_back.role(role), wanted, "{class:?} {role:?}");
         }
     }
@@ -258,8 +253,7 @@ fn unlike_protocols_are_one_language() {
     assert_eq!(
         message(&download, "asks", &[0x77, 0, 0, 0, 0])
             .expect("a response")
-            .row
-            .class(),
+            .class,
         Class::EndAnswer
     );
 }
@@ -268,6 +262,105 @@ fn unlike_protocols_are_one_language() {
 fn but(old: &str, new: &str) -> String {
     assert_eq!(FULL.matches(old).count(), 1, "{old}");
     FULL.replace(old, new)
+}
+
+/// A protocol as a node runs it says what its description says, and reads and writes the same.
+#[test]
+fn a_protocol_and_its_plan_read_and_write_alike() {
+    let full = protocol(FULL);
+    let plan = full.plan();
+    assert_eq!(plan.classes.iter().flatten().count(), 6);
+    assert_eq!(plan.class(Class::AbortAnswer), None);
+    let piece = plan.class(Class::Piece).expect("a piece");
+    assert_eq!((piece.channel, piece.to), (2, To::Node));
+    assert_eq!(
+        (plan.accepted, plan.busy, plan.refused),
+        (Some(20), Some(30), Some(40))
+    );
+    assert_eq!(
+        (plan.broken, plan.lease),
+        (None, None),
+        "its reasons are called otherwise"
+    );
+    assert_eq!((plan.strict, plan.total_max), (true, 65536));
+
+    let given = [(Role::Id, 5), (Role::Sender, 9), (Role::Receiver, 4)];
+    for (class, row) in Class::ALL.iter().zip(plan.classes) {
+        let Some(row) = row else { continue };
+        let mut out = [0u8; 128];
+        let len = transfer_message::write(&plan, *class, &given, &mut out).expect("a message");
+        assert_eq!(written(&full, *class, &given), out[..len], "{class:?}");
+        let channel = &full.channels()[usize::from(row.channel)];
+        let by_plan = transfer_message::read(&plan, usize::from(row.channel), &out[..len]);
+        assert_eq!(by_plan, read(&full, channel, &out[..len]), "{class:?}");
+        assert_eq!(by_plan.map(|message| message.class), Ok(*class));
+    }
+    assert_eq!(
+        transfer_message::read(&plan, 3, &[]),
+        Err(NoMessage::NoClass)
+    );
+
+    // With no other word for it, a receiver is refused nothing but time.
+    let text = but(r#","no_room":40"#, "");
+    let text = text.replace(r#""late":1"#, r#""broken":8,"lease":9"#);
+    let bare = protocol(&text);
+    let plan = bare.plan();
+    assert_eq!((plan.busy, plan.refused), (Some(30), None));
+    assert_eq!((plan.broken, plan.lease), (Some(8), Some(9)));
+}
+
+/// Where a piece stands, by what is known of its message.
+#[test]
+fn a_piece_stands_where_its_numbers_say() {
+    let full = protocol(FULL);
+    let piece = |index: u64, last: u64, length: usize| {
+        let mut bytes = written(
+            &full,
+            Class::Piece,
+            &[
+                (Role::Index, index),
+                (Role::Last, last),
+                (Role::ChunkBytes, length as u64),
+            ],
+        );
+        bytes.resize(bytes.len() + length, 7);
+        bytes
+    };
+    let cut = Cut {
+        piece_size: Some(PieceSize::First),
+        total_max: 100,
+        total: None,
+        first: None,
+    };
+    let seen = Cut {
+        first: Some(10),
+        ..cut
+    };
+    let known = Cut {
+        total: Some(25),
+        ..seen
+    };
+    for (cut, index, last, length, wanted) in [
+        (cut, 0, 0, 10, Ok(0)),
+        (cut, 1, 0, 10, Err(NoPlace::FirstPieceMissing)),
+        (seen, 2, 0, 10, Ok(20)),
+        (seen, 2, 0, 5, Err(NoPlace::PieceLength)),
+        (seen, 2, 1, 5, Ok(20)),
+        (seen, 2, 1, 11, Err(NoPlace::PieceLength)),
+        (seen, 9, 0, 10, Ok(90)),
+        (seen, 10, 0, 10, Err(NoPlace::TotalPastMax)),
+        (seen, 0, 0, 0, Err(NoPlace::EmptyChunk)),
+        (known, 2, 0, 5, Ok(20)),
+        (known, 2, 0, 10, Err(NoPlace::PastTotal)),
+    ] {
+        let bytes = piece(index, last, length);
+        let read_back = message(&full, "pieces", &bytes).expect("a piece");
+        let case = format!("{index} {last} {length} of {:?}", cut.total);
+        assert_eq!(cut.place(&read_back), wanted, "{case}");
+    }
+    assert_eq!(cut.bad_total(0), Some(NoPlace::EmptyTotal));
+    assert_eq!(cut.bad_total(101), Some(NoPlace::TotalPastMax));
+    assert_eq!(cut.bad_total(100), None);
 }
 
 /// The refusals of a protocol, in their words at their place.

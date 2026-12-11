@@ -62,7 +62,9 @@
 //!   others are the sender's own. The whole id by default.
 //! * `results` and `reasons` call the values of those roles by name. `accepted` is the result of an
 //!   answer that takes the transfer, and required with one; `busy` asks to be asked again; any
-//!   other refuses.
+//!   other refuses, and the first of them is what an endpoint of wz refuses with. Of the `reasons`,
+//!   `broken` is why an endpoint gives up a message that cannot become whole, and `lease` one that
+//!   was silent for longer than it may.
 //! * `target` says whose name the `target` role's number is: the table of keys called `keys`, which
 //!   the whole message is read under once it is joined.
 
@@ -77,6 +79,8 @@ use crate::json_doc::{optional, read_json, DocError, Entries, Pointer};
 use crate::layout_table::Cell;
 use crate::message_layout::MessageLayout;
 use crate::segment_profile::MAX_TOTAL_BYTES;
+
+pub use crate::transfer_plan::*;
 
 /// The key under which a definition's JSON names itself a transfer protocol.
 pub const TRANSFER_KEY: &str = "transfer";
@@ -93,186 +97,18 @@ pub const ACCEPTED: &str = "accepted";
 /// The result that asks to be asked again.
 pub const BUSY: &str = "busy";
 
-/// What a message of a transfer is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Class {
-    /// The sender asks a receiver to take a transfer.
-    Offer,
-    /// The receiver's word on an offer.
-    Answer,
-    /// One piece of the message.
-    Piece,
-    /// The sender says it has sent every piece.
-    End,
-    /// The receiver's word on that.
-    EndAnswer,
-    /// Either side gives the transfer up.
-    Abort,
-    /// The other side's word on that.
-    AbortAnswer,
-}
+/// The reason of an abort for a message that cannot become whole.
+pub const BROKEN: &str = "broken";
 
-impl Class {
-    /// Every class, in the order a transfer meets them.
-    pub const ALL: [Self; 7] = [
-        Self::Offer,
-        Self::Answer,
-        Self::Piece,
-        Self::End,
-        Self::EndAnswer,
-        Self::Abort,
-        Self::AbortAnswer,
-    ];
-
-    /// What a description calls it.
-    pub const fn word(self) -> &'static str {
-        match self {
-            Self::Offer => "offer",
-            Self::Answer => "answer",
-            Self::Piece => "piece",
-            Self::End => "end",
-            Self::EndAnswer => "end_answer",
-            Self::Abort => "abort",
-            Self::AbortAnswer => "abort_answer",
-        }
-    }
-
-    /// The class this one answers.
-    pub const fn answers(self) -> Option<Self> {
-        match self {
-            Self::Answer => Some(Self::Offer),
-            Self::EndAnswer => Some(Self::End),
-            Self::AbortAnswer => Some(Self::Abort),
-            Self::Offer | Self::Piece | Self::End | Self::Abort => None,
-        }
-    }
-
-    /// Whether a message of the class may play `role`.
-    const fn plays(self, role: Role) -> bool {
-        match role {
-            Role::Id | Role::Sender | Role::Receiver => true,
-            Role::Target | Role::Total => matches!(self, Self::Offer | Self::Piece),
-            Role::PieceBytes | Role::LeaseMs => matches!(self, Self::Offer | Self::Answer),
-            Role::Result => matches!(self, Self::Answer | Self::EndAnswer | Self::AbortAnswer),
-            Role::Room | Role::RetryMs => matches!(self, Self::Answer),
-            Role::Moved => !matches!(self, Self::Offer | Self::Answer | Self::Piece),
-            Role::Initiator | Role::Reason => matches!(self, Self::Abort | Self::AbortAnswer),
-            Role::Index | Role::Offset | Role::Last | Role::ChunkBytes => {
-                matches!(self, Self::Piece)
-            }
-        }
-    }
-}
-
-/// What a number of a message means.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Role {
-    /// Which transfer the message is of.
-    Id,
-    /// Who sends the transfer's message.
-    Sender,
-    /// Who receives it.
-    Receiver,
-    /// Which message it is, by the number a table of keys knows it by.
-    Target,
-    /// How many bytes it has.
-    Total,
-    /// How many bytes a piece should have.
-    PieceBytes,
-    /// How long the transfer may be silent, in milliseconds.
-    LeaseMs,
-    /// What the receiver says of it.
-    Result,
-    /// How many bytes the receiver has room for.
-    Room,
-    /// When to ask a busy receiver again, in milliseconds.
-    RetryMs,
-    /// How many bytes were moved.
-    Moved,
-    /// Which side gave the transfer up.
-    Initiator,
-    /// Why.
-    Reason,
-    /// Which piece this is, counted from 0.
-    Index,
-    /// Where the piece starts in the message, in bytes.
-    Offset,
-    /// Whether it is the last piece: any value but 0.
-    Last,
-    /// How many bytes of the message follow the header.
-    ChunkBytes,
-}
-
-impl Role {
-    /// Every role.
-    pub const ALL: [Self; 17] = [
-        Self::Id,
-        Self::Sender,
-        Self::Receiver,
-        Self::Target,
-        Self::Total,
-        Self::PieceBytes,
-        Self::LeaseMs,
-        Self::Result,
-        Self::Room,
-        Self::RetryMs,
-        Self::Moved,
-        Self::Initiator,
-        Self::Reason,
-        Self::Index,
-        Self::Offset,
-        Self::Last,
-        Self::ChunkBytes,
-    ];
-
-    /// What a description calls it.
-    pub const fn word(self) -> &'static str {
-        match self {
-            Self::Id => "id",
-            Self::Sender => "sender",
-            Self::Receiver => "receiver",
-            Self::Target => "target",
-            Self::Total => "total",
-            Self::PieceBytes => "piece_bytes",
-            Self::LeaseMs => "lease_ms",
-            Self::Result => "result",
-            Self::Room => "room",
-            Self::RetryMs => "retry_ms",
-            Self::Moved => "moved",
-            Self::Initiator => "initiator",
-            Self::Reason => "reason",
-            Self::Index => "index",
-            Self::Offset => "offset",
-            Self::Last => "last",
-            Self::ChunkBytes => "chunk_bytes",
-        }
-    }
-}
-
-/// Whom the messages of a channel are sent to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum To {
-    /// Whoever subscribes to the channel's key.
-    Key,
-    /// The one node a message is for, over the link that reaches it.
-    Node,
-}
-
-/// How many bytes every piece but a transfer's last has.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PieceSize {
-    /// As many as its first piece.
-    First,
-    /// This many.
-    Bytes(u64),
-}
+/// The reason of an abort for a transfer silent for longer than it may.
+pub const LEASE: &str = "lease";
 
 /// One class of a channel's messages.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassRow {
     class: Class,
     when: Vec<(Cell, u64)>,
-    roles: [Option<Cell>; Role::ALL.len()],
+    roles: Roles,
 }
 
 impl ClassRow {
@@ -291,7 +127,13 @@ impl ClassRow {
     /// Where the number that plays `role` stands.
     #[inline]
     pub fn cell(&self, role: Role) -> Option<Cell> {
-        self.roles[role as usize]
+        role_cell(&self.roles, role)
+    }
+
+    /// Where its numbers stand.
+    #[inline]
+    pub fn roles(&self) -> &Roles {
+        &self.roles
     }
 
     /// Whether no message is of both rows: they hold one cell to two values.
@@ -327,15 +169,6 @@ impl Channel {
     pub fn classes(&self) -> &[ClassRow] {
         &self.classes
     }
-}
-
-/// The run of an id's bits that counts from one transfer to the next.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct IdCount {
-    /// The lowest bit.
-    pub lsb: u8,
-    /// How many bits.
-    pub width: u8,
 }
 
 /// The values of a role, by name.
@@ -461,6 +294,37 @@ impl TransferProtocol {
     /// The channel that carries the messages of `class`, and their row there.
     pub fn class(&self, class: Class) -> Option<(&Channel, &ClassRow)> {
         Rows(&self.channels).row(class)
+    }
+
+    /// The protocol as a node runs it.
+    pub fn plan(&self) -> TransferPlan<'_> {
+        let mut classes = [None; Class::ALL.len()];
+        for (channel, at) in self.channels.iter().zip(0..) {
+            for row in &channel.classes {
+                classes[row.class as usize] = Some(ClassPlan {
+                    channel: at,
+                    to: channel.to,
+                    layout: self.layout(channel).table(),
+                    when: &row.when,
+                    roles: &row.roles,
+                });
+            }
+        }
+        let accepted = value_called(&self.results, ACCEPTED);
+        let busy = value_called(&self.results, BUSY);
+        let refuses = |value: &u64| ![accepted, busy].contains(&Some(*value));
+        TransferPlan {
+            classes,
+            piece_size: self.piece_size,
+            strict: self.strict,
+            id_count: self.id_count,
+            accepted,
+            busy,
+            refused: self.results.iter().map(|(_, value)| *value).find(refuses),
+            broken: value_called(&self.reasons, BROKEN),
+            lease: value_called(&self.reasons, LEASE),
+            total_max: self.total_max,
+        }
     }
 
     /// How many bytes every piece but the last has, when a piece says its index; `None` when it
@@ -717,7 +581,7 @@ fn read_class(
             when.push((cell, wanted));
         }
     }
-    let mut roles = [None; Role::ALL.len()];
+    let mut roles: Roles = [None; Role::ALL.len()];
     if let Some(value) = optional(entries, "roles") {
         let at = path.key("roles");
         let given = at.object(value)?;

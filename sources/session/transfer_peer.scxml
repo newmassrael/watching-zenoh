@@ -1,0 +1,155 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  Transfer peer - one receiver of a message being sent over a transfer protocol.
+
+  A message too large for one sample is offered to each of its receivers, moved in pieces to those
+  that take it, and ended with each of them. This machine is one receiver's part of that, from
+  the first offer to the one end the program is told of it. A receiver that answered busy while
+  another took the message is asked again in a transfer of its own, under another id, once this
+  one is over; that is the same machine, since it is the same receiver of the same message.
+  `transfer_sending` is the message's own machine, over all of its receivers.
+
+  The states:
+    Offering    - the offer is out and its answer is awaited.
+    Waiting     - the receiver is busy and no other has taken the message: it is asked again, in
+                  the same transfer, when the time it named is over.
+    Deferred    - the receiver is busy and another has taken the message: it is asked again in
+                  the next transfer.
+    Accepted    - it took the message: the pieces go to it.
+    Releasing   - every piece is sent and the receiver was asked to say it has the message.
+    Released    - it said so.
+    Sent        - every piece is sent, and the protocol has nothing the receiver says to that.
+    Unconfirmed - every piece is sent, and the receiver never said it has the message.
+    Refused     - it refused the message: at the offer, after being busy as often as it is asked,
+                  or at the end.
+    Unanswered  - it never answered the offer.
+    Aborted     - it gave the transfer up.
+    Gone        - it cannot be reached: the link its messages go over ended.
+    Cancelled   - the program gave the message up.
+
+  Division of labour with the host:
+    - Whose answer a message is (its id, its sender and its receiver must all be this one's),
+      what its result says, how long a time is and how often a thing is tried are the host's, so
+      it raises the one event that names the outcome. No transition has a cond.
+    - A busy receiver is asked again in the same transfer only while no receiver has accepted;
+      the host holds `retry.due` back once one has, until the transfer moves on.
+    - A step the protocol has no message for is passed over: an offer the protocol does not have
+      is accepted at once, and an end it does not have is `release.none`.
+    - An acceptance no machine awaits (late, or of an id the message left) is answered with an
+      abort by the host, so the receiver does not hold room for pieces that do not come.
+
+  Engine-free: every effect is a no-arg `<sce:action>` host-trait call, so the generated
+  `TransferPeerPolicy<A>` carries no `IScriptEngine` and compiles `no_std`.
+
+  Host duties (the generated `TransferPeerActions` trait):
+    send_offer - Offering.onentry: offer the message, and count the time of its answer.
+    arm_retry  - Waiting.onentry: count the time until the receiver is asked again.
+    ask_end    - Releasing.onentry: say every piece is sent, and count the time of its answer.
+    send_abort - the transfer is given up: tell the receiver.
+
+  Events raised by the host:
+    answer.accepted   - the receiver takes the message, or the protocol has no offer.
+    answer.busy       - the receiver asks to be asked again, and is to be.
+    answer.late       - no answer in time, and the offer is made again.
+    answer.never      - no answer in time, and it is not.
+    retry.due         - the wait of a busy receiver is over.
+    transfer.moving   - the transfer goes on to its pieces without the receivers that are busy.
+    transfer.next     - the next transfer of the message starts, with the receivers deferred.
+    release.due       - every piece is sent, and the receivers are asked to say they have them.
+    release.none      - every piece is sent, and the protocol has no such question.
+    end.confirmed     - the receiver has the message.
+    end.late          - no answer in time, and the receiver is asked again.
+    end.never         - no answer in time, and it is not.
+    peer.refused      - the receiver refuses the message, or is busy once too often.
+    peer.aborted      - the receiver gives the transfer up.
+    peer.gone         - no link reaches the receiver.
+    message.cancelled - the program gives the message up.
+-->
+<!--
+  Queue depth: the host raises one event at a time and no transition raises or sends another, so
+  each queue holds one event at most (`sce:capacity`, as peer_connection.scxml says why).
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+       xsi:schemaLocation="http://sce.dev/ext sce-forge.xsd"
+       sce:kind="statechart"
+       sce:capacity="2"
+       name="transfer_peer"
+       version="1.0"
+       initial="Offering">
+
+  <state id="Offering">
+    <onentry>
+      <sce:action name="send_offer" effect="duty"/>
+    </onentry>
+    <transition event="answer.accepted" target="Accepted"/>
+    <transition event="answer.busy" target="Waiting"/>
+    <!-- An external self-transition: entering Offering again makes the offer again. -->
+    <transition event="answer.late" target="Offering"/>
+    <transition event="answer.never" target="Unanswered"/>
+    <transition event="peer.refused" target="Refused"/>
+    <transition event="peer.aborted" target="Aborted"/>
+    <transition event="peer.gone" target="Gone"/>
+    <transition event="message.cancelled" target="Cancelled">
+      <sce:action name="send_abort" effect="duty"/>
+    </transition>
+  </state>
+
+  <!-- A busy receiver holds nothing of the transfer, so a message given up tells it nothing. -->
+  <state id="Waiting">
+    <onentry>
+      <sce:action name="arm_retry" effect="duty"/>
+    </onentry>
+    <transition event="retry.due" target="Offering"/>
+    <transition event="transfer.moving" target="Deferred"/>
+    <transition event="peer.gone" target="Gone"/>
+    <transition event="message.cancelled" target="Cancelled"/>
+  </state>
+
+  <state id="Deferred">
+    <transition event="transfer.next" target="Offering"/>
+    <transition event="peer.gone" target="Gone"/>
+    <transition event="message.cancelled" target="Cancelled"/>
+  </state>
+
+  <state id="Accepted">
+    <transition event="release.due" target="Releasing"/>
+    <transition event="release.none" target="Sent"/>
+    <transition event="peer.aborted" target="Aborted"/>
+    <transition event="peer.gone" target="Gone"/>
+    <transition event="message.cancelled" target="Cancelled">
+      <sce:action name="send_abort" effect="duty"/>
+    </transition>
+  </state>
+
+  <state id="Releasing">
+    <onentry>
+      <sce:action name="ask_end" effect="duty"/>
+    </onentry>
+    <transition event="end.confirmed" target="Released"/>
+    <!-- An external self-transition: entering Releasing again asks again. -->
+    <transition event="end.late" target="Releasing"/>
+    <transition event="end.never" target="Unconfirmed"/>
+    <transition event="peer.refused" target="Refused"/>
+    <transition event="peer.aborted" target="Aborted"/>
+    <transition event="peer.gone" target="Gone"/>
+    <transition event="message.cancelled" target="Cancelled">
+      <sce:action name="send_abort" effect="duty"/>
+    </transition>
+  </state>
+
+  <final id="Released"/>
+  <final id="Sent"/>
+  <final id="Unconfirmed"/>
+  <final id="Refused"/>
+  <final id="Unanswered"/>
+  <final id="Aborted"/>
+  <final id="Gone"/>
+  <final id="Cancelled"/>
+
+</scxml>

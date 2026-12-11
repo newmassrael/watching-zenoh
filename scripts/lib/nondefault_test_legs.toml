@@ -5588,6 +5588,7 @@
 "wz-session-core:*:991a4e99 session-unicast-open" = ""
 "wz-session-core:*:991a4e99 supervision" = ""
 "wz-session-core:*:991a4e99 switchboard" = ""
+"wz-session-core:*:991a4e99 transfer-endpoint" = ""
 "wz-session-core:*:991a4e99 transport-batching" = ""
 "wz-session-core:*:991a4e99 transport-compose" = ""
 "wz-session-core:*:991a4e99 transport-compression" = ""
@@ -6740,6 +6741,7 @@
 "wz-session-core:session_actions::bundle_tests::unicast_transport:::c0e34ace codec-init-body" = ""
 "wz-session-core:session_actions::bundle_tests::unicast_transport:::c0e34ace codec-keep-alive" = ""
 "wz-session-core:session_actions::bundle_tests::unicast_transport:::c0e34ace rx-in-place" = ""
+"wz-session-core:session_actions::bundle_tests::unicast_transport:::c0e34ace rx-path-counts" = ""
 "wz-session-core:session_actions::bundle_tests::unicast_transport:::c0e34ace session-unicast" = ""
 "wz-session-core:session_actions::bundle_tests::unicast_transport:::c0e34ace storage-profile" = ""
 "wz-session-core:session_actions::bundle_tests::unicast_transport:::c0e34ace transport-lowlatency" = ""
@@ -7007,11 +7009,13 @@
 "wz-session-core:transport_tx::group_conduit_tests:::3de1c3b1 storage-profile" = ""
 "wz-session-core:transport_tx::group_conduit_tests:::3de1c3b1 transport-batching" = ""
 
-# The unicast receive's per-path counts (`rx-in-place`, which the cooperative runtime forwards):
-# a receive built in place starts with none, and each path is counted under its own name. The
-# filter is the module path. The module is built with `storage-profile` and `session-unicast`.
+# The unicast receive's per-path counts (`rx-path-counts`, over `rx-in-place`, which the
+# cooperative runtime forwards): a receive built in place starts with none, and each path is
+# counted under its own name. The filter is the module path. The module is built with
+# `storage-profile` and `session-unicast`.
 "wz-session-core:unicast_rx:::4b3857ff" = "wz-session-core|hook|unicast_rx::|"
 "wz-session-core:unicast_rx:::4b3857ff rx-in-place" = ""
+"wz-session-core:unicast_rx:::4b3857ff rx-path-counts" = ""
 "wz-session-core:unicast_rx:::4b3857ff session-unicast" = ""
 "wz-session-core:unicast_rx:::4b3857ff storage-profile" = ""
 

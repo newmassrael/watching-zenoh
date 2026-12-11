@@ -8166,7 +8166,7 @@ mod unicast_transport {
     /// A datagram handed to the transport is read after the application layer's deadline is raised,
     /// and the receive counts the path it took. Turned red by an `on_datagram` that reads the
     /// datagram first, leaves the deadline out, or dispatches past the receive's count.
-    #[cfg(feature = "rx-in-place")]
+    #[cfg(all(feature = "rx-in-place", feature = "rx-path-counts"))]
     #[test]
     fn a_datagram_is_read_after_the_application_layers_deadline_and_counted() {
         use crate::unicast_rx::RxPathCounts;
