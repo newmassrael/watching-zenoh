@@ -60,8 +60,8 @@ the host's real time there. On a host shared with other work that time is the ho
 of one commit read the single-threaded 8-byte p99 at 494 to 3,030 us for wz and 209 to 1,950 us for
 zenoh-pico, while the instructions per round trip of the same cells moved by under 1% for zenoh-pico.
 So the image reads, for each counted round trip, the busy cycles of every thread but the idle thread
-between the same two points, and the gate holds their percentiles (`rtt_p50_instr`, `rtt_p99_instr`); the
-microseconds are read and not held. What can still move them:
+between the same two points, and the gate holds their median (`rtt_p50_instr`); the 99th percentile and
+the microseconds are read and not held. What can still move them:
 
 1. Work a timer starts that falls inside a round trip: a keep-alive, a lease's check. Its time is the
    guest's clock, which the host's idle time moves, so which round trips it lands in is the host's. At 500
@@ -79,6 +79,12 @@ figure is adopted only when, in every rtt cell of both threading arms, arm P's s
 zenoh-pico does not change between the runs, so a wider spread of arm P is the instrument following the
 host, and its rows stay unfilled until that is mended. Arm W's spread is not the control: a spread of
 wz's is a cost of the second kind, and its own debt.
+
+The first run of the control (2026-12-11, three repetitions) kept arm P's medians within 0.3% in every
+cell and broke it at the 99th percentile in the single-threaded arm: 31,840 to 78,600 instructions at
+1,024 bytes and 17,360 to 21,760 at 8, the work of the first kind falling in more than five round trips of
+one repetition and in fewer of another. So the 99th percentile is read, not held, until that work is
+placed; the median is held once the second run keeps it within the same 5%.
 
 **The network.** Each cell boots an image under QEMU's user network (`-nic user,model=lan9118`). The image
 is a client of a zenohd router on the host, reached at 10.0.2.2 over UDP; the host probe
@@ -158,8 +164,8 @@ After its workload every image reports every thread's stack high-water mark (Zep
 | `instr_per_sample` | sub | busy instructions over the window, per sample delivered in it | lower | yes |
 | `sub_msgs_per_busy_s` | sub | samples delivered in the window per second of busy time: the most the core could take if receiving were all it did | higher | yes |
 | `sub_msgs_per_s`, `sub_bytes_per_s` | sub | samples and payload bytes delivered per second of the window, which is at most the offered rate | higher | no |
-| `rtt_p50_instr`, `rtt_p99_instr` | rtt | percentiles, by nearest rank, of the busy instructions of each counted round trip: what every thread but the idle thread ran from the ping's put to the pong seen | lower | yes |
-| `rtt_p90_instr` | rtt | the same | lower | no |
+| `rtt_p50_instr` | rtt | the median, by nearest rank, of the busy instructions of each counted round trip: what every thread but the idle thread ran from the ping's put to the pong seen | lower | yes |
+| `rtt_p90_instr`, `rtt_p99_instr` | rtt | the same at the 90th and 99th percentiles | lower | no |
 | `rtt_p50_us`, `rtt_p90_us`, `rtt_p99_us`, `rtt_mean_us`, `rtt_min_us`, `rtt_max_us` | rtt | percentiles of the counted round trips, by nearest rank, microseconds of the guest's clock, the host side's real time with them | lower | no |
 | `instr_per_rtt` | rtt | busy instructions over the counted round trips, per round trip attempted | lower | yes |
 | `stack_bytes` | every | the sum of every thread's stack high-water mark after the workload | lower | yes |
