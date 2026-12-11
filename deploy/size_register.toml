@@ -1068,8 +1068,8 @@ id = "S3-2"
 title = "one keeper of a frame's room per link"
 design = "docs/size/steps/s2-s3-declare-and-put.md"
 section = "4.2"
-status = "branch"
-branch = "sizes-1211"
+status = "folded"
+into = ["S3-5"]
 families = ["publish-tx", "links"]
 cases = ["*"]
 owner = "sizes"
@@ -1116,13 +1116,27 @@ id = "S3-1c"
 title = "the core's entry for a put read the same way"
 design = "docs/size/steps/s3-1-one-put-record.md"
 section = "3"
-status = "branch"
-branch = "sizes-1211"
+status = "folded"
+into = ["S3-5"]
 families = ["publish-tx", "transport"]
 cases = ["*"]
 owner = "sizes"
 measured = ["pico-api-coop-nostd=-842", "pico-client-coop-nostd=-380"]
 after = ["S3-1b"]
+
+[[step]]
+id = "S3-5"
+title = "a put is one walk of its links: decided once, each face sent by one body"
+design = "docs/size/steps/s3-5-one-walk-of-a-put.md"
+section = "3"
+status = "branch"
+branch = "put-walk-l3"
+families = ["publish-tx", "transport", "links"]
+cases = ["*"]
+owner = "put-walk"
+# The bytes section 2.2 of the design names over its targets, read at d18e3baac2: nostd 11,498
+# to 4,100, peer 16,697 and api 25,830 to 7,000.
+estimate = [7398, 18830]
 
 [[step]]
 id = "S3-1d"
@@ -1547,6 +1561,113 @@ families = ["multicast"]
 cases = ["*"]
 owner = "sized-1210"
 estimate = [1100, 2500]
+
+[[step]]
+id = "GK4"
+title = "a member's owed answer the face records' owed answer, after S1R-4"
+design = "docs/size/steps/group-face-kind.md"
+section = "7"
+status = "branch"
+branch = "group1-1212"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group1-1212"
+estimate = [500, 1200]
+after = ["GKN-1"]
+deletes = ["RowReplies", "StageReplies"]
+
+[[step]]
+id = "GK2"
+title = "a group's look, step and telling the Group arm of S1R-4's row turn"
+design = "docs/size/steps/group-face-kind.md"
+section = "7"
+status = "branch"
+branch = "group1-1212"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group1-1212"
+estimate = [2000, 3000]
+after = ["GK3"]
+deletes = ["Session::group_row_turn", "lead_group_row", "Session::group_look", "Session::step_group", "Session::group_step", "LinkRx::leave_group", "lend_group", "GroupPlaces"]
+
+[[step]]
+id = "GK3"
+title = "the facts of a group's join written where they lie in its row"
+design = "docs/size/steps/group-face-kind.md"
+section = "7"
+status = "branch"
+branch = "group1-1212"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group1-1212"
+estimate = [800, 1500]
+after = ["GK4"]
+deletes = ["build_answered_join", "first_group_steps"]
+
+[[step]]
+id = "GKN-1"
+title = "a group's open read against zenoh-pico's by line: one selector, no copies"
+design = "docs/size/steps/group-face-kind.md"
+section = "6.2"
+status = "branch"
+branch = "group1-gkn1-open"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group1-1212"
+estimate = [400, 700]
+after = ["GKN-3"]
+deletes = ["iface_selector_v4", "iface_selector_v6", "SplitGroup::split_receive", "the open's rebuilding of a group's halves"]
+
+[[step]]
+id = "GKN-2"
+title = "the group step read against zenoh-pico's receive and lease by line"
+design = "docs/size/steps/group-face-kind.md"
+section = "6.2"
+status = "branch"
+branch = "group1-1212"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group1-1212"
+estimate = [1600, 2100]
+
+[[step]]
+id = "GKN-3"
+title = "an endpoint's key=value span walked by one body for every reader"
+design = "docs/size/steps/group-face-kind.md"
+section = "6.2"
+status = "branch"
+branch = "group1-gkn1"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "group1-1212"
+estimate = [100, 300]
+measured = ["pico-api-coop-nostd=-158"]
+after = ["GKN-2"]
+deletes = ["each endpoint reader's own walk of its pairs"]
+
+[[step]]
+id = "GKN-4"
+title = "a group's transmit state framed by the link's one framer"
+design = "docs/size/steps/group-face-kind.md"
+section = "6.1"
+status = "not-started"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "size"
+estimate = [1500, 2400]
+after = ["GK3"]
+
+[[step]]
+id = "GKN-5"
+title = "the member table as zenoh-pico's peer list, the groups laid by the plan"
+design = "docs/size/steps/group-face-kind.md"
+section = "6.1"
+status = "not-started"
+families = ["multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "size"
+estimate = [1000, 2900]
+after = ["GK3", "D2-left"]
 
 [[step]]
 id = "D3-left"
@@ -2046,6 +2167,18 @@ owner = "kxsize"
 after = ["kx-M1"]
 deletes = ["keyexpr_walk", "keyexpr_relation_dp"]
 
+[[step]]
+id = "rx-route"
+title = "a peer's sample handed by its key's route, not the walk of every row"
+design = "docs/size/readings/rx-sample-cpu-2026-12-11.md"
+section = "6"
+status = "withdrawn"
+reason = "a route is a second hand beside the walk, which every image keeps: it saved about 67 Ir a received message and grew every image in both designs tried (section 6, closed 2026-12-12)"
+families = ["inbound"]
+cases = ["pico-client-coop-nostd", "pico-api-coop-nostd"]
+owner = "rxcpu"
+measured = ["pico-client-coop-nostd=+1901", "pico-api-coop-nostd=+2134"]
+
 # ---- documents: every file under docs/size ----
 
 [[document]]
@@ -2087,6 +2220,10 @@ about = "questions the rows raise that no step answers: the peer reference's que
 [[document]]
 path = "docs/size/readings/gap-2026-12-11.md"
 about = "The client's gap under the ruler of 2026-12-12: where it is, what grew, and the share no step pays"
+
+[[document]]
+path = "docs/size/readings/rx-sample-cpu-2026-12-11.md"
+about = "The CPU a received sample costs, and the two routes built to cut it, measured and closed"
 
 [[document]]
 path = "docs/size/readings/session-job-closure.md"
@@ -2131,6 +2268,10 @@ about = "a socket read as its one type where the place names one, with no table 
 [[document]]
 path = "docs/size/steps/get-one-life.md"
 about = "One get life: its legs owed at once, one end walk"
+
+[[document]]
+path = "docs/size/steps/group-face-kind.md"
+about = "A multicast group as a face kind of the one L2 and L3: the group engine replaced"
 
 [[document]]
 path = "docs/size/steps/handshake-sieve.md"
@@ -2183,6 +2324,10 @@ about = "S2 and S3: one writer of the declarations, one walk of a put"
 [[document]]
 path = "docs/size/steps/s3-1-one-put-record.md"
 about = "S3-1 at the level of code: one record of a put"
+
+[[document]]
+path = "docs/size/steps/s3-5-one-walk-of-a-put.md"
+about = "S3-5: a put as one walk of its links, against zenoh-pico's line by line"
 
 [[document]]
 path = "docs/size/steps/session-row.md"

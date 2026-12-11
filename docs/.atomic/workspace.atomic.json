@@ -12197,6 +12197,129 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5411": {
+      "decision_summary": "Record the receive route lane as withdrawn: two designs measured, each a pure addition on nostd for about 67 Ir a received message; docs and register only.",
+      "changes_bullets": [
+        "docs(size): Close the receive route: what it saved and cost."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "debt: read-team builds (wz_pushes_apart) hand a Push without taking the session and walk every published row per received message to match each pattern; no cell measures that walk's receive CPU. Read a subprofile of a read-team build against the pinned path before shrinking it. Proposed id debt-read-team-push-walks-every-row."
+      ]
+    },
+    "Round 5412": {
+      "decision_summary": "A test still expected a held put to fail after held-faces made it answer sent; it now expects sent, and a send-lock leg runs it.",
+      "changes_bullets": [
+        "test(coop): Answer a put held on one face as sent under held-faces.",
+        "test(coop): Run the stalled links' tests in the send-lock form."
+      ],
+      "verification_bullets": [
+        "The test passed in the face-places, send-lock and one-lock forms; the new leg ran stalled_link 25/25; clippy and 16 static gates passed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 5413": {
+      "decision_summary": "The perf tools count heap blocks per message and name the table that holds each block; the run text lays out the functions the fault runs found outside it; a program table takes room for every row at the open.",
+      "changes_bullets": [
+        "test(capi-coop): Show the program's table growing past the open's room.",
+        "fix(capi-coop): Take the program table's room for every row at the open.",
+        "build(perf): Lay out the code a second native run faulted in.",
+        "fix(capi-coop): Count the open's rows only with a program transport.",
+        "build(perf): Count each cell's heap blocks per message.",
+        "build(perf): Match an impl by any disambiguator, a merged door by all.",
+        "build(perf): Lay out what the third pc5 fault run found outside.",
+        "build(perf): Name the heap a role holds as it ends by its sites.",
+        "build(perf): Lay out what the fourth pc5 fault run found outside.",
+        "build(perf): Name a heap site past wz's own table columns."
+      ],
+      "verification_bullets": [
+        "perf_matrix selftest 286/286, run_text 33/33, text_faults 9/9, 14 static gates and two wz-verify gates passed; size-verdict +0/+0/+0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Tables that take their whole column at the first row hold 53 KB and 43 KB at role end; the on-use growth policy is the next step."
+      ]
+    },
+    "Round 5414": {
+      "decision_summary": "A paired scenario plays the pairs that can decide it before it starts and keeps to its deadline share; an undeclared control that fails measurably is decided in pairs, and one that fails often stays not measured with its counts.",
+      "changes_bullets": [
+        "fix(pico-upstream): Decide a paired scenario before its pairs stop.",
+        "test(pico-upstream): Hold a flaky control's pairs to the deadline share."
+      ],
+      "verification_bullets": [
+        "pico_upstream_programs selftest 255/255 (red-first mutations turn the new arms red), static gates passed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "pc3-win measurement of the perf pair and the two aborting controls follows when the host lock is handed over."
+      ]
+    },
+    "Round 5415": {
+      "decision_summary": "A multicast group is one face kind: its fragment and lifecycle bodies are one, its endpoint pairs are read by one walk, and its open hands the two halves apart where they are made.",
+      "changes_bullets": [
+        "docs(size): Design a multicast group as a face kind of one L2 and L3.",
+        "docs(size): Split a group's residue above zenoh-pico and register it.",
+        "docs(size): Rebase the group face kind on the explain and honest targets.",
+        "docs(size): Read GKN-2 and GKN-1 against zenoh-pico by line.",
+        "refactor(session-core): One fragment body; members let go as data.",
+        "refactor(session-core): One body for a group's lifecycle duties.",
+        "refactor(session-core): Fragment delivery by dyn only with groups.",
+        "refactor(session-core): Hand a fragment's completed chain to caller.",
+        "refactor(session-core): Walk an endpoint span's pairs by one body.",
+        "docs(size): Read the group endpoint's five readers for one parse.",
+        "refactor(session-core): Hand an empty pair to the reader that judges it.",
+        "docs(size): Record GKN-3's measured bytes and its lowered target."
+      ],
+      "verification_bullets": [
+        "size-verdict vs 40ec2df858 nostd -10, pdef -4,440, api -3,874; MCU text/data/bss and frt2 stack 6,080 equal; pc5 multicast put 3,172.2 to 3,172.8, receive 3,518.2 to 3,516.7 Ir; group tests, clippy and 17 static gates passed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Windows run of windows::group:: waits for bx to declare a windows platform; GK4a, GK3 and GK2 follow."
+      ]
+    },
+    "Round 5416": {
+      "decision_summary": "A put goes to every face its take decided in one walk, the first pass inline, so a prepared put is two calls shallower than before.",
+      "changes_bullets": [
+        "docs(size): Design the put's one walk of its links.",
+        "test(coop): Hold a put that waits for room to its one take.",
+        "docs(size): Read the put's walk from main's function and line table.",
+        "refactor(coop): Walk a send-lock put's faces from its one take.",
+        "test(coop): Run a stalled link's waits in the send-lock form.",
+        "test(coop): Hold a send-lock put's passes to the links its take read.",
+        "fix(coop): Send a send-lock put's passes only to links its take read.",
+        "fix(coop): Tell a put's drop on a held face under the pico profile.",
+        "fix(coop): Leave a held face's drop to the held-publish-drop policy.",
+        "test(coop): Answer a put held on one face as sent under held-faces.",
+        "refactor(coop): Decide a dial face's every put by its one leg's take.",
+        "refactor(coop): Fit main's sets of nodes to the walk of a put."
+      ],
+      "verification_bullets": [
+        "send-lock plain_put 25/25, congestion 43/43, clippy, 16 static gates; size-verdict vs b75b370017 nostd -146, pdef -718, api -1,149; pc5 put W 2,853.0 to 2,834.9 Ir"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Receive and multicast put Ir of the landed tip are measured after landing; put still loses to zenoh-pico 2,541 and the put lane design follows."
+      ]
     }
   },
   "inventory_entries": {

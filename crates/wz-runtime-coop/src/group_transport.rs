@@ -254,11 +254,11 @@ pub fn group_subject<T: GroupTransport + ?Sized>(
     })
 }
 
-/// A group's transport whose half that receives can be taken out of it, of a type the transport
-/// names: what a stack's links hand a session (`SessionLinks::Group`), which holds the half by
-/// value apart from the half its senders share. An owned value, as its receive half is: a session
-/// holds the transport for as long as it stays joined, and lends its transmit state past any
-/// borrow of the caller's.
+/// A group's transport whose half that receives is a value of a type the transport names, handed
+/// apart from it by the stack's join ([`GroupHalves`]): what a stack's links hand a session
+/// (`SessionLinks::Group`), which holds the half by value apart from the half its senders share.
+/// An owned value, as its receive half is: a session holds the transport for as long as it stays
+/// joined, and lends its transmit state past any borrow of the caller's.
 #[cfg(all(
     feature = "session-unicast",
     feature = "alloc",
@@ -267,18 +267,48 @@ pub fn group_subject<T: GroupTransport + ?Sized>(
 pub trait SplitGroup: GroupTransport + 'static {
     /// The half that receives.
     type Receive: GroupReceive + 'static;
+}
 
-    /// The half of the transport that receives, taken out of it: from here on this transport
-    /// sends, and receives nothing, and what [`GroupTransport::recv_with`] and the reads beside it
-    /// answered is the half's to answer. A reader that holds the half apart from the transport's
-    /// senders reads the group without reaching anything a send reaches. `None` from a transport
-    /// whose two halves are one ([`NoReceive`]), or once the half was taken out.
-    fn split_receive(&mut self) -> Option<Self::Receive>;
+/// A group's transport as a stack joined it, its two halves apart from the join on: the transport
+/// sends, and receives nothing, and the half reads what its own reads would have read. A reader
+/// that holds the half apart from the transport's senders reads the group without reaching
+/// anything a send reaches. Made apart by the stack, so no half is put into its transport to be
+/// taken out again.
+#[cfg(all(
+    feature = "session-unicast",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+pub struct GroupHalves<G: SplitGroup> {
+    /// The half that sends, the stack's own type.
+    pub transport: G,
+    /// The half that receives, of the type the transport names.
+    pub receive: G::Receive,
+}
+
+#[cfg(all(
+    feature = "session-unicast",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+impl<G: SplitGroup> GroupHalves<G> {
+    /// The two halves held as those of another transport, each made by its own map: a group of
+    /// either kind holds a group of one kind's halves as its own ([`EitherGroup`]).
+    pub fn map<H: SplitGroup>(
+        self,
+        transport: impl FnOnce(G) -> H,
+        receive: impl FnOnce(G::Receive) -> H::Receive,
+    ) -> GroupHalves<H> {
+        GroupHalves {
+            transport: transport(self.transport),
+            receive: receive(self.receive),
+        }
+    }
 }
 
 /// The half of a group's transport that receives: the socket joined to the group and the buffer
 /// it reads into, apart from the half the group's senders share
-/// ([`SplitGroup::split_receive`]). Each read answers as the transport's own read of the same
+/// ([`GroupHalves`]). Each read answers as the transport's own read of the same
 /// name answers.
 #[cfg(all(
     feature = "session-unicast",
@@ -384,7 +414,7 @@ pub trait GroupReceive {
     fn close(&mut self);
 }
 
-/// A receive half a stack handed out boxed ([`SplitGroup::split_receive`]) is the half it boxes,
+/// A receive half a stack handed out boxed ([`GroupHalves`]) is the half it boxes,
 /// so a holder generic over its receive half holds the boxed one as it is.
 #[cfg(all(
     feature = "session-unicast",
@@ -921,7 +951,25 @@ impl<A: GroupTransport, B: GroupTransport> GroupTransport for EitherGroup<A, B> 
     }
 }
 
-/// A group of either kind hands out its half that receives as the half of its own kind.
+/// A group of either kind holds a stack's halves as the halves of their own kind.
+#[cfg(all(
+    feature = "session-unicast",
+    feature = "alloc",
+    not(feature = "session-slot")
+))]
+impl<A: SplitGroup, B: SplitGroup> GroupHalves<EitherGroup<A, B>> {
+    /// The halves of a group of the first kind.
+    pub fn left(halves: GroupHalves<A>) -> Self {
+        halves.map(EitherGroup::Left, EitherGroup::Left)
+    }
+
+    /// The halves of a group of the second kind.
+    pub fn right(halves: GroupHalves<B>) -> Self {
+        halves.map(EitherGroup::Right, EitherGroup::Right)
+    }
+}
+
+/// A group of either kind holds its half that receives as the half of its own kind.
 #[cfg(all(
     feature = "session-unicast",
     feature = "alloc",
@@ -929,13 +977,6 @@ impl<A: GroupTransport, B: GroupTransport> GroupTransport for EitherGroup<A, B> 
 ))]
 impl<A: SplitGroup, B: SplitGroup> SplitGroup for EitherGroup<A, B> {
     type Receive = EitherGroup<A::Receive, B::Receive>;
-
-    fn split_receive(&mut self) -> Option<Self::Receive> {
-        match self {
-            EitherGroup::Left(group) => group.split_receive().map(EitherGroup::Left),
-            EitherGroup::Right(group) => group.split_receive().map(EitherGroup::Right),
-        }
-    }
 }
 
 /// The half that receives of a group of either kind: each read the half of its own kind's.
@@ -1012,7 +1053,7 @@ impl<A: GroupReceive, B: GroupReceive> GroupReceive for EitherGroup<A, B> {
 }
 
 /// The half that receives of a transport whose two halves are one: no value of it can be made,
-/// so such a transport hands none out (`SplitGroup::split_receive` answers `None`).
+/// so no stack joins such a transport ([`GroupHalves`] of it are never made).
 #[cfg(all(
     feature = "session-unicast",
     feature = "alloc",
@@ -1044,10 +1085,6 @@ impl GroupReceive for NoReceive {
 ))]
 impl SplitGroup for NoGroup {
     type Receive = NoReceive;
-
-    fn split_receive(&mut self) -> Option<NoReceive> {
-        match *self {}
-    }
 }
 
 /// What a session states of one group beside its endpoint: the choices of the group's sockets that
@@ -1075,7 +1112,8 @@ pub trait GroupJoiner {
     /// session that holds one holds it by value and calls it with no table between.
     type Transport: SplitGroup + 'static;
 
-    /// The group `group` names, joined: the transport a group session runs over. `rx` is the
+    /// The group `group` names, joined: the halves of the transport a group session runs over,
+    /// made apart ([`GroupHalves`]). `rx` is the
     /// buffer the transport receives into, as its session gave it ([`GroupSource::buffer`]): the
     /// session's, or the length of one of the transport's own ([`GroupRx::given`]). A buffer of
     /// its own the heap refuses is [`LinkOpenError::Exhausted`](wz_session_core::transport_refusal::LinkOpenError).
@@ -1089,7 +1127,7 @@ pub trait GroupJoiner {
         group: &wz_session_core::group_locator::GroupLocator,
         options: GroupOptions,
         rx: GroupBuffer,
-    ) -> Result<Self::Transport, wz_session_core::transport_refusal::LinkOpenError>;
+    ) -> Result<GroupHalves<Self::Transport>, wz_session_core::transport_refusal::LinkOpenError>;
 
     /// Whether the groups this joiner joins keep each datagram by the address it was sent to, so
     /// groups that share a port, or one group joined on two interfaces, may be joined side by side
@@ -1124,7 +1162,7 @@ impl GroupJoiner for NoGroups {
         group: &wz_session_core::group_locator::GroupLocator,
         options: GroupOptions,
         rx: GroupBuffer,
-    ) -> Result<NoGroup, wz_session_core::transport_refusal::LinkOpenError> {
+    ) -> Result<GroupHalves<NoGroup>, wz_session_core::transport_refusal::LinkOpenError> {
         let _ = (group, options, rx);
         Err(wz_session_core::transport_refusal::LinkOpenError::Unsupported)
     }
@@ -1932,16 +1970,16 @@ mod tests {
         assert!(GroupReceive::give_back_rx(&mut boxed).is_none());
     }
 
-    /// A group of either kind hands out its receive half once, as the half of its own kind, and
-    /// the half reads what the transport would have read; a group whose halves are one hands out
-    /// none. Turned red by an either that hands a half of the other kind, or none, or one twice.
+    /// A group of either kind holds a stack's halves as the halves of their own kind, and the half
+    /// reads what the stack's half reads. Turned red by a map that holds a half as the other
+    /// kind's, or a transport as another kind than its half.
     #[cfg(all(
-        feature = "alloc",
         feature = "session-unicast",
+        feature = "alloc",
         not(feature = "session-slot")
     ))]
     #[test]
-    fn a_split_receive_half_is_handed_on_as_its_own_kind() {
+    fn a_groups_halves_are_held_as_their_own_kind() {
         struct Half;
 
         impl GroupReceive for Half {
@@ -1953,9 +1991,9 @@ mod tests {
             fn close(&mut self) {}
         }
 
-        struct Splits(Option<Half>);
+        struct Sends;
 
-        impl GroupTransport for Splits {
+        impl GroupTransport for Sends {
             fn open(&mut self) -> bool {
                 true
             }
@@ -1975,56 +2013,22 @@ mod tests {
             }
         }
 
-        impl SplitGroup for Splits {
+        impl SplitGroup for Sends {
             type Receive = Half;
-
-            fn split_receive(&mut self) -> Option<Half> {
-                self.0.take()
-            }
         }
 
-        /// A transport whose two halves are one.
-        struct One;
-
-        impl GroupTransport for One {
-            fn open(&mut self) -> bool {
-                true
-            }
-
-            fn close(&mut self) {}
-
-            fn service(&self) {}
-
-            fn carrier_up(&self) -> bool {
-                true
-            }
-
-            fn send_to_group(&mut self, _datagram: &[u8]) {}
-
-            fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
-                false
-            }
-        }
-
-        impl SplitGroup for One {
-            type Receive = NoReceive;
-
-            fn split_receive(&mut self) -> Option<NoReceive> {
-                None
-            }
-        }
-
-        let mut one: EitherGroup<Splits, One> = EitherGroup::Right(One);
-        assert!(one.split_receive().is_none(), "CONTROL: its halves are one");
-        let mut either: EitherGroup<Splits, One> = EitherGroup::Left(Splits(Some(Half)));
-        let mut half = either
-            .split_receive()
-            .expect("the receive half, of its own kind");
+        let joined = GroupHalves {
+            transport: Sends,
+            receive: Half,
+        };
+        let either: GroupHalves<EitherGroup<Sends, NoGroup>> =
+            joined.map(EitherGroup::Left, EitherGroup::Left);
+        assert!(matches!(either.transport, EitherGroup::Left(Sends)));
+        let mut half = either.receive;
         assert!(matches!(half, EitherGroup::Left(Half)));
-        assert!(either.split_receive().is_none(), "handed out once");
         let mut member = false;
         assert!(half.recv_with(&mut |bytes, _| member = bytes == b"member"));
-        assert!(member, "the half reads what the transport would have");
+        assert!(member, "the half reads what the stack's half reads");
         assert!(!half.failed() && !half.keeps_input() && half.input_wait().is_none());
         assert!(
             !half.awaits_input() && !half.await_input(1_000, 0, &mut || 0),

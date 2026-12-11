@@ -794,6 +794,19 @@ where
         }
     }
 
+    // Each stack is told the session's whole count: a link or a port may be either's.
+    fn count_rows(&mut self, links: usize, ports: usize) {
+        match self {
+            Self::Left(stack) => stack.count_rows(links, ports),
+            Self::Right(stack) => stack.count_rows(links, ports),
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) => {
+                both.system.count_rows(links, ports);
+                both.program.count_rows(links, ports);
+            }
+        }
+    }
+
     // Both stacks take their links' buffers from the one session's tables.
     fn lend_buffers(&mut self, tables: N::Buffers) {
         match self {
@@ -1014,19 +1027,19 @@ where
         endpoint: &str,
         group: &GroupLocator,
         options: crate::group_transport::GroupOptions,
-    ) -> Result<Self::Group, LinkOpenError> {
+    ) -> Result<crate::group_transport::GroupHalves<Self::Group>, LinkOpenError> {
         match self {
             Self::Left(links) => links
                 .open_group(endpoint, group, options)
-                .map(EitherGroup::Left),
+                .map(crate::group_transport::GroupHalves::left),
             Self::Right(links) => links
                 .open_group(endpoint, group, options)
-                .map(EitherGroup::Right),
+                .map(crate::group_transport::GroupHalves::right),
             #[cfg(feature = "link-settings")]
             Self::Both(both) => both
                 .program
                 .open_group(endpoint, group, options)
-                .map(EitherGroup::Right),
+                .map(crate::group_transport::GroupHalves::right),
         }
     }
 
@@ -1077,16 +1090,16 @@ where
         group: &GroupLocator,
         options: crate::group_transport::GroupOptions,
         carrier: LinkCarrier,
-    ) -> Result<Self::Group, LinkOpenError> {
+    ) -> Result<crate::group_transport::GroupHalves<Self::Group>, LinkOpenError> {
         match self {
             Self::Both(both) if BothStacks::<A, B>::rides_program(carrier) => both
                 .program
                 .open_group(endpoint, group, options)
-                .map(EitherGroup::Right),
+                .map(crate::group_transport::GroupHalves::right),
             Self::Both(both) => both
                 .system
                 .open_group(endpoint, group, options)
-                .map(EitherGroup::Left),
+                .map(crate::group_transport::GroupHalves::left),
             _ => self.open_group(endpoint, group, options),
         }
     }

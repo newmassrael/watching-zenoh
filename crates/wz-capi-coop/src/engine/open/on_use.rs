@@ -222,6 +222,10 @@ pub(in crate::engine) fn lend_session<
         addr_of_mut!((*core).holds.places).write(abi_places);
         addr_of_mut!((*core).holds._state).write(state);
     }
+    // The links are told the rows the session takes before they are lent anything, so the
+    // program's transport, the one stack that keeps a table of them, takes its room once.
+    #[cfg(feature = "app-transport")]
+    links.count_rows(plan.links(), crate::arena::ports_of(config));
     lend_links(links, source);
     #[cfg(feature = "udp-listen")]
     ports_at.write(ports);
