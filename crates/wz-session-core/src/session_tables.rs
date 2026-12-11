@@ -8113,6 +8113,24 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .next_from_in(self.write_filters_lend(), cursor)
     }
 
+    /// Whether a peer's declaration of `kind` on `key` meets one of the write filters these tables
+    /// keep: a subscriber a publisher's filter, a queryable a querier's, each by intersection,
+    /// which every rule a filter counts the peers' declarations by implies (equality, inclusion).
+    /// A declaration that meets none moves no filter's verdict and none of its listeners. A token
+    /// is no filter's kind, and is read as meeting them, since what reads it is not a filter.
+    pub fn write_filters_meet(&self, kind: crate::declare::remote::DeclKind, key: &str) -> bool {
+        use crate::declare::remote::DeclKind;
+        self.kept_write_filter_rows().any(|(_, row)| {
+            let planes = match (kind, row.plane) {
+                (DeclKind::Subscriber, Plane::Subscribers)
+                | (DeclKind::Queryable, Plane::Queryables { .. }) => true,
+                (DeclKind::Token, _) => return true,
+                _ => false,
+            };
+            planes && crate::keyexpr_match::keyexpr_intersects(text(&row.key), key)
+        })
+    }
+
     /// Every write filter, in the table's order, each step one call: none where the tables keep
     /// no write filter.
     pub fn kept_write_filter_rows(

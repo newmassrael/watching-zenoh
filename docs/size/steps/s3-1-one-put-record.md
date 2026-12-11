@@ -110,3 +110,46 @@ S3-1a and S3-1b start once hostcpu, opcost, redc1cc and nr-tests have landed. Be
 line of code: the peer image's `--lines` read again on the main they landed on, and the copies of
 section 1 found again in it (a lane that changed `put_leg` may have moved them); the estimates are
 written again from that reading if they moved.
+
+## 6. S3-1d: a prepared put's passes after its first are the put's own
+
+A bare put whose plan stands is sent under the send lock alone (`Session::send_prepared`), and where a face
+had no room for it the put goes on by the take's passes. In the builds that share one send lock (`wz_send_lock`,
+the api twin's) that function made those passes itself: `put_leg`, inlined whole where it is called, was called
+there a second time, beside the one call every other put makes (`put_legs`), for a put that found a face full.
+`send_prepared` read 1,349 B in the api twin at 852d5b65c2 (2,701 B at 5dd31e1361, before S3-1a and S3-1b).
+
+The put has one `Passes`, made in the frame of `put_on_links` and lent to whatever sends: `send_prepared` tells
+in it what its first pass came to, and the passes after it are made by the same `put_legs` a put that was not
+prepared calls. A put sent whole on its first pass, the one a message takes each time, sends what it did.
+
+| form | `put_on_links` | `send_prepared` | api twin |
+|---|---:|---:|---:|
+| 852d5b65c2, the copy | 2,635 | 1,349 | 643,888 |
+| 134981700b, the pass handed back by value | 3,263 | 809 | 643,951 |
+| the pass told in place | not measured | not measured | not measured |
+
+The copy was worth 540 B, not the 2,701 B the function was when it was named. Handed back by value the pass cost
+`put_on_links` 628 B, more than the copy saved: it is moved through each of the calls between
+`send_prepared` and `fan_out_unheld`. Told in place it is moved through none.
+
+The test is `tests::send_lock`'s `chains_cut_on_a_full_link_go_on_under_their_name`, which puts on a full link
+from two threads: red where the passes after a prepared first are made under a name of their own, or not made.
+
+## 7. S3-1e: a send's wait for room is one walk of the lines and one hold of the links
+
+`Session::passes_until_room` is the one wait every blocking send makes for its links' room. The size-verdict
+difference of 2a232b66c6 to 5dd31e1361 names it at 3,131 B in the api twin and 1,784 B in the client twin. It is
+not that much new code: the same difference takes the copies it replaced out with the functions that held them. What
+it compiled more than once, read off the source and not off the image:
+
+| what | copies before | now |
+|---|---:|---|
+| a walk of the table of rooms (`RoomTable::join`, `leave`, `lined`, the count of the faces passed over) | 4 for a pass that goes on, 3 for the first stand, 2 for each end | `RoomTable::stand`, one walk that does each of them, behind one hold of the table |
+| the session taken, its links walked, the clock read and the wait spent | 2, before the look and after it | `Session::spend_at_links` |
+| the room for each owing link's wait, made to read its first (where other threads send) | 1 | `LinkSupervisor::first_owing`; the list is built only where the look waits on all of it |
+
+A send whose first pass finds room on every face returns before the wait is called, where it went through it once.
+
+What a send does is unchanged: the same stands and leaves in the same order, the same waits, the same expiry. Not
+measured yet; no estimate is given.

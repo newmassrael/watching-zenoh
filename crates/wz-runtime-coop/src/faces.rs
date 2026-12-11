@@ -4272,20 +4272,35 @@ impl<
         }
     }
 
-    /// What a publish that waits for an outbound slot waits on: each face's link that owes its
-    /// stack the rest of a frame, for its room and its input. A link whose stack gives no wait is
-    /// not in it.
-    pub fn owing_waits<P: FacePlaces<F, N>>(&self, faces: &P) -> OwingWaits {
-        let mut waits = OwingWaits::new_static();
-        let owing = faces
+    /// What each face's link that owes its stack the rest of a frame names to wait on, the dial
+    /// role's first. A link whose stack gives no wait is not among them.
+    fn owing<'f, P: FacePlaces<F, N>>(&self, faces: &'f P) -> impl Iterator<Item = WaitOn> + 'f
+    where
+        F: 'f,
+        N: 'f,
+    {
+        faces
             .placed()
             .filter_map(|(_, place)| place.face.link().wire())
             .filter(|wire| wire.owes_write())
-            .filter_map(|wire| wire.input_wait());
-        for on in owing {
+            .filter_map(|wire| wire.input_wait())
+    }
+
+    /// What a publish that waits for an outbound slot waits on where its look is one link's: the
+    /// first face's link that owes its stack the rest of a frame, the write after the wait
+    /// looking at every link.
+    pub fn first_owing<P: FacePlaces<F, N>>(&self, faces: &P) -> Option<WaitOn> {
+        self.owing(faces).next()
+    }
+
+    /// What a publish that waits for an outbound slot waits on: each face's link that owes its
+    /// stack the rest of a frame, for its room. A link whose stack gives no wait is not in it.
+    pub fn owing_waits<P: FacePlaces<F, N>>(&self, faces: &P) -> OwingWaits {
+        let mut waits = OwingWaits::new_static();
+        for on in self.owing(faces) {
             // A link keeps the rest it owes in its own slot, so more may owe than the room holds:
             // the wait is for the first, and the write after it looks at every link.
-            if waits.push(LinkWait::input_or_room(on)).is_err() {
+            if waits.push(LinkWait::room(on)).is_err() {
                 break;
             }
         }
@@ -4838,6 +4853,11 @@ mod tests {
         #[cfg(feature = "session-unicast-accept")]
         fn owing_waits(&self) -> OwingWaits {
             self.links.owing_waits(&self.table)
+        }
+
+        #[cfg(feature = "session-unicast-accept")]
+        fn first_owing(&self) -> Option<WaitOn> {
+            self.links.first_owing(&self.table)
         }
 
         fn idle_wait(
@@ -10875,13 +10895,18 @@ mod tests {
         let (waits, made) = crate::table_tests::allocations(|| faces.owing_waits());
         assert_eq!(made, 0, "gathering the waits allocates nothing");
         let owe = [
-            LinkWait::input_or_room(WaitOn::Socket(3)),
-            LinkWait::input_or_room(WaitOn::Socket(5)),
+            LinkWait::room(WaitOn::Socket(3)),
+            LinkWait::room(WaitOn::Socket(5)),
         ];
         assert_eq!(
             *waits,
             owe[..OwingWaits::ROWS.min(owe.len())],
-            "the links that owe, for their input and their room"
+            "the links that owe, for their room"
+        );
+        assert_eq!(
+            faces.first_owing(),
+            Some(WaitOn::Socket(3)),
+            "the first link that owes"
         );
     }
 
@@ -10914,7 +10939,7 @@ mod tests {
         assert_eq!(waits.len(), OwingWaits::ROWS, "as many as the room holds");
         assert_eq!(
             waits.first(),
-            Some(&LinkWait::input_or_room(WaitOn::Socket(3))),
+            Some(&LinkWait::room(WaitOn::Socket(3))),
             "the first link that owes"
         );
     }

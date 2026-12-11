@@ -2034,6 +2034,49 @@ fn queries_tokens_and_liveliness_reach_by_their_keys() {
     assert_eq!(tables.tokens_for("u").count(), 0);
 }
 
+/// A peer's declaration meets the tables' write filters of its own kind on a key it intersects: a
+/// subscriber a publisher's filter and a queryable a querier's, never the other plane's, and a
+/// token every filter, since what reads it is not one. The CONTROL is the tables before any
+/// filter, which meet nothing. Turned red by a match that reads another plane's filter, or that
+/// reads the declaration's key against no filter's (`SessionTables::write_filters_meet`).
+#[test]
+fn a_peers_declaration_meets_the_filters_of_its_kind_on_a_key_they_share() {
+    use crate::declare::remote::DeclKind;
+    let mut tables = of_build::<Calls>();
+    assert!(
+        !tables.write_filters_meet(DeclKind::Subscriber, "demo/a"),
+        "CONTROL: tables with no filter meet nothing"
+    );
+    tables
+        .declare_write_filter(Plane::Subscribers, "demo/*", false)
+        .unwrap();
+    tables
+        .declare_write_filter(
+            Plane::Queryables {
+                complete_required: false,
+            },
+            "q/a",
+            false,
+        )
+        .unwrap();
+    assert!(tables.write_filters_meet(DeclKind::Subscriber, "demo/a"));
+    assert!(
+        tables.write_filters_meet(DeclKind::Subscriber, "demo/**"),
+        "a wild declaration that intersects the filter's key meets it"
+    );
+    assert!(!tables.write_filters_meet(DeclKind::Subscriber, "other/a"));
+    assert!(
+        !tables.write_filters_meet(DeclKind::Subscriber, "q/a"),
+        "a querier's filter meets no subscriber"
+    );
+    assert!(tables.write_filters_meet(DeclKind::Queryable, "q/*"));
+    assert!(
+        !tables.write_filters_meet(DeclKind::Queryable, "demo/a"),
+        "a publisher's filter meets no queryable"
+    );
+    assert!(tables.write_filters_meet(DeclKind::Token, "anything"));
+}
+
 /// Each write filter that asks opens an Interest of its own, a second one on the same kind and
 /// key too, as zenoh-pico's `_z_write_filter_create` adds one for each filter; a listener on a
 /// filter reads its filter's and opens none. Turned red by a search that hands the second filter

@@ -880,20 +880,22 @@ id = "S3-1a"
 title = "the leg borrows the publication; leg_of names the key alone"
 design = "docs/size/steps/s3-1-one-put-record.md"
 section = "3"
-status = "not-started"
+status = "branch"
+branch = "perfput-1210"
 families = ["publish-tx"]
 cases = ["*"]
-owner = "size"
+owner = "perfput"
 
 [[step]]
 id = "S3-1b"
 title = "the decision is the record"
 design = "docs/size/steps/s3-1-one-put-record.md"
 section = "3"
-status = "not-started"
+status = "branch"
+branch = "perfput-1210"
 families = ["publish-tx"]
 cases = ["*"]
-owner = "size"
+owner = "perfput"
 after = ["S3-1a"]
 
 [[step]]
@@ -908,6 +910,30 @@ cases = ["*"]
 owner = "sizes"
 measured = ["pico-api-coop-nostd=-842", "pico-client-coop-nostd=-380"]
 after = ["S3-1b"]
+
+[[step]]
+id = "S3-1d"
+title = "a prepared put's passes after its first are the put's own"
+design = "docs/size/steps/s3-1-one-put-record.md"
+section = "6"
+status = "branch"
+branch = "putsize-1211"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd"]
+owner = "perfput"
+after = ["S3-1b"]
+
+[[step]]
+id = "S3-1e"
+title = "a send's wait for room is one walk of the lines and one hold of the links"
+design = "docs/size/steps/s3-1-one-put-record.md"
+section = "7"
+status = "branch"
+branch = "putsize-1211"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "perfput"
+after = ["S3-1d"]
 
 [[step]]
 id = "edge-DR1"

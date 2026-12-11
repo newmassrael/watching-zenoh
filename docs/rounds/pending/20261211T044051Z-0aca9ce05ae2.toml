@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The publish path carries less code, and the room-mark read that a tap-free build lacked its import for builds.
+'''
+changes = '''
+- docs(op-cost): Read the put and a told declaration, take the S3 rows.
+- refactor(engine): Have a put's leg borrow the put it sends.
+- refactor(engine): Make a put's decision its one record.
+- refactor(engine): Mark faces written only where a Declare met a filter.
+- docs(op-cost): State the grain step 23 takes the declaration's move at.
+- test(engine): Wait on what was read, not a time, in the let-go test.
+- refactor(engine): Send a prepared put's later passes by the one put body.
+- refactor(coop): Make a send's wait for room one walk and one hold.
+- fix(coop): Sleep a tick by the form's own word.
+- docs(size): File the wait for room as one step.
+- fix(engine): Tell a put's passes in one frame, not by value.
+- docs(design): Drop the one waiter of a link's room.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''
