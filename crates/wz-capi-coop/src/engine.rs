@@ -17896,7 +17896,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let asked = Asked::new();
             // The put's one wait, which every pass of its legs spends.
             #[cfg(not(wz_dial_alone))]
-            let wait = SendWait::of(droppable).telling(self.held_drop);
+            let wait = SendWait::of(droppable);
             let sent = if remote {
                 self.put_legs(
                     put,
@@ -18605,7 +18605,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 leg.put.send.reliable,
                 leg.put.meta.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
             );
-        let wait = SendWait::of(drops).telling(self.held_drop);
+        let wait = SendWait::of(drops);
         wait.answer(self.legs_unheld(leg, reached, &wait))
     }
 
@@ -18909,7 +18909,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
         drop(core);
         // The put's one wait, which the groups beside its faces are told of as its faces are.
-        let wait = SendWait::of(drops).telling(self.held_drop);
+        let wait = SendWait::of(drops);
         // Where groups lie beside the links, each group's row is sent its leg on the row's own
         // place, after the take that decided the put, as each face is (`Self::put_on_group_rows`),
         // so the put is decided once for faces and groups alike. A planned put's plan stands at an
@@ -18980,7 +18980,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         droppable: bool,
     ) -> (Option<Answer<'p>>, Result<usize, FanoutError>) {
         // The put's one wait, which every pass of its legs spends, a prepared put's among them.
-        let wait = SendWait::of(droppable).telling(self.held_drop);
+        let wait = SendWait::of(droppable);
         if let Some((answer, sent)) = self.put_prepared(put, &wait) {
             return (Some(answer), wait.answer(sent));
         }
