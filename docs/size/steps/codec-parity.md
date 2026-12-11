@@ -240,7 +240,8 @@ Until then the consumer keeps those three rules in its hook's `entry`, behind it
 
 SR11 and SR12 are built in SCE (ADR 0199, amendment of 2026-12-10), in the form
 `<sce:body chain="C" id="V" codec="A"/>`: the set names the chain, since a set is handed to every
-chain of a frame. The documents are written against it (section 11.4, C9a).
+chain of a frame. The documents state SR11's mark and no body in a set, since no codec can yet say
+what the stricter body refuses (SR16).
 
 **SR13 (sent). A codec's named bound resolved by the consumer's build.** Extends ADR 0077
 section 8. A bound that names a limit gets its number when the tree is generated, so one committed
@@ -575,11 +576,11 @@ What C9a must carry besides the documents, read from the runtime at the pin:
 - **The documents and the bodies are written** (branch `sz-codec-c6-1210`): every chain the
   naming table's rows stand for states its known identities, their mandatory marks and the body
   codecs of the identities a hand reader judges (`timestamp_ext`, `source_info_ext` over
-  `source_info` and `entity_global_id`, `responder_ext`, `query_target`, `wire_expr_ext`);
+  `source_info` and `entity_global_id`, `responder_ext`, `wire_expr_ext`);
   the chains that read none state their admission with no known identity. Network, zenoh and
   transport documents name the sets `pico` and `strict`, the scouting ones `read-past` and
-  `strict-read-past` besides. The generated tree waits for the pin move that reads
-  `mandatory=`; `wz-codecs/src/lib.rs` gains the new modules in the regeneration commit.
+  `strict-read-past` besides. `wz-codecs/src/lib.rs` gains the new modules in the
+  regeneration commit.
 - **The red test** is `ext_admit::tests::documented_admission`, a final's and an oam's chains read
   under the `pico` set and compared with `judge_entries` under `ChainRules::Pico`; it runs in
   `--features codec-frame,codec-response-final,rx-response,rx-control` and fails today on the
@@ -588,12 +589,14 @@ What C9a must carry besides the documents, read from the runtime at the pin:
   an entry that bears the other mark is of no known identity). Each chain cites its
   declarations, `zextunit!`, `zextz64!` and `zextzbuf!` of `commons/zenoh-protocol`; the
   sixty-five identities were checked against them and none differed.
-- **The strict set reads C33's bodies by codecs of its own** (SR12 as built): a timestamp and an
-  entity's id whose zid is an id (`sce:nonzero`, one to sixteen bytes), a source info and a
-  responder read through it, an undeclaration's suffix as a text, and the timestamp stack
-  (`ts_stack`: flags not zero, at most 255 interceptions), which the `pico` set reads past as
-  zenoh-pico does. A Query's schema is already bounded to 255 bytes by the entry codec under every
-  set (`encoding.scxml`), so the set names no body for it.
+- **What a codec cannot say stays in the hook's `entry`** (SR16): under every set the target of a
+  Request past 2, which both presets refuse; under `ext-body-rules` alone (C33) a zid that is all
+  zero, a suffix of an undeclaration that is not UTF-8, and a timestamp stack whose flags are zero
+  or whose interceptions pass 255. Each is a rule of a value, which the pinned SCE's grammar has no
+  statement of: ADR 0100 section 6 decides `sce:range` and `sce:nonzero` and is not built, and a
+  text takes a length of its own and no tail. The documents were first written against them and
+  the generator refused 26 of 86. With SR16 each moves to a codec, the lenient ones to the known
+  identity's `body`, C33's to a body of the `strict` set (SR12).
 
 Tests written first, red before each step:
 
@@ -619,11 +622,11 @@ wire-expression entry by a walk of the chain they were handed
 (`declare_ext_keyexpr::keyexpr_ext_walked`), the walk the scan already made. The record a reader
 fills and the record the view holds are one record twice.
 
-**Where it stands.** The documents' half of C9a and of C6 is written on the branch
-`sz-codec-c6-1210` (`aa32c6cfe0`) and waits for SCE's SR11 to reach the pin: the pinned SCE's
-grammar has no `mandatory` on a known identity and no body in a named set, so the tree cannot be
-regenerated from those documents, and the readers below read fields only that tree holds. The
-branch does not land before the pin moves.
+**Where it stands.** SR11 is in the pin (`be19906af40f`), and the documents' half of C9a and of C6
+stands on it (branch `sz-codec-c6pin-1211`). It is measured there and does not land before SR17:
+SCE prints a chain's admission in Rust alone and refuses by name, on every other backend, each codec
+whose chain states one and each codec that imports it. So the C11 emission Layer Bc weighs, and the
+five other backends Layer B emits, would lose the network, transport and scouting messages.
 
 **What the documents keep** (same branch, on C9a's): the Push's QoS and timestamp
 stack (`qos`, `ts_stack`); the Put's and the Del's source info and attachment (`source_info`,
