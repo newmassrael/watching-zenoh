@@ -53,10 +53,11 @@
 #                                             subprofile's. Left under target/pico-compare/opprofile-runs/host-<time>/
 #   scripts/pico-compare.sh opcount [ops] [size]
 #                                             opprofile's counts on a machine shared with other work: the same runs,
-#                                             with a run whose operations were late tried again and never taken (THE
-#                                             COUNT ON ANY MACHINE, opprofile below); the run's record, per-op.tsv and
-#                                             report also left under target/pico-compare/opcount-last/<host>/,
-#                                             which scripts/host-bench/opcount_agree.py reads two of
+#                                             with a run whose count ended past its time tried again and never
+#                                             taken (THE COUNT ON ANY MACHINE, opprofile below); the run's record,
+#                                             per-op.tsv and report also left under
+#                                             target/pico-compare/opcount-last/<host>/, which
+#                                             scripts/host-bench/opcount_agree.py reads two of
 #   scripts/pico-compare.sh selftest          the helpers the modes lean on (selftest below), on no build and no pinning
 #   scripts/pico-compare.sh parity <pico|c|rust> [boots] [sizes]
 #                                             the host side of the parity matrix (docs/upstream-parity.md section 5b):
@@ -2000,9 +2001,13 @@ subprofile_c_engines() {
 # took: valgrind runs the program's threads one at a time and gives it a CPUID of its own, one of a few fixed tables
 # chosen by flags of the host (valgrind_cpuid in record.txt), so a neighbour on the machine moves no count by being
 # there. What a neighbour can move is the clock the runs are paced by. An operation that starts a slot or more late
-# stretches its run past the seconds both runs take, and what the session does by the clock (its keep-alives, its
-# lease) no longer cancels: opprofile, on a machine held alone where that is rare, says so and keeps the figure;
-# opcount runs that trial again, up to PICO_CMP_OPPROF_TRIES, and a run late in every try is NOT-MEASURED. The
+# (late=) is a fact of the run and no fault of its count: the operations after it catch up, and the run still
+# takes the seconds both runs take, so what the session does by the clock (its keep-alives, its lease) cancels as
+# before; a late operation moves when that work falls between the operations, not how much of it there is, and it
+# comes on either library alike, valgrind's slowdown being the same on both. What breaks the cancelling is a count
+# that ends past those seconds (op_probe's overrun_us=): opprofile, on a machine held alone where that is rare,
+# says so and keeps the figure; opcount runs that trial again, up to PICO_CMP_OPPROF_TRIES, and a run that ended
+# past its time in every try is NOT-MEASURED. The
 # windows, the relay and the declarations are judged as above, by events. What is left to the clock is the time
 # before each run's instant, which a busy host lengthens and the session's clock work fills; its share of a cell is
 # what the tolerance of scripts/host-bench/opcount_agree.py is for, which reads two runs of one tree, on two
@@ -2184,7 +2189,7 @@ opprofile_counts() {
 opprofile_trial() {
     local op="$1" variant="$2" count="$3" size="$4" seconds="$5" guard="$6" stem="$7"
     local ready="${PICO_CMP_OPPROF_READY_S:-60}" start_ms="${PICO_CMP_OPPROF_START_MS:-2000}"
-    local tries="${PICO_CMP_OPPROF_TRIES:-3}" try port peer probe start life why said peer_gate probe_gate late
+    local tries="${PICO_CMP_OPPROF_TRIES:-3}" try port peer probe start life why said peer_gate probe_gate overrun
     local send_end=() threads=() peer_args=()
     opprofile_separate && threads=(--separate-threads=yes)
     case "$op" in
@@ -2249,9 +2254,9 @@ opprofile_trial() {
             bench_stop "$OPPROF_RELAY_PID"
             bench_gate_close "$peer_gate" "$stem.peer.gate"
             bench_gate_close "$probe_gate" "$stem.op.gate"
-            late="$(subprofile_number "$stem.op" late)"
-            if opprofile_count_only && [ "${late:-0}" != 0 ] && [ "$try" -lt "$tries" ]; then
-                echo "  op=$op arm=$variant n=$count: $late operations were late (try $try of $tries), run again" \
+            overrun="$(subprofile_number "$stem.op" overrun_us)"
+            if opprofile_count_only && [ "${overrun:-0}" != 0 ] && [ "$try" -lt "$tries" ]; then
+                echo "  op=$op arm=$variant n=$count: the count ended $overrun us past its time (try $try of $tries), run again" \
                     | tee -a "${stem%/*}/report.txt"
                 continue
             fi
@@ -2465,7 +2470,7 @@ opprofile_reads() {
 opprofile_arm() {
     local op="$1" variant="$2" base="$3" count="$4" guard="$5" run="$6"
     local lo="$run/$op-$variant-$base" hi="$run/$op-$variant-$count"
-    local done_lo done_hi late_lo late_hi status=0
+    local done_lo done_hi late_lo late_hi over_lo over_hi status=0
     done_lo="$(subprofile_number "$lo.op" "done")"
     done_hi="$(subprofile_number "$hi.op" "done")"
     echo "  op=$op arm=$variant: n=$base: $(bench_said "$lo.op"); n=$count: $(bench_said "$hi.op")"
@@ -2477,15 +2482,20 @@ opprofile_arm() {
     fi
     late_lo="$(subprofile_number "$lo.op" late)"
     late_hi="$(subprofile_number "$hi.op" late)"
-    # A late operation stretched its run past the seconds both runs were to take, and what the session does by the
-    # clock no longer cancels: the figure stands, the line says it carries that; opcount's runs were tried again
-    # until none was late, and a pair still late is not its count (THE COUNT ON ANY MACHINE).
-    if [ "${late_lo:-0}" != 0 ] || [ "${late_hi:-0}" != 0 ]; then
+    over_lo="$(subprofile_number "$lo.op" overrun_us)"
+    over_hi="$(subprofile_number "$hi.op" overrun_us)"
+    # A count that ended past the seconds both runs were to take stretched its run, and what the session does by
+    # the clock no longer cancels: the figure stands, the line says it carries that; opcount's runs were tried
+    # again until none ended past its time, and a pair still past it is not its count (THE COUNT ON ANY MACHINE).
+    # A late operation is said beside the figure and judges nothing: the run caught up within its time.
+    if [ "${over_lo:-0}" != 0 ] || [ "${over_hi:-0}" != 0 ]; then
         if opprofile_count_only; then
-            echo "  op=$op arm=$variant: NOT-MEASURED, operations were late in every try (n=$base ${late_lo:-?}, n=$count ${late_hi:-?})"
+            echo "  op=$op arm=$variant: NOT-MEASURED, the count ended past its time in every try (n=$base ${over_lo:-?} us, n=$count ${over_hi:-?} us)"
             return 2
         fi
-        echo "  op=$op arm=$variant: operations were late (n=$base ${late_lo:-?}, n=$count ${late_hi:-?}); the runs' times differ by that"
+        echo "  op=$op arm=$variant: the count ended past its time (n=$base ${over_lo:-?} us, n=$count ${over_hi:-?} us); the runs' times differ by that"
+    elif [ "${late_lo:-0}" != 0 ] || [ "${late_hi:-0}" != 0 ]; then
+        echo "  op=$op arm=$variant: operations started late and caught up within the time (n=$base ${late_lo:-?}, n=$count ${late_hi:-?})"
     fi
     if [ "$op" = get ] && { [ "$(subprofile_number "$lo.op" replies)" != "$done_lo" ] \
         || [ "$(subprofile_number "$hi.op" replies)" != "$done_hi" ]; }; then
@@ -2641,7 +2651,7 @@ opprofile() {
         echo "cc=$(cc --version 2>/dev/null | sed -n 1p)"
         echo "rustc=$(rustc -V 2>/dev/null)"
         if opprofile_count_only; then
-            echo "machine=any (opcount: a late run tried again)"
+            echo "machine=any (opcount: a run whose count ended past its time tried again)"
         else
             echo "machine=held alone (opprofile)"
         fi

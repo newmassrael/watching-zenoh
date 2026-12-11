@@ -47,8 +47,11 @@
 // the program sleeps to the end of SECONDS, so two runs of different counts take the same time and what a
 // session does by the clock (its lease, its keep-alives) is the same in both. The waits sleep: a spin
 // would be counted as instructions. Two runs under callgrind then differ by the operations alone. An
-// operation that starts a slot or more late is counted in late=, and a run with late operations did not
-// keep the time equal. A COUNT of 0 does no operation and keeps the same time: the idle run.
+// operation that starts a slot or more late is counted in late=; the operations after it catch up, so a
+// late one moves when the session's clock work falls between the operations and not how much of it the
+// run does. What does move it is a count that ends a slot or more past SECONDS: overrun_us= says by how
+// much, 0 for a count that ended within that, which kept the time of both runs equal. A COUNT of 0 does
+// no operation and keeps the same time: the idle run.
 //
 // With -a START (an instant on CLOCK_MONOTONIC, in nanoseconds; scripts/host-bench/bench_window.h) the
 // count begins at START instead of after -w: the session is opened at once, a put's publisher declared,
@@ -65,6 +68,7 @@
 // querier has ended (bench_window.h says why a line). The last line is
 //
 //   op_probe op=<OP> done=<operations that returned 0> failed=<that did not> late=<n> replies=<n>
+//            overrun_us=<how far past SECONDS the count ended, 0 within a slot>
 //            [first_error=<the code of the first that failed>] [peers_at_end=<the peers the session
 //            lists after the count>] [open_lead_ms=<how long before START the session was open, with -a>]
 //
@@ -709,10 +713,12 @@ int main(int argc, char **argv) {
             failed++;
         }
     }
+    const uint64_t ended = bench_now_ns();
+    const uint64_t overrun_us = ended >= t0 + span + slot ? (ended - t0 - span) / 1000ULL : 0;
     bench_sleep_until_ns(t0 + span);
     phase = PHASE_HOLDING;
-    printf("op_probe op=%s done=%lu failed=%lu late=%lu replies=%lu", op, done, failed, late,
-           atomic_load_explicit(&replies, memory_order_relaxed));
+    printf("op_probe op=%s done=%lu failed=%lu late=%lu replies=%lu overrun_us=%llu", op, done, failed, late,
+           atomic_load_explicit(&replies, memory_order_relaxed), (unsigned long long)overrun_us);
     if (failed != 0) printf(" first_error=%d", first_error);
     if (!opens) printf(" peers_at_end=%d", bench_members(z_loan(session)));
     if (start_ns != 0 && !opens) {
