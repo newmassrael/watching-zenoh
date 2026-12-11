@@ -73,7 +73,12 @@ use wz_session_core::session_actions::RoomAsk;
 use wz_runtime_coop::faces::MessageCount;
 #[cfg(wz_place_waits)]
 use wz_runtime_coop::faces::SitePlacing;
-#[cfg(any(wz_transmit_hold, feature = "group", not(feature = "listen")))]
+#[cfg(any(
+    wz_transmit_hold,
+    feature = "group",
+    feature = "queryable",
+    not(feature = "listen")
+))]
 use wz_runtime_coop::faces::SiteSend;
 use wz_runtime_coop::faces::{
     Dial, FaceSite, LentLink, LinkEnd, PlacedLink, ReadFacts, SendParts, SiteRow, SiteWire,
