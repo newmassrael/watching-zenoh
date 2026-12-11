@@ -1248,13 +1248,12 @@ mod held {
         /// red by two starts sharing a byte, or a start under way that lets a reader in.
         #[test]
         fn a_hold_is_read_back_as_its_start_and_waits_until_taken() {
-            let mut starts = vec![
+            for after in [
                 AfterStart::Open(OpenUntil::LinkUp),
                 AfterStart::Open(OpenUntil::DialBegun),
-            ];
-            #[cfg(feature = "threads")]
-            starts.push(AfterStart::FirstRun);
-            for after in starts {
+                #[cfg(feature = "threads")]
+                AfterStart::FirstRun,
+            ] {
                 let hold = of_start(after);
                 assert_eq!(after_start(hold), Some(after));
                 assert!(waits_for_start(hold), "{after:?}");
