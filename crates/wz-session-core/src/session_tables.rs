@@ -5372,6 +5372,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// retraction is told by ([`KeyexprGone`]) when that was the last and the row went. A told
     /// declaration the session's `declared-key-retire` keeps to the close stays, `Retired`, and
     /// nothing is answered.
+    // Out of line: each give-back of a declaration's holds inlined it once a hold.
+    #[inline(never)]
     pub fn let_go_of_keyexpr(&mut self, handle: KeyexprHandle) -> Option<KeyexprGone> {
         let rules = self.keyexpr_rules;
         let gone = release_keyexpr::<P>(self.keyexprs_mut(), handle, rules)?;

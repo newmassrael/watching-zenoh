@@ -12967,7 +12967,7 @@ fn a_key_step_refuses_a_gated_key_and_skips_the_shared_ids() {
 #[test]
 fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
     use crate::link_restriction::RowLinks;
-    use crate::session_tables::own_key::{NameAsk, OwnKey, RefusedAt, Unnamed};
+    use crate::session_tables::own_key::{NameAsk, OwnKey, RefusedAt, RetractAs, Unnamed};
     let mut tables = of_build::<Calls>();
     let ask = |own, restricted, numbered| NameAsk {
         key: "demo/a/**",
@@ -12979,10 +12979,13 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
         gate: None,
         numbered,
         tells: true,
+        retract: RetractAs::Named,
     };
     let own = OwnKey::Own {
         prefix: "demo/a",
+        rest: "/**",
         named: None,
+        retracts: true,
     };
     let refused = tables.name_key(ask(own, true, false), |_| true, |_| false);
     assert_eq!(
@@ -12991,7 +12994,9 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
     );
     let named_already = OwnKey::Own {
         prefix: "demo/a",
+        rest: "/**",
         named: Some(KeyexprRef::by_id(0)),
+        retracts: true,
     };
     let refused = tables.name_key(ask(named_already, true, false), |_| true, |_| false);
     assert_eq!(
@@ -13020,21 +13025,23 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
     assert_eq!(named.tell[0], named.own.and_then(|own| own.row));
 }
 
-/// What the key step took is given back by what the peers were told of it: a declaration it made
-/// and no peer was told is taken back with nothing to retract and its id given back; one the
-/// peers were told goes as a holder's going does, its retraction answered. Turned red by a told
-/// declaration taken back with nothing answered, or an untold one answered to be retracted
-/// (`SessionTables::give_back_named`).
+/// What the key step took is given back with nothing to retract when no peer was told it: a
+/// declaration it made taken back whole and its id given back. Rows held `Local` again from a
+/// place on keep the ones before it told. Turned red by an untold declaration answered to be
+/// retracted, an id kept, or a told row put back (`SessionTables::give_back_named`,
+/// `SessionTables::untell_named`).
 #[test]
-fn a_key_step_gives_back_by_what_the_peers_were_told() {
+fn a_key_step_gives_back_what_no_peer_was_told() {
     use crate::link_restriction::RowLinks;
-    use crate::session_tables::own_key::{NameAsk, OwnKey};
+    use crate::session_tables::own_key::{NameAsk, OwnKey, RetractAs};
     let mut tables = of_build::<Calls>();
     let ask = NameAsk {
         key: "demo/b",
         own: OwnKey::Own {
             prefix: "demo/b",
+            rest: "",
             named: None,
+            retracts: false,
         },
         given: KeyexprRef::default(),
         links: RowLinks::ANY,
@@ -13043,11 +13050,12 @@ fn a_key_step_gives_back_by_what_the_peers_were_told() {
         gate: None,
         numbered: true,
         tells: true,
+        retract: RetractAs::ById,
     };
     let next = tables.next_entity_id();
     let named = tables.name_key(ask, |_| true, |_| false).expect("named");
     assert_eq!(
-        tables.give_back_named(&named, (None, None), 0),
+        tables.give_back_named(&named, (None, None)),
         [None; 3],
         "untold: nothing to retract"
     );
@@ -13055,11 +13063,103 @@ fn a_key_step_gives_back_by_what_the_peers_were_told() {
     assert_eq!(tables.next_entity_id(), next, "its id given back");
 
     let named = tables.name_key(ask, |_| true, |_| false).expect("named");
-    let own = named.own.and_then(|own| own.row).expect("its row");
-    let gone = tables.give_back_named(&named, (None, None), 3);
+    let own = named.tell[0].expect("made now, told as it is made");
+    let stage =
+        |tables: &SessionTables<Calls, _>| tables.keyexprs().get(own).expect("its row").stage();
+    tables.untell_named(&named, 1);
     assert_eq!(
-        gone[2].map(|gone| (gone.handle, gone.told)),
-        Some((own, true))
+        stage(&tables),
+        KeyexprStage::OnWire,
+        "the row before the place stays told"
     );
-    assert!(tables.keyexprs().is_empty());
+    tables.untell_named(&named, 0);
+    assert_eq!(stage(&tables), KeyexprStage::Local);
+}
+
+/// One take declares the key and the row: the row is written with the step's own declaration and
+/// the retraction its kind names; a refused row gives back what the step took, nothing left
+/// declared and nothing to retract. Turned red by a row written before its key, a retraction read
+/// off the caller's key where the entity's own is asked, or a refused row that leaves its key
+/// declared (`SessionTables::declare`).
+#[test]
+fn a_declaration_takes_its_key_and_row_in_one_step() {
+    use crate::link_restriction::RowLinks;
+    use crate::session_tables::own_key::{NameAsk, OwnKey, RefusedAt, RetractAs, Unnamed};
+    let mut tables = of_build::<Calls>();
+    let ask = NameAsk {
+        key: "demo/c/**",
+        own: OwnKey::Own {
+            prefix: "demo/c",
+            rest: "/**",
+            named: None,
+            retracts: true,
+        },
+        given: KeyexprRef::default(),
+        links: RowLinks::ANY,
+        restricted: false,
+        honours: false,
+        gate: None,
+        numbered: false,
+        tells: true,
+        retract: RetractAs::Named,
+    };
+    let refused = tables.declare(
+        ask,
+        |_| true,
+        |_| false,
+        |tables, named, _| {
+            assert!(
+                named
+                    .own
+                    .is_some_and(|own| tables.keyexpr_by_id(own.id).is_some()),
+                "the key stands before the row"
+            );
+            Err((RegisterError::TableFull, (None, None)))
+        },
+    );
+    assert_eq!(
+        refused.map(|_| ()),
+        Err(own_key::DeclareRefused {
+            at: RefusedAt::Entity(Unnamed::Table(RegisterError::TableFull)),
+            gone: [None; 4],
+        })
+    );
+    assert!(tables.keyexprs().is_empty(), "nothing left declared");
+
+    let mut read = None;
+    let made = tables
+        .declare(
+            ask,
+            |_| true,
+            |_| false,
+            |tables, named, retraction| {
+                read = Some(retraction);
+                let own = named.own.expect("its own declaration");
+                let form = tables
+                    .key_form_at(own, retraction)
+                    .owning(tables.own_at(own, named.handed));
+                tables
+                    .declare_listener_on(
+                        "demo/c/**",
+                        form,
+                        ListenerAsk::subscriber(Locality::Any, 7),
+                        |parts: EntityCallback<u16, u16, (), u16>| -> ListenerCallback<Calls> {
+                            match parts {
+                                EntityCallback::Samples(part) => Listener::Samples(u32::from(part)),
+                                _ => unreachable!("only a subscriber is asked"),
+                            }
+                        },
+                        RowLinks::ANY,
+                    )
+                    .map_err(|why| (why.why, why.kept))
+            },
+        )
+        .expect("CONTROL: a row with room");
+    let own = made.named.own.expect("its own declaration");
+    assert_eq!(
+        read,
+        Some(Retraction::Named(RetractionKey::declared(own.id, "/**"))),
+        "the entity's own key, past its declaration"
+    );
+    assert!(made.named.handed && made.named.made);
 }
