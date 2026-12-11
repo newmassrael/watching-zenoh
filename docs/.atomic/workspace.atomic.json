@@ -11254,6 +11254,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5360": {
+      "decision_summary": "The plan record is compiled only for the targets that hold it, so the Windows library builds again.",
+      "changes_bullets": [
+        "fix(capi-pico): Keep the plan record to the targets that hold it."
+      ],
+      "verification_bullets": [
+        "hosted pico-dll-windows at 017d5fdedd failed to compile wz-capi-pico on Windows (seven items never used); this commit gates them to the ELF targets that emit the record."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
