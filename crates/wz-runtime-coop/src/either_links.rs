@@ -1014,19 +1014,19 @@ where
         endpoint: &str,
         group: &GroupLocator,
         options: crate::group_transport::GroupOptions,
-    ) -> Result<Self::Group, LinkOpenError> {
+    ) -> Result<crate::group_transport::GroupHalves<Self::Group>, LinkOpenError> {
         match self {
             Self::Left(links) => links
                 .open_group(endpoint, group, options)
-                .map(EitherGroup::Left),
+                .map(crate::group_transport::GroupHalves::left),
             Self::Right(links) => links
                 .open_group(endpoint, group, options)
-                .map(EitherGroup::Right),
+                .map(crate::group_transport::GroupHalves::right),
             #[cfg(feature = "link-settings")]
             Self::Both(both) => both
                 .program
                 .open_group(endpoint, group, options)
-                .map(EitherGroup::Right),
+                .map(crate::group_transport::GroupHalves::right),
         }
     }
 
@@ -1077,16 +1077,16 @@ where
         group: &GroupLocator,
         options: crate::group_transport::GroupOptions,
         carrier: LinkCarrier,
-    ) -> Result<Self::Group, LinkOpenError> {
+    ) -> Result<crate::group_transport::GroupHalves<Self::Group>, LinkOpenError> {
         match self {
             Self::Both(both) if BothStacks::<A, B>::rides_program(carrier) => both
                 .program
                 .open_group(endpoint, group, options)
-                .map(EitherGroup::Right),
+                .map(crate::group_transport::GroupHalves::right),
             Self::Both(both) => both
                 .system
                 .open_group(endpoint, group, options)
-                .map(EitherGroup::Left),
+                .map(crate::group_transport::GroupHalves::left),
             _ => self.open_group(endpoint, group, options),
         }
     }

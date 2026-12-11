@@ -237,9 +237,10 @@ mod tests {
         #[cfg(all(feature = "host-multicast", not(feature = "group-destinations")))]
         #[test]
         fn a_groups_receive_half_reads_through_a_receive_posted_into_its_buffer() {
-            use crate::multicast::HostGroupTransport;
-            use wz_runtime_coop::group_transport::{GroupReceive, SplitGroup};
+            use crate::multicast::{Destinations, HostGroupTransport};
+            use wz_runtime_coop::group_transport::{GroupHalves, GroupReceive, GroupRx};
             use wz_runtime_coop::session_drive::{LinkWait, LinkWaits};
+            use wz_runtime_coop::udp_link::UDP_RX_CAPACITY;
 
             let waits = super::super::WindowsWaits::holding(8);
             let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
@@ -248,8 +249,11 @@ mod tests {
             let write = WindowsUdpSocket::bind(loopback).expect("a sending socket");
             let member = WindowsUdpSocket::bind(loopback).expect("a member's socket");
             let to = read.local();
-            let mut group = HostGroupTransport::new(read, write, to, None);
-            let mut half = group.split_receive().expect("the receive half");
+            let rx = GroupRx::lent_or_own(None, || alloc::vec![0; UDP_RX_CAPACITY]);
+            let GroupHalves {
+                transport: mut group,
+                receive: mut half,
+            } = HostGroupTransport::halves(read, write, to, rx, Destinations::unjudged());
             assert!(!half.awaits_input(), "Winsock's joined socket waits on the port");
             let on = LinkWait::input(half.input_wait().expect("the joined socket"));
             waits.attach(on.on);

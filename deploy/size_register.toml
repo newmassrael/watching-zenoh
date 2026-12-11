@@ -1591,12 +1591,13 @@ title = "a group's open read against zenoh-pico's by line: one selector, no copi
 design = "docs/size/steps/group-face-kind.md"
 section = "6.2"
 status = "branch"
-branch = "group1-1212"
+branch = "group1-gkn1-open"
 families = ["multicast"]
 cases = ["pico-api-coop-nostd"]
 owner = "group1-1212"
 estimate = [400, 700]
 after = ["GKN-3"]
+deletes = ["iface_selector_v4", "iface_selector_v6", "SplitGroup::split_receive", "the open's rebuilding of a group's halves"]
 
 [[step]]
 id = "GKN-2"

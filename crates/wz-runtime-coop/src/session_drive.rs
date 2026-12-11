@@ -2285,8 +2285,8 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         self.open_listener(at)
     }
 
-    /// The multicast group `group` names, joined: the transport ([`Self::Group`]) a group session
-    /// runs over, opened as the session's link when the session takes it. `group` is the endpoint
+    /// The multicast group `group` names, joined: the halves of the transport ([`Self::Group`]) a
+    /// group session runs over, made apart, opened as the session's link when the session takes it. `group` is the endpoint
     /// as `wz_session_core::group_locator::parse_group_locator` read it, once, for every stack;
     /// `endpoint` is the text it was read from, which a stack whose links are a program's hands
     /// the program as written. A stack that joins no group, or not the one named, is
@@ -2299,7 +2299,7 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         endpoint: &str,
         group: &wz_session_core::group_locator::GroupLocator,
         options: crate::group_transport::GroupOptions,
-    ) -> Result<Self::Group, LinkOpenError> {
+    ) -> Result<crate::group_transport::GroupHalves<Self::Group>, LinkOpenError> {
         let _ = (endpoint, group, options);
         Err(LinkOpenError::Unsupported)
     }
@@ -2360,7 +2360,7 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         group: &wz_session_core::group_locator::GroupLocator,
         options: crate::group_transport::GroupOptions,
         carrier: wz_session_core::link_settings::LinkCarrier,
-    ) -> Result<Self::Group, LinkOpenError> {
+    ) -> Result<crate::group_transport::GroupHalves<Self::Group>, LinkOpenError> {
         let _ = carrier;
         self.open_group(endpoint, group, options)
     }

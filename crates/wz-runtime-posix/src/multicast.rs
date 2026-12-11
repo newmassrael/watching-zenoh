@@ -1361,22 +1361,22 @@ pub fn mark_traffic_class<S: MulticastSocket>(socket: &S, dscp: u32) -> Result<(
 /// One group joined on the host's sockets: a session's [`GroupTransport`]. The joined socket is
 /// read, the send socket writes, and a datagram is taken only when one is queued. The joined socket
 /// and the buffer it reads into are the transport's receive half ([`HostGroupReceive`]), which a
-/// reader of the heap profile takes out of it (`SplitGroup::split_receive`) to hold apart
-/// from the send socket the group's senders share.
+/// joiner of the heap profile makes apart (`HostGroupTransport::halves`) to be held apart from
+/// the send socket the group's senders share.
 #[cfg(feature = "host-multicast")]
 pub struct HostGroupTransport<S: MulticastSocket> {
     /// The socket every datagram is sent from, `None` once the session has released the link.
     write: Option<S>,
     /// The group and its port, where every datagram is sent.
     group: SocketAddr,
-    /// The receive half, `None` once taken out of the transport.
+    /// The receive half while the transport is held whole, `None` where it was made apart.
     receive: Option<HostGroupReceive<S>>,
     /// The group's carrier, which the receive half holds too, wherever it is taken.
     carrier: Carrier,
 }
 
 /// Whether a group's link still carries: the one state its send half and its receive half answer
-/// by, shared by the two wherever the receive half is taken (`SplitGroup::split_receive`), so a
+/// by, shared by the two wherever the receive half is held (`HostGroupTransport::halves`), so a
 /// send the socket refused for good ends the group for the reader that steps it. An interface that
 /// went away leaves the joined socket silent on a POSIX kernel and refuses the next send
 /// (`ENODEV`, `ENETUNREACH`); upstream's link ends at a failed write as at a failed read
@@ -1426,7 +1426,7 @@ pub struct HostGroupReceive<S: MulticastSocket> {
     /// transport's socket refused for good does.
     carrier: Carrier,
     /// Whether a receive that passes no flag waits on the joined socket, up to its receive timeout:
-    /// made so when the half is taken out of its transport, where a reader waits in it.
+    /// made so when the half is made apart from its transport, where a reader waits in it.
     waits: bool,
     /// The receive timeout last set on the joined socket, in milliseconds.
     armed_ms: Option<c_int>,
@@ -1472,12 +1472,7 @@ impl<S: MulticastSocket> HostGroupTransport<S> {
         rx: GroupRx<Vec<u8>>,
         destinations: Destinations,
     ) -> Self {
-        let own = write.local();
-        // Dropped in the kernel where it takes a filter, so the reader is never woken by them; the
-        // receive still drops what reaches it.
-        read.drop_sent_by(own);
-        let own = Some(own);
-        let receive = HostGroupReceive::of(Some(read), own, group, rx, destinations);
+        let receive = HostGroupReceive::beside(read, &write, group, rx, destinations);
         Self::of_halves(Some(write), group, receive)
     }
 
@@ -1545,6 +1540,22 @@ impl<S: MulticastSocket> Drop for HostGroupReceive<S> {
 
 #[cfg(feature = "host-multicast")]
 impl<S: MulticastSocket> HostGroupReceive<S> {
+    /// The half that reads `read`, joined to `group` beside the send socket `write`, into `rx`,
+    /// dropping what `write` sent and what `destinations` does not keep.
+    fn beside(
+        read: S,
+        write: &S,
+        group: SocketAddr,
+        rx: GroupRx<Vec<u8>>,
+        destinations: Destinations,
+    ) -> Self {
+        let own = write.local();
+        // Dropped in the kernel where it takes a filter, so the reader is never woken by them; the
+        // receive still drops what reaches it.
+        read.drop_sent_by(own);
+        Self::of(Some(read), Some(own), group, rx, destinations)
+    }
+
     /// The half that reads `read`, joined to `group`, into `rx`, dropping what `own` sent and
     /// what `destinations` does not keep.
     fn of(
@@ -1875,16 +1886,34 @@ wz_runtime_coop::with_heap_link_seams! {
     {
         type Receive = HostGroupReceive<S>;
 
-        // The half's reader is its own: the joined socket's receive may wait in it from here on,
-        // where it can be given a time to wait for.
-        fn split_receive(&mut self) -> Option<HostGroupReceive<S>> {
-            let mut receive = self.receive.take()?;
+    }
+
+    impl<S: MulticastSocket + 'static> HostGroupTransport<S> {
+        /// [`Self::with_rx`] with its two halves made apart, as a session's joiner hands them: the
+        /// half's reader is its own, so the joined socket's receive may wait in it, where it can be
+        /// given a time to wait for.
+        pub fn halves(
+            read: S,
+            write: S,
+            group: SocketAddr,
+            rx: GroupRx<Vec<u8>>,
+            destinations: Destinations,
+        ) -> wz_runtime_coop::group_transport::GroupHalves<Self> {
+            let mut receive = HostGroupReceive::beside(read, &write, group, rx, destinations);
             receive.waits = S::CAN_SET_RECEIVE_TIMEOUT
                 && receive
                     .read
                     .as_ref()
                     .is_some_and(S::make_receive_wait);
-            Some(receive)
+            wz_runtime_coop::group_transport::GroupHalves {
+                transport: Self {
+                    write: Some(write),
+                    group,
+                    carrier: receive.carrier.clone(),
+                    receive: None,
+                },
+                receive,
+            }
         }
     }
 
@@ -3250,7 +3279,19 @@ mod tests {
     // A wait made from outside the loop is a seam of the heap profile alone: a build that unifies
     // the slot profile in has neither the waits nor these two tests.
     wz_runtime_coop::with_heap_link_seams! {
-        use wz_runtime_coop::group_transport::{GroupReceive, SplitGroup};
+        use wz_runtime_coop::group_transport::{GroupHalves, GroupReceive};
+
+        /// The halves of a group read on `read` and sent from `write` to `to`, made apart as a
+        /// joiner makes them, into `rx` when the session lent one.
+        fn halves_of(
+            read: PosixUdpSocket,
+            write: PosixUdpSocket,
+            to: SocketAddr,
+            rx: Option<ByteBuf>,
+        ) -> GroupHalves<HostGroupTransport<PosixUdpSocket>> {
+            let rx = GroupRx::lent_or_own(rx, || alloc::vec![0; UDP_RX_CAPACITY]);
+            HostGroupTransport::halves(read, write, to, rx, Destinations::unjudged())
+        }
 
         /// The send socket's room is the group's: a datagram it takes is sent and the socket has room,
         /// asked by the session's loop or from outside it; a group that was left fails its send, has
@@ -3297,9 +3338,9 @@ mod tests {
             );
         }
 
-        /// A buffer the session lent goes back with the receive half taken out of the group, and the
-        /// transport left behind holds none. Turned red by a half that keeps the lent buffer when
-        /// the group is left, or a transport that answers it once the half took it.
+        /// A buffer the session lent goes back with the receive half made apart from the group, and
+        /// the transport beside it holds none. Turned red by a half that keeps the lent buffer when
+        /// the group is left, or a transport that answers it though the half holds it.
         #[test]
         fn a_lent_buffer_goes_back_with_the_receive_half() {
             use wz_session_core::byte_cells::{ByteCells, ByteSource};
@@ -3310,8 +3351,10 @@ mod tests {
             let write = PosixUdpSocket::bind(loopback).expect("a sending socket");
             let to = read.local();
             let buf = HALF_CELLS.claim().expect("the cell");
-            let mut group = HostGroupTransport::new(read, write, to, Some(buf));
-            let mut half = group.split_receive().expect("the receive half");
+            let GroupHalves {
+                transport: mut group,
+                receive: mut half,
+            } = halves_of(read, write, to, Some(buf));
             assert!(group.give_back_rx().is_none(), "the transport holds none");
             half.close();
             let back = half.give_back_rx().expect("the lent buffer");
@@ -3320,12 +3363,12 @@ mod tests {
             assert_eq!(HALF_CELLS.in_use(), 0);
         }
 
-        /// The receive half taken out of a group reads what the group read: a member's datagram, past
-        /// what the group's own send socket sent, kept and lent again from where it lies; the
-        /// transport left behind opens, sends and receives nothing, and the half closed has left the
-        /// group. Turned red by a split that leaves the joined socket with the transport
-        /// (`HostGroupTransport::split_receive`), or an open that asks for the joined socket the half
-        /// took (`HostGroupTransport::open`).
+        /// The receive half made apart from a group reads what the group reads: a member's datagram,
+        /// past what the group's own send socket sent, kept and lent again from where it lies; the
+        /// transport beside it opens, sends and receives nothing, and the half closed has left the
+        /// group. Turned red by halves that leave the joined socket with the transport
+        /// (`HostGroupTransport::halves`), or an open that asks for the joined socket the half
+        /// holds (`HostGroupTransport::open`).
         #[test]
         fn a_groups_receive_half_reads_apart_from_its_send_half() {
             let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
@@ -3333,9 +3376,10 @@ mod tests {
             let write = PosixUdpSocket::bind(loopback).expect("a sending socket");
             let member = PosixUdpSocket::bind(loopback).expect("a member's socket");
             let to = read.local();
-            let mut group = HostGroupTransport::new(read, write, to, None);
-            let mut half = group.split_receive().expect("the receive half");
-            assert!(group.split_receive().is_none(), "taken out once");
+            let GroupHalves {
+                transport: mut group,
+                receive: mut half,
+            } = halves_of(read, write, to, None);
             assert!(group.open(), "the send half opens without the joined socket");
             assert!(
                 group.input_wait().is_none(),
@@ -3366,10 +3410,10 @@ mod tests {
             assert!(!half.recv_with(&mut |_, _| panic!("a closed half received")));
         }
 
-        /// The receive half taken out of a group answers by the group's one carrier: a send the
+        /// The receive half made apart from a group answers by the group's one carrier: a send the
         /// group's socket refuses for good ends the half's link too, for the reader that steps it,
         /// though the joined socket failed nothing. The CONTROL is the half before that send.
-        /// Turned red by a half that keeps a carrier of its own (`HostGroupTransport::of_halves`
+        /// Turned red by a half that keeps a carrier of its own (`HostGroupTransport::halves`
         /// not sharing it).
         #[test]
         fn a_send_refused_for_good_ends_the_receive_half_taken_out_of_the_group() {
@@ -3377,8 +3421,10 @@ mod tests {
             let read = PosixUdpSocket::bind(loopback).expect("a reading socket");
             let write = PosixUdpSocket::bind(loopback).expect("a sending socket");
             let to = read.local();
-            let mut group = HostGroupTransport::new(read, write, to, None);
-            let half = group.split_receive().expect("the receive half");
+            let GroupHalves {
+                transport: mut group,
+                receive: half,
+            } = halves_of(read, write, to, None);
             assert!(half.carrier_up() && !half.failed(), "CONTROL: the half carries");
             group.group = SocketAddr::from((Ipv4Addr::BROADCAST, to.port()));
             group.send_to_group(b"refused");
@@ -3389,11 +3435,11 @@ mod tests {
             );
         }
 
-        /// A receive half taken out of its group waits in its receive for a member's datagram, past
-        /// what the group's own send socket sent, and keeps it for the next receive to lend; with
-        /// nothing sent it waits its time out in the receive and keeps nothing. Turned red by a split
-        /// that leaves the joined socket's receive returning at once (`make_receive_wait` not asked
-        /// in `HostGroupTransport::split_receive`), or a wait that ends on the group's own datagram.
+        /// A receive half made apart from its group waits in its receive for a member's datagram,
+        /// past what the group's own send socket sent, and keeps it for the next receive to lend;
+        /// with nothing sent it waits its time out in the receive and keeps nothing. Turned red by
+        /// halves whose joined socket's receive returns at once (`make_receive_wait` not asked in
+        /// `HostGroupTransport::halves`), or a wait that ends on the group's own datagram.
         #[test]
         fn a_groups_receive_half_waits_in_its_receive_past_its_own_datagrams() {
             use std::time::{Duration, Instant};
@@ -3403,8 +3449,10 @@ mod tests {
             let write = PosixUdpSocket::bind(loopback).expect("a sending socket");
             let member = PosixUdpSocket::bind(loopback).expect("a member's socket");
             let to = read.local();
-            let mut group = HostGroupTransport::new(read, write, to, None);
-            let mut half = group.split_receive().expect("the receive half");
+            let GroupHalves {
+                transport: mut group,
+                receive: mut half,
+            } = halves_of(read, write, to, None);
             assert!(half.awaits_input(), "a host's joined socket waits in its receive");
             let started = Instant::now();
             let mut now_us = || u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);

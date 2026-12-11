@@ -23,7 +23,7 @@
 use core::marker::PhantomData;
 
 use wz_runtime_coop::group_transport::{
-    GroupBuffer, GroupJoiner, GroupOptions, GroupRx, JoinedPorts,
+    GroupBuffer, GroupHalves, GroupJoiner, GroupOptions, GroupRx, JoinedPorts,
 };
 use wz_runtime_coop::udp_link::UDP_RX_CAPACITY;
 use wz_runtime_posix::group::MulticastSocket;
@@ -87,7 +87,7 @@ impl<S: MulticastSocket + 'static> GroupJoiner for HostGroups<S> {
         group: &GroupLocator,
         options: GroupOptions,
         rx: GroupBuffer,
-    ) -> Result<Self::Transport, LinkOpenError> {
+    ) -> Result<GroupHalves<Self::Transport>, LinkOpenError> {
         let group = group.udp().ok_or(LinkOpenError::Unsupported)?;
         // Only a session that holds more than one group can join two on one port.
         let apart = self.tells_groups_apart() || cfg!(not(feature = "multicast-beside-unicast"));
@@ -95,14 +95,14 @@ impl<S: MulticastSocket + 'static> GroupJoiner for HostGroups<S> {
         let rx = GroupRx::of_heap(rx, UDP_RX_CAPACITY).ok_or(LinkOpenError::Exhausted)?;
         let port = given.unwrap_or(group.group().port());
         let loopback = self.loopback_for(options);
-        let transport = join::<S>(group, port, self, loopback, rx).map_err(|e| {
+        let halves = join::<S>(group, port, self, loopback, rx).map_err(|e| {
             wz_session_core::diag_warn!("group {}: the host did not join it: {e}", group.group());
             LinkOpenError::Refused
         })?;
         if given.is_none() {
-            self.ports.keep(group, transport.group().port());
+            self.ports.keep(group, halves.transport.group().port());
         }
-        Ok(transport)
+        Ok(halves)
     }
 
     // Each group's reader keeps the datagrams sent to its group, where the host's sockets tell
@@ -115,18 +115,18 @@ impl<S: MulticastSocket + 'static> GroupJoiner for HostGroups<S> {
 
 /// Join the group `group` names on `port` (its own port, or the one a first join of a port 0 was
 /// given), as `groups` joins one with its sockets' loopback `loopback`, receiving into `rx`, the
-/// session's or its own. Port 0 is
+/// session's or its own, the transport's two halves made apart. Port 0 is
 /// given its port by the bind of the joined socket, which the send socket addresses the group by,
 /// as upstream's multicast link reads the port of its bound socket
 /// (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @
 /// `We may have bind to port 0, so we need to retrieve the actual port`).
-fn join<S: MulticastSocket>(
+fn join<S: MulticastSocket + 'static>(
     group: &UdpGroup,
     port: u16,
     groups: &HostGroups<S>,
     loopback: Loopback,
     rx: GroupRx<Vec<u8>>,
-) -> Result<HostGroupTransport<S>, MulticastError<S::Error>> {
+) -> Result<GroupHalves<HostGroupTransport<S>>, MulticastError<S::Error>> {
     let config = SocketConfig {
         iface: group.iface(),
         ttl: group.ttl(),
@@ -142,7 +142,7 @@ fn join<S: MulticastSocket>(
     if let Some(dscp) = group.dscp() {
         mark_traffic_class(&link.write, dscp).map_err(MulticastError::Socket)?;
     }
-    Ok(HostGroupTransport::with_rx(
+    Ok(HostGroupTransport::halves(
         link.read,
         link.write,
         link.group,
@@ -163,7 +163,7 @@ const fn host_loopback(value: MulticastLoopback) -> Loopback {
 #[cfg(all(test, feature = "std", unix))]
 mod tests {
     use super::*;
-    use wz_runtime_coop::group_transport::GroupTransport;
+    use wz_runtime_coop::group_transport::{GroupReceive, GroupTransport};
     use wz_runtime_posix::host;
 
     use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
@@ -230,7 +230,8 @@ mod tests {
                 GroupOptions::default(),
                 GroupBuffer::Unsized,
             )
-            .expect("the group is joined on the loopback");
+            .expect("the group is joined on the loopback")
+            .transport;
         assert!(joined.open(), "both halves of the group stand");
         assert_ne!(joined.group().port(), 0, "the port the host gave");
         joined.send_to_group(b"join");
@@ -341,17 +342,23 @@ mod tests {
             ..groups()
         };
         let group = read(&endpoint);
-        let mut a = joiner
+        let GroupHalves {
+            transport: mut a,
+            receive: _a_reads,
+        } = joiner
             .join(&group, GroupOptions::default(), GroupBuffer::Unsized)
             .expect("member a joins");
-        let mut b = joiner
+        let GroupHalves {
+            transport: mut b,
+            receive: mut b_reads,
+        } = joiner
             .join(&group, GroupOptions::default(), GroupBuffer::Unsized)
             .expect("member b joins");
         assert!(a.open() && b.open());
         a.send_to_group(b"hello group");
         let mut seen = None;
         for _ in 0..200 {
-            if b.recv_with(&mut |bytes, from| seen = Some((bytes.to_vec(), from))) {
+            if b_reads.recv_with(&mut |bytes, from| seen = Some((bytes.to_vec(), from))) {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -364,8 +371,12 @@ mod tests {
             "the source is the sender's own send socket"
         );
         b.close();
-        assert!(!b.recv_with(&mut |_, _| panic!("a datagram for a member that left")));
-        assert!(b.carrier_up(), "a released link is not a failed one");
+        b_reads.close();
+        assert!(!b_reads.recv_with(&mut |_, _| panic!("a datagram for a member that left")));
+        assert!(
+            b.carrier_up() && b_reads.carrier_up(),
+            "a released link is not a failed one"
+        );
     }
 
     /// The host's sockets tell a group's datagrams apart by where each was sent exactly where the
@@ -447,24 +458,32 @@ mod tests {
             let own = GroupOptions {
                 loopback: Some(stated),
             };
-            let mut sender = joiner
+            let GroupHalves {
+                transport: mut sender,
+                receive: mut sender_reads,
+            } = joiner
                 .join(&group, own, GroupBuffer::Unsized)
                 .expect("the stating member joins");
-            let mut other = joiner
+            let GroupHalves {
+                transport: mut other,
+                receive: mut other_reads,
+            } = joiner
                 .join(&group, GroupOptions::default(), GroupBuffer::Unsized)
                 .expect("the other member joins");
             assert!(sender.open() && other.open());
             sender.send_to_group(b"looped?");
             let mut seen = false;
             for _ in 0..100 {
-                if other.recv_with(&mut |bytes, _| seen |= bytes == b"looped?") {
+                if other_reads.recv_with(&mut |bytes, _| seen |= bytes == b"looped?") {
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             assert_eq!(seen, comes_back, "{address}, loopback {stated:?}");
             sender.close();
+            sender_reads.close();
             other.close();
+            other_reads.close();
         }
     }
 }

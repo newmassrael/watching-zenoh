@@ -47,8 +47,6 @@ use crate::dial::Begun;
 #[cfg(feature = "listen")]
 use crate::faces::Accepted;
 use crate::faces::{DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRecord, LinkSupervisor};
-#[cfg(feature = "group")]
-use crate::group_transport::SplitGroup;
 use crate::link_cells::{CellOwner, CellRef, OneTask, PlacedHalves};
 #[cfg(feature = "listen")]
 use crate::locator_text::parse_listen_locator;
@@ -70,8 +68,6 @@ use wz_session_core::chain_staging::ChainStaging;
 use wz_session_core::due_word::DueLend;
 use wz_session_core::reassembly_dispatch::ChainPeers;
 use wz_session_core::row_link::RowGate;
-#[cfg(feature = "group")]
-use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::transport_refusal::{EndpointAt, EndpointRefusal, Refusal, TransportRefusal};
 
 /// The runtime of a link's session over the transport of `T`, read under the lock type of the
@@ -895,14 +891,10 @@ impl<T: TransportFaces> TransportState<T> {
             .links
             .links()
             .open_group(endpoint, &plan.locator, plan.options);
-        let mut transport = joined.map_err(Refusal::Link)?;
         // A group's session answers a member inside the read that delivered the ask, and a read
-        // that held the transport its answer is sent on would refuse the answer: a stack's group
-        // is joined with its two halves apart, as every stack of this engine gives them.
-        let receive = transport
-            .split_receive()
-            .ok_or(Refusal::Link(LinkOpenError::Unsupported))?;
-        Ok(GroupHalves { transport, receive })
+        // that held the transport its answer is sent on would refuse the answer: the stack joins a
+        // group with its two halves apart.
+        joined.map_err(Refusal::Link)
     }
 
     /// End the chains the peer `peer` of a link that is lost has under way in the session's Router:

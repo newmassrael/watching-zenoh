@@ -483,7 +483,7 @@ where
         endpoint: &str,
         group: &GroupLocator,
         options: crate::group_transport::GroupOptions,
-    ) -> Result<S::Group, LinkOpenError> {
+    ) -> Result<crate::group_transport::GroupHalves<S::Group>, LinkOpenError> {
         self.links.open_group(endpoint, group, options)
     }
 }
