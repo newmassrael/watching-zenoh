@@ -145,9 +145,9 @@ mod tests {
         }
         assert_eq!(seen, (2, 2), "two chunks, both free");
         let base = held.bytes;
-        assert!(base.is_some_and(|bytes| bytes.as_ptr() as usize
-            % wz_session_core::bounded::ARENA_ALIGN
-            == 0));
+        assert!(base
+            .is_some_and(|bytes| (bytes.as_ptr() as usize)
+                .is_multiple_of(wz_session_core::bounded::ARENA_ALIGN)));
         let mut free = None;
         // SAFETY: as above.
         unsafe { held.with_table(&mut |table| free = Some(table.free())) };

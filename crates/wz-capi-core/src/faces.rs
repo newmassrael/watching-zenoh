@@ -2178,6 +2178,7 @@ impl RowCallbacks for CoreRows {
     type LivelinessSubscriber = ();
     type Matching = ();
     type Reply = ();
+    type Latch = wz_session_core::row_callback::NoCalls;
     type QueryablePresence = wz_session_core::session_tables::Present;
     type LivelinessPresence = wz_session_core::session_tables::Present;
     type FilterPresence = wz_session_core::session_tables::Present;
@@ -3218,9 +3219,6 @@ pub struct SharedSession {
     /// refuse the listeners of a subscriber past it.
     #[cfg(feature = "advanced")]
     pub(crate) ext_listeners: Box<wz_session_core::ext_listeners::ExtListenerRows>,
-    /// The one value of a C ABI's the session keeps for its life, last: its drop runs after every
-    /// other field, the record of the faces' watchers among them, which may borrow it.
-    pub(crate) abi_value: crate::engine_port::AbiValue,
 }
 
 /// R3065 -- the shared-memory reader a session is opened over: a client storage of the node's,
@@ -3812,7 +3810,6 @@ impl SharedSession {
                 true,
                 session_policy.advanced_miss_self_retract(),
             ),
-            abi_value: crate::engine_port::AbiValue::new(),
         })
     }
 

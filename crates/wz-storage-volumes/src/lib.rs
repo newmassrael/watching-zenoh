@@ -16,7 +16,3 @@ pub mod volume_build;
 // A volume loaded from a library at run time through the volume ABI.
 #[cfg(all(unix, feature = "storage-mgr-dynamic-volume-loading"))]
 pub mod dynamic_volume;
-
-// The door a unit test whose fixture is another member's cdylib goes through.
-#[cfg(all(test, unix, feature = "storage-mgr-dynamic-volume-loading"))]
-mod built_fixture;

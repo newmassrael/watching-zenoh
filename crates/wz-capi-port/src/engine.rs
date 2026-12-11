@@ -41,7 +41,7 @@ use crate::cancellation::TokenRef;
 use crate::declare_request::{
     DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder, FilterOrder, FilteredRequest,
 };
-use crate::entity_place::{CacheChunks, PlaceLender};
+use crate::entity_place::CacheChunks;
 use crate::peers::PeerIdentity;
 use crate::{
     BatchStep, Declared, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite,
@@ -421,6 +421,18 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         filter: FilterId,
         plain: Option<(PlainPutParams, KeyexprRef)>,
     );
+
+    /// State that write filter `filter` holds none of its entity's writes back, once, when the
+    /// entity is declared: each goes to every link, as zenoh's publisher writes whatever its
+    /// Interest found, while the filter still asks its Interest and answers its matching status.
+    /// So such an entity writes through its filter ([`SessionApi::publish_filtered`]) and by the
+    /// plain way the filter's row keeps. Whether the engine will do so: an engine that does not,
+    /// which is the provided answer, leaves the filter holding, and its caller writes past it
+    /// ([`SessionApi::publish_on_wire_all`]).
+    fn lift_write_filter(&self, filter: FilterId) -> bool {
+        let _ = filter;
+        false
+    }
 
     /// Limit every write of the entity holding write filter `filter` (a publisher) to the links of
     /// `links`: the filter's record keeps the set, and each write of the entity that states no set
@@ -1144,43 +1156,10 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// condition under which a peer-mode session sends Interests at all.
     fn has_router_peer(&self) -> bool;
 
-    /// Where the C ABI's objects of the session's entities lie when the session's memory lays
-    /// places out for them at its open: one for each entity its limits admit, so one session's
-    /// entities spend no other's. `None`, the provided answer, from an engine whose sessions keep
-    /// no such places, whose ABI places its objects itself.
-    fn place_lender(&self) -> Option<&dyn PlaceLender> {
-        None
-    }
-
     /// The table of chunks the session's advanced publishers' caches keep their samples in, when
     /// the session reserves one at its open. `None`, the provided answer, from an engine whose
     /// sessions keep none, whose caches keep their samples on the heap.
     fn cache_chunks(&self) -> Option<&dyn CacheChunks> {
-        None
-    }
-
-    /// Keep one value of the ABI's for as long as the engine stands: a place of at least
-    /// `layout`, which the ABI writes its value into at once, and `drop`, which the engine runs
-    /// on it once, at its teardown, after its watchers of the faces, whose copies of a sink may
-    /// borrow the value. One holder and no count: every reach of the value borrows it within the
-    /// life of an engine it holds. `None`, the provided answer, from an engine that keeps no such
-    /// value, and when the engine keeps one already or has no place as large or as aligned.
-    ///
-    /// # Safety
-    /// A place answered holds a valid value of `layout` before anything can let the engine go,
-    /// and `drop` drops that value where it lies; nothing reaches the value once the engine went.
-    unsafe fn keep_abi_value(
-        &self,
-        layout: core::alloc::Layout,
-        drop: unsafe fn(core::ptr::NonNull<u8>),
-    ) -> Option<core::ptr::NonNull<u8>> {
-        let _ = (layout, drop);
-        None
-    }
-
-    /// Where the ABI's value [`Self::keep_abi_value`] kept lies, which stands while the engine
-    /// does; `None` before it was kept, and from an engine that keeps none.
-    fn abi_value(&self) -> Option<core::ptr::NonNull<u8>> {
         None
     }
 

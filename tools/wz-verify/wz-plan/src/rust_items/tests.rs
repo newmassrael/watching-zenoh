@@ -172,3 +172,98 @@ fn rust_items_read_a_text_as_plain_only_where_each_module_is_where_its_name_says
         assert_eq!(rust_scan(text).plain_mods, want, "{text:?}");
     }
 }
+
+/// Red if a `cfg` is read as asking for a feature it does not need (a file a build compiles would
+/// be left out of its key), or one it needs is not read.
+#[test]
+fn rust_items_read_the_features_the_cfg_of_a_module_asks_for() {
+    type Asked<'a> = &'a [&'a [&'a str]];
+    type Case<'a> = (&'a str, Asked<'a>, &'a [(&'a str, Asked<'a>)]);
+    const NONE: Asked = &[&[]];
+    let cases: [Case; 14] = [
+        (
+            "#[cfg(feature = \"x\")]\nmod a;\nmod b;\n",
+            NONE,
+            &[("a", &[&["x"]]), ("b", NONE)],
+        ),
+        (
+            "#![cfg(feature = \"x\")]\n#![allow(dead_code)]\npub mod a;\n",
+            &[&["x"]],
+            &[("a", NONE)],
+        ),
+        (
+            "#[cfg(any(feature = \"x\", all(feature = \"y\", feature = \"z\")))]\npub(crate) mod a;\n",
+            NONE,
+            &[("a", &[&["x"], &["y", "z"]])],
+        ),
+        (
+            "#[cfg(feature = \"x\")]\n#[cfg(feature = \"y\")]\nmod a;\n",
+            NONE,
+            &[("a", &[&["x", "y"]])],
+        ),
+        (
+            "#[cfg(all(test, feature = \"x\"))]\nmod a;\n",
+            NONE,
+            &[("a", &[&["x"]])],
+        ),
+        (
+            "#[cfg(any(test, feature = \"x\"))]\nmod a;\n",
+            NONE,
+            &[("a", &[&[], &["x"]])],
+        ),
+        (
+            "#[cfg(not(feature = \"x\"))]\nmod a;\n#[cfg(unix)]\nmod b;\n",
+            NONE,
+            &[("a", NONE), ("b", NONE)],
+        ),
+        (
+            "#[cfg(target_os = \"linux\")]\nmod a;\n",
+            NONE,
+            &[("a", NONE)],
+        ),
+        (
+            "#[cfg(feature = \"x\")]\n#[path = \"y.rs\"]\nmod a;\n",
+            NONE,
+            &[("a", NONE)],
+        ),
+        (
+            "#[cfg(feature = \"x\")]\nfn f() {}\nmod a;\n",
+            NONE,
+            &[("a", NONE)],
+        ),
+        (
+            "#[cfg(feature = \"x\")]\nmod m { mod a; }\n",
+            NONE,
+            &[("a", NONE)],
+        ),
+        (
+            "mod m { #![cfg(feature = \"x\")]\n#[cfg(feature = \"x\")]\nmod a; }\n",
+            NONE,
+            &[("a", NONE)],
+        ),
+        (
+            "// #[cfg(feature = \"x\")]\nmod a;\ncfg_if! { if #[cfg(feature = \"x\")] { mod b; } }\n",
+            NONE,
+            &[("a", NONE), ("b", NONE)],
+        ),
+        ("#![cfg(any())]\n", &[], &[]),
+    ];
+    let owned = |asked: Asked| -> Needs {
+        asked
+            .iter()
+            .map(|alt| alt.iter().map(|f| f.to_string()).collect())
+            .collect()
+    };
+    for (text, own, mods) in cases {
+        let scan = rust_scan(text);
+        let want: Vec<(String, Needs)> = mods
+            .iter()
+            .map(|(name, asked)| (name.to_string(), owned(asked)))
+            .collect();
+        assert_eq!(
+            (scan.own_cfg, scan.mod_cfgs),
+            (owned(own), want),
+            "{text:?}"
+        );
+    }
+}

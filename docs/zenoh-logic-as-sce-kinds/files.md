@@ -549,6 +549,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/session_ext.rs` | S7 | |
 | `crates/wz-capi-pico/src/session_memory.rs` | S7 | |
 | `crates/wz-capi-pico/src/session_place.rs` | S7 | |
+| `crates/wz-capi-pico/src/session_places.rs` | S7 | |
 | `crates/wz-capi-pico/src/session_region.rs` | S7 | |
 | `crates/wz-capi-pico/src/session_step.rs` | S12 | |
 | `crates/wz-capi-pico/src/session_task.rs` | S7 | |
@@ -573,6 +574,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/whatami.rs` | S7 | |
 | `crates/wz-capi-pico/src/write_filter.rs` | S7 | |
 | `crates/wz-capi-pico/src/zid.rs` | S7 | |
+| `crates/wz-capi-port/src/abi_places.rs` | S7 | |
 | `crates/wz-capi-port/src/answering.rs` | S7 | |
 | `crates/wz-capi-port/src/cancellation.rs` | S7 | |
 | `crates/wz-capi-port/src/column.rs` | S7 | |
@@ -957,7 +959,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/advanced_publisher/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-tokio/src/advanced_subscriber.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/app_link.rs` | S12 | |
-| `crates/wz-runtime-tokio/src/built_fixture.rs` | excluded: test | The door for unit tests whose fixture is another member's cdylib, compiled only under `#[cfg(all(test, unix, ...))]` (`lib.rs:443`). |
 | `crates/wz-runtime-tokio/src/capacity_control.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/config.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/config/forwarder_tests.rs` | excluded: test | The config's tests that drive the router the engine runs, compiled only under `#[cfg(all(test, ...))]` (`config.rs:5413-5424`). |
@@ -1110,6 +1111,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/app_link_table/remainder.rs` | S12 | |
 | `crates/wz-session-core/src/app_transport.rs` | S12 | |
 | `crates/wz-session-core/src/ascii_split.rs` | S2 | |
+| `crates/wz-session-core/src/atomic.rs` | excluded: test | The crate's names for the atomics its modules share across threads: `core`'s, or `portable-atomic`'s `AtomicU32` on a core with no compare-and-swap, re-exported, and the model checker's (`wz-host-sync`) in a test build with `model`; no logic of its own. |
 | `crates/wz-session-core/src/atomic_tx.rs` | S1 | |
 | `crates/wz-session-core/src/atomic_update.rs` | S3 | |
 | `crates/wz-session-core/src/attachment.rs` | S2 | |
@@ -1580,7 +1582,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-storage-host/src/replication.rs` | S6 | |
 | `crates/wz-storage-host/src/replication/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-storage-host/src/tests.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-storage-volumes/src/built_fixture.rs` | excluded: test | The door for unit tests whose fixture is another member's cdylib, compiled only under `#[cfg(all(test, unix, ...))]` (`lib.rs`). |
 | `crates/wz-storage-volumes/src/dynamic_volume.rs` | S5 | |
 | `crates/wz-storage-volumes/src/lib.rs` | S5 | |
 | `crates/wz-storage-volumes/src/volume_build.rs` | S5 | |

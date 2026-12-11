@@ -62,7 +62,7 @@ Each derive action's `outputs` in `bx.toml` are what its code writes, and only t
 which `scripts/lib/derive_outputs_gate.py` holds:
 
 - a file the action writes whole (the store's sealed ledger segments, a register, a generated
-  file, a baseline, the gate landings table, a test set's record);
+  file, a baseline, the gate landings table, a test set's record, the size register's view);
 - a pending input it consumes and deletes (a round descriptor, a pending ABI record, a pending
   test set file), which main never holds;
 - a file it edits in place only where a `[land.merge]` driver merges that path (the store,

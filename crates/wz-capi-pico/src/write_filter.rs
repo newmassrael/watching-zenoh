@@ -187,7 +187,7 @@ std::thread_local! {
 }
 
 /// How many reads of a filter's row this thread made ([`ROW_READS`]).
-#[cfg(all(test, feature = "peer"))]
+#[cfg(all(test, feature = "peer", feature = "link-tcp"))]
 pub(crate) fn row_reads() -> usize {
     ROW_READS.with(core::cell::Cell::get)
 }
@@ -367,6 +367,7 @@ fn interest_rule(mode: WhatAmI) -> InterestRule {
 #[cfg(all(test, feature = "peer"))]
 mod tests {
     use super::*;
+    #[cfg(feature = "link-tcp")]
     use crate::session::{
         engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
         z_session_move,
@@ -377,6 +378,7 @@ mod tests {
     /// keeps no count of the engine. Turned red by a view kept beside the drive (its engine at
     /// another address), or one that takes a count when it is made.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_door_borrows_the_view_its_session_was_opened_with() {
         let mut session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame.
@@ -414,6 +416,7 @@ mod tests {
     /// record's, a loan or an id not written in the row (`write_row_loan` and the facts' write
     /// there), or a filter declared matched.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_filtered_key_names_its_declaration_and_starts_held_back() {
         let mut session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame.

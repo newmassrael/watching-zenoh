@@ -46,7 +46,10 @@
 //! of the run. Which store it reads is a choice the search makes as it makes the choice of thread,
 //! the latest first. A read-modify-write reads the latest store. A store that releases carries its
 //! thread's clock, and an acquiring load that reads it joins that clock; a read-modify-write carries
-//! on the release of the store it read (a release sequence). The crate's other synchronisations (a
+//! on the release of the store it read (a release sequence). A release fence makes the stores its
+//! thread makes after it release its clock at the fence, and an acquire fence joins the releases of
+//! the stores its thread read before it; a `SeqCst` fence is also one of the crate's
+//! synchronisations below, more order than it has. The crate's other synchronisations (a
 //! lock, a wait, a thread's start and end) order everything: at each such point a thread joins the
 //! clock of every thread that has passed a point before it, which is more order than the program
 //! has and so hides no fault of its atomics' protocol from the reads it lets happen, at the cost of
@@ -288,6 +291,19 @@ struct Run {
     published: Vec<u64>,
     /// The stores of each atomic location the run reached, by its address.
     locations: BTreeMap<usize, Location>,
+    /// Each thread's fences, by its place.
+    fences: Vec<Fences>,
+}
+
+/// What a thread's fences order.
+#[derive(Clone, Default)]
+struct Fences {
+    /// The thread's clock at its latest release fence: a store after it releases that clock, as
+    /// a store that releases its own would.
+    released: Option<Vec<u64>>,
+    /// The releases of the stores the thread read without acquiring them, which its next acquire
+    /// fence joins.
+    pending: Vec<u64>,
 }
 
 /// Where every run's randomness starts.
@@ -315,6 +331,7 @@ impl Run {
             clocks: std::vec![Vec::new()],
             published: Vec::new(),
             locations: BTreeMap::new(),
+            fences: Vec::new(),
         }
     }
 
@@ -713,6 +730,49 @@ impl Run {
         }
     }
 
+    /// The fences of the thread at `place`.
+    fn fences_of(&mut self, place: usize) -> &mut Fences {
+        if self.fences.len() <= place {
+            self.fences.resize(place + 1, Fences::default());
+        }
+        &mut self.fences[place]
+    }
+
+    /// What a store or read reads: an acquiring access joins it now, any other leaves it for the
+    /// thread's next acquire fence.
+    fn read_release(&mut self, place: usize, release: Option<&[u64]>, order: Ordering) {
+        let Some(release) = release else {
+            return;
+        };
+        if acquires(order) {
+            if let Some(clock) = self.clocks.get_mut(place) {
+                joined(clock, release);
+            }
+        } else {
+            joined(&mut self.fences_of(place).pending, release);
+        }
+    }
+
+    /// A fence of the thread at `place`: an acquire fence joins the releases its reads before
+    /// it read, a release fence makes its stores after it release its clock. A `SeqCst` fence is
+    /// also one of the crate's synchronisations, which orders more than it.
+    fn fence(&mut self, place: usize, order: Ordering) {
+        self.tick(place);
+        if acquires(order) {
+            let pending = core::mem::take(&mut self.fences_of(place).pending);
+            if let Some(clock) = self.clocks.get_mut(place) {
+                joined(clock, &pending);
+            }
+        }
+        if order == Ordering::SeqCst {
+            self.acquire(place);
+        }
+        if releases(order) {
+            let clock = self.clocks.get(place).cloned().unwrap_or_default();
+            self.fences_of(place).released = Some(clock);
+        }
+    }
+
     /// The next atomic event of the thread at `place`: its count.
     fn tick(&mut self, place: usize) -> u64 {
         if self.clocks.len() <= place {
@@ -826,14 +886,8 @@ impl Run {
         }
         location.seen[place] = location.seen[place].max(read);
         let store = &location.stores[read];
-        let value = store.value;
-        if acquires(order) {
-            if let (Some(release), Some(clock)) =
-                (store.release.clone(), self.clocks.get_mut(place))
-            {
-                joined(clock, &release);
-            }
-        }
+        let (value, release) = (store.value, store.release.clone());
+        self.read_release(place, release.as_deref(), order);
         value
     }
 
@@ -853,6 +907,13 @@ impl Run {
             if let Some(clock) = self.clocks.get(place) {
                 joined(release.get_or_insert_with(Vec::new), clock);
             }
+        }
+        if let Some(fenced) = self
+            .fences
+            .get(place)
+            .and_then(|fences| fences.released.as_ref())
+        {
+            joined(release.get_or_insert_with(Vec::new), fenced);
         }
         let location = self.location(address, latest);
         location.stores.push(Store {
@@ -891,11 +952,7 @@ impl Run {
         };
         let written = next(read);
         let order = if written.is_some() { success } else { failure };
-        if acquires(order) {
-            if let (Some(release), Some(clock)) = (release.as_ref(), self.clocks.get_mut(place)) {
-                joined(clock, release);
-            }
-        }
+        self.read_release(place, release.as_deref(), order);
         match written {
             Some(value) => {
                 self.store(place, address, latest, value, success, release);
@@ -984,6 +1041,12 @@ pub(crate) fn atomic_rmw(
         }
         read
     })
+}
+
+/// A fence of the calling thread of a run: `false` on a thread of no run, which fences as `core`
+/// does.
+pub(crate) fn atomic_fence(order: Ordering) -> bool {
+    atomic_turn(|run, place| run.fence(place, order)).is_some()
 }
 
 /// The location at `address` is let go: a value made later there starts a history of its own.

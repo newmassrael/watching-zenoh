@@ -20,17 +20,23 @@ the submodule's repository among the clone's git directories (`<common dir>/modu
 the worktree's own `<git dir>/modules/<path>`), never from the work tree's submodule, which is the
 caller's state, not the commit's. A clone need not hold every submodule (a pinning repository's
 fills only those it builds), nor every commit of one: a gitlink no repository of the clone holds
-is read from a bare repository of that submodule in the user's cache (`cache_dir`,
-`~/.cache/wz-gitlinks/<path>.git`), fetched there when it lacks it from the URL the commit's own
-.gitmodules names: that commit alone, one deep and whole, in one fetch. The clone is never written.
+is read from the machine's one store of them (`store`, `~/.cache/wz-gitlinks/store.git`),
+fetched there when it lacks it from the URL the commit's own .gitmodules names. The clone is never
+written.
 
-A placing reads much of a submodule's tree (every file below a manifest's directory that decides
-the targets cargo discovers: thousands of blobs of `vendor/sce`), and git fetches a blob a partial
-clone lacks alone, when it is read: a commit fetched without blobs (`--filter=blob:none`) costs a
-fetch per blob read. A filter fits a reader of a few blobs, and no reader here is one. So a commit
-is read only from a repository that holds it whole (`whole`, asked without fetching), and one
-fetch is the most a gitlink costs; a repository of the clone that holds the commit without its
-blobs is passed over, and a cache repository a filtered fetch left is made whole again.
+A placing writes what cargo reads to load a submodule's package graph (`place_graph`): the bytes
+of its manifests, locks, toolchain pins and cargo configurations (`lane_graph.graph_file`), and
+the presence alone of the paths that decide the targets cargo discovers, each written empty. So it
+reads a few blobs of a submodule, not thousands, and a repository is read when it holds the
+commit's trees and those blobs (`readable`, asked without fetching). git fetches an object a
+partial clone lacks alone, when it is read; no repository is read for a blob it lacks, and the
+store is no partial clone, so no read fetches.
+
+The store fetches a commit in two fetches at most: the commit and its trees, no blob
+(`fetch_trees`), kept by a ref of its own (`REFS`) so that nothing prunes it and every later
+fetch offers it as a `have` (a new pin brings only the trees that moved); then the blobs a
+placing reads that it lacks, by their ids, in one fetch (`fetch_blobs`). A commit it holds
+costs no fetch. Its fetches move no remote-tracking ref (`fetch_ref_gate.py`).
 
 A gitlink that still cannot be had (no URL, a relative one, no cache directory, a fetch that
 failed) raises `Missing`, naming it and why: the caller cannot read the commit and says so
@@ -50,22 +56,26 @@ plan's `cargo_loads`).
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Callable, Iterator, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import git_tree  # noqa: E402
 import lane_graph  # noqa: E402
 
-#: How a commit missing from every repository of the clone is fetched into the cache: (the cache's
-#: repository of the submodule, the URL the commit's .gitmodules names, the commit) -> why not, or
-#: None.
-Fetch = Callable[[Path, str, str], "str | None"]
-#: The directory under the user's cache that keeps a bare repository per submodule (`cache_dir`).
+#: The directory under the user's cache that holds the store (`cache_dir`).
 CACHE = "wz-gitlinks"
+#: The machine's one repository of the submodules' commits the clones lack (`store`).
+STORE = "store.git"
+#: The store's refs, one per commit fetched below its remote's name (module docstring).
+REFS = "refs/wz-gitlinks"
+#: Asked of a repository whose reads must not fetch: git reads it from 2.44 on.
+NO_LAZY_FETCH = {"GIT_NO_LAZY_FETCH": "1"}
 
 
 class Missing(Exception):
@@ -82,30 +92,77 @@ def cache_dir() -> Path | None:
         return None
 
 
-#: The configuration that makes a repository a partial clone: its remote a promisor, from which git
-#: fetches each object the repository lacks alone, when read, and the filter a later fetch takes.
-PROMISOR_KEYS = frozenset({"remote.origin.promisor", "remote.origin.partialclonefilter", "extensions.partialclone"})
+def remote_of(url: str) -> str:
+    """The store's remote for `url`, named by the URL's hash: one URL is one remote."""
+    return "u" + hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
 
 
-def fetch_commit(repo: Path, url: str, commit: str) -> str | None:
-    """Fetch `commit` alone from `url` into the bare repository `repo`, made when missing: one
-    commit deep and whole, in one fetch (module docstring), into a repository that is no partial
-    clone, so that no read of it fetches again. Why not, or None."""
-    try:
-        if not (repo / "HEAD").is_file():
-            repo.mkdir(parents=True, exist_ok=True)
-            git_tree.git(repo, "init", "-q", "--bare")
-        remotes = git_tree.git(repo, "remote").decode().split()
-        git_tree.git(repo, "remote", "set-url" if "origin" in remotes else "add", "origin", url)
-        held = set(git_tree.git(repo, "config", "--local", "--name-only", "--list").decode().split())
-        for key in sorted(held & PROMISOR_KEYS):
+def store(cache: Path) -> Path:
+    """The store under `cache`, made when missing: bare, and never collected by git on its own,
+    since it holds commits without the blobs no placing reads, which a repack cannot pack."""
+    repo = cache / STORE
+    if not (repo / "HEAD").is_file():
+        repo.mkdir(parents=True, exist_ok=True)
+        git_tree.git(repo, "init", "-q", "--bare")
+        git_tree.git(repo, "config", "gc.auto", "0")
+    return repo
+
+
+def unpromise(repo: Path) -> None:
+    """Make `repo` no partial clone: a fetch with a filter makes its remote a promisor, from which
+    git then fetches each object the repository lacks alone, when it is read."""
+    held = git_tree.git(repo, "config", "--local", "--name-only", "--list").decode().split()
+    for key in sorted(set(held)):
+        if key == "extensions.partialclone" or (key.startswith("remote.")
+                                                and key.endswith((".promisor", ".partialclonefilter"))):
             git_tree.git(repo, "config", "--local", "--unset-all", key)
-        # A repository a filtered fetch left names the commit without its blobs, and a fetch that
-        # negotiates is sent nothing for a commit the repository names.
-        git_tree.git(repo, "fetch", "--quiet", "--no-tags", "--depth=1", "--refetch", "origin", commit)
+
+
+def fetch_trees(repo: Path, url: str, commit: str) -> str | None:
+    """Fetch `commit` and its trees, no blob, from `url` into the store `repo`, in one fetch kept
+    by a ref of its own (module docstring). Why not, or None."""
+    remote = remote_of(url)
+    try:
+        git_tree.git(repo, "config", f"remote.{remote}.url", url)
+        git_tree.git(repo, "fetch", "--quiet", "--refmap=", "--no-tags", "--no-write-fetch-head", "--depth=1",
+                     "--filter=blob:none", remote, f"+{commit}:{REFS}/{remote}/{commit}")
+        unpromise(repo)
     except git_tree.GitError as err:
         return str(err)
     return None
+
+
+def fetch_blobs(repo: Path, url: str, oids: list[str]) -> str | None:
+    """Fetch the blobs `oids` from `url` into the store `repo`, by their ids, in one fetch. Why
+    not, or None."""
+    remote = remote_of(url)
+    try:
+        git_tree.git(repo, "config", f"remote.{remote}.url", url)
+        # No haves: the store holds the commits whose trees name these blobs, and a host takes a
+        # have for every object it reaches, so a negotiated fetch is sent none of them.
+        done = subprocess.run(["git", "-C", str(repo), "-c", "fetch.negotiationAlgorithm=noop", "fetch",
+                               "--quiet", "--refmap=", "--no-tags",
+                               "--no-write-fetch-head", "--stdin", remote],
+                              input="".join(f"{oid}\n" for oid in oids).encode(), capture_output=True,
+                              env=git_tree.repo_env(repo), check=False)
+        if done.returncode != 0:
+            return f"git fetch of {len(oids)} blob(s) failed (rc={done.returncode}): " \
+                   + done.stderr.decode("utf-8", "replace").strip()
+        unpromise(repo)
+    except git_tree.GitError as err:
+        return str(err)
+    return None
+
+
+class Fetch(NamedTuple):
+    """How the store fetches what it lacks of a commit (module docstring): `trees(store, url,
+    commit)` and `blobs(store, url, oids)`, each why not, or None."""
+
+    trees: Callable[[Path, str, str], "str | None"]
+    blobs: Callable[[Path, str, list[str]], "str | None"]
+
+
+FETCH = Fetch(fetch_trees, fetch_blobs)
 
 
 def urls_of(root: Path, commit: str) -> dict[str, str]:
@@ -139,35 +196,56 @@ def submodule_repos(root: Path, path: str) -> list[Path]:
     return out
 
 
-def whole(repo: Path, commit: str) -> bool:
-    """Whether `repo` holds `commit` and every object of its tree. A partial clone can hold the
-    commit without its blobs, and reading one there fetches it alone. Asked without fetching:
-    `rev-list --missing` lists what is missing instead (where `cat-file -e` would fetch it), and
-    GIT_NO_LAZY_FETCH says so again to a git that reads it (2.44 on)."""
+def _listed(repo: Path, commit: str, *args: str) -> list[bytes] | None:
+    """`rev-list --objects` of `commit` alone in `repo`, each object it lacks listed `?<id>`
+    and not fetched (where `cat-file -e` would fetch it); None when `repo` lacks the commit."""
     try:
-        listed = git_tree.git(repo, "rev-list", "--objects", "--no-walk", "--missing=print", commit,
-                              env={"GIT_NO_LAZY_FETCH": "1"})
+        return git_tree.git(repo, "rev-list", "--objects", "--no-walk", "--missing=print", *args, commit,
+                            env=NO_LAZY_FETCH).splitlines()
     except git_tree.GitError:
-        return False
-    return not any(line.startswith(b"?") for line in listed.splitlines())
+        return None
 
 
-def holding(repos: list[Path], commit: str) -> Path | None:
-    """The first of `repos` that holds `commit` whole (`whole`)."""
-    for repo in repos:
-        if whole(repo, commit):
-            return repo
-    return None
+def has_trees(repo: Path, commit: str) -> bool:
+    """Whether `repo` holds `commit` and every tree of it, asked without fetching."""
+    listed = _listed(repo, commit, "--filter=blob:none")
+    return listed is not None and not any(line.startswith(b"?") for line in listed)
+
+
+def graph_blobs(subtree) -> set[str]:
+    """The blobs a placing of `subtree` reads (`place_graph`)."""
+    paths, _links = lane_graph.manifest_inputs(subtree)
+    return {subtree.entries[p].oid for p in paths
+            if lane_graph.graph_file(p) and subtree.entries[p].kind == "blob"}
+
+
+def lacked(repo: Path, commit: str) -> set[str] | None:
+    """The blobs a placing of `commit` reads that `repo` lacks; None when it lacks the commit or
+    a tree of it. Asked without fetching."""
+    if not has_trees(repo, commit):
+        return None
+    listed = _listed(repo, commit)
+    held = {line.split(b" ")[0].decode() for line in listed or [] if not line.startswith(b"?")}
+    return graph_blobs(git_tree.GitTree(repo, commit)) - held
+
+
+def readable(repo: Path, commit: str) -> bool:
+    """Whether a placing of `commit` reads `repo` without a fetch (`lacked`)."""
+    return lacked(repo, commit) == set()
 
 
 def place_graph(subtree, into: Path) -> int:
     """Write below `into` what cargo reads of `subtree` to load its package graph and nothing
-    else (`lane_graph.manifest_inputs`: the manifests, locks, toolchain pins and cargo
-    configurations, and the paths that decide which targets cargo discovers); the count written."""
+    else (`lane_graph.manifest_inputs`): the bytes of its manifests, locks, toolchain pins and
+    cargo configurations (`lane_graph.graph_file`), and each path that decides which targets cargo
+    discovers, empty, since cargo reads only that it is there; the count written."""
     paths, _links = lane_graph.manifest_inputs(subtree)
     written = 0
     for path in sorted(paths):
-        data = subtree.read(path)
+        entry = subtree.entries.get(path)
+        if entry is None or entry.kind != "blob":
+            continue
+        data = subtree.read(path) if lane_graph.graph_file(path) else b""
         if data is None:
             continue
         dest = into / path
@@ -177,31 +255,31 @@ def place_graph(subtree, into: Path) -> int:
     return written
 
 
-def place(root: Path, tree, into: Path, fetch: Fetch = fetch_commit, cache: Path | None = None) -> int:
+def place(root: Path, tree, into: Path, fetch: Fetch = FETCH, cache: Path | None = None) -> int:
     """Each submodule of `tree` (a commit of the clone at `root`) at its gitlink, placed below
     `into` as far as cargo reads it (module docstring): read from the clone's repository of it that
-    holds the commit, else from `cache`'s (`cache_dir` by default), fetched there from the URL the
-    commit's .gitmodules names when it lacks it. The clone is never written. The count of files
-    placed; `Missing` names a gitlink that cannot be had, and why."""
+    holds what a placing reads, else from the store under `cache` (`cache_dir` by default),
+    fetched there from the URL the commit's .gitmodules names when it lacks it. The clone is never
+    written. The count of files placed; `Missing` names a gitlink that cannot be had, and why."""
     placed = 0
     urls: dict[str, str] | None = None
     for path, commit in sorted(tree.gitlinks().items()):
-        repo = holding(submodule_repos(root, path), commit)
+        repo = next((r for r in submodule_repos(root, path) if readable(r, commit)), None)
         if repo is None:
             if urls is None:
                 urls = urls_of(root, tree.commit)
-            repo = cached(root, path, commit, urls.get(path), cache if cache is not None else cache_dir(), fetch)
+            repo = stored(path, commit, urls.get(path), cache if cache is not None else cache_dir(), fetch)
         try:
             placed += place_graph(git_tree.GitTree(repo, commit), into / path)
         except git_tree.GitError as err:
-            # It was whole when found: only a repository changed since (pruned by another process).
+            # It held what a placing reads when found: only a repository changed since.
             raise Missing(f"{path} {commit}: its manifests could not be read from {repo}: {err}") from err
     return placed
 
 
-def cached(root: Path, path: str, commit: str, url: str | None, cache: Path | None, fetch: Fetch) -> Path:
-    """The cache's repository of the submodule at `path`, holding `commit` (fetched from `url`
-    when it does not), or `Missing` and why."""
+def stored(path: str, commit: str, url: str | None, cache: Path | None, fetch: Fetch) -> Path:
+    """The store under `cache`, holding what a placing of `commit` reads (its trees, then the
+    blobs it lacks, each fetched from `url` when it does not), or `Missing` and why."""
     lack = f"{path} {commit} is in no repository of the clone, and"
     if not url:
         raise Missing(f"{lack} the commit's .gitmodules names no url for it")
@@ -209,13 +287,23 @@ def cached(root: Path, path: str, commit: str, url: str | None, cache: Path | No
         raise Missing(f"{lack} the commit's .gitmodules names it by a relative url ({url})")
     if cache is None:
         raise Missing(f"{lack} there is no cache directory to fetch it into")
-    repo = cache / (path.strip("/").replace("/", "-") + ".git")
-    if holding([repo] if repo.is_dir() else [], commit) is None:
-        why = fetch(repo, url, commit)
-        if why is None and holding([repo], commit) is None:
-            why = "the fetch did not bring it whole"
+    try:
+        repo = store(cache)
+    except (git_tree.GitError, OSError) as err:
+        raise Missing(f"{lack} the store under {cache} cannot be made: {err}") from err
+    if not has_trees(repo, commit):
+        why = fetch.trees(repo, url, commit)
+        if why is None and not has_trees(repo, commit):
+            why = "the fetch did not bring its trees"
         if why is not None:
             raise Missing(f"{lack} fetching it from {url} failed: {why}")
+    want = lacked(repo, commit) or set()
+    if want:
+        why = fetch.blobs(repo, url, sorted(want))
+        if why is None and lacked(repo, commit):
+            why = "the fetch did not bring the blobs a placing reads"
+        if why is not None:
+            raise Missing(f"{lack} fetching its manifests from {url} failed: {why}")
     return repo
 
 
@@ -236,7 +324,7 @@ def at_gitlinks(root: Path, tree) -> bool:
 
 
 @contextlib.contextmanager
-def cargo_tree(root: Path, tree, fetch: Fetch = fetch_commit) -> Iterator[Path]:
+def cargo_tree(root: Path, tree, fetch: Fetch = FETCH) -> Iterator[Path]:
     """A directory holding `tree`'s files and its submodules as far as cargo reads them (module
     docstring): `root` when it is that commit, clean, with every submodule at its gitlink; else
     the commit unpacked into a temporary directory, its submodules placed (`Missing` when one
@@ -266,15 +354,18 @@ def selftest() -> int:
             raise AssertionError(f"gitlinks selftest: {name} FAILED {detail}")
         cases += 1
 
-    # What a submodule gives the tree: what cargo reads of its graph, nothing else.
+    # What a submodule gives the tree: what cargo reads of its graph, the target files empty, and
+    # nothing else. Red if a target file's bytes are read: a placing would read thousands of blobs.
     sub = git_tree.MemoryTree({"rt/Cargo.toml": '[package]\nname = "rt"\nversion = "0.1.0"\n',
                                "rt/src/lib.rs": "pub fn r() {}\n", "rt/build.rs": "fn main() {}\n",
                                "docs/big.md": "not read\n", "tools/x.py": "print()\n"}, {})
     with tempfile.TemporaryDirectory(prefix="wz-gitlinks-selftest-") as tmp:
         placed = place_graph(sub, Path(tmp) / "vendor" / "sub")
-        listed = sorted(str(p.relative_to(tmp)) for p in Path(tmp).rglob("*") if p.is_file())
-    expect("a submodule's manifests and target files are placed, its other files not",
-           placed == 3 and listed == ["vendor/sub/rt/Cargo.toml", "vendor/sub/rt/build.rs", "vendor/sub/rt/src/lib.rs"],
+        listed = {str(p.relative_to(tmp)): p.read_text(encoding="utf-8")
+                  for p in sorted(Path(tmp).rglob("*")) if p.is_file()}
+    expect("a submodule's manifests are placed, its target files empty, its other files not",
+           placed == 3 and listed == {"vendor/sub/rt/Cargo.toml": '[package]\nname = "rt"\nversion = "0.1.0"\n',
+                                      "vendor/sub/rt/build.rs": "", "vendor/sub/rt/src/lib.rs": ""},
            (placed, listed))
 
     # A submodule at the commit's own gitlink, from the clone's git directories alone. Red if the
@@ -319,13 +410,13 @@ def selftest() -> int:
         cache = Path(tmp) / "cache"
         src.mkdir()
         git_tree.git(src, "init", "-q")
-        # What a host such as GitHub serves: a commit asked by its id, and a fetch without blobs.
+        # What a host such as GitHub serves: an object asked by its id, and a fetch without blobs.
         git_tree.git(src, "config", "uploadpack.allowAnySHA1InWant", "true")
         git_tree.git(src, "config", "uploadpack.allowFilter", "true")
         (src / "docs").mkdir()
         (src / "docs" / "big.md").write_text("not read by cargo\n", encoding="utf-8")
         manifest(src, "0.0.1")
-        # Beside the manifest, files whose presence decides cargo's targets: a placing reads them too.
+        # Beside the manifest, files whose presence decides cargo's targets.
         (src / "rt" / "src").mkdir()
         (src / "rt" / "src" / "lib.rs").write_text("pub fn r() {}\n", encoding="utf-8")
         (src / "rt" / "build.rs").write_text("fn main() {}\n", encoding="utf-8")
@@ -360,17 +451,17 @@ def selftest() -> int:
 
         url = f"file://{src}"
         manifest(src, "0.2.0")
-        commit_all(src, "later")
-        # Every fetch a repository makes from its origin, `src`, served through a program that
-        # counts it: the fetch asked for and each fetch git makes alone for an object a partial
-        # clone lacks when it is read.
+        later = commit_all(src, "later")
+        # Every fetch from `src`, served through a program that counts it: each fetch asked for and
+        # each git makes alone for an object a partial clone lacks when it is read.
         tally = Path(tmp) / "fetches"
         serve = Path(tmp) / "upload-pack"
         serve.write_text(f'#!/bin/sh\necho fetch >> "{tally}"\nexec git-upload-pack "$@"\n', encoding="utf-8")
         serve.chmod(0o755)
+        kept = cache / STORE
 
-        def served(repo: Path) -> Path:
-            git_tree.git(repo, "config", "remote.origin.uploadpack", str(serve))
+        def served(repo: Path, remote: str) -> Path:
+            git_tree.git(repo, "config", f"remote.{remote}.uploadpack", str(serve))
             return repo
 
         def fetches() -> int:
@@ -378,6 +469,13 @@ def selftest() -> int:
             n = len(tally.read_text(encoding="utf-8").splitlines()) if tally.is_file() else 0
             tally.unlink(missing_ok=True)
             return n
+
+        def received() -> int:
+            """The objects the store holds in its packs: a fetch keeps each pack it is sent
+            (`transfer.unpackLimit` 1), so an object sent twice is counted twice."""
+            said = git_tree.git(kept, "count-objects", "-v").decode()
+            return sum(int(line.split()[-1]) for line in said.splitlines()
+                       if line.startswith(("count:", "in-pack:")))
 
         def unread() -> None:
             """Forget the blobs this process has read: one read before is served from memory, and
@@ -387,50 +485,59 @@ def selftest() -> int:
 
         def partial_clone(repo: Path) -> bool:
             said = git_tree.git(repo, "config", "--local", "--name-only", "--list").decode().split()
-            return bool(PROMISOR_KEYS & set(said))
+            return any(k == "extensions.partialclone" or k.endswith(".promisor") for k in said)
 
         # A clone that fills only some submodules (a pinning repository's): the gitlink its git
-        # directories lack is fetched from the URL the commit's .gitmodules names, into the user's
-        # cache, that commit alone, one deep and whole, in one fetch. Red if it is refused for want
-        # of a repository of the clone, as the derivation was on 2026-12-10, if the clone's
-        # repository that lacks it is written into, if the cache holds history, or if a blob the
-        # placing reads is fetched alone (one fetch and one per blob read, with `blob:none`).
+        # directories lack is fetched into the machine's store from the URL the commit's
+        # .gitmodules names, its trees and then the blobs a placing reads. Red if a placing fetches
+        # more than twice, the store holds history or is a partial clone, or a second pin is sent
+        # the trees the first brought (here docs/ and rt/src/).
         foreign = pinning(Path(tmp) / "foreign", pinned, url)
-        kept = cache / "vendor-sub.git"
-        git_tree.git(Path(tmp), "init", "-q", "--bare", str(kept))
-        git_tree.git(kept, "remote", "add", "origin", url)
-        served(kept)
+        served(store(cache), remote_of(url))
+        git_tree.git(kept, "config", "transfer.unpackLimit", "1")
         unread()
-        got = (placed_version(foreign, cache), fetches())
-        expect("a gitlink no repository of the clone holds is read from the cache, fetched from .gitmodules "
-               "in one fetch", got == ("0.1.0", 1), got)
+        got = (placed_version(foreign, cache), fetches(), received())
+        expect("a gitlink no repository of the clone holds is read from the store, fetched from .gitmodules in "
+               "two fetches: the commit with its trees, and the one blob a placing reads", got == ("0.1.0", 2, 6), got)
         count = git_tree.git(kept, "rev-list", "--count", pinned).decode().strip()
-        expect("the cache holds that commit one deep and whole, and is no partial clone",
-               count == "1" and whole(kept, pinned) and not partial_clone(kept), (count, whole(kept, pinned)))
-
-        # A cache repository a filtered fetch left: the commit there, its blobs not. Red if it is
-        # read as it is (a fetch per blob read) or fetched again filtered.
-        left = Path(tmp) / "left" / "vendor-sub.git"
-        git_tree.git(Path(tmp), "init", "-q", "--bare", str(left))
-        git_tree.git(left, "remote", "add", "origin", url)
-        git_tree.git(served(left), "fetch", "-q", "--no-tags", "--depth=1", "--filter=blob:none", "origin", pinned)
-        stale = (whole(left, pinned), partial_clone(left), fetches())
+        expect("the store keeps that commit by a ref of its own, one deep, and is no partial clone",
+               count == "1" and not partial_clone(kept) and readable(kept, pinned)
+               and git_tree.git(kept, "rev-parse", f"{REFS}/{remote_of(url)}/{pinned}").decode().strip() == pinned,
+               (count, partial_clone(kept)))
+        moved_on = pinning(Path(tmp) / "moved-on", later, url)
         unread()
-        got = (placed_version(foreign, left.parent), fetches(), whole(left, pinned), partial_clone(left))
-        expect("a cache repository holding the commit without its blobs is made whole in one fetch",
-               stale == (False, True, 1) and got == ("0.1.0", 1, True, False), (stale, got))
+        got = (placed_version(moved_on, cache), fetches(), received() - 6)
+        expect("a second pin is sent the commit, the trees that moved and the blob a placing reads, no more",
+               got == ("0.2.0", 2, 4), got)
+
+        # A store a tree fetch left (the blob fetch failed): the blobs alone are fetched, once.
+        third = pinning(Path(tmp) / "third", pinned + "", url)
+        manifest(src, "0.3.0")
+        latest = commit_all(src, "latest")
+        cut = pinning(Path(tmp) / "cut", latest, url)
+        unread()
+        try:
+            placed_version(cut, cache, Fetch(fetch_trees, lambda *_: "no network"))
+            first_try = ""
+        except Missing as err:
+            first_try = str(err).split(" failed: ")[-1]
+        unread()
+        got = (first_try, fetches(), placed_version(cut, cache), fetches(), placed_version(third, cache), fetches())
+        expect("a store holding a commit's trees without the blobs a placing reads fetches those alone",
+               got == ("no network", 1, "0.3.0", 1, "0.1.0", 0), got)
 
         # A repository of the clone that holds the commit without its blobs (a partial clone of
-        # the submodule) is passed over for the cache's, which holds it whole. Red if it is read:
-        # each blob read there is fetched alone from its origin.
+        # the submodule) is passed over for the store, which holds what a placing reads. Red if it
+        # is read: each blob read there is fetched alone from its origin.
         thin = pinning(Path(tmp) / "thin", pinned, url)
         mods = thin / ".git" / "modules" / "vendor" / "sub"
         git_tree.git(Path(tmp), "clone", "-q", "--bare", "--filter=blob:none", url, str(mods))
-        served(mods)
+        served(mods, "origin")
         fetches()
         unread()
-        got = (placed_version(thin, cache, lambda *_: "no network"), fetches(), whole(mods, pinned))
-        expect("a repository of the clone holding the commit without its blobs is not read",
+        nothing = Fetch(lambda *_: "no network", lambda *_: "no network")
+        got = (placed_version(thin, cache, nothing), fetches(), readable(mods, pinned))
+        expect("a repository of the clone holding the commit without the blobs a placing reads is not read",
                got == ("0.1.0", 0, False), got)
         late = pinning(Path(tmp) / "late", pinned, url)
         (late / ".git" / "modules" / "vendor").mkdir(parents=True)
@@ -438,19 +545,21 @@ def selftest() -> int:
         held = late / ".git" / "modules" / "vendor" / "sub"
         asked: list[tuple[str, str, str]] = []
 
-        def no_fetch(repo: Path, url_: str, commit: str) -> str | None:
+        def no_trees(repo: Path, url_: str, commit: str) -> str | None:
             asked.append((repo.name, url_, commit))
             return "no network"
+
+        refused = Fetch(no_trees, lambda *_: "no network")
         unread()
-        got = (placed_version(late, cache, no_fetch), fetches())
-        expect("a gitlink the cache holds is read from it again, with no fetch, and the clone is not written",
-               got == ("0.1.0", 0) and asked == [] and holding([held], pinned) is None, (got, asked))
+        got = (placed_version(late, cache, refused), fetches())
+        expect("a gitlink the store holds is read from it again, with no fetch, and the clone is not written",
+               got == ("0.1.0", 0) and asked == [] and not readable(held, pinned), (got, asked))
 
         refusals = []
         for root in (pinning(Path(tmp) / "lost", "1" * 40, url), pinning(Path(tmp) / "unnamed", pinned),
                      pinning(Path(tmp) / "relative", pinned, "../sub.git")):
             try:
-                placed_version(root, Path(tmp) / "fresh", no_fetch)
+                placed_version(root, Path(tmp) / "fresh", refused)
                 refusals.append("")
             except Missing as err:
                 refusals.append(str(err))
@@ -468,7 +577,7 @@ def selftest() -> int:
                             "names it by a relative url (../sub.git)",
                             f"vendor/sub {pinned} is in no repository of the clone, and fetching it from "
                             f"file://{tmp}/no-such-repo"]
-               and asked == [("vendor-sub.git", url, "1" * 40)], (refusals, asked))
+               and asked == [(STORE, url, "1" * 40)], (refusals, asked))
     print(f"gitlinks selftest: {cases} cases ok")
     return 0
 

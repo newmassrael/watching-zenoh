@@ -14,6 +14,8 @@
 //! is refused by name before anything is asked. Only with `scout`: a `scout-mcu` window leaves by
 //! the stack's route, whatever interface the locator names, as zenoh-pico's link does where it has
 //! no interface iterator.
+#![cfg(feature = "link-tcp")]
+#![cfg(feature = "link-udp")]
 #![cfg(all(feature = "scout", target_os = "linux", feature = "peer"))]
 
 use std::ffi::{c_void, CString};

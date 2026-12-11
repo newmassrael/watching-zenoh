@@ -1057,19 +1057,21 @@ impl<'a> ChainAnswers<'a> {
         all(feature = "codec-open-body", feature = "handshake-regions")
     ))]
     const fn answers(eid: u8) -> bool {
+        // Each identity is a bool of its own build, false where the build has no such entry, so
+        // the function has one shape in every feature combination (a guard per identity left
+        // `if .. { return true } false` where one of them was compiled out).
         #[cfg(feature = "codec-init-body")]
-        if eid
+        let patch = eid
             == crate::ext_header::ext_eid(
                 crate::extpatch::PATCH_EXT_ID | crate::ext_header::EXT_ENC_Z64,
-            )
-        {
-            return true;
-        }
+            );
+        #[cfg(not(feature = "codec-init-body"))]
+        let patch = false;
         #[cfg(all(feature = "codec-open-body", feature = "handshake-regions"))]
-        if eid == crate::ext_header::ext_eid(crate::extbound::REMOTE_BOUND_EXT_HEADER) {
-            return true;
-        }
-        false
+        let bound = eid == crate::ext_header::ext_eid(crate::extbound::REMOTE_BOUND_EXT_HEADER);
+        #[cfg(not(all(feature = "codec-open-body", feature = "handshake-regions")))]
+        let bound = false;
+        patch || bound
     }
 
     /// Take the region name `entry` carries, an entry of the chain's view, which the region's

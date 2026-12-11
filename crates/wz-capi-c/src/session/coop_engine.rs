@@ -697,6 +697,11 @@ pub(crate) fn own_publication<'o, 'a>(
     }
 }
 
+/// Whether [`own_publication`] stamps what `engine`'s session publishes, as its open settled.
+pub(crate) fn stamps_publications(engine: &Engine) -> bool {
+    engine.node_clock().view().is_stamping()
+}
+
 /// Open a session over the cooperative engine from the config `z_open` was handed.
 ///
 /// # Safety
@@ -1485,9 +1490,7 @@ fn open_planned(
                     key_ids,
                     wz_capi_coop::arena::OpenStorage {
                         memory: &HostPages,
-                        plan: wz_capi_coop::arena::PlanFrom::config(
-                            &wz_capi_coop::arena::HeldPlaces::NONE,
-                        ),
+                        plan: wz_capi_coop::arena::PlanFrom::config(),
                     },
                 )
             })
@@ -3227,6 +3230,173 @@ mod tests {
                 );
             }
             z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A publisher of `key` on `session`, with the options of its declaration.
+    #[cfg(feature = "peer")]
+    unsafe fn publisher_on(
+        session: &z_owned_session_t,
+        key: *const crate::abi::z_loaned_keyexpr_t,
+        options: *mut crate::publisher::z_publisher_options_t,
+    ) -> crate::abi::z_owned_publisher_t {
+        // SAFETY: the publisher is a local handed on; the session, the key and the options are the
+        // caller's, live for the call.
+        unsafe {
+            let mut publisher: crate::abi::z_owned_publisher_t = std::mem::zeroed();
+            assert_eq!(
+                crate::publisher::z_declare_publisher(
+                    z_session_loan(session),
+                    &mut publisher,
+                    key,
+                    options,
+                ),
+                Z_OK
+            );
+            publisher
+        }
+    }
+
+    /// Whether a put of `publisher` that brings nothing of its own went the plain way.
+    #[cfg(feature = "peer")]
+    unsafe fn goes_plain(publisher: &crate::abi::z_owned_publisher_t) -> bool {
+        // SAFETY: the publisher is the caller's, live for the call.
+        let held = unsafe {
+            crate::publisher::publisher_handle(crate::publisher::z_publisher_loan(publisher))
+        };
+        let Some(crate::publisher::PublisherHandle::Registry(state)) = held else {
+            panic!("a publisher of the engine");
+        };
+        match state.put_plain(b"v") {
+            Some(sent) => {
+                sent.expect("a put to no one is sent");
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// A publisher's put that brings nothing of its own goes the plain way its filter's row keeps,
+    /// whatever its key is named by and whether or not a subscriber was declared: zenoh's
+    /// publisher is held back by no filter. CONTROL: one a subscriber of its own session wants,
+    /// and one of a publisher that writes to its own session alone, are the general publish's.
+    /// Turned red by a publisher that states no plain way or leaves its filter holding
+    /// (`publisher::plain_way`), or by a plain put that leaves the session's own subscriber out.
+    #[cfg(feature = "peer")]
+    #[test]
+    fn a_publishers_bare_put_goes_the_plain_way_with_no_subscriber_declared() {
+        use crate::abi::{
+            z_moved_keyexpr_t, z_moved_publisher_t, z_moved_session_t, z_owned_keyexpr_t,
+            z_owned_publisher_t, z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{
+            z_declare_keyexpr, z_keyexpr_drop, z_keyexpr_loan, z_view_keyexpr_from_str,
+            z_view_keyexpr_loan,
+        };
+
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let key = CString::new("wz/coop/plain").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+            let mut declared: z_owned_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_keyexpr(z_session_loan(&peer), &mut declared, ke),
+                Z_OK
+            );
+
+            let mut by_text = publisher_on(&peer, ke, std::ptr::null_mut());
+            let mut by_id = publisher_on(&peer, z_keyexpr_loan(&declared), std::ptr::null_mut());
+            assert!(goes_plain(&by_text), "no subscriber holds it back");
+            assert!(goes_plain(&by_id), "on a key the caller declared");
+            assert!(goes_plain(&by_text), "and again, from its plan");
+
+            let mut options: crate::publisher::z_publisher_options_t = std::mem::zeroed();
+            crate::publisher::z_publisher_options_default(&mut options);
+            options.allowed_destination = crate::publisher::ZC_LOCALITY_SESSION_LOCAL;
+            let mut own = publisher_on(&peer, ke, &mut options);
+            assert!(!goes_plain(&own), "CONTROL: it asks no one");
+            crate::publisher::z_undeclare_publisher(
+                (&mut own as *mut z_owned_publisher_t).cast::<z_moved_publisher_t>(),
+            );
+
+            #[cfg(feature = "local-subscriber")]
+            {
+                use crate::abi::{z_moved_subscriber_t, z_owned_subscriber_t};
+                let heard: &'static Heard = Box::leak(Box::default());
+                let mut subscriber = subscribe(&peer, ke, heard);
+                assert!(!goes_plain(&by_text), "CONTROL: its own session wants it");
+                assert!(
+                    send_until_heard(heard, || {
+                        let mut payload = payload_of(4);
+                        crate::publisher::z_publisher_put(
+                            crate::publisher::z_publisher_loan(&by_text),
+                            (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                                .cast::<crate::abi::z_moved_bytes_t>(),
+                            std::ptr::null_mut(),
+                        )
+                    }),
+                    "the general publish hands it to the session's own subscriber"
+                );
+                assert_eq!(
+                    crate::sub::z_undeclare_subscriber(
+                        (&mut subscriber as *mut z_owned_subscriber_t)
+                            .cast::<z_moved_subscriber_t>()
+                    ),
+                    Z_OK
+                );
+                assert!(goes_plain(&by_text), "its subscriber gone");
+            }
+
+            for publisher in [&mut by_text, &mut by_id] {
+                assert_eq!(
+                    crate::publisher::z_undeclare_publisher(
+                        (publisher as *mut z_owned_publisher_t).cast::<z_moved_publisher_t>()
+                    ),
+                    Z_OK
+                );
+            }
+            z_keyexpr_drop((&mut declared as *mut z_owned_keyexpr_t).cast::<z_moved_keyexpr_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A publisher of a session whose clock stamps what it publishes sends no plain put, which
+    /// carries no time. Turned red by `publisher::plain_way` reading no clock.
+    #[cfg(all(feature = "peer", feature = "timestamping"))]
+    #[test]
+    fn a_stamping_sessions_publisher_sends_no_plain_put() {
+        use crate::abi::{
+            z_moved_publisher_t, z_moved_session_t, z_owned_publisher_t, z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint),
+                ("timestamping/enabled", "true".to_owned()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let key = CString::new("wz/coop/stamped").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let mut publisher =
+                publisher_on(&peer, z_view_keyexpr_loan(&view), std::ptr::null_mut());
+            assert!(!goes_plain(&publisher), "its puts are stamped");
+            crate::publisher::z_undeclare_publisher(
+                (&mut publisher as *mut z_owned_publisher_t).cast::<z_moved_publisher_t>(),
+            );
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
         }
     }

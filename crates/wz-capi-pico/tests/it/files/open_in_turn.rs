@@ -14,6 +14,7 @@
 //!     --features os-host,link-tcp,peer,multi-thread,object-pool \
 //!     --test it files::open_in_turn::
 //! ```
+#![cfg(feature = "link-tcp")]
 #![cfg(all(feature = "os-host", feature = "peer", feature = "multi-thread"))]
 
 use std::ffi::CString;

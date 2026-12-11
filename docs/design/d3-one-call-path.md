@@ -1139,3 +1139,26 @@ Each step is read on both cases by 7.1 and does not land where either image rise
 engine's type stays the type `SessionApi` is implemented by: whether `Core` and `CoreLock` become
 one (U1 S3b) and whether the engine's face record's `replay` and `facts` become columns of the core's
 face place are read again at D3-8g against its tree (`u1-one-session-core.md` 5.13).
+
+### 11.12 What is left, read on main `66025eb6bf` (lane sz-dleft-1210, 2026-12-10)
+
+Read by the source at that commit, not by a build.
+
+| step | on main | evidence |
+|---|---|---|
+| D3-1 to D3-7 | in or closed by their readings | 11.11 |
+| D3-8a to D3-8f | in: `SessionApi` is the one engine trait, `SessionEngine` is gone | `387c4acdef` to `5589d79313` (2026-12-06) |
+| D3-8g1 | in: the cooperative engine's `SessionDrive` methods forward to its inherent bodies of the same names | `crates/wz-capi-coop/src/engine.rs` @ `impl` of `SessionDrive` |
+| D3-8g2, D3-9 | the tokio engine exit's (T7, P5 of `tokio-engine-exit.md`); 0 bytes in the image by section 6 | not this lane's |
+| D3-10 | in: no door waits on its owners (`wait_none` gone); `OpenClosures` stays as the count by which the last of an owner and its closures gives the owner's place back, which nothing waits on | `crates/wz-capi-pico/src/ffi.rs` @ `pub(crate) struct OpenClosures {` |
+
+So no step of D3 that moves the image is left. What keeps the row is three driver cells of the api
+twin that no other step reaches (`docs/size/README.md`): admin 134 B, liveliness 114 B and payload
+21 B, each against zenoh-pico's 0. The doors cell itself (api 120,028 B against 74,440) is the edge
+lane's steps' (DR1 to DR4, DK1, DS1).
+
+| step | change | test, red when | estimate |
+|---|---|---|---|
+| D3-L1 | the three cells' bodies read by line on the lane's explain reports, and each moved to the plane whose work it is (a driver body that only forwards a door's call goes, the door calling the plane) | the moved body's own tests, unchanged; a test of the door's call that counts one engine call where it counted a forward | 0 to 269 (the three cells whole) |
+
+Order: last of this lane's rows, after D1-left: the driver area's bodies move with D1-L2's walk.

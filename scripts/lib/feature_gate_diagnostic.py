@@ -410,6 +410,13 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "gates one variant of the public `Scheme`, its element and its match arms, which "
             "the census re-derives every run"
         ),
+        # Which link a Close this session writes names. Its one site is a `cfg!` in the private
+        # `close_scope_is_session` (`session_actions.rs`).
+        "close-scope-link": (
+            "no `#[cfg]` in this package attaches this feature to a publicly visible item; it "
+            "appears only as `cfg!(feature = ..)` in a private function, which the census "
+            "re-derives every run"
+        ),
         # Decision D2 of docs/session-lifecycle-intent.md. A marker the secure-channel
         # links turn on; its one `#[cfg]` is the `compile_error!` in `lib.rs` that
         # refuses the lifecycle verbs without it, and

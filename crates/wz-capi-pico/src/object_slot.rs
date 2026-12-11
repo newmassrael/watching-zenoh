@@ -100,16 +100,18 @@ impl<T> Slot<T> {
     }
 
     /// A place for the object of one of `engine`'s entities of `kind`, given back by the object's
-    /// owner as it lets the object go. On the cooperative engine it is a place of the session's own arena,
-    /// one of those its open laid out for the kind ([`held_places`]), as many as the limit the
-    /// session opened under admits, so one session's entities never take another's: `None`
-    /// when every one is held, or the kind or `T` is not one the open laid places out for. On the
-    /// tokio engine it is a place of the kind's pool ([`Self::take`]).
+    /// owner as it lets the object go: one of this ABI's places in the session
+    /// (`crate::session_places`), as many as the limit the session opened under admits, so one
+    /// session's entities never take another's: `None` when every one is held, or the kind or `T`
+    /// is not one the session keeps places for.
     ///
     /// The lender is written in the place as it is lent, so the slot is the place alone and its
     /// fill writes the object only.
     // The advanced entities take their places here; a test of the get plane's places asks it too.
-    #[cfg(any(feature = "advanced", all(test, feature = "peer", feature = "query")))]
+    #[cfg(any(
+        feature = "advanced",
+        all(test, feature = "peer", feature = "query", feature = "link-tcp")
+    ))]
     pub(crate) fn take_entity(engine: &crate::session::EngineHold, kind: Kind) -> Option<Self> {
         let place = Lender::lend_into(
             engine,
@@ -183,23 +185,26 @@ impl<T> Drop for Slot<T> {
     }
 }
 
-/// The session that lent a place of its arena for an entity's object, and the place as it lent
-/// it: kept beside the object, so the object's release gives the place back to the session that
-/// lent it, and holding the session so its arena stands while the object lies in it.
+/// The session that lent a place of its own for an entity's object, and the kind it lent it for:
+/// kept beside the object, so the object's release gives the place back to the session that lent
+/// it, and holding the session so the place stands while the object lies in it.
 pub(crate) struct Lender {
-    place: wz_capi_port::EntityPlace,
     engine: crate::session::EngineHold,
+    kind: wz_session_core::session_tables::EntityKind,
 }
 
 impl Lender {
-    /// A place of `engine`'s arena for an entity of `kind` whose object, with its lender, is laid
-    /// out by `needed`, the lender written in it `lender_at` bytes past its start: `None` when
-    /// every place of the kind is held, or the kind or the layout is not one the open laid places
-    /// out for. One body for every kind of entity, out of the line of each declare, so the layout
+    /// A place of `engine`'s session for an entity of `kind` whose object, with its lender, is
+    /// laid out by `needed`, the lender written in it `lender_at` bytes past its start: `None`
+    /// when every place of the kind is held, or the kind or the layout is not one the session keeps
+    /// places for. One body for every kind of entity, out of the line of each declare, so the layout
     /// and the lender's offset are values, and no declare carries a copy of the take or moves the
     /// lender to its object's fill.
     #[inline(never)]
-    #[cfg(any(feature = "advanced", all(test, feature = "peer", feature = "query")))]
+    #[cfg(any(
+        feature = "advanced",
+        all(test, feature = "peer", feature = "query", feature = "link-tcp")
+    ))]
     fn lend_into(
         engine: &crate::session::EngineHold,
         kind: Kind,
@@ -210,15 +215,11 @@ impl Lender {
         if needed.size() > laid.size() || needed.align() > laid.align() {
             return None;
         }
-        // The cooperative engine lends places itself, reached as its own type.
-        let place = wz_capi_port::PlaceLender::claim_place(
-            crate::session::EngineHold::as_ref(engine),
-            entity,
-        )?;
-        let base = place.as_ptr();
+        let base = crate::session::EngineHold::as_ref(engine)
+            .with_places(entity, crate::session_places::PicoPlaces::claim_object)?;
         let lender = Self {
-            place,
             engine: crate::session::EngineHold::clone(engine),
+            kind: entity,
         };
         // SAFETY: the place is at least as large and as aligned as `needed`, the layout of an
         // `InSession` whose lender lies `lender_at` bytes in, which nothing has written yet.
@@ -231,20 +232,17 @@ impl Lender {
         Some(base)
     }
 
-    /// Give the place back to the session that lent it, whatever it held let go of first. One
-    /// body for every kind of entity, out of the line of each release.
+    /// Give `place`, the place this lender was written in, back to the session that lent it,
+    /// whatever it held let go of first. One body for every kind of entity, out of the line of
+    /// each release.
     #[inline(never)]
-    fn give_back(self) {
-        let Self { place, engine } = self;
-        // The engine that lent the place lends places, so it takes it back.
-        let given = wz_capi_port::PlaceLender::give_back_place(
-            crate::session::EngineHold::as_ref(&engine),
-            place,
+    fn give_back(self, place: NonNull<u8>) {
+        let Self { engine, kind } = self;
+        let given = crate::session::EngineHold::as_ref(&engine).with_places(
+            (kind, place),
+            crate::session_places::PicoPlaces::give_back_object,
         );
-        debug_assert!(
-            given.is_ok(),
-            "a place goes back to the session that lent it"
-        );
+        debug_assert!(given, "a place goes back to the session that lent it");
     }
 }
 
@@ -284,7 +282,7 @@ unsafe fn give_back_lent_place(place: NonNull<u8>, lender_at: usize) {
                 .cast::<core::mem::ManuallyDrop<Lender>>(),
         )
     });
-    lender.give_back();
+    lender.give_back(place);
 }
 
 /// The engine of the session whose arena lent the place `object` lies in, as the place's lender
@@ -334,9 +332,27 @@ pub(crate) unsafe fn entity_engine<'a, T: SessionEntity>(
     unsafe { lent_engine(object.cast::<T::Placed>()) }
 }
 
-/// The entity kind of the engine's arena an object of `kind` is placed as, and the layout of its
-/// place: the one table both the open's places ([`held_places`]) and each place taken
-/// ([`Slot::take_entity`]) read. `None` for a kind that is no entity.
+/// The layout of the place the object of an entity of `entity` takes, its lender with it: of no
+/// bytes for a kind whose object keeps none, whose handle is its engine and its row, or one the
+/// build leaves out. The one table both the rows of this ABI's places (`crate::session_places`)
+/// and each place taken ([`Slot::take_entity`]) read.
+pub(crate) const fn object_place(
+    entity: wz_session_core::session_tables::EntityKind,
+) -> core::alloc::Layout {
+    #[cfg(feature = "advanced")]
+    use wz_session_core::session_tables::EntityKind;
+    match entity {
+        #[cfg(feature = "advanced")]
+        EntityKind::AdvancedPublisher => InSession::<crate::advanced::AdvPubPlace>::LAYOUT,
+        #[cfg(feature = "advanced")]
+        EntityKind::AdvancedSubscriber => InSession::<crate::advanced::AdvSubPlace>::LAYOUT,
+        _ => core::alloc::Layout::new::<()>(),
+    }
+}
+
+/// The entity kind an object of `kind` is placed as, and the layout of its place
+/// ([`object_place`]). `None` for a kind that is no entity.
+#[cfg(any(feature = "advanced", test))]
 const fn entity_place(
     kind: Kind,
 ) -> Option<(
@@ -345,35 +361,34 @@ const fn entity_place(
 )> {
     #[cfg(feature = "advanced")]
     use wz_session_core::session_tables::EntityKind;
-    match kind {
+    let entity = match kind {
         #[cfg(feature = "advanced")]
-        Kind::AdvancedPublisher => Some((
-            EntityKind::AdvancedPublisher,
-            InSession::<crate::advanced::AdvPubPlace>::LAYOUT,
-        )),
+        Kind::AdvancedPublisher => Some(EntityKind::AdvancedPublisher),
         #[cfg(feature = "advanced")]
-        Kind::AdvancedSubscriber => Some((
-            EntityKind::AdvancedSubscriber,
-            InSession::<crate::advanced::AdvSubPlace>::LAYOUT,
-        )),
+        Kind::AdvancedSubscriber => Some(EntityKind::AdvancedSubscriber),
         _ => None,
+    };
+    match entity {
+        Some(entity) => Some((entity, object_place(entity))),
+        None => None,
     }
 }
 
-#[cfg(feature = "advanced")]
+#[cfg(all(test, feature = "advanced"))]
 const ADVANCED: [Option<Kind>; 2] = [
     Some(Kind::AdvancedPublisher),
     Some(Kind::AdvancedSubscriber),
 ];
-#[cfg(not(feature = "advanced"))]
+#[cfg(all(test, not(feature = "advanced")))]
 const ADVANCED: [Option<Kind>; 2] = [None, None];
 
-/// Each kind of entity the build keeps a place of, `None` for one it keeps none of: the one list
-/// the open's places ([`held_places`]) are laid out from. A publisher, a subscriber, a queryable,
-/// a liveliness token, a liveliness subscriber, a matching listener, a declaration watch, a
-/// querier and the transport and link events listeners keep none: their handles are their engine
-/// and their row ([`wz_capi_port::keeps_place`]). Nor does a pending get, a program's
-/// or an advanced subscriber's: the engine's row of it holds its callback and how its end is told.
+/// Each kind of entity the build keeps a place of, `None` for one it keeps none of: what the rows
+/// of this ABI's places (`crate::session_places`) are held to. A publisher, a subscriber, a
+/// queryable, a liveliness token, a liveliness subscriber, a matching listener, a declaration
+/// watch, a querier and the transport and link events listeners keep none: their handles are their
+/// engine and their row. Nor does a pending get, a program's or an advanced subscriber's: the
+/// engine's row of it holds its callback and how its end is told.
+#[cfg(test)]
 const BUILT_KINDS: [Option<Kind>; wz_session_core::session_tables::ENTITY_KINDS] = {
     let [advanced_publisher, advanced_subscriber] = ADVANCED;
     [
@@ -393,37 +408,6 @@ const BUILT_KINDS: [Option<Kind>; wz_session_core::session_tables::ENTITY_KINDS]
         None,
     ]
 };
-
-/// The places a session of the cooperative engine holds in its arena for what this ABI keeps of
-/// it: its handle's, of `handle`, and one for each entity of each kind the build has, as many as
-/// the session's limit of the kind admits, so an entity's object takes no memory of the process's
-/// and no other session's. A `const fn`: every kind and layout is known when the library is built,
-/// so the open reads its places as a constant and lays none of them out.
-pub(crate) const fn held_places(handle: core::alloc::Layout) -> wz_capi_coop::arena::HeldPlaces {
-    let mut held = wz_capi_coop::arena::HeldPlaces::handle(handle);
-    let mut kinds: &[Option<Kind>] = &BUILT_KINDS;
-    while let [kind, rest @ ..] = kinds {
-        let place = match *kind {
-            Some(kind) => entity_place(kind),
-            None => None,
-        };
-        if let Some((entity, layout)) = place {
-            held = held.with_entity(entity, layout);
-        }
-        kinds = rest;
-    }
-    #[cfg(feature = "connectivity")]
-    {
-        held = crate::session_ext::held_hub(held);
-    }
-    // A session whose config names no locator looks its node up in its walk, over sockets held in
-    // a place of its arena.
-    #[cfg(any(feature = "scout", feature = "scout-mcu"))]
-    {
-        held = held.with_lookup(crate::scout::LOOKUP_PLACE);
-    }
-    held
-}
 
 /// An entity's object, the count of the program's closures it answers for (a listener's callback,
 /// an advanced entity's), and what those closures keep in the place past the object (`K`: what a
@@ -674,16 +658,16 @@ unsafe fn retire_answering<T, K: KeptPast>(at: *mut Answering<T, K>) {
     // SAFETY: the caller's.
     unsafe {
         if K::END.is_none() {
-            let (open, lender) = lent_count(at);
-            retire_lent(open, lender);
+            let (place, open, lender) = lent_count(at);
+            retire_lent(place, open, lender);
         } else if (*at).open.retire() {
             give_back_answering::<T, K>(NonNull::new_unchecked(at.cast()));
         }
     }
 }
 
-/// The count of an `Answering<T, K>` lying in a place its session lent, and the lender kept
-/// beside it: the two the place's letting go reads, apart from `T` and `K`.
+/// The place an `Answering<T, K>` lies in, its session's, the count in it and the lender kept
+/// beside it: the three the place's letting go reads, apart from `T` and `K`.
 ///
 /// # Safety
 /// `at` is an `Answering<T, K>` [`Slot::take_entity`] placed and filled.
@@ -691,13 +675,16 @@ unsafe fn retire_answering<T, K: KeptPast>(at: *mut Answering<T, K>) {
 unsafe fn lent_count<T, K>(
     at: *mut Answering<T, K>,
 ) -> (
+    NonNull<u8>,
     *mut crate::ffi::OpenClosures,
     *const core::mem::ManuallyDrop<Lender>,
 ) {
     let place = at.cast::<InSession<Answering<T, K>>>();
-    // SAFETY: the caller's: the place is an `InSession<Answering<T, K>>`, the object first.
+    // SAFETY: the caller's: the place is an `InSession<Answering<T, K>>`, the object first, so
+    // not null.
     unsafe {
         (
+            NonNull::new_unchecked(at.cast::<u8>()),
             core::ptr::addr_of_mut!((*at).open),
             core::ptr::addr_of!((*place).lender),
         )
@@ -709,17 +696,18 @@ unsafe fn lent_count<T, K>(
 /// place given back differed only in where the two lie.
 ///
 /// # Safety
-/// As [`lent_count`]'s two, of a place whose object is dropped; called once.
+/// As [`lent_count`]'s three, of a place whose object is dropped; called once.
 #[inline(never)]
 #[cfg(feature = "advanced")]
 unsafe fn retire_lent(
+    place: NonNull<u8>,
     open: *mut crate::ffi::OpenClosures,
     lender: *const core::mem::ManuallyDrop<Lender>,
 ) {
     // SAFETY: the caller's: the count stands until the place goes back.
     if unsafe { (*open).retire() } {
         // SAFETY: the caller's; nothing holds the place, so it goes back here, once.
-        unsafe { give_back_lent(open, lender) };
+        unsafe { give_back_lent(place, open, lender) };
     }
 }
 
@@ -727,10 +715,11 @@ unsafe fn retire_lent(
 /// rest of an `Answering` is its object and what its closures kept, let go of before.
 ///
 /// # Safety
-/// As [`lent_count`]'s two, of a place nothing holds any more; called once.
+/// As [`lent_count`]'s three, of a place nothing holds any more; called once.
 #[inline(never)]
 #[cfg(feature = "advanced")]
 unsafe fn give_back_lent(
+    place: NonNull<u8>,
     open: *mut crate::ffi::OpenClosures,
     lender: *const core::mem::ManuallyDrop<Lender>,
 ) {
@@ -739,7 +728,7 @@ unsafe fn give_back_lent(
     let lender = core::mem::ManuallyDrop::into_inner(unsafe { core::ptr::read(lender) });
     // SAFETY: the caller's: the count is live and nothing reads it after.
     unsafe { core::ptr::drop_in_place(open) };
-    lender.give_back();
+    lender.give_back(place);
 }
 
 /// Give back the place of an entity whose owner and closures are all gone, what it keeps ended
@@ -771,8 +760,8 @@ unsafe fn give_back_answering<T, K: KeptPast>(place: NonNull<core::ffi::c_void>)
 unsafe fn give_back_place<T, K>(at: *mut Answering<T, K>) {
     // SAFETY: the caller's.
     unsafe {
-        let (open, lender) = lent_count(at);
-        give_back_lent(open, lender);
+        let (place, open, lender) = lent_count(at);
+        give_back_lent(place, open, lender);
     }
 }
 
@@ -1076,6 +1065,7 @@ mod tests {
     /// for whatever object asks.
     #[cfg(all(feature = "peer", feature = "advanced"))]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn an_object_larger_or_stricter_than_its_kinds_place_is_lent_none() {
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
@@ -1117,6 +1107,7 @@ mod tests {
     /// a pool the sessions share, which a session at its limit spends for the other.
     #[cfg(all(feature = "peer", feature = "advanced"))]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_session_lends_its_entities_places_and_spends_none_of_anothers() {
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
@@ -1200,6 +1191,7 @@ mod tests {
     /// release that gives the place back under a closure still counted in it, or never.
     #[cfg(all(feature = "peer", feature = "advanced"))]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn an_entitys_place_goes_back_with_the_last_of_its_owner_and_closures() {
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
@@ -1264,6 +1256,7 @@ mod tests {
     /// place back. Turned red by a release that gives the place back under a keep.
     #[cfg(all(feature = "peer", feature = "advanced"))]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_kept_place_outlives_its_owner() {
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
@@ -1309,6 +1302,7 @@ mod tests {
     /// through `retire_lent` for a part with an end), or one that ends it under a keep.
     #[cfg(all(feature = "peer", feature = "advanced"))]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn what_a_place_keeps_is_ended_once_as_the_place_goes_back() {
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
@@ -1384,6 +1378,7 @@ mod tests {
     /// session (`retire_lent` or `give_back_lent` reading the lender at the wrong place).
     #[cfg(all(feature = "peer", feature = "advanced"))]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_counted_place_goes_back_with_the_last_of_its_owner_and_holds() {
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
@@ -1435,44 +1430,33 @@ mod tests {
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
-    /// The places an open holds are laid out when the library is built, and they are what a walk of
-    /// the build's kinds at run time lays out: each kind's place the build has, none missed. Turned
-    /// red by a walk that stops before the last kind or skips one.
+    /// Each kind the build keeps a place of is laid one of its object's layout, of bytes enough for
+    /// the object and its lender, and every other kind is laid one of no bytes, which the rows of
+    /// this ABI's places lay out no table for. Turned red by a kind the build keeps whose place is
+    /// of no bytes, or one it does not keep that is laid one of some.
     #[test]
-    fn the_held_places_are_each_built_kinds_place_laid_out_as_a_constant() {
-        use wz_capi_coop::arena::HeldPlaces;
-        const HANDLE: core::alloc::Layout = core::alloc::Layout::new::<[u64; 2]>();
-        const HELD: HeldPlaces = held_places(HANDLE);
-        let walked = BUILT_KINDS
+    fn each_built_kind_and_no_other_is_laid_an_objects_place() {
+        use wz_session_core::session_tables::EntityKind;
+        let built: Vec<(EntityKind, core::alloc::Layout)> = BUILT_KINDS
             .into_iter()
             .flatten()
             .filter_map(entity_place)
-            .fold(HeldPlaces::handle(HANDLE), |held, (entity, layout)| {
-                held.with_entity(entity, layout)
-            });
-        #[cfg(feature = "connectivity")]
-        let walked = crate::session_ext::held_hub(walked);
-        #[cfg(any(feature = "scout", feature = "scout-mcu"))]
-        let walked = walked.with_lookup(crate::scout::LOOKUP_PLACE);
-        assert_eq!(HELD, walked);
-        // A publisher's, a subscriber's, a querier's and a get's handles are their rows: a build of
-        // those alone holds no entity place, and one with a kind that keeps a place, or that looks
-        // its node up, holds it.
-        let keeps_a_place = cfg!(any(
-            feature = "connectivity",
-            feature = "advanced",
-            feature = "scout",
-            feature = "scout-mcu"
-        ));
-        assert_eq!(
-            HELD != HeldPlaces::handle(HANDLE),
-            keeps_a_place,
-            "a place is held exactly where a kind that keeps one is built"
-        );
+            .collect();
+        assert_eq!(built.len(), ADVANCED.into_iter().flatten().count());
+        for kind in EntityKind::ALL {
+            let laid = object_place(kind);
+            match built.iter().find(|(entity, _)| *entity == kind) {
+                Some((_, layout)) => {
+                    assert_eq!(laid, *layout, "{kind:?}");
+                    assert!(laid.size() >= core::mem::size_of::<Lender>(), "{kind:?}");
+                }
+                None => assert_eq!(laid.size(), 0, "{kind:?} keeps no place"),
+            }
+        }
     }
 
     /// A subscriber, a queryable, a liveliness token, a liveliness subscriber, a matching listener
-    /// and a declaration watch keep no place of the session's arena: their handles are their
+    /// and a declaration watch keep no place of their session's: their handles are their
     /// engine and their row ([`crate::entity_handle::EntityHandle`]), so the open lays none out
     /// for them and no kind of the build names their entity kinds; nor do a publisher and a
     /// querier, whose handles name their filter's row, nor a transport or a link events listener,
@@ -1630,6 +1614,7 @@ mod tests {
     /// or by a fill or a release that does not find the lender the take wrote.
     #[cfg(all(feature = "peer", feature = "advanced"))]
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_refused_fill_gives_the_lent_place_back_to_its_session() {
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,

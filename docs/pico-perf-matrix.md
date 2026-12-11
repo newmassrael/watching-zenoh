@@ -358,6 +358,51 @@ and of the gate runs anywhere and builds nothing:
 python3 scripts/host-bench/perf_matrix.py --selftest
 ```
 
+### 3.1 Instruction counts on any machine
+
+The cells of `opprofile` (what one put, get, declaration or open costs) are counts of instructions, and a
+count is not a time: callgrind counts what the program executed, valgrind runs the program's threads one at a
+time, and it gives the program a CPUID of its own, one of a few fixed tables chosen by the host's flags. So the
+count does not need the measurement machine, and the lanes that wait on one do not wait for it: `bx --command
+pico-opcount` (`pico-compare.sh opcount`) runs the same build and the same runs on any machine, held by
+nothing but its tools (`needs`: valgrind, callgrind_annotate, cmake, cc), and never takes the measurement
+machine from a timed run. The timed measurements, the matrix, the parity and the latency, stay held alone.
+
+What a neighbour can still move is the clock the runs are paced by. Each run spreads its operations over the
+same seconds, so that what the session does by the clock (its keep-alives, its lease) is the same in the two
+runs whose difference is the cell; an operation that starts a slot or more late stretches its run and breaks
+that. `opprofile` reports such a run and keeps its figure, `opcount` runs it again and takes no late run
+(NOT-MEASURED after `PICO_CMP_OPPROF_TRIES`). The windows, the get's relay and the declarations are judged by
+events already. What is left to the clock is the time before each run's instant, which a busy machine lengthens
+and the session's clock work fills; that is what the tolerance below leaves room for.
+
+A count depends on the tree and on the instrument, which each run's `record.txt` names: the C library (its string
+functions are chosen by the CPUID the program sees), valgrind and the CPUID class it gives (`valgrind_cpuid`),
+the compilers, the kernel and each counted binary's SHA-256. The test that the machine does not matter is two runs
+of one tree on two machines, each cell within tolerance:
+
+```sh
+bx --command pico-opcount --host <a>
+bx --command pico-opcount --host <b>
+python3 -I scripts/host-bench/opcount_agree.py target/pico-compare/opcount-last/<a> target/pico-compare/opcount-last/<b>
+```
+
+Each run leaves its record, `per-op.tsv` and report under `target/pico-compare/opcount-last/<host>/`, which bx
+brings back (`artifacts`), each machine's beside the others'. `opcount_agree.py` refuses two runs whose settings
+differ (tree, operations, counts, transport, threads, the get's link; exit 2), prints the instrument of each with
+what differs, every cell side by side and W over P in each run, and exits 0 when every cell agrees, 1 when one
+does not or only one run has it. Two figures agree within 0.1% of the larger or 0.5 Ir, whichever is more. The
+basis: three runs on pc5, held alone, on 2026-12-10, with zenoh-pico's arm the same in each, moved the open by at
+most 11.3 in 49,932 Ir (0.023%), the get's queryable by 0.6 and the get by 0.4, and the put and the declarations
+not at all; the floor keeps the paced loop's 165 Ir from being judged at a sixth of an instruction. A cell is
+read against W/P < 1.0, which a tenth of a percent decides for no cell. Where two machines differ past it, the
+instrument they differ in is the first place to look; until two machines agree, the cells of one lane compare
+on one machine. The selftest builds nothing:
+
+```sh
+python3 scripts/host-bench/opcount_agree.py --selftest
+```
+
 ## 4. Reading a run
 
 A run is left in `target/pico-compare/perf-runs/host-<UTC time>/` under the artifact root:

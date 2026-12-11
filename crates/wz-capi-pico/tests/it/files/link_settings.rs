@@ -34,6 +34,7 @@ use wz_capi_pico::{
 use wz_host_test_support::free_port;
 
 /// A loopback endpoint on `port`, as a config writes it.
+#[cfg(feature = "link-tcp")]
 fn loopback(port: u16) -> CString {
     CString::new(format!("tcp/127.0.0.1:{port}")).unwrap()
 }
@@ -297,6 +298,7 @@ mod cooperative {
     }
 
     impl Relay {
+        #[cfg(feature = "link-tcp")]
         fn to(to: u16) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").expect("a relay port");
             let at = loopback(listener.local_addr().unwrap().port());
@@ -372,6 +374,7 @@ mod cooperative {
     /// What the dialler and the listener sent, each read once its handshake and a frame are in:
     /// a listener on loopback stated `listener`, dialled through a relay by a session stated
     /// `dialler` for the relay's endpoint.
+    #[cfg(feature = "link-tcp")]
     fn exchange(dialler: Stated, listener: Stated) -> (Read3, Read3) {
         let whole =
             |stated: Stated| stated.map(|(width, origin)| width_and_origin(width, Some(origin)));
@@ -383,6 +386,7 @@ mod cooperative {
     /// and the whole stream the dialler sent once the link has stood `hold` more: a listener on
     /// loopback stated `listener`, dialled through a relay by a session stated `dialler` for the
     /// relay's endpoint.
+    #[cfg(feature = "link-tcp")]
     fn exchange_whole(
         dialler: Option<zext_link_settings_t>,
         listener: Option<zext_link_settings_t>,
@@ -453,6 +457,7 @@ mod cooperative {
     /// OpenSyn and numbers its first frame with it. Turned red by an open that offers the
     /// session's width, or derives the origin, for a link stated apart.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_dialled_link_offers_and_announces_what_its_endpoint_states() {
         let _program = crate::programs::admit();
         let origin = 0x1234;
@@ -474,6 +479,7 @@ mod cooperative {
     /// which states nothing, offers the session's width. Turned red by an accepted link opened
     /// with the session's own, or a statement that reaches the other side's offer.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_link_taken_on_a_listener_is_opened_with_the_listeners_statement() {
         let _program = crate::programs::admit();
         let origin = 0x42;
@@ -498,6 +504,7 @@ mod cooperative {
     /// narrows, is announced projected onto the negotiated ring, as zenoh projects its own.
     /// Turned red by an Open that announces a number past the ring its peer reads.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn an_origin_is_announced_on_the_ring_the_handshake_negotiated() {
         let _program = crate::programs::admit();
         let origin = 0x1234;
@@ -516,6 +523,7 @@ mod cooperative {
     /// OpenSyn; a listener that states nothing answers with the session's lease. Turned red by a
     /// link opened with the session's batch or lease where its endpoint states its own.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_dialled_link_offers_the_batch_and_lease_its_endpoint_states() {
         let _program = crate::programs::admit();
         let (control, _, _) = exchange_whole(None, None, Duration::ZERO);
@@ -553,6 +561,7 @@ mod cooperative {
     /// with that batch and advertises that lease in its OpenAck. Turned red by an accepted link
     /// opened with the session's own.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_link_taken_on_a_listener_answers_with_the_batch_and_lease_it_states() {
         let _program = crate::programs::admit();
         let stated = zext_link_settings_t {
@@ -573,6 +582,7 @@ mod cooperative {
     /// link than one that states only the lease. Turned red by a link that keeps the session's
     /// count where its endpoint states its own.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn a_link_sends_as_many_keep_alives_in_a_lease_as_its_endpoint_states() {
         let _program = crate::programs::admit();
         // One lease and a keep-alive every tenth of it, against the session's count of the same
@@ -604,6 +614,7 @@ mod cooperative {
     /// statement leaves the width to the session. The endpoint the config dials sees no
     /// connection. Turned red by an open that dials and drops the statement.
     #[test]
+    #[cfg(feature = "link-tcp")]
     fn an_open_that_cannot_honour_a_statement_dials_nothing() {
         let _program = crate::programs::admit();
         let peer = TcpListener::bind("127.0.0.1:0").expect("a listener");
@@ -889,6 +900,7 @@ mod cooperative {
     /// the test's that carries each stream over a TCP connection of its own, and listens on the
     /// system's sockets as its endpoint states, where a third session dials it.
     #[cfg(feature = "app-transport")]
+    #[cfg(feature = "link-tcp")]
     mod both_stacks {
         use std::collections::HashMap;
         use std::sync::atomic::{AtomicUsize, Ordering};

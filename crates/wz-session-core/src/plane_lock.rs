@@ -151,9 +151,43 @@ pub(crate) fn boxed_at<T>(init: impl FnOnce(NonNull<T>)) -> alloc::boxed::Box<T>
 }
 
 /// The host's mutex as a family of locks, for the tests of the planes that keep their state under
-/// one.
+/// one. A take of a lock by the thread that holds it panics at once: the host's mutex may hang
+/// there or panic, as it likes, and a plane that takes its lock again is a deadlock a test names.
 #[cfg(all(test, feature = "alloc"))]
 pub(crate) enum StdLocks {}
+
+#[cfg(all(test, feature = "alloc"))]
+std::thread_local! {
+    /// The locks of `StdLocks` the thread holds, by their address.
+    static HELD: core::cell::RefCell<alloc::vec::Vec<usize>> =
+        const { core::cell::RefCell::new(alloc::vec::Vec::new()) };
+}
+
+/// A lock of `StdLocks` the thread holds, let go of with the value.
+#[cfg(all(test, feature = "alloc"))]
+struct Held(usize);
+
+#[cfg(all(test, feature = "alloc"))]
+impl Held {
+    /// The lock at `at` held by the thread from now; a panic where it holds it already.
+    fn take(at: usize) -> Self {
+        HELD.with_borrow_mut(|held| {
+            assert!(
+                !held.contains(&at),
+                "a lock taken again by the thread that holds it"
+            );
+            held.push(at);
+        });
+        Self(at)
+    }
+}
+
+#[cfg(all(test, feature = "alloc"))]
+impl Drop for Held {
+    fn drop(&mut self) {
+        HELD.with_borrow_mut(|held| held.retain(|at| *at != self.0));
+    }
+}
 
 #[cfg(all(test, feature = "alloc"))]
 impl LockFamily for StdLocks {
@@ -172,6 +206,7 @@ impl LockFamily for StdLocks {
     }
 
     fn with<T, R>(lock: &std::sync::Mutex<T>, f: impl FnOnce(&mut T) -> R) -> R {
+        let _held = Held::take(core::ptr::from_ref(lock) as usize);
         f(&mut lock.lock().unwrap())
     }
 }
@@ -180,6 +215,34 @@ impl LockFamily for StdLocks {
 mod tests {
     use super::*;
     use alloc::collections::VecDeque;
+
+    /// A lock of the family taken by the thread that holds it panics by name, where the host's
+    /// mutex would hang or panic as it likes. Turned red by a take that does not look at what the
+    /// thread holds (`Held::take`).
+    #[test]
+    #[should_panic(expected = "a lock taken again by the thread that holds it")]
+    fn a_lock_taken_again_by_its_holder_panics_by_name() {
+        // SAFETY: the box's place is valid for writes of the lock, which stays there.
+        let lock = boxed_at(|at| unsafe { StdLocks::init_at(at, |value| value.write(0u8)) });
+        StdLocks::with(&lock, |_| StdLocks::with(&lock, |_| ()));
+    }
+
+    /// CONTROL of the one above: two locks taken one inside the other, and one lock taken again
+    /// once it was let go of, take nothing twice.
+    #[test]
+    fn two_locks_one_inside_the_other_and_a_lock_after_its_release_are_taken() {
+        // SAFETY: as above.
+        let first = boxed_at(|at| unsafe { StdLocks::init_at(at, |value| value.write(1u8)) });
+        // SAFETY: as above.
+        let second = boxed_at(|at| unsafe { StdLocks::init_at(at, |value| value.write(2u8)) });
+        let both = StdLocks::with(&first, |one| StdLocks::with(&second, |two| *one + *two));
+        assert_eq!(both, 3);
+        assert_eq!(
+            StdLocks::with(&first, |one| *one),
+            1,
+            "let go of, taken again"
+        );
+    }
 
     /// The word follows the queue as each holder leaves it: set by what is queued, cleared once the
     /// last of it is taken, and read with no lock.

@@ -127,6 +127,7 @@ unsafe fn open_listen(world: &World, streams: &Arc<Streams>) -> Node {
 }
 
 /// Dial the listener, and return with the link up.
+#[cfg(feature = "link-tcp")]
 unsafe fn open_connect(world: &World, streams: &Arc<Streams>) -> Node {
     let dialer = streams.open_dialling(world, &mut config());
     world.until("the dialer's link to come up", || {
@@ -216,6 +217,7 @@ fn listen_open_returns_and_closes_with_no_peer_ever_connected() {
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn declare_before_peer_is_replayed_when_a_peer_connects() {
     let _program = crate::programs::admit();
     // pico supports declaring subscribers before any peer exists: declarations
@@ -256,6 +258,7 @@ fn declare_before_peer_is_replayed_when_a_peer_connects() {
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn listener_holds_two_concurrent_peers_and_fans_out() {
     let _program = crate::programs::admit();
     // pico's listener holds multiple concurrent inbound peers in the ONE
@@ -346,6 +349,7 @@ unsafe extern "C" fn on_drop_count(ctx: *mut c_void) {
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn subscription_c_drop_fires_exactly_once_across_faces() {
     let _program = crate::programs::admit();
     // One C subscription declared on the listener fans out to a wz subscriber
@@ -429,6 +433,7 @@ fn subscription_c_drop_fires_exactly_once_across_faces() {
 }
 
 #[test]
+#[cfg(feature = "link-tcp")]
 fn listener_survives_a_peer_disconnect_and_keeps_accepting() {
     let _program = crate::programs::admit();
     // A peer that connects and then closes takes its face down. The listener

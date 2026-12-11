@@ -939,7 +939,7 @@ mod tests {
                     // Kept unless the edit leaves a multiple of three.
                     let edit = |v: &mut u64| {
                         *v ^= 4;
-                        *v % 3 != 0
+                        !v.is_multiple_of(3)
                     };
                     let kept = map.edit_or_remove(&key, edit);
                     let expected = model.get_mut(&key).map(edit);
