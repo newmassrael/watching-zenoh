@@ -4645,11 +4645,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return input;
         }
         let at = self.at();
-        let id = self.face_id(core).unwrap_or_default();
         let transport = &mut core.engine.transport;
         transport
             .links
-            .read_face(&mut core.faces, at, id, now_us, &transport.endpoints)
+            .read_face(&mut core.faces, at, now_us, &transport.endpoints)
             .input
     }
 
