@@ -1,0 +1,7 @@
+summary = '''
+A link's cause can be ZEXT_LINK_CAUSE_RESYNC (6): the session ended the link to tell its peer its
+declarations again over the next link, a change of them having found no room on the link that its
+sender, the session's reader or a callback on it, could not wait for. A program reads a kind its
+header does not name as ZEXT_LINK_CAUSE_OTHER.
+'''
+change = "addition"
