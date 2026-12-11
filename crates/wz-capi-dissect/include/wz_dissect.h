@@ -1996,6 +1996,7 @@
  * @carries fields carried_state discriminant
  * @carries fields check passenger
  * @carries fields chosen_by passenger
+ * @carries fields class passenger
  * @carries fields client passenger
  * @carries fields completed passenger
  * @carries fields control passenger
@@ -2004,6 +2005,7 @@
  * @carries fields displaced passenger
  * @carries fields ended_by passenger
  * @carries fields eps_basis passenger
+ * @carries fields fault passenger
  * @carries fields family passenger
  * @carries fields ending passenger
  * @carries fields initial_sn_derivation passenger
@@ -2027,12 +2029,14 @@
  * @carries fields reason passenger
  * @carries fields recognized_by passenger
  * @carries fields request_kind passenger
+ * @carries fields role passenger
  * @carries fields retransmit passenger
  * @carries fields selected passenger
  * @carries fields size_verdict passenger
  * @carries fields span_of passenger
  * @carries fields state discriminant
  * @carries fields strength passenger
+ * @carries fields target_cause passenger
  * @carries fields under passenger
  * @carries fields unjoined passenger
  * @carries fields unjudged_reason passenger
@@ -9684,6 +9688,7 @@ int wz_dissect_live_field_values_since_window(wz_dissect_live *h,
  * @values row_facts carried_state
  * @values row_facts check
  * @values row_facts chosen_by
+ * @values row_facts class
  * @values row_facts client
  * @values row_facts completed
  * @values row_facts control
@@ -9692,6 +9697,7 @@ int wz_dissect_live_field_values_since_window(wz_dissect_live *h,
  * @values row_facts displaced
  * @values row_facts ended_by
  * @values row_facts eps_basis
+ * @values row_facts fault
  * @values row_facts family
  * @values row_facts ending
  * @values row_facts initial_sn_derivation
@@ -9714,12 +9720,14 @@ int wz_dissect_live_field_values_since_window(wz_dissect_live *h,
  * @values row_facts reason
  * @values row_facts recognized_by
  * @values row_facts request_kind
+ * @values row_facts role
  * @values row_facts retransmit
  * @values row_facts selected
  * @values row_facts size_verdict
  * @values row_facts span_of
  * @values row_facts state
  * @values row_facts strength
+ * @values row_facts target_cause
  * @values row_facts under
  * @values row_facts unjoined
  * @values row_facts unjudged_reason
@@ -9738,6 +9746,7 @@ int wz_dissect_live_field_values_since_window(wz_dissect_live *h,
  * @carries row_facts carried_state discriminant
  * @carries row_facts check passenger
  * @carries row_facts chosen_by passenger
+ * @carries row_facts class passenger
  * @carries row_facts client passenger
  * @carries row_facts completed passenger
  * @carries row_facts control passenger
@@ -9746,6 +9755,7 @@ int wz_dissect_live_field_values_since_window(wz_dissect_live *h,
  * @carries row_facts displaced passenger
  * @carries row_facts ended_by passenger
  * @carries row_facts eps_basis passenger
+ * @carries row_facts fault passenger
  * @carries row_facts family passenger
  * @carries row_facts ending passenger
  * @carries row_facts initial_sn_derivation passenger
@@ -9768,12 +9778,14 @@ int wz_dissect_live_field_values_since_window(wz_dissect_live *h,
  * @carries row_facts reason passenger
  * @carries row_facts recognized_by passenger
  * @carries row_facts request_kind passenger
+ * @carries row_facts role passenger
  * @carries row_facts retransmit passenger
  * @carries row_facts selected passenger
  * @carries row_facts size_verdict passenger
  * @carries row_facts span_of passenger
  * @carries row_facts state discriminant
  * @carries row_facts strength passenger
+ * @carries row_facts target_cause passenger
  * @carries row_facts under passenger
  * @carries row_facts unjoined passenger
  * @carries row_facts unjudged_reason passenger
