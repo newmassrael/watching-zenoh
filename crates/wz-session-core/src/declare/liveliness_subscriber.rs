@@ -2213,12 +2213,11 @@ impl<P: Storage> RemoteTokens<P> {
                 self.told_declared(keys, decl.id, resolved, told)
             }
             DeclareVariant::CodecZenohUndeclToken(undecl) => {
-                let named =
-                    crate::declare_ext_keyexpr::keyexpr_ext_walked(undecl.extensions.as_option());
+                // The key the undeclaration names is the entry its view kept.
                 self.told_undeclared(
                     keys,
                     undecl.id,
-                    named.as_ref().map(core::slice::from_ref),
+                    undecl.wire_expr.as_option().map(core::slice::from_ref),
                     peer_keyexpr_table,
                     told,
                 )

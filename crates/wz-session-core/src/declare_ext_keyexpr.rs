@@ -165,21 +165,6 @@ pub fn ext_wireexpr_body_into(
 /// (`commons/zenoh-codec/src/network/declare.rs` @ `ext_wire_expr = we;`), which
 /// is the one rule every reader of a received chain picks an entry by
 /// ([`crate::ext_view::last_by_eid`]).
-/// The keyexpr extension of a chain read where its frame lies: the entry the readers of a held
-/// chain take (the last of its identity, as `parse_ext_keyexpr_entry` picks it), which a
-/// reader hands on as a chain of that one entry. `None` for a chain without one.
-pub fn keyexpr_ext_walked<'f>(
-    chain: Option<
-        &sce_forge_runtime::codec::Bounded<
-            sce_forge_runtime::codec::ListView<'f, wz_codecs::ext_entry::ExtEntryWalk, 0>,
-            { usize::MAX },
-            1,
-        >,
-    >,
-) -> Option<wz_codecs::ext_entry::ExtEntryView<'f>> {
-    crate::ext_view::last_by_eid_in(crate::ext_view::walked(chain), KEYEXPR_EXT_HEADER)
-}
-
 fn parse_ext_keyexpr_entry<E: ExtEntryView>(
     exts: Option<&[E]>,
 ) -> Option<(u8, crate::wire_id::ExprId, &[u8])> {
@@ -363,6 +348,83 @@ pub fn resolve_ext_keyexpr_in<
 #[cfg(all(test, feature = "alloc"))]
 mod tests {
     use super::*;
+
+    /// The key entry an undeclaration's view keeps is the one a walk of its chain picks: the last
+    /// entry of the keyexpr identity, none for a chain without one, and none for a ZBuf of the same
+    /// id that is not mandatory. Over the three undeclarations that name their key so. Turned red
+    /// by a document that keeps the first entry of the identity, or keeps an entry by its id alone.
+    #[test]
+    fn an_undeclarations_kept_key_is_the_walks() {
+        use crate::ext_view::{last_by_eid_in, walked, ExtEntryBytes};
+        use sce_forge_runtime::codec::SceCursor;
+        const Z: u8 = 0x80;
+        let key = |suffix: u8| {
+            [
+                KEYEXPR_EXT_HEADER,
+                3,
+                INNER_IS_LOCAL | INNER_HAS_SUFFIX,
+                0,
+                suffix,
+            ]
+        };
+        let chained = |suffix: u8| {
+            let mut entry = key(suffix);
+            entry[0] |= Z;
+            entry
+        };
+        // (the chain after the id, the suffix the kept key names)
+        let chains: [(alloc::vec::Vec<u8>, Option<u8>); 5] = [
+            (vec![], None),
+            (key(b'a').to_vec(), Some(b'a')),
+            ([&chained(b'a')[..], &key(b'b')[..]].concat(), Some(b'b')),
+            (vec![KEYEXPR_EXT_ID | EXT_ENC_ZBUF, 1, 0], None),
+            ([&chained(b'a')[..], &[0x0C][..]].concat(), Some(b'a')),
+        ];
+        macro_rules! kept_and_walked {
+            ($view:ty, $wire:expr) => {{
+                let view = <$view>::decode(&mut SceCursor::new($wire)).expect("it reads");
+                let walked =
+                    last_by_eid_in(walked(view.extensions.as_option()), KEYEXPR_EXT_HEADER);
+                (view.wire_expr.as_option().cloned(), walked)
+            }};
+        }
+        let mut named = 0usize;
+        for (chain, suffix) in &chains {
+            for mid in [
+                wz_codecs::wire_const::D_MID_UNDECL_SUBSCRIBER,
+                wz_codecs::wire_const::D_MID_UNDECL_QUERYABLE,
+                wz_codecs::wire_const::D_MID_UNDECL_TOKEN,
+            ] {
+                let header = if chain.is_empty() { mid } else { mid | Z };
+                let wire = [&[header, 0x05][..], &chain[..]].concat();
+                let (kept, walked) = match mid {
+                    wz_codecs::wire_const::D_MID_UNDECL_SUBSCRIBER => kept_and_walked!(
+                        wz_codecs::undecl_subscriber::UndeclSubscriberView<'_>,
+                        &wire
+                    ),
+                    wz_codecs::wire_const::D_MID_UNDECL_QUERYABLE => kept_and_walked!(
+                        wz_codecs::undecl_queryable::UndeclQueryableView<'_>,
+                        &wire
+                    ),
+                    _ => kept_and_walked!(wz_codecs::undecl_token::UndeclTokenView<'_>, &wire),
+                };
+                assert_eq!(kept, walked, "{wire:02x?}");
+                let parts = kept
+                    .as_ref()
+                    .and_then(|entry| ext_keyexpr_parts(entry.plain_zbuf_in()?));
+                assert_eq!(
+                    parts.map(|(id, named)| (id, named.as_bytes().to_vec())),
+                    suffix.map(|suffix| (0, vec![suffix])),
+                    "{wire:02x?}"
+                );
+                named += usize::from(kept.is_some());
+            }
+        }
+        assert_eq!(
+            named, 9,
+            "three chains name a key, in each of three undeclarations"
+        );
+    }
 
     /// The body written into storage of the caller's is the owned body's bytes, and storage one
     /// byte short of it takes none.
