@@ -46,10 +46,10 @@
      Every `data[...]` read below is guarded by `q < n` / `k < q`.
 
      The return declares may-fail because the capacity failure is real
-     and no proof removes it: `data` states no bound, and even under the
-     MFS the stuffed length reaches n + ceil(n / 254) + 1, a quotient that
-     SCE's append analysis (differences between lengths and counters)
-     cannot express. The failure reaches the caller as capacity-exceeded.
+     and no proof removes it: the stuffed length reaches
+     n + ceil(n / 254) + 1, a quotient that SCE's append analysis
+     (differences between lengths and counters) cannot express. The
+     failure reaches the caller as capacity-exceeded.
      The counter steps stay proven; the appends and the reads of `data`
      are checked where the analysis does not prove them.
 
@@ -75,7 +75,7 @@
        sce:kind="algorithm" name="cobs_encode"
        version="1.0">
   <sce:signature>
-    <sce:param name="data" type="bytes"/>
+    <sce:param name="data" type="bytes[serial_frame=1516]"/>
     <sce:return type="bytes" returns-max-size="1516" may-fail="true"/>
   </sce:signature>
   <sce:body>
@@ -83,12 +83,12 @@
     <sce:var name="out" type="bytes" capacity="1516"/>
     <sce:var name="p" type="uint32" init="0"/>
     <sce:var name="done" type="bool" init="false"/>
-    <sce:while cond="done === false">
+    <sce:while cond="done === false" max-iter="1516">
       <!-- Scan a group: q advances over up to 254 non-zero bytes from p,
            and run counts them. -->
       <sce:var name="q" type="uint32" init="p"/>
       <sce:var name="run" type="uint16" init="0"/>
-      <sce:while cond="(q &lt; n) &amp;&amp; (run &lt; 254) &amp;&amp; (data[q] !== 0)">
+      <sce:while cond="(q &lt; n) &amp;&amp; (run &lt; 254) &amp;&amp; (data[q] !== 0)" max-iter="254">
         <sce:assign target="q" expr="q + 1"/>
         <sce:assign target="run" expr="run + 1"/>
       </sce:while>
@@ -96,7 +96,7 @@
       <sce:var name="code" type="uint8" init="run + 1"/>
       <sce:append target="out" expr="code"/>
       <sce:var name="k" type="uint32" init="p"/>
-      <sce:while cond="k &lt; q">
+      <sce:while cond="k &lt; q" max-iter="254">
         <sce:append target="out" expr="data[k]"/>
         <sce:assign target="k" expr="k + 1"/>
       </sce:while>
