@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A closing link writes what reliable data it still holds and reads its peer to the end before it is told closed, under one due judged once a turn, so data handed before close is not lost.
+'''
+changes = '''
+- test(capi-coop): Close writes the puts it accepted in either dialect.
+- fix(runtime-coop): A close drains each link whatever its dialect says.
+- test(runtime-coop): A close reads its peer to the peer's end.
+- fix(runtime-coop): A close reads its peer to the peer's end.
+- refactor(runtime-coop): Read a closing link's peer into a scratch.
+- refactor(session-core): Flush once ahead of a link's end.
+- refactor(session-core): Read a link's end tell from its session queue.
+- refactor(runtime-coop): Read a peer at close where its close resets.
+- refactor(capi-coop): Build a session's queue in its wire dialect.
+- refactor(runtime-coop): Wait for a closing peer inside its read.
+- refactor(capi-pico): Build the pico queue in its dialect where made.
+- refactor(runtime-coop): Wait for a closing peer in the close loop.
+'''
+verification = '''
+- size vs 5736f479e1 (agent run, own base tree): nostd -42, pdef -71, api -100; runtime-coop named tests 7 (switchboard,held-sessions,codec-close) and 17 (session-unicast,accept,posted-reads) passed; clippy -D runtime-coop three forms; capi_abi_baseline, prose_feature, facade_forward PASS
+'''
+carry = '''
+- None.
+'''
