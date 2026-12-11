@@ -465,8 +465,8 @@ Carried:
 and on every `docs/formal/*/models.json`. Exit 0 passes, 1 is a verdict, and 15 (a pinned tool
 missing) is a FAIL. The lane has the judge install TLC and Apalache first, each with the Java it
 runs on, into `~/.cache/sce-formal`, fetching only what is not already the pinned one; `scripts/lib/formal_tools.py` keeps the same cache for the one other
-reader of a module here, `api_trace_check.py`. `WZ_FM_SHARDS=N` with `WZ_FM_SHARD=K` judges the
-part K+1 of N of each manifest's runs (`--shard`).
+reader of a module here, `api_trace_check.py`. Each call of the judge takes one run and its time is
+printed; `WZ_FM_SHARDS=N` with `WZ_FM_SHARD=K` takes one of every N runs of each manifest.
 
 The hosted job `formal-models` of `.github/workflows/nightly.yml` builds the pinned `sce-codegen`
 (`scripts/build-sce.sh`) and runs the layer in three shards, armed and installing. On a machine of
