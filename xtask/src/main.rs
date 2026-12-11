@@ -498,10 +498,11 @@ fn regen_codec_deployment(
 ///                      tick_elapsed, tick_until_due, stream_deadline, declaration_stall_deadline,
 ///                      take_generation, capacity_quotient, capacity_liveness_bound,
 ///                      capacity_service_bound, capacity_lateness_limit,
-///                      capacity_cost_with_margin, capacity_calibrated_emission
-///                      (algorithms);
+///                      capacity_cost_with_margin, capacity_calibrated_emission,
+///                      judge_second_link, link_rival (algorithms);
 ///                      reset_peer_schema, take_generation_duplicate
-///                      (event-schemas); take_generation_kind, put_outcome (enums);
+///                      (event-schemas); take_generation_kind, put_outcome,
+///                      second_link, link_state, link_rival_verdict (enums);
 ///                      take_generation_result (union)
 ///   wz-keyexpr-match : key_facts, the keyexpr matcher (algorithms); key_facts_schema,
 ///                      keyexpr_shape_schema (event-schemas)
@@ -618,6 +619,10 @@ fn regen_statecharts_and_pools(root: &Path) {
         // The locator directory (wz-session-core `locator_directory`): when a source's
         // confirmation of a hint ends, and which source may confirm for which lifetime.
         "locator_hint_end",
+        // The second link to a held node (`link_admission`): which of two links is kept, and
+        // what a link of a node's link book says of another being admitted.
+        "judge_second_link",
+        "link_rival",
     ];
     // One set, as the C11 lane generates them: the generator reads which of these call which,
     // and hints `#[inline]` only on the leaves no other document of the set calls
@@ -646,6 +651,10 @@ fn regen_statecharts_and_pools(root: &Path) {
     // `take_generation` and its tag, and the standard answer of a map's put, which comes from
     // SCE's standard library at the pin.
     codegen.emit_enum("take_generation_kind", &algorithms, &sc_out);
+    // The answers of the link rules above and the states of a link in a node's link book.
+    for stem in ["second_link", "link_state", "link_rival_verdict"] {
+        codegen.emit_enum(stem, &algorithms, &sc_out);
+    }
     codegen.emit_union("take_generation_result", &algorithms, &sc_out);
     let std_collection = repo_relative(root, &root.join("vendor/sce/stdlib/collection"));
     codegen.emit_enum("put_outcome", &std_collection, &sc_out);
