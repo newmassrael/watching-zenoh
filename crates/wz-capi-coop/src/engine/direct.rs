@@ -5070,6 +5070,31 @@ fn note_group_waiting<
     }
 }
 
+/// Have the pump column of the group's row `face`, which `slot` holds, build the session of the
+/// join it holds unbuilt once the stack said whether it joined (`group::GroupPump::seat`), told to
+/// the group's face, whose replies are tried through the row's send place from the session's first
+/// step: the join's send part, for the caller to place in that send place with the session let go
+/// of. `None` while the stack has not answered, or where the column holds no join unbuilt.
+// Out of line: the session the seat builds is written through a frame of its own, which a build
+// that inlines it into the look would carry in the look's frame on every turn.
+#[cfg(feature = "group")]
+#[inline(never)]
+fn build_answered_join<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    state: &mut EngineState<L, C, Abi>,
+    face: &DirectFace<L, C, Abi>,
+    slot: &mut RowRead<L, C, Abi>,
+) -> Option<GroupTxOf<L, C>> {
+    let group = group_at_mut(&state.faces, &mut state.engine.groups, face.at())?;
+    let (opened, tx) = slot.rx_mut().column.group_mut()?.seat()?;
+    group.seated(opened);
+    group.seat_row(face);
+    Some(tx)
+}
+
 /// A word of a face row's read half (`ReadHalf`): the atomic word where the read task and the
 /// program's reads load it from several threads, and a cell where one thread makes every read.
 #[cfg(feature = "threads")]
@@ -9400,18 +9425,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return None;
             }
         }
-        // A group keeps its place across its joins. A join the stack answered has its session
-        // built where it lies (`group::GroupPump::seat`) and told to the group's face, whose
-        // replies are tried through the row's send place from the session's first step; its send
-        // part is placed in that place with the session let go of, below. None while the stack has
-        // not answered, or where the column holds no join unbuilt.
-        let joined =
-            group_at_mut(&state.faces, &mut state.engine.groups, place).and_then(|group| {
-                let (opened, tx) = slot.rx_mut().column.group_mut()?.seat()?;
-                group.seated(opened);
-                group.seat_row(face);
-                Some(tx)
-            });
+        // A group keeps its place across its joins.
+        let joined = build_answered_join(state, face, slot);
         // A join is joined once its session went past its first step, which a look after a step
         // that did not end it reads.
         let went_on = after == Some(false)
