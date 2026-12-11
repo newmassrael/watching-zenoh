@@ -7551,12 +7551,19 @@ struct VerdictInputs {
 /// count of the links' changes, which moves as a link comes up or goes and as one names a key its
 /// own way; the count of the faces' writes, which moves at every change of what a peer declared;
 /// and the session's own subscribers' epoch. Each moves by one at a time and never back, so a hold
-/// that leaves them equal moved none, and every plan kept at them stands.
+/// that leaves them equal moved none, and every plan kept at them stands. Where a put is sent as
+/// its plan prepared it, each of the three moves the word that put stands on as it moves
+/// (`wz_session_core::lane_epoch`), and the plans stand on that one word.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct PlanInputs {
+    #[cfg(not(wz_prepared_puts))]
     links: u64,
+    #[cfg(not(wz_prepared_puts))]
     written: u64,
+    #[cfg(not(wz_prepared_puts))]
     subscribers: u64,
+    #[cfg(wz_prepared_puts)]
+    lane: u64,
 }
 
 /// What the session's own due (`Timing::quiet_due_us`) is read off, as one hold leaves it: for each
@@ -12418,10 +12425,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
     fn verdict_inputs(&self) -> VerdictInputs {
         let tables = tables(&self.app);
         VerdictInputs {
+            #[cfg(not(wz_prepared_puts))]
             plans: PlanInputs {
                 links: self.engine.transport.links.generation(),
                 written: self.matching.written(),
                 subscribers: wz_session_core::pubsub::LocalSubscribers::epoch(tables),
+            },
+            #[cfg(wz_prepared_puts)]
+            plans: PlanInputs {
+                lane: tables.rows_told().now(),
             },
             declared: tables.declared_epoch(),
             unasked: self.filters_left_unasked(),
