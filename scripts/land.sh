@@ -41,7 +41,9 @@
 #      beside round descriptors, that `origin/main` and the open items do not hold already, and
 #      names the items that hold it: a round on another item's commit. A landing of the ledger
 #      alone says `--ledger-only`, and is refused where it changes anything else of `origin/main`.
-#      And it refuses an item that one of the hook's gates it can run here refuses (`TIP_GATES`);
+#      And it refuses an item that one of the hook's gates it can run here refuses (`TIP_GATES`),
+#      and one that changes what the generator of out/** reads where no run of the generator took
+#      it: the integrator derives out/**, so an item carries its sources alone;
 #   3. when append-round arguments follow `--`, writes them as a round descriptor
 #      (`docs/rounds/pending/`, `round_descriptor.py write`, before step 2, which refuses what the
 #      descriptor alone decides: its keys, empty prose, an impact id holding a comma or

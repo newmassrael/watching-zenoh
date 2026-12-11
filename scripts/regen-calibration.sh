@@ -11,9 +11,7 @@
 # and its line in a group), run this and commit the result with the capture. The
 # test `the_generated_calibration_is_current` fails when the file is not what the
 # corpus gives, and, with WZ_BLESS_CALIBRATION set, writes it, which is all this
-# does. It is not a `bx` action: an action's output must lie outside what the
-# `regen-codegen` action reads, which is every file (`**`), and the two would form
-# a cycle. On a machine that should not build it, the failing test prints the file
+# does. On a machine that should not build it, the failing test prints the file
 # the corpus gives, and that text is the file.
 #
 # What it does not move: the example sums that the session table, the C header and

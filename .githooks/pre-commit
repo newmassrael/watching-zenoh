@@ -623,21 +623,20 @@ fi
 # grades: index-content
 #
 # Every file under out/** that opens with SCE's drift header states the digest of
-# the documents it is generated from, imports included (SCE ADR 0094). A commit
-# that edits one of those documents and does not regenerate leaves the header
-# describing the old bytes, and only Layer B2, a lane run after the landing,
-# regenerated to see it: on 2026-12-10 four commits added switches to the session
-# core's feature model, which three statecharts import, and the nightly lane named
-# the three files a day later. The gate recomputes each digest from the STAGED
-# bytes (`':'`) by the pinned SCE's rule, in about a second and without SCE, and
-# names every file to regenerate; a commit that stages no SCXML document, nothing
-# under out/ and no SCE pin pays nothing.
+# the documents it is generated from, imports included (SCE ADR 0094). The landing
+# queue derives out/** on the candidate, so a commit that edits a document carries
+# the document alone and is not refused (`--owed`): the gate recomputes each digest
+# from the STAGED bytes (`':'`) by the pinned SCE's rule, in about a second and
+# without SCE, and names every file the landing writes again and the command that
+# says now whether the generator takes the documents. Only a file it cannot judge
+# refuses the commit; one that stages no SCXML document, nothing under out/ and no
+# SCE pin pays nothing.
 staged_codegen=$(_staged_matching '(\.scxml$|^out/|^vendor/sce$)') || exit 1
 if [[ -n "$staged_codegen" ]]; then
     source_hash_rc=0
-    python3 -I scripts/lib/out_source_hash_gate.py --check ':' || source_hash_rc=$?
+    python3 -I scripts/lib/out_source_hash_gate.py --check ':' --owed || source_hash_rc=$?
     if (( source_hash_rc )); then
-        echo "  Regenerate out/** with the pinned SCE and stage what it writes." >&2
+        echo "  Teach scripts/lib/out_source_hash_gate.py the form it names, from SCE's own reader." >&2
         exit 1
     fi
 fi

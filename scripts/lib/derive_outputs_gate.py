@@ -34,6 +34,9 @@ WHAT EACH ACTION WRITES, read here from the code that writes it and never typed 
   python3 -I scripts/lib/size_register_gate.py --write-view
       the size register's view (size_register_gate.VIEW), whole: the register rendered, which
       no item commits.
+  bash scripts/regen-codegen.sh, which runs the xtask's `regen`
+      the generated Rust, whole: every file under the directory the xtask writes under (its
+      `OUT`).
 
 --check reads `[land] derive` and each action it names and holds the action's `outputs` EQUAL, as
 a set of patterns, to what its code writes. A written path no pattern names is a finding (bx
@@ -96,6 +99,7 @@ FILE_ROUND_RUN = "bash scripts/file-round.sh"
 ABI_FILE_RUN = "bash scripts/abi-file.sh"
 TEST_SETS_RUN = re.compile(r"python3 -I scripts/lib/test_sets\.py --file-pending (\S+)")
 SIZE_VIEW_RUN = size_register_gate.WRITE_VIEW_RUN
+REGEN_RUN = "bash scripts/regen-codegen.sh"
 
 Read = Callable[[Path], str]
 
@@ -239,6 +243,16 @@ def test_sets_writes(run: str) -> Writes:
                    (f"{pending}/{test_sets.TIMES_DIR.name}/*.txt", CONSUMED)])
 
 
+def regen_writes(script: str, xtask: str) -> Writes:
+    """What scripts/regen-codegen.sh, whose text is 'script', writes through the xtask's 'xtask'."""
+    if not re.search(r"^cargo run .*--manifest-path xtask/Cargo\.toml -- regen$", script, re.M):
+        raise Unreadable("scripts/regen-codegen.sh: runs no `regen` of xtask, so what it writes cannot be read")
+    m = re.search(r'^const OUT: &str = "([^"]+)";$', xtask, re.M)
+    if m is None:
+        raise Unreadable("xtask/src/main.rs: the directory it writes under (`const OUT`) cannot be read")
+    return writes([(f"{m.group(1)}/**", WHOLE)])
+
+
 def writes_of(run: str, read: Read) -> Writes:
     """What the action whose command is 'run' writes, and how, its scripts read with 'read'."""
     if run.strip() == FILE_ROUND_RUN:
@@ -249,6 +263,8 @@ def writes_of(run: str, read: Read) -> Writes:
         return test_sets_writes(run)
     if run.strip() == SIZE_VIEW_RUN:
         return writes([(size_register_gate.VIEW.as_posix(), WHOLE)])
+    if run.strip() == REGEN_RUN:
+        return regen_writes(read(Path("scripts/regen-codegen.sh")), read(Path("xtask/src/main.rs")))
     raise Unreadable(f"no reader of what {run!r} writes: add one here, so its outputs are held to it")
 
 
@@ -501,6 +517,19 @@ def selftest() -> int:
     wide = check(view_bx.replace('"docs/size/README.md"', '"docs/size/**"'), read, [])
     expect("a size view output wider than the view is named",
            any("'docs/size/**' is not a pattern its code writes" in f for f in wide), wide)
+    regen = "cargo run --release --manifest-path xtask/Cargo.toml -- regen\n"
+    expect("the regeneration writes what is under the xtask's directory, whole",
+           regen_writes(regen, 'const OUT: &str = "gen";\n') == {"gen/**": WHOLE},
+           regen_writes(regen, 'const OUT: &str = "gen";\n'))
+    for what, script, xtask in (("of one leg", regen.replace("regen\n", "codecs\n"), 'const OUT: &str = "gen";\n'),
+                                ("with no directory", regen, "fn main() {}\n")):
+        # Red if a run that writes part of the tree is read as writing all of it: bx deletes a file
+        # under the outputs the run did not make.
+        try:
+            regen_writes(script, xtask)
+            expect(f"a regeneration {what} is refused", False)
+        except Unreadable:
+            expect(f"a regeneration {what} is refused", True)
     abi = abi_file_writes("scripts/lib/abi_register.py file\n", tree_read(ROOT))
     generated = sorted(path.as_posix() for family in abi_register.FAMILIES
                        for path in abi_register.generated(abi_register.read_register(

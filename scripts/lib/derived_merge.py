@@ -908,26 +908,38 @@ def _strings(table: dict, key: str, name: str) -> list[str]:
     return value
 
 
-def landing_derived(bx_text: str) -> frozenset[str]:
-    """The files every landing writes whole from other files, of a bx.toml text: each output that
-    is one path of an action `[land] derive` names, where the action runs on every landing (it has
-    no `when`) and declares its inputs, none of which covers the path. ValueError where the tables
-    do not read so."""
-    out: set[str] = set()
+def _covered(patterns: list[str], path: str) -> bool:
+    """Whether one of `patterns` covers `path`: what it matches and what is under it, as bx reads one."""
+    parts = path.split("/")
+    above = ["/".join(parts[:n]) for n in range(1, len(parts) + 1)]
+    return any(glob_regex(p).fullmatch(a) for p in patterns for a in above)
+
+
+def landing_actions(bx_text: str) -> list[tuple[list[str], list[str]]]:
+    """The (inputs, outputs) of each action `[land] derive` names that runs on every landing (it has
+    no `when`) and declares its inputs, of a bx.toml text. ValueError where the tables do not read so."""
+    out: list[tuple[list[str], list[str]]] = []
     for action in _strings(read_decl_toml(bx_section(bx_text, "land")).get("land", {}), "derive", "land"):
         name = f"actions.{action}"
         table = read_decl_toml(bx_section(bx_text, name)).get("actions", {}).get(action, {})
         inputs = _strings(table, "inputs", name)
-        if not inputs or _strings(table, "when", name):
-            continue
-        for path in _strings(table, "outputs", name):
-            # A pattern covers what it matches and what is under it, as bx reads one.
-            parts = path.split("/")
-            above = ["/".join(parts[:n]) for n in range(1, len(parts) + 1)]
-            read = any(glob_regex(i).fullmatch(p) for i in inputs for p in above)
-            if not read and "*" not in path and "?" not in path:
-                out.add(path)
-    return frozenset(out)
+        if inputs and not _strings(table, "when", name):
+            out.append((inputs, _strings(table, "outputs", name)))
+    return out
+
+
+def landing_derived(bx_text: str) -> frozenset[str]:
+    """The files every landing writes whole from other files, of a bx.toml text: each output that
+    is one path of an action `landing_actions` gives, none of whose inputs covers it."""
+    return frozenset(path for inputs, outputs in landing_actions(bx_text) for path in outputs
+                     if "*" not in path and "?" not in path and not _covered(inputs, path))
+
+
+def landing_writes(actions: list[tuple[list[str], list[str]]], path: str) -> bool:
+    """Whether one of `actions` (`landing_actions`) writes `path`, under a pattern of its outputs or
+    by name, and reads it under none of its inputs: a conflict there the landing queue settles by
+    running the action on the candidate (bx RFC 0024, 4.5a)."""
+    return any(_covered(outputs, path) and not _covered(inputs, path) for inputs, outputs in actions)
 
 
 def derived_paths(root: pathlib.Path = ROOT) -> set[str]:
@@ -1553,6 +1565,13 @@ def selftest() -> int:
         # Red if a file whose lost lines no landing brings back is read as one the landing derives.
         expect(f"{what} derives no file of a landing", landing_derived(bx_text) == frozenset(),
                landing_derived(bx_text))
+    generated = landing_actions(landed(inputs='["sources/**", "gen/kept.toml"]', outputs='["gen/**"]'))
+    # Red if a conflict in a file the landing writes is the author's, or one in a file it reads is not.
+    expect("a file under an output pattern is the landing's, and not one the action reads",
+           [landing_writes(generated, p) for p in ("gen/a/b.rs", "gen/kept.toml", "sources/a.scxml", "other.rs")]
+           == [True, False, False, False])
+    expect("a file an action held by a `when` writes is not the landing's",
+           not landing_writes(landing_actions(landed(rest='when = ["docs/pending/*.toml"]\n')), view))
     try:
         landing_derived(landed(derive='"view"'))
         refused_shape = False

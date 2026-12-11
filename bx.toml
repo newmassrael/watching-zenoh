@@ -753,45 +753,51 @@ memory = { floor_mb = 4096, want_mb = 4096 }
 run = "python3 scripts/lib/dll_lanes.py --check"
 memory = { floor_mb = 4096, want_mb = 4096 }
 
-# Regenerating the committed `out/**` from the SCXML sources (`scripts/regen-codegen.sh`): it builds
-# the pinned `sce-codegen` and then the xtask, which compiles `wz-session-core`, so it is a heavy
-# build that used to be refused a build machine because it writes the tree. Declared as an action,
-# it runs on a copy on the build machine and only the files it changed come back, judged here
-# against `outputs` before any is written: `bx --action regen-codegen --host <alias>`.
+# THE GENERATED RUST under `out/**`, derived from the SCXML sources (`scripts/regen-codegen.sh`: the
+# pinned `sce-codegen` and the xtask). The landing queue derives it on every candidate that changes
+# what it reads, so a commit carries the sources alone and two branches never meet in a generated
+# file; one that does carry `out/**` and meets another's is settled by deriving it again. A branch
+# that wants the new code before that, to build against it, runs `bx --action regen-codegen`.
 #
-# The inputs name the top-level entries the run reads and not `**`: an action whose inputs meet
-# another's outputs runs after it (bx RFC 0029, 4.8), and `**` met `file-round`'s (the store and
-# the pending descriptors), so a regen filed the pending rounds first. A bx
-# pattern has no exclusion, so the tree is named by its entries instead of `**` less `docs/`: the
-# sources, the generator and the crates it compiles with their `third-party` patches and the
-# `.cargo` config, the pinned SCE and the other submodules, the deploy descriptions the codec leg
-# reads, the scripts the run sources and the crates include, and the toolchain pin. A new top-level
-# entry the run reads joins the list; `bx --action regen-codegen --learn` names a read it misses.
-# It is run without `--isolate`, so the whole tracked copy is visible and the declaration is judged
-# only by what the run writes.
-#
-# The action runs both stages of the script. Stage 2 (the switchboards) compiles `wz-session-core`,
-# so in the middle of a pin move, before the callers follow the new codec tree, the action fails and
-# applies nothing. Run stage 1 alone there, in the tree: `bash scripts/regen-codegen.sh --stage1`.
-# It is one action and not two because a second one would read what the first writes, an order
-# between actions bx cannot declare.
+# `cache = true`: the run is kept under its inputs, so a candidate whose inputs a branch already ran
+# it on takes that result, and `scripts/lib/land_preflight.py` asks whether one is kept to say,
+# before a landing, that the generator takes the item's documents. bx runs it in a copy that holds
+# the inputs alone and refuses a read they miss (`bx --action regen-codegen --learn` names it), so
+# the list is what the run reads and no more: the SCXML sources and the pinned SCE, the xtask and the
+# crates it compiles (with the one file of the session core the switchboard generator compiles),
+# the node deployment's capacities, the switchboards' documents, the toolchain pin and the scripts
+# the run sources. Nothing it compiles `include!`s `out/**`, so the outputs are no input.
 [actions.regen-codegen]
 run = "bash scripts/regen-codegen.sh"
 inputs = [
     ".cargo/**",
     ".gitmodules",
-    "README.md",
-    "crates/**",
-    "deploy/**",
-    "out/**",
+    "crates/Cargo.toml",
+    "crates/wz-ap-demo-app/sources/**",
+    "crates/wz-ap-demo-app/wz-switchboard.yaml",
+    "crates/wz-codegen-build/**",
+    "crates/wz-session-core/src/keyexpr_canon/pass.rs",
+    "crates/wz-switchboard-codegen/**",
+    "crates/wz-switchboard-example/sources/**",
+    "crates/wz-switchboard-example/wz-switchboard.yaml",
+    "crates/wz-switchboard-schema/**",
+    "deploy/codec_node.yaml",
+    "deploy/mcu-noheap-probe/sources/**",
+    "deploy/mcu-noheap-probe/wz-switchboard.yaml",
     "rust-toolchain.toml",
-    "scripts/**",
+    "scripts/build-sce.sh",
+    "scripts/lib/artifact-root-bin/**",
+    "scripts/lib/artifact-root.sh",
+    "scripts/lib/build-evidence.sh",
+    "scripts/lib/sce-codegen-oracle.sh",
+    "scripts/lib/vendored-oracle.sh",
+    "scripts/regen-codegen.sh",
     "sources/**",
-    "third-party/**",
-    "vendor/**",
+    "vendor/sce/**",
     "xtask/**",
 ]
 outputs = ["out/**"]
+cache = true
 
 # The transport chart's TLA+ modules (docs/formal/transport) written by the sce-codegen of the SCE
 # revision wz pins: `bx --action formal-transport-models`, in the commit that moves the pin, since
@@ -1015,8 +1021,9 @@ local = "never"
 # and the store are the places that know them; nothing here reads a number from a commit subject.
 # The two write disjoint files. `file-round` writes the gate headers under scripts/lib, which
 # `abi-file` reads, so `abi-file` runs after it (bx RFC 0029, 4.8); `file-round` reads nothing
-# `abi-file` writes, so the order has one direction. `regen-codegen` is not derived:
-# `scripts/land.sh` never regenerated either, and each candidate would pay a whole regeneration.
+# `abi-file` writes, so the order has one direction. `regen-codegen` derives `out/**` from the SCXML
+# sources, whole; it reads nothing another derive writes, and only a candidate that changes what it
+# reads pays for it (bx RFC 0024, 4.5d).
 # `size-view` writes the size register's view whole; it reads nothing another derive writes and
 # nothing reads what it writes, so it has no order with them.
 #
@@ -1057,7 +1064,7 @@ shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/s
 [land]
 remote         = "origin"
 ref            = "main"
-derive         = ["abi-file", "file-round", "test-sets", "size-view"]
+derive         = ["abi-file", "file-round", "test-sets", "size-view", "regen-codegen"]
 derived        = "commit"
 derive_message = "docs: File the landed item's round, ABI numbers and test records"
 strategy       = "merge"

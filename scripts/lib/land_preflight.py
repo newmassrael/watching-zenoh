@@ -19,7 +19,9 @@ before submission: nothing of them has to wait for the integrator.
   1. main: git's merge of main's tip (the first parent) and the item, made as the integrator
      makes it -- the merge drivers `[land.merge.<name>]` of bx.toml named for their paths, the
      configuration every re-merge runs under (`merge_keeps_parents_gate.as_git_merge`); a path git
-     leaves in conflict is named with the commits of main on it the item lacks;
+     leaves in conflict is named with the commits of main on it the item lacks. A file a derive of
+     `[land]` writes from others (`derived_merge.landing_writes`: the generated Rust under out/**) is
+     no conflict: the integrator takes main's copy and derives it again;
   2. the queue: the open items ahead that change a path the item changes, in the queue's order, are
      merged one by one onto the tip the ones before them made (an item that conflicts there would be
      returned, and is left out and named), and the item is merged onto the tip the last one made. An
@@ -47,7 +49,13 @@ before submission: nothing of them has to wait for the integrator.
      installed release's) says of the bx.toml main would hold after the item. The integrator reads
      that file before it looks at any item, and refuses a key its release does not know, so a file
      it cannot read returns every item after the one that landed it, the one that repairs it
-     among them. The shell's `bx` passes such a key over with a warning.
+     among them. The shell's `bx` passes such a key over with a warning;
+  7. where the item changes what the generator of out/** reads (`[actions.regen-codegen]`): that the
+     generator takes it. The integrator runs it on the candidate, so a document it refuses returns
+     the item, minutes after it was submitted. The evidence is a kept result of the action for the
+     item's inputs (`bx-fleet action lookup --dry-run`, which runs nothing), or the generated files
+     in the item itself, none of them stale (`out_source_hash_gate.py`). With neither the item is
+     refused, with the one command that gives the first. A lookup that cannot be made refuses nothing.
 
 Nothing here waits without an end or compiles. The gates of 5 run side by side, beside the rest, and
 are ended `GATE_SECS` after they started; the merges of 1 and 2 are ended `MERGE_SECS` after the first
@@ -58,8 +66,8 @@ The seconds of each part are printed.
 Every object these merges write goes to a directory of this process (`git_tree.scratch_objects`)
 and is gone when the judgment is made. No lane, build or test runs (owner decision 2026-12-05, no
 lane before a landing), and the integrator's derive
-actions (the round it files, ABI numbers, test records), which write after the merge, are not
-made here, so a conflict in what they write is not seen.
+actions (the round it files, ABI numbers, test records, the generated Rust), which write after the
+merge, are not made here, so a conflict in what they write is not seen.
 
 ## The seam
 
@@ -106,6 +114,7 @@ from git_tree import (  # noqa: E402
     git,
     scratch_objects,
 )
+from derived_merge import bx_section, landing_actions, landing_writes  # noqa: E402
 from merge_keeps_parents_gate import (  # noqa: E402
     BX_TOML,
     LandMerges,
@@ -116,6 +125,7 @@ from merge_keeps_parents_gate import (  # noqa: E402
     end_group,
     remerge,
 )
+from wz_config import read_decl_toml  # noqa: E402
 
 EXIT_OK, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -138,6 +148,11 @@ MERGE_SECS = 15.0
 #: What runs a gate of tools/wz-verify, and the action of bx.toml that makes its binary in the fleet.
 WZ_VERIFY = "scripts/wz-verify.sh"
 WZ_VERIFY_ACTION = "[actions.wz-verify]"
+#: The action of bx.toml that writes out/** whole, and the gate that says which file there is stale.
+REGEN = "regen-codegen"
+OUT_STALE = "scripts/lib/out_source_hash_gate.py"
+#: What `bx-fleet action lookup` ends with where it looked and nothing is kept.
+NOTHING_KEPT = 10
 #: Where the round descriptors an item carries are (`scripts/lib/round_descriptor.py`).
 ROUNDS_PENDING = "docs/rounds/pending/"
 #: The identity and dates of the trial commits that stack the queue's items: no host's identity,
@@ -278,6 +293,8 @@ class Report:
     declares: str | None = None
     #: why the integrator cannot read it, where it cannot
     unread: str = ""
+    #: the paths the generator of out/** reads that the item changes, where nothing shows it takes them
+    ungenerated: list[str] = field(default_factory=list)
 
     def bare(self) -> bool:
         """Whether the item has nothing of its own beside round descriptors."""
@@ -285,7 +302,7 @@ class Report:
 
     def refused(self) -> bool:
         return bool(self.main or self.queue or self.rounds or self.bare() or self.beside or self.gates
-                    or self.unread)
+                    or self.unread or self.ungenerated)
 
     def lines(self) -> list[str]:
         out = [f"land preflight: {self.head[:12]} onto {self.name} {self.base[:12]}"]
@@ -343,6 +360,11 @@ class Report:
             out.append("  to land it: repair the file in a commit. The integrator reads it before any item, so "
                        "landed as it is it returns every item after this one; a key a later release of bx "
                        "reads lands once the integrator runs that release")
+        if self.ungenerated:
+            out.append(f"  NOT GENERATED: it changes {_some(self.ungenerated)}, which {REGEN} reads, and no kept "
+                       "result says the generator takes it")
+            out.append(f"  to land it: bx --action {REGEN}, once; where it passes, git restore -- out (the "
+                       "integrator writes it) or commit it, and land again")
         out += [f"  {note}" for note in self.notes]
         if not self.refused() and not self.nothing and not self.unmerged:
             out.append(f"  ok: merges onto {self.name} without conflict; {len(self.stacked)} item(s) ahead in the "
@@ -432,9 +454,11 @@ def preflight(root: Path, base: str, head: str, queue: list[Queued] | None,
     if land is None:
         land = checkout_land_merges(root)
     ends = stages.clock() + within
+    derives = _derives(root, base)
 
     def merge(p1: str, p2: str) -> tuple[str, set[str]]:
-        return _merge(root, land, p1, p2, max(0.0, ends - stages.clock()))
+        tree, conflicted = _merge(root, land, p1, p2, max(0.0, ends - stages.clock()))
+        return tree, {p for p in conflicted if not landing_writes(derives, p)}
 
     with scratch_objects(root):
         try:
@@ -468,6 +492,17 @@ def preflight(root: Path, base: str, head: str, queue: list[Queued] | None,
             report.notes.append(f"not every item ahead was merged in {within:.0f} s, so a conflict with one was not "
                                 "looked for: the integrator merges them")
     return report
+
+
+def _derives(root: Path, base: str) -> list[tuple[list[str], list[str]]]:
+    """What every landing on `base` writes and from what, as its bx.toml says; nothing where it says
+    nothing that reads so."""
+    if not _text(root, "ls-tree", "--name-only", base, "--", BX_TOML).strip():
+        return []
+    try:
+        return landing_actions(_text(root, "cat-file", "blob", f"{base}:{BX_TOML}"))
+    except ValueError:
+        return []
 
 
 def _stack(root: Path, report: Report, queue: list[Queued], left: list[str], ledger_only: bool,
@@ -740,6 +775,55 @@ def declaration_refusal(text: str, reader: str | None) -> tuple[str, str]:
     return "\n".join(said[start:][:GATE_LINES_SHOWN]) or "bx-fleet decl validate refused it and said nothing", ""
 
 
+def ungenerated(root: Path, base: str, head: str, fleet: str | None,
+                within: float = GATE_SECS) -> tuple[list[str], str]:
+    """The paths `head` changes since it left `base` that the generator of out/** reads, where nothing
+    shows that the generator takes them, and a note where that was not asked, or `fleet` (bx-fleet)
+    did not answer it in `within` seconds; each empty where there is none."""
+    if not _text(root, "ls-tree", "--name-only", head, "--", BX_TOML).strip():
+        return [], ""
+    text = _text(root, "cat-file", "blob", f"{head}:{BX_TOML}")
+    try:
+        land = read_decl_toml(bx_section(text, "land")).get("land", {})
+        action = read_decl_toml(bx_section(text, f"actions.{REGEN}")).get("actions", {}).get(REGEN, {})
+    except ValueError:
+        return [], ""
+    if REGEN not in land.get("derive", []) or action.get("cache") is not True:
+        return [], ""
+    # Here and not above: it imports what every derive files with, which no other item needs.
+    from derive_outputs_gate import may_overlap
+
+    changed = sorted(_touched(root, base, head))
+    read = [p for p in changed if any(may_overlap(i, p) for i in action.get("inputs", []))]
+    if not read:
+        return [], ""
+    if any(may_overlap(o, p) for o in action.get("outputs", []) for p in changed) and subprocess.run(
+            [sys.executable, "-I", "-B", OUT_STALE, "--check", head], cwd=root, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False).returncode == 0:
+        return [], ""
+    unasked = f"whether {REGEN} takes what the item changes was not asked, and the integrator finds out: "
+    if fleet is None:
+        return [], unasked + "no bx-fleet on PATH or at ~/.local/bin"
+    if _text(root, "rev-parse", "HEAD").strip() != _text(root, "rev-parse", f"{head}^{{commit}}").strip():
+        return [], unasked + f"the checkout is not {head[:12]}'s"
+    try:
+        # No recheck: a hit drawn to be run again says nothing of the item.
+        done = subprocess.run([fleet, "action", "lookup", REGEN, "--dry-run"], cwd=root,
+                              env={**clean_env(), "BX_ACTION_RECHECK": "0"}, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+                              timeout=within, check=False)
+    except subprocess.TimeoutExpired:
+        return [], unasked + f"bx-fleet action lookup did not end in {within:.0f} s"
+    except OSError as err:
+        return [], unasked + str(err)
+    if done.returncode == 0:
+        return [], ""
+    if done.returncode == NOTHING_KEPT:
+        return read, ""
+    said = [line for line in done.stdout.splitlines() if line.strip()]
+    return [], unasked + f"bx-fleet action lookup ended {done.returncode}: {said[-1] if said else 'no word'}"
+
+
 def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: bool = False,
               head: str = "HEAD", base: str = BASE, gates: tuple[TipGate, ...] = TIP_GATES,
               reader: str | None = None, clock: Callable[[], float] = still) -> int:
@@ -768,6 +852,10 @@ def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: 
             with stages.of("declaration"):
                 report.unread, unjudged = declaration_refusal(report.declares, reader)
             notes += [unjudged] if unjudged else []
+        if not (report.refused() or report.nothing or ledger_only):
+            with stages.of("generated code"):
+                report.ungenerated, unasked = ungenerated(root, base, head, reader)
+            notes += [unasked] if unasked else []
         if not (report.refused() or report.nothing):
             report.gates, unrun = started.told(stages)
             notes += unrun
@@ -1214,6 +1302,64 @@ def selftest() -> int:
             rc, said_so = read_as(commit, held, program)
             expect(f"a reader {what} is said, and refuses nothing",
                    rc == EXIT_USAGE and "was not read as the integrator reads it" in said_so, (rc, said_so))
+
+        # What the generator of out/** reads, changed by an item.
+        regen = (f'[actions.{REGEN}]\nrun = "x"\ninputs = ["src/**"]\noutputs = ["out/**"]\ncache = true\n\n'
+                 f'[land]\nderive = ["{REGEN}"]\n')
+        at(start)
+        judged_by = "import sys\nsys.exit(0 if 'fresh' in open('out/a.rs').read() else 1)\n"
+        gen = fx.commit({BX_TOML: regen, "src/a": "0\n", "out/a.rs": "0\n", OUT_STALE: judged_by})
+        sources = fx.commit({"src/a": "1\n"})
+        at(gen)
+        fresh = fx.commit({"src/a": "1\n", "out/a.rs": "fresh\n"})
+        at(gen)
+        stale = fx.commit({"src/a": "1\n", "out/a.rs": "old\n"})
+        at(gen)
+        other = fx.commit({"b.txt": edit(body, 9, "other")})
+        at(gen)
+        keyless = fx.commit({BX_TOML: regen.replace("cache = true\n", ""), "src/a": "1\n"})
+        fleet = root / ".git" / "fx-fleet"
+        fleet.write_text(f'#!/bin/sh\n[ "$*" = "action lookup {REGEN} --dry-run" ] && [ "$BX_ACTION_RECHECK" = 0 ] '
+                         '|| exit 9\necho said\nexit "$(cat "$0.end")"\n', encoding="utf-8")
+        fleet.chmod(0o755)
+
+        def asked(commit: str, end: int, program: str | None = str(fleet)) -> tuple[list[str], str]:
+            at(commit)
+            Path(f"{fleet}.end").write_text(f"{end}\n", encoding="utf-8")
+            return ungenerated(root, gen, commit, program)
+
+        # Red when an item whose documents no run of the generator took is submitted.
+        expect("an item that changes what the generator reads, with no kept result, is not generated",
+               asked(sources, NOTHING_KEPT) == (["src/a"], "") and asked(stale, NOTHING_KEPT) == (["src/a"], ""),
+               (asked(sources, NOTHING_KEPT), asked(stale, NOTHING_KEPT)))
+        expect("a kept result, or the generated files in the item, is the evidence",
+               asked(sources, 0) == ([], "") and asked(fresh, NOTHING_KEPT) == ([], ""),
+               (asked(sources, 0), asked(fresh, NOTHING_KEPT)))
+        # Red when a lookup that could not be made holds an item back.
+        for what, got in (("that fails", asked(sources, 1)), ("the machine lacks", asked(sources, 0, None)),
+                          ("that does not start", asked(sources, 0, str(root / "nowhere")))):
+            expect(f"a lookup {what} is said, and refuses nothing",
+                   got[0] == [] and "was not asked" in got[1], got)
+        expect("an item that changes nothing the generator reads is not asked about, nor one no key is kept of",
+               asked(other, 1) == ([], "") and asked(keyless, 1) == ([], ""), (asked(other, 1), asked(keyless, 1)))
+        at(other)
+        elsewhere = ungenerated(root, gen, sources, str(fleet))
+        expect("nor a commit the folder is not on", elsewhere[0] == [] and "the checkout is not" in elsewhere[1], elsewhere)
+        at(sources)
+        Path(f"{fleet}.end").write_text(f"{NOTHING_KEPT}\n", encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as why:
+            rc = run_check(root, None, False, False, sources, gen, (), str(fleet))
+        expect("the check refuses it, and gives the command", rc == EXIT_FAIL and "NOT GENERATED: it changes src/a" in
+               why.getvalue() and f"bx --action {REGEN}" in why.getvalue(), (rc, why.getvalue()))
+        at(gen)
+        mains = fx.commit({"src/b": "main\n", "out/a.rs": "main\n"})
+        # Red when two branches that each carry a generated file conflict in it.
+        r = preflight(root, mains, stale, [], {})
+        expect("a conflict in what the landing writes again is none", not r.refused() and r.main == [], r.lines())
+        at(gen)
+        unwritten = fx.commit({BX_TOML: regen.replace(f'["{REGEN}"]', "[]"), "out/a.rs": "main\n"})
+        r = preflight(root, unwritten, stale, [], {})
+        expect("CONTROL: it is one where no landing writes it", [c.path for c in r.main] == ["out/a.rs"], r.lines())
 
         hook = (REPO_ROOT / ".githooks/pre-push").read_text(encoding="utf-8")
         for tip in TIP_GATES:

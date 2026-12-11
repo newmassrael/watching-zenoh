@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R<landing> (no register item) -- a generated file under out/** whose sources moved is refused
-before the commit that moves them lands, without running SCE.
+"""R<landing> (no register item) -- a generated file under out/** whose sources moved is named
+without running SCE.
 
 ## The defect
 
@@ -38,6 +38,14 @@ recorded origin, several seeds, a symbolic link) is refused as unjudged rather t
 the gate the form from SCE's own reader when a document first uses it. A closure that reaches the
 standard library when the pinned SCE checkout's objects are absent is reported and not judged.
 
+## Where a stale file is refused
+
+On main, where Layer C0 checks HEAD. A commit of a branch may leave one behind (`--owed`, the
+pre-commit hook): the landing queue derives out/** on the candidate (`[actions.regen-codegen]` of
+bx.toml), so a branch commits the sources alone, and two branches that each edit a document one
+file is made of do not meet in that file's source-hash line. The file is named then, with the
+command that writes it, and refuses nothing. One that cannot be judged is refused in either.
+
 ## What this does not claim
 
 - That the generated text is what SCE would write: only that its header still describes its
@@ -46,14 +54,16 @@ standard library when the pinned SCE checkout's objects are absent is reported a
   path, an input root): a file generated with one is reported stale.
 
     python3 scripts/lib/out_source_hash_gate.py --check          HEAD
-    python3 scripts/lib/out_source_hash_gate.py --check :        the index (the pre-commit hook)
+    python3 scripts/lib/out_source_hash_gate.py --check : --owed the index (the pre-commit hook)
     python3 scripts/lib/out_source_hash_gate.py --check <rev>    a commit
     python3 scripts/lib/out_source_hash_gate.py --selftest
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import os
 import posixpath
 import subprocess
@@ -520,7 +530,9 @@ def judge(tree) -> tuple[list[str], list[str], list[str], int]:
     return stale, unjudged, stale_files, checked
 
 
-def run_check(tree) -> int:
+def run_check(tree, owed: bool = False) -> int:
+    """Whether every generated file of 'tree' describes its sources, as an exit status; one that
+    does not is said and passes where the landing writes it ('owed')."""
     try:
         stale, unjudged, stale_files, checked = judge(tree)
     finally:
@@ -531,7 +543,13 @@ def run_check(tree) -> int:
         return 1
     for line in stale + unjudged:
         print(f"{PROG}: {line}", file=sys.stderr)
-    if stale_files:
+    if stale_files and owed and not unjudged:
+        print(f"{PROG}: {len(stale_files)} of {checked} generated files are written again by the landing: "
+              f"{', '.join(stale_files)}", file=sys.stderr)
+        print("  bx --action regen-codegen writes them here now, and says whether the generator takes the documents",
+              file=sys.stderr)
+        return 0
+    if stale_files and not owed:
         print(f"{PROG}: FAIL: regen needed for {len(stale_files)} of {checked} generated files: "
               f"{', '.join(stale_files)}", file=sys.stderr)
         print("  run scripts/regen-codegen.sh (bx --action regen-codegen) and stage out/**",
@@ -567,6 +585,10 @@ def selftest() -> int:
         if not condition:
             failures.append(f"{name}: {detail}")
 
+    def status(files: dict[str, bytes], owed: bool = False) -> int:
+        with contextlib.redirect_stderr(io.StringIO()):
+            return run_check(MemTree(files), owed)
+
     # The fold against digests taken outside this module (sha256sum over the bytes written out).
     expect("the empty fold is the sha256 of nothing",
            fold({}) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", fold({}))
@@ -594,6 +616,10 @@ def selftest() -> int:
            files == ["out/c/m_sm.rs"] and not unjudged, (stale, unjudged))
     expect("the finding names the closure it read",
            bool(stale) and "sources/features/m.scxml" in stale[0], stale)
+
+    # Red if the branch that edits a document alone is refused, or main's stale file is not.
+    expect("a stale file is refused, and passes where the landing writes it",
+           (status(moved), status(moved, owed=True)) == (1, 0))
 
     plain = {"sources/session/m.scxml": _CHART, "out/c/m_sm.rs": _header(fresh, "m.scxml", "sources/session/m.scxml")}
     stale, _, files, _ = judge(MemTree(plain))
@@ -660,6 +686,9 @@ def selftest() -> int:
                                                "out/c/i_sm.rs": _header("0" * 64, "i.scxml", "s/i.scxml")}))
     expect("a form the gate does not model is unjudged, not passed", not files and len(unjudged) == 1,
            (stale, unjudged))
+    modelless = {"s/i.scxml": included, "out/c/i_sm.rs": _header("0" * 64, "i.scxml", "s/i.scxml")}
+    expect("and is refused where the landing writes the stale files too",
+           (status(modelless, owed=True), status({**moved, **modelless}, owed=True)) == (1, 1))
 
     stale, unjudged, files, checked = judge(MemTree({"out/c/plain.rs": b"pub fn x() {}\n"}))
     expect("a file without the banner is not in the population", checked == 0, checked)
@@ -679,15 +708,16 @@ _ONE_ENTRY = "8a29329a9b014c7b27f4fa7d8cbe454c60ac04638fcf434cb21377e48d499d2d"
 def main(argv: list[str]) -> int:
     if argv == ["--selftest"]:
         return selftest()
-    if argv and argv[0] == "--check" and len(argv) <= 2:
-        spec = argv[1] if len(argv) == 2 else "HEAD"
+    owed = len(argv) == 3 and argv[2] == "--owed"
+    if argv and argv[0] == "--check" and (owed or len(argv) <= 2):
+        spec = argv[1] if len(argv) > 1 else "HEAD"
         try:
             tree = GitTree(ROOT, spec)
         except Unreadable as e:
             print(f"{PROG}: cannot read {spec}: {e}", file=sys.stderr)
             return 2
-        return run_check(tree)
-    print(f"usage: {PROG}.py --check [:|<rev>] | --selftest", file=sys.stderr)
+        return run_check(tree, owed)
+    print(f"usage: {PROG}.py --check [:|<rev>] | --check :|<rev> --owed | --selftest", file=sys.stderr)
     return 2
 
 
