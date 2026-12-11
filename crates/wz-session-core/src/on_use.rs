@@ -457,10 +457,10 @@ const PAGE_SHIFT: u32 = {
 #[inline(always)]
 pub(crate) const fn page_shift(size: usize) -> u32 {
     // The power of two under `PAGE_BYTES / size` is the page's exponent less the bits of `size`
-    // rounded up to a power of two: no division, as a body handed a row's bytes at run time reads
+    // rounded up to a power of two, the log of `2 * size - 1`: no division and no test of zero
+    // (the `| 1`, which changes no odd number), as a body handed a row's bytes at run time reads
     // it at every row it finds.
-    // `leading_zeros` is at most `usize::BITS`.
-    let bits = usize::BITS.wrapping_sub(size.saturating_sub(1).leading_zeros());
+    let bits = (size.wrapping_mul(2).wrapping_sub(1) | 1).ilog2();
     PAGE_SHIFT.saturating_sub(bits)
 }
 
