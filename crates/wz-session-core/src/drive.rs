@@ -943,7 +943,7 @@ fn awaited_in(
 ///   (`refuse_by_sn`).
 ///
 /// A link that ends is the engine's `LinkLost`, handed back in `to_engine` for the caller to give
-/// the engine once the frame that judged the message is gone (see [`dispatch_control_in_place`]).
+/// the engine once the frame that judged the message is gone (see [`control_unit`]).
 #[cfg(feature = "codec-frame")]
 fn refuse_frame<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
@@ -1613,13 +1613,14 @@ fn dispatch_unit<
         ),
         Unit::Control => (
             DatagramPath::Control,
-            control_unit(unit, actions, engine, on_event),
+            control_unit(unit, ControlRead::Message, actions, engine, on_event),
             false,
         ),
-        Unit::Refused(refused, error) => {
-            refused_unit(error, actions, engine, on_event);
-            (DatagramPath::Refused(refused), unit.len(), false)
-        }
+        Unit::Refused(refused, error) => (
+            DatagramPath::Refused(refused),
+            control_unit(unit, ControlRead::Refused(error), actions, engine, on_event),
+            false,
+        ),
     }
 }
 
@@ -2127,93 +2128,74 @@ where
     (peer, peer_len)
 }
 
-/// The control arm of [`dispatch_unit`]: the transport message at the front of `unit` that carries
-/// no data (a handshake message, a KeepAlive, a Close, and any message this build reads no data
-/// from), read where the link holds it and judged as the session's machine judges it, `on_event`
-/// told the outcome; answered with how many bytes of the unit the message was. Nothing is copied
-/// onto the heap and nothing is parked: the reader of the datagram goes on from where the message
-/// ended, as upstream's batch walk does.
+/// How [`control_unit`] reads a unit no record walk reads: the transport message at its front,
+/// or a `Frame` or a `Fragment` [`read_unit`] refused whole ([`Refused`]), with the error its
+/// head's decode gave, or none for a head that decoded and whose own extension chain a
+/// participant must refuse.
 #[cfg(feature = "codec-frame")]
-// Out of line: it is the path of a handshake, a KeepAlive and a Close, which is not the path of the
-// traffic. Inlined into the dispatch of a unit, the outcome it tells and the decode of a handshake
-// body and its extension chain (a few KB of arrays) are part of the frame of every Frame the
-// session receives.
+#[derive(Clone, Copy)]
+enum ControlRead {
+    Message,
+    Refused(Option<crate::parse_error::InboundParseError>),
+}
+
+/// The one body of the units [`dispatch_unit`] hands no record walk, the control units and the
+/// refused one, answered with how many bytes of `unit` they were. A control unit is the
+/// transport message at its front that carries no data (a handshake message, a KeepAlive, a
+/// Close, and any message this build reads no data from), read where the link holds it and
+/// judged as the session's machine judges it ([`read_control_in_place`]); the reader of the
+/// datagram goes on from where the message ended, as upstream's batch walk does. A refused unit
+/// is not decoded a second time: the session takes `framing.error`, and `on_event` is told the
+/// error the head's decode gave, or, for a refused extension chain, the step: one transport message
+/// read, as a control message counts one. Either way the engine takes the event the read decided,
+/// then `on_event` is told the outcome. Nothing is copied onto the heap and nothing is parked.
+///
+/// A `Fragment` of a build that reassembles none reads as a message the reader does not take, a
+/// framing error, so the receive links no owned decode of any transport message.
+///
+/// Two frames, each only as deep as its own work: the read and the judgement
+/// ([`read_control_in_place`], whose working copies of the views, facts and chain are gone before
+/// the engine moves), and the engine taking the event here, whose answer to a handshake (the next
+/// message written and sent) is the deepest path the receive reaches.
+#[cfg(feature = "codec-frame")]
+// Out of line: it is the path of a handshake, a KeepAlive, a Close and a refusal, which is not the
+// path of the traffic. Inlined into the dispatch of a unit, the outcome it tells and the decode of
+// a handshake body and its extension chain (a few KB of arrays) are part of the frame of every
+// Frame the session receives.
 #[inline(never)]
 fn control_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?Sized>(
     unit: &[u8],
+    read: ControlRead,
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
     on_event: &mut F,
 ) -> usize {
-    let (outcome, used) = dispatch_control_in_place(unit, actions, engine);
+    use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+    let (outcome, decided, used) = match read {
+        ControlRead::Message => read_control_in_place(unit, actions, engine),
+        ControlRead::Refused(Some(error)) => (
+            DriverLoopOutcome::ParseError(error),
+            Some(E::FramingError),
+            unit.len(),
+        ),
+        ControlRead::Refused(None) => {
+            #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
+            note_rx_transport_message(actions);
+            (
+                DriverLoopOutcome::AdvancedFsm,
+                Some(E::FramingError),
+                unit.len(),
+            )
+        }
+    };
+    if let Some(event) = decided {
+        step_session(engine, event);
+    }
     on_event.event(crate::driver_loop::IterationEvent::Poll(&outcome));
     used
 }
 
-/// The refused arm of [`dispatch_unit`]: a `Frame` or a `Fragment` refused whole
-/// ([`Refused`]), answered without decoding the unit a second time. The session takes
-/// `framing.error`, and `on_event` is told the error the head's decode gave (`error`), or, for a
-/// head that decoded and whose own extension chain a participant must refuse, the step: one
-/// transport message read, as the control arm counts one.
-#[cfg(feature = "codec-frame")]
-#[cold]
-#[inline(never)]
-fn refused_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?Sized>(
-    error: Option<crate::parse_error::InboundParseError>,
-    actions: &SessionLinkActions<R, T>,
-    engine: &mut SessionEngine<R, T>,
-    on_event: &mut F,
-) {
-    let outcome = match error {
-        Some(error) => DriverLoopOutcome::ParseError(error),
-        None => {
-            #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
-            note_rx_transport_message(actions);
-            DriverLoopOutcome::AdvancedFsm
-        }
-    };
-    #[cfg(not(any(feature = "transport-stats", feature = "resource-snapshot")))]
-    let _ = actions;
-    step_session(
-        engine,
-        crate::session_fsm_unicast::SessionFsmUnicastEvent::FramingError,
-    );
-    on_event.event(crate::driver_loop::IterationEvent::Poll(&outcome));
-}
-
-/// [`control_unit`]'s read of a unit, with an allocator or without one: the transport message at
-/// its front read where the link holds it (`inbound::read_control`, which judges a handshake
-/// body by the document's view of the unit and copies none of it out), judged by
-/// [`decide_admitted`] when it is an event of the session's machine, and the engine given what the
-/// judgement decided once the reading's frame is gone. Answered with where the message ended: all
-/// of the unit when its extent is unknown or it does not decode, as a batch whose next message
-/// cannot be found is read no further.
-///
-/// A `Frame` or a `Fragment` the in-place reader refused is answered by the refused arm
-/// ([`refused_unit`]), and a `Fragment` of a build that reassembles none reads as a message the
-/// reader does not take, a framing error. So the receive links no owned decode of any transport
-/// message.
-///
-/// Three frames, each only as deep as its own work: the read (`inbound::read_control`, whose
-/// working copies of the views are gone before the judgement), the judgement
-/// ([`read_control_in_place`], whose facts and chain are gone before the engine moves), and the
-/// engine taking the event here, whose answer to a handshake (the next message written and sent)
-/// is the deepest path the receive reaches.
-#[cfg(feature = "codec-frame")]
-#[inline(never)]
-fn dispatch_control_in_place<R: SessionRuntime, T: TimeSource>(
-    unit: &[u8],
-    actions: &SessionLinkActions<R, T>,
-    engine: &mut SessionEngine<R, T>,
-) -> (DriverLoopOutcome, usize) {
-    let (outcome, decided, used) = read_control_in_place(unit, actions, engine);
-    if let Some(event) = decided {
-        step_session(engine, event);
-    }
-    (outcome, used)
-}
-
-/// The reading half of [`dispatch_control_in_place`], out of line so the message it read (the
+/// The reading half of [`control_unit`], out of line so the message it read (the
 /// views of the unit it judged by) is gone before the engine takes the event the judgement
 /// decided. The message is read where it lies (`inbound::read_control`): a handshake body is
 /// judged by the document's view of the unit, and nothing of it is copied out but the

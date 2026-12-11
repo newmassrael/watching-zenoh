@@ -2652,7 +2652,7 @@ pub(crate) fn read_control(
 /// message has no body, and inlined into `read_control` its read leaves no name that exists with
 /// the feature and not without it. `CODEC_ELISION_WITNESS[codec-keep-alive]` in
 /// `scripts/measure-codec-footprint.sh` names it, because this read, not [`decode_keep_alive`],
-/// is the one such a build links (`drive::dispatch_control_in_place`).
+/// is the one such a build links (`drive::control_unit`).
 #[cfg(all(
     feature = "codec-frame",
     feature = "session-unicast",

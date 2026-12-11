@@ -1392,9 +1392,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
     }
 
-    /// A Response, under `held`: its reply read under the session's lock and handed to the get it
-    /// answers with the lock let go of (`replies`); one the lent form does not represent is handed
-    /// by its owned projection.
+    /// A Response, under `held`: its reply read under the session's lock, or, where the lent form
+    /// does not represent it, its owned projection, and handed to the get it answers with the lock
+    /// let go of by the one hand-off of either (`replies`).
     #[cfg(feature = "query")]
     // Out of line, as each kind's own arm: its room stays in its own frame, so the dispatch's frame
     // holds no kind's room.
@@ -1406,34 +1406,32 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let mut room = wz_session_core::reply::ReplyRoom::default();
         let mut hand = held.0.hand();
         let lent = hand.lend_reply(face, record, &mut room);
-        match lent {
+        let past;
+        let projected;
+        let reply = match lent {
             // SAFETY: what the reply borrows outlives its delivery below: the frame is lent by
             // the pump the read holds through it, `room` stays in this frame, and the face's peer
             // is neither written nor let go of while it runs (`replies`).
             Ok(Some(reply)) => {
-                let reply = unsafe { super::past_the_lock(reply, record) };
-                self.engine.hand_reply(
-                    held,
-                    face,
-                    #[cfg(wz_group_senders)]
-                    sender,
-                    &reply.record(),
-                );
+                past = unsafe { super::past_the_lock(reply, record) };
+                past.record()
             }
-            Ok(None) => {}
+            Ok(None) => return,
             Err(wz_session_core::driver_loop::OwedToProjection) => {
-                let projected = held.0.hand().project_reply(face, record);
-                if let Some(reply) = projected {
-                    self.engine.hand_reply(
-                        held,
-                        face,
-                        #[cfg(wz_group_senders)]
-                        sender,
-                        &reply.record(),
-                    );
+                projected = held.0.hand().project_reply(face, record);
+                match &projected {
+                    Some(reply) => reply.record(),
+                    None => return,
                 }
             }
-        }
+        };
+        self.engine.hand_reply(
+            held,
+            face,
+            #[cfg(wz_group_senders)]
+            sender,
+            &reply,
+        );
     }
 
     /// A Declare, under `held`: an alive token answering a pending liveliness get is handed to
@@ -10431,9 +10429,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A life standing by is not at rest: it dials again once no other face holds its
             // node, which only a look at it reads.
             #[cfg(any(feature = "listen", feature = "group"))]
-            let record = core.faces.face(face.at());
-            #[cfg(any(feature = "listen", feature = "group"))]
             let place = core.faces.get(face.at());
+            #[cfg(any(feature = "listen", feature = "group"))]
+            let record = place.and_then(|place| place.record.get());
             #[cfg(any(feature = "listen", feature = "group"))]
             self.direct.set_rests(
                 face,
@@ -11095,34 +11093,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut held = Some(self.lock());
         #[cfg(all(feature = "threads", not(wz_one_lock)))]
         let mut held = None;
+        // The face's input and its own time served alone are walked by one hand of one type, so
+        // the receive's bookkeeping is one body for both.
         #[cfg(not(feature = "router"))]
-        let walked = match input {
-            ThroughInput::Walk(input) => read.walk_beside(input, now_ms, |records| {
-                records.as_mut().map(|records| {
-                    DirectSink::link(
-                        self,
-                        records,
-                        #[cfg(feature = "threads")]
-                        held.take(),
-                    )
-                })
-            }),
-            ThroughInput::Serve => read.walk_beside_through(
-                ThroughInput::Serve,
-                now_ms,
-                |records| {
-                    records.as_mut().map(|records| {
-                        DirectSink::link(
-                            self,
-                            records,
-                            #[cfg(feature = "threads")]
-                            held.take(),
-                        )
-                    })
-                },
-                |hand, step| step(hand),
-            ),
-        };
+        let walked = read.walk_beside(input, now_ms, |records| {
+            records.as_mut().map(|records| {
+                DirectSink::link(
+                    self,
+                    records,
+                    #[cfg(feature = "threads")]
+                    held.take(),
+                )
+            })
+        });
         // A link the engine's router holds is read through the router's read of its face, which
         // routes each record and hands the session's hand every other event.
         #[cfg(feature = "router")]

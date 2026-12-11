@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The turn that reads a link works on the link it holds.
+'''
+changes = '''
+- refactor(session-core): Walk a face's own time through the read's hand.
+- refactor(coop): Hand a reply and a query by one body each.
+- refactor(session): Read a control unit and a refused one by one body.
+- refactor(coop): Read a face's place once where its look settles.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''

@@ -636,7 +636,7 @@ declare -A CODEC_ELISION_WITNESS=(
     # checkable by name here rather than only by a delta that cannot resolve it.
     # The witness is the read the measurement binary links: its receive is in
     # place, so a KeepAlive is read by `inbound::read_control`
-    # (`drive::dispatch_control_in_place`) and the owned decode that calls
+    # (`drive::control_unit`) and the owned decode that calls
     # `decode_keep_alive` is not linked at all. `read_keep_alive` is that
     # read's KeepAlive arm behind the same boundary.
     [codec-keep-alive]="wz_session_core::inbound::read_keep_alive"
