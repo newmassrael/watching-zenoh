@@ -26,6 +26,9 @@ authors = ["newmassrael"]
 description = "watching-zenoh codegen SSOT: regenerate the committed out/** Rust from the SCXML sources (R311y22)."
 # The two programs are named below, so the one that needs SCE's library can require it.
 autobins = false
+# What `cargo run` runs when no `--bin` is named: every caller of it (scripts/regen-codegen.sh,
+# the regen-diff lane, a person) means the xtask, and none names a binary.
+default-run = "xtask"
 
 [[bin]]
 name = "xtask"
