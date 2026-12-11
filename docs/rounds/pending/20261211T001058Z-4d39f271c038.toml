@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Read the C library allocator into the size lane's key.
+'''
+changes = '''
+- fix(size-ledger): Hold the allocator tree in the keys that read it.
+'''
+verification = '''
+- size_ledger_gate --selftest 240 of 240; its --check was not judged locally.
+'''
+carry = '''
+- None.
+'''
