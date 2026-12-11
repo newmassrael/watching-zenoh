@@ -19,7 +19,7 @@ mod models {
     use std::sync::Arc;
 
     use wz_host_sync::atomic::{fence, AtomicU32, Ordering};
-    use wz_host_sync::model::check;
+    use wz_host_sync::model::{check, check_with, Search};
     use wz_host_sync::{spawn_fn, Parker, RawLock};
 
     /// Message passing over a flag: one thread writes the data and then the flag, the other reads
@@ -407,6 +407,56 @@ mod models {
             thread.join();
             assert_eq!(shared.1.load(Ordering::Relaxed), 2);
         });
+    }
+
+    /// A `Relaxed` flag read by a thread that starts after its writer, searched within
+    /// `preemptions`: with none of them the reader runs after the writer has ended.
+    fn message_passing_within(preemptions: usize) {
+        let search = Search {
+            preemptions,
+            ..Search::default()
+        };
+        check_with(search, || {
+            let shared = Arc::new((AtomicU32::new(0), AtomicU32::new(0)));
+            let writer = {
+                let shared = Arc::clone(&shared);
+                spawn_fn(move || {
+                    shared.0.store(42, Ordering::Relaxed);
+                    shared.1.store(1, Ordering::Relaxed);
+                })
+                .expect("a thread of the model")
+            };
+            let reader = {
+                let shared = Arc::clone(&shared);
+                spawn_fn(move || {
+                    if shared.1.load(Ordering::Relaxed) == 1 {
+                        assert_eq!(
+                            shared.0.load(Ordering::Relaxed),
+                            42,
+                            "a stale read within the bound"
+                        );
+                    }
+                })
+                .expect("a thread of the model")
+            };
+            writer.join();
+            reader.join();
+        });
+    }
+
+    /// A stale read counts against the bound as a preemption does: a search of one reaches it
+    /// with no switch of threads.
+    #[test]
+    #[should_panic(expected = "a stale read within the bound")]
+    fn a_stale_read_is_reached_by_a_search_of_one_preemption() {
+        message_passing_within(1);
+    }
+
+    /// CONTROL of the one above: a search of no preemption reads the latest store alone. Turned
+    /// red by a stale read that counts for nothing.
+    #[test]
+    fn a_search_of_no_preemption_reads_no_stale_store() {
+        message_passing_within(0);
     }
 
     /// On a thread of no run each access is `core`'s.

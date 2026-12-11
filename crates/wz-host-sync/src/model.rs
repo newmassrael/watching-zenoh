@@ -44,7 +44,10 @@
 //! location happens before the load, when the loading thread already read or wrote a later one
 //! (coherence), or, for a `SeqCst` load, when a later `SeqCst` store precedes it in the one order
 //! of the run. Which store it reads is a choice the search makes as it makes the choice of thread,
-//! the latest first. A read-modify-write reads the latest store. A store that releases carries its
+//! the latest first, and an older one counts against the bound as a preemption does: a context
+//! bound of threads whose views of the memory differ, as of their steps (Abdulla, Arora, Atig and
+//! Krishna, "Verification of programs under the release-acquire semantics", PLDI 2019, bounds the
+//! same switches of view). A read-modify-write reads the latest store. A store that releases carries its
 //! thread's clock, and an acquiring load that reads it joins that clock; a read-modify-write carries
 //! on the release of the store it read (a release sequence). A release fence makes the stores its
 //! thread makes after it release its clock at the fence, and an acquire fence joins the releases of
@@ -112,7 +115,9 @@ const WALL_START_SECS: u64 = 1_767_225_600;
 /// What a search may do: how many preemptions a run may make and how many runs the search may.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Search {
-    /// The most times a run switches away from a thread that could go on.
+    /// The most times a run switches away from a thread that could go on, or lets a load read a
+    /// store older than the latest: a load made before the other threads' stores overtook it, which
+    /// is a preemption of its thread that only its memory sees.
     pub preemptions: usize,
     /// The most runs; a search that needs more fails.
     pub runs: usize,
@@ -252,7 +257,8 @@ enum Status {
 struct Decision {
     options: Vec<usize>,
     chosen: usize,
-    /// The thread that reached the point, when it could go on: a choice of another is a preemption.
+    /// The option that is no preemption, where the others are: the thread that reached the point,
+    /// when it could go on, or the latest store of a location.
     continuing: Option<usize>,
     /// The preemptions the run made before this point.
     preemptions_before: usize,
@@ -822,9 +828,10 @@ impl Run {
         self.decisions.push(Decision {
             options,
             chosen,
-            continuing: None,
+            continuing: Some(STORE_OPTION),
             preemptions_before: self.preemptions,
         });
+        self.preemptions += usize::from(chosen != 0);
         chosen
     }
 
@@ -889,6 +896,40 @@ impl Run {
         (first, last)
     }
 
+    /// The stores a load of the thread at `place` may read ([`Self::readable`]) that it can tell
+    /// apart, the latest first: of neighbours with one value whose releases add the same to what
+    /// the thread has joined, the later alone, as a load of either leaves the thread the same.
+    fn told_apart(&self, place: usize, address: usize, order: Ordering) -> Vec<usize> {
+        let (first, last) = self.readable(place, address, order);
+        if first == last {
+            return std::vec![last];
+        }
+        let base = if acquires(order) {
+            self.clocks.get(place)
+        } else {
+            self.fences.get(place).map(|fences| &fences.pending)
+        };
+        let stores = &self.locations[&address].stores;
+        let mut options: Vec<usize> = Vec::new();
+        let mut before: Option<(u64, Vec<u64>)> = None;
+        for index in (first..=last).rev() {
+            let store = &stores[index];
+            let mut joins = base.cloned().unwrap_or_default();
+            if let Some(release) = &store.release {
+                joined(&mut joins, release);
+            }
+            while joins.last() == Some(&0) {
+                joins.pop();
+            }
+            let read = (store.value, joins);
+            if before.as_ref() != Some(&read) {
+                options.push(index);
+                before = Some(read);
+            }
+        }
+        options
+    }
+
     /// A load of the thread at `place`: the value of the store it reads.
     fn load(&mut self, place: usize, address: usize, latest: u64, order: Ordering) -> u64 {
         assert!(
@@ -897,8 +938,9 @@ impl Run {
         );
         self.tick(place);
         self.location(address, latest);
-        let (first, last) = self.readable(place, address, order);
-        let read = last - self.choose_store(last - first + 1);
+        let options = self.told_apart(place, address, order);
+        let chosen = self.choose_store(options.len());
+        let read = options.get(chosen).copied().unwrap_or(0);
         let location = self.locations.get_mut(&address).expect("made above");
         if location.seen.len() <= place {
             location.seen.resize(place + 1, 0);
