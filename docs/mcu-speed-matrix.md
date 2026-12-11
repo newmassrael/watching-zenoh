@@ -54,6 +54,39 @@ So an instruction count is exact and repeatable, and a time is the guest's own w
 nanosecond plus the real time the host side took: the same router, the same probe and the same emulated
 network for both arms.
 
+**A round trip is held by its instructions.** A round trip's time runs from the ping's put to the pong seen,
+and between the two the guest is idle while the host's network, router and probe answer, so its clock follows
+the host's real time there. On a host shared with other work that time is the host's scheduling: two runs
+of one commit read the single-threaded 8-byte p99 at 494 to 3,030 us for wz and 209 to 1,950 us for
+zenoh-pico, while the instructions per round trip of the same cells moved by under 1% for zenoh-pico.
+So the image reads, for each counted round trip, the busy cycles of every thread but the idle thread
+between the same two points, and the gate holds their median (`rtt_p50_instr`); the 99th percentile and
+the microseconds are read and not held. What can still move them:
+
+1. Work a timer starts that falls inside a round trip: a keep-alive, a lease's check. Its time is the
+   guest's clock, which the host's idle time moves, so which round trips it lands in is the host's. At 500
+   counted round trips the 99th percentile is the 495th, so it holds while at most five round trips carry
+   such work.
+2. Work whose amount follows when a datagram arrives: a read task that wakes on a tick of its own, a wait
+   that polls instead of blocking, a retry. In the single-threaded arm the program steps the session
+   (`zp_spin_once()`) while it waits; a library whose step polls without blocking counts its waiting as
+   busy. That is the library's own cost and stays in its figure; it is to be made independent of the
+   arrival time in the library, not taken out of the figure.
+
+The control, fixed before the first run: the same commit is run twice at three repetitions, and the
+figure is adopted only when, in every rtt cell of both threading arms, arm P's six repetitions of
+`rtt_p50_instr` and of `rtt_p99_instr` lie within 5% (the largest at most 1.05 times the smallest).
+zenoh-pico does not change between the runs, so a wider spread of arm P is the instrument following the
+host, and its rows stay unfilled until that is mended. Arm W's spread is not the control: a spread of
+wz's is a cost of the second kind, and its own debt.
+
+The first run of the control (2026-12-11, three repetitions) kept arm P's medians within 0.3% in every
+cell and broke it at the 99th percentile in the single-threaded arm: 31,840 to 78,600 instructions at
+1,024 bytes and 17,360 to 21,760 at 8, the work of the first kind falling in more than five round trips of
+one repetition and in fewer of another. So the 99th percentile is read, not held, until that work is
+placed. The second run kept the medians within the same 5% (the widest 1.005, at 8 bytes in the
+single-threaded arm), so the median is held.
+
 **The network.** Each cell boots an image under QEMU's user network (`-nic user,model=lan9118`). The image
 is a client of a zenohd router on the host, reached at 10.0.2.2 over UDP; the host probe
 (scripts/host-bench/perf_probe.c, built against zenoh-pico on the host) is a peer of the same router over
@@ -132,8 +165,9 @@ After its workload every image reports every thread's stack high-water mark (Zep
 | `instr_per_sample` | sub | busy instructions over the window, per sample delivered in it | lower | yes |
 | `sub_msgs_per_busy_s` | sub | samples delivered in the window per second of busy time: the most the core could take if receiving were all it did | higher | yes |
 | `sub_msgs_per_s`, `sub_bytes_per_s` | sub | samples and payload bytes delivered per second of the window, which is at most the offered rate | higher | no |
-| `rtt_p50_us`, `rtt_p99_us` | rtt | percentiles of the counted round trips, by nearest rank, microseconds of the guest's clock | lower | yes |
-| `rtt_p90_us`, `rtt_mean_us`, `rtt_min_us`, `rtt_max_us` | rtt | the same | lower | no |
+| `rtt_p50_instr` | rtt | the median, by nearest rank, of the busy instructions of each counted round trip: what every thread but the idle thread ran from the ping's put to the pong seen | lower | yes |
+| `rtt_p90_instr`, `rtt_p99_instr` | rtt | the same at the 90th and 99th percentiles | lower | no |
+| `rtt_p50_us`, `rtt_p90_us`, `rtt_p99_us`, `rtt_mean_us`, `rtt_min_us`, `rtt_max_us` | rtt | percentiles of the counted round trips, by nearest rank, microseconds of the guest's clock, the host side's real time with them | lower | no |
 | `instr_per_rtt` | rtt | busy instructions over the counted round trips, per round trip attempted | lower | yes |
 | `stack_bytes` | every | the sum of every thread's stack high-water mark after the workload | lower | yes |
 | `heap_peak_bytes` | every | the kernel heap's peak over the boot | lower | no |
