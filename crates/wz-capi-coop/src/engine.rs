@@ -6663,6 +6663,8 @@ fn step_refusal(at: RefusedAt) -> DeclareRefusal {
 }
 
 /// What refused a key step, as the port names it.
+// Out of line: a refused declaration, at its key or its entity, and a refused key read it alike.
+#[inline(never)]
 fn unnamed(why: Unnamed) -> Declined {
     match why {
         Unnamed::Table(why) => Declined::from(why),
