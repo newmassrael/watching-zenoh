@@ -391,8 +391,11 @@ fn a_blocking_put_to_a_set_one_link_of_which_is_lost_in_its_wait_is_heard_by_non
         let world = TwoClients::up(&sim);
         let [stalled, lost] = world.reads_at;
         let watch = EngineHold::clone(world.listener.holder());
+        let waited = Arc::new(AtomicUsize::new(0));
+        let waits = Arc::clone(&waited);
         sim.withhold_room(stalled);
         sim.beside_withheld_room(move || {
+            waits.fetch_add(1, Ordering::Relaxed);
             end_stream_beside(lost);
             for _ in 0..10_000 {
                 if watch.faces_up() < 2 {
@@ -405,6 +408,11 @@ fn a_blocking_put_to_a_set_one_link_of_which_is_lost_in_its_wait_is_heard_by_non
         });
         let (answered, refused) = world.block_until_refused("demo/set/lost");
         let (unsent, refusal) = refused.expect("a put waited for room");
+        assert_eq!(
+            waited.load(Ordering::Relaxed),
+            1,
+            "CONTROL: the link was lost inside a wait for room"
+        );
         assert_eq!(Err(refusal), unreached());
         assert!(
             !answered.is_empty(),

@@ -19479,28 +19479,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     Ok(0)
                 };
                 let pass = self.on_face_legs(first_droppable, reached, None, &mut reserve);
-                let ended = match (refused, atomic::nodes_decide(&asked.rooms, expected)) {
-                    (Some(error), _) => NodesPass::Ended(Err(error)),
-                    (None, NodesVerdict::Commit) => {
-                        NodesPass::Ended(self.send_under_promises(reached, asked.held, reliable))
-                    }
-                    (None, verdict) => {
-                        // Every promise is given back before the session is taken to read the
-                        // set's faces again, and before the wait.
-                        drop(asked);
-                        // A face whose link went down since the take may still hold its parts,
-                        // and be asked for room it will never have: the set is lost whatever the
-                        // other faces had. A face passed over at a place another sender held
-                        // holds the link the take found still.
-                        let still = self.faces_still_reached(reached) == expected;
-                        match verdict {
-                            NodesVerdict::Short if still => return NodesPass::Short,
-                            NodesVerdict::Missing if still && first_droppable => {
-                                NodesPass::Held(pass == Err(FanoutError::HeldConduit))
-                            }
-                            _ => NodesPass::Lost,
+                let ended = match refused {
+                    Some(error) => NodesPass::Ended(Err(error)),
+                    // A face whose link went down since the take may still hold its parts and its
+                    // queue, and promise room or want room it will never be given: the set is lost
+                    // whatever the other faces had. Read with the promises held, so a face lost
+                    // after it is lost after the send. A face passed over at a place another
+                    // sender held holds the link the take found still. Every promise of a pass
+                    // that sends nothing is given back as `asked` drops, before the wait.
+                    None if self.faces_still_reached(reached) != expected => NodesPass::Lost,
+                    None => match atomic::nodes_decide(&asked.rooms, expected) {
+                        NodesVerdict::Commit => NodesPass::Ended(
+                            self.send_under_promises(reached, asked.held, reliable),
+                        ),
+                        NodesVerdict::Short => return NodesPass::Short,
+                        NodesVerdict::Missing if first_droppable => {
+                            NodesPass::Held(pass == Err(FanoutError::HeldConduit))
                         }
-                    }
+                        NodesVerdict::Missing => NodesPass::Lost,
+                    },
                 };
                 // Nothing is waited for once the put is sent or ended.
                 *no_room = DroppedOn::none(no_room.as_of());
