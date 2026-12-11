@@ -1,7 +1,7 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: e49961aeffa8b2400037be5e6f0ed8cd26323670bfefae9aa1fb347cac813a77
+// source-hash: 70806ca56775d85798788744150944e5bdd02bb20ff52fe04676ad84438c7669
 // source: keyexpr_relation.scxml
-// SCE-MAP: keyexpr_relation.scxml:40 :: _forge_body
+// SCE-MAP: keyexpr_relation.scxml:45 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="algorithm")
 // Runtime: none
@@ -20,7 +20,7 @@ use super::keyexpr_relation_dp;
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0xe49961aeffa8b240;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x70806ca56775d857;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]

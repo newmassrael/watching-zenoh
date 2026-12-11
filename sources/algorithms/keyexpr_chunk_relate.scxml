@@ -37,16 +37,17 @@
   <sce:import kind="algorithm" src="keyexpr_has_dsl.scxml" as="keyexpr_has_dsl"/>
   <sce:import kind="algorithm" src="keyexpr_dsl_matches.scxml" as="keyexpr_dsl_matches"/>
   <sce:signature>
-    <sce:param name="a" type="bytes"/>
+    <sce:param name="a" type="bytes[key_text=4294967295]"/>
     <sce:param name="a_start" type="uint32"/>
     <sce:param name="a_end" type="uint32"/>
-    <sce:param name="b" type="bytes"/>
+    <sce:param name="b" type="bytes[key_text=4294967295]"/>
     <sce:param name="b_start" type="uint32"/>
     <sce:param name="b_end" type="uint32"/>
     <sce:param name="relation" type="uint8"/>
     <sce:param name="wild_single" type="bool"/>
     <sce:param name="wild_dsl" type="bool"/>
     <sce:return type="bool"/>
+    <sce:exempt obligation="cost" reason="two keys compare in up to the product of their lengths, and a key is as long as its peer makes it"/>
   </sce:signature>
   <sce:body>
     <sce:if cond="a_end &gt; len(a)">
@@ -100,7 +101,7 @@
     <sce:var name="a_trail" type="uint32" init="a_start"/>
     <sce:var name="a_seen" type="bool" init="false"/>
     <sce:var name="ai" type="uint32" init="a_start"/>
-    <sce:while cond="ai &lt; a_end">
+    <sce:while cond="ai &lt; a_end" max-iter="key_text=4294967295">
       <sce:var name="ai1" type="uint32" init="ai + 1"/>
       <sce:var name="a_step" type="uint32" init="ai1"/>
       <sce:if cond="ai1 &lt; a_end">
@@ -119,7 +120,7 @@
     <sce:var name="b_trail" type="uint32" init="b_start"/>
     <sce:var name="b_seen" type="bool" init="false"/>
     <sce:var name="bi" type="uint32" init="b_start"/>
-    <sce:while cond="bi &lt; b_end">
+    <sce:while cond="bi &lt; b_end" max-iter="key_text=4294967295">
       <sce:var name="bi1" type="uint32" init="bi + 1"/>
       <sce:var name="b_step" type="uint32" init="bi1"/>
       <sce:if cond="bi1 &lt; b_end">
@@ -137,7 +138,7 @@
     <!-- The leading sub-parts agree on every byte both have. -->
     <sce:var name="la" type="uint32" init="a_start"/>
     <sce:var name="lb" type="uint32" init="b_start"/>
-    <sce:while cond="la &lt; a_lead_end &amp;&amp; lb &lt; b_lead_end">
+    <sce:while cond="la &lt; a_lead_end &amp;&amp; lb &lt; b_lead_end" max-iter="key_text=4294967295">
       <sce:if cond="la &gt;= a_end || lb &gt;= b_end">
         <sce:return expr="false"/>
       </sce:if>
@@ -149,14 +150,14 @@
     </sce:while>
     <!-- One trailing sub-part is a suffix of the other. -->
     <sce:var name="ts_a" type="uint32" init="a_trail"/>
-    <sce:while cond="ts_a &lt; a_end">
+    <sce:while cond="ts_a &lt; a_end" max-iter="key_text=4294967295">
       <sce:if cond="keyexpr_range_equal(a, ts_a, a_end, b, b_trail, b_end)">
         <sce:return expr="true"/>
       </sce:if>
       <sce:assign target="ts_a" expr="ts_a + 1"/>
     </sce:while>
     <sce:var name="ts_b" type="uint32" init="b_trail"/>
-    <sce:while cond="ts_b &lt; b_end">
+    <sce:while cond="ts_b &lt; b_end" max-iter="key_text=4294967295">
       <sce:if cond="keyexpr_range_equal(b, ts_b, b_end, a, a_trail, a_end)">
         <sce:return expr="true"/>
       </sce:if>

@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: ee8ea1a9ae6d662771db214e81859fb8fa6584c48c9173c9688fa1b49439ea53
+// source-hash: 5b7928e09b25c4a6dd175e0e22bb0b38f339a9f53bc48b3cde425b0cafd7f74f
 // source: serde_leb128_value.scxml
 // SCE-MAP: serde_leb128_value.scxml:19 :: _forge_body
 
@@ -16,11 +16,10 @@ use super::serde_leb128_read;
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0xee8ea1a9ae6d6627;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x5b7928e09b25c4a6;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
-#[inline]
 pub fn serde_leb128_value(bytes: &[u8]) -> Result<serde_leb128_read::SerdeLeb128ReadPayload, sce_forge_runtime::algorithm::AlgorithmError> {
     let mut value: u64 = 0;
     let mut length: u32 = 0;

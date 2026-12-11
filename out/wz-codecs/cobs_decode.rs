@@ -20,7 +20,6 @@ pub fn cobs_decode<SceStorage: ::sce_forge_runtime::portable::ListStorage>(data:
 /// the part of a collection its caller hands it (docs/adr/0210, D8).
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
-#[inline]
 pub fn cobs_decode_into<SceStorage: ::sce_forge_runtime::portable::ListStorage, const SCE_ROOM: usize>(data: &[u8], out: &mut ::sce_forge_runtime::portable::Destination<'_, u8, SCE_ROOM, SceStorage>) -> Result<(), sce_forge_runtime::algorithm::AlgorithmError> {
     let n: u32 = data.len() as u32;
     out.clear();

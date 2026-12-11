@@ -17,7 +17,7 @@
        name="keyexpr_chunk_kind"
        version="1.0">
   <sce:signature>
-    <sce:param name="k" type="bytes"/>
+    <sce:param name="k" type="bytes[key_text=4294967295]"/>
     <sce:param name="s" type="uint32"/>
     <sce:param name="e" type="uint32"/>
     <sce:return type="uint8"/>

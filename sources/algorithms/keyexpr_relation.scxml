@@ -36,6 +36,11 @@
   `wild_single`, `wild_double` and `wild_dsl` are the build's wildcard switches
   (`keyexpr-wildcard-single`, `keyexpr-wildcard-double`, `keyexpr-dollar-star`):
   a wildcard whose switch is off is a literal chunk.
+
+  `key_text` bounds a key's text by what its positions, uint32 here and in
+  every algorithm this one calls, can count: nothing shorter holds, since a key
+  resolved from a mapping of a mapping is as long as its peer makes it. A build
+  that knows its keys are shorter gives the name a smaller number.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -50,8 +55,8 @@
   <sce:import kind="algorithm" src="keyexpr_walk.scxml" as="keyexpr_walk"/>
   <sce:import kind="algorithm" src="keyexpr_relation_dp.scxml" as="keyexpr_relation_dp"/>
   <sce:signature>
-    <sce:param name="a" type="bytes"/>
-    <sce:param name="b" type="bytes"/>
+    <sce:param name="a" type="bytes[key_text=4294967295]"/>
+    <sce:param name="b" type="bytes[key_text=4294967295]"/>
     <sce:param name="relation" type="uint8"/>
     <sce:param name="wild_single" type="bool"/>
     <sce:param name="wild_double" type="bool"/>
@@ -59,6 +64,7 @@
     <sce:param name="bounded" type="bool"/>
     <sce:param name="chunk_bound" type="uint32"/>
     <sce:return type="bool"/>
+    <sce:exempt obligation="cost" reason="two keys compare in up to the product of their lengths, and a key is as long as its peer makes it"/>
   </sce:signature>
   <sce:body>
     <!-- Where no chunk bound applies, the walk from a judges both texts as it

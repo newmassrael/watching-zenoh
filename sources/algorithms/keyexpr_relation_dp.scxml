@@ -48,14 +48,15 @@
   <sce:import kind="algorithm" src="keyexpr_chunk_kind.scxml" as="keyexpr_chunk_kind"/>
   <sce:import kind="algorithm" src="keyexpr_chunk_relate.scxml" as="keyexpr_chunk_relate"/>
   <sce:signature>
-    <sce:param name="r" type="bytes"/>
-    <sce:param name="c" type="bytes"/>
+    <sce:param name="r" type="bytes[key_text=4294967295]"/>
+    <sce:param name="c" type="bytes[key_text=4294967295]"/>
     <sce:param name="r_first" type="bool"/>
     <sce:param name="relation" type="uint8"/>
     <sce:param name="wild_single" type="bool"/>
     <sce:param name="wild_double" type="bool"/>
     <sce:param name="wild_dsl" type="bool"/>
     <sce:return type="bool"/>
+    <sce:exempt obligation="cost" reason="two keys compare in up to the product of their lengths, and a key is as long as its peer makes it"/>
   </sce:signature>
   <sce:body>
     <sce:var name="rn" type="uint32" init="len(r)"/>
@@ -73,7 +74,7 @@
     <sce:var name="m" type="uint32" init="0"/>
     <sce:var name="cs0" type="uint32" init="0"/>
     <sce:var name="more0" type="bool" init="true"/>
-    <sce:while cond="more0">
+    <sce:while cond="more0" max-iter="64">
       <sce:var name="ce0" type="uint32" init="keyexpr_chunk_end(c, cs0)"/>
       <sce:if cond="m &gt;= 63">
         <sce:return expr="false"/>
@@ -95,7 +96,7 @@
     <!-- One row for each chunk of r. -->
     <sce:var name="rs" type="uint32" init="0"/>
     <sce:var name="rmore" type="bool" init="true"/>
-    <sce:while cond="rmore">
+    <sce:while cond="rmore" max-iter="key_text=4294967295">
       <sce:var name="re" type="uint32" init="keyexpr_chunk_end(r, rs)"/>
       <sce:var name="rkind" type="uint8" init="keyexpr_chunk_kind(r, rs, re)"/>
       <sce:var name="r_stretches" type="bool" init="row_star &amp;&amp; rkind === 2"/>
@@ -108,7 +109,7 @@
       <sce:var name="j" type="uint32" init="0"/>
       <sce:var name="cs" type="uint32" init="0"/>
       <sce:var name="cmore" type="bool" init="true"/>
-      <sce:while cond="cmore &amp;&amp; j &lt; 63">
+      <sce:while cond="cmore &amp;&amp; j &lt; 63" max-iter="63">
         <!-- jb: the bit of R(i, j) for this chunk of c; j: its left neighbour.
              up: the cell one row above, the same bit; left: the cell to the
              left in this row; diag: the cell above and to the left. -->

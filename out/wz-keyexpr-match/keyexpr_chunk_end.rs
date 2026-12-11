@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 50e978a6d89492f4cb0aebb3f5b2f4bc0fc02f2ce83c18c1e0fb2ff6bf98b4f4
+// source-hash: d0abec69ba9dd6e9af9cf9c53e7ccb5fba1fa8cdc6d36a8bcf2c1d7d7e3353ef
 // source: keyexpr_chunk_end.scxml
 // SCE-MAP: keyexpr_chunk_end.scxml:10 :: _forge_body
 
@@ -14,11 +14,10 @@
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x50e978a6d89492f4;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xd0abec69ba9dd6e9;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
-#[inline]
 pub fn keyexpr_chunk_end(k: &[u8], s: u32) -> u32 {
     let n: u32 = k.len() as u32;
     if s > n {

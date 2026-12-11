@@ -12,7 +12,7 @@
   evicting a peer's entry would let a retransmission of its reset close the session once more.
 
   The table is the caller's, lent `inout` and written where it stands; its bound is the caller's
-  too. The algorithm declares no may-fail: the put names its outcome, and the value at the peer's
+  too, at most `reset_peers`, the bound a heap node's table states. The algorithm declares no may-fail: the put names its outcome, and the value at the peer's
   key is read where `has` proves the key present.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
@@ -26,10 +26,11 @@
   <sce:import kind="union" src="take_generation_result.scxml" as="TakeResult"/>
   <sce:import kind="enum" src="sce:std/collection/put_outcome.scxml" as="PutOutcome"/>
   <sce:signature>
-    <sce:param name="resets" type="map&lt;record:Peer, uint64&gt;" inout="true"/>
+    <sce:param name="resets" type="map&lt;record:Peer, uint64&gt;[reset_peers=2147483647]" inout="true"/>
     <sce:param name="peer" type="record:Peer"/>
     <sce:param name="generation" type="uint64"/>
     <sce:return type="union:TakeResult"/>
+    <sce:budget ticks="8 * reset_peers=2147483647 + 256"/>
   </sce:signature>
   <sce:body>
     <sce:if cond="has(resets, peer) &amp;&amp; resets[peer] &gt;= generation">

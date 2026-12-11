@@ -32,10 +32,11 @@
        version="1.0">
   <sce:import kind="event-schema" src="key_facts_schema.scxml" as="KeyFacts"/>
   <sce:signature>
-    <sce:param name="text" type="bytes"/>
+    <sce:param name="text" type="bytes[key_text=4294967295]"/>
     <sce:param name="bounded" type="bool"/>
     <sce:param name="chunk_bound" type="uint32"/>
     <sce:return type="record:KeyFacts"/>
+    <sce:budget ticks="48 * key_text=4294967295 + 256"/>
   </sce:signature>
   <sce:body>
     <sce:var name="wild" type="bool" init="false"/>

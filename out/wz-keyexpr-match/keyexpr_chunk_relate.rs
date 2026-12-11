@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 8e778bf9698b5afad29892a58b791e781e7875db7c8af2b94a7a0bb204f9eb88
+// source-hash: 881ef6dbf7ec98d5391b5e0a6d2747d6bc45689eb77b8a4a5ca3be4a7183ba8f
 // source: keyexpr_chunk_relate.scxml
 // SCE-MAP: keyexpr_chunk_relate.scxml:29 :: _forge_body
 
@@ -18,15 +18,15 @@ use super::keyexpr_dsl_matches;
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x8e778bf9698b5afa;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0x881ef6dbf7ec98d5;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
 pub fn keyexpr_chunk_relate(a: &[u8], a_start: u32, a_end: u32, b: &[u8], b_start: u32, b_end: u32, relation: u8, wild_single: bool, wild_dsl: bool) -> bool {
-    if a_end > a.len() as u32 {
+    if a_end as usize > a.len() {
         return false;
     }
-    if b_end > b.len() as u32 {
+    if b_end as usize > b.len() {
         return false;
     }
     if keyexpr_range_equal::keyexpr_range_equal(a, a_start, a_end, b, b_start, b_end) {

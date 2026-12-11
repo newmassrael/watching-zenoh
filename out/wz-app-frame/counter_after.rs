@@ -18,7 +18,6 @@ pub const SCE_DOCUMENT_DIGEST: u64 = 0x0a667fed7bdf3f58;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
-#[inline]
 pub fn counter_after(sent: u64, largest: u64, restarts: bool, restart_at: u64) -> Option<u64> {
     if sent < largest {
         return Some(u64::wrapping_add(sent, 1));

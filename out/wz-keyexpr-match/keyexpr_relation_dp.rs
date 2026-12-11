@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 5be1f444b8522918a1be15a181c6907c37d1a77c4bc3e1a5f584e57e2188682a
+// source-hash: d79ab84fffff74a0a3af5c195d65e71961458cccd161406cfe31e1b73e736a96
 // source: keyexpr_relation_dp.scxml
 // SCE-MAP: keyexpr_relation_dp.scxml:40 :: _forge_body
 
@@ -18,13 +18,15 @@ use super::keyexpr_chunk_relate;
 /// The digest of the document this unit is generated from (docs/adr/0174): a unit
 /// that names this one by its path is held to it where the two are compiled.
 #[allow(dead_code)]
-pub const SCE_DOCUMENT_DIGEST: u64 = 0x5be1f444b8522918;
+pub const SCE_DOCUMENT_DIGEST: u64 = 0xd79ab84fffff74a0;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
 pub fn keyexpr_relation_dp(r: &[u8], c: &[u8], r_first: bool, relation: u8, wild_single: bool, wild_double: bool, wild_dsl: bool) -> bool {
     let rn: u32 = r.len() as u32;
+    let _ = &rn;
     let cn: u32 = c.len() as u32;
+    let _ = &cn;
     let row_star: bool = wild_double && (relation == 1 || r_first);
     let col_star: bool = wild_double && (relation == 1 || !r_first);
     let dead_star: bool = wild_double && relation != 0;
@@ -44,7 +46,7 @@ pub fn keyexpr_relation_dp(r: &[u8], c: &[u8], r_first: bool, relation: u8, wild
                 prev = prev | sce_forge_runtime::algorithm::proven::shl::<u64, _>(1u64, m);
             }
         }
-        if ce0 < cn {
+        if (ce0 as usize) < c.len() {
             cs0 = sce_forge_runtime::algorithm::proven::add::<u32>(ce0, 1);
         } else {
             more0 = false;
@@ -93,7 +95,7 @@ pub fn keyexpr_relation_dp(r: &[u8], c: &[u8], r_first: bool, relation: u8, wild
                     cur = cur | sce_forge_runtime::algorithm::proven::shl::<u64, _>(1u64, jb);
                 }
                 j = jb;
-                if ce < cn {
+                if (ce as usize) < c.len() {
                     cs = sce_forge_runtime::algorithm::proven::add::<u32>(ce, 1);
                 } else {
                     cmore = false;
@@ -104,7 +106,7 @@ pub fn keyexpr_relation_dp(r: &[u8], c: &[u8], r_first: bool, relation: u8, wild
             return false;
         }
         prev = cur;
-        if re < rn {
+        if (re as usize) < r.len() {
             rs = sce_forge_runtime::algorithm::proven::add::<u32>(re, 1);
         } else {
             rmore = false;

@@ -18,7 +18,6 @@ pub const SCE_DOCUMENT_DIGEST: u64 = 0x3c60c724c8c7ba9b;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
-#[inline]
 pub fn declaration_stall_deadline(reacts: bool, peer_settled: bool, baseline_ms: u64, window_ms: u64) -> Option<u64> {
     if !reacts || window_ms == 0 || peer_settled {
         return None;
