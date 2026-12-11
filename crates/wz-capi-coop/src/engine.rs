@@ -3064,7 +3064,7 @@ pub(crate) struct Takes {
     /// `Session::kept_turn`).
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     pub(crate) kept_turns: core::sync::atomic::AtomicUsize,
-    /// The rows a pass of the pump walked to turn (`direct`, `Session::face_pass`).
+    /// The rows a pass of the pump walked to turn (`direct`, `Session::turn_rows`).
     #[cfg(any(not(wz_leaders), feature = "listen", feature = "group"))]
     pub(crate) face_passes: core::sync::atomic::AtomicUsize,
     /// The waits the read task made on its kept set, with nothing gathered under the session's

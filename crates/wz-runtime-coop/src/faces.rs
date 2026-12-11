@@ -3885,16 +3885,13 @@ impl<
         faces.place(at)?.dials.as_ref()
     }
 
-    /// Whether the dial under way of the face at `at` is answered between the session's steps
-    /// ([`PendingDial::answered_between_steps`]), so its face's life is looked at by the next
-    /// step rather than at the pace of a dial under way: `false` for a face that holds no dial
-    /// and for one past the table.
-    pub fn dial_answered_between_steps<P: FacePlaces<F, N, Dial = L::Dial>>(
-        &self,
-        faces: &P,
-        at: usize,
-    ) -> bool {
-        self.face_dial(faces, at)
+    /// Whether the dial a face's row of the dials `dials` holds is answered between the session's
+    /// steps ([`PendingDial::answered_between_steps`]), so its face's life is looked at by the
+    /// next step rather than at the pace of a dial under way: `false` for a row that holds no
+    /// dial. Read off the place the look reached already.
+    pub fn answered_between_steps(&self, dials: &DialPlace<L::Dial>) -> bool {
+        dials
+            .as_ref()
             .is_some_and(|dial| dial.pending.answered_between_steps())
     }
 
