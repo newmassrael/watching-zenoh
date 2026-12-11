@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Say that the MCU busy rows count the receive interrupt only when it runs off the idle thread, until the slept-cycle measure replaces them.
+'''
+changes = '''
+- feat(mcu-speed): Fill the hold and image rows from run 20261211T110507.
+- test(mcu-speed): Hold a round trip by the guest's instructions.
+- docs(mcu-speed): Say why a round trip is held by its instructions.
+- test(mcu-speed): Read a round trip's busy cycles through the core.
+- test(mcu-speed): Hold a round trip's median, read its 99th percentile.
+- feat(mcu-speed): Fill the round trip's median rows from the control.
+- docs(mcu-speed): Say the busy rows hold the interrupt only off idle.
+'''
+verification = '''
+- Table about text only (deploy/pico_perf_ceiling_mcu.json); 16 static gates rc 0.
+'''
+carry = '''
+- None.
+'''
