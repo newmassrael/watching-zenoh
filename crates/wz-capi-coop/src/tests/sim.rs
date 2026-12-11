@@ -200,6 +200,28 @@ pub(super) fn each_seed(test: impl Fn(u64)) {
     }
 }
 
+/// Search the schedules of `test`, a test of a world whose threads call a session beside one
+/// another: every schedule of one preemption, then a drawn sample of those of three orderings
+/// (`wz_host_sync::model::Sampled`). A call of a session passes some hundred points of the model,
+/// so the schedules of two preemptions are a hundredfold those of one; a wait that returns early or
+/// is never woken, what these tests are of, is a fault of one. The world is the first seed's: what
+/// the seeds draw is the links' delivery, which the threads do not wait on.
+#[cfg(all(feature = "threads", feature = "model"))]
+pub(super) fn every_schedule(test: impl Fn(&Sim) + Sync + Send + 'static) {
+    use wz_host_sync::model::{check_with, Sampled, Search};
+
+    let search = Search {
+        preemptions: 1,
+        sampled: Some(Sampled {
+            seed: SEEDS[0],
+            runs: 256,
+            depth: 3,
+        }),
+        ..Search::default()
+    };
+    check_with(search, move || test(&Sim::new(SEEDS[0])));
+}
+
 /// The engine a simulated test opens.
 pub(super) type SimEngine = Session<SimLinks, SetClock>;
 

@@ -1419,11 +1419,11 @@ fn a_reach_changed_under_a_filter_moves_its_count_and_a_put_goes_by_its_own() {
 /// schedule that led there.
 #[cfg(all(feature = "threads", feature = "model"))]
 mod searches {
-    use super::super::sim::SEEDS;
+    use super::super::sim::every_schedule;
     use super::*;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use std::sync::atomic::AtomicBool;
-    use wz_host_sync::model::{check, scope, switch_point};
+    use wz_host_sync::model::{scope, switch_point};
     use wz_host_sync::Parker;
 
     /// Where the second session of a test runs, and where its stand-in accepts.
@@ -1441,8 +1441,7 @@ mod searches {
     /// (`CallEnd::Joined` handled as `CallEnd::Running`).
     #[test]
     fn an_undeclare_waits_for_the_running_call_and_drops_the_callback_itself() {
-        check(|| {
-            let sim = Sim::new(SEEDS[0]);
+        every_schedule(|sim| {
             let _router = sim.stand_in(CatchAll::Held);
             let engine = sim.open_delivering();
             let dropped_on: Arc<Mutex<Option<std::thread::ThreadId>>> = Arc::default();
@@ -1505,8 +1504,7 @@ mod searches {
     fn the_join_of_the_let_goes_waits_for_one_deferred_behind_a_delivery_on_another_thread() {
         let deferred = Arc::new(AtomicBool::new(false));
         let seen_deferred = deferred.clone();
-        check(move || {
-            let sim = Sim::new(SEEDS[0]);
+        every_schedule(move |sim| {
             let _router = sim.stand_in(CatchAll::Held);
             let engine = sim.open_delivering();
             let (entered, ended) = (Arc::new(Parker::new()), Arc::new(AtomicBool::new(false)));
@@ -1577,8 +1575,7 @@ mod searches {
     /// every engine, or an undeclare that skips its wait inside any callback.
     #[test]
     fn an_undeclare_inside_another_sessions_callback_waits_for_the_call() {
-        check(|| {
-            let sim = Sim::new(SEEDS[0]);
+        every_schedule(|sim| {
             let _router = sim.stand_in(CatchAll::Held);
             let _other_router = sim.stand_in_as(OTHER_STAND_IN_AT, 0xc4, CatchAll::Held);
             let one = sim.open_delivering();

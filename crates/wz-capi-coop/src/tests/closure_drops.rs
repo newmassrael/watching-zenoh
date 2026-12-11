@@ -164,9 +164,10 @@ fn the_close_lets_go_of_every_rows_callback() {
             1 + usize::from(cfg!(feature = "key-matching-listener"))
         );
         SessionDrive::close(&*engine);
-        assert_eq!(
-            engine.subscriber_rows(),
-            0,
+        // Not the slots held: a row the router was told keeps its slot until its retraction is
+        // told, and a closed session tells no one.
+        assert!(
+            engine.read_tables(|tables| tables.first_entity().is_none()),
             "the close emptied the one table of entities"
         );
         assert_eq!(counts.callbacks_dropped(), 1);
@@ -686,21 +687,20 @@ fn a_listener_gone_during_its_call_leaves_the_next_one_told_once() {
 /// which the checker reports with the schedule that led there.
 #[cfg(all(feature = "threads", feature = "model"))]
 mod searches {
-    use super::super::sim::{StandIn, SEEDS};
+    use super::super::sim::{every_schedule, StandIn};
     use super::super::Command;
     use super::*;
     use crate::EngineHold;
     use std::sync::atomic::AtomicBool;
     use std::sync::{Mutex, OnceLock};
-    use wz_host_sync::model::{check, scope, switch_point};
+    use wz_host_sync::model::{scope, switch_point};
     use wz_host_sync::Parker;
 
-    /// The world of one run, its router and a session open to it.
-    fn world() -> (Sim, StandIn, EngineHold<IpEngine>) {
-        let sim = Sim::new(SEEDS[0]);
+    /// The router of `sim` and a session open to it.
+    fn opened(sim: &Sim) -> (StandIn, EngineHold<IpEngine>) {
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(sim.config());
-        (sim, router, engine)
+        (router, engine)
     }
 
     /// A call of a callback one thread makes, which another waits to begin.
@@ -760,8 +760,8 @@ mod searches {
     #[cfg(feature = "key-matching-listener")]
     #[test]
     fn a_listeners_undeclaration_on_another_thread_waits_for_its_running_call() {
-        check(|| {
-            let (sim, router, engine) = world();
+        every_schedule(|sim| {
+            let (router, engine) = opened(sim);
             let call = Arc::<Call>::default();
             let (sink, alive) = calling(&call);
             let id = engine
@@ -794,8 +794,8 @@ mod searches {
     #[cfg(feature = "key-matching-listener")]
     #[test]
     fn a_listeners_undeclaration_waits_for_no_other_listeners_call() {
-        check(|| {
-            let (sim, router, engine) = world();
+        every_schedule(|sim| {
+            let (router, engine) = opened(sim);
             let (begun, undeclared) = (Arc::<Parker>::default(), Arc::<Parker>::default());
             let called = Arc::<AtomicBool>::default();
             let running = {
@@ -845,8 +845,8 @@ mod searches {
     fn a_filters_undeclaration_waits_for_its_listeners_running_call_and_takes_both() {
         use wz_session_core::declare_form::InterestAsk;
 
-        check(|| {
-            let (sim, router, engine) = world();
+        every_schedule(|sim| {
+            let (router, engine) = opened(sim);
             let key = "demo/filter/wait";
             let filter = engine
                 .declare_write_filter(
@@ -905,8 +905,8 @@ mod searches {
     /// takes declarations until it marks the session closed.
     #[test]
     fn a_declaration_made_once_the_close_has_begun_is_refused_closed() {
-        check(|| {
-            let (sim, router, engine) = world();
+        every_schedule(|sim| {
+            let (router, engine) = opened(sim);
             let late = Counts::default();
             let late_answer: Arc<Mutex<Option<Result<(), Refusal>>>> = Arc::default();
             let begun = Arc::<Parker>::default();
@@ -958,8 +958,8 @@ mod searches {
     /// row.
     #[test]
     fn an_undeclaration_after_the_close_waits_for_the_rows_call_and_answers_closed() {
-        check(|| {
-            let (sim, router, engine) = world();
+        every_schedule(|sim| {
+            let (router, engine) = opened(sim);
             let counts = Counts::default();
             let call = Arc::<Call>::default();
             let sink = {
@@ -998,8 +998,8 @@ mod searches {
     /// deadlock, or by a callback never let go of.
     #[test]
     fn a_detached_undeclaration_returns_while_the_rows_call_runs_and_the_call_lets_go() {
-        check(|| {
-            let (sim, router, engine) = world();
+        every_schedule(|sim| {
+            let (router, engine) = opened(sim);
             let counts = Counts::default();
             let (begun, undeclared) = (Arc::<Parker>::default(), Arc::<Parker>::default());
             let returned = Arc::<AtomicBool>::default();
@@ -1072,8 +1072,7 @@ mod searches {
             }
         }
 
-        check(|| {
-            let sim = Sim::new(SEEDS[0]);
+        every_schedule(|sim| {
             let router = sim.stand_in(CatchAll::None);
             let engine = sim.open_delivering();
             let returned = Arc::<AtomicBool>::default();

@@ -1056,11 +1056,11 @@ fn a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer() {
 /// schedule that led there.
 #[cfg(all(feature = "threads", feature = "model"))]
 mod searches {
-    use super::super::sim::SEEDS;
+    use super::super::sim::every_schedule;
     use super::*;
     use std::sync::atomic::AtomicBool;
     use wz_capi_port::SessionDrive;
-    use wz_host_sync::model::{check, scope, switch_point};
+    use wz_host_sync::model::{scope, switch_point};
     use wz_host_sync::Parker;
 
     /// Sets its flag when dropped: what a callback holds.
@@ -1085,11 +1085,10 @@ mod searches {
         use wz_session_core::publish_options::PublishOptions;
         use wz_session_core::sink::SampleRef;
 
-        check(|| {
-            let sim = Sim::new(SEEDS[0]);
+        every_schedule(|sim| {
             let router = sim.stand_in(CatchAll::None);
             let engine = sim.open_delivering();
-            settle(&sim, &router, &engine, Command::Silence);
+            settle(sim, &router, &engine, Command::Silence);
             let dropped = Arc::new(AtomicBool::new(false));
             let (entered, undeclared) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
             let sink = {
@@ -1165,11 +1164,10 @@ mod searches {
     /// queryable's row finds none and so joins none of its calls.
     #[test]
     fn a_close_waits_for_a_queryables_call_its_own_get_makes_on_another_thread() {
-        check(|| {
-            let sim = Sim::new(SEEDS[0]);
+        every_schedule(|sim| {
             let router = sim.stand_in(CatchAll::None);
             let engine = sim.open_delivering();
-            settle(&sim, &router, &engine, Command::Silence);
+            settle(sim, &router, &engine, Command::Silence);
             let (started, ended) = (Arc::new(Parker::new()), Arc::new(AtomicBool::new(false)));
             let dropped = Arc::new(AtomicBool::new(false));
             {
