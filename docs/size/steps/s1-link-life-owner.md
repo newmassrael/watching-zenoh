@@ -305,8 +305,14 @@ language's library); every name is deleted in the same branch, no old path left 
 | step | the structure | deletes | API bytes of what it deletes |
 |---|---|---|---:|
 | S1R-1 | withdrawn before code: a dial lies beside the face and not in its link so that a link is as large as a handle whatever its dial (`a_link_is_as_large_whatever_its_dial`); held in the link, every link written and every frame that holds one grows by the dial | none | 0 |
-| S1R-2 | one reader and one dialler of a face's link, the supervisor's: the engine's look reads its face through `LinkSupervisor::read_face` and dials through `LinkSupervisor::ask_dial`; `read_face` reads a link's end as the engine does (`LinkEnd::over`) | `DirectFace::next_input`, `DirectFace::take_dial_answer`, `DirectFace::departure_of`, `DirectFace::read_node`, `DirectFace::dial_endpoint`, `LinkSupervisor::read_dial_node`, `TransportState::face_step` and its `FaceStep` | 653 |
-| S1R-3 | one trait between the life and its I/O: `carry` over `FaceIo` with the state and the place handed in, the refusal kept and the bring-up noted by `carry` itself | `LinkIo`, `StateLook`, `link_life::look`, the `Recording` double of `LinkIo` (its tests move onto `FaceIo`) | 1,134 (`carry` and `look`, held once; what goes is the adaptor's reaches) |
+| S1R-2 | one reader and one dialler of a face's link, the supervisor's: the engine's look reads its face through `LinkSupervisor::read_face`, inlined as the look's body, and dials through `LinkSupervisor::ask_dial`; a dial's answer is asked and placed in one cold body, `LinkSupervisor::answer_dial`, from a read that finds no wire and from a dial put in its face, the made link held by the record (`FaceRecord::hold_made`) and a refusal kept in the place; `read_face` reads a link's end as the engine does (`LinkEnd::over`) | `DirectFace::take_dial_answer`, `DirectFace::dial_answered`, `DirectFace::departure_of`, `DirectFace::read_node`, the engine's own reading in `DirectFace::next_input`, `LinkSupervisor::read_dial_node`, `LinkSupervisor::answer_face_dial` and `FaceDialAnswer`, `TransportState::face_step` and its `FaceStep`, `dial_row`, `dialled`, `dial_settled` | 653 |
+| S1R-3 | one trait between the life and its I/O: `SessionState::look` tells the life its input and carries the effects over `FaceIo` with the state and the place handed in, the refusal kept and the bring-up noted by the look itself | `LinkIo`, `StateLook`, `link_life::look`, `link_life::carry`, the public `SessionState::carry`, the `Recording` double of `LinkIo` (its tests move onto `FaceIo`) | 1,134 (`carry` and `look`, held once; what goes is the adaptor's reaches) |
+
+S1R-2 and S1R-3 measured together at `8fa2d7438b` against `d18e3baac2`
+(`scripts/size-verdict.sh`): nostd -12 B, pdef -80 B, api -168 B. The dial's answer body
+(`answer_dial`, 238 to 630 B) takes the place of the engine's (`take_dial_answer`, 345 to 751 B),
+and the look grows by what the one reading reads that the engine's did not (`LinkEnd::over` through
+the wire).
 
 The bodies that replace them are the supervisor's `read_face` and `ask_dial`, instantiated in
 no image today. What is removed is what the image holds twice over: the reaches of the place

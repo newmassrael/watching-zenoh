@@ -894,7 +894,7 @@ families = ["peers", "read-turn"]
 cases = ["*"]
 owner = "s1life-1212"
 estimate = [100, 300]
-deletes = ["next_input", "take_dial_answer", "departure_of", "DirectFace::read_node", "dial_endpoint", "read_dial_node", "face_step", "FaceStep"]
+deletes = ["DirectFace::take_dial_answer", "DirectFace::dial_answered", "DirectFace::departure_of", "DirectFace::read_node", "LinkSupervisor::read_dial_node", "LinkSupervisor::answer_face_dial", "FaceDialAnswer", "TransportState::face_step", "transport::FaceStep", "TransportState::dial_row", "TransportState::dialled", "TransportState::dial_settled"]
 
 [[step]]
 id = "S1R-3"
@@ -908,7 +908,7 @@ cases = ["*"]
 owner = "s1life-1212"
 estimate = [50, 250]
 after = ["S1R-2"]
-deletes = ["LinkIo", "StateLook", "link_life::look"]
+deletes = ["LinkIo", "StateLook", "link_life::look", "link_life::carry", "SessionState::carry"]
 
 [[step]]
 id = "S1R-4"
