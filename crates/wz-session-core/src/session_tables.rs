@@ -5399,8 +5399,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// retraction is told by ([`KeyexprGone`]) when that was the last and the row went. A told
     /// declaration the session's `declared-key-retire` keeps to the close stays, `Retired`, and
     /// nothing is answered.
-    // Out of line: each give-back of a declaration's holds inlined it once a hold.
-    #[inline(never)]
     pub fn let_go_of_keyexpr(&mut self, handle: KeyexprHandle) -> Option<KeyexprGone> {
         let rules = self.keyexpr_rules;
         let gone = release_keyexpr::<P>(self.keyexprs_mut(), handle, rules)?;
@@ -6922,8 +6920,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// reach ([`Self::write_filter_row_answer`]), and whether one of the session's own subscribers
     /// wants what its key carries. A filter no peer's declarations judge holds nothing back, nor
     /// does one addressed to no node while a filter of the session was left unasked.
-    // Out of line: every hold's let-go that moved what the verdicts read judges each row by it.
-    #[inline(never)]
     pub fn judge_filter(
         &self,
         row: &WriteFilterRow<P::Key>,
