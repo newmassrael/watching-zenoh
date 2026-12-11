@@ -1686,12 +1686,13 @@ fn seal_lean(bytes: &mut [u8], start: usize) -> Option<usize> {
 const SERVICE_WAIT_US: u64 = SERVICE_WAIT_MS as u64 * 1_000;
 
 /// The most reads of what its peer still sends one turn of a link's close makes
-/// (`StreamFlow::read_to_peer_end`).
-const CLOSE_READS_PER_TURN: usize = 64;
+/// (`StreamFlow::read_to_peer_end`): 4 KiB of the scratch's reads.
+const CLOSE_READS_PER_TURN: usize = 256;
 
 /// The scratch of the stack what its peer still sends is read into at a link's close, and let go
-/// of (`StreamFlow::read_to_peer_end`).
-const CLOSE_SCRATCH_BYTES: usize = 64;
+/// of (`StreamFlow::read_to_peer_end`). Small, as each turn clears it and keeps it on its frame;
+/// the turn's bound is in its reads (`CLOSE_READS_PER_TURN`).
+const CLOSE_SCRATCH_BYTES: usize = 16;
 
 /// What a write of what a link owes its stream came to (`StreamFlow::write_owed`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3329,7 +3330,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     self.socket.wait_readable(SERVICE_WAIT_MS);
                     0
                 }
-                CloseTurn::Ended | CloseTurn::Held => return,
+                // Ended, or Held, which a link never answers. Named apart, the four answers make the
+                // turn's dispatch a table, with a copy of the clock's step behind each wait.
+                _ => return,
             };
             now_us = now_us.saturating_add(waited_us.max(SERVICE_WAIT_US));
         }
