@@ -620,6 +620,16 @@ the batch its loop left, the reliable class's, and `enter_established` hands tha
 link's queue and its batch to the receive pool. Same values, same order of the link's calls.
 Estimate: client -250 to -350, every other case near it.
 
+**E2, a link's kind asked of it alone (2026-12-11).** The client's constants hold two subjects of
+504 B each (`LinkProto::subject`, `UDP` and `TCP`), the interface and certificate names of which
+are empty, for one reader: a link's placement copies its kind into the link's words
+(`link_facts.rs` `place`), and reads it out of the whole subject. The link now answers its kind by
+itself (`BoxedLinkDriver::link_kind`), whose default still reads the subject, so a driver that
+names only a subject is unchanged; a cooperative link answers it from its flow, and a datagram
+link's proved key is none without the subject being asked. An image that reads a subject for its
+names (the connectivity plane, the interceptors) keeps them. Estimate: client -900 to -1,050, an
+image that reports its links about 0.
+
 ## 6. What this note does not claim
 
 No range here is a reading. Section 1's split by name is approximate by a few hundred bytes a

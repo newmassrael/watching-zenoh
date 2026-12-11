@@ -517,6 +517,18 @@ owner = "sessionsback"
 estimate = [250, 350]
 
 [[step]]
+id = "rem-E2"
+title = "a link's kind asked of it alone, not read out of its whole subject"
+design = "docs/design/sessions-remainder.md"
+section = "5"
+status = "branch"
+branch = "sessionsback-kind-1211"
+families = ["open-close"]
+cases = ["*"]
+owner = "sessionsback"
+estimate = [900, 1050]
+
+[[step]]
 id = "rem-U1"
 title = "a listener's row read once as it is undeclared"
 design = "docs/design/sessions-remainder.md"
