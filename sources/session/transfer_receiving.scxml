@@ -23,9 +23,11 @@
                 It is one of:
         Quiet    - the sender has not asked whether the message is there.
         EndAsked - it has, and is answered once the program takes the message.
-    Lingering - the message was given back. The place still names the transfer, so a late question
-                of its sender gets the same answer and a late piece starts nothing, until the
-                time of that is over or another transfer needs the place.
+    Lingering - the transfer is over. The place still names it, so a late question of its sender
+                gets the same answer and a late piece starts nothing, until the time of that is
+                over or another transfer needs the place. It is one of:
+      Returned - the message was given back.
+      Lost     - the transfer failed and the program was told: the message is not there.
     Failed    - the transfer ended before the message was whole, and the program is to be told.
 
   Division of labour with the host:
@@ -36,13 +38,15 @@
     - A duty says what to do; what it is done with is the host's, by the state the place is in when
       it performs it (one table of the host's for each duty): an offer is answered taken in every
       state but Free, where it is answered for the cause it was refused for (the program's, or busy
-      when its time to judge is over); an end is confirmed in Held and Lingering and refused in
-      Failed; the time counted is the lease in Receiving, the linger in Lingering, the program's
-      time to judge in Deciding and its time to judge the message in Judging; what the program is
-      told is the offer in Deciding, the message in Held and the failure in Failed.
+      when its time to judge is over); an end is confirmed in Held and Returned and refused in
+      Failed and Lost; the time counted is the lease in Receiving, the linger in Lingering, the
+      program's time to judge in Deciding and its time to judge the message in Judging; what the
+      program is told is the offer in Deciding, the message in Held and the failure in Failed.
     - Whether the program judges each message, and the reason a message it rejects is given up
       for, are the host's; a message not judged in its time is given up for its lease.
-    - An end asked of no place is refused, and a piece for none is dropped.
+    - An end or an abort asked of no place is answered as done: its transfer is one this side
+      has let go of, or never held, and either way has nothing more to say of it. A piece for no
+      place is dropped.
 
   Engine-free: every effect is a no-arg `<sce:action>` host-trait call, so the generated
   `TransferReceivingPolicy<A>` carries no `IScriptEngine` and compiles `no_std`.
@@ -203,13 +207,13 @@
     </state>
   </state>
 
-  <state id="Lingering">
+  <!-- A transfer that is over is remembered as it ended, the one way or the other: a place that
+       forgot a failed one at once would be a stranger to its sender's late question, and a
+       stranger answers that the transfer is done. -->
+  <state id="Lingering" initial="Returned">
     <onentry>
       <sce:action name="count_time" effect="duty"/>
     </onentry>
-    <transition event="offer.repeated">
-      <sce:action name="answer_offer" effect="duty"/>
-    </transition>
     <transition event="end.asked">
       <sce:action name="answer_end" effect="duty"/>
     </transition>
@@ -217,6 +221,16 @@
       <sce:action name="answer_abort" effect="duty"/>
     </transition>
     <transition event="linger.over" target="Free"/>
+
+    <state id="Returned">
+      <transition event="offer.repeated">
+        <sce:action name="answer_offer" effect="duty"/>
+      </transition>
+    </state>
+
+    <!-- An offer again is not answered: the transfer failed, and its sender learns so by its
+         end. -->
+    <state id="Lost"/>
   </state>
 
   <state id="Failed">
@@ -229,7 +243,7 @@
     <transition event="sender.aborted">
       <sce:action name="answer_abort" effect="duty"/>
     </transition>
-    <transition event="failure.told" target="Free"/>
+    <transition event="failure.told" target="Lost"/>
   </state>
 
 </scxml>
