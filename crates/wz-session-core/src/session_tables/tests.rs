@@ -13334,7 +13334,11 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
     let handle: WriteFilterHandle = made.row.row.handle().unwrap();
     let row = tables.write_filters().get(handle).unwrap();
     assert!(row.interest().is_none(), "write-filter-scope off asks none");
-    assert!(row.count_local(), "its own subscribers, which it sends to");
+    assert_eq!(
+        row.count_local(),
+        CountsOwn::new(Plane::Subscribers, true).get(),
+        "its own subscribers, which it sends to, where the build counts them"
+    );
     let made = tables
         .declare(given(), counting(false), |_| true)
         .expect("a fourth filter with room");
