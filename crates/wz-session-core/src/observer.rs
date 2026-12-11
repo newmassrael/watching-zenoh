@@ -2755,6 +2755,10 @@ mod queryable_interest_reply_tests {
     use crate::interest_build::{build_interest_kinds_with_aggregate, InterestKinds};
     use crate::locality::Locality;
     use crate::network_message::NetworkMessage;
+    #[cfg(all(
+        feature = "keyexpr-wildcard-single",
+        feature = "keyexpr-wildcard-double"
+    ))]
     use crate::query_sink::BoxedQuerySink;
     use alloc::string::{String, ToString};
     use alloc::vec::Vec;

@@ -9152,7 +9152,8 @@ fn pin_one(tables: &mut LatchedTables, fan: &mut PinnedFanOut<'_>) -> Option<Pin
         feature = "keyexpr-wildcard-single",
         feature = "keyexpr-wildcard-double"
     ),
-    feature = "key-set-closed"
+    feature = "key-set-closed",
+    feature = "link-sets"
 ))]
 fn pinned_in_turn(tables: &mut LatchedTables, fan: &mut PinnedFanOut<'_>) -> Vec<u32> {
     let mut seen = Vec::new();
