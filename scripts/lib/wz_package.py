@@ -7,7 +7,7 @@ describe what was built.
 
     wz_package.py --platform ID --artifact ID... --out DIR [--cargo-profile release|debug]
                   [--profile ID] [--capability ID...] [--node ID | --node-file PATH]
-                  [--first-link | --run-text LIST --run-text-record FILE]
+                  [--first-link DIR | --run-text LIST --run-text-record FILE]
     wz_package.py --verify DIR
     wz_package.py --sdk-bundle-check ID
     wz_package.py --write-fixtures | --check-fixtures | --record-measured DIR
@@ -72,15 +72,16 @@ operating systems its port exists for (`os`), and a platform outside them is ref
 ## A C library laid out by its own programs' run
 
 The release form lays the C library's code out by wz's committed list, a trace of zenoh-pico's preset
-on the matrix's probes; a build of other features runs other code. `--first-link` builds the library
-without that list, the link a trace of the deployment's own programs is made on
-(`scripts/host-bench/perf_matrix.py lay-out-external` makes the list of such a trace).
+on the matrix's probes; a build of other features runs other code. `--first-link DIR` builds the library
+without that list and copies it to DIR as cargo made it, with the symbols the shipped file has not: the
+link a trace of the deployment's own programs is made on (`scripts/host-bench/perf_matrix.py
+lay-out-external` makes the list of such a trace).
 `--run-text LIST` builds that first link, links the same compilation again laid out by LIST (by
 `cargo rustc`, so no dependency is compiled again) and ships the second link where it holds the first
 link's functions at their sizes (`run_text.py same`) and LIST lays it out (`run_text.py check`), the
 first link otherwise: which one shipped, the list's digest and why are written to the JSON file
 `--run-text-record` names, outside the package, and a first link shipped in its place is printed.
-Both are refused for an artifact that is no C library, and on a platform whose release form lays out
+DIR and FILE lie outside the package. `--first-link` and `--run-text` are each refused for an artifact that is no C library, and on a platform whose release form lays out
 no code by a list.
 
 ## A capability turned on over the build
@@ -1207,31 +1208,33 @@ def library_form(triple: str, own_list: bool = False) -> tuple[str, ...]:
 @dataclass(frozen=True)
 class Layout:
     """How a package lays its C library's code out: by the release form's committed list (the default);
-    linked without a list (`first`), the first link a trace of the deployment's own programs is made on
+    linked without a list, its file as cargo made it (symbols and all, which the shipped file has not)
+    copied to the directory `first`, the one a trace of the deployment's own programs is made on
     (`scripts/host-bench/perf_matrix.py lay-out-external`); or by `run_text_list`, the list of such a
     trace, linked again from the first link's compilation and shipped only where it holds that link's
     functions at their sizes and the list lays it out (`laid_out_refusal`), the first link shipped
     otherwise, and which one was shipped, and why, written to `record`."""
-    first: bool = False
+    first: pathlib.Path | None = None
     run_text_list: pathlib.Path | None = None
     record: pathlib.Path | None = None
 
     @property
     def own(self) -> bool:
         """Whether the library is laid out by a list of its own, not the committed one."""
-        return self.first or self.run_text_list is not None
+        return self.first is not None or self.run_text_list is not None
 
 
 def layout_refusal(layout: Layout, platform: dict, rows: list[dict], out: pathlib.Path | None = None) -> str:
     """Why `layout` cannot build the artifacts `rows` for `platform` into `out`, or an empty text: a list of
     its own lays out a C library alone, on a platform whose release form lays code out by a list, and the link
-    by a list writes what it shipped to a record outside the package, which holds the files its manifest
-    names and no other (`verify_dir`)."""
+    by a list writes what it shipped to a record; that record and a first link's copy lie outside the package,
+    which holds the files its manifest names and no other (`verify_dir`)."""
     if not layout.own:
         return ""
-    if layout.record is not None and out is not None and layout.record.resolve().is_relative_to(out.resolve()):
-        return f"the record of what was shipped, {layout.record}, is outside the package {out}"
-    if layout.first and layout.run_text_list is not None:
+    for what, where in (("the record of what was shipped", layout.record), ("the first link's copy", layout.first)):
+        if where is not None and out is not None and where.resolve().is_relative_to(out.resolve()):
+            return f"{what}, {where}, must lie outside the package {out}"
+    if layout.first is not None and layout.run_text_list is not None:
         return "a first link and a link by a list are two builds; one is asked at a time"
     if (layout.run_text_list is None) != (layout.record is None):
         return "a link by a list names the record of what it shipped (--run-text with --run-text-record)"
@@ -1376,7 +1379,7 @@ def planned_commands(decl: dict, platform_id: str, artifact_ids: list[str], carg
         argv, env, cwd = cargo_invocation(platform, cross, row, cargo_profile, build[0] if build else None,
                                           build[1] if build else None,
                                           node if row.get("input") == "node" else None,
-                                          own_list=layout.first and row.get("cargo_profile") is not None)
+                                          own_list=layout.own and row.get("cargo_profile") is not None)
         out.append({"cwd": cwd.relative_to(ROOT).as_posix(), "env": env, "argv": argv})
     return out
 
@@ -1629,6 +1632,9 @@ def _package(decl: dict, platform_id: str, artifact_ids: list[str], out: pathlib
                 build[1] if build else None,
                 node if row.get("input") == "node" else None,
                 ship[0] if ship else None, own_list=own)
+            if own and layout.first is not None:
+                layout.first.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(built, layout.first / built.name)
             if own and layout.run_text_list is not None:
                 built, features, resolved, shipped[row["id"]] = link_by_list(
                     platform, cross, row, cargo_profile, build, ship[0] if ship else None, built,
@@ -2670,20 +2676,24 @@ def _selftest() -> int:
            refused_laid == ["ap-demo", "capi-pico"])
     listed = pathlib.Path("/t/list.ld")
     record = pathlib.Path("/t/record.json")
+    kept_dir = pathlib.Path("/t/first")
     expect("a layout of its own is refused but for a C library on a platform whose form lays code out by a list, "
            "one build at a time, and a link by a list with the record of what it shipped",
            layout_refusal(Layout(), android, [demo_row]) == ""
-           and layout_refusal(Layout(first=True), host_plat, [pico_row]) == ""
+           and layout_refusal(Layout(first=kept_dir), host_plat, [pico_row]) == ""
            and layout_refusal(Layout(run_text_list=listed, record=record), aarch64, [pico_row, demo_row]) == ""
-           and "no artifact named" in layout_refusal(Layout(first=True), host_plat, [demo_row])
-           and "no list lays" in layout_refusal(Layout(first=True), android, [pico_row])
-           and "one is asked at a time" in layout_refusal(Layout(True, listed, record), host_plat, [pico_row])
+           and "no artifact named" in layout_refusal(Layout(first=kept_dir), host_plat, [demo_row])
+           and "no list lays" in layout_refusal(Layout(first=kept_dir), android, [pico_row])
+           and "one is asked at a time" in layout_refusal(Layout(kept_dir, listed, record), host_plat, [pico_row])
            and "--run-text-record" in layout_refusal(Layout(run_text_list=listed), host_plat, [pico_row])
-           and "--run-text-record" in layout_refusal(Layout(first=True, record=record), host_plat, [pico_row])
+           and "--run-text-record" in layout_refusal(Layout(first=kept_dir, record=record), host_plat, [pico_row])
            and layout_refusal(Layout(run_text_list=listed, record=record), host_plat, [pico_row],
                               pathlib.Path("/t/pkg")) == ""
            and "outside the package" in layout_refusal(Layout(run_text_list=listed, record=pathlib.Path(
-               "/t/pkg/record.json")), host_plat, [pico_row], pathlib.Path("/t/pkg")))
+               "/t/pkg/record.json")), host_plat, [pico_row], pathlib.Path("/t/pkg"))
+           and layout_refusal(Layout(first=kept_dir), host_plat, [pico_row], pathlib.Path("/t/pkg")) == ""
+           and "outside the package" in layout_refusal(Layout(first=pathlib.Path("/t/pkg/first")), host_plat,
+                                                        [pico_row], pathlib.Path("/t/pkg")))
     expect("the link by a list ships only where it is the first link's compilation and the list lays it out, "
            "and the first link ships otherwise, with why",
            laid_out_refusal(0, 0) == "" and "compilation" in laid_out_refusal(1, 0)
@@ -3156,7 +3166,7 @@ def by_words(argv: list[str]) -> int:
     artifact_ids: list[str] = []
     capabilities: list[str] = []
     cargo_profile = "release"
-    first_link = False
+    first_link: pathlib.Path | None = None
     run_text_list: pathlib.Path | None = None
     run_text_record: pathlib.Path | None = None
     it = iter(argv)
@@ -3178,7 +3188,7 @@ def by_words(argv: list[str]) -> int:
         elif arg == "--node-file":
             node_file = pathlib.Path(next(it, ""))
         elif arg == "--first-link":
-            first_link = True
+            first_link = pathlib.Path(next(it, "")).resolve()
         elif arg == "--run-text":
             run_text_list = pathlib.Path(next(it, "")).resolve()
         elif arg == "--run-text-record":
