@@ -1076,8 +1076,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// while a write tells a face what it took, so what the write passed is not owed again. Each
     /// step starts at the next place marked owed: a row a face was not told is marked from its
     /// declaration, or its face's forget, until no face may be owed anything.
-    // Out of line: the walk of the rows is one body, called once for each thing a write hands.
-    #[inline(never)]
     pub fn next_owed<'t, X: OwedAs<'t>>(
         &'t self,
         at: usize,
