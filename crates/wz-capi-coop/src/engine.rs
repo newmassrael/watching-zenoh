@@ -18929,8 +18929,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ..
         }) = put.by
         {
-            let sent =
-                wait.answer(groups.and(self.retry_on_faces(&leg, droppable, &reached, *retry)));
+            let sent = wait
+                .answer(groups.and(self.retry_on_faces(&leg, droppable, &wait, &reached, *retry)));
             return (Some(Answer::Through(keyexpr)), sent);
         }
         // Every put waits for a face's room with none of the face's send place held, within its
@@ -19116,19 +19116,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// apart, as upstream's router sends each face its own push, so a face that took the put is not
     /// offered it again and does not end the retry of one that had no room. A face that found no
     /// room on the last pass is not sent the put, `Ok`, the session open. A face that failed ends
-    /// the put with its failure.
+    /// the put with its failure. Each face whose link took the offer is told to the put's `wait`,
+    /// so a drop told on a face is answered as sent where another face took the put
+    /// (`SendWait::answer`).
     #[cfg(all(feature = "admission-retry", wz_face_places, feature = "listen"))]
     fn retry_on_faces(
         &self,
         leg: &LinkLeg<'_>,
         droppable: bool,
+        wait: &SendWait,
         reached: &DroppedOn,
         retry: AdmissionRetry,
     ) -> Result<usize, FanoutError> {
         // A pass after the first offers the put only to a link that admitted it and had no room.
         let ask = core::cell::Cell::new(EgressAsk::Admission);
         let mut offer_on = |tx: LinkTxOf<'_, C, L>| match tx.alone_wire() {
-            Some(alone) => leg.offer_to(&alone.actions, ask.get()),
+            Some(alone) => {
+                let offered = leg.offer_to(&alone.actions, ask.get());
+                if offered.1 == Some(Offered::Took) {
+                    wait.answered(LegFate::Took, None, || None);
+                }
+                offered
+            }
             None => (Ok(0), None),
         };
         let mut passes = RetryPasses::of(retry);
