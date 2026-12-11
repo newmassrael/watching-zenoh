@@ -304,6 +304,17 @@ impl<T> Drop for PlacedLock<T> {
     }
 }
 
+/// The flag of a face's place one holder at a time takes: one that keeps the change asked inside a
+/// hold for the holder to make, where one can be (`wz_place_carries`).
+#[cfg(wz_place_carries)]
+pub(crate) type OneHolderPlace = Flag;
+
+/// The flag of a face's place one holder at a time takes, no change of which is asked inside a
+/// hold: in the one-lock form both lie under the session's lock, and on one thread a hold runs no
+/// code of the program's.
+#[cfg(not(wz_place_carries))]
+pub(crate) type OneHolderPlace = wz_runtime_coop::sync::UnnestedFlag;
+
 /// The owner of the values the session's runtime lends its links' sessions: the session's lock
 /// (`Session::lock`), under which alone they are reached, so they take no lock of their own
 /// ([`SessionLock`]).
@@ -324,7 +335,7 @@ pub(crate) enum UnderCoreLock {}
 unsafe impl ConfinedOwner for UnderCoreLock {
     // Every place of such a runtime is reached under the session's lock too, so its lock is the
     // flag of one holder at a time.
-    type PlaceLock = Flag;
+    type PlaceLock = OneHolderPlace;
     // Where a read task waits beside the program's calls, it reads the links' dues and the
     // session's own with nothing held: those words are the target's atomic word, every other
     // value a cell under the lock. Without it one thread makes every read.
@@ -559,6 +570,19 @@ mod tests {
         );
     }
 
+    /// A face's place of one holder at a time keeps a change for its holder only on one thread over
+    /// the program's own transport, whose calls run inside a hold, and keeps no word elsewhere; the
+    /// place of the one thread's faces is that place. Turned red by a `wz_place_carries` given
+    /// otherwise, which loses a close asked inside a send or pays for one that cannot be.
+    #[test]
+    fn a_one_holder_place_keeps_a_change_only_where_one_is_asked_inside_a_hold() {
+        use wz_runtime_coop::sync::{NextWord, PlaceNext};
+        assert_eq!(
+            <<super::OneHolderPlace as PlaceNext>::Next as NextWord>::KEEPS,
+            cfg!(all(feature = "app-transport", not(feature = "threads")))
+        );
+    }
+
     /// The one-thread form lends a link's session its values under the session's one lock, with no
     /// lock of their own; the form of several threads lends them under the face's locks, with no
     /// lock of their own either, counts what the faces share across threads and a link's own
@@ -622,7 +646,7 @@ mod tests {
             // counted for one task, as no other thread reaches them but under that lock.
             same(
                 PhantomData::<<Kind as LockKind>::PlaceLock>,
-                PhantomData::<wz_host_sync::Flag>,
+                PhantomData::<super::OneHolderPlace>,
             );
             same(
                 PhantomData::<<Kind as LockKind>::LinkCount>,

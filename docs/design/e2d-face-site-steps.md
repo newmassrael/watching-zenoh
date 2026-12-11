@@ -67,7 +67,7 @@ conflict, not a wait.
 | **T2-2** | The record holds no link handle: `Link::Wire` carries nothing, and every read of the record's wire is a read of the row at the same place | `FaceAt` with its `FaceSession`, `FaceWire`, `LendsSession` impls; `OnWire`, `ActOn`, `LendInto`; `FaceRecord::Wire` and `up` | none | conflict: the record's `link` field, beside the fields D3-8 moves | -500 to -1,200 |
 | **T2-3** (built) | A placed link's parts hold its session half and its handle as fields; its end is the row's (`SiteRow::end`) and its waits the record's (`PlacedLink`), so the parts keep neither | `Wire`, `WireOver`, `TaskEnd`, the entries of `LinkReadiness` no place reads | none | none | -50 to -200 |
 | **T2-4** | What the supervisor still keeps (ports, the dial's bookkeeping, face ids, the move and generation counts, the tie and admission) is the transport state's, over the engine's one face table | `LinkSupervisor`, `FaceRecord`, `FacePlaces` as traits generic over the record | none | none | 0 to -300 |
-| **T2-5** | Where a face's send place is no lock of its own (`wz_one_send_place`, `wz_dial_alone`), it is a column of the row under the session's lock; the next-change carry stays only where another holder can hold the place across the session's lock | `FaceSite`'s carry and its placing guard in those forms | none | none | 0 in the API twin (6); the client's look at the carry alone |
+| **T2-5** (built) | Where a face's send place is no lock of its own (the one-lock form, and one thread), no change of it is asked inside a hold, so it keeps none (`UnnestedFlag`); the next-change carry stays where another holder can hold the place across the session's lock: the faces' own locks, and one thread over the program's transport, whose calls a send runs inside its hold (`wz_place_carries`) | `FaceSite`'s carry in those forms | none | none | 0 in the API twin (6); the client's look at the carry alone |
 
 Sum, as first written: -2,850 to -6,600, against `e2-one-read-turn.md`'s -4,000 to -6,000 for E2d.
 Read to the line (section 6), the API twin's sum is -300 to -1,500.
@@ -98,9 +98,10 @@ the same record's `link` field, so whichever lands second is rebased on the othe
 
 - T2-1 moves the read's wait gathering from `Core` to the engine, which holds the rows: the
   read's Ir is measured against the merge base, as E2a's was.
-- T2-5 depends on whether a nested call on one thread can find the place held (a blocking send's
-  wait for room that reads). Read to the line before it is written; if the carry is needed there,
-  the step is dropped and the estimate goes with it.
+- T2-5 depends on whether a nested call on one thread can find the place held. Read to the line: a
+  blocking send lets go of the place for its wait for room, so no read nests inside a hold; a send
+  over the program's transport (`app-transport`) runs the program's `send` inside its hold, where
+  a close made from it finds the place held, and that build keeps the carry.
 - F2a's bytes are small: its worth is the one holder of the job's due, which D3-6 and D3-8 then
   name as an entity kind.
 
