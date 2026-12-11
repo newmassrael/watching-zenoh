@@ -1016,8 +1016,11 @@ def glob_paths(tree, word: str, base: str) -> tuple[list[str], list[str]]:
 
 
 def _globs(text: str) -> list[re.Match[str]]:
-    """The paths of `text` with a wildcard (`_GLOB_WORD`)."""
-    return [m for m in _GLOB_WORD.finditer(text) if "*" in m.group(1) or "?" in m.group(1)]
+    """The paths of `text` with a wildcard (`_GLOB_WORD`). One of wildcards alone names nothing: it
+    is a regex's, a comment's bounds or a shell's `${path##*/}` (`.*/`, `*/`, `**/`), and as a glob
+    it would be every file of the tree."""
+    return [m for m in _GLOB_WORD.finditer(text)
+            if ("*" in m.group(1) or "?" in m.group(1)) and any(c.isalnum() for c in m.group(1))]
 
 
 #: A value a shell variable is given that names a path from the root and nothing else a run may
@@ -5437,11 +5440,17 @@ def _held(ctx: Ctx, lane: str, canon: bytes, part: str | None) -> Analysis | Non
         if _carried(ctx.tree.root, then, commit, latest):
             COUNTS["carried"] += 1
             return latest
-    stored = sorted(_stored(lane, canon, part), key=lambda e: e[0] != commit)
-    found = next((a for then, a in stored if _carried(ctx.tree.root, then, commit, a)), None)
-    if found is not None:
-        COUNTS["stored"] += 1
-    return found
+    asked = {then for then, _ in _LATEST.get((lane, canon, part), ())}
+    for then, text in sorted(_stored(lane, canon, part), key=lambda e: e[0] != commit):
+        d = None if then in asked else delta(ctx.tree.root, then, commit)
+        # One of a tree of another context is not read: it cannot be carried (`_carried`).
+        if d is None or d.context:
+            continue
+        found = _stored_analysis(text)
+        if found is not None and _carried(ctx.tree.root, then, commit, found):
+            COUNTS["stored"] += 1
+            return found
+    return None
 
 
 def _remember(commit: str, lane: str, canon: bytes, part: str | None, a: Analysis) -> None:
@@ -5782,37 +5791,45 @@ def _store_file(lane: str, canon: bytes, part: str | None) -> Path | None:
 #: How many analyses of one (lane, entry, part) the store keeps, the latest first: a plan reads a
 #: base and a changed tree, and the next plan reads both again.
 _STORE_DEPTH = 4
-#: The store's files read last, by path: [(commit, analysis)], the latest first. What a plan takes
-#: of one it keeps (`_ANALYSIS`); the analyses of other commits beside it are not held.
-_STORED = git_tree.Bounded(8, lambda _path, _kept: 1)
+#: The store's files read last, by path: [(commit, the analysis's text)], the latest first.
+_STORED = git_tree.Bounded(4 << 20, lambda _path, kept: sum(len(text) for _, text in kept))
 
 
-def _stored(lane: str, canon: bytes, part: str | None) -> list[tuple[str, Analysis]]:
-    """The stored analyses of (lane, entry, part) with their commits, the latest first; none when
-    the store has none or its file does not read as one."""
+def _stored(lane: str, canon: bytes, part: str | None) -> list[tuple[str, str]]:
+    """The stored analyses of (lane, entry, part) with their commits, the latest first, each as its
+    text (`_stored_analysis`): most are asked only for their commit. No analysis when the store has
+    none or its file does not read as one. The file's first line says whose it is, and each one after it
+    is a commit, a blank and its analysis."""
     path = _store_file(lane, canon, part)
     if path is None:
         return []
     return _STORED.take(path, lambda: _read_stored(path, lane, part))
 
 
-def _read_stored(path: Path, lane: str, part: str | None) -> list[tuple[str, Analysis]]:
-    out: list[tuple[str, Analysis]] = []
+def _read_stored(path: Path, lane: str, part: str | None) -> list[tuple[str, str]]:
     try:
-        doc = json.loads(plan_store.read_text(path))
-        if isinstance(doc, dict) and doc.get("lane") == lane and doc.get("part") == part:
-            for e in doc["entries"]:
-                a = e["analysis"]
-                out.append((e["commit"], _shared(Analysis(
-                    a["runci"], dict(a["scripts"]), set(a["files"]), dict(a["links"]), list(a["lock"]),
-                    list(a["opaque"]), dict(a["views"]), frozenset(a["reads"]), dict(a["why"]), dict(a["via"]),
-                    str(a["probes"])))))
+        head, *lines = plan_store.read_text(path).splitlines()
+        if json.loads(head) != {"lane": lane, "part": part}:
+            return []
+        return [(commit, text) for commit, _, text in (line.partition(" ") for line in lines)]
     except FileNotFoundError:
         return []
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError):
         COUNTS["unreadable"] += 1
         return []
-    return out
+
+
+def _stored_analysis(text: str) -> Analysis | None:
+    """The analysis of a stored text; None for a text that does not read as one."""
+    try:
+        a = json.loads(text)
+        return _shared(Analysis(
+            a["runci"], dict(a["scripts"]), set(a["files"]), dict(a["links"]), list(a["lock"]),
+            list(a["opaque"]), dict(a["views"]), frozenset(a["reads"]), dict(a["why"]), dict(a["via"]),
+            str(a["probes"])))
+    except (ValueError, KeyError, TypeError):
+        COUNTS["unreadable"] += 1
+        return None
 
 
 #: The collections of the analyses, by their type and a hash of what they hold: `_same`'s.
@@ -5871,16 +5888,12 @@ def _store(lane: str, canon: bytes, part: str | None, commit: str, a: Analysis) 
     path = _store_file(lane, canon, part)
     if path is None:
         return
-    kept = [(commit, a)] + [(c, e) for c, e in _stored(lane, canon, part) if c != commit]
-    _STORED[path] = kept = kept[:_STORE_DEPTH]
-    doc = {"lane": lane, "part": part,
-           "entries": [{"commit": c, "analysis": {"runci": e.runci, "scripts": e.scripts, "files": sorted(e.files),
-                                                  "links": e.links, "lock": e.lock, "opaque": e.opaque,
-                                                  "views": e.views, "reads": sorted(e.reads),
-                                                  "why": e.why, "via": e.via, "probes": e.probes}}
-                       for c, e in kept]}
+    text = json.dumps({**a._asdict(), "files": sorted(a.files), "reads": sorted(a.reads)}, sort_keys=True)
+    kept = [(commit, text), *(e for e in _stored(lane, canon, part) if e[0] != commit)][:_STORE_DEPTH]
+    _STORED.put(path, kept)
     try:
-        plan_store.write_text(path, json.dumps(doc, sort_keys=True))
+        plan_store.write_text(path, "\n".join([json.dumps({"lane": lane, "part": part}),
+                                               *(f"{c} {held}" for c, held in kept)]))
     except OSError:
         # The store saves work; a run that cannot write it reads every lane itself next time.
         COUNTS["unwritten"] += 1
@@ -6966,10 +6979,21 @@ def _unit(ctx: Ctx, lane: str, part: str | None) -> dict:
     return runci_plan.unit(lane, _ASKS[ctx.tree.tree].get(lane, runci_plan.Asks()), part)
 
 
-#: The records made in this process, by root, commit, unit, the commit whose declaration was read
-#: and machine: a plan digests a lane and then explains it from the same two records. Nothing
-#: changes a record once made.
-_RECORDS: dict[tuple, dict] = {}
+class _Record(dict):
+    """A record `record` made, with its digest once asked (`_digest_of`)."""
+
+    digest: str | None = None
+
+
+def _record_bytes(_key: object, rec: dict) -> int:
+    """About the bytes a record holds of its own; an opaque one's inputs are its tree's."""
+    return 4096 + 100 * len(rec["spec"]["scripts"]) + (0 if rec["opaque"] else 16 * len(rec["inputs"]["files"]))
+
+
+#: The records made last in this process, by root, commit, unit, the commit whose declaration was
+#: read and machine: a plan digests a lane and then explains it from the same two records. Nothing
+#: changes a record once made. Bounded: a check's thousands of units list thousands of files each.
+_RECORDS = git_tree.Bounded(64 << 20, _record_bytes)
 
 
 def record(root: Path, rev: str, lane_id: str, *, env_reader: EnvReader | None = None,
@@ -6978,11 +7002,10 @@ def record(root: Path, rev: str, lane_id: str, *, env_reader: EnvReader | None =
            None if decls_from is None else _commit_of(root, decls_from), env_reader)
     if key in _RECORDS:
         COUNTS["records remembered"] += 1
-        return _RECORDS[key]
+        return _RECORDS.take(key, dict)
     started = time.monotonic()
     try:
-        _RECORDS[key] = _record(root, rev, lane_id, env_reader, decls_from)
-        return _RECORDS[key]
+        return _RECORDS.take(key, lambda: _record(root, rev, lane_id, env_reader, decls_from))
     finally:
         COUNTS["records"] += 1
         SPENT["recording"] += time.monotonic() - started
@@ -7005,14 +7028,14 @@ def _record(root: Path, rev: str, lane_id: str, env_reader: EnvReader | None, de
         "scripts": sorted([p, oid] for p, oid in a.scripts.items()),
     }
     inputs = _whole_tree(ctx.tree) if a.opaque else _listing(ctx.tree, a)
-    return {
+    return _Record({
         "schema": SCHEMA,
         "lane": lane_id,
         "opaque": a.opaque,
         "spec": spec,
         "env": _env(ctx, env_reader or machine_reader, _lane_tools(ctx.tree, lane, spec["unit"], a.scripts)),
         "inputs": inputs,
-    }
+    })
 
 
 #: The inputs of an opaque record at a commit, and their canonical bytes: every opaque unit of a
@@ -7025,9 +7048,11 @@ _WHOLE: dict[str, tuple[dict, bytes]] = {}
 #: so each row is made and encoded once.
 _ROWS: dict[str, dict[tuple[str, str], tuple[list, bytes]]] = {}
 
-#: The canonical bytes of each listing's rows, by the listing's identity; the listing is held with
-#: them, so an identity is never another listing's.
-_LISTED: dict[int, tuple[dict, list[bytes]]] = {}
+
+class _Listing(dict):
+    """The inputs `_listing` made, with the canonical bytes of its rows."""
+
+    encoded: list[bytes]
 
 
 def _listing(tree: GitTree, a: Analysis) -> dict:
@@ -7047,17 +7072,16 @@ def _listing(tree: GitTree, a: Analysis) -> dict:
             row = rows[(p, listed)] = (item, _canon(item))
         files.append(row[0])
         encoded.append(row[1])
-    inputs = {"files": files, "gitlinks": sorted([p, c] for p, c in a.links.items()), "lock": a.lock}
-    _LISTED[id(inputs)] = (inputs, encoded)
+    inputs = _Listing(files=files, gitlinks=sorted([p, c] for p, c in a.links.items()), lock=a.lock)
+    inputs.encoded = encoded
     return inputs
 
 
 def _listing_bytes(inputs: dict) -> bytes | None:
     """`_canon(inputs)` of a listing `_listing` made, from its rows' bytes; None for any other."""
-    held = _LISTED.get(id(inputs))
-    if held is None or held[0] is not inputs:
+    if not isinstance(inputs, _Listing):
         return None
-    return (b'{"files":[' + b",".join(held[1]) + b'],"gitlinks":' + _canon(inputs["gitlinks"])
+    return (b'{"files":[' + b",".join(inputs.encoded) + b'],"gitlinks":' + _canon(inputs["gitlinks"])
             + b',"lock":' + _canon(inputs["lock"]) + b"}")
 
 
@@ -7110,17 +7134,11 @@ def keep_stores() -> None:
             COUNTS["written"] += 1
 
 
-#: The digest of each record `record` made, by the record's identity; the record is held with it,
-#: so an identity is never another record's.
-_RECORD_DIGESTS: dict[int, tuple[dict, str]] = {}
-
-
-def _digest_of(rec: dict) -> str:
-    held = _RECORD_DIGESTS.get(id(rec))
-    if held is None or held[0] is not rec:
-        held = (rec, digest_of(rec))
-        _RECORD_DIGESTS[id(rec)] = held
-    return held[1]
+def _digest_of(rec: _Record) -> str:
+    """The digest of a record `record` made, made once."""
+    if rec.digest is None:
+        rec.digest = digest_of(rec)
+    return rec.digest
 
 
 #: The variable that names, to a copy of the tree with no checkout of its own, the checkout whose
@@ -9465,7 +9483,8 @@ def selftest() -> int:
         # its form gates off, a file a test declares it reads, its leg's row.
         fresh6 = []
         for (rev, leg), a in carried6.items():
-            fresh6 += [] if part_at(rev, leg) == a else [(rev[:8], leg)]
+            # (what each asked of the tree's paths is of the whole lane's analysis, which may be another's)
+            fresh6 += [] if part_at(rev, leg)._replace(probes="") == a._replace(probes="") else [(rev[:8], leg)]
             _NARROWED_AT.clear()
         expect("a carried leg's part is the one made afresh", fresh6 == [], fresh6)
         parses = [0]
@@ -10754,10 +10773,11 @@ def selftest() -> int:
         "deploy/b.json": "{}\n", "deploy/records/r.txt": "a record\n",
         "scripts/deploy-check.sh": ('#!/usr/bin/env bash\nROOT="$(cd "$(dirname "$0")/.." && pwd)"\n'
                                     'DEPLOY_DIR="$ROOT/deploy"\nfor f in "$DEPLOY_DIR"/*.json; do\n'
-                                    '    cat "$f"\ndone\n'),
+                                    '    echo "${f##*/}"\n    cat "$f"\ndone\n'),
         "scripts/deploy-list.sh": ('#!/usr/bin/env bash\nROOT="$(cd "$(dirname "$0")/.." && pwd)"\n'
                                    'DEPLOY_DIR="$ROOT/deploy"\nls -R "$DEPLOY_DIR"\n'),
         "scripts/lib/globber.py": ('from pathlib import Path\n\nROOT = Path(__file__).resolve().parents[2]\n'
+                                   'COMMENT = ("/*", "*/", ".*/", "**/", "*/**")\n'
                                    'for path in sorted(ROOT.glob("deploy/*.json")):\n    print(path.read_text())\n'),
     }
     with Fixture() as fxg:
@@ -10771,6 +10791,11 @@ def selftest() -> int:
                           ("Dy", "in a python string")):
             expect(f"a glob {how} names the files it matches and not its directory",
                    jsons <= gfiles[lane] and "deploy/records/r.txt" not in gfiles[lane], (lane, sorted(gfiles[lane])))
+        # Red if a word of wildcards alone (`"${f##*/}"`, a regex's `.*/`) is read as a glob, which
+        # every file of the tree would match.
+        for lane in ("Dv", "Dy"):
+            expect("a word of wildcards alone names no file", "docs/other.md" not in gfiles[lane],
+                   (lane, sorted(gfiles[lane])))
         # Red if a variable used alone stops naming the directory it holds.
         expect("a variable used alone names its whole directory", "deploy/records/r.txt" in gfiles["Dx"],
                sorted(gfiles["Dx"]))
@@ -11102,17 +11127,20 @@ def _guard_records(root: Path, ctx: Ctx, *, paths: tuple[str, ...] = _GUARD_RECO
     try:
         changed = _paths_changed(root, ctx.tree.commit, list(paths))
         moved, _ = _plan_changed(root, ctx.tree.commit, changed, tables=tables)
-        anything, _ = _plan_changed(root, ctx.tree.commit, _paths_changed(root, ctx.tree.commit, [any_path]),
-                                    tables=tables)
+        suspects = [u for u in sorted(set(moved) - set(readers)) if u.partition(":")[0] not in opaque]
+        if suspects:
+            # Asked of these alone: a plan of every unit would take as long again to say it of the rest.
+            other = _paths_changed(root, ctx.tree.commit, [any_path])
+            analyse_all(context(root, other), [_split_id(u) for u in suspects])
+            anything = set(_moved(root, ctx.tree.commit, other, [{"id": u} for u in suspects], None))
+            suspects = [u for u in suspects if u not in anything]
     except (DigestError, lane_graph.GraphError, GitError) as err:
         print(f"lane_digest: FAIL -- the record guard could not plan: {err}", file=sys.stderr)
         return 1
     findings = []
     if readers and readers[0] not in moved:
         findings.append(f"it does not move {readers[0]}, which reads them, so the guard holds nothing")
-    for unit in sorted(set(moved) - set(anything) - set(readers)):
-        if unit.partition(":")[0] in opaque:
-            continue
+    for unit in suspects:
         said = explain(root, ctx.tree.commit, changed, unit, env_reader=_one_machine)
         findings.append(f"it moves {unit}, and no lane may read them:\n{said}")
     for finding in findings:

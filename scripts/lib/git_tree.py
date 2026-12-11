@@ -765,6 +765,12 @@ class Bounded(dict):
             self.held -= self.weigh(first, self.pop(first))
         return value
 
+    def put(self, key, value) -> None:
+        """Holds `value` for `key`, in place of what it held."""
+        if key in self:
+            self.held -= self.weigh(key, self.pop(key))
+        self.take(key, lambda: value)
+
     def clear(self) -> None:
         super().clear()
         self.held = 0
@@ -1010,6 +1016,11 @@ def selftest() -> int:
     few.take("e", lambda: "e")
     expect("a value larger than the cache is held alone, until another is taken", list(few) == ["e"] and few.held == 1,
            list(few))
+    few.put("e", "eeee")
+    few.put("f", "ff")
+    # Red if a value put in another's place is not the one held, or both are counted.
+    expect("a value put in another's place is held and counted in its place", list(few.items()) == [("e", "eeee"), ("f", "ff")]
+           and few.held == 6, (dict(few), few.held))
     # Red if what a container holds at any depth is not counted in its weight.
     one_name = "x" * 1000
     expect("the weight of a container holds what it holds",

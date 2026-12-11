@@ -1719,6 +1719,18 @@ const LEG_REACH_BYTES: usize = 32 << 20;
 /// The bytes of what [`lane_graph::gated_off`] left out of their packages.
 const GATED_OFF_BYTES: usize = 4 << 20;
 
+/// The legs of a table, each by its part ([`row_table::leg_part`]).
+type LegTable = Result<HashMap<String, row_table::Leg>, String>;
+
+/// `_legs`: the legs of the table of legs `text` is, or why it is none.
+fn legs_of(text: &str) -> LegTable {
+    let legs = row_table::parse(text).and_then(|t| row_table::legs(&t))?;
+    Ok(legs
+        .into_iter()
+        .map(|leg| (row_table::leg_part(&leg.name), leg))
+        .collect())
+}
+
 /// `_leg_ask`: what a leg asks of its package: every feature token of its row, and the default
 /// set unless the token `-default` leaves it out. A token `@env:` is no feature.
 fn leg_ask(leg: &row_table::Leg) -> lane_graph::Ask {
@@ -1800,6 +1812,8 @@ pub struct Digester {
     leg_reach: Bounded<String, Rc<LegReach>>,
     /// `_GATED_OFF`: what [`lane_graph::gated_off`] leaves out of a package of a [`LegReach`]
     gated_off: Bounded<GatedKey, Rc<BTreeSet<String>>>,
+    /// the legs of a table of legs, or why it is none, by (commit, table)
+    legs: HashMap<(String, String), Rc<LegTable>>,
     asks: HashMap<String, IndexMap<String, Asks>>,
     machine: HashMap<Option<String>, Machine>,
     refs: HashMap<RefsKey, Option<Rc<PyRefs>>>,
@@ -1835,6 +1849,7 @@ impl Digester {
             crate_reach: HashMap::new(),
             leg_reach: Bounded::new(LEG_REACH_BYTES),
             gated_off: Bounded::new(GATED_OFF_BYTES),
+            legs: HashMap::new(),
             asks: HashMap::new(),
             machine: HashMap::new(),
             refs: HashMap::new(),
@@ -2526,20 +2541,25 @@ impl Digester {
             .get(lane)
             .map(|e| e.legs.clone())
             .unwrap_or_default();
-        let legs = if table.is_empty() {
-            Vec::new()
-        } else {
-            let text = tree.text(&table)?.unwrap_or_default();
-            row_table::parse(text)
-                .and_then(|t| row_table::legs(&t))
-                .map_err(|err| {
-                    digest_error(format!(
-                        "lane {lane} at {}: {table}: {err}",
-                        short(commit_of(tree))
-                    ))
-                })?
+        let asked = (commit_of(tree).to_string(), table.clone());
+        let legs = match self.legs.get(&asked) {
+            Some(found) => found.clone(),
+            None => {
+                let read = if table.is_empty() {
+                    Ok(HashMap::new())
+                } else {
+                    legs_of(tree.text(&table)?.unwrap_or_default())
+                };
+                self.legs.entry(asked).or_insert(Rc::new(read)).clone()
+            }
         };
-        let Some(leg) = legs.iter().find(|l| row_table::leg_part(&l.name) == part) else {
+        let legs = legs.as_ref().as_ref().map_err(|err| {
+            digest_error(format!(
+                "lane {lane} at {}: {table}: {err}",
+                short(commit_of(tree))
+            ))
+        })?;
+        let Some(leg) = legs.get(part) else {
             let named = if table.is_empty() {
                 "its table"
             } else {
