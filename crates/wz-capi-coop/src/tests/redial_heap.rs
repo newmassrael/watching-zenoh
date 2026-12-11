@@ -747,6 +747,47 @@ fn open_refusing(links: Refusals) -> Option<OpenError> {
     .err()
 }
 
+/// An open whose one endpoint is refused at the open's own look ends the session there, as a
+/// read's look that ends it does: the open answers the endpoint's refusal and its drive reads the
+/// session closed. The CONTROL is the session open before its links are. Turned red by an open
+/// whose look keeps its end apart from a read's: the refusal answered and the session left open.
+#[test]
+fn an_open_whose_look_refuses_its_one_endpoint_leaves_the_session_closed() {
+    let engine = (|| CoopConfig {
+        endpoints: vec![ONE[0].into()],
+        ..client_config()
+    })
+    .open_with(|input| {
+        Session::<_, _>::assemble(
+            refusing(),
+            host::Clock,
+            host::Entropy,
+            input,
+            SessionPolicy::defaults(),
+            OpenKeyIds::none(),
+            crate::arena::OpenStorage {
+                memory: &AllocatorMemory,
+                plan: crate::arena::PlanFrom::config(),
+            },
+        )
+    })
+    .expect("the session is assembled");
+    let drive = Session::into_drive(engine);
+    assert!(
+        !drive.is_closed(),
+        "CONTROL: the session is open before its links are"
+    );
+    let refused = drive.open_links(crate::OpenUntil::DialBegun).err();
+    assert!(
+        matches!(refused, Some(OpenError::Unreachable(_))),
+        "the open answers its endpoint's refusal: {refused:?}"
+    );
+    assert!(
+        drive.is_closed(),
+        "the open's look that ended the session closed it"
+    );
+}
+
 /// An open asks its links' waits to keep what each handle its links may hold at once takes
 /// (`crate::arena::handles_of`: its links, its ports and the two sockets of each of its groups),
 /// once and before it dials, whether its tables are lent at the open or take their memory on use,
