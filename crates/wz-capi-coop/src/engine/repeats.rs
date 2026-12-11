@@ -112,7 +112,7 @@ pub(crate) struct PushRepeats<Abi: EngineCallbacks> {
     /// The place of the Push noted whose bytes its read has not told yet.
     noted: Option<usize>,
     /// The pool of the links' receive buffers a Push's payload lies in.
-    #[cfg(not(wz_on_use))]
+    #[cfg(wz_links_lent)]
     rx_shares: Option<wz_session_core::byte_cells::CountedByteCells<crate::arena::LinkCellFlag>>,
 }
 
@@ -136,7 +136,7 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
             reached_at: 0,
             next: 0,
             noted: None,
-            #[cfg(not(wz_on_use))]
+            #[cfg(wz_links_lent)]
             rx_shares: None,
         }
     }
@@ -159,7 +159,7 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
         sample: &SampleRef<'_>,
         call: &SubscriberCall<Abi>,
         reached_at: usize,
-        #[cfg(not(wz_on_use))] rx_shares: Option<
+        #[cfg(wz_links_lent)] rx_shares: Option<
             wz_session_core::byte_cells::CountedByteCells<crate::arena::LinkCellFlag>,
         >,
     ) {
@@ -167,7 +167,7 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
             self.forget();
             self.reached_at = reached_at;
         }
-        #[cfg(not(wz_on_use))]
+        #[cfg(wz_links_lent)]
         {
             self.rx_shares = rx_shares;
         }
@@ -292,8 +292,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 sample,
                 call,
                 self.rows_moved.now(),
-                #[cfg(not(wz_on_use))]
-                held.0.engine.rx_shares,
+                #[cfg(wz_links_lent)]
+                Some(held.0.engine.rx_shares),
             );
         }
     }
@@ -320,9 +320,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (kept, payload, len) = repeats.find(rest, reliable, priority)?;
         let call = run.on(kept.row?, reached_at)?;
         let sample = kept.push.sample(payload);
-        #[cfg(not(wz_on_use))]
+        #[cfg(wz_links_lent)]
         let sample = SampleRef {
-            payload_cell: super::payload_cell_in(repeats.rx_shares.as_ref(), payload),
+            payload_cell: repeats
+                .rx_shares
+                .as_ref()
+                .and_then(|pool| super::payload_cell_in(pool, payload)),
             ..sample
         };
         #[cfg(test)]
