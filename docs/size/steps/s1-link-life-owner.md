@@ -402,7 +402,7 @@ removed, before measurement.
 | S1R-4 | one look at a face's life, the open's and the read's, each reaching the face's place once after the life's look; the walk turns a row with no call of its own (8.10) | the open's copy of the look, `Session::after_look`, `LinkSupervisor::dial_answered_between_steps`, `Session::face_pass`, `FacePass` | turn | 300 to 800 |
 | S1R-5 | one wait: its bound the rows' dues alone, a face's next look read once as its row's due, as zenoh-pico's wait iterator walks its peers' sockets; a pass on the kept set the walk's (8.10) | the wait's reading of each face's life (`idle_wait`'s clock closure and `wake_at`), `Timing::idle_wait_after`, `Session::kept_turn` | turn | 300 to 900 |
 | S1R-6 | one owner of a port's life, the supervisor: a refusal judged into its next try or its letting go by one body, its pace the life's `RetryPace` kept in the port's row, its next try one word the session's due reads (8.12) | `SessionState::port_refused_at`, `LinkSupervisor::port_pace`, `LinkSupervisor::listen_again_at`, `LinkSupervisor::ports_again_us`, `LinkSupervisor::again_us` | accept | 300 to 700 |
-| S1R-7 | one body of a face dialled beside the dial role's, whether it is named by the program or by the endpoints, and the start of the faces dialled beside told by the look, as zenoh-pico's pending peers are one list its add-peers task walks | `faces_added::dial_added` (into the one body), `besides_due` (into the look) | dial | 50 to 200 |
+| S1R-7 | one body of a face dialled beside the dial role's, whether it is named by the program or by the endpoints, and the start of the faces dialled beside told by the look, as zenoh-pico's pending peers are one list its add-peers task walks (8.14) | `AddedFaces::dial_added`, `dial_named` (into `dial_face`), `besides_due` (into the look), the trait's `dial_besides` | dial | 50 to 200 |
 | S1R-8 | the session's end is the life's `Close` to each face, carried by the session's look as any other input, and a link lost one body where the life and the read's end meet, as `_zp_unicast_failed_result` is | `LinkSupervisor::end_faces`, `keep_dial_only`, `close_turn`; the engine's `let_go_of_rows`, `read_ends`, `drop_recorded_link`, `let_go_link` | end | 400 to 800 |
 | S1R-9 | the dues of a link (lease, keep-alive, the handshake's deadline) written by one body, the timers' step, into the link's due word, which every driver reads and nothing else (8.13) | `TransportTimers::next_due_ms`, `read_link_due`, `UnicastTransport::due_ms`, `LinkSession::wake_budget_ms` | machine | 300 to 600 |
 | sum | | | | 2,350 to 5,550 |
@@ -668,3 +668,40 @@ wait (`session_drive::wake_budget_tests`, the engine's `step`, `lease` and `keep
 tests) read the due after a step.
 
 Estimate: 300 to 600 B in each image (`next_due_ms` and its copies gone; the reader one load).
+
+### 8.14 S1R-7 read in code: one dial beside, started by the look
+
+Read at `3d409f8963`. A face dialled beside the dial role's had two bodies, each a copy of the
+same walk (the faces counted, a place found, the read's row made, the dial begun, the face
+placed, its dial put, its life opened): `AddedFaces::dial_added` for an endpoint of the
+session's own (`DialSet::Every`) and `AddedFaces::dial_named` for one named apart (the
+program's `attach_face`, the gossip). Each was compiled once per pair of closures its callers
+handed it. When the endpoints besides the dial role's were owed their faces was read by
+`besides_due`, which looked at the dial role's life through the face table at every serve of
+the session's entry and at every reading of the session's quiet due.
+
+After the step:
+
+- `AddedFaces::dial_face(Beside, ..)`: the one body. `Beside::Row` is an endpoint of the
+  session's own, its life walking the session's endpoints from its row while what is left of the
+  dial role's retry lasts, a dial refused at once its first try where the retry lasts;
+  `Beside::Named` is one named apart, dialled once, a dial refused at once refusing the face.
+  `Session::dial_face` is its one caller, so the body is compiled once.
+- `Besides::Due`: written by the look at the dial role's face, the one place its life moves
+  (`Besides::look_at`): owed now while that face is up or held, owed once again where it fell
+  back before they were dialled. The session's entry and its quiet due compare the variant;
+  `besides_dialled` turns it into `Dialled` and hands `Session::dial_besides` the row the dial
+  role's face settled on and the retry left, read off its life once.
+
+Deleted: `AddedFaces::dial_added`, `dial_named`, `besides_due` and the trait's
+`dial_besides` (its walk is `Session::dial_besides`'s). One change in behaviour: a face named
+apart whose place is not made after its dial was begun is refused, where it was counted as
+dialled. No RAM: `Due` holds nothing. A name dialled apart is borrowed until the face's dial
+copies it, so `Beside` is two words and a tag, not a locator's length.
+
+Tests: wz-capi-coop `faces_added`'s
+`the_look_owes_the_besides_their_faces_while_the_dial_role_is_settled` (the look's transitions,
+the refused cases of a session whose endpoints were dialled or are alternatives), and the
+existing `dial_set`, `one_face`, `node_dial`, `dial_in_flight`, `face_rejoin`,
+`multilink_join`, `router_role` and gossip tests of both kinds of dial. No red: the step moves no
+behaviour a test can reach but the place not made, which no test can make.

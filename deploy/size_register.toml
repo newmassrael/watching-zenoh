@@ -958,14 +958,15 @@ deletes = ["SessionState::port_refused_at", "LinkSupervisor::port_pace", "LinkSu
 id = "S1R-7"
 title = "one body of a face dialled beside, its start told by the look"
 design = "docs/size/steps/s1-link-life-owner.md"
-section = "8.9"
-status = "not-started"
+section = "8.14"
+status = "branch"
+branch = "s1beside-1212"
 families = ["peers"]
 cases = ["*"]
 owner = "s1life-1212"
 estimate = [50, 200]
 after = ["S1R-9"]
-deletes = ["dial_added", "besides_due"]
+deletes = ["AddedFaces::dial_added", "AddedFaces::dial_named", "AddedFaces::besides_due"]
 
 [[step]]
 id = "S1R-8"
