@@ -229,8 +229,8 @@ def _bin_sources(root: Path, package: dict, doc: dict) -> list[str]:
 
 def manifest_package(manifest: Path, workspace_text: str) -> dict:
     """A member as `cargo metadata --no-deps` describes it, as far as the lane reads it (its
-    name, features, `[package.metadata]` and the targets `cargo doc` documents), from the
-    manifest's text: the planner lists the parts in an export of the tree that has no submodule,
+    name, features, `[package.metadata]`, dependencies and the targets `cargo doc` documents),
+    from the manifest's text: the planner lists the parts in an export of the tree that has no submodule,
     where cargo cannot load the workspace. An optional dependency no feature names as `dep:`
     is a feature of its own name, as cargo makes it."""
     root = manifest.parent
@@ -244,6 +244,8 @@ def manifest_package(manifest: Path, workspace_text: str) -> dict:
     for dep in model.deps:
         if dep.optional and dep.name not in named_deps and dep.name not in features:
             features[dep.name] = [f"dep:{dep.name}"]
+    # In name order, as cargo lists them: the least giving-up among several is the first in it.
+    features = dict(sorted(features.items()))
     targets: list[dict] = []
     lib = doc.get("lib") or {}
     lib_path = lib.get("path", "src/lib.rs")
@@ -257,8 +259,13 @@ def manifest_package(manifest: Path, workspace_text: str) -> dict:
         targets.append({"kind": ["custom-build"], "src_path": str(root / build)})
     elif build is None and (root / "build.rs").is_file():
         targets.append({"kind": ["custom-build"], "src_path": str(root / "build.rs")})
+    dependencies = [
+        {"name": dep.package, "rename": dep.name if dep.name != dep.package else None,
+         "kind": None if dep.kind == "normal" else dep.kind, "optional": dep.optional,
+         "uses_default_features": dep.default, "features": list(dep.features), "target": dep.target}
+        for dep in model.deps]
     return {"name": package["name"], "features": features, "metadata": package.get("metadata"),
-            "targets": targets, "manifest_path": str(manifest)}
+            "targets": targets, "dependencies": dependencies, "manifest_path": str(manifest)}
 
 
 def manifest_packages(crates: Path = CRATES) -> list[dict]:
@@ -271,18 +278,29 @@ def manifest_packages(crates: Path = CRATES) -> list[dict]:
 def manifest_disagreements(cargo: list[dict], read: list[dict]) -> list[str]:
     """Where the manifests' reading (`manifest_packages`) and `cargo metadata` describe the
     members apart, in what the parts are made of: the members, their features, their
-    `[package.metadata]` and the sources `cargo doc` documents. A part the planner lists from
+    `[package.metadata]`, their dependencies on each other and the sources `cargo doc`
+    documents. A part the planner lists from
     the one and the lane measures from the other must be the same configurations."""
     by_cargo = {p["name"]: p for p in cargo}
     by_text = {p["name"]: p for p in read}
+    members = set(by_cargo) & set(by_text)
+
+    def on_members(package: dict) -> list[tuple]:
+        return sorted(
+            (d["name"], d.get("rename") or "", bool(d["optional"]), bool(d["uses_default_features"]),
+             tuple(sorted(d["features"])), bool(d.get("target")))
+            for d in package.get("dependencies", []) if d.get("kind") is None and d["name"] in members)
+
     out = [f"{name}: a member by {'cargo' if name in by_cargo else 'its manifest'} alone"
            for name in sorted(set(by_cargo) ^ set(by_text))]
-    for name in sorted(set(by_cargo) & set(by_text)):
+    for name in sorted(members):
         c, t = by_cargo[name], by_text[name]
         if c["features"] != t["features"]:
             out.append(f"{name}: features differ")
         if (c.get("metadata") or None) != (t.get("metadata") or None):
             out.append(f"{name}: [package.metadata] differs")
+        if on_members(c) != on_members(t):
+            out.append(f"{name}: the dependencies on members differ")
         if doc_feature_sets.documented_sources(c) != doc_feature_sets.documented_sources(t):
             out.append(f"{name}: the documented sources differ")
     return out
@@ -300,13 +318,20 @@ def configurations(packages: list[dict]) -> list[tuple[str, str, list[str]]]:
     return listed
 
 
-def given_up(package: dict) -> dict[str, list[str]]:
+def workspace_of(packages: list[dict]) -> doc_feature_sets.Workspace:
+    """The workspace `packages` describe, its guards read from the disk: what settles a reduced
+    configuration reads alike from cargo and from the manifests (`manifest_disagreements`)."""
+    return doc_feature_sets.Workspace(packages, doc_feature_sets.tree_guards)
+
+
+def given_up(package: dict, workspace: doc_feature_sets.Workspace) -> dict[str, list[str]]:
     """Each reduced configuration of the crate, by its label, and the features whose giving up
     compiles it (`doc_feature_sets.reduced_points`): the one in the label first."""
     texts = [path.read_text(encoding="utf-8", errors="replace")
              for path in doc_feature_sets.documented_sources(package)]
     named = doc_feature_sets.named_features(package["features"], texts)
-    return {label: given for label, _, given, _ in doc_feature_sets.reduced_points(package, named)}
+    reduced = doc_feature_sets.reduced_points(package, named, workspace)
+    return {label: given for label, _, given, _ in reduced}
 
 
 def part_names(crate: str, given: dict[str, list[str]]) -> list[str]:
@@ -500,7 +525,7 @@ def measure(args: argparse.Namespace) -> int:
                   file=sys.stderr)
             return 1
         (crate,) = only
-        given = given_up(next(p for p in packages if p["name"] == crate))
+        given = given_up(next(p for p in packages if p["name"] == crate), workspace_of(packages))
         without = {label for label, features in given.items() if args.without in features}
         if not without:
             print(f"reduced-docs FAIL: no reduced configuration of {crate} gives up {args.without}", file=sys.stderr)
@@ -809,8 +834,10 @@ def main(argv: list[str]) -> int:
             print(name)
         return 0
     if args.command == "parts":
-        for package in manifest_packages():
-            for name in part_names(package["name"], given_up(package)):
+        packages = manifest_packages()
+        workspace = workspace_of(packages)
+        for package in packages:
+            for name in part_names(package["name"], given_up(package, workspace)):
                 print(name)
         return 0
     if args.command == "settle":
