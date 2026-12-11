@@ -201,6 +201,17 @@ const REQUIRED: &[Required] = &[
         judges: true,
     },
     Required {
+        needles: &["scripts/wz-verify.sh", "retired_script_gate"],
+        seconds: "0.3 (its --check over this repository in the test profile, 2026-12-11, on the \
+                  binary the test layer's check beside it runs)",
+        why: "the script of a ported gate stays only for the modules that import it, and a rule \
+              changed there reaches no verdict; its register row holds its digest; Layer C0 \
+              alone read the rows, after the landing, and a landing that changed 39 such scripts \
+              and no row left main red; this refuses a landing to main that changes one without \
+              its port",
+        judges: true,
+    },
+    Required {
         needles: &["wz.land-integrator"],
         seconds: "0.0 (one git config read)",
         why: "owner decision 2026-10-27: a push to main raced another session's ledger round \

@@ -129,6 +129,9 @@ FRESHNESS_CALL = "assert_demo_binary_newer_than_sources"
 # The resolver a fixture names when the demo is ITS OWN subject. Reaching the
 # demo without naming this means reaching it inside a harness helper.
 DEMO_RESOLVER = "wz_ap_demo_binary"
+# The same resolver for a build of the demo with features its run needs, which it takes as an
+# argument.
+DEMO_RESOLVER_WITH = "wz_ap_demo_binary_with"
 
 # `Command::spawn` is the only route in this crate by which a child outlives the
 # call that started it; `Command::output` runs to completion. The token is
@@ -342,11 +345,11 @@ def demo_resolvers(chunks: dict[str, str], helper_reach: dict[str, frozenset[str
                    lib_code: str) -> frozenset[str]:
     """Every name through which a fixture holds the demo's path itself.
 
-    The resolver, each harness fn of no argument that returns a `PathBuf` and reaches it (the
+    The resolver, its form that names the build's features, each harness fn of no argument that returns a `PathBuf` and reaches it (the
     demo of a build the run needs, refused when it is another), and each `DemoRun` value whose
     `demo` is one of those.
     """
-    fns = {DEMO_RESOLVER} | {
+    fns = {DEMO_RESOLVER, DEMO_RESOLVER_WITH} | {
         name for name, body in chunks.items()
         if DEMO_RESOLVER in helper_reach.get(name, frozenset())
         and re.match(re.escape(name) + r"\s*\(\s*\)\s*->\s*(?:std::path::)?PathBuf\b", body)
@@ -652,6 +655,19 @@ fn unchecked_subject_in_a_covered_file() {
     let _ = read_captured(&mut child);
 }
 ''',
+    # The demo of a build with features its run needs, which the resolver's other form names.
+    "through_features.rs": '''\
+use wz_integration_tests::common::{read_captured, wz_ap_demo_binary_with};
+
+const DEMO_FEATURES: &[&str] = &["routing-router"];
+
+#[test]
+fn a_leg_on_a_demo_with_features() {
+    let demo = wz_ap_demo_binary_with(DEMO_FEATURES);
+    let child = Command::new(&demo).spawn().expect("x");
+    let _ = read_captured(&mut child);
+}
+''',
     # The refusal archetype: run to completion, assert the exit status.
     "oneshot_refusal.rs": '''\
 use wz_integration_tests::common::wz_ap_demo_binary;
@@ -776,6 +792,7 @@ _SELFTEST_EXPECTED = {
     "uncovered_two_subjects.rs::second_subject": "subject-carried",
     "covered_but_leaky.rs::checked_subject": "subject-asserting",
     "covered_but_leaky.rs::unchecked_subject_in_a_covered_file": "subject-carried",
+    "through_features.rs::a_leg_on_a_demo_with_features": "subject-carried",
     "oneshot_refusal.rs::refuses_the_flag": "refusal",
     "oneshot_no_status.rs::reads_the_usage_text": "subject-carried",
     "probe_route_only.rs::a_real_zenohd_answers": "probe",

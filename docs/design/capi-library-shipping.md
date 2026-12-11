@@ -304,7 +304,7 @@ UTF-16LE and refuses:
 - any source path left: a drive or home prefix, `registry/src`, `git/checkouts`, `crates/`,
   `scripts/`, `out/`, a file name ending `.rs`, `.py` or `.ld`, except the toolchain's library
   sources under the toolchain root's token `_rustc` (3.2) and the published crates its standard library is built from
-  under `/rust/deps/<crate>-<version>/`, the root the toolchain's own build maps them to: the
+  under `/cargo/registry/<index>/<crate>-<version>/`, the root the toolchain's own build maps them to: the
   prebuilt standard library carries them into a library with `std` (the panic hook's backtrace
   holds `rustc-demangle`'s on Windows) and no flag of this build reaches them;
 - any configured internal name: by default the package names of the library's graph in both

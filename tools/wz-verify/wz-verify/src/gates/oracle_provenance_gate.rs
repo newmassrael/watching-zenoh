@@ -12,14 +12,17 @@
 //!
 //! Every foreign oracle root this tree resolves is judged by a provenance mechanism, and every
 //! route to one reaches that judgement. Provisioner coverage: each resolved `target/<root>` is
-//! covered either by the zenohd oracle pin gate, asked for the roots it covers rather than copied,
-//! or by a stamp the owning script writes, found by resolving the root literal to the shell
-//! variable it is assigned to and requiring a `vendored_oracle_stamp_root` call on it under
-//! `$WZ_ARTIFACTS/target/<root>`. Consumer coverage, for stamped roots: every
-//! `artifact("target/<root>...")` site of the resolver crate reaches the provenance assertion,
-//! directly or through a resolver that does, and a site that joins the checkout's `target` itself
-//! is counted and refused, since it reads a directory no provisioner writes once an artifact root
-//! is set. Lane-scoped roots and the routes not required because of them are printed. It judges
+//! covered by the zenohd oracle pin gate, asked for the roots it covers rather than copied; by a
+//! stamp the owning script writes, found by resolving the root literal to the shell variable it is
+//! assigned to and requiring a `vendored_oracle_stamp_root` call on it under
+//! `$WZ_ARTIFACTS/target/<root>`; or by a test fixture of the store keyed by its inputs
+//! (`scripts/lib/fixtures.toml`), whose product is the root: a pin that moves is a new key, so the
+//! store never answers it with what another pin made. Consumer coverage: every
+//! `artifact("target/<root>...")` site of the resolver crate reaches what judges its root, the
+//! provenance assertion of a stamped one, directly or through a resolver that does, and for a
+//! fixture's the door that makes it present at the key the tree asks for; and a site that joins
+//! the checkout's `target` itself is counted and refused, since it reads a directory no provisioner
+//! writes once an artifact root is set. Lane-scoped roots and the routes not required because of them are printed. It judges
 //! routes and records, never freshness, which is the runtime's to answer.
 //!
 //! # Differences from the script
@@ -75,6 +78,9 @@ const PIN_GATE: &str = "scripts/lib/oracle_pin_gate.py";
 const PIN_GATE_NAME: &str = "oracle_pin_gate.py";
 const STAMP_LIB: &str = "scripts/lib/vendored-oracle.sh";
 const BUILD_SCRIPT: &str = "scripts/build-zenohd.sh";
+const FIXTURES: &str = "scripts/lib/fixtures.toml";
+/// The fixture store whose key is its inputs; the others keep what a recipe made under its own rule.
+const KEYED_STORE: &str = "fixtures";
 
 static RESOLVED_ROOT_RE: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
@@ -95,6 +101,7 @@ static STAMP_CALL_RE: LazyLock<Re> = LazyLock::new(|| {
     )
 });
 const ASSERT_FNS: [&str; 2] = ["assert_oracle_provenance", "assert_zenoh_pico_oracle_fresh"];
+const ENSURE_FNS: [&str; 2] = ["ensure_fixture", "ensure_fixture_with"];
 static FN_RE: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
         r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*[(<]",
@@ -166,6 +173,37 @@ fn stamped_roots(corpus: &Corpus) -> Result<BTreeMap<String, String>, String> {
     Ok(found)
 }
 
+/// Roots a fixture of the keyed store makes, mapped to that fixture's name.
+fn fixture_roots(corpus: &Corpus) -> Result<BTreeMap<String, String>, String> {
+    let Some(text) = corpus.text(FIXTURES).map_err(|e| e.to_string())? else {
+        return Ok(BTreeMap::new());
+    };
+    let table: toml::Table = text
+        .parse()
+        .map_err(|e| format!("oracle-provenance-gate: FAIL -- {FIXTURES}: {e}"))?;
+    let mut found = BTreeMap::new();
+    let fixtures = table.get("fixture").and_then(toml::Value::as_array);
+    for fixture in fixtures.into_iter().flatten() {
+        let word = |key: &str| fixture.get(key).and_then(toml::Value::as_str);
+        if word("store").is_some_and(|store| store != KEYED_STORE) {
+            continue;
+        }
+        let products = fixture.get("products").and_then(toml::Value::as_array);
+        for product in products.into_iter().flatten() {
+            let root = product
+                .as_str()
+                .and_then(|path| path.strip_prefix("target/"));
+            if let (Some(name), Some(root)) = (word("name"), root) {
+                let root = root.split('/').next().unwrap_or(root);
+                found
+                    .entry(root.to_string())
+                    .or_insert_with(|| name.to_string());
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// The `fn` a line sits inside, searching upward: its name and its line.
 fn enclosing_fn<'t>(lines: &[&'t str], index: usize) -> Option<(&'t str, usize)> {
     (0..=index)
@@ -189,8 +227,12 @@ fn fn_body(lines: &[&str], start: usize) -> String {
     out.join("\n")
 }
 
+fn calls_one_of(body: &str, names: &[&str]) -> bool {
+    names.iter().any(|f| body.contains(&format!("{f}(")))
+}
+
 fn reaches_assertion(body: &str) -> bool {
-    ASSERT_FNS.iter().any(|f| body.contains(&format!("{f}(")))
+    calls_one_of(body, &ASSERT_FNS)
 }
 
 /// A resolver-layer site that names a `target/<root>` oracle path.
@@ -201,6 +243,8 @@ struct Route {
     root: String,
     holder: String,
     reaches: bool,
+    /// Its function makes a fixture present.
+    ensures: bool,
     /// Spelled through `project_root()`: the checkout, where no product is once a root is set.
     checkout: bool,
 }
@@ -218,19 +262,17 @@ fn resolved_routes(corpus: &Corpus) -> Result<Vec<Route>, String> {
         let lines = py::splitlines(text);
         for (index, line) in lines.iter().enumerate() {
             for m in RESOLVED_ROOT_RE.finditer(line) {
-                let (holder, reaches) = match enclosing_fn(&lines, index) {
-                    None => ("<module scope>".to_string(), false),
-                    Some((holder, fn_start)) => (
-                        holder.to_string(),
-                        reaches_assertion(&fn_body(&lines, fn_start)),
-                    ),
+                let (holder, body) = match enclosing_fn(&lines, index) {
+                    None => ("<module scope>", String::new()),
+                    Some((holder, fn_start)) => (holder, fn_body(&lines, fn_start)),
                 };
                 routes.push(Route {
                     file: path.clone(),
                     line: index + 1,
                     root: m.g(2).to_string(),
-                    holder,
-                    reaches,
+                    holder: holder.to_string(),
+                    reaches: reaches_assertion(&body),
+                    ensures: calls_one_of(&body, &ENSURE_FNS),
                     checkout: m.get(1).is_some(),
                 });
             }
@@ -289,7 +331,8 @@ fn run(corpus: &Corpus, pinned_reader: &PinnedReader) -> Result<Report, String> 
     }
     let pinned = pinned_reader(corpus)?;
     let stamped = stamped_roots(corpus)?;
-    if pinned.is_empty() && stamped.is_empty() {
+    let fixtures = fixture_roots(corpus)?;
+    if pinned.is_empty() && stamped.is_empty() && fixtures.is_empty() {
         return Err(
             "oracle-provenance-gate: FAIL -- derived ZERO provenance mechanisms. Every \
              oracle root would be uncovered by construction, which is a broken reader \
@@ -310,6 +353,10 @@ fn run(corpus: &Corpus, pinned_reader: &PinnedReader) -> Result<Report, String> 
             report.out(format!(
                 "  oracle-provenance-gate: STAMPED    target/{name} -- {script}"
             ));
+        } else if let Some(fixture) = fixtures.get(*name) {
+            report.out(format!(
+                "  oracle-provenance-gate: FIXTURE    target/{name} -- {fixture} of {FIXTURES}"
+            ));
         } else {
             fail.push(format!(
                 "  oracle-provenance-gate: UNJUDGED   target/{name} -- resolved by the \
@@ -320,7 +367,8 @@ fn run(corpus: &Corpus, pinned_reader: &PinnedReader) -> Result<Report, String> 
                  longer carries (R2240 measured that on the SHM zenohd oracle).\n    \
                  Fix: have the script that assigns this root call \
                  `vendored_oracle_stamp_root \"$VAR\" \"$token\"` on the SAME variable, \
-                 after the build succeeds."
+                 after the build succeeds, or make the root the product of a fixture \
+                 of {FIXTURES}."
             ));
         }
     }
@@ -335,6 +383,25 @@ fn run(corpus: &Corpus, pinned_reader: &PinnedReader) -> Result<Report, String> 
                 && !pinned.contains(&r.root)
         })
         .collect();
+    let unmade: Vec<&Route> = routes
+        .iter()
+        .filter(|r| {
+            !r.ensures
+                && fixtures.contains_key(&r.root)
+                && !stamped.contains_key(&r.root)
+                && !pinned.contains(&r.root)
+        })
+        .collect();
+    for r in &unmade {
+        fail.push(format!(
+            "  oracle-provenance-gate: UNCHECKED  {}:{} -- `{}` \
+             resolves target/{}, which a fixture makes, without making it present.\n    \
+             What is at the path is then whatever the last test to ask for it linked \
+             there, or nothing.\n    \
+             Fix: call `{}` in the function that names the path.",
+            r.file, r.line, r.holder, r.root, ENSURE_FNS[0]
+        ));
+    }
     for r in &uncovered {
         fail.push(format!(
             "  oracle-provenance-gate: UNCHECKED  {}:{} -- `{}` \
@@ -366,14 +433,20 @@ fn run(corpus: &Corpus, pinned_reader: &PinnedReader) -> Result<Report, String> 
         .filter(|r| pinned.contains(*r))
         .collect();
     let stamped_here = roots.iter().filter(|r| stamped.contains_key(**r)).count();
+    let fixture_here = roots
+        .iter()
+        .filter(|r| {
+            fixtures.contains_key(**r) && !stamped.contains_key(**r) && !pinned.contains(**r)
+        })
+        .count();
     report.out(format!(
         "  oracle-provenance-gate: {} resolved root(s) over {} route(s); \
-         {} pin-gated, {stamped_here} stamped, \
+         {} pin-gated, {stamped_here} stamped, {fixture_here} made by a fixture, \
          {} unchecked route(s), {} read from the checkout",
         roots.len(),
         routes.len(),
         lane_scoped.len(),
-        uncovered.len(),
+        uncovered.len() + unmade.len(),
         in_checkout.len()
     ));
     let named = if lane_scoped.is_empty() {
@@ -623,6 +696,7 @@ impl Gate for OracleProvenance {
 mod tests {
     use super::{
         build, no_pinned_root, pin_gate_roots, run, selftest_run, stamped_roots, Fixture, FIXTURE,
+        FIXTURES, RESOLVER_LIB,
     };
     use wz_corpus::Corpus;
 
@@ -655,7 +729,7 @@ mod tests {
         assert_eq!(
             report.stdout,
             "  oracle-provenance-gate: STAMPED    target/zenoh-pico-cli -- scripts/build-fixture.sh\n  \
-             oracle-provenance-gate: 1 resolved root(s) over 1 route(s); 0 pin-gated, 1 stamped, \
+             oracle-provenance-gate: 1 resolved root(s) over 1 route(s); 0 pin-gated, 1 stamped, 0 made by a fixture, \
              0 unchecked route(s), 0 read from the checkout\n  \
              oracle-provenance-gate: route check DEFERRED for 0 route(s) over 0 lane-scoped root(s) \
              (none) -- judged by oracle_pin_gate.py in run-ci Layer C0 (unarmed) and Layer Z (--require)\n"
@@ -680,6 +754,46 @@ mod tests {
         let without = Corpus::in_memory(build(&FIXTURE));
         let refusal = pin_gate_roots(&without).unwrap_err();
         assert!(refusal.ends_with("oracle-pin-gate: FAIL -- scripts/build-zenohd.sh is missing"));
+    }
+
+    /// A root a keyed fixture makes is judged by the store's key, and the function naming its path
+    /// makes it present. Red when a root of a store that keys nothing, or one no fixture makes,
+    /// reads as judged, or a route that does not make it present passes.
+    #[test]
+    fn oracle_provenance_gate_takes_a_keyed_fixture_made_where_its_path_is_named() {
+        const DECL: &str = "schema = \"wz-fixtures/1\"\n[[fixture]]\nname = \"zc\"\n\
+            products = [\"target/zc\", \"target/zc-ref/lib\"]\n[[fixture]]\nname = \"own\"\n\
+            store = \"cargo\"\nproducts = [\"target/own\"]\n";
+        let judged = |resolver: &str| {
+            let mut files = build(&Fixture {
+                clean_tests: true,
+                ..FIXTURE
+            });
+            files.insert(FIXTURES.to_string(), DECL.to_string());
+            let lib = files.get_mut(RESOLVER_LIB).expect("the resolver library");
+            lib.push_str(resolver);
+            run(&Corpus::in_memory(files), &no_pinned_root).unwrap()
+        };
+        let made = judged(
+            "fn zc() -> PathBuf {\n    ensure_fixture(\"zc\");\n    artifact(\"target/zc-ref\")\n}\n",
+        );
+        assert_eq!(made.code, 0, "{}", made.stdout);
+        assert!(made.stdout.contains(
+            "  oracle-provenance-gate: FIXTURE    target/zc-ref -- zc of scripts/lib/fixtures.toml\n"
+        ));
+        assert!(made
+            .stdout
+            .contains("1 stamped, 1 made by a fixture, 0 unchecked"));
+        let unmade = judged("fn zc() -> PathBuf {\n    artifact(\"target/zc\")\n}\n");
+        assert_eq!(unmade.code, 1);
+        assert!(unmade.stdout.contains(
+            "UNCHECKED  crates/wz-integration-tests/src/lib.rs:7 -- `zc` resolves target/zc, which a fixture makes"
+        ));
+        let own = judged(
+            "fn own() -> PathBuf {\n    ensure_fixture(\"own\");\n    artifact(\"target/own\")\n}\n",
+        );
+        assert_eq!(own.code, 1);
+        assert!(own.stdout.contains("UNJUDGED   target/own --"));
     }
 
     #[test]

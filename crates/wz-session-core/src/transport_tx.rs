@@ -34,6 +34,12 @@ pub use link_place::{LinkLend, LinkWire};
 use core::sync::atomic::AtomicBool;
 #[cfg(all(feature = "transport-keepalive", not(target_has_atomic = "8")))]
 use portable_atomic::AtomicBool;
+// A turn of a sender's wait for a held conduit, which in the model checker's search gives way to
+// the thread that holds it.
+#[cfg(all(wz_data_send, not(feature = "model")))]
+use core::hint::spin_loop;
+#[cfg(all(wz_data_send, feature = "model"))]
+use wz_host_sync::spin_loop;
 
 /// The transmit state of one transport.
 pub struct TransportTx<R: SessionRuntime> {
@@ -1755,7 +1761,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                         return Pushed::Written(Err(self.writer_gone(reliability, on.priority)));
                     }
                 }
-                crate::atomic::spin_loop();
+                spin_loop();
                 continue;
             }
             if crate::runtime_cell::FlagCell::load(
@@ -1764,7 +1770,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             ) {
                 return Pushed::NotTaken;
             }
-            crate::atomic::spin_loop();
+            spin_loop();
         }
     }
 

@@ -1443,34 +1443,36 @@ pub mod common {
     /// Where the zenoh-c oracle is read: its install prefix and its example corpus, each where the
     /// caller names it (`WZ_ZENOH_C_PREFIX`; `WZ_ZENOH_C_EXAMPLES`, else the examples of the
     /// source tree `WZ_ZENOH_C_REF`) and otherwise at the tree paths the `zenoh-c` fixture is
-    /// linked at. The flag says whether either is the fixture's, which is when it must be made.
+    /// linked at, the fixture made present first (`ensure_fixture`) when either is its.
     pub(crate) fn zenoh_c_locations(
         prefix: Option<PathBuf>,
         examples: Option<PathBuf>,
         source: Option<PathBuf>,
-    ) -> (PathBuf, PathBuf, bool) {
-        let fixture = prefix.is_none() || (examples.is_none() && source.is_none());
-        let prefix = prefix.unwrap_or_else(|| wz_codegen_build::artifact("target/zenoh-c"));
-        let examples = examples.unwrap_or_else(|| {
-            source
-                .unwrap_or_else(|| wz_codegen_build::artifact("target/zenoh-c-ref"))
-                .join("examples")
-        });
-        (prefix, examples, fixture)
+        ensure_fixture: impl FnOnce(&str),
+    ) -> (PathBuf, PathBuf) {
+        let examples = examples.or_else(|| source.map(|source| source.join("examples")));
+        if prefix.is_none() || examples.is_none() {
+            ensure_fixture(ZENOH_C_FIXTURE);
+        }
+        (
+            prefix.unwrap_or_else(|| wz_codegen_build::artifact("target/zenoh-c")),
+            examples.unwrap_or_else(|| {
+                wz_codegen_build::artifact("target/zenoh-c-ref").join("examples")
+            }),
+        )
     }
 
-    /// The zenoh-c oracle's prefix and examples, the fixture made present first when either is
-    /// its. A fixture that cannot be made fails the caller with the store's reason.
+    /// The zenoh-c oracle's prefix and examples. A fixture that cannot be made fails the caller
+    /// with the store's reason.
     fn zenoh_c_provided() -> (PathBuf, PathBuf) {
-        let (prefix, examples, fixture) = zenoh_c_locations(
+        zenoh_c_locations(
             named_location("WZ_ZENOH_C_PREFIX"),
             named_location("WZ_ZENOH_C_EXAMPLES"),
             named_location("WZ_ZENOH_C_REF"),
-        );
-        if fixture {
-            wz_codegen_build::ensure_fixture(ZENOH_C_FIXTURE);
-        }
-        (prefix, examples)
+            |fixture| {
+                wz_codegen_build::ensure_fixture(fixture);
+            },
+        )
     }
 
     /// The zenoh-c oracle's install prefix (`include/`, `lib/`), made present when it is the
@@ -8757,34 +8759,46 @@ mod tests {
     /// by a named oracle that still builds the fixture.
     #[test]
     fn the_zenoh_c_oracle_is_the_fixture_unless_each_location_is_named() {
-        use super::common::zenoh_c_locations;
+        use super::common::{zenoh_c_locations, ZENOH_C_FIXTURE};
         let named = |p: &str| Some(PathBuf::from(p));
-        let fixture_prefix = wz_codegen_build::artifact("target/zenoh-c");
-        let fixture_examples = wz_codegen_build::artifact("target/zenoh-c-ref").join("examples");
-        assert_eq!(
-            zenoh_c_locations(None, None, None),
-            (fixture_prefix.clone(), fixture_examples.clone(), true)
-        );
-        assert_eq!(
-            zenoh_c_locations(named("/p"), named("/e"), None),
-            (PathBuf::from("/p"), PathBuf::from("/e"), false)
-        );
-        assert_eq!(
-            zenoh_c_locations(named("/p"), None, named("/r")),
-            (PathBuf::from("/p"), PathBuf::from("/r/examples"), false)
-        );
-        assert_eq!(
-            zenoh_c_locations(named("/p"), named("/e"), named("/r")),
-            (PathBuf::from("/p"), PathBuf::from("/e"), false)
-        );
-        assert_eq!(
-            zenoh_c_locations(None, named("/e"), None),
-            (fixture_prefix, PathBuf::from("/e"), true)
-        );
-        assert_eq!(
-            zenoh_c_locations(named("/p"), None, None),
-            (PathBuf::from("/p"), fixture_examples, true)
-        );
+        for (prefix, examples, source, want_prefix, want_examples, made) in [
+            (
+                None,
+                None,
+                None,
+                "target/zenoh-c",
+                "target/zenoh-c-ref/examples",
+                1,
+            ),
+            (named("/p"), named("/e"), None, "/p", "/e", 0),
+            (named("/p"), None, named("/r"), "/p", "/r/examples", 0),
+            (named("/p"), named("/e"), named("/r"), "/p", "/e", 0),
+            (None, named("/e"), None, "target/zenoh-c", "/e", 1),
+            (
+                named("/p"),
+                None,
+                None,
+                "/p",
+                "target/zenoh-c-ref/examples",
+                1,
+            ),
+        ] {
+            let mut ensured = Vec::new();
+            let (at_prefix, at_examples) = zenoh_c_locations(prefix, examples, source, |name| {
+                ensured.push(name.to_owned())
+            });
+            assert!(at_prefix.ends_with(want_prefix), "{}", at_prefix.display());
+            assert!(
+                at_examples.ends_with(want_examples),
+                "{}",
+                at_examples.display()
+            );
+            assert_eq!(
+                ensured,
+                vec![ZENOH_C_FIXTURE; made],
+                "{want_prefix} {want_examples}"
+            );
+        }
     }
 
     #[test]

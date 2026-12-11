@@ -1551,10 +1551,20 @@ static REGION_BLOCK: wz_capi_coop::arena::StaticBlocks<1, BUILT_REGION_BYTES> =
 const BUILT_REGION_BYTES: usize = match &BUILT_PLAN {
     Ok(plan) => match plan.bytes() {
         Ok(bytes) => bytes,
-        Err(_) => panic!("the build's pools lie past the address space"),
+        Err(_) => 0,
     },
-    Err(_) => panic!("the build's counts make no pools"),
+    Err(_) => 0,
 };
+
+// A plan holds one slot at least, so no bytes are no plan.
+#[cfg(all(
+    not(any(feature = "event-ring", feature = "clock-source")),
+    any(test, not(all(feature = "os-host", any(unix, windows))))
+))]
+const _: () = assert!(
+    BUILT_REGION_BYTES != 0,
+    "the build's counts make no pools, or pools past the address space"
+);
 
 // The block lies on the alignment its slots ask.
 const _: () = assert!(SLOT_ALIGN <= wz_capi_coop::arena::STATIC_BLOCK_ALIGN);

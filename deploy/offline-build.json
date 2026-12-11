@@ -20,7 +20,7 @@
   },
   "toolchain": {
     "file": "rust-toolchain.toml",
-    "channel": "1.97.0"
+    "channel": "1.100.0"
   },
   "cargo": {
     "manifest": "crates/Cargo.toml",

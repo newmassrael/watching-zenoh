@@ -162,7 +162,9 @@ class Fetch(NamedTuple):
     blobs: Callable[[Path, str, list[str]], "str | None"]
 
 
-FETCH = Fetch(fetch_trees, fetch_blobs)
+def network() -> Fetch:
+    """The fetches from the remotes the commit's .gitmodules names, over git."""
+    return Fetch(fetch_trees, fetch_blobs)
 
 
 def urls_of(root: Path, commit: str) -> dict[str, str]:
@@ -255,12 +257,12 @@ def place_graph(subtree, into: Path) -> int:
     return written
 
 
-def place(root: Path, tree, into: Path, fetch: Fetch = FETCH, cache: Path | None = None) -> int:
+def place(root: Path, tree, into: Path, fetch: Fetch | None = None, cache: Path | None = None) -> int:
     """Each submodule of `tree` (a commit of the clone at `root`) at its gitlink, placed below
     `into` as far as cargo reads it (module docstring): read from the clone's repository of it that
     holds what a placing reads, else from the store under `cache` (`cache_dir` by default),
-    fetched there from the URL the commit's .gitmodules names when it lacks it. The clone is never
-    written. The count of files placed; `Missing` names a gitlink that cannot be had, and why."""
+    fetched there by `fetch` (`network` by default) from the URL the commit's .gitmodules names when
+    it lacks it. The clone is never written. The count of files placed; `Missing` names a gitlink that cannot be had, and why."""
     placed = 0
     urls: dict[str, str] | None = None
     for path, commit in sorted(tree.gitlinks().items()):
@@ -268,7 +270,8 @@ def place(root: Path, tree, into: Path, fetch: Fetch = FETCH, cache: Path | None
         if repo is None:
             if urls is None:
                 urls = urls_of(root, tree.commit)
-            repo = stored(path, commit, urls.get(path), cache if cache is not None else cache_dir(), fetch)
+            repo = stored(path, commit, urls.get(path), cache if cache is not None else cache_dir(),
+                          fetch or network())
         try:
             placed += place_graph(git_tree.GitTree(repo, commit), into / path)
         except git_tree.GitError as err:
@@ -324,7 +327,7 @@ def at_gitlinks(root: Path, tree) -> bool:
 
 
 @contextlib.contextmanager
-def cargo_tree(root: Path, tree, fetch: Fetch = FETCH) -> Iterator[Path]:
+def cargo_tree(root: Path, tree, fetch: Fetch | None = None) -> Iterator[Path]:
     """A directory holding `tree`'s files and its submodules as far as cargo reads them (module
     docstring): `root` when it is that commit, clean, with every submodule at its gitlink; else
     the commit unpacked into a temporary directory, its submodules placed (`Missing` when one
@@ -401,8 +404,7 @@ def selftest() -> int:
 
     def placed_version(root: Path, cache: Path, fetch: Fetch | None = None) -> str:
         with tempfile.TemporaryDirectory(prefix="wz-gitlinks-selftest-") as into:
-            kw = {} if fetch is None else {"fetch": fetch}
-            place(root, git_tree.GitTree(root, "HEAD"), Path(into), cache=cache, **kw)
+            place(root, git_tree.GitTree(root, "HEAD"), Path(into), fetch, cache)
             return version_in(Path(into))
 
     with tempfile.TemporaryDirectory(prefix="wz-gitlinks-selftest-") as tmp:

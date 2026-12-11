@@ -24,7 +24,7 @@ checked file by file.
   not a finding, for the crates of its library a shipped library links (`TOOLCHAIN_LINKED_CRATES`;
   another, such as `test`, and any crate under another commit's root, is a finding); nor are the
   sources of the published crates its prebuilt libraries are built from, which the toolchain names
-  under `/rust/deps/<crate>-<version>/` and a library that links `std` carries, for the directories
+  under `/cargo/registry/<index>/<crate>-<version>/` and a library that links `std` carries, for the directories
   the pinned toolchain's own prebuilt libraries name there (another version, or another crate, is a
   finding). A root is read wherever it stands in a run: a string's bytes carry no end, so a run
   is the strings the linker laid one after another, and the root is the toolchain's by its own
@@ -117,10 +117,12 @@ TOOLCHAIN_LINKED_CRATES = ("core", "alloc", "std", "compiler-builtins", "panic_a
 #: The root the toolchain's own build names the sources of the published crates its prebuilt
 #: libraries are built from by, which a library that links `std` (the split form's additional
 #: library) carries with it.
-TOOLCHAIN_DEPS_ROOT = "/rust/deps"
-#: A directory under `TOOLCHAIN_DEPS_ROOT` as a prebuilt library names it: a crate and its version.
-TOOLCHAIN_DEP = re.compile(re.escape(TOOLCHAIN_DEPS_ROOT.encode("ascii"))
-                           + rb"[\\/]([A-Za-z0-9_.-]+-[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9_.+-]*)[\\/]")
+TOOLCHAIN_DEPS_ROOT = "/cargo/registry/"
+#: That root, with the name cargo gives the index the crates are from.
+TOOLCHAIN_DEPS = re.escape(TOOLCHAIN_DEPS_ROOT) + r"[0-9a-f]{16}[\\/]"
+#: A directory under `TOOLCHAIN_DEPS` as a prebuilt library names it: a crate and its version.
+TOOLCHAIN_DEP = re.compile(TOOLCHAIN_DEPS.encode("ascii")
+                           + rb"([A-Za-z0-9_.-]+-[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9_.+-]*)[\\/]")
 #: The Windows targets of the package (`pico_windows_package.py --arch`), whose prebuilt libraries
 #: `--selftest` reads.
 WINDOWS_TARGETS = ("x86_64-pc-windows-msvc", "i686-pc-windows-msvc")
@@ -129,7 +131,7 @@ WINDOWS_TARGETS = ("x86_64-pc-windows-msvc", "i686-pc-windows-msvc")
 def toolchain_library(commit: str | None, deps: Iterable[str] = ()) -> re.Pattern[str]:
     """The toolchain's library sources of `TOOLCHAIN_LINKED_CRATES`, under the ship rule's token for
     the toolchain's root or under the virtual root `/rustc/<commit>` of the toolchain of `commit`
-    (none when it is None), and the sources under `TOOLCHAIN_DEPS_ROOT` in the directories `deps`
+    (none when it is None), and the sources under `TOOLCHAIN_DEPS` in the directories `deps`
     (`toolchain_deps`). No root asks what stands before it (module doc)."""
     roots = [re.escape(build_normalization.ship_role_token(build_normalization.SHIP_TOOLCHAIN_ROLE))]
     if commit:
@@ -139,12 +141,12 @@ def toolchain_library(commit: str | None, deps: Iterable[str] = ()) -> re.Patter
     named = sorted(set(deps))
     if not named:
         return re.compile(library)
-    return re.compile(library + r"|" + re.escape(TOOLCHAIN_DEPS_ROOT) + r"[\\/](?:"
+    return re.compile(library + r"|" + TOOLCHAIN_DEPS + r"(?:"
                       + "|".join(re.escape(dep) for dep in named) + r")[\\/]")
 
 
 def toolchain_deps(data: bytes) -> set[str]:
-    """The directories `<crate>-<version>` under `TOOLCHAIN_DEPS_ROOT` the bytes of a prebuilt
+    """The directories `<crate>-<version>` under `TOOLCHAIN_DEPS` the bytes of a prebuilt
     library of the toolchain name."""
     return {match.group(1).decode("ascii") for match in TOOLCHAIN_DEP.finditer(data)}
 
@@ -579,15 +581,15 @@ def read_names(path: pathlib.Path) -> tuple[str, ...]:
 
 def toolchain_source_paths(data: bytes, commit: str) -> list[str]:
     """The source paths a prebuilt library of the toolchain of `commit` names, read as `strings`
-    reads them: under its virtual root `/rustc/<commit>` or under `/rust/deps`."""
-    found = re.finditer(rb"(?:/rustc/" + re.escape(commit.encode("ascii"))
-                        + rb"|/rust/deps)[\\/][A-Za-z0-9_.\\/-]+?\.rs(?![A-Za-z0-9_])", data)
+    reads them: under its virtual root `/rustc/<commit>` or under `TOOLCHAIN_DEPS`."""
+    found = re.finditer(rb"(?:/rustc/" + re.escape(commit.encode("ascii")) + rb"[\\/]|"
+                        + TOOLCHAIN_DEPS.encode("ascii") + rb")[A-Za-z0-9_.\\/-]+?\.rs(?![A-Za-z0-9_])", data)
     return sorted({match.group().decode("ascii") for match in found})
 
 
 def linked_source(path: str, commit: str) -> bool:
     """Whether `path` (`toolchain_source_paths`) is a source of a crate a shipped library links:
-    under `/rust/deps`, or under the toolchain's `library/` in a directory `TOOLCHAIN_LINKED_CRATES`
+    under `TOOLCHAIN_DEPS`, or under the toolchain's `library/` in a directory `TOOLCHAIN_LINKED_CRATES`
     names."""
     root = f"/rustc/{commit}"
     if not path.startswith(root):
@@ -759,27 +761,27 @@ def selftest() -> int:
            findings(b"\x00/rustc/0123456789abcdef0123456789abcdef01234567/library/core/src/ptr/mod.rs\x00"
                     b"_rustc\\library\\alloc\\src\\vec\\mod.rs\x00", rule, "f") == [])
     expect("the sources of the crates the prebuilt standard library is built from are the toolchain's",
-           findings(b"\x00`fmt::Formatter`/rust/deps\\rustc-demangle-0.1.27\\src\\v0.rs\x00"
-                    b"/rust/deps/hashbrown-0.15.2/src/raw/mod.rs\x00", rule, "f") == [])
+           findings(b"\x00`fmt::Formatter`/cargo/registry/0123456789abcdef\\rustc-demangle-0.1.27\\src\\v0.rs\x00"
+                    b"/cargo/registry/0123456789abcdef/hashbrown-0.15.2/src/raw/mod.rs\x00", rule, "f") == [])
     expect("the toolchain's roots are its own wherever they stand in a run, after the bytes of the "
            "string the linker laid before them",
-           findings(b"\x00 + : punycode{}.llvm./rust/deps\\rustc-demangle-0.1.27\\src\\lib.rs\x00"
-                    b"Hash table capacity overflow/rust/deps\\hashbrown-0.15.2\\src\\raw.rs\x00"
+           findings(b"\x00 + : punycode{}.llvm./cargo/registry/0123456789abcdef\\rustc-demangle-0.1.27\\src\\lib.rs\x00"
+                    b"Hash table capacity overflow/cargo/registry/0123456789abcdef\\hashbrown-0.15.2\\src\\raw.rs\x00"
                     b"overflow_rustc\\library\\alloc\\src\\vec\\mod.rs\x00"
                     b"unreachable/rustc/" + fixture.encode() + b"/library\\core\\src\\ptr\\mod.rs\x00",
                     rule, "f") == [])
-    expect("a source file under a /rust/deps directory the toolchain's libraries do not name is found: "
+    expect("a source file under a dependency directory the toolchain's libraries do not name is found: "
            "no crate and version, another version, another crate",
-           one(b"\x00/rust/deps/m.rs\x00", "a source file name")
-           and one(b"\x00/rust/deps/hashbrown-0.15.3/src/raw.rs\x00", "a source file name")
-           and one(b"\x00x/rust/deps/c-1.0.0/m.rs\x00", "a source file name")
-           and findings(b"\x00/rust/deps/rustc-demangle-0.1.27/src/lib.rs\x00",
+           one(b"\x00/cargo/registry/0123456789abcdef/m.rs\x00", "a source file name")
+           and one(b"\x00/cargo/registry/0123456789abcdef/hashbrown-0.15.3/src/raw.rs\x00", "a source file name")
+           and one(b"\x00x/cargo/registry/0123456789abcdef/c-1.0.0/m.rs\x00", "a source file name")
+           and findings(b"\x00/cargo/registry/0123456789abcdef/rustc-demangle-0.1.27/src/lib.rs\x00",
                         Rule(toolchain=toolchain_library(fixture)), "f")
            == ["f: a source file name: 'lib.rs'"])
-    expect("a prebuilt library's /rust/deps directories are read by crate and version, in either "
+    expect("a prebuilt library's dependency directories are read by crate and version, in either "
            "separator, a name with no version left out",
-           toolchain_deps(b"x/rust/deps\\cfg-if-1.0.4\\src\\lib.rs\x00/rust/deps/hashbrown-0.17.1/src\\raw.rs"
-                          b"\x00/rust/deps/m.rs\x00/rust/deps/a-b/c.rs\x00")
+           toolchain_deps(b"x/cargo/registry/0123456789abcdef\\cfg-if-1.0.4\\src\\lib.rs\x00/cargo/registry/0123456789abcdef/hashbrown-0.17.1/src\\raw.rs"
+                          b"\x00/cargo/registry/0123456789abcdef/m.rs\x00/cargo/registry/0123456789abcdef/a-b/c.rs\x00")
            == {"cfg-if-1.0.4", "hashbrown-0.17.1"})
     expect("a crates directory inside the toolchain's library sources is the toolchain's",
            findings(b"\x00/rustc/0123456789abcdef0123456789abcdef01234567/library\\core\\src\\..\\..\\"

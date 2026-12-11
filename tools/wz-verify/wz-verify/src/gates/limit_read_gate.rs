@@ -150,6 +150,31 @@ pub const ALLOWED: &[Site] = &[
         "SESSION_TABLE_BYTES",
         "a constant that bounds the bytes a session's cache table takes where tables take their memory on use: the build's caches and a hold-back share for each advanced subscriber the build lets a session hold, which keeps the table's layout below isize::MAX; a session's limits size its span within it",
     ),
+    Site::new(
+        "crates/wz-session-core/src/face.rs",
+        "LINK_LOCATOR_BYTES",
+        "a constant that sizes the text a link's snapshot and row hold a locator in: the build's longest locator, the longest endpoint of a group and the longest IP end",
+    ),
+    Site::new(
+        "crates/wz-session-core/src/locator.rs",
+        "parse_any_locator",
+        "the refusal of a locator longer than the text a link's snapshot holds it in (LINK_LOCATOR_BYTES), which is the build's; a parse is made before any session, and holds no snapshot",
+    ),
+    Site::new(
+        "crates/wz-session-core/src/locator.rs",
+        "fmt",
+        "the words of that refusal, which state the bound it was made under",
+    ),
+    Site::new(
+        "crates/wz-session-core/src/transport_refusal.rs",
+        "fmt",
+        "the words of the refusal of an endpoint's text longer than the build's storage of one, which state that bound",
+    ),
+    Site::new(
+        "crates/wz-session-core/src/session_tables/told.rs",
+        "KEYEXPR_PLACE_WORDS",
+        "a constant that sizes the words of a set of a table's rows, one bit a row of the build's declared key expressions; a session's limits hold the rows it admits to fewer",
+    ),
 ];
 
 /// A site that reads a snapshot it built itself from another statement than its creator's, so

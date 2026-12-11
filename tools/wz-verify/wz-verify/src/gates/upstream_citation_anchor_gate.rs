@@ -153,10 +153,14 @@ pub const SELFTEST_READS: Reads = Reads {
 
 /// Tracked subtrees and the one file that are not this tree's prose (the script's docstring of
 /// `SKIP_PREFIXES` says why each).
-pub const SKIP_PREFIXES: [&str; 5] = [
+pub const SKIP_PREFIXES: [&str; 7] = [
     "vendor/",
     "out/",
     "docs/.atomic/",
+    // The registers of the C ABI revisions are frozen rows a landing files; the pending record a
+    // row is filed from, `docs/abi/pending/`, is prose of the tree and is read.
+    "docs/abi/capi-c/",
+    "docs/abi/capi-pico/",
     "third-party/",
     "crates/wz-zenoh/DEFAULT_CONFIG.json5",
 ];
@@ -1828,7 +1832,7 @@ impl Budgets {
     /// that moves is a commit that moves its budget here.
     pub fn tree() -> Budgets {
         Budgets {
-            line: 267,
+            line: 262,
             bare: 46,
             rootless_line: 74,
             rootless_bare: 21,
@@ -1840,7 +1844,7 @@ impl Budgets {
             rootless_total: 442,
             pico_line: 296,
             pico_bare: 117,
-            basename_line: 1079,
+            basename_line: 1003,
         }
     }
 

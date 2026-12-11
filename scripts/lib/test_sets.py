@@ -1441,7 +1441,7 @@ def selftest() -> int:
                [p.read_text() for p in written])
     runci_text = (ROOT / RUNCI).read_text(encoding="utf-8")
     expect("run_layer prints the line a harvest takes a layer's rows beside, after its last reading",
-           re.search(r'_runci_read_lane "\$name" \|\| return 1\n(?:.*\n){1,6}?\s*echo "' + PASSED
+           re.search(r'_runci_read_lane "\$name" \|\| reading=\$\?\n(?:.*\n){1,12}?\s*echo "' + PASSED
                      + r': \$name"', runci_text) is not None)
 
     print(f"  test-sets selftest: {ok}/{ok + bad} arm(s) pass")
