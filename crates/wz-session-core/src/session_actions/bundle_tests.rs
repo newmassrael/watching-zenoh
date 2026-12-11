@@ -344,6 +344,11 @@ struct CountingLink {
     frames: std::sync::Mutex<alloc::vec::Vec<alloc::vec::Vec<u8>>>,
     /// Each receive pool the session told the link to keep, in order.
     rx_pools: std::sync::Mutex<alloc::vec::Vec<crate::link::RxPoolShape>>,
+    /// Each outbound queue's shape the session told the link to take, in order.
+    tx_shapes: std::sync::Mutex<alloc::vec::Vec<crate::link::TxQueueShape>>,
+    /// The longest best-effort frame the link carries apart from its reliable ones; none for a
+    /// link that carries both alike. Read once, where the session is made over the link.
+    apart: Option<usize>,
 }
 
 impl BoxedLinkDriver for CountingLink {
@@ -376,6 +381,20 @@ impl BoxedLinkDriver for CountingLink {
 
     fn shape_rx_pool(&self, shape: crate::link::RxPoolShape) {
         self.rx_pools.lock().expect("no shape panicked").push(shape);
+    }
+
+    fn shape_tx_queue(&self, shape: crate::link::TxQueueShape) {
+        self.tx_shapes
+            .lock()
+            .expect("no shape panicked")
+            .push(shape);
+    }
+
+    fn link_mtu_for(&self, class: Reliability) -> usize {
+        match (class, self.apart) {
+            (Reliability::BestEffort, Some(apart)) => apart,
+            _ => self.link_mtu(),
+        }
     }
 
     fn wait_for_room_for(
@@ -1466,10 +1485,46 @@ fn an_established_links_close_waits_the_keep_alive_interval() {
     );
 }
 
+/// An established link's queue takes the shape the session's parameters give it over the batch
+/// of its reliable frames, once, on a link that carries its best-effort frames apart too. Turned
+/// red by a settle that leaves the best-effort class's batch
+/// (`SessionLinkActions::settle_tx_limits`), or by an Established that tells the link no shape.
+#[test]
+fn an_established_links_queue_is_shaped_over_its_reliable_batch() {
+    let link = Arc::new(CountingLink {
+        apart: Some(512),
+        ..CountingLink::default()
+    });
+    let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+        sink_of(&link),
+        params(),
+        StillClock,
+    )
+    .expect("the heap has room");
+    let told = || link.tx_shapes.lock().expect("no shape panicked").clone();
+    assert!(told().is_empty(), "no shape before Established");
+    actions.enter_established();
+    #[cfg(wz_data_send)]
+    {
+        let budget = |class| {
+            actions
+                .negotiated_tx_limits_for(class)
+                .map(|(budget, _)| budget)
+        };
+        assert!(
+            budget(Reliability::BestEffort) < budget(Reliability::Reliable),
+            "CONTROL: the link carries its best-effort frames apart"
+        );
+    }
+    let shapes = told();
+    assert_eq!(shapes, vec![actions.tx_queue_shape()]);
+    assert_eq!(shapes[0].batch_bytes, 1024);
+}
+
 /// An established link is told the receive pool upstream's receive task keeps: the configured
 /// `rx/buffer_size` over the batch the handshake negotiated, once, at Established, and none before.
 /// Turned red by an Established that tells the link no pool (`SessionLinkActions::enter_established`)
-/// or a pool over another batch than the negotiated one (`SessionLinkActions::rx_pool_shape`).
+/// or a pool over another batch than the negotiated one.
 #[test]
 fn an_established_link_is_told_the_receive_pool_to_keep() {
     let link = Arc::new(CountingLink::default());
