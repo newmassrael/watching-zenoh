@@ -319,6 +319,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Refused, the step that refused it; what it took stays written to `named`, a retired
     /// declaration a full table evicted among it, for its caller to give back
     /// ([`Self::give_back_named`]).
+    // Out of line: inlined into its one caller, the declaration, the image measured larger
+    // (`size-verdict` explain, client +63 B).
+    #[inline(never)]
     pub fn name_key(
         &mut self,
         ask: &NameAsk<'_>,
