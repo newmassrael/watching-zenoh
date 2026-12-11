@@ -3320,21 +3320,25 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 tx.set_close_due_us(CLOSE_UNTIMED);
             }
         }
+        // A turn answers a wait only before its due, and the clock starts at naught and moves by
+        // the waits alone, so neither step of it below wraps.
         let mut now_us = 0u64;
         loop {
-            let waited_us = match self.close_turn(now_us) {
-                CloseTurn::Owes { due_us } => {
-                    self.socket.wait_writable(due_us.saturating_sub(now_us)).1
-                }
+            let step_us = match self.close_turn(now_us) {
+                CloseTurn::Owes { due_us } => self
+                    .socket
+                    .wait_writable(due_us.wrapping_sub(now_us))
+                    .1
+                    .max(SERVICE_WAIT_US),
                 CloseTurn::Reads { .. } => {
                     self.socket.wait_readable(SERVICE_WAIT_MS);
-                    0
+                    SERVICE_WAIT_US
                 }
                 // Ended, or Held, which a link never answers. Named apart, the four answers make the
                 // turn's dispatch a table, with a copy of the clock's step behind each wait.
                 _ => return,
             };
-            now_us = now_us.saturating_add(waited_us.max(SERVICE_WAIT_US));
+            now_us = now_us.wrapping_add(step_us);
         }
     }
 
