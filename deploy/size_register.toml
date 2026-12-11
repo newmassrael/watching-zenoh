@@ -1588,7 +1588,7 @@ cases = ["pico-api-coop-nostd"]
 owner = "group1-1212"
 estimate = [2300, 3600]
 after = ["GK3"]
-deletes = ["Session::group_row_turn", "lead_group_row", "Session::group_look", "Session::step_group", "Session::group_step", "LinkRx::leave_group", "lend_group", "GroupPlaces", "RowReplies", "StageReplies"]
+deletes = ["Session::group_row_turn", "lead_group_row", "Session::group_look", "Session::step_group", "Session::group_step", "LinkRx::leave_group", "lend_group", "GroupPlaces", "RowReplies", "GroupReplies"]
 
 [[step]]
 id = "GK3"
