@@ -689,6 +689,7 @@ mod tests {
         let options = zext_transfer_endpoint_options_t {
             me,
             piece_bytes: 10,
+            continues: 1,
             ..zext_transfer_endpoint_options_t::default()
         };
         let mut this: zext_owned_transfer_endpoint_t = core::mem::zeroed();

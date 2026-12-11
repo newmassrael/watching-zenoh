@@ -143,10 +143,13 @@ fn endpoint(
     Endpoint::new(plan, options, storage).expect("an endpoint")
 }
 
+/// What the endpoints of a test are made with: each the first of its node, whose ids no former
+/// endpoint used.
 fn options(me: u64) -> Options {
     Options {
         me,
         piece_bytes: 10,
+        continues: true,
         ..Options::default()
     }
 }
@@ -2120,6 +2123,97 @@ fn a_sender_that_asks_past_the_lease_is_refused() {
     assert_eq!(made(1000, 3, 3000), None);
     assert_eq!(made(1000, 3, 0), None, "a lease of none bounds nothing");
     assert_eq!(made(u64::MAX, 2, 1), Some(NewRefused::EndsPastLease));
+}
+
+/// A receiver whose program is given longer than the lease to judge is not made: a word it holds
+/// back for the program could outlast a sender's quiet time. Turned red by `Endpoint::new`
+/// taking a `decide_ms` or a `judge_ms` past `lease_ms` where the program judges.
+#[test]
+fn a_time_to_judge_past_the_lease_is_refused() {
+    let plan = plan(ASKED);
+    let made = |decides, judges, judge_ms, lease_ms| {
+        let options = Options {
+            decides,
+            decide_ms: judge_ms,
+            judges,
+            judge_ms,
+            lease_ms,
+            ..options(2)
+        };
+        let storage = Storage {
+            messages: &mut [],
+            receivers: &mut [],
+            places: vec![None].leak(),
+            room: vec![0; 200].leak(),
+        };
+        Endpoint::new(plan, options, storage).err()
+    };
+    let past = Some(NewRefused::JudgingPastLease);
+    assert_eq!(made(true, false, 5001, 5000), past);
+    assert_eq!(made(false, true, 5001, 5000), past);
+    assert_eq!(made(true, true, 5000, 5000), None);
+    assert_eq!(made(false, false, 5001, 5000), None, "nothing is judged");
+    assert_eq!(
+        made(true, true, 5001, 0),
+        None,
+        "a lease of none bounds nothing"
+    );
+}
+
+/// An endpoint made with ids that do not go on from a former one's puts nothing of what it sends
+/// for three times the lease since it is first told the time, and then sends. Turned red by
+/// `owed` putting a message in the quiet time.
+#[test]
+fn a_sender_made_again_keeps_its_quiet_time() {
+    let mut net = Net::of(ASKED, 1);
+    let options = Options {
+        continues: false,
+        ..options(1)
+    };
+    net.members[0].endpoint = endpoint(plan(ASKED), options, 2, (0, 0));
+    net.send(30, &[2]);
+    net.settle();
+    assert!(
+        net.ids(Class::Offer).is_empty(),
+        "it was never told the time"
+    );
+    assert_eq!(
+        net.members[0].endpoint.next_due_ms(),
+        Some(0),
+        "so it asks at once"
+    );
+    net.run(14_999);
+    assert!(net.ids(Class::Offer).is_empty());
+    assert_eq!(net.members[0].endpoint.next_due_ms(), Some(15_000));
+    net.run(1);
+    assert_eq!(net.ids(Class::Offer), [1]);
+    assert_eq!(net.member(2).received, [whole(30)]);
+    assert_eq!(net.ends(), [(2, End::Released, Some(1))]);
+}
+
+/// What an endpoint hears in its quiet time is not taken for an answer to what it sends: here the
+/// answer to its former endpoint's offer under the same id, which would have sent its pieces to a
+/// place opened for another. Turned red by `receive` taking an answer in the quiet time.
+#[test]
+fn a_word_on_a_former_endpoint_s_transfer_is_not_taken_in_the_quiet_time() {
+    let mut net = Net::of(ASKED, 1);
+    net.send(30, &[2]);
+    assert!(net.step(0), "the former endpoint's offer");
+    // Its receiver judges what is offered: it answers once told to take it.
+    net.listen();
+    let options = Options {
+        continues: false,
+        ..options(1)
+    };
+    net.members[0].endpoint = endpoint(plan(ASKED), options, 2, (0, 0));
+    net.send(30, &[2]);
+    assert!(net.step(1), "the answer to the former endpoint's offer");
+    net.settle();
+    assert!(net.ids(Class::Piece).is_empty(), "the answer was not taken");
+    assert!(net.member(2).received.is_empty());
+    net.run(16_000);
+    assert_eq!(net.member(2).received, [whole(30)]);
+    assert_eq!(net.ends(), [(2, End::Released, Some(1))]);
 }
 
 /// A transfer of a protocol with no offer opens with its first piece: where the program judges

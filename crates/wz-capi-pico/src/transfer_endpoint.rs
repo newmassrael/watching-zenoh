@@ -218,7 +218,7 @@ unsafe impl crate::sized_in::SizedIn for zext_transfer_endpoint_shape_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
-/// How an endpoint conducts its transfers, sized by the program (`crate::sized_options`): 88
+/// How an endpoint conducts its transfers, sized by the program (`crate::sized_options`): 104
 /// bytes on every target, with no padding.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -273,6 +273,12 @@ pub struct zext_transfer_endpoint_options_t {
     /// How long the program has to judge a message before it is given up and its sender told the
     /// reason `lease`; 0 the default, 500.
     pub judge_ms: u32,
+    /// Nonzero: `first` goes on from the ids an endpoint this node had before sent under, and it
+    /// sends at once. 0: it puts nothing of what it sends, and takes nothing it hears for an answer
+    /// to it, for three times `lease_ms` since it is first told the time.
+    pub continues: u32,
+    /// Zero.
+    pub reserved: u32,
 }
 
 // The C header's layout, with no padding, on every target.
@@ -285,7 +291,8 @@ const _: () = {
     assert!(offset_of!(zext_transfer_endpoint_options_t, put_bytes) == 72);
     assert!(offset_of!(zext_transfer_endpoint_options_t, decides) == 80);
     assert!(offset_of!(zext_transfer_endpoint_options_t, judges) == 88);
-    assert!(size_of::<zext_transfer_endpoint_options_t>() == 96);
+    assert!(offset_of!(zext_transfer_endpoint_options_t, continues) == 96);
+    assert!(size_of::<zext_transfer_endpoint_options_t>() == 104);
 };
 
 impl Default for zext_transfer_endpoint_options_t {
@@ -312,6 +319,8 @@ impl Default for zext_transfer_endpoint_options_t {
             decide_ms: DECIDE_MS,
             judges: 0,
             judge_ms: JUDGE_MS,
+            continues: 0,
+            reserved: 0,
         }
     }
 }
@@ -855,7 +864,7 @@ unsafe fn endpoint_options(
     } else {
         crate::sized_in::read_in(options)?
     };
-    if options.reserved_size.iter().any(|byte| *byte != 0) {
+    if options.reserved_size.iter().any(|byte| *byte != 0) || options.reserved != 0 {
         return Err(ZEXT_ERR_UNSUPPORTED);
     }
     let or = |value: u32, default: u32| match value {
@@ -866,6 +875,7 @@ unsafe fn endpoint_options(
         me: options.me,
         id: options.id,
         first: options.first,
+        continues: options.continues != 0,
         piece_bytes: usize::try_from(options.piece_bytes).unwrap_or(usize::MAX),
         answer_ms: u64::from(options.answer_ms),
         offers: options.offers,
@@ -895,8 +905,9 @@ unsafe fn endpoint_options(
 /// `zext_transfer_endpoint_storage_size` refuses, or a storage shorter than it says;
 /// `ZEXT_ERR_UNSUPPORTED` for a reserved byte of the options set; `Z_ERR_CONFIG_INVALID_VALUE` for a
 /// protocol refused, one with no piece, a `piece_bytes` longer than a piece can be or other than
-/// the size the protocol states, a `put_bytes` shorter than a message of the protocol, or an
-/// `end_ms` times `ends` past a `lease_ms` not 0; `Z_OK` otherwise.
+/// the size the protocol states, a `put_bytes` shorter than a message of the protocol, an
+/// `end_ms` times `ends` past a `lease_ms` not 0, or a `decide_ms` or `judge_ms` the program
+/// judges by past it; `Z_OK` otherwise.
 ///
 /// # Safety
 /// `this_` is null or writable; `storage` is null or writable for `len` bytes, left to the
@@ -1011,6 +1022,14 @@ pub unsafe extern "C" fn zext_transfer_endpoint_new_in(
             }
             Err(NewRefused::EndsPastLease) => {
                 write_refusal(refusal, "options: end_ms times ends is more than lease_ms");
+                return Z_ERR_CONFIG_INVALID_VALUE;
+            }
+            Err(NewRefused::JudgingPastLease) => {
+                write_refusal(
+                    refusal,
+                    "options: decide_ms or judge_ms, where the program judges, is more than \
+                     lease_ms",
+                );
                 return Z_ERR_CONFIG_INVALID_VALUE;
             }
         };
@@ -1871,6 +1890,7 @@ mod tests {
         zext_transfer_endpoint_options_t {
             me,
             piece_bytes: 10,
+            continues: 1,
             ..zext_transfer_endpoint_options_t::default()
         }
     }
@@ -2472,6 +2492,14 @@ mod tests {
             let (code, said) = refused(&mut storage, &sends, protocol(), &asks);
             assert_eq!(code, Z_ERR_CONFIG_INVALID_VALUE);
             assert!(said.starts_with("options: end_ms "), "{said}");
+            let judges = zext_transfer_endpoint_options_t {
+                judges: 1,
+                judge_ms: 5001,
+                ..options(1)
+            };
+            let (code, said) = refused(&mut storage, &sends, protocol(), &judges);
+            assert_eq!(code, Z_ERR_CONFIG_INVALID_VALUE);
+            assert!(said.starts_with("options: decide_ms or judge_ms"), "{said}");
             let (code, _) = refused(
                 &mut storage[..PLACE_BYTES - 1],
                 &sends,
@@ -2604,6 +2632,24 @@ mod tests {
         // SAFETY: a live struct of this build's size.
         let read = unsafe { endpoint_options(&judges) }.map(|o| (o.decides, o.judges));
         assert_eq!(read, Ok((true, true)), "any value but 0");
+        // A program built before `continues` keeps a quiet time, as the default does.
+        // SAFETY: a live struct of this build's size.
+        let read = unsafe { endpoint_options(&defaults) }.map(|o| o.continues);
+        assert_eq!(read, Ok(false));
+        let continues = zext_transfer_endpoint_options_t {
+            continues: 4,
+            ..defaults
+        };
+        // SAFETY: a live struct of this build's size.
+        let read = unsafe { endpoint_options(&continues) }.map(|o| o.continues);
+        assert_eq!(read, Ok(true), "any value but 0");
+        let reserved = zext_transfer_endpoint_options_t {
+            reserved: 1,
+            ..defaults
+        };
+        // SAFETY: a live struct of this build's size.
+        let read = unsafe { endpoint_options(&reserved) };
+        assert_eq!(read, Err(ZEXT_ERR_UNSUPPORTED));
     }
 
     /// A link lost ends the transfer under way at once for both ends, and only once; a struct of a

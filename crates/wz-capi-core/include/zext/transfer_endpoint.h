@@ -226,8 +226,8 @@ typedef struct zext_transfer_endpoint_shape_t {
   size_t place_bytes; /* the longest message received, in bytes */
 } zext_transfer_endpoint_shape_t;
 
-/* How an endpoint conducts its transfers: 88 bytes on every target, with no
- * padding. A time is in milliseconds. */
+/* How an endpoint conducts its transfers: 104 bytes on every target, with
+ * no padding. A time is in milliseconds. */
 typedef struct zext_transfer_endpoint_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -288,6 +288,19 @@ typedef struct zext_transfer_endpoint_options_t {
                             is given up and its sender told the reason
                             lease; 0 the default, 500. Since revision
                             @abi-revision(transfer-endpoint-judges) */
+  uint32_t continues;    /* nonzero: first goes on from the ids an endpoint
+                            this node had before sent under, and it sends
+                            at once; 0 it puts nothing of what it sends,
+                            and takes nothing it hears for an answer to
+                            it, for three times lease_ms since it is
+                            first told the time (by
+                            zext_transfer_endpoint_poll or another call
+                            that says it), by when every word on the
+                            former endpoint's transfers has come or
+                            never will. Since revision
+                            @abi-revision(transfer-endpoint-continues) */
+  uint32_t reserved;     /* zero. Since revision
+                            @abi-revision(transfer-endpoint-continues) */
 } zext_transfer_endpoint_options_t;
 
 /* One receiver of a message sent: 24 bytes on every target. An element of
@@ -406,8 +419,9 @@ ZEXT_API void ZEXT_CALL zext_transfer_endpoint_options_default(
  * a reserved byte of the options set; ZEXT_ERR_CONFIG_INVALID_VALUE (-89)
  * for a protocol refused, one with no piece, a piece_bytes longer than a
  * piece can be or other than the size the protocol states, a put_bytes
- * shorter than a message of the protocol, or an end_ms times ends past a
- * lease_ms not 0, refusal saying why. */
+ * shorter than a message of the protocol, an end_ms times ends past a
+ * lease_ms not 0, or a decide_ms or judge_ms the program judges by past it,
+ * refusal saying why. */
 ZEXT_API z_result_t ZEXT_CALL zext_transfer_endpoint_new_in(
     zext_owned_transfer_endpoint_t *this_, uint8_t *storage, size_t len,
     const zext_transfer_endpoint_shape_t *shape, const char *protocol_json,
