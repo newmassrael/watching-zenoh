@@ -3537,22 +3537,21 @@ mod stalled_link {
                         reliable: true,
                         congestion: CongestionControl::Drop,
                     });
+                    // A bare put answered not plain is sent again by options, as the C ABI's
+                    // publisher put does: the caller sees the second answer alone.
                     let declared = match publisher.publish_filtered(filter, payload, bare) {
-                        FilteredPut::NotPlain => (
-                            publisher.publish_filtered(
-                                filter,
-                                payload,
-                                FilteredWrite::Options(&options),
-                            ),
-                            true,
+                        FilteredPut::NotPlain => publisher.publish_filtered(
+                            filter,
+                            payload,
+                            FilteredWrite::Options(&options),
                         ),
-                        put => (put, false),
+                        put => put,
                     };
                     (by_options, declared, heard_now(&counted))
                 },
             );
             assert!(
-                held.free.0.is_ok() && matches!(held.free.1 .0, FilteredPut::Sent(Ok(_))),
+                held.free.0.is_ok() && matches!(held.free.1, FilteredPut::Sent(Ok(_))),
                 "CONTROL: both puts on the free session were sent: {:?}",
                 (held.free.0, held.free.1)
             );
@@ -3566,20 +3565,10 @@ mod stalled_link {
                 Err(FanoutError::HeldConduit),
                 "a put by options is told"
             );
-            // Where a droppable put is passed over at the face the blocking put waits on after
-            // its take of the session (each face keeping its own send place, every face under the
-            // session's send lock, or every face under the session's one lock), the put takes the
-            // session, which is free, and that take
-            // answers a bare put the session's own subscriber wants not plain; its caller's put by
-            // options is then the one dropped at that face. Where the dial role's face alone is
-            // passed over before any take, the bare put is dropped there and answered once.
             assert_eq!(
                 declared,
-                (
-                    FilteredPut::Sent(Err(FanoutError::HeldConduit)),
-                    cfg!(any(wz_face_places, wz_send_lock, wz_one_lock))
-                ),
-                "a declared publisher's bare put is told"
+                FilteredPut::Sent(Err(FanoutError::HeldConduit)),
+                "a declared publisher's put is told"
             );
             assert_eq!(
                 heard_after, 2,
