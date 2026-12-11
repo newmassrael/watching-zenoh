@@ -2613,70 +2613,6 @@ mod tests {
         }
     }
 
-    /// zext.h whole, after zenoh-pico.h, as a C program of a build with every transfer door
-    /// includes it, compiles with every warning an error. No Rust test reads the headers, so a
-    /// header that declares a name another one already declares passes every other test of this
-    /// crate. The config.h is the one `wz_config.py --pico-config-h` renders for that build, the
-    /// one its programs compile against; a missing interpreter or compiler fails the test.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[test]
-    fn the_whole_extension_header_compiles_with_every_transfer_door() {
-        use std::process::Command;
-
-        let rendered = Command::new("python3")
-            .arg(wz_codegen_build::data("scripts/lib/wz_config.py"))
-            .args([
-                "--pico-config-h",
-                "transfer-endpoint,transfer-receiver,transfer-sender",
-            ])
-            .output()
-            .unwrap_or_else(|e| panic!("python3 could not be started: {e}"));
-        assert!(
-            rendered.status.success(),
-            "wz_config.py --pico-config-h refused the build:\n{}",
-            String::from_utf8_lossy(&rendered.stderr)
-        );
-        let scratch = wz_codegen_build::ScratchDir::new("wz-zext-whole-header");
-        let overlay = scratch.path().join("overlay");
-        std::fs::create_dir_all(overlay.join("zenoh-pico")).expect("the overlay directory");
-        std::fs::write(overlay.join("zenoh-pico/config.h"), &rendered.stdout)
-            .expect("the build's config.h");
-        let program = scratch.path().join("whole_header.c");
-        std::fs::write(
-            &program,
-            "#include \"zenoh-pico.h\"\n#include \"zext.h\"\nint main(void) { return 0; }\n",
-        )
-        .expect("the program");
-        let platform = if cfg!(target_os = "macos") {
-            "-DZENOH_MACOS"
-        } else {
-            "-DZENOH_LINUX"
-        };
-        let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
-        let compiled = Command::new(&cc)
-            .args([
-                "-std=gnu11",
-                "-Wall",
-                "-Werror",
-                "-fsyntax-only",
-                platform,
-                "-I",
-            ])
-            .arg(&overlay)
-            .arg("-I")
-            .arg(wz_codegen_build::data_dir("vendor/zenoh-pico/include"))
-            .arg("-I")
-            .arg(wz_codegen_build::data_dir("crates/wz-capi-core/include"))
-            .arg(&program)
-            .output()
-            .unwrap_or_else(|e| panic!("the host C compiler `{cc}` could not be started: {e}"));
-        assert!(
-            compiled.status.success(),
-            "zext.h does not compile whole:\n{}",
-            String::from_utf8_lossy(&compiled.stderr)
-        );
-    }
-
     /// A receiver whose options set `decides` is told each transfer offered and answers nothing
     /// until the program says: a refusal is answered with the program's result and room, and a
     /// word on no transfer, or of no result, is turned away. Turned red by the receive door taking
@@ -2744,5 +2680,73 @@ mod tests {
             .find(|event| event.kind == ZEXT_TRANSFER_EVENT_RECEIVER_ENDED);
         let answer = ended.map(|event| event.answer);
         assert_eq!(answer, Some(ZEXT_TRANSFER_ANSWER_BUSY));
+    }
+}
+
+/// The host C compiler reading the extension header: the compiler, run as a process of its own,
+/// is the subject, so these are apart from the unit tests above, which run in the endpoint alone.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod header_tests {
+    /// zext.h whole, after zenoh-pico.h, as a C program of a build with every transfer door
+    /// includes it, compiles with every warning an error. No Rust test reads the headers, so a
+    /// header that declares a name another one already declares passes every other test of this
+    /// crate. The config.h is the one `wz_config.py --pico-config-h` renders for that build, the
+    /// one its programs compile against; a missing interpreter or compiler fails the test.
+    #[test]
+    fn the_whole_extension_header_compiles_with_every_transfer_door() {
+        use std::process::Command;
+
+        let rendered = Command::new("python3")
+            .arg(wz_codegen_build::data("scripts/lib/wz_config.py"))
+            .args([
+                "--pico-config-h",
+                "transfer-endpoint,transfer-receiver,transfer-sender",
+            ])
+            .output()
+            .unwrap_or_else(|e| panic!("python3 could not be started: {e}"));
+        assert!(
+            rendered.status.success(),
+            "wz_config.py --pico-config-h refused the build:\n{}",
+            String::from_utf8_lossy(&rendered.stderr)
+        );
+        let scratch = wz_codegen_build::ScratchDir::new("wz-zext-whole-header");
+        let overlay = scratch.path().join("overlay");
+        std::fs::create_dir_all(overlay.join("zenoh-pico")).expect("the overlay directory");
+        std::fs::write(overlay.join("zenoh-pico/config.h"), &rendered.stdout)
+            .expect("the build's config.h");
+        let program = scratch.path().join("whole_header.c");
+        std::fs::write(
+            &program,
+            "#include \"zenoh-pico.h\"\n#include \"zext.h\"\nint main(void) { return 0; }\n",
+        )
+        .expect("the program");
+        let platform = if cfg!(target_os = "macos") {
+            "-DZENOH_MACOS"
+        } else {
+            "-DZENOH_LINUX"
+        };
+        let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
+        let compiled = Command::new(&cc)
+            .args([
+                "-std=gnu11",
+                "-Wall",
+                "-Werror",
+                "-fsyntax-only",
+                platform,
+                "-I",
+            ])
+            .arg(&overlay)
+            .arg("-I")
+            .arg(wz_codegen_build::data_dir("vendor/zenoh-pico/include"))
+            .arg("-I")
+            .arg(wz_codegen_build::data_dir("crates/wz-capi-core/include"))
+            .arg(&program)
+            .output()
+            .unwrap_or_else(|e| panic!("the host C compiler `{cc}` could not be started: {e}"));
+        assert!(
+            compiled.status.success(),
+            "zext.h does not compile whole:\n{}",
+            String::from_utf8_lossy(&compiled.stderr)
+        );
     }
 }
