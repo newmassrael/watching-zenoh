@@ -11184,6 +11184,28 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5356": {
+      "decision_summary": "Every measured figure sits on a board with its goal and an owner on record; main is read after each landing, by board.",
+      "changes_bullets": [
+        "feat(perf): Read main's performance after each landing, by board.",
+        "feat(perf): Read the MCU, AP and engine swap boards after landings.",
+        "build(bx): Send every measurement to a measurement machine alone.",
+        "build(bx): Write bx.toml as platform tables, the same declaration.",
+        "feat(perf): Read pico-linux as a landing beside main before it.",
+        "feat(perf): Put every measured figure on a board with its goal.",
+        "feat(perf): Hold every row short of a WIN to an owner on record.",
+        "fix(perf): Hold the shared wz probe builds in the matrix selftest."
+      ],
+      "verification_bullets": [
+        "perf_matrix --selftest passes (the worker ran perf_landings and engine_swap_perf_gate selftests and checks)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
