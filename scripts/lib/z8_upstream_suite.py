@@ -43,6 +43,8 @@ lines each observation counts, their shape, and how each program ended. The verd
     z8_upstream_suite.py generate                 provision the tree and write the packages
     z8_upstream_suite.py measure [names...]       generate, then compile and run each file (all, or the named)
     z8_upstream_suite.py examples-run [names...]  build both arms of the examples, run each scenario
+    z8_upstream_suite.py examples-features --arm wz [--engine coop]
+                                                  the features of the family's zenoh that arm builds
     z8_upstream_suite.py parts                    the lane's parts, one a line, for the fleet's planner
     z8_upstream_suite.py part-rows --part P [--examples] [names...]
                                                   of the rows (or scenarios) named, those part P runs
@@ -847,6 +849,15 @@ def coop_default(manifest_text: str) -> list[str]:
         raise SystemExit(f"z8 examples: the family's zenoh default {features} holds no "
                          f"{TOKIO_ENGINE_FEATURE} to move to {COOP_ENGINE_FEATURE}")
     return [COOP_ENGINE_FEATURE if f == TOKIO_ENGINE_FEATURE else f for f in features]
+
+
+def examples_zenoh_features(engine: str) -> list[str]:
+    """The features of the family's `zenoh` the `wz` arm of the examples builds on `engine`: its
+    default, or that default with the engine moved to the cooperative one (`coop_default`). The
+    environment of that build is resolved for these (scripts/pico-compare.sh, parity_build_rust_arm)."""
+    if engine == "coop":
+        return coop_default(ZENOH_MANIFEST.read_text(encoding="utf-8"))
+    return ["default"]
 
 
 def generate_examples(src: pathlib.Path, out: pathlib.Path, arm: str, core_features: list[str],
@@ -1781,6 +1792,8 @@ def selftest_argv() -> None:
     assert (args.command, args.names) == ("measure", ["acl", "qos"]), args
     args = read(["examples", "--arm", "wz", "--engine", "coop"])
     assert (args.command, args.arm, args.engine, args.names) == ("examples", "wz", "coop", []), args
+    args = read(["examples-features", "--arm", "wz", "--engine", "coop"])
+    assert (args.command, args.arm, args.engine, args.names) == ("examples-features", "wz", "coop", []), args
     args = read(["--selftest"])
     assert args.selftest and args.command is None, args
 
@@ -1894,6 +1907,7 @@ def selftest() -> int:
         raise AssertionError(f"a default with no tokio engine to move must be refused: {manifest!r}")
     moved = coop_default(ZENOH_MANIFEST.read_text(encoding="utf-8"))
     assert COOP_ENGINE_FEATURE in moved and TOKIO_ENGINE_FEATURE not in moved, moved
+    assert examples_zenoh_features("coop") == moved and examples_zenoh_features("tokio") == ["default"]
     assert section("[a]\nx = 1\n[profile.release]\nlto = 1\n\n[b]\n", "profile.release") == (
         "[profile.release]\nlto = 1\n"), section("[a]\nx = 1\n[profile.release]\nlto = 1\n\n[b]\n", "profile.release")
     # Every generator of a graph (a top-level `generate*`) starts it from upstream's lock
@@ -2197,7 +2211,8 @@ def selftest_examples_bridge() -> None:
 def read_argv(argv: list[str] | None = None) -> tuple[argparse.ArgumentParser, argparse.Namespace]:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", nargs="?",
-                    choices=("generate", "measure", "examples", "examples-run", "parts", "part-rows"))
+                    choices=("generate", "measure", "examples", "examples-features", "examples-run", "parts",
+                             "part-rows"))
     ap.add_argument("names", nargs="*")
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--arm", choices=("stock", "wz"), help="examples: upstream's zenoh, or the family patched in")
@@ -2239,6 +2254,14 @@ def main() -> int:
             print(f"z8: {ROW_WEIGHTS.name}: {note}", file=sys.stderr)
         print(" ".join(rows))
         return 0
+    if args.command == "examples-features":
+        # What the wz arm builds of the family's zenoh, comma separated: the build its environment is
+        # resolved for, which differs from the preset's where the engine differs.
+        if args.arm != "wz" or args.core_features:
+            ap.error("examples-features takes --arm wz and no --core-features: the stock arm builds no "
+                     "crate of the family")
+        print(",".join(examples_zenoh_features(args.engine)))
+        return 0
     src = pathlib.Path(os.environ.get("Z8_UPSTREAM_SRC", artifact("target/z8-upstream")))
     if args.command == "examples":
         # The examples package of one arm of the host parity matrix (docs/upstream-parity.md 5b).
@@ -2249,7 +2272,7 @@ def main() -> int:
             if args.arm != "wz" or args.core_features:
                 ap.error("examples --engine coop is an arm of the family (--arm wz), which names no "
                          "engine crate of the tokio engine (no --core-features)")
-            coop_features = coop_default(ZENOH_MANIFEST.read_text(encoding="utf-8"))
+            coop_features = examples_zenoh_features(args.engine)
         name = args.arm if coop_features is None else f"{args.arm}-coop"
         out = pathlib.Path(os.environ.get("Z8_OUT", artifact(f"target/parity-rust/{name}")))
         generate_examples(src, out, args.arm, [f for f in args.core_features.split(",") if f], coop_features)
