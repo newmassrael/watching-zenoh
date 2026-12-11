@@ -11104,6 +11104,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5351": {
+      "decision_summary": "The open-debt register gains the four debts the perf boards name as owners: MCU speed, the Windows and Linux pico boards, and engine swap cells not won.",
+      "changes_bullets": [
+        "docs(store): Register four debts the perf boards name."
+      ],
+      "verification_bullets": [
+        "validate-workspace: inventory 434 -> 438, entries, sections and orphans unchanged."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
