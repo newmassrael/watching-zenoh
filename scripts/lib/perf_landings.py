@@ -122,6 +122,9 @@ import red_life  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 REGISTER = "deploy/perf_landings.json"
+#: The branch a reading's change of the register is committed on, before the commit it is read at
+#: (red_life.land_change): deploy/perf-sheriff/run.sh deletes those that landed.
+SHERIFF_BRANCH = "perf-sheriff"
 #: Each figure's baseline, target and the recorded item that pays its gap (module doc, Goals).
 GOALS = "deploy/perf_goals.json"
 GOALS_SCHEMA = "wz-perf-goals/1"
@@ -1339,25 +1342,6 @@ def land_message(before: list[dict], after: list[dict]) -> str:
     return LAND_SUBJECT + "\n\n" + "\n".join(bullets or ["- the rows as read again"]) + "\n"
 
 
-def land_register(root: Path, text: str, message: str, submit: Callable[[Path, str], int]) -> tuple[int, str]:
-    """The register written as `text`, committed alone on a branch named for the commit it is read at, and
-    submitted, when it differs from the checkout's. The checkout must be clean."""
-    path = root / REGISTER
-    if git(root, "status", "--porcelain").strip():
-        return EXIT_USAGE, "the checkout is not clean, so its change would not be the sheriff's alone"
-    if (path.read_text(encoding="utf-8") if path.is_file() else "") == text:
-        return EXIT_OK, "no row changes: nothing to land"
-    base = git(root, "rev-parse", "HEAD").strip()
-    git(root, "switch", "-q", "-C", f"perf-sheriff-{base[:12]}")
-    path.write_text(text, encoding="utf-8")
-    with tempfile.TemporaryDirectory(prefix="perf-sheriff-") as scratch:
-        msg = Path(scratch) / "message"
-        msg.write_text(message, encoding="utf-8")
-        git(root, "commit", "-q", "-F", str(msg), "--", REGISTER)
-    rc = submit(root, git(root, "rev-parse", "HEAD").strip())
-    return rc, f"submitted the rows read at {base[:12]} to the landing queue (land.sh exit {rc})"
-
-
 def sheriff(root: Path, journal: Path, read: Measure, today: dt.date, boards: list[str] | None = None,
             since: str | None = None, at: str = "HEAD", write: bool = False,
             submit: Callable[[Path, str], int] | None = None, table: dict[str, Board] | None = None,
@@ -1394,7 +1378,7 @@ def sheriff(root: Path, journal: Path, read: Measure, today: dt.date, boards: li
         path.write_text(after, encoding="utf-8")
         print(f"perf-landings: {REGISTER} written")
     elif after != text:
-        landed, why = land_register(root, after, land_message(was, owed), submit)
+        landed, why = red_life.land_change(root, REGISTER, SHERIFF_BRANCH, after, land_message(was, owed), submit)
         print(f"perf-landings: {why}")
         if landed != 0:
             return landed if landed == EXIT_USAGE else EXIT_RETURNED
@@ -2156,6 +2140,18 @@ def selftest() -> int:
                    for name, path, side, source in (("perf-base-arms", "products/perf-base", "base-", "base"),
                                                     ("perf-head-arms", "products/perf-head", "", "head")))
            and (ROOT / "deploy/perf-pair.commit").is_file(), pair_set)
+    sheriff_files = ROOT / "deploy/perf-sheriff"
+    run_sh = (sheriff_files / "run.sh").read_text(encoding="utf-8")
+    service = (sheriff_files / "wz-perf-sheriff.service").read_text(encoding="utf-8")
+    install = (sheriff_files / "install.sh").read_text(encoding="utf-8")
+    expect("the sheriff's timer runs one reading of --land on main in a clone of its own, cleans the branches "
+           "its landings make, and is installed with both its units",
+           "exec python3 -I scripts/lib/perf_landings.py --land" in run_sh
+           and "git switch -q --detach origin/main" in run_sh and f"'refs/heads/{SHERIFF_BRANCH}-*'" in run_sh
+           and "Type=oneshot" in service
+           and "ExecStart=/usr/bin/env bash ${WZ_PERF_SHERIFF_CLONE}/deploy/perf-sheriff/run.sh" in service
+           and "EnvironmentFile=%E/wz-perf-sheriff/env" in service and 'envdir="$config/wz-perf-sheriff"' in install
+           and '"$here/wz-perf-sheriff.service" "$here/wz-perf-sheriff.timer"' in install)
 
     if failures:
         print(f"perf-landings selftest: {len(failures)} of {arms} arm(s) FAILED", file=sys.stderr)
