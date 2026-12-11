@@ -211,7 +211,7 @@ S12's plan (coordinator, 2026-12-10, option (a) then (b)): first a measurement w
 changed, both sides built at the size level, the twin and the client at `opt-level = "s"` and their
 zenoh-pico references at `-Os`, beside today's `capi-nostd` (`opt-level =
 3`, fat LTO, the cold crates at `"s"`) and `Release` (`-O3`). It is
-`capability_cost_gate.py --measure --opt-level s pico-api-coop-nostd pico-client-coop-nostd`. CMake's
+`capability_cost_gate.py --measure --level size pico-api-coop-nostd pico-client-coop-nostd`. CMake's
 `MinSizeRel` is not the reference's `-Os`: zenoh-pico's CMake at the pin has no branch for it and
 compiles it at `-O0` after that type's flag (`vendor/zenoh-pico/CMakeLists.txt` @
 `if(CMAKE_BUILD_TYPE MATCHES "RELEASE" OR "Release")`), so the gate replaces the `-O3` of its
@@ -219,6 +219,24 @@ Release branch. The ratio of each pair says what a
 build policy is worth on its own. Where the gain is measured, the structural step follows: the cold
 bodies split out of the crates that share them with hot ones, so a crate's level is the level of the
 work it holds. No step drops a cold crate's work.
+
+S12's reading (2026-12-11, `size-verdict.sh` at `9ec4f67d6a`, the wz side alone): the ABI crate
+`wz-capi-pico` at `"s"` takes 7,837 bytes off the client and 52,475 off the twin; the core crates
+at `"s"` 2,573 and 5,979; the whole library at `"s"` 9,452 and 64,572. Of the twin's 52,475,
+44,877 are other crates' generic code (the engine's `Session`, the session core, the cooperative
+runtime, the advanced plane) instantiated over the ABI crate's callbacks and platform, 6,727 the ABI
+crate's own code and 2,892 its exports. A generic is compiled at the level of the crate that
+instantiates it, and the ABI crate instantiates nearly all of the library, so the crate boundary
+cannot divide cold work from hot: the level is the image's. The structural step is therefore a level
+for each image, not for each crate: two profiles, `capi-nostd` (speed) and `capi-nostd-size` (every
+crate at `"s"`), in `crates/.cargo/capi-nostd.toml`, and one table of which image takes which,
+`IMAGES` of `scripts/lib/capi_library_build.py`, which every build of the C library and the size
+gate's references read, and whose `--check` holds the MCU workspaces' own `release` profiles to it.
+Every image of a device was already at `"s"`. Every host image is held by speed cells: the client's
+form is arm W of the host performance matrix and of its instruction counts (`perf_matrix.py`
+`SHAPE_CASES`), and the twin stands for the Windows DLL, so neither moves to the size level until
+those cells are measured at it. Both sides of a move are built at it: a case's zenoh-pico reference
+is built at the C level of the case's level.
 
 S1 to S10 sum to about 218 KB (twin) at their middle estimates; S1, S3 and S4 shrink the engine's
 bodies together and S1 and S2 the receive's, so 150 to 190 KB is the reading.

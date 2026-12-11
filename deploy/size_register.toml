@@ -1692,14 +1692,15 @@ owner = "size"
 
 [[step]]
 id = "img-S12"
-title = "build policy: opt-level \"s\" on cold crates, both sides measured at it"
+title = "build policy: a level for each image in one table, both sides built at it"
 design = "docs/size/readings/whole-image-2026-12-02.md"
 section = "6"
 status = "branch"
-branch = "sizemisc-1210"
+branch = "s12-level-1211"
 families = []
 cases = ["*"]
-owner = "sizemisc"
+owner = "s12-level"
+measured = ["pico-client-coop-nostd=-9452", "pico-api-coop-nostd=-64572"]
 
 [[step]]
 id = "AX-1"
