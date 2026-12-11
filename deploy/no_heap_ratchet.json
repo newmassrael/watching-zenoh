@@ -323,6 +323,16 @@
       "locked": true,
       "debt": null
     },
+    "nostd-log-subscriber": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "nostd-mt-log-subscriber": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "nostd-mt-put": {
       "allocs_per_round": 0,
       "locked": true,
@@ -821,7 +831,9 @@
     },
     "log-sink": {
       "families": [
-        "log-sink"
+        "log-sink",
+        "nostd-log-subscriber",
+        "nostd-mt-log-subscriber"
       ]
     },
     "matching-links": {
