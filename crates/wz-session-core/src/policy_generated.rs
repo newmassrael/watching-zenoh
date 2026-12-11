@@ -1637,6 +1637,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("tx-expiry-keeps-session", Original::ZenohPico, "on"),
     ("crossing-links", Original::ZenohPico, "keep-each"),
     ("handshake-cookie", Original::ZenohPico, "fixed"),
+    ("held-publish-drop", Original::ZenohPico, "every-face"),
     ("querier-matching-includes", Original::ZenohC, "on"),
     ("querier-matching-includes", Original::Zenoh, "on"),
     ("aggregate-filter-match", Original::ZenohPico, "equals"),
@@ -2132,6 +2133,7 @@ impl SessionPolicy {
             tx_expiry_keeps_session: Bound::inside(TxExpiryKeepsSession::of_original(original)),
             crossing_links: Bound::inside(CrossingLinks::of_original(original)),
             handshake_cookie: Bound::inside(HandshakeCookie::of_original(original)),
+            held_publish_drop: Bound::inside(HeldPublishDrop::of_original(original)),
             querier_matching_includes: Bound::inside(QuerierMatchingIncludes::of_original(
                 original,
             )),
@@ -5864,6 +5866,11 @@ impl PolicyValue for HeldPublishDrop {
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_HELD_PUBLISH_DROP_ALLOWS_EVERY_FACE"),
+        Self::EveryFace as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
@@ -5877,6 +5884,37 @@ impl PolicyValue for HeldPublishDrop {
 
     fn index(self) -> usize {
         self as usize
+    }
+}
+
+impl HeldPublishDrop {
+    /// Whether the build's environment states `held-publish-drop` (`WZ_POLICY_HELD_PUBLISH_DROP`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_HELD_PUBLISH_DROP").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohPico => Self::EveryFace,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohPico => option_env!("WZ_POLICY_HELD_PUBLISH_DROP_ALLOWS_EVERY_FACE"),
+            _ => None,
+        };
+        stated.is_some()
     }
 }
 

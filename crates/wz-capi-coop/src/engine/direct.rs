@@ -13157,22 +13157,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         outcome
     }
 
-    /// The first pass of a droppable publish on more than one face under
-    /// `held-publish-drop = every-face` (`Session::legs_unheld`): each face the take that read
-    /// `reached` found up is judged as a droppable leg's first pass judges it
-    /// (`Self::on_face_legs`), behind a blocking send's wait for its room and by a try of its send
-    /// place, and nothing is sent on any. `Some` of whether the caller is told where one face
-    /// drops it, which drops it on every face, counted once; `None` where every face takes it.
+    /// The first pass of a droppable publish under `held-publish-drop = every-face`
+    /// (`Session::legs_unheld`): dropped on every face where a send waits for room on any face of
+    /// the session (`BehindWaiters::judges_whole`), else each face the take that read `reached`
+    /// found up judged by a try of its send place, as a droppable leg's first pass tries it
+    /// (`Self::on_face_legs`), and nothing sent on any. `Some` of whether the caller is told where
+    /// it is dropped, on every face, counted once; `None` where every face takes it.
     #[cfg(all(wz_face_places, wz_drops_whole))]
     pub(super) fn held_anywhere(&self, reached: &DroppedOn) -> Option<bool> {
         let mut behind = BehindWaiters::new(true, self.wait_before_drop_us);
         let mut told = None;
-        for (at, face) in self.direct.walked_at() {
+        let walked = if behind.judges_whole(&self.rooms) {
+            None
+        } else {
+            Some(self.direct.walked_at())
+        };
+        for (at, face) in walked.into_iter().flatten() {
             if !face.reached_by(reached, at) {
                 continue;
-            }
-            if behind.drops(&self.rooms, self.held_drop, at) {
-                break;
             }
             #[cfg(test)]
             self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
