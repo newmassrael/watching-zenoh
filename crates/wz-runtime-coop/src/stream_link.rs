@@ -2443,7 +2443,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let unread = held.saturating_sub(start);
         let posted =
             self.socket.completes_into_buffer() && self.socket.posted_read() != PostedRead::None;
-        if !buf.is_kept() || self.rx.sieve.get().is_some() || posted || unread > len {
+        #[cfg(feature = "handshake-sieve")]
+        let sifting = self.rx.sieve.get().is_some();
+        #[cfg(not(feature = "handshake-sieve"))]
+        let sifting = false;
+        if !buf.is_kept() || sifting || posted || unread > len {
             return;
         }
         let Some(mut kept) = RxRegion::kept(buffers, len) else {
