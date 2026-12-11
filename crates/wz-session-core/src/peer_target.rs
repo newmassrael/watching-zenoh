@@ -43,6 +43,15 @@
 //! its matching status counts that node's subscribers alone. Both are admitted by their own policy,
 //! `targeted-publication` ([`crate::peer_target::admit_publication_by`]), so a deployment that
 //! addresses its queries does not address its writes by the same switch.
+//!
+//! # A write addressed to several nodes
+//!
+//! A write may name a set of nodes ([`TargetNodes`]) and is then one write to all of them or to
+//! none: it is sent on the link of each named node and on no other, judged once, so a node no
+//! link reaches when the write is decided leaves every node unsent rather than some. The session's
+//! own identity in the set hands the write to the session's own subscribers, once, beside the
+//! links. Upstream zenoh restricts a write only by locality; a set of nodes is wz's own, admitted
+//! by the same `targeted-publication` policy as one node.
 
 /// The longest node identity, in bytes. A session identity is 1 to 16 bytes on the wire.
 pub const MAX_PEER_ID_BYTES: usize = 16;
@@ -152,6 +161,86 @@ pub fn names_node(target: &[u8], zid: &[u8]) -> bool {
         Some(out)
     }
     matches!((padded(target), padded(zid)), (Some(a), Some(b)) if a == b)
+}
+
+/// The nodes one write is addressed to, each by its identity padded to [`MAX_PEER_ID_BYTES`] as a
+/// C ABI holds one, none repeated and none the all-zero identity, which names no node
+/// ([`Self::new`]). Borrowed for the write: a holder that keeps a publish past its call keeps no
+/// set, and so keeps no publish that states one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TargetNodes<'a> {
+    nodes: &'a [[u8; MAX_PEER_ID_BYTES]],
+}
+
+/// Why a set of nodes could not be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetNodesError {
+    /// The set names no node.
+    Empty,
+    /// The identity at this place has no byte that is not zero, and so names no node.
+    NoNode(usize),
+    /// The identity at this place names the node an earlier one names: a write reaches a node
+    /// once, and a set that names one twice is a mistake its caller is told of rather than one
+    /// folded away.
+    Repeated(usize),
+}
+
+impl core::fmt::Display for TargetNodesError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Empty => f.write_str("a set of nodes must name at least one node"),
+            Self::NoNode(at) => write!(f, "the identity at {at} of a set of nodes names no node"),
+            Self::Repeated(at) => write!(
+                f,
+                "the identity at {at} of a set of nodes names a node an earlier one names"
+            ),
+        }
+    }
+}
+
+impl core::error::Error for TargetNodesError {}
+
+impl<'a> TargetNodes<'a> {
+    /// The set `nodes` names, or why it names none: an empty list, an all-zero identity or one
+    /// that repeats an earlier node.
+    pub fn new(nodes: &'a [[u8; MAX_PEER_ID_BYTES]]) -> Result<Self, TargetNodesError> {
+        if nodes.is_empty() {
+            return Err(TargetNodesError::Empty);
+        }
+        for (at, node) in nodes.iter().enumerate() {
+            if node.iter().all(|byte| *byte == 0) {
+                return Err(TargetNodesError::NoNode(at));
+            }
+            if nodes[..at].contains(node) {
+                return Err(TargetNodesError::Repeated(at));
+            }
+        }
+        Ok(Self { nodes })
+    }
+
+    /// The identities of the set, in the order it was given.
+    pub const fn nodes(self) -> &'a [[u8; MAX_PEER_ID_BYTES]] {
+        self.nodes
+    }
+
+    /// Whether the set names the node `zid` is, as [`names_node`] compares them.
+    pub fn names(self, zid: &[u8]) -> bool {
+        self.nodes.iter().any(|node| names_node(node, zid))
+    }
+
+    /// Whether the set names a node other than `own`: one a link must reach.
+    pub fn names_another(self, own: &[u8]) -> bool {
+        self.nodes.iter().any(|node| !names_node(node, own))
+    }
+
+    /// Whether `reaches` holds of every node of the set other than `own`, each asked once in the
+    /// set's order until one is not reached.
+    pub fn reaches_others(self, own: &[u8], mut reaches: impl FnMut(&[u8]) -> bool) -> bool {
+        self.nodes
+            .iter()
+            .filter(|node| !names_node(node.as_slice(), own))
+            .all(|node| reaches(node))
+    }
 }
 
 /// [`admit`] by the `targeted-query` policy of `policy`, the snapshot of the session the query
@@ -334,6 +423,77 @@ mod tests {
             PeerTargetError::PolicyOff(TargetPolicy::Publication),
             "policy targeted-publication is off",
             "targeted-query",
+        );
+    }
+
+    fn padded(bytes: &[u8]) -> [u8; MAX_PEER_ID_BYTES] {
+        let mut node = [0u8; MAX_PEER_ID_BYTES];
+        node[..bytes.len()].copy_from_slice(bytes);
+        node
+    }
+
+    /// A set names at least one node, each by an identity that is not all zero, none twice; the
+    /// place of the first identity refused is told. Turned red by a check that skips the zero
+    /// identity or the repeat, or that names the wrong place.
+    #[test]
+    fn a_set_of_nodes_names_each_node_once() {
+        let a = padded(&[0xc1]);
+        let b = padded(&[0xc2, 0x07]);
+        assert_eq!(TargetNodes::new(&[]), Err(TargetNodesError::Empty));
+        assert_eq!(
+            TargetNodes::new(&[a, [0; MAX_PEER_ID_BYTES]]),
+            Err(TargetNodesError::NoNode(1))
+        );
+        assert_eq!(
+            TargetNodes::new(&[a, b, a]),
+            Err(TargetNodesError::Repeated(2))
+        );
+        let set = [a, b];
+        let nodes = TargetNodes::new(&set).expect("two nodes, each once");
+        assert_eq!(nodes.nodes(), &set);
+    }
+
+    /// A set names a node by its identity however many trailing zero bytes either side carries,
+    /// and tells the nodes other than the session's own apart from it. Turned red by a comparison
+    /// of the bytes as given, or by a walk of the others that asks the session's own node.
+    #[test]
+    fn a_set_tells_the_sessions_own_node_from_the_others() {
+        let own = [0xa1, 0x02];
+        let set = [padded(&own), padded(&[0xc1]), padded(&[0xc2])];
+        let nodes = TargetNodes::new(&set).expect("three nodes");
+        assert!(nodes.names(&own));
+        assert!(nodes.names(&[0xc1, 0, 0]));
+        assert!(!nodes.names(&[0xc3]));
+        assert!(nodes.names_another(&own));
+        let only_own = [padded(&own)];
+        let alone = TargetNodes::new(&only_own).expect("one node");
+        assert!(!alone.names_another(&own));
+        assert!(
+            alone.reaches_others(&own, |_| false),
+            "no other node to reach"
+        );
+        let mut asked = [0u8; 3];
+        let mut count = 0;
+        assert!(nodes.reaches_others(&own, |node| {
+            asked[count] = node[0];
+            count += 1;
+            true
+        }));
+        assert_eq!(
+            asked[..count],
+            [0xc1, 0xc2],
+            "the others, in the set's order"
+        );
+        count = 0;
+        assert!(!nodes.reaches_others(&own, |node| {
+            asked[count] = node[0];
+            count += 1;
+            node[0] != 0xc1
+        }));
+        assert_eq!(
+            asked[..count],
+            [0xc1],
+            "the walk ends at the first node not reached"
         );
     }
 

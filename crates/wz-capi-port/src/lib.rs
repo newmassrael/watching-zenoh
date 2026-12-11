@@ -1483,6 +1483,15 @@ pub enum StatementNotHonoured {
     /// The one node a query (policy `targeted-query`), a publish or a publisher (policy
     /// `targeted-publication`) is addressed to.
     TargetPeer,
+    /// The set of nodes a publish is addressed to, all of them or none (policy
+    /// `targeted-publication`).
+    TargetNodes,
+    /// A publish addressed to a set of nodes, one of which no link it may use reached when it was
+    /// decided, or the session itself where the publish's destination or the session's policy
+    /// leaves its own subscribers out: sent to none of them, links and own subscribers alike,
+    /// rather than to some. Not a statement the engine lacks but the one call it could not carry
+    /// out whole now.
+    NodesUnreached,
     /// A report of what became of each send of a query, link by link: an engine that cannot tell
     /// one link's send from another's would leave it empty, which reads as a query that reached
     /// no link.
@@ -1502,6 +1511,7 @@ impl StatementNotHonoured {
             Some(PublishStatement::AdmissionRetry) => Err(Self::AdmissionRetry),
             Some(PublishStatement::AtomicTx) => Err(Self::AtomicTx),
             Some(PublishStatement::TargetPeer) => Err(Self::TargetPeer),
+            Some(PublishStatement::TargetNodes) => Err(Self::TargetNodes),
         }
     }
 
@@ -1544,6 +1554,14 @@ impl core::fmt::Display for StatementNotHonoured {
             Self::TargetPeer => {
                 "this engine does not address a query, a publish or a publisher to one node \
                  (policy targeted-query or targeted-publication)"
+            }
+            Self::TargetNodes => {
+                "this engine does not address a publish to a set of nodes \
+                 (policy targeted-publication)"
+            }
+            Self::NodesUnreached => {
+                "a node the publish is addressed to is reached by none of its links, \
+                 so it was sent to none"
             }
             Self::LinkReport => "this engine does not report a query's sends link by link",
         })
@@ -3633,6 +3651,12 @@ mod tests {
             StatementNotHonoured::of_publish(&PublishOptions::put().with_target_peer(node)),
             Err(StatementNotHonoured::TargetPeer)
         );
+        let ids = [[0xc7; 16]];
+        let nodes = wz_session_core::peer_target::TargetNodes::new(&ids).expect("one node");
+        assert_eq!(
+            StatementNotHonoured::of_publish(&PublishOptions::put().with_target_nodes(nodes)),
+            Err(StatementNotHonoured::TargetNodes)
+        );
         assert_eq!(StatementNotHonoured::of_query(&QueryAsk::PLAIN), Ok(()));
         assert_eq!(
             StatementNotHonoured::of_query(&QueryAsk {
@@ -3652,6 +3676,18 @@ mod tests {
             FanoutError::from(StatementNotHonoured::AtomicTx),
             FanoutError::NotHonoured(StatementNotHonoured::AtomicTx)
         );
+    }
+
+    /// A set of nodes the engine does not address and one it could not reach whole read apart:
+    /// the first names the policy, the second the nodes it left unsent. Turned red by the two
+    /// refusals sharing one text.
+    #[test]
+    fn a_set_not_honoured_and_a_set_not_reached_read_apart() {
+        let lacking = alloc::format!("{}", StatementNotHonoured::TargetNodes);
+        let unreached = alloc::format!("{}", StatementNotHonoured::NodesUnreached);
+        assert!(lacking.contains("targeted-publication"), "{lacking}");
+        assert!(unreached.contains("sent to none"), "{unreached}");
+        assert_ne!(lacking, unreached);
     }
 
     #[test]

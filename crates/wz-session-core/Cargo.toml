@@ -331,6 +331,14 @@ sample-verdict = []
 # and the C ABI's own engine), and the pico ABI, which has no such door, leaves it off.
 publish-statements = []
 
+# `publish-targets`: a publish may name a set of nodes it goes to, all of them or none
+# (`PublishOptions::target_nodes`, `peer_target::TargetNodes`), a statement beside the others of
+# `publish-statements`, which it takes: sent on the link of each node it names and on no other, and
+# to the session's own subscribers only where it names the session. Without it the options hold no
+# set, so no publish names one and an engine has none to refuse. Off by default, as upstream zenoh
+# restricts a write by its locality alone; named by the cooperative engine's `publish-targets`.
+publish-targets = ["publish-statements"]
+
 # `filter-room`: bytes a write filter's row keeps for the C ABI that declared its entity, asked for
 # as the program states what it needs kept (`SessionTables::keep_filter_room`): what a live
 # publisher is changed to send with; and the matching listeners reserved for that entity

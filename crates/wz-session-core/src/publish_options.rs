@@ -32,6 +32,7 @@ use crate::admission_retry::AdmissionRetry;
 use crate::link_restriction::LinkRestriction;
 use crate::locality::Locality;
 use crate::metadata::PushMetadata;
+use crate::peer_target::TargetNodes;
 #[cfg(feature = "pubsub-qos")]
 use crate::qos::CongestionControl;
 use crate::qos::Priority;
@@ -94,6 +95,14 @@ pub struct PublishOptions<'a> {
     /// the link ([`crate::peer_target`]). Held by value, so options kept past their call keep it.
     #[cfg(feature = "publish-statements")]
     pub target_peer: Option<SessionZid>,
+    /// The nodes the publish is sent to, all of them or none (`crate::peer_target`): `None` (the
+    /// default) for every node. A publish addressed to a set goes on the link of each node it
+    /// names and on no other, to no multicast group, and to the session's own subscribers only
+    /// where the set names the session itself; where a named node is reached by no link it may use
+    /// when it is decided, it is sent to none. Borrowed for the publish: options kept past their
+    /// call keep no set ([`Self::lend_apart`]).
+    #[cfg(feature = "publish-targets")]
+    pub target_nodes: Option<TargetNodes<'a>>,
     /// Link-layer reliability hint propagated to (a) the wire frame's reliable-flag (zenoh-pico
     /// `FLAG_T_FRAME_R`) and (b) the loopback `Sample.reliability` field.
     pub reliability: Reliability,
@@ -207,7 +216,8 @@ impl<'a> PublishOptions<'a> {
     /// lie: the encoding, the options' own or one they were lent, and the attachment. What a holder
     /// takes that keeps the options past the call in room of its own, copying the encoding and the
     /// attachment into it: nothing is allocated, since no field the copy keeps holds the heap and
-    /// an owned encoding is read rather than cloned.
+    /// an owned encoding is read rather than cloned. The copy holds no set of nodes, which the
+    /// options only borrow: a holder keeps no publish that states one.
     pub fn lend_apart(
         &self,
     ) -> (
@@ -225,6 +235,8 @@ impl<'a> PublishOptions<'a> {
             atomic_tx: self.atomic_tx,
             #[cfg(feature = "publish-statements")]
             target_peer: self.target_peer,
+            #[cfg(feature = "publish-targets")]
+            target_nodes: None,
             reliability: self.reliability,
             kind: self.kind,
             timestamp: self.timestamp.clone(),
@@ -261,6 +273,8 @@ impl<'a> PublishOptions<'a> {
             atomic_tx,
             #[cfg(feature = "publish-statements")]
             target_peer,
+            #[cfg(feature = "publish-targets")]
+                target_nodes: _,
             reliability,
             kind,
             timestamp,
@@ -285,6 +299,8 @@ impl<'a> PublishOptions<'a> {
                 atomic_tx,
                 #[cfg(feature = "publish-statements")]
                 target_peer,
+                #[cfg(feature = "publish-targets")]
+                target_nodes: None,
                 reliability,
                 kind,
                 timestamp,
@@ -380,6 +396,30 @@ impl<'a> PublishOptions<'a> {
     pub fn with_target_peer(mut self, zid: SessionZid) -> Self {
         self.target_peer = Some(zid);
         self
+    }
+
+    /// Address the publish to the nodes `nodes` names, all of them or none
+    /// ([`Self::target_nodes()`]). The entry point admits it by the session's policy before it
+    /// reaches an engine, and an engine that cannot send to a set refuses it by name.
+    #[cfg(feature = "publish-targets")]
+    pub fn with_target_nodes(mut self, nodes: TargetNodes<'a>) -> Self {
+        self.target_nodes = Some(nodes);
+        self
+    }
+
+    /// The nodes the publish is addressed to, all of them or none; `None` for every node: always
+    /// `None` in a build without `publish-targets`, which holds no set, so an engine reads it
+    /// whatever the build.
+    #[inline(always)]
+    pub fn target_nodes(&self) -> Option<TargetNodes<'a>> {
+        #[cfg(feature = "publish-targets")]
+        {
+            self.target_nodes
+        }
+        #[cfg(not(feature = "publish-targets"))]
+        {
+            None
+        }
     }
 
     /// The one node the publish is addressed to, `None` for every node: always `None` in a build
@@ -805,9 +845,9 @@ impl<'a> PublishOptions<'a> {
     }
 
     /// The first statement these options make beside what they send, in the order a set of
-    /// links, a retry, the all-or-none form, a target node: `None` for a publish that states
-    /// none, as the defaults do. What an engine that honours none of them refuses a publish by,
-    /// and what keeps a publish off the plain lane ([`Self::plain_put_params`]).
+    /// links, a retry, the all-or-none form, a target node, a set of nodes: `None` for a publish
+    /// that states none, as the defaults do. What an engine that honours none of them refuses a
+    /// publish by, and what keeps a publish off the plain lane ([`Self::plain_put_params`]).
     #[cfg(feature = "publish-statements")]
     pub fn statement(&self) -> Option<PublishStatement> {
         if self.links.is_restricted() {
@@ -818,6 +858,8 @@ impl<'a> PublishOptions<'a> {
             Some(PublishStatement::AtomicTx)
         } else if self.target_peer.is_some() {
             Some(PublishStatement::TargetPeer)
+        } else if self.target_nodes().is_some() {
+            Some(PublishStatement::TargetNodes)
         } else {
             None
         }
@@ -845,6 +887,9 @@ pub enum PublishStatement {
     AtomicTx,
     /// The one node a publish is addressed to ([`PublishOptions::target_peer()`]).
     TargetPeer,
+    /// The nodes a publish is addressed to, all of them or none
+    /// ([`PublishOptions::target_nodes()`]).
+    TargetNodes,
 }
 
 /// Whether this build sends a plain Put from borrowed bytes, which is the one answer
@@ -1614,6 +1659,49 @@ mod plain_put_tests {
             Some(PublishStatement::AtomicTx),
             "a target is named after the all-or-none form"
         );
+    }
+
+    /// A publish addressed to a set of nodes names it as its statement, after a target node,
+    /// leaves the plain lane, which writes to every face, and keeps the set through a clone and
+    /// in no copy kept past its call, which borrows nothing. Turned red by a set that goes unnamed,
+    /// or one a kept copy holds.
+    #[cfg(feature = "publish-targets")]
+    #[test]
+    fn a_publish_addressed_to_a_set_of_nodes_names_it_and_keeps_it_for_its_call() {
+        let ids = [[0xc1; 16], [0xc2; 16]];
+        let nodes = TargetNodes::new(&ids).expect("two nodes");
+        assert_eq!(PublishOptions::put().target_nodes(), None);
+        let addressed = PublishOptions::put().with_target_nodes(nodes);
+        assert_eq!(addressed.target_nodes(), Some(nodes));
+        assert_eq!(addressed.statement(), Some(PublishStatement::TargetNodes));
+        assert!(addressed.plain_put_params().is_none());
+        assert_eq!(
+            addressed.clone().target_nodes(),
+            Some(nodes),
+            "it survives a clone"
+        );
+        let (kept, _, _) = addressed.lend_apart();
+        assert_eq!(kept.target_nodes(), None, "a kept copy holds no set");
+        let (owned, _) = addressed.clone().into_owned_parts();
+        assert_eq!(owned.target_nodes(), None, "an owned copy holds no set");
+        let node = SessionZid::new(&[0xc1]).expect("a zid");
+        assert_eq!(
+            PublishOptions::put()
+                .with_target_nodes(nodes)
+                .with_target_peer(node)
+                .statement(),
+            Some(PublishStatement::TargetPeer),
+            "a set is named after a target node"
+        );
+    }
+
+    /// A build without sets of nodes holds none: no publish is addressed to one. Turned red by an
+    /// accessor that answers a set where the options can hold none.
+    #[cfg(not(feature = "publish-targets"))]
+    #[test]
+    fn a_build_without_sets_of_nodes_addresses_none() {
+        assert_eq!(PublishOptions::put().target_nodes(), None);
+        assert_eq!(PublishOptions::del().target_nodes(), None);
     }
 
     /// A build without the statements holds none of them: no publish states one, and a plain Put
