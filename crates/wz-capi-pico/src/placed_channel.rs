@@ -26,6 +26,7 @@ use core::mem::{align_of, offset_of, size_of, MaybeUninit};
 use core::ptr::{self, addr_of_mut, NonNull};
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use wz_capi_port::lent::{Lent, Unfit};
 use wz_platform::os::{condvar_in, mutex_in, Condvar, Mutex};
 
 use crate::abi::{
@@ -511,20 +512,22 @@ unsafe fn new_in(
         if !channel.is_null() {
             channel.write(ptr::null_mut());
         }
-        if storage.is_null() || callback.is_null() || channel.is_null() {
+        if callback.is_null() || channel.is_null() {
             return Z_ERR_NULL;
         }
+        let Some(lent) = Lent::new(storage, len) else {
+            return Z_ERR_NULL;
+        };
         let shape = match shape(options, kind) {
             Ok(shape) => shape,
             Err(code) => return code,
         };
-        if storage.cast::<u8>().align_offset(STORAGE_ALIGN) != 0 {
-            return Z_EINVAL;
+        match lent.fits(STORAGE_ALIGN, shape.bytes) {
+            Ok(()) => {}
+            Err(Unfit::Misaligned) => return Z_EINVAL,
+            Err(Unfit::Short) => return Z_ERR_SYSTEM_OUT_OF_MEMORY,
         }
-        if len < shape.bytes {
-            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        }
-        let at = storage.cast::<Placed>();
+        let at = lent.span().cast::<Placed>().as_ptr();
         addr_of_mut!((*at).held).write(AtomicBool::new(true));
         addr_of_mut!((*at).kind).write(kind.tag());
         addr_of_mut!((*at).full).write(shape.full.tag());

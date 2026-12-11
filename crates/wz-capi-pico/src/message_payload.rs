@@ -51,12 +51,12 @@ use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use core::ffi::{c_char, c_void, CStr};
 use core::mem::{align_of, size_of};
-use core::ptr::NonNull;
 
 use wz_app_frame::message_payload::{Entry, Given, Got, Payload, Refusal, Storage, Wanted};
 use wz_app_frame::proto_decode::SchemaSet;
 use wz_app_frame::proto_types::ProtoDiagnostic;
 use wz_app_frame::proto_write::Narrowing;
+use wz_capi_port::lent::Lent;
 
 use crate::abi::z_owned_string_t;
 use crate::e2e::{
@@ -163,12 +163,11 @@ fn storage_size(fields: usize, bytes: usize) -> Option<usize> {
         .checked_add(bytes)
 }
 
-/// The program's storage of a payload: its slots, then its bytes.
+/// The program's storage of a payload, which its contract leaves to the payload while it lives: its
+/// slots, then its bytes.
 struct ProgramStore {
-    entries: NonNull<Entry>,
-    fields: usize,
-    bytes: NonNull<u8>,
-    bytes_len: usize,
+    entries: &'static mut [Entry],
+    bytes: &'static mut [u8],
 }
 
 /// Why the program's storage makes no payload.
@@ -182,13 +181,8 @@ enum StoreRefused {
 impl ProgramStore {
     /// The store of `fields` slots and `bytes` bytes laid in the program's `storage`, every slot
     /// free and every byte zero.
-    ///
-    /// # Safety
-    /// `storage` is null or writable for `storage_len` bytes, which nothing else touches while the
-    /// store lives.
-    unsafe fn lay(
-        storage: *mut u8,
-        storage_len: usize,
+    fn lay(
+        storage: Option<Lent<'static>>,
         fields: usize,
         bytes: usize,
     ) -> Result<Self, StoreRefused> {
@@ -197,72 +191,43 @@ impl ProgramStore {
         ))?;
         if need == 0 {
             return Ok(Self {
-                entries: NonNull::dangling(),
-                fields: 0,
-                bytes: NonNull::dangling(),
-                bytes_len: 0,
+                entries: &mut [],
+                bytes: &mut [],
             });
         }
-        if storage.is_null() {
-            return Err(StoreRefused::Null);
-        }
-        if storage_len < need {
+        let mut storage = storage.ok_or(StoreRefused::Null)?;
+        if storage.fits(1, need).is_err() {
             return Err(StoreRefused::Invalid(
                 "storage: shorter than zext_message_payload_storage_size gives",
             ));
         }
-        let mut rest = storage;
-        let mut entries = NonNull::dangling();
-        if fields != 0 {
-            let pad = storage.align_offset(align_of::<Entry>());
-            if pad >= align_of::<Entry>() {
-                return Err(StoreRefused::Invalid(
-                    "storage: no slot can be aligned in it",
-                ));
-            }
-            // The padding, the slots and the bytes lie within `need` bytes, which `storage_len`
-            // holds: the size counts the most padding an alignment takes.
-            let first = storage.add(pad).cast::<Entry>();
-            for at in 0..fields {
-                first.add(at).write(Entry::default());
-            }
-            entries = NonNull::new_unchecked(first);
-            rest = first.add(fields).cast::<u8>();
-        }
-        let mut at_bytes = NonNull::dangling();
-        if bytes != 0 {
-            rest.write_bytes(0, bytes);
-            at_bytes = NonNull::new_unchecked(rest);
-        }
-        Ok(Self {
-            entries,
-            fields,
-            bytes: at_bytes,
-            bytes_len: bytes,
-        })
+        // The padding, the slots and the bytes lie within `need` bytes, which the storage holds:
+        // the size counts the most padding an alignment takes.
+        let slots = storage.carve(fields, Entry::default);
+        let (Some(entries), Some(bytes)) = (slots, storage.carve(bytes, || 0)) else {
+            return Err(StoreRefused::Invalid(
+                "storage: no slot can be aligned in it",
+            ));
+        };
+        Ok(Self { entries, bytes })
     }
 }
 
 impl Storage for ProgramStore {
     fn entries(&self) -> &[Entry] {
-        // SAFETY: `lay` wrote `fields` slots there (or made none, over a dangling pointer), and the
-        // payload's contract keeps the program's storage to the payload while it lives.
-        unsafe { core::slice::from_raw_parts(self.entries.as_ptr(), self.fields) }
+        self.entries
     }
 
     fn entries_mut(&mut self) -> &mut [Entry] {
-        // SAFETY: as for `entries`; the payload's lock gives one caller at a time.
-        unsafe { core::slice::from_raw_parts_mut(self.entries.as_ptr(), self.fields) }
+        self.entries
     }
 
     fn bytes(&self) -> &[u8] {
-        // SAFETY: `lay` zeroed `bytes_len` bytes there (or made none), the program's as above.
-        unsafe { core::slice::from_raw_parts(self.bytes.as_ptr(), self.bytes_len) }
+        self.bytes
     }
 
     fn bytes_mut(&mut self) -> &mut [u8] {
-        // SAFETY: as for `bytes`; the payload's lock gives one caller at a time.
-        unsafe { core::slice::from_raw_parts_mut(self.bytes.as_ptr(), self.bytes_len) }
+        self.bytes
     }
 }
 
@@ -674,8 +639,7 @@ pub unsafe extern "C" fn zext_message_payload_new(
             Err(code) => return code,
         };
         let store = match ProgramStore::lay(
-            options.storage,
-            options.storage_len,
+            Lent::new(options.storage.cast(), options.storage_len),
             options.fields,
             options.bytes,
         ) {

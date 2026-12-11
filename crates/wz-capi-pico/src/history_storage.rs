@@ -27,8 +27,8 @@
 //! finished.
 
 use core::ffi::c_void;
-use core::ptr::NonNull;
 
+use wz_capi_port::lent::{GiveBack, Lent};
 use wz_ext_pubsub::advanced_cache::{lent_span_bytes, Overflow};
 use wz_ext_pubsub::advanced_subscriber::hold_back_bytes;
 
@@ -151,32 +151,9 @@ unsafe impl crate::sized_in::SizedIn for zext_advanced_subscriber_options_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
-/// The release a program's storage names, run once as this is dropped.
-pub(crate) struct GiveBack {
-    release: Option<zext_history_release_fn>,
-    context: *mut c_void,
-    bytes: *mut c_void,
-}
-
-// SAFETY: the program that lent the bytes answers for its release being callable from the thread
-// that undeclares, which is any; the pointers are only handed back to it.
-unsafe impl Send for GiveBack {}
-// SAFETY: as `Send`; a shared `GiveBack` has nothing to call.
-unsafe impl Sync for GiveBack {}
-
-impl Drop for GiveBack {
-    fn drop(&mut self) {
-        if let Some(release) = self.release {
-            // SAFETY: the program's contract for the storage it lent: the release is called once,
-            // with the bytes and the context it named.
-            unsafe { release(self.bytes, self.context) };
-        }
-    }
-}
-
 /// Bytes a program lent, read from its storage bundle and checked, and what gives them back.
 pub(crate) struct HistoryStorage {
-    pub(crate) span: NonNull<[u8]>,
+    pub(crate) lent: Lent<'static>,
     pub(crate) overflow: Overflow,
     pub(crate) back: GiveBack,
 }
@@ -193,7 +170,8 @@ pub(crate) struct HistoryStorage {
 pub(crate) unsafe fn take(
     storage: &zext_history_storage_t,
 ) -> Result<Option<HistoryStorage>, ZResult> {
-    let Some(bytes) = NonNull::new(storage.bytes.cast::<u8>()) else {
+    // SAFETY: the caller's.
+    let Some(lent) = (unsafe { Lent::new(storage.bytes, storage.len) }) else {
         let lends_nothing = storage.len == 0
             && storage.release.is_none()
             && storage.release_context.is_null()
@@ -205,24 +183,22 @@ pub(crate) unsafe fn take(
             Err(Z_EINVAL)
         };
     };
-    let back = GiveBack {
-        release: storage.release,
-        context: storage.release_context,
-        bytes: storage.bytes,
-    };
+    // SAFETY: the program that lent the bytes answers for its release being callable once, from the
+    // thread that undeclares, which is any.
+    let back = unsafe { GiveBack::new(storage.release, storage.bytes, storage.release_context) };
     let overflow = match storage.overflow {
         ZEXT_HISTORY_EVICT_OLDEST => Overflow::EvictOldest,
         ZEXT_HISTORY_REFUSE_NEW => Overflow::RefuseNew,
         _ => return Err(Z_EINVAL),
     };
     if storage.reserved != [0; 7]
-        || !(bytes.as_ptr() as usize).is_multiple_of(ZEXT_HISTORY_STORAGE_ALIGN)
-        || lent_span_bytes(1, 0).is_none_or(|least| storage.len < least)
+        || lent_span_bytes(1, 0)
+            .is_none_or(|least| lent.fits(ZEXT_HISTORY_STORAGE_ALIGN, least).is_err())
     {
         return Err(Z_EINVAL);
     }
     Ok(Some(HistoryStorage {
-        span: NonNull::slice_from_raw_parts(bytes, storage.len),
+        lent,
         overflow,
         back,
     }))
@@ -541,7 +517,7 @@ mod tests {
         let whole = storage(&mut words, 0, 512, ZEXT_HISTORY_REFUSE_NEW, &released);
         // SAFETY: the bundle and its bytes are live.
         let taken = unsafe { take(&whole) }.expect("taken").expect("lent");
-        assert_eq!(taken.span.len(), 512);
+        assert_eq!(taken.lent.span().len(), 512);
         assert_eq!(taken.overflow, Overflow::RefuseNew);
         assert_eq!(released.0.load(Ordering::SeqCst), 0, "held while taken");
         drop(taken);

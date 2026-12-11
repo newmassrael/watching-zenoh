@@ -26,6 +26,7 @@ use wz_app_frame::transfer_reassembly::{
     Counts, Ended, Ending, OffsetUnit, Outcome, Phase, Reassembler, Receipt, Refusal, Segment,
     TransferShape, TransferTimeouts,
 };
+use wz_capi_port::lent::Lent;
 use wz_session_core::sentence;
 
 use crate::abi::z_owned_string_t;
@@ -784,7 +785,10 @@ pub unsafe extern "C" fn zext_transfer_receiver_new_in(
         let Some(protection) = protection else {
             return Z_ERR_NULL;
         };
-        if storage.is_null() || segment_profile_json.is_null() {
+        let Some(mut storage) = Lent::new(storage.cast(), len) else {
+            return Z_ERR_NULL;
+        };
+        if segment_profile_json.is_null() {
             return Z_ERR_NULL;
         }
         let shape = match crate::sized_in::read_in(shape) {
@@ -842,7 +846,7 @@ pub unsafe extern "C" fn zext_transfer_receiver_new_in(
         let Some(need) = per_stream.checked_mul(shape.streams) else {
             return Z_EINVAL;
         };
-        if len < need {
+        if storage.fits(1, need).is_err() {
             return Z_EINVAL;
         }
         let clock = match Clock::of(time_base) {
@@ -854,12 +858,12 @@ pub unsafe extern "C" fn zext_transfer_receiver_new_in(
             whole_ms: u64::from(options.whole_ms),
         };
         let mut streams = Vec::with_capacity(shape.streams);
-        let mut at = storage;
         for _ in 0..shape.streams {
-            // Disjoint parts of the storage the program lends until the drop, `need` bytes in all.
-            let part: &'static mut [u8] = core::slice::from_raw_parts_mut(at, per_stream);
-            at = at.add(per_stream);
-            match Reassembler::new(part, one, timeouts) {
+            // One of the `need` bytes' parts each, so every stream finds one.
+            let Some(part) = storage.split(per_stream) else {
+                return Z_EINVAL;
+            };
+            match Reassembler::new(part.into_bytes(), one, timeouts) {
                 Ok(joining) => streams.push(joining),
                 Err(_) => return Z_EINVAL,
             }
