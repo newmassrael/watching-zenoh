@@ -9450,6 +9450,25 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5258": {
+      "decision_summary": "A declaration made while another is owed is told where its row was found: 1,725 and 1,272 fewer bytes in the two coop rows.",
+      "changes_bullets": [
+        "refactor(capi-coop): Tell every face through the one owed writer.",
+        "docs(size): Hold the told writer's growth as a step of its own.",
+        "refactor(capi-coop): Open the store of held replies unwritten.",
+        "refactor(capi-coop): Write a face's owed changes by one path.",
+        "docs(size): Record the folded told writer on its branch."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
