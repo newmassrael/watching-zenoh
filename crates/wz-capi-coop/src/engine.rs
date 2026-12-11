@@ -12703,7 +12703,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
             return;
         }
         // Where the tables keep what each face was told, every face is owed the ask from here on.
-        tables_mut(&mut self.app).tell_again(DeclaredRow::of(handle));
+        let places = self.faces.places();
+        tables_mut(&mut self.app).tell_again(DeclaredRow::of(handle), places);
         self.announce(DeclaredRow::of(handle), None, legs);
     }
 
@@ -16910,9 +16911,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         core: &mut EngineState<L, C, Abi>,
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> bool {
-        let now_ms = core.now_us() / 1000;
-        let refused = core.tell_owed_faces(legs, now_ms);
-        legs.stand_behind(self.note_owing(core));
+        let (refused, owing) = core.tell_owed_faces(legs, None);
+        legs.stand_behind(self.note_owed(core, owing));
         refused
     }
 
@@ -16934,8 +16934,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return OwedOn::default();
         };
         let core = &mut live.0;
-        let now_ms = core.now_us() / 1000;
-        let turn = core.tell_owed(at, now_ms, &replay::Reach::Lent(actions), whole);
+        let turn = core.tell_owed(at, None, &replay::Reach::Lent(actions), whole);
         #[cfg(not(wz_plans))]
         let _ = turn;
         OwedOn {

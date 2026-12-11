@@ -11264,6 +11264,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(not(wz_told_at_once))]
     pub(super) fn note_owing(&self, core: &mut EngineState<L, C, Abi>) -> super::ToldFaces {
         let owing = core.owing_faces();
+        self.note_owed(core, owing)
+    }
+
+    /// [`Self::note_owing`] of `owing`, the faces left owing as the write that left them read
+    /// them (`Replays::tell_owed_faces`).
+    #[cfg(not(wz_told_at_once))]
+    pub(super) fn note_owed(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        owing: super::ToldFaces,
+    ) -> super::ToldFaces {
         let noted = core.engine.noted_owing;
         if owing != noted {
             let mut either = owing;
@@ -11384,7 +11395,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if owing.is_empty() {
             return waits;
         }
-        let now_ms = core.now_us() / 1000;
         let whole = slot.plan().whole();
         for at in owing.places() {
             let Some(face) = self.direct.get(at) else {
@@ -11395,7 +11405,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     return;
                 }
                 let reach = super::replay::Reach::Lent(actions);
-                if core.tell_owed(at, now_ms, &reach, whole).whole_refused {
+                if core.tell_owed(at, None, &reach, whole).whole_refused {
                     slot.note_refused_whole();
                 }
             });

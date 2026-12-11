@@ -4,7 +4,9 @@
 use super::*;
 use crate::built_tables::{of_build, Built};
 use crate::locality::Locality;
-use crate::session_tables::{kind, Declared, KeyForm, Plane, Present, TableRows, Unpublished};
+use crate::session_tables::{
+    kind, Declared, KeyForm, KeyexprDeclared, Plane, Present, TableRows, Unpublished, Watching,
+};
 
 /// Callbacks of tables that keep what each face was told: one word of faces.
 enum Kept {}
@@ -48,10 +50,37 @@ type Tables = SessionTables<Kept, Built>;
 
 const LINK: FaceLink = FaceLink::UNNAMED;
 
+/// The faces the tests tell: the places below this one.
+const FACES: usize = 4;
+
+/// Mark the declaration `row` names owed to every face the tests tell, as the engine marks each
+/// declaration it makes.
+fn owe(tables: &mut Tables, row: DeclaredRow) {
+    tables.owe_declared(row, FACES);
+}
+
 fn subscribe(tables: &mut Tables, key: &str) -> Declared<kind::Subscriber> {
-    tables
+    let declared = tables
         .declare_subscriber(key, Locality::Any, KeyForm::default(), 0)
-        .expect("a row")
+        .expect("a row");
+    owe(tables, sub_row(&declared));
+    declared
+}
+
+/// Declare the key expression `key`, owed to every face.
+fn declare_key(tables: &mut Tables, key: &str) -> KeyexprDeclared {
+    let declared = tables.declare_keyexpr(key).expect("a key");
+    owe(tables, DeclaredRow::of(declared.handle));
+    declared
+}
+
+/// Declare a write filter of `key` on the subscribers' plane, owed to every face.
+fn declare_filter(tables: &mut Tables, key: &str) -> Watching<kind::WriteFilter> {
+    let declared = tables
+        .declare_write_filter(Plane::Subscribers, key, false)
+        .expect("a filter");
+    owe(tables, DeclaredRow::of(declared.handle));
+    declared
 }
 
 /// Undeclare the subscriber `declared`, naming its retraction by what its row handed: what the
@@ -148,12 +177,16 @@ impl<'t> OwedAs<'t> for Said<'t> {
 
 /// What the face at `at` is owed next.
 fn owed_to<F: RowCallbacks, P: Storage>(tables: &SessionTables<F, P>, at: usize) -> Option<Owed> {
-    tables.next_owed::<Said<'_>>(at, LINK).map(|(owed, _)| owed)
+    tables
+        .next_owed::<Said<'_>>(at, LINK, &mut 0)
+        .map(|(owed, _)| owed)
 }
 
 /// What the face at `at` is told of what it is owed next.
 fn said_to(tables: &Tables, at: usize) -> Option<Said<'_>> {
-    tables.next_owed(at, LINK).and_then(|(_, said)| said)
+    tables
+        .next_owed(at, LINK, &mut 0)
+        .and_then(|(_, said)| said)
 }
 
 /// Tell the face at `at` everything it is owed, in order: what it was told.
@@ -220,11 +253,9 @@ fn the_rows_that_stand_are_walked_by_their_places() {
 #[test]
 fn a_face_is_owed_the_standing_declarations_in_order_and_each_once() {
     let mut tables: Tables = of_build();
-    let key = tables.declare_keyexpr("demo/k").expect("a key");
+    let key = declare_key(&mut tables, "demo/k");
     let sub = subscribe(&mut tables, "demo/k/a");
-    let filter = tables
-        .declare_write_filter(Plane::Subscribers, "demo/k/b", false)
-        .expect("a filter");
+    let filter = declare_filter(&mut tables, "demo/k/b");
     assert_eq!(
         owed_to(&tables, 0),
         Some(Owed::Declared(DeclaredRow::of(key.handle))),
@@ -259,9 +290,11 @@ fn an_entity_of_the_sessions_own_traffic_is_told_to_no_face() {
     let own = tables
         .declare_subscriber("demo/own", Locality::SessionLocal, KeyForm::default(), 0)
         .expect("a row");
+    owe(&mut tables, sub_row(&own));
     let peers = tables
         .declare_subscriber("demo/peers", Locality::Remote, KeyForm::default(), 0)
         .expect("a row");
+    owe(&mut tables, sub_row(&peers));
     assert_eq!(
         tell_all(&mut tables, 0),
         [Owed::Declared(sub_row(&peers))],
@@ -355,7 +388,7 @@ fn a_declaration_again_after_its_retraction_is_owed_after_it_under_a_new_id() {
 #[test]
 fn a_told_keys_retraction_is_owed_to_its_faces_and_it_goes_once_they_took_it() {
     let mut tables: Tables = of_build();
-    let key = tables.declare_keyexpr("demo/key").expect("a key");
+    let key = declare_key(&mut tables, "demo/key");
     tell_all(&mut tables, 0);
     tell_all(&mut tables, 1);
     let gone = tables.let_go_of_keyexpr(key.handle).expect("the last hold");
@@ -369,7 +402,7 @@ fn a_told_keys_retraction_is_owed_to_its_faces_and_it_goes_once_they_took_it() {
     assert_eq!(said_to(&tables, 0), Some(Said::KeyexprGone(key.id)));
     assert_eq!(owed_to(&tables, 2), None, "face 2 never held it");
     tables.settle_owed(0, owed);
-    let again = tables.declare_keyexpr("demo/key").expect("declared again");
+    let again = declare_key(&mut tables, "demo/key");
     assert!(again.new);
     assert_ne!(again.id, key.id, "a new id");
     assert_eq!(
@@ -474,7 +507,7 @@ fn a_row_told_again_after_a_forget_is_let_go_by_the_next_forget() {
     let sub = subscribe(&mut tables, "demo/again");
     tell_all(&mut tables, 0);
     tables.forget_told(0);
-    tables.tell_again(sub_row(&sub));
+    tables.tell_again(sub_row(&sub), FACES);
     tell_all(&mut tables, 0);
     retract(&mut tables, &sub);
     assert_eq!(
@@ -593,9 +626,7 @@ fn a_filters_slot_kept_for_its_interests_end_counts_under_its_owners_bound() {
         queriers: 1,
         ..TableRows::default()
     });
-    let filter = tables
-        .declare_write_filter(Plane::Subscribers, "demo/p", false)
-        .expect("a filter");
+    let filter = declare_filter(&mut tables, "demo/p");
     assert_eq!(
         tables
             .declare_write_filter(Plane::Subscribers, "demo/p2", false)
@@ -646,7 +677,7 @@ fn a_key_declarations_slot_kept_for_its_retraction_is_refused_as_owed() {
         keyexprs: 1,
         ..TableRows::default()
     });
-    let key = tables.declare_keyexpr("demo/k").expect("a key");
+    let key = declare_key(&mut tables, "demo/k");
     assert_eq!(
         tables.declare_keyexpr("demo/j").err(),
         Some(RegisterError::TableFull),
@@ -692,12 +723,10 @@ fn assert_gone_index(tables: &Tables, when: &str) {
 #[test]
 fn the_retractions_owed_are_read_off_the_gone_places_in_the_order_made() {
     let mut tables: Tables = of_build();
-    let key = tables.declare_keyexpr("demo/g").expect("a key");
+    let key = declare_key(&mut tables, "demo/g");
     let sub = subscribe(&mut tables, "demo/g/s");
     let stays = subscribe(&mut tables, "demo/g/t");
-    let filter = tables
-        .declare_write_filter(Plane::Subscribers, "demo/g/f", false)
-        .expect("a filter");
+    let filter = declare_filter(&mut tables, "demo/g/f");
     tell_all(&mut tables, 0);
     tell_all(&mut tables, 1);
     assert_gone_index(&tables, "told");
@@ -822,6 +851,7 @@ fn a_face_held_to_hold_the_asks_is_owed_none_of_them() {
         table: DeclaredTable::LivelinessSubscribers,
         row: asks.handle.to_bits(),
     };
+    owe(&mut tables, ask);
     tables.tell_asks(0);
     assert_eq!(
         tell_all(&mut tables, 0),
@@ -878,11 +908,9 @@ fn a_told_set_costs_a_row_eight_bytes_beside_its_faces() {
 #[cfg(feature = "declare-subscriber")]
 fn what_a_face_is_told_is_read_off_the_rows() {
     let mut tables: Tables = of_build();
-    let key = tables.declare_keyexpr("demo/told").expect("a key");
+    let key = declare_key(&mut tables, "demo/told");
     let sub = subscribe(&mut tables, "demo/told/a");
-    let filter = tables
-        .declare_write_filter(Plane::Subscribers, "demo/told/b", false)
-        .expect("a filter");
+    let filter = declare_filter(&mut tables, "demo/told/b");
     let interest = filter.interest.expect("an Interest").id;
     let pay = |tables: &mut Tables, said: Said<'_>| {
         assert_eq!(said_to(tables, 0), Some(said));
@@ -923,7 +951,7 @@ fn a_declaration_held_told_is_owed_once_it_is_told_again() {
     tables.tell_faces(row, faces);
     assert_eq!(owed_to(&tables, 0), None);
     assert!(owed_to(&tables, 1).is_some(), "CONTROL");
-    tables.tell_again(row);
+    tables.tell_again(row, FACES);
     assert!(tables.owes_face(0));
     assert!(owed_to(&tables, 0).is_some());
 }
@@ -936,8 +964,14 @@ fn a_declaration_held_told_is_owed_once_it_is_told_again() {
 #[test]
 fn the_faces_marked_owed_are_stepped_through_lowest_first() {
     let mut tables: Tables = of_build();
+    let row = DeclaredRow::of(
+        tables
+            .declare_subscriber("demo/faces", Locality::Any, KeyForm::default(), 0)
+            .expect("a row")
+            .handle,
+    );
     assert_eq!(tables.next_owing_face(0), None, "a new table marks no face");
-    tables.owe_every();
+    tables.owe_declared(row, 64);
     assert_eq!(tables.next_owing_face(0), Some(0), "CONTROL");
     tables.owes_nothing(0);
     tables.owes_nothing(1);
@@ -951,11 +985,125 @@ fn the_faces_marked_owed_are_stepped_through_lowest_first() {
     assert_eq!(tables.next_owing_face(0), Some(5));
     assert_eq!(tables.next_owing_face(6), None);
     let mut untold: SessionTables<NotKept, Built> = of_build();
-    untold.owe_every();
+    let row = DeclaredRow::of(
+        untold
+            .declare_subscriber("demo/faces", Locality::Any, KeyForm::default(), 0)
+            .expect("a row")
+            .handle,
+    );
+    untold.owe_declared(row, 64);
     untold.owe_face(1);
     assert_eq!(
         untold.next_owing_face(0),
         None,
         "tables that keep nothing mark none"
     );
+}
+
+/// A face is owed of the declarations only the rows marked owed: a row declared with no mark is
+/// owed to no face until a declaration marks it or a forget of the face marks every row that
+/// stands. The CONTROL is the marked row owed. Turned red by `owe_row` marking nothing, by a walk
+/// that reads rows not marked, or by `forget_told` leaving the rows that stand unmarked.
+#[test]
+fn a_face_is_owed_the_rows_marked_owed_alone() {
+    let mut tables: Tables = of_build();
+    let quiet = tables
+        .declare_subscriber("demo/quiet", Locality::Any, KeyForm::default(), 0)
+        .expect("a row");
+    assert_eq!(
+        owed_to(&tables, 0),
+        None,
+        "a row with no mark is owed to none"
+    );
+    let marked = subscribe(&mut tables, "demo/marked");
+    assert_eq!(
+        tell_all(&mut tables, 0),
+        [Owed::Declared(sub_row(&marked))],
+        "CONTROL"
+    );
+    tables.forget_told(1);
+    assert_eq!(
+        tell_all(&mut tables, 1),
+        [
+            Owed::Declared(sub_row(&quiet)),
+            Owed::Declared(sub_row(&marked))
+        ],
+        "a forgotten face is owed every row that stands"
+    );
+}
+
+/// The rows marked owed are let go of once no face may be owed anything, and not before: a face
+/// told everything leaves them marked while another may be owed. The CONTROL is the mark kept
+/// while face 1 may be owed. Turned red by `settled` letting go of the marks while a face may be
+/// owed (face 1 is owed nothing), or keeping them once none may be.
+#[test]
+fn the_rows_marked_owed_are_let_go_once_no_face_may_be_owed() {
+    let mut tables: Tables = of_build();
+    let sub = subscribe(&mut tables, "demo/marks");
+    for at in 2..FACES {
+        tables.owes_nothing(at);
+    }
+    tell_all(&mut tables, 0);
+    assert_ne!(tables.told.owed, RowPlaces::default(), "CONTROL");
+    assert_eq!(owed_to(&tables, 1), Some(Owed::Declared(sub_row(&sub))));
+    tell_all(&mut tables, 1);
+    assert_eq!(
+        tables.told.owed,
+        RowPlaces::default(),
+        "no face may be owed"
+    );
+    assert_eq!(owed_to(&tables, 2), None, "nor is any row");
+}
+
+/// One write's walk reads on from where it handed the last declaration, and hands each row once;
+/// a retraction is handed to a walk that has handed no declaration. The CONTROL is the first
+/// row handed from the start. Turned red by a walk that starts again from the first row
+/// (`next_untold` not moving its place), or that hands a retraction after a declaration.
+#[test]
+fn a_write_reads_on_from_the_last_declaration_it_was_handed() {
+    let mut tables: Tables = of_build();
+    let first = subscribe(&mut tables, "demo/on/a");
+    let second = subscribe(&mut tables, "demo/on/b");
+    let mut from = 0;
+    let next = |tables: &Tables, from: &mut usize| {
+        tables
+            .next_owed::<Said<'_>>(0, LINK, from)
+            .map(|(owed, _)| owed)
+    };
+    assert_eq!(
+        next(&tables, &mut from),
+        Some(Owed::Declared(sub_row(&first))),
+        "CONTROL"
+    );
+    assert_eq!(
+        next(&tables, &mut from),
+        Some(Owed::Declared(sub_row(&second)))
+    );
+    assert_eq!(next(&tables, &mut from), None, "each once");
+    tell_all(&mut tables, 0);
+    let gone = retract(&mut tables, &first);
+    let third = subscribe(&mut tables, "demo/on/c");
+    let mut from = 0;
+    assert_eq!(next(&tables, &mut from), Some(gone));
+    tables.settle_owed(0, gone);
+    assert_eq!(
+        next(&tables, &mut from),
+        Some(Owed::Declared(sub_row(&third)))
+    );
+    assert_eq!(next(&tables, &mut from), None);
+}
+
+/// The places below a count are the faces a declaration marks owed, as many as the words name.
+/// The CONTROL is no place below none. Turned red by a word's mask off by one place.
+#[test]
+fn the_faces_below_a_count_are_its_places() {
+    assert_eq!(FaceBits::<2>::below(0), FaceBits::NONE, "CONTROL");
+    let three = FaceBits::<2>::below(3);
+    assert_eq!(three.places().collect::<std::vec::Vec<_>>(), [0, 1, 2]);
+    let word = FaceBits::<2>::below(64);
+    assert!(word.has(63) && !word.has(64));
+    let past = FaceBits::<2>::below(65);
+    assert!(past.has(64) && !past.has(65));
+    assert_eq!(FaceBits::<2>::below(500), FaceBits::EVERY);
+    assert_eq!(FaceBits::<1>::below(64), FaceBits::EVERY);
 }

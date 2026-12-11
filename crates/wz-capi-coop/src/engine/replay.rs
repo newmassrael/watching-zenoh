@@ -350,6 +350,18 @@ impl Replay {
         }
     }
 
+    /// The time a write of what the face is owed is paced at: `now_ms`, or the session's clock
+    /// read by `clock_ms` where it is `None`; none is read for a finished replay, whose write is
+    /// paced by no time.
+    #[cfg(not(wz_told_at_once))]
+    fn paced_at(&self, now_ms: Option<u64>, clock_ms: impl FnOnce() -> u64) -> u64 {
+        match now_ms {
+            Some(now_ms) => now_ms,
+            None if self.under_way => clock_ms(),
+            None => 0,
+        }
+    }
+
     /// How many changes a write of what the face is owed tells at most at `now_ms`, the replay
     /// paced by `pacing`: all of them once the replay is finished, and in a replay that is not
     /// paced; a burst in a paced one's turn; `None` before that turn is due.
@@ -528,10 +540,10 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
         legs: &mut Legs<'_, C, L, Abi>,
     );
 
-    /// Every face may be owed a declaration, written by the one writer of what a face is owed
-    /// ([`Self::tell_owed`]).
+    /// Every face may be owed the declaration `declared` names, written by the one writer of what
+    /// a face is owed ([`Self::tell_owed`]).
     #[cfg(not(wz_told_at_once))]
-    fn owe_every_face(&mut self);
+    fn owe_declared(&mut self, declared: DeclaredRow);
 
     /// Tell each group the declaration `declared` names reaches of it, in the group's own words.
     fn tell_groups_declared(
@@ -650,7 +662,8 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     fn owe_link_initial_final(&mut self, at: usize, peer_hat: Option<bool>);
 
     /// Write the face at `at` what it is owed of the declarations (`SessionTables::next_owed`),
-    /// where the tables keep what each face was told, at `now_ms`: each change sent over `reach`
+    /// where the tables keep what each face was told, at `now_ms`, read off the session's clock
+    /// where it is `None` and the face's replay is under way: each change sent over `reach`
     /// ([`Reach::send`]). A face whose replay is under way is written its turn when one is due, at the replay's pace, the end
     /// of the transfer after the last of it; one whose replay is done is written all it is owed.
     /// What the link has no room for stays owed, and so does what it refused, but a refusal
@@ -663,22 +676,31 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     fn tell_owed(
         &mut self,
         at: usize,
-        now_ms: u64,
+        now_ms: Option<u64>,
         reach: &Reach<'_, C, L>,
         whole: Option<DeclaredRow>,
     ) -> OwedTurn;
 
     /// [`Self::tell_owed`] of every face, through `legs`: whether a link refused the declaration the
-    /// operation fails whole. A face the operation's own message was held back from (`Legs::own`)
-    /// is written what it is owed waiting for its link's room, as the message waits, then the
-    /// message.
+    /// operation fails whole, and the faces the writes left owing ([`Self::owing_faces`]). A face
+    /// the operation's own message was held back from (`Legs::own`) is written what it is owed
+    /// waiting for its link's room, as the message waits, then the message.
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
-    fn tell_owed_faces(&mut self, legs: &mut Legs<'_, C, L, Abi>, now_ms: u64) -> bool;
+    fn tell_owed_faces(
+        &mut self,
+        legs: &mut Legs<'_, C, L, Abi>,
+        now_ms: Option<u64>,
+    ) -> (bool, super::ToldFaces);
 
     /// The faces that are up and owed something still, but for those whose replay waits for the time
     /// of its next turn: what the session's reader writes once their links have room.
     #[cfg(not(wz_told_at_once))]
     fn owing_faces(&mut self) -> super::ToldFaces;
+
+    /// Whether the face at `at` waits for the time of its replay's next turn, or no face is
+    /// there: one [`Self::owing_faces`] leaves out.
+    #[cfg(not(wz_told_at_once))]
+    fn waits_turn(&self, at: usize) -> bool;
 
     /// Whether the face at `at` is up, takes changes and is owed something of the declarations: a
     /// turn of a replay under way, a change, or the end of its transfer. None is once the engine's
@@ -751,7 +773,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return true;
         }
         #[cfg(not(wz_told_at_once))]
-        self.owe_every_face();
+        self.owe_declared(declared);
         #[cfg(not(wz_told_at_once))]
         if fails_whole(true, self.engine.config.whatami) {
             legs.fails_whole_at_write(declared);
@@ -759,7 +781,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // under the same take: left to a later one, the row would stand owed, and a write that
             // fails no declaration whole would be refused it and exclude the face.
             #[cfg(not(wz_plans))]
-            if self.tell_owed_faces(legs, self.engine.now_us() / 1000) {
+            if self.tell_owed_faces(legs, None).0 {
                 return true;
             }
         }
@@ -777,18 +799,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_told_at_once)]
         let _ = at_once::declared(self, declared, legs.tx);
         #[cfg(not(wz_told_at_once))]
-        self.owe_every_face();
+        self.owe_declared(declared);
         self.tell_groups_declared(declared, ask, legs);
     }
 
     #[cfg(not(wz_told_at_once))]
-    fn owe_every_face(&mut self) {
+    fn owe_declared(&mut self, declared: DeclaredRow) {
         // The router tells the faces' peers what the session declares.
         #[cfg(feature = "router")]
         if !self.engine.speaks_on_faces() {
             return;
         }
-        super::tables_mut(&mut self.app).owe_every();
+        let places = self.faces.places();
+        super::tables_mut(&mut self.app).owe_declared(declared, places);
     }
 
     fn tell_groups_declared(
@@ -832,7 +855,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // Every face is owed it again, written by the one writer of what a face is owed: the faces
         // it will reach are counted.
-        super::tables_mut(&mut self.app).tell_again(declared);
+        let places = self.faces.places();
+        super::tables_mut(&mut self.app).tell_again(declared, places);
         let links = super::tables(&self.app).links_of(declared);
         self.faces
             .placed()
@@ -984,7 +1008,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_told_at_once)]
         return at_once::transfer(self, at, now_ms, legs);
         #[cfg(not(wz_told_at_once))]
-        self.tell_owed(at, now_ms, &legs.reach(), None).end
+        self.tell_owed(at, Some(now_ms), &legs.reach(), None).end
     }
 
     #[cfg(wz_initial_final)]
@@ -1005,7 +1029,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn tell_owed(
         &mut self,
         at: usize,
-        now_ms: u64,
+        now_ms: Option<u64>,
         reach: &Reach<'_, C, L>,
         whole: Option<DeclaredRow>,
     ) -> OwedTurn {
@@ -1032,6 +1056,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let link = link_sets::face_link(&*held.row);
         let replay = &mut face.up.replay;
         let turn = !replay.finished();
+        let now_ms = replay.paced_at(now_ms, || self.engine.now_us() / 1000);
         let Some(budget) = replay.budget(now_ms, pacing) else {
             return out;
         };
@@ -1119,9 +1144,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
-    fn tell_owed_faces(&mut self, legs: &mut Legs<'_, C, L, Abi>, now_ms: u64) -> bool {
+    fn tell_owed_faces(
+        &mut self,
+        legs: &mut Legs<'_, C, L, Abi>,
+        now_ms: Option<u64>,
+    ) -> (bool, super::ToldFaces) {
         if legs.lends_no_link() {
-            return false;
+            return (false, self.owing_faces());
         }
         let whole = legs.whole();
         let held = legs.take_held_own();
@@ -1147,7 +1176,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let _ = legs.own(at, &wire, &mut None);
             }
         }
-        refused
+        // A face's write moves what its own place owes alone, so the faces left owing are among
+        // those written, read again without a walk of the marks.
+        let mut owing = super::ToldFaces::NONE;
+        for at in faces.places() {
+            if self.owes_changes(at) && !self.waits_turn(at) {
+                owing.set(at);
+            }
+        }
+        #[cfg(test)]
+        assert_eq!(
+            owing,
+            self.owing_faces(),
+            "the faces left owing are not those a walk of the marks finds"
+        );
+        (refused, owing)
     }
 
     #[cfg(not(wz_told_at_once))]
@@ -1203,15 +1246,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn owing_faces(&mut self) -> super::ToldFaces {
         let mut owing = self.owing_changes();
         for at in owing.places() {
-            let waits = self
-                .faces
-                .place(at)
-                .is_none_or(|place| place.face.up.replay.next_turn_ms().is_some());
-            if waits {
+            if self.waits_turn(at) {
                 owing.clear(at);
             }
         }
         owing
+    }
+
+    #[cfg(not(wz_told_at_once))]
+    fn waits_turn(&self, at: usize) -> bool {
+        self.faces
+            .place(at)
+            .is_none_or(|place| place.face.up.replay.next_turn_ms().is_some())
     }
 }
 
@@ -2634,7 +2680,7 @@ impl Told {
 }
 
 /// The faces owed changes of the declarations, read in one walk (`Replays::owing_changes`) and
-/// place by place (`Replays::owes_changes`), each face first marked owed every change where
+/// place by place (`Replays::owes_changes`), each place of the face table first marked owed where
 /// `owe_every` says so: what a test holds the two reads equal by.
 #[cfg(all(test, feature = "std", not(wz_told_at_once)))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
@@ -2646,7 +2692,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let core = &mut live.0;
         if owe_every {
-            super::tables_mut(&mut core.app).owe_every();
+            for at in 0..core.faces.places() {
+                super::tables_mut(&mut core.app).owe_face(at);
+            }
         }
         let walked = core.owing_changes().places().collect();
         let each = (0..core.faces.places())
@@ -2674,6 +2722,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 mod tests {
     use super::*;
     use wz_session_core::session_tables::Retracting;
+
+    /// A write of what a face is owed is paced at the time its caller read, or at the session's
+    /// clock read for a replay under way alone: a finished replay's write reads no clock. The
+    /// CONTROL is the time the caller read. Turned red by `Replay::paced_at` reading the clock for
+    /// a finished replay, or not for one under way.
+    #[cfg(not(wz_told_at_once))]
+    #[test]
+    fn a_finished_replays_write_reads_no_clock() {
+        let no_clock = || -> u64 { panic!("the clock read for a finished replay") };
+        let mut replay = Replay::idle();
+        assert_eq!(replay.paced_at(Some(3), no_clock), 3, "CONTROL");
+        assert_eq!(replay.paced_at(None, no_clock), 0);
+        replay.start(5);
+        assert_eq!(
+            replay.paced_at(None, || 7),
+            7,
+            "a replay under way reads it"
+        );
+        replay.finish();
+        assert_eq!(replay.paced_at(None, no_clock), 0);
+    }
 
     /// An owed answer keeps its Interest's key in the row's one place for it and gives each form
     /// of the key back as it was asked; a key longer than the build composes one is not kept.

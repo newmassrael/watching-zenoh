@@ -45,7 +45,8 @@ type Tables = SessionTables<Kept, Static>;
 
 const LINK: FaceLink = FaceLink::UNNAMED;
 
-/// Tables of the build's bound, with a key expression and a subscriber named by it.
+/// Tables of the build's bound, with a key expression and a subscriber named by it, each owed to
+/// the faces at places 0 and 1 as the engine marks a declaration it makes.
 fn tables() -> (Tables, DeclaredRow) {
     let mut tables = Tables::new();
     tables.limit_to(&TableRows {
@@ -63,11 +64,14 @@ fn tables() -> (Tables, DeclaredRow) {
         pending_snapshots: 0,
         held_replies: 0,
     });
-    tables.declare_keyexpr("demo/k").expect("a key");
+    let key = tables.declare_keyexpr("demo/k").expect("a key");
+    tables.owe_declared(DeclaredRow::of(key.handle), 2);
     let sub = tables
         .declare_subscriber("demo/k/a", Locality::Any, KeyForm::default(), Quiet)
         .expect("a subscriber");
-    (tables, DeclaredRow::of(sub.handle))
+    let row = DeclaredRow::of(sub.handle);
+    tables.owe_declared(row, 2);
+    (tables, row)
 }
 
 /// What a test's link is handed: the kind of each change, and how many more it takes.
