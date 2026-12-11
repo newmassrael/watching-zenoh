@@ -138,7 +138,7 @@ impl SpinGate {
             return;
         }
         self.misses = self.misses.saturating_add(1).min(Self::MOST_MISSES);
-        self.skip = (1 << self.misses) - 1;
+        self.skip = 1u32.wrapping_shl(self.misses).saturating_sub(1);
     }
 }
 
