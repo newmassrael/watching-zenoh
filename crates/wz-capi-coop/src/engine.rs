@@ -12612,28 +12612,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         C: Clone,
     {
         self.retract_keyexpr(told.evicted, legs);
-        // The faces first, as the program declared what it declares again and as every new
-        // declaration is told, a client's one link failing it whole; then each group the rows the
-        // faces took reach, in the same order, so each destination hears them as they were made.
-        if let Some(row) = told.again {
-            self.tell_faces_again(DeclaredRow::of(row), legs);
+        // Each row as the program declared it: the one declared again to each face told it again,
+        // a new one as every declaration is told, a client's one link failing it whole and no
+        // group told then; then each group its links reach, in the group's own words.
+        for (at, row) in [told.again].into_iter().chain(told.rows).enumerate() {
+            let Some(row) = row else {
+                continue;
+            };
+            let row = DeclaredRow::of(row);
+            if at == 0 {
+                self.tell_faces_again(row, legs);
+            } else if self.tell_faces_whole(row, legs) {
+                return at - 1;
+            }
+            self.tell_groups_declared(row, None, legs);
         }
-        let taken = told
-            .rows
-            .iter()
-            .position(|row| {
-                row.is_some_and(|row| self.tell_faces_whole(DeclaredRow::of(row), legs))
-            })
-            .unwrap_or(told.rows.len());
-        #[cfg(feature = "group")]
-        for row in told
-            .again
-            .iter()
-            .chain(told.rows.iter().take(taken).flatten())
-        {
-            self.tell_groups_declared(DeclaredRow::of(*row), None, legs);
-        }
-        taken
+        told.rows.len()
     }
 
     #[inline(never)]
