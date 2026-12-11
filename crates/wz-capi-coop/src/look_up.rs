@@ -412,6 +412,8 @@ impl Lookup {
     }
 
     /// The look ended, its sockets let go of and the place they lay in after them.
+    // Out of line: a look begun, one that found none, an answer read and a give-up each end one.
+    #[inline(never)]
     fn end(&mut self) {
         self.place.let_go();
     }

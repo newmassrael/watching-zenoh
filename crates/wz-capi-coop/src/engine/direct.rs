@@ -4752,7 +4752,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the lookup's row alone until the lookup writes the node's, and the Scout sent. What it came
     /// to at once: under way, or refused where no socket opens. `None` for a face that dials
     /// what its config lists.
+    // Out of line: the open's look and the read's look each reach it, and each inlined carried the
+    // lookup's begin of its own.
     #[cfg(feature = "lookup-walk")]
+    #[inline(never)]
     fn begin_look(&self, state: &mut EngineState<L, C, Abi>) -> Option<LinkInput> {
         // Only the dial role's face, at the table's first row, walks over the session's own
         // endpoints.
@@ -4785,7 +4788,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// told it goes over them, and the first dialled at once in the lookup's place; none found is
     /// the lookup's row refused. A lookup still waiting holds the dial under way to the lookup's
     /// budget (`LinkLife::hold_dial_until`). `None` where no lookup is under way.
+    // Out of line: as `Self::begin_look`, for the lookup's step and the rows it writes.
     #[cfg(feature = "lookup-walk")]
+    #[inline(never)]
     fn step_look(&self, state: &mut EngineState<L, C, Abi>, now_us: u64) -> Option<LinkInput> {
         use crate::look_up::LookStep;
         let at = self.at();
