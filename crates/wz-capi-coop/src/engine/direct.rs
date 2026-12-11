@@ -6625,6 +6625,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 core.engine.policy.declared_key_retire(),
                 core.engine.policy.redeclared_key_announce(),
             );
+            core.rule_declarations();
             core.open_ports()?;
             #[cfg(not(feature = "group"))]
             core.join_groups()?;

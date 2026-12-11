@@ -3985,6 +3985,8 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// What the session's policies say of its declarations' life on the wire
     /// ([`Self::rule_keyexprs`]).
     keyexpr_rules: KeyexprRules,
+    /// What the session's policies rule of its own declarations ([`Self::rule_declarations`]).
+    declare_rules: own_key::DeclareRules,
     /// Moves after every subscriber declared or undeclared, and when the key gate is replaced
     /// ([`crate::pubsub::LocalSubscribers::epoch`]).
     subscriber_epoch: u64,
@@ -4917,6 +4919,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             next_entity: EntityIds::default(),
             next_expr: 1,
             keyexpr_rules: KeyexprRules::default(),
+            declare_rules: own_key::DeclareRules::default(),
             subscriber_epoch: 0,
             declared_epoch: 0,
             memo,
@@ -5445,6 +5448,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             retire_at_close: retire == crate::policy::DeclaredKeyRetire::AtClose,
             again: redeclared == crate::policy::RedeclaredKeyAnnounce::Again,
         };
+    }
+
+    /// State what the session's policies rule of its own declarations, before anything is
+    /// declared ([`SessionTables::declare`]).
+    pub fn rule_declarations(&mut self, rules: own_key::DeclareRules) {
+        self.declare_rules = rules;
     }
 
     /// Move the declaration `declared` names from `Local` to `OnWire`, as the first entity named

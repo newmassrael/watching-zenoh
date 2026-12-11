@@ -21,9 +21,10 @@ use crate::wire_id::{EntityId, ExprId};
 
 use super::{
     DeclaredEntity, EntityAsk, HeldKeyexprs, InterestName, KeyexprDeclared, KeyexprGone,
-    KeyexprHandle, KeyexprRef, Retraction, RowCallbacks, SessionTables, TakenRow,
+    KeyexprHandle, KeyexprRef, Plane, Retraction, RowCallbacks, SessionTables, TakenRow,
 };
 use crate::bounded::Storage;
+use crate::session_init_params::OutboundKeyGate;
 
 /// How an order's key is named on the wire.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +56,34 @@ pub enum RetractAs {
     Named,
 }
 
+/// What the session's policies rule of its own declarations, stated once at its open
+/// ([`SessionTables::rule_declarations`]); the default rules a session whose open stated none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeclareRules {
+    /// `write-filter-scope = off`: a write filter asks no Interest of the peers.
+    pub filters_ask_none: bool,
+    /// Whether the session delivers to its own subscribers and to its own queryables, which a
+    /// write filter counts only where its entity sends to its own session too.
+    pub own_subscribers: bool,
+    pub own_queryables: bool,
+    /// `entity-link-restriction`: whether a set of links an entity is limited to is honoured.
+    pub honours: bool,
+    /// The gate each new key of the session's own is judged by before any link is told it.
+    pub outbound: OutboundKeyGate,
+}
+
+impl Default for DeclareRules {
+    fn default() -> Self {
+        Self {
+            filters_ask_none: false,
+            own_subscribers: false,
+            own_queryables: false,
+            honours: false,
+            outbound: OutboundKeyGate::AsHeld,
+        }
+    }
+}
+
 /// What a declaration asks of its key step ([`SessionTables::name_key`]).
 #[derive(Clone, Copy, Debug)]
 pub struct NameAsk<'k> {
@@ -73,15 +102,12 @@ pub struct NameAsk<'k> {
     pub announced: bool,
     /// The links the entity is limited to, which its own declaration is declared on.
     pub links: RowLinks,
-    /// Whether the entity is limited to a set at all, and whether the session honours one.
+    /// Whether the entity is limited to a set at all.
     pub restricted: bool,
-    pub honours: bool,
     /// The role the session's key gate admits the key in, `None` for one it does not ask.
     pub gate: Option<EntityKind>,
     /// Whether the entity takes an id of its own between its key and its row (a write filter's).
     pub numbered: bool,
-    /// Whether its keys go on the wire with it: not for a matching listener, named on no wire.
-    pub tells: bool,
     /// What its retraction names beside its id.
     pub retract: RetractAs,
 }
@@ -111,11 +137,7 @@ impl<'k> NameAsk<'k> {
             OwnKey::Given { .. } => (self.given, (self.given_own, self.given_hands)),
             OwnKey::Own { .. } => {
                 let own = named.own.unwrap_or_default();
-                let declared = match (self.announced, own.id) {
-                    (true, _) => self.given,
-                    (false, 0) => KeyexprRef::default(),
-                    (false, _) => own,
-                };
+                let declared = if self.announced { self.given } else { own };
                 (declared, (own, named.handed))
             }
         }
@@ -240,8 +262,9 @@ pub struct KeyNamed {
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Declare `prefix` as the session's own on `links`, or hold the declaration of it the session
     /// made already once more, under an id `usable` admits: a full table makes room of a
-    /// declaration the session keeps for the peers until its close, and a new key `refuses`
-    /// refuses is not declared, as no link would carry it.
+    /// declaration the session keeps for the peers until its close, and a new key the session's
+    /// outbound gate refuses ([`DeclareRules::outbound`]) is not declared, as no link would
+    /// carry it.
     // Out of line: the program's declaration of a key and every entity's key step are this body.
     #[inline(never)]
     pub fn declare_own(
@@ -249,7 +272,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         prefix: &str,
         links: RowLinks,
         usable: impl Fn(ExprId) -> bool,
-        refuses: impl Fn(&str) -> bool,
     ) -> Result<OwnMade, NameRefused> {
         let mut evicted = None;
         let made = match self.declare_keyexpr_on(prefix, links, false, &usable) {
@@ -271,7 +293,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if declared.new
             && self
                 .keyexpr(declared.handle)
-                .is_some_and(|row| refuses(row.key()))
+                .is_some_and(|row| self.declare_rules.outbound.judge(row.key()).is_err())
         {
             self.undeclare_keyexpr(declared.handle);
             return Err(refused(Unnamed::Outbound));
@@ -297,7 +319,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &mut self,
         ask: NameAsk<'_>,
         usable: impl Fn(ExprId) -> bool,
-        refuses: impl Fn(&str) -> bool,
     ) -> Result<KeyNamed, NameRefused> {
         let mut named = KeyNamed {
             own: None,
@@ -319,7 +340,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 Some(_) => RefusedAt::Entity(why),
             };
             let refused = |at| NameRefused { at, evicted: None };
-            if ask.restricted && !ask.honours {
+            if ask.restricted && !self.declare_rules.honours {
                 return Err(refused(step(Unnamed::SetNotHonoured)));
             }
             if let (true, Some(kind)) = (CLOSED_BUILT, ask.gate) {
@@ -329,7 +350,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             let own = match held {
                 Some(held) => held,
                 None => {
-                    let made = self.declare_own(prefix, ask.links, usable, refuses)?;
+                    let made = self.declare_own(prefix, ask.links, usable)?;
                     named.handed = true;
                     named.made = made.declared.new;
                     named.tell[0] = made.tell;
@@ -359,10 +380,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 }
             }
         }
-        if ask.tells {
-            named.tell[1] = self.tell_keyexpr(ask.given);
-            named.tell[2] = named.own.and_then(|own| self.tell_keyexpr(own));
-        }
+        named.tell[1] = self.tell_keyexpr(ask.given);
+        named.tell[2] = named.own.and_then(|own| self.tell_keyexpr(own));
         Ok(named)
     }
 
@@ -373,16 +392,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// tells the retractions the refusal answers and lets go of what the ask handed. Made, nothing
     /// of it is told yet: the caller tells the step's rows, then the entity's, and takes the row
     /// back where a client's one link refuses one ([`Self::untell_named`]).
-    // Out of line: every kind's declaration is this one body.
-    #[inline(never)]
+    // Written into its one caller, the engine's declaration of every kind: out of line, what it
+    // answers and what it is asked were each laid out in memory between two frames.
+    #[inline(always)]
     pub fn declare<'k>(
         &mut self,
         ask: NameAsk<'k>,
         entity: EntityAsk<'k, F>,
         usable: impl Fn(ExprId) -> bool,
-        refuses: impl Fn(&str) -> bool,
     ) -> Result<Made, DeclareRefused<F>> {
-        let named = match self.name_key(ask, usable, refuses) {
+        let named = match self.name_key(ask, usable) {
             Ok(named) => named,
             Err(refused) => {
                 return Err(DeclareRefused {
@@ -396,18 +415,27 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let form = self
             .key_form_at(declared, ask.retraction(named.own))
             .owning(self.own_at(own, handed));
+        // A write filter counts the session's own entities only where the session delivers to
+        // them, and asks nothing of the peers under `write-filter-scope = off`.
+        let rules = self.declare_rules;
         let entity = match entity {
             EntityAsk::WriteFilter {
                 plane,
                 count_local,
                 count_peers,
-                ask: Some(name),
+                ask: name,
                 schema,
             } => EntityAsk::WriteFilter {
                 plane,
-                count_local,
+                count_local: count_local
+                    && match plane {
+                        Plane::Subscribers => rules.own_subscribers,
+                        Plane::Queryables { .. } => rules.own_queryables,
+                    },
                 count_peers,
-                ask: Some(ask.interest_name(&named, name)),
+                ask: name
+                    .filter(|_| !rules.filters_ask_none)
+                    .map(|name| ask.interest_name(&named, name)),
                 schema,
             },
             entity => entity,

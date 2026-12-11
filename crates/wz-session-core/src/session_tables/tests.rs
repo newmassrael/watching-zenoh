@@ -12953,20 +12953,15 @@ fn a_key_step_evicts_a_retired_declaration_only_on_a_full_table() {
         RedeclaredKeyAnnounce::Once,
     );
     let any = |_: ExprId| true;
-    let none = |_: &str| false;
-    let first = tables
-        .declare_own("k/0", RowLinks::ANY, any, none)
-        .expect("room");
+    let first = tables.declare_own("k/0", RowLinks::ANY, any).expect("room");
     assert_eq!(first.evicted, None, "a table with room evicts nothing");
     assert_eq!(
         first.tell,
         Some(first.declared.handle),
         "told as it is made"
     );
-    let second = tables
-        .declare_own("k/1", RowLinks::ANY, any, none)
-        .expect("room");
-    let refused = tables.declare_own("other", RowLinks::ANY, any, none);
+    let second = tables.declare_own("k/1", RowLinks::ANY, any).expect("room");
+    let refused = tables.declare_own("other", RowLinks::ANY, any);
     assert_eq!(
         refused.map(|_| ()),
         Err(own_key::NameRefused {
@@ -12977,7 +12972,7 @@ fn a_key_step_evicts_a_retired_declaration_only_on_a_full_table() {
     );
     assert_eq!(tables.let_go_of_keyexpr(first.declared.handle), None);
     let made = tables
-        .declare_own("other", RowLinks::ANY, any, none)
+        .declare_own("other", RowLinks::ANY, any)
         .expect("the retired row's room");
     let evicted = made.evicted.expect("the retired row");
     assert_eq!((evicted.id, evicted.told), (first.declared.id, true));
@@ -12989,33 +12984,41 @@ fn a_key_step_evicts_a_retired_declaration_only_on_a_full_table() {
     );
 }
 
-/// A new key the outbound gate refuses is not declared, nothing left of it; a key held once more
-/// is not judged again, and a declaration's id skips each one the shared ids hold. Under
+/// A new key the session's outbound gate refuses is not declared, nothing left of it; a key held
+/// once more is told once, and a declaration's id skips each one the shared ids hold. Under
 /// `redeclared-key-announce` `again` a told key held once more is answered to be told again.
-/// Turned red by a refused key left in the table, a judgement of a held key, or an id the
-/// usable ids refuse (`SessionTables::declare_own`).
+/// Turned red by a refused key left in the table, a gate read off anything but the rules the
+/// session stated, or an id the usable ids refuse (`SessionTables::declare_own`).
 #[test]
 fn a_key_step_refuses_a_gated_key_and_skips_the_shared_ids() {
     use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
     use crate::session_tables::own_key::{RefusedAt, Unnamed};
     let mut tables = of_build::<Calls>();
-    let refused = tables.declare_own("demo/bad", RowLinks::ANY, |_| true, |_| true);
-    assert_eq!(
-        refused.map(|_| ()),
-        Err(own_key::NameRefused {
-            at: RefusedAt::Key(Unnamed::Outbound),
-            evicted: None,
-        })
-    );
-    assert!(tables.keyexprs().is_empty(), "nothing declared");
+    #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
+    {
+        use crate::session_tables::own_key::DeclareRules;
+        tables.rule_declarations(DeclareRules {
+            outbound: crate::session_init_params::OutboundKeyGate::Canon,
+            ..DeclareRules::default()
+        });
+        let refused = tables.declare_own("**/c/*", RowLinks::ANY, |_| true);
+        assert_eq!(
+            refused.map(|_| ()),
+            Err(own_key::NameRefused {
+                at: RefusedAt::Key(Unnamed::Outbound),
+                evicted: None,
+            })
+        );
+        assert!(tables.keyexprs().is_empty(), "nothing declared");
+    }
 
     let made = tables
-        .declare_own("demo/ok", RowLinks::ANY, |id| id != 1, |_| false)
+        .declare_own("demo/ok", RowLinks::ANY, |id| id != 1)
         .expect("CONTROL: a key the gate admits");
     assert_eq!(made.declared.id, 2, "the shared id 1 is not taken");
     let again = tables
-        .declare_own("demo/ok", RowLinks::ANY, |_| true, |_| true)
-        .expect("a held key is not judged again");
+        .declare_own("demo/ok", RowLinks::ANY, |_| true)
+        .expect("a held key once more");
     assert!(!again.declared.new);
     assert_eq!((again.tell, again.again), (None, None), "told once");
 
@@ -13025,7 +13028,7 @@ fn a_key_step_refuses_a_gated_key_and_skips_the_shared_ids() {
         RedeclaredKeyAnnounce::Again,
     );
     let told_again = tables
-        .declare_own("demo/ok", RowLinks::ANY, |_| true, |_| false)
+        .declare_own("demo/ok", RowLinks::ANY, |_| true)
         .expect("held once more");
     assert_eq!(told_again.again, Some(made.declared.handle));
 }
@@ -13049,10 +13052,8 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
         announced: false,
         links: RowLinks::ANY,
         restricted,
-        honours: false,
         gate: None,
         numbered,
-        tells: true,
         retract: RetractAs::Named,
     };
     let own = OwnKey::Own {
@@ -13061,7 +13062,7 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
         named: None,
         retracts: true,
     };
-    let refused = tables.name_key(ask(own, true, false), |_| true, |_| false);
+    let refused = tables.name_key(ask(own, true, false), |_| true);
     assert_eq!(
         refused.map(|_| ()).map_err(|refused| refused.at),
         Err(RefusedAt::Key(Unnamed::SetNotHonoured))
@@ -13072,7 +13073,7 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
         named: Some(KeyexprRef::by_id(0)),
         retracts: true,
     };
-    let refused = tables.name_key(ask(named_already, true, false), |_| true, |_| false);
+    let refused = tables.name_key(ask(named_already, true, false), |_| true);
     assert_eq!(
         refused.map(|_| ()).map_err(|refused| refused.at),
         Err(RefusedAt::Entity(Unnamed::SetNotHonoured))
@@ -13080,7 +13081,7 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
     assert!(tables.keyexprs().is_empty(), "nothing declared");
 
     tables.entity_ids_from(None);
-    let refused = tables.name_key(ask(own, false, true), |_| true, |_| false);
+    let refused = tables.name_key(ask(own, false, true), |_| true);
     assert_eq!(
         refused.map(|_| ()).map_err(|refused| refused.at),
         Err(RefusedAt::Id)
@@ -13092,7 +13093,7 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
 
     tables.entity_ids_from(Some(5));
     let named = tables
-        .name_key(ask(own, false, true), |_| true, |_| false)
+        .name_key(ask(own, false, true), |_| true)
         .expect("CONTROL: an id left");
     assert_eq!(named.entity, 5);
     assert!(named.handed && named.made);
@@ -13123,14 +13124,12 @@ fn a_key_step_gives_back_what_no_peer_was_told() {
         announced: false,
         links: RowLinks::ANY,
         restricted: false,
-        honours: false,
         gate: None,
         numbered: true,
-        tells: true,
         retract: RetractAs::ById,
     };
     let next = tables.next_entity_id();
-    let named = tables.name_key(ask, |_| true, |_| false).expect("named");
+    let named = tables.name_key(ask, |_| true).expect("named");
     assert_eq!(
         tables
             .give_back_named(&named, (None, None))
@@ -13141,7 +13140,7 @@ fn a_key_step_gives_back_what_no_peer_was_told() {
     assert!(tables.keyexprs().is_empty());
     assert_eq!(tables.next_entity_id(), next, "its id given back");
 
-    let named = tables.name_key(ask, |_| true, |_| false).expect("named");
+    let named = tables.name_key(ask, |_| true).expect("named");
     let own = named.tell[0].expect("made now, told as it is made");
     let stage =
         |tables: &SessionTables<Calls, _>| tables.keyexprs().get(own).expect("its row").stage();
@@ -13179,10 +13178,8 @@ fn a_declaration_takes_its_key_and_row_in_one_step() {
         announced: false,
         links: RowLinks::ANY,
         restricted: false,
-        honours: false,
         gate: None,
         numbered: false,
-        tells: true,
         retract: RetractAs::Named,
     };
     let subscriber =
@@ -13192,7 +13189,7 @@ fn a_declaration_takes_its_key_and_row_in_one_step() {
         ..rows()
     });
     let refused = tables
-        .declare(ask, subscriber(7), |_| true, |_| false)
+        .declare(ask, subscriber(7), |_| true)
         .map(|_| ())
         .expect_err("the row refused");
     assert_eq!(
@@ -13215,7 +13212,7 @@ fn a_declaration_takes_its_key_and_row_in_one_step() {
         ..rows()
     });
     let made = tables
-        .declare(ask, subscriber(8), |_| true, |_| false)
+        .declare(ask, subscriber(8), |_| true)
         .expect("CONTROL: a row with room");
     let own = made.named.own.expect("its own declaration");
     let declared = tables.declaration_of(made.row.row).expect("its row");
@@ -13235,9 +13232,11 @@ fn a_declaration_takes_its_key_and_row_in_one_step() {
 
 /// A write filter whose own declaration names its key asks its Interest by that declaration,
 /// the rest of its key past it; one on a key the caller named asks as it was asked, its row
-/// named by the caller's declaration. Turned red by an Interest named by the whole key where a
-/// declaration covers it, or a caller's key read as the entity's own
-/// (`NameAsk::interest_name`, `NameAsk::row_keys`).
+/// named by the caller's declaration. The session's rules say whether it asks at all and whether
+/// it counts the session's own entities. Turned red by an Interest named by the whole key where a
+/// declaration covers it, a caller's key read as the entity's own, or a filter that asks or
+/// counts what the rules refuse (`NameAsk::interest_name`, `NameAsk::row_keys`,
+/// `SessionTables::declare`).
 #[test]
 fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
     use crate::link_restriction::RowLinks;
@@ -13259,10 +13258,8 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
         announced: false,
         links: RowLinks::ANY,
         restricted: false,
-        honours: false,
         gate: None,
         numbered: true,
-        tells: true,
         retract: RetractAs::ById,
     };
     let own = OwnKey::Own {
@@ -13280,7 +13277,6 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
             ask("demo/f/**", own, KeyexprRef::default()),
             filter(Some(asked)),
             |_| true,
-            |_| false,
         )
         .expect("a filter with room");
     let mine = made.named.own.expect("its own declaration");
@@ -13301,7 +13297,6 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
             ask("demo/f/b", OwnKey::Given { retraction: None }, given),
             filter(Some(InterestName::whole("demo/f/b"))),
             |_| true,
-            |_| false,
         )
         .expect("a second filter with room");
     assert_eq!(made.named.own, None, "a key the caller named");
@@ -13314,4 +13309,38 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
         "asked as it was asked"
     );
     assert_eq!(row.own(), mine.row, "named by the caller's declaration");
+    assert!(
+        !row.count_local(),
+        "the session delivers to none of its own"
+    );
+
+    use crate::session_tables::own_key::DeclareRules;
+    tables.rule_declarations(DeclareRules {
+        filters_ask_none: true,
+        own_subscribers: true,
+        ..DeclareRules::default()
+    });
+    let counting = |count_local| EntityAsk::WriteFilter {
+        plane: Plane::Subscribers,
+        count_local,
+        count_peers: true,
+        ask: Some(InterestName::whole("demo/f/c")),
+        schema: None,
+    };
+    let given = || ask("demo/f/c", OwnKey::Given { retraction: None }, given);
+    let made = tables
+        .declare(given(), counting(true), |_| true)
+        .expect("a third filter with room");
+    let handle: WriteFilterHandle = made.row.row.handle().unwrap();
+    let row = tables.write_filters().get(handle).unwrap();
+    assert!(row.interest().is_none(), "write-filter-scope off asks none");
+    assert!(row.count_local(), "its own subscribers, which it sends to");
+    let made = tables
+        .declare(given(), counting(false), |_| true)
+        .expect("a fourth filter with room");
+    let handle: WriteFilterHandle = made.row.row.handle().unwrap();
+    assert!(
+        !tables.write_filters().get(handle).unwrap().count_local(),
+        "an entity that does not send to its own session counts none of it"
+    );
 }
