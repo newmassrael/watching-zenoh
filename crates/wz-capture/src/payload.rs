@@ -3216,6 +3216,18 @@ pub mod formats {
     }
 
     impl TransferBinding {
+        /// What the protocol calls `value` in `role`: a result or a reason by
+        /// its name, a target by its key.
+        pub fn called(&self, role: crate::transfer_protocol::Role, value: u64) -> Option<&str> {
+            use crate::transfer_protocol::{name_of, Role};
+            match role {
+                Role::Result => name_of(self.protocol.results(), value),
+                Role::Reason => name_of(self.protocol.reasons(), value),
+                Role::Target => self.keys.as_ref()?.key(value),
+                _ => None,
+            }
+        }
+
         /// How the rule's format token is written.
         fn token(&self) -> String {
             alloc::format!(
@@ -3817,6 +3829,12 @@ pub mod formats {
         /// The handle of the first transfer rule: after the key tables.
         fn first_transfer_rule_id(&self) -> usize {
             self.first_key_table_id() + self.key_tables.len()
+        }
+
+        /// Whether a capture's samples are judged in capture order: a rule binds
+        /// a key to an end-to-end profile or to a channel of a transfer.
+        pub fn judges_samples(&self) -> bool {
+            self.has_e2e_rules() || self.has_transfer_rules()
         }
 
         /// Whether any rule binds a key to a channel of a transfer protocol.
@@ -4717,12 +4735,13 @@ pub mod formats {
         /// What judging a record end to end needs of these declarations, owned,
         /// for a plane that keeps its judging between calls
         /// ([`crate::e2e_plane`]): every rule's pattern in the order tried, with
-        /// the profile of each profile rule, and the segment rules with their
-        /// profiles. Empty when no rule binds a key to a profile: then no record
-        /// is a frame, which is decided, and nothing is copied.
+        /// the profile of each profile rule, the segment rules with their
+        /// profiles and the transfer rules. Empty when no rule binds a key to a
+        /// profile or a channel: then no record is a frame or a message of a
+        /// transfer, which is decided, and nothing is copied.
         #[cfg(feature = "network-codecs")]
         pub(crate) fn judging_rules(&self) -> crate::e2e_plane::JudgingRules {
-            if !self.has_e2e_rules() {
+            if !self.judges_samples() {
                 return crate::e2e_plane::JudgingRules::default();
             }
             // An encoding rule wins no key from a profile rule, so the judging
@@ -4744,7 +4763,7 @@ pub mod formats {
                 .iter()
                 .map(|(pattern, at)| (pattern.clone(), self.segment_profiles[*at].profile.clone()))
                 .collect();
-            crate::e2e_plane::JudgingRules::new(rules, segments)
+            crate::e2e_plane::JudgingRules::new(rules, segments, self.transfer_rules.clone())
         }
 
         /// R2114 (open-debt item 237) — the DEFINITION one rule was resolved

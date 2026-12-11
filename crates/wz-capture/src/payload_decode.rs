@@ -145,6 +145,18 @@ pub struct E2eJudged<'a> {
     pub outcome: crate::e2e_slots::Outcome,
 }
 
+/// What [`Declarations::judge_transfer`] found for one sample: the transfer rule
+/// that covers its key, the channel it names, and what the sample is of a
+/// transfer.
+pub struct TransferJudged<'a> {
+    /// Which transfer rule covered the key.
+    pub rule: MatchedRule,
+    /// The channel, and its protocol.
+    pub binding: &'a crate::payload::formats::TransferBinding,
+    /// What the sample is.
+    pub message: alloc::sync::Arc<crate::transfer_ledger::TransferMessage>,
+}
+
 /// What [`Declarations::judge_segment`] found for one sample: the segment rule
 /// that covers its key, the profile it names, and the ledger's verdict on the
 /// piece.
@@ -211,8 +223,8 @@ impl<'a> Declarations<'a> {
     }
 
     /// Make the judgements of `dissection`'s frames, under the session
-    /// `grouping` the document reads senders by, when a profile rule binds a
-    /// key and none were handed in: one walk of the payload plane in capture
+    /// `grouping` the document reads senders by, when a profile or a transfer
+    /// rule binds a key and none were handed in: one walk of the payload plane in capture
     /// order ([`crate::e2e_plane`]). Made for each document, so a run handed
     /// two captures reads each by its own.
     pub(crate) fn judge_capture(
@@ -220,7 +232,7 @@ impl<'a> Declarations<'a> {
         dissection: &crate::Dissection,
         grouping: &crate::node::SessionGrouping,
     ) {
-        if self.given.is_none() && self.map.has_e2e_rules() {
+        if self.given.is_none() && self.map.judges_samples() {
             *self.built.borrow_mut() = Some(crate::e2e_plane::judge_capture(
                 dissection, grouping, self.map,
             ));
@@ -414,10 +426,10 @@ impl<'a> Declarations<'a> {
         self.map.has_segment_rules()
     }
 
-    /// Whether a walk has state to move on samples it does not write: end-to-end
-    /// counters, or transfers being joined.
+    /// Whether a sample's verdict is a fact about the samples before it:
+    /// end-to-end counters, pieces being joined, or the messages of transfers.
     pub fn has_stateful_rules(&self) -> bool {
-        self.has_e2e_rules() || self.has_segment_rules()
+        self.map.judges_samples() || self.has_segment_rules()
     }
 
     /// Hand the key ids these declarations fix to the tables a walk resolves
@@ -580,6 +592,25 @@ impl<'a> Declarations<'a> {
         })
     }
 
+    /// What the record at place `record` of the row being written is of a
+    /// transfer, under the transfer rule that covers `keyexpr`; `None` when none
+    /// does or the payload plane read no message of one there. Judged by that
+    /// plane, once, for the reason [`Self::judge_e2e`] gives.
+    pub fn judge_transfer(&self, keyexpr: &str, record: u32) -> Option<TransferJudged<'a>> {
+        let map: &'a FormatMap<'a> = self.map;
+        if !map.has_transfer_rules() {
+            return None;
+        }
+        let matched = map.transfer_for(keyexpr)?;
+        let message = self.judged(record, |judged| judged.transfer.clone())?;
+        self.record_applied(matched.id);
+        Some(TransferJudged {
+            rule: matched.rule,
+            binding: matched.binding,
+            message,
+        })
+    }
+
     /// The block of `outcome` under the profile rule that governs `keyexpr`,
     /// for a test that renders an outcome no capture can make.
     #[cfg(test)]
@@ -614,10 +645,20 @@ impl<'a> Declarations<'a> {
     /// The outcome the payload plane judged for the record at place `record`
     /// of the row being written, when it judged a frame there.
     fn judged_outcome(&self, record: u32) -> Option<crate::e2e_slots::Outcome> {
+        self.judged(record, |judged| judged.outcome.clone())
+    }
+
+    /// What `part` takes of the payload plane's judgement of the record at
+    /// place `record` of the row being written.
+    fn judged<T>(
+        &self,
+        record: u32,
+        part: impl FnOnce(&crate::e2e_plane::Judged) -> Option<T>,
+    ) -> Option<T> {
         let (list, produced) = (self.judged_list.get()?, self.row.get()?);
         let built = self.built.borrow();
         let judged = self.given.as_ref().or(built.as_ref())?;
-        judged.get(list, produced, record)?.outcome.clone()
+        part(judged.get(list, produced, record)?)
     }
 
     /// Mark a rule used.
@@ -1592,9 +1633,11 @@ pub enum PayloadDecoding {
     SegmentPiece {
         /// The key expression the segment rule was matched against.
         keyexpr: String,
-        /// Which segment rule covered it. Its index counts the segment rules.
+        /// Which segment rule covered it, its index counting the segment rules;
+        /// or which transfer rule did, counting those.
         rule: MatchedRule,
-        /// The segment profile that recognised the header.
+        /// The segment profile that recognised the header, or the transfer
+        /// protocol.
         profile: String,
     },
     NotOnTheWire {
@@ -2734,6 +2777,31 @@ pub fn decode_joined(
     )
 }
 
+/// Apply the mapping to the message `whole` a transfer moved: the rule of the
+/// key it is read under, over its bytes, with spans relative to it. What put it
+/// together declared no encoding for it.
+///
+/// `KeyexprUnresolved` when that key is not known.
+pub fn decode_whole(
+    whole: &crate::transfer_ledger::Whole,
+    map: &Declarations<'_>,
+    at: KeyexprAt<'_>,
+) -> PayloadDecoding {
+    let Ok(key) = &whole.key else {
+        return PayloadDecoding::KeyexprUnresolved;
+    };
+    decode_payload_parts(
+        PayloadParts {
+            keyexpr: key.clone(),
+            bytes: &whole.bytes,
+            declared: Encoding::Absent,
+            base: 0,
+            publisher: at.publisher,
+        },
+        map,
+    )
+}
+
 /// Apply the mapping to one walked message.
 pub fn decode_payload(field: &Field, map: &Declarations<'_>, at: KeyexprAt<'_>) -> PayloadDecoding {
     // R2170 (open-debt item 546) — ASKED BEFORE THE RULES, and the ORDER is the
@@ -2834,6 +2902,17 @@ pub fn decode_payload_parts(parts: PayloadParts<'_>, map: &Declarations<'_>) -> 
                 keyexpr,
                 rule: matched.rule,
                 profile: String::from(matched.profile.name()),
+            };
+        }
+    }
+    // A piece of a transfer, for the same reason.
+    if let Some(matched) = map.map.transfer_for(&keyexpr) {
+        if crate::transfer_ledger::is_piece(matched.binding, bytes) {
+            map.record_applied(matched.id);
+            return PayloadDecoding::SegmentPiece {
+                keyexpr,
+                rule: matched.rule,
+                profile: String::from(matched.binding.protocol.name()),
             };
         }
     }

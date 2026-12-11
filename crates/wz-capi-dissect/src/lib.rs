@@ -23382,6 +23382,14 @@ mod tests {
         let message = br#"{"temp":21}"#;
         let piece =
             wz_capture::segment_profile::synthetic::piece(1, 1, message.len() as u32, 0, message);
+        // A protocol of one channel, whose pieces say where they stand.
+        const TRANSFERS: &str = concat!(
+            r##"#moved={"name":"moved","transfer":{"layouts":{"chunk":{"record":["##,
+            r#"{"name":"id","bytes":1},{"name":"at","bytes":1},{"name":"size","bytes":1}]}},"#,
+            r#""channels":{"pieces":{"layout":"chunk","classes":{"piece":{"roles":"#,
+            r#"{"id":"id","offset":"at","total":"size"}}}}},"total_max":16}}"#,
+            "\ndemo/temp=moved@pieces\ndemo/temp=json",
+        );
         #[allow(clippy::type_complexity)]
         let scenarios: Vec<(
             &str,
@@ -23599,6 +23607,51 @@ mod tests {
                     "/above_transport/carried[]/payload_decode/profile",
                     "/above_transport/carried[]/payload_decode/state",
                     "/above_transport/carried[]/segment",
+                ]),
+            ),
+            // Revision 100 -- a message of a transfer, likewise.
+            (
+                "a transfer piece decoded after its declaration",
+                wz_capture::fixtures::multilink_declaration_behind_a_gap_carrying(
+                    wz_capture::fixtures::GapFill::AfterTheReference,
+                    false,
+                    None,
+                    &[1, 0, 2, b'h', b'i'],
+                ),
+                Default::default(),
+                TRANSFERS,
+                cells(&[
+                    "/carried[]/keyexpr",
+                    "/carried[]/keyexpr_cause",
+                    "/carried[]/keyexpr_id",
+                    "/carried[]/keyexpr_source",
+                    "/carried[]/transfer_message",
+                    "/payload_decode/keyexpr",
+                    "/payload_decode/matched_rule",
+                    "/payload_decode/profile",
+                    "/payload_decode/state",
+                ]),
+            ),
+            (
+                "the same transfer piece inside a completed chain",
+                wz_capture::fixtures::multilink_declaration_behind_a_gap_carrying(
+                    wz_capture::fixtures::GapFill::AfterTheReference,
+                    true,
+                    None,
+                    &[1, 0, 2, b'h', b'i'],
+                ),
+                Default::default(),
+                TRANSFERS,
+                cells(&[
+                    "/above_transport/carried[]/keyexpr",
+                    "/above_transport/carried[]/keyexpr_cause",
+                    "/above_transport/carried[]/keyexpr_id",
+                    "/above_transport/carried[]/keyexpr_source",
+                    "/above_transport/carried[]/transfer_message",
+                    "/above_transport/carried[]/payload_decode/keyexpr",
+                    "/above_transport/carried[]/payload_decode/matched_rule",
+                    "/above_transport/carried[]/payload_decode/profile",
+                    "/above_transport/carried[]/payload_decode/state",
                 ]),
             ),
             // Revision 58 -- a reference that writes a suffix after its id says

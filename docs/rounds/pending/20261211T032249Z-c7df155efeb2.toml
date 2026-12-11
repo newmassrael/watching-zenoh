@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The dissector joins an announced transfer's pieces into one message and judges it by the key its announcement names: what it did not see it says it did not see.
+'''
+changes = '''
+- feat(capture): Join a described transfer and read it under its key.
+- test(capture): Hold the transfer message's words and keys.
+- docs(dissect): Name the transfer message's words in the header.
+- docs(dissect): Say what each word of a transfer message means.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing.
+'''
+carry = '''
+- None.
+'''

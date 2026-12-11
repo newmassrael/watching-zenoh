@@ -986,7 +986,7 @@ fn document_since_judged<W: DocOut>(
     // made here once for the probe and the document alike.
     let judged: Option<crate::e2e_plane::E2eTable> = match (judged, map) {
         (Some(judged), _) => Some(judged.clone()),
-        (None, Some(m)) if m.has_e2e_rules() => {
+        (None, Some(m)) if m.judges_samples() => {
             Some(crate::e2e_plane::judge_capture(d, &grouping, m))
         }
         (None, _) => None,
@@ -1520,6 +1520,7 @@ pub const REVISABLE_ROW_CELLS: &[&str] = &[
     "/above_transport/carried[]/keyexpr_suffix",
     "/above_transport/carried[]/payload_decode/**",
     "/above_transport/carried[]/segment/**",
+    "/above_transport/carried[]/transfer_message/**",
     "/carried[]/e2e/**",
     "/carried[]/keyexpr",
     "/carried[]/keyexpr_cause",
@@ -1527,6 +1528,7 @@ pub const REVISABLE_ROW_CELLS: &[&str] = &[
     "/carried[]/keyexpr_source",
     "/carried[]/keyexpr_suffix",
     "/carried[]/segment/**",
+    "/carried[]/transfer_message/**",
     // A final's `closes` (on its `carried` entry) names the request the exchange
     // plane paired it with, and the pairing needs the request to still be held: a
     // front trim that takes the request leaves the final held and unpaired, so
@@ -4160,28 +4162,45 @@ fn judge_record<'d>(
                     judged: segment,
                     joined_e2e,
                 }),
-                closed: None,
+                ..none
             };
         }
     }
     let Some(keyexpr) = read_as else {
         return none;
     };
+    let transfer = declarations.judge_transfer(keyexpr, place);
+    // Likewise: what a piece completed is the frame, and a piece is none.
+    if let Some(judged) = transfer {
+        let whole = judged.message.whole.as_ref();
+        let whole_e2e = whole
+            .and_then(|whole| whole.key.as_ref().ok())
+            .and_then(|key| declarations.judge_e2e(key, place));
+        let e2e = (!judged.message.is_piece())
+            .then(|| declarations.judge_e2e(keyexpr, place))
+            .flatten();
+        return RecordJudged {
+            e2e,
+            transfer: Some(TransferEntry { judged, whole_e2e }),
+            ..none
+        };
+    }
     RecordJudged {
         e2e: declarations.judge_e2e(keyexpr, place),
-        segment: None,
-        closed: None,
+        ..none
     }
 }
 
 /// What [`judge_record`] made of one record: the end-to-end verdict of a frame,
 /// or the verdict of a piece of a split message (with the end-to-end verdict of
-/// the message it completed, when it completed one). At most one of the two:
-/// a payload is a piece or a frame.
+/// the message it completed, when it completed one), or what it is of a transfer.
+/// A payload is a piece or a frame, and a message of a transfer may be a frame
+/// too.
 #[derive(Default)]
 struct RecordJudged<'d> {
     e2e: Option<crate::payload_decode::E2eJudged<'d>>,
     segment: Option<SegmentEntry<'d>>,
+    transfer: Option<TransferEntry<'d>>,
     /// On a `ResponseFinal` under declared segment rules, the reply transfers
     /// it ended unfinished; `None` on every other record.
     closed: Option<Vec<crate::segment_chain::Ended>>,
@@ -4193,6 +4212,14 @@ struct SegmentEntry<'d> {
     /// The end-to-end verdict of the message the piece completed, when a
     /// profile rule covers its key.
     joined_e2e: Option<crate::payload_decode::E2eJudged<'d>>,
+}
+
+/// What one record is of a transfer, as an entry writes it.
+struct TransferEntry<'d> {
+    judged: crate::payload_decode::TransferJudged<'d>,
+    /// The end-to-end verdict of the message it completed, when a profile rule
+    /// covers the key that is read under.
+    whole_e2e: Option<crate::payload_decode::E2eJudged<'d>>,
 }
 
 /// Join the pieces of a row that is NOT written: one a cursor passes over.
@@ -4511,6 +4538,7 @@ fn push_carried<W: DocOut>(
         push_message_facts(facts.then_some(node), out);
         push_e2e(judged.e2e.as_ref(), out);
         push_segment(judged.segment.as_ref(), node, judging.declarations, at, out);
+        push_transfer(judged.transfer.as_ref(), judging.declarations, at, out);
         // On EVERY entry, `null` on one that is not a `ResponseFinal`: the rule
         // `body` states, and the reason `message` stays a passenger in the
         // declared `carries` axis (see `RowCloses`).
@@ -4754,6 +4782,121 @@ fn push_segment<W: DocOut>(
         // A piece is only ever judged under declarations, so a joined message
         // without them cannot occur; `null` keeps the block total.
         _ => out.null(),
+    }
+    out.close_map();
+}
+
+/// The `transfer_message` key of one `carried` entry: what a sample on a channel
+/// of a described transfer is, or nothing.
+///
+/// # Revision 100 — A MESSAGE MOVED OVER SEVERAL KEYS
+///
+/// ABSENT on an entry no transfer rule covers, for the reason `segment` is, and
+/// on one whose payload is another message than the channel's (its layout has a
+/// mark and the payload another):
+///
+/// ```text
+/// "transfer_message":{"protocol":"handover-a",
+///                     "matched_rule":{"index":2,"pattern":"demo/ctl/part"},
+///                     "channel":"pieces","class":"piece",
+///                     "roles":[{"role":"id","value":N,"called":null}, ...],
+///                     "fault":null,"place":"continuing",
+///                     "missing_ranges":[[from,to], ...],
+///                     "out_of_order":false,"overlap":false,
+///                     "ended_transfers":[...],
+///                     "joined":null}
+/// ```
+///
+/// * `class` is what the message is (`null` for a payload that is none of the
+///   channel's), and `roles` its numbers by what they mean; `called` is the name
+///   the protocol gives the number (a result, a reason, a target's key).
+/// * `fault` is what is wrong with it ([`crate::transfer_ledger::Fault`]). A
+///   piece with a fault is joined to nothing.
+/// * `place` to `ended_transfers` read as in a `segment` block, and say nothing
+///   of a message that is not a piece; an offer's `ended_transfers` is the open
+///   transfer it began anew.
+/// * `joined` is the message a piece completed: the number it was announced by
+///   (`target`), the key it is read under (`target_keyexpr`; `null` and why in
+///   `target_cause` when that is not known), its length, its end-to-end verdict
+///   when a profile rule covers that key, and its `payload_decode` by that key's
+///   rule.
+fn push_transfer<W: DocOut>(
+    entry: Option<&TransferEntry<'_>>,
+    declarations: Option<&Declarations<'_>>,
+    at: KeyexprAt<'_>,
+    out: &mut W,
+) {
+    let (Some(entry), Some(declarations)) = (entry, declarations) else {
+        return;
+    };
+    let integer = push_segment_integer::<W>;
+    let (binding, message) = (entry.judged.binding, &*entry.judged.message);
+    let protocol = &binding.protocol;
+    out.key("transfer_message");
+    out.open_map();
+    out.key("protocol");
+    out.text(protocol.name());
+    out.key("matched_rule");
+    crate::payload_decode::write_matched_rule(&entry.judged.rule, out);
+    out.key("channel");
+    out.text(protocol.channels()[binding.channel].name());
+    out.key("class");
+    out.opt_text(message.class.map(|class| class.word()));
+    out.key("roles");
+    out.open_array();
+    for (role, value) in &message.roles {
+        out.open_map();
+        out.key("role");
+        out.text(role.word());
+        out.key("value");
+        integer(*value, out);
+        out.key("called");
+        out.opt_text(binding.called(*role, *value));
+        out.close_map();
+    }
+    out.close_array();
+    out.key("fault");
+    out.opt_text(message.fault.map(|fault| fault.word()));
+    let taken = &message.taken;
+    out.key("place");
+    out.opt_text(taken.place.map(|place| place.word()));
+    out.key("missing_ranges");
+    out.open_array();
+    for (from, to) in &taken.missing {
+        out.open_array();
+        integer(*from, out);
+        integer(*to, out);
+        out.close_array();
+    }
+    out.close_array();
+    out.key("out_of_order");
+    out.bool(taken.out_of_order);
+    out.key("overlap");
+    out.bool(taken.overlap);
+    out.key("ended_transfers");
+    push_ended_transfers(&taken.ended, out);
+    out.key("joined");
+    match &message.whole {
+        Some(whole) => {
+            out.open_map();
+            out.key("target");
+            match whole.target {
+                Some(target) => integer(target, out),
+                None => out.null(),
+            }
+            out.key("target_keyexpr");
+            out.opt_text(whole.key.as_deref().ok());
+            out.key("target_cause");
+            out.opt_text(whole.key.as_ref().err().map(|why| why.word()));
+            out.key("whole_bytes");
+            out.uint(whole.bytes.len() as u64);
+            push_e2e(entry.whole_e2e.as_ref(), out);
+            out.key("payload_decode");
+            let decoding = crate::payload_decode::decode_whole(whole, declarations, at);
+            write_decoding(&decoding, out);
+            out.close_map();
+        }
+        None => out.null(),
     }
     out.close_map();
 }
@@ -5422,6 +5565,7 @@ fn push_above_transport<W: DocOut>(
                 .unwrap_or_default();
             push_e2e(judged.e2e.as_ref(), out);
             push_segment(judged.segment.as_ref(), record, declarations, at, out);
+            push_transfer(judged.transfer.as_ref(), declarations, at, out);
             push_payload_block(record, declarations, at, out);
             // On every entry, like the row's own, and from the same pairing: the
             // exchange plane folded this record at this row, at place `i`.
@@ -13598,6 +13742,8 @@ pub(crate) mod tests {
         // profile brings, over every place and every reason a piece joins
         // nothing.
         rendered.extend(crate::segment_row_tests::pin_documents());
+        // Revision 100 — a message of a described transfer.
+        rendered.extend(crate::transfer_row_tests::pin_documents());
         // Revision 66 — a reply's pieces and frames, which only a reply under a
         // declared rule brings: `unjudged_reason` says `reply` there.
         rendered.extend(crate::reply_segment_tests::pin_documents());
@@ -13681,7 +13827,7 @@ pub(crate) mod tests {
         // against a rename and against each other and against NOTHING a
         // consumer could read.
         let mut failures: Vec<String> = Vec::new();
-        let live: [(&str, &str, Vec<&'static str>); 117] = [
+        let live: [(&str, &str, Vec<&'static str>); 121] = [
             // The node a `payload` range is the span of: the walk over the
             // closed set its writer's word comes from.
             (
@@ -13886,6 +14032,39 @@ pub(crate) mod tests {
                 crate::segment_chain::Place::ALL
                     .iter()
                     .map(|p| p.word())
+                    .collect(),
+            ),
+            // A message of a described transfer (fields revision 100).
+            (
+                rev::FIELDS,
+                "class",
+                crate::transfer_protocol::Class::ALL
+                    .iter()
+                    .map(|c| c.word())
+                    .collect(),
+            ),
+            (
+                rev::FIELDS,
+                "role",
+                crate::transfer_protocol::Role::ALL
+                    .iter()
+                    .map(|r| r.word())
+                    .collect(),
+            ),
+            (
+                rev::FIELDS,
+                "fault",
+                crate::transfer_ledger::Fault::ALL
+                    .iter()
+                    .map(|f| f.word())
+                    .collect(),
+            ),
+            (
+                rev::FIELDS,
+                "target_cause",
+                crate::transfer_ledger::NoKey::ALL
+                    .iter()
+                    .map(|c| c.word())
                     .collect(),
             ),
             (
@@ -14857,6 +15036,8 @@ pub(crate) mod tests {
         // Revision 59 — the documents that carry the `segment` block and the
         // payload state `segment_piece`.
         e2e_docs.extend(crate::segment_row_tests::pin_documents());
+        // Revision 100 — the documents that carry `transfer_message`.
+        e2e_docs.extend(crate::transfer_row_tests::pin_documents());
         // Revision 66 — `unjudged_reason` over both its words: `reply` here and
         // `sender_unknown` in the end-to-end documents above, each beside a
         // rule that names a body schema, so the two are measured in one shape.

@@ -5056,8 +5056,10 @@ int main(void) {
      * arrive; nothing retires.
      * 99: a row's `first_byte` gains `section` and `interface_id`, the
      * capture interface its packet was read off. A key arrives; nothing
-     * retires. */
-    revisioned[2].revision = 99;
+     * retires.
+     * 100: a `carried` entry under a key bound to a channel of a transfer
+     * gains `transfer_message`. Keys and words arrive; nothing retires. */
+    revisioned[2].revision = 100;
     revisioned[2].doc = NULL;
     rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, &revisioned[2].doc);
     CHECK(rc == WZ_DISSECT_OK, "fields rc=%d", rc);
