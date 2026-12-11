@@ -8090,6 +8090,71 @@ mod tests {
             assert!(at(&keys[owed - 1]) < at("home/next"), "then the next");
         }
 
+        /// A KeepAlive takes none of the room a promise holds: on a stream that takes nothing, the
+        /// session promises every frame its link's ring holds, and its KeepAlive, lent with no
+        /// promise, finds no room past them and is owed; each Push sent under its promise is lent
+        /// the room promised and reaches the stream once it takes bytes. The CONTROL is the ring's
+        /// promise, held. Turned red by a KeepAlive lent the room a promise holds (the link's plain
+        /// lend not answered past the promises), which leaves the last Push promised without it.
+        #[cfg(all(wz_room_promises, feature = "transport-keepalive"))]
+        #[test]
+        fn a_keep_alive_takes_none_of_the_room_a_promise_holds() {
+            use wz_session_core::network_message::NetworkMessage;
+            use wz_session_core::send_wire_error::SendWireError;
+
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = established(link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            pipe(&link).full.set(true);
+            let mut promises = std::vec::Vec::new();
+            for _ in 0..16 {
+                match actions.try_reserve_wire_frames(true, Priority::DEFAULT, 1) {
+                    Ok(Some(room)) => promises.push(room),
+                    Ok(None) => break,
+                    Err(error) => panic!("an established session promises: {error:?}"),
+                }
+            }
+            assert!(
+                !promises.is_empty() && promises.iter().all(|room| room.is_held()),
+                "CONTROL: the ring promises its room, held"
+            );
+            let keep_alive = actions.send_keep_alive();
+            let keys: std::vec::Vec<std::string::String> = (0..promises.len())
+                .map(|n| std::format!("home/p{n:02}"))
+                .collect();
+            for (key, room) in keys.iter().zip(promises) {
+                let push = wz_session_core::push_build::build_push_literal(key, b"P")
+                    .expect("a push of a literal key");
+                assert_eq!(
+                    actions.send_network_message_reserved_chain(
+                        NetworkMessage::Push(std::boxed::Box::new(push)),
+                        true,
+                        false,
+                        Priority::DEFAULT,
+                        room,
+                    ),
+                    Ok(()),
+                    "{key} is sent under its promise"
+                );
+            }
+            pipe(&link).full.set(false);
+            actions
+                .send_push_literal_qos("home/next", b"N", true, Priority::DEFAULT)
+                .expect("a stream that takes bytes is written");
+            let wire = pipe(&link).writes.borrow().concat();
+            let has = |key: &str| wire.windows(key.len()).any(|bytes| bytes == key.as_bytes());
+            assert!(
+                keys.iter().all(|key| has(key)),
+                "every Push promised reached the stream: {wire:?}"
+            );
+            assert_eq!(
+                keep_alive,
+                Err(SendWireError::NoRoom),
+                "the KeepAlive found no room past the promises"
+            );
+        }
+
         /// A blocking message on a stream that takes no more bytes is owed whole and its send
         /// returns: nothing waits for the stream, nothing is written, and nothing closes. Once the
         /// stream takes bytes the next send writes it first. Turned red by a question of room
