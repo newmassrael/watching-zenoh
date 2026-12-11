@@ -2061,27 +2061,6 @@ fn delivering_locally(opening: &CoopConfig) -> wz_session_core::policy::SessionP
     policy
 }
 
-/// [`open`] under [`delivering_locally`]: a session whose own put and get reach its own
-/// subscribers and queryables.
-#[cfg(any(feature = "local-subscriber", feature = "local-queryable"))]
-fn open_delivering(router: &Router) -> EngineHold<Engine> {
-    open_delivering_with(config(router))
-}
-
-/// [`open_with`] under [`delivering_locally`].
-#[cfg(any(feature = "local-subscriber", feature = "local-queryable"))]
-fn open_delivering_with(config: CoopConfig) -> EngineHold<Engine> {
-    let policy = delivering_locally(&config);
-    Engine::open_with_policy(
-        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
-        host::Clock,
-        host::Entropy,
-        config,
-        policy,
-    )
-    .expect("the session opens")
-}
-
 /// A session open on the host's links to `router` under `limits`: what the modules still on the
 /// host open a session of lowered limits with (`tests::entity_tables` opens the world's).
 fn open_under(
