@@ -3677,6 +3677,7 @@ pub fn handles_of(config: &CoopConfig<impl EndpointList>) -> Option<usize> {
 
 /// The ports a session `config` opens over its links: each endpoint it listens on and each group
 /// it joins, each a row of a stack that keeps one for each (`SessionLinks::count_rows`).
+#[cfg(feature = "app-transport")]
 pub fn ports_of(config: &CoopConfig<impl EndpointList>) -> usize {
     config.listen.count().saturating_add(config.groups.len())
 }
