@@ -12252,6 +12252,22 @@
       "carry_forward_bullets": [
         "Tables that take their whole column at the first row hold 53 KB and 43 KB at role end; the on-use growth policy is the next step."
       ]
+    },
+    "Round 5414": {
+      "decision_summary": "A paired scenario plays the pairs that can decide it before it starts and keeps to its deadline share; an undeclared control that fails measurably is decided in pairs, and one that fails often stays not measured with its counts.",
+      "changes_bullets": [
+        "fix(pico-upstream): Decide a paired scenario before its pairs stop.",
+        "test(pico-upstream): Hold a flaky control's pairs to the deadline share."
+      ],
+      "verification_bullets": [
+        "pico_upstream_programs selftest 255/255 (red-first mutations turn the new arms red), static gates passed"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "pc3-win measurement of the perf pair and the two aborting controls follows when the host lock is handed over."
+      ]
     }
   },
   "inventory_entries": {
