@@ -915,12 +915,6 @@
 "wz-capi-coop:engine::atomic:::dcea87c0 atomic-tx" = ""
 "wz-capi-coop:engine::atomic:::dcea87c0 listen" = ""
 
-# A publish addressed to a set of nodes (`publish-targets`): sent only once every face of the set
-# promised room.
-"wz-capi-coop:engine::atomic::nodes_tests:::f56d983d" = "wz-capi-coop|hook|engine::atomic::nodes_tests::|"
-"wz-capi-coop:engine::atomic::nodes_tests:::f56d983d listen" = ""
-"wz-capi-coop:engine::atomic::nodes_tests:::f56d983d publish-targets" = ""
-
 # The declaration watch (`decl_watch`, compiled with `remote-declaration-watch` or
 # `declarations-synced-event`): the router's declarations told to the watches of their kind,
 # what it held told first to a watch that came after, the end of its initial declarations told

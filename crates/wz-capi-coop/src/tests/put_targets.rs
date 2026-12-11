@@ -86,9 +86,9 @@ fn unreached() -> Result<usize, FanoutError> {
 /// subscribers, none hears it. Where the session hands its own samples to its own subscribers, a
 /// set that names its own node beside a client is heard once by its own subscriber and once by
 /// that client, and not by the other; a set of its own node alone is heard by its own subscriber
-/// alone. Turned red by a set sent to the nodes it reaches and not refused whole
-/// (`Session::reaches_every_node` dropped), a put sent to every face (`Reach::reaches_peer`
-/// reading no set), or a session's own leg skipped or taken twice (`Session::takes_own_leg`).
+/// alone. Turned red by a set sent to the nodes it reaches and not refused whole (`Target::faces`
+/// dropped from `Session::decide_put`), a put sent to every face (`Reach::reaches_peer` reading no
+/// set), or a session's own leg skipped or taken twice (`Target::takes_own`).
 #[test]
 fn a_put_to_a_set_of_nodes_reaches_each_of_them_once_or_none() {
     each_seed(|seed| {
@@ -354,7 +354,7 @@ fn a_droppable_put_to_a_set_one_place_of_which_is_held_is_dropped_on_every_face(
 /// answered as sent is heard by both once the first client reads again, and the put that found no
 /// room on the first client's link is refused as expired once its wait is spent and heard by
 /// neither, the second client, whose link had room throughout, among them. Turned red by a set
-/// sent to the faces that had room (`NodesVerdict::Short` read as a commit), or by an expiry
+/// sent to the faces that had room (`SetVerdict::Short` read as a commit), or by an expiry
 /// answered as sent.
 #[test]
 fn a_blocking_put_to_a_set_whose_wait_is_spent_is_heard_by_none() {
@@ -387,7 +387,7 @@ fn a_blocking_put_to_a_set_whose_wait_is_spent_is_heard_by_none() {
 /// the second client's connection is lost and the first client reads again: the put is answered
 /// unreached and heard by neither, the first client, whose link has room now, among them. Turned
 /// red by a pass that sends to the faces left of the set once one was lost
-/// (`NodesVerdict::Missing` read as a commit, or `nodes_decide` reading only the faces asked).
+/// (`SetVerdict::Missing` read as a commit, or `decide_set` reading only the faces asked).
 #[test]
 fn a_blocking_put_to_a_set_one_link_of_which_is_lost_in_its_wait_is_heard_by_none() {
     each_seed(|seed| {

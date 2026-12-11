@@ -19,7 +19,7 @@ use wz_capi_port::group::GroupDeclarations;
 use wz_session_core::link_restriction::FaceLink;
 use wz_session_core::link_restriction::RowLinks;
 #[cfg(feature = "publish-targets")]
-use wz_session_core::peer_target::TargetNodes;
+use wz_session_core::peer_target::{Target, TargetNodes};
 use wz_session_core::policy::WriteFilterScope;
 use wz_session_core::publish_options::PublishOptions;
 #[cfg(feature = "query")]
@@ -240,7 +240,7 @@ impl<'k> Reach<'k> {
     pub(super) fn reaches_peer<'p>(self, peer: impl FnOnce() -> Option<&'p SessionZid>) -> bool {
         #[cfg(feature = "publish-targets")]
         if let Some(nodes) = self.nodes {
-            return peer().is_some_and(|zid| nodes.names(zid.as_slice()));
+            return Target::Nodes(nodes).takes_peer(peer().map(SessionZid::as_slice));
         }
         #[cfg(any(feature = "publish-target", feature = "get-to-peer"))]
         {
