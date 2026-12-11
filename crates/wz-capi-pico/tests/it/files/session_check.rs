@@ -392,3 +392,155 @@ fn the_single_threaded_entry_points_answer_a_closed_session() {
         z_session_drop(z_session_move(&mut listener));
     }
 }
+
+/// A peer whose only peer closed its link, on a build with a read task to see the loss.
+#[cfg(all(feature = "link-tcp", feature = "multi-thread"))]
+mod peer_loss {
+    use std::ffi::{c_void, CStr, CString};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    use wz_capi_pico::zid::{z_closure_zid, z_closure_zid_move, z_id_t, z_info_peers_zid};
+    use wz_capi_pico::{
+        z_bytes_move, z_close, z_config_default, z_config_loan_mut, z_config_move, z_open,
+        z_owned_config_t, z_owned_session_t, z_put, z_session_drop, z_session_loan,
+        z_session_loan_mut, z_session_move, z_view_keyexpr_from_str, z_view_keyexpr_loan,
+        z_view_keyexpr_t, zp_batch_flush, zp_batch_start, zp_batch_stop, zp_config_insert,
+        Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
+    };
+    use wz_host_test_support::free_port;
+
+    /// How long a link is waited for to come up, or to go.
+    const WITHIN: Duration = Duration::from_secs(10);
+
+    /// A session of the config `entries` state.
+    unsafe fn open_with(entries: &[(u8, &CStr)]) -> z_owned_session_t {
+        let mut cfg: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut cfg), Z_OK);
+        for (key, value) in entries {
+            assert_eq!(
+                zp_config_insert(z_config_loan_mut(&mut cfg), *key, value.as_ptr()),
+                Z_OK
+            );
+        }
+        let mut session: z_owned_session_t = std::mem::zeroed();
+        assert_eq!(
+            z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
+            Z_OK
+        );
+        session
+    }
+
+    unsafe extern "C" fn count_peer(_id: *const z_id_t, context: *mut c_void) {
+        (*(context as *const AtomicUsize)).fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// How many peers `session` lists (`z_info_peers_zid`).
+    fn peers(session: &z_owned_session_t) -> usize {
+        let peers = AtomicUsize::new(0);
+        // SAFETY: a live session, and a closure whose context outlives the call that runs it.
+        unsafe {
+            let mut closure = std::mem::zeroed();
+            assert_eq!(
+                z_closure_zid(
+                    &mut closure,
+                    Some(count_peer),
+                    None,
+                    &peers as *const AtomicUsize as *mut c_void,
+                ),
+                Z_OK
+            );
+            let _ = z_info_peers_zid(z_session_loan(session), z_closure_zid_move(&mut closure));
+        }
+        peers.load(Ordering::SeqCst)
+    }
+
+    /// Whether `until` holds before [`WITHIN`] has passed.
+    fn within(until: impl Fn() -> bool) -> bool {
+        let started = Instant::now();
+        while started.elapsed() < WITHIN {
+            if until() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        until()
+    }
+
+    /// The three batch calls on `session`, in order, and what each answered.
+    unsafe fn batch(session: &z_owned_session_t) -> [i8; 3] {
+        let session = z_session_loan(session);
+        [
+            zp_batch_start(session),
+            zp_batch_flush(session),
+            zp_batch_stop(session),
+        ]
+    }
+
+    /// A peer whose only peer closed its link keeps its transport, as zenoh-pico's peer keeps its
+    /// unicast transport with no peer in it and its batch calls answer `Z_OK` there
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `z_result_t _z_send_n_batch(_z_session_t *zn, z_congestion_control_t cong_ctrl) {`, which passes over an empty list of peers;
+    /// `vendor/zenoh-pico/src/transport/transport.c` @
+    /// `z_result_t _z_transport_start_batching(_z_transport_t *zt) {`): the three batch calls
+    /// and a put answer `Z_OK`. The CONTROL is the same calls while the link is up. Turned red by
+    /// a batch call that reads the transport off the links up alone, which answers
+    /// `_Z_ERR_TRANSPORT_NOT_AVAILABLE` once the only link is gone.
+    #[test]
+    fn a_peer_whose_only_peer_closed_still_batches_and_puts() {
+        let _program = crate::programs::admit();
+        unsafe {
+            let endpoint = CString::new(format!("tcp/127.0.0.1:{}", free_port())).unwrap();
+            let mut listener = open_with(&[
+                (Z_CONFIG_LISTEN_KEY, &endpoint),
+                (Z_CONFIG_MODE_KEY, c"peer"),
+            ]);
+            let mut dialer = open_with(&[
+                (Z_CONFIG_CONNECT_KEY, &endpoint),
+                (Z_CONFIG_MODE_KEY, c"peer"),
+            ]);
+            assert!(
+                within(|| peers(&dialer) == 1),
+                "CONTROL: the dialer lists the listener"
+            );
+            assert_eq!(
+                batch(&dialer),
+                [Z_OK; 3],
+                "CONTROL: the batch calls with the link up"
+            );
+
+            assert_eq!(
+                z_close(z_session_loan_mut(&mut listener), std::ptr::null()),
+                Z_OK
+            );
+            z_session_drop(z_session_move(&mut listener));
+            assert!(
+                within(|| peers(&dialer) == 0),
+                "the dialer's only peer goes"
+            );
+
+            assert_eq!(
+                batch(&dialer),
+                [Z_OK; 3],
+                "the batch calls of a peer with no peer left"
+            );
+            let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_view_keyexpr_from_str(&mut ke, c"demo/check".as_ptr()),
+                Z_OK
+            );
+            let mut bytes = super::payload(c"alone");
+            assert_eq!(
+                z_put(
+                    z_session_loan(&dialer),
+                    z_view_keyexpr_loan(&ke),
+                    z_bytes_move(&mut bytes),
+                    std::ptr::null()
+                ),
+                Z_OK,
+                "a put of a peer with no peer left"
+            );
+            z_session_drop(z_session_move(&mut dialer));
+        }
+    }
+}

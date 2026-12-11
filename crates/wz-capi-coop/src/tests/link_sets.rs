@@ -700,7 +700,7 @@ fn a_get_on_a_set_asks_the_dial_roles_face_only_when_its_slot_is_named() {
             wz_capi_port::GetAsk {
                 keyexpr: "demo/sets/q",
                 wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(&super::get::remote_get().with_links(links)),
+                of: wz_capi_port::GetOf::Query(&super::get::remote_get().with_links(links).ask()),
             },
             None,
             ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
@@ -960,7 +960,7 @@ mod world {
                     wz_capi_port::GetAsk {
                         keyexpr: "demo/q/*",
                         wire: &WireKey::literal(),
-                        of: wz_capi_port::GetOf::Query(&remote_get().with_links(links)),
+                        of: wz_capi_port::GetOf::Query(&remote_get().with_links(links).ask()),
                     },
                     None,
                     ReplyCallback::shared(move |view: &ReplyRef<'_>| {
@@ -1116,7 +1116,7 @@ fn a_stated_get_is_refused_by_name_and_asks_no_link() {
                 wz_capi_port::GetAsk {
                     keyexpr: "demo/links/q",
                     wire: &WireKey::literal(),
-                    of: wz_capi_port::GetOf::Query(&stated)
+                    of: wz_capi_port::GetOf::Query(&stated.ask())
                 },
                 None,
                 {

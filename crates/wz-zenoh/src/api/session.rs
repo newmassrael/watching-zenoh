@@ -1368,7 +1368,7 @@ impl Engine {
     #[cfg(test)]
     fn port_get(
         &self,
-        ask: wz_capi_port::GetAsk<'_, '_>,
+        ask: wz_capi_port::GetAsk<'_>,
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, wz_capi_port::Refusal> {
         match self {
@@ -2402,7 +2402,7 @@ impl Engine {
     #[cfg(test)]
     fn port_get(
         &self,
-        ask: wz_capi_port::GetAsk<'_, '_>,
+        ask: wz_capi_port::GetAsk<'_>,
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, wz_capi_port::Refusal> {
         self.coop().port_get(ask, callback)
@@ -10160,7 +10160,7 @@ mod tests {
                 wz_capi_port::GetAsk {
                     keyexpr: key,
                     wire: &WireKey::literal(),
-                    of: wz_capi_port::GetOf::Query(&options),
+                    of: wz_capi_port::GetOf::Query(&options.ask()),
                 },
                 callback,
             );

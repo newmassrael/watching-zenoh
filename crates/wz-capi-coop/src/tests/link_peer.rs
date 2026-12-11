@@ -95,7 +95,7 @@ fn asking(
             wz_capi_port::GetAsk {
                 keyexpr: "demo/t/*",
                 wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(opts),
+                of: wz_capi_port::GetOf::Query(&opts.ask()),
             },
             None,
             ReplyCallback::shared(move |view: &ReplyRef<'_>| {

@@ -337,52 +337,37 @@ impl PlaneCalls for Counted {
     type Keeps = NoKeeps;
 }
 
-/// A walk of the Finals a dispatch left unsent sends each once with nothing held and takes the
-/// plane's holds once for each and once more; the one its link still had no room for is noted
-/// and left for the next walk, which sends it alone, and a walk with nothing noted takes no hold.
-/// The CONTROL is that last walk. Turned red by a walk that takes a Final and tells of the one
-/// before it under two holds, or ends under a hold of its own (more takes), by a send made under
-/// a hold, or by a Final left with no note of it (the second walk sends nothing).
+/// The Finals a dispatch left unsent are let go of under one take of the plane's holds each and
+/// one more, and noted for the walk that sends them: the note is taken once, and each Final is
+/// owed at its place until it left. The CONTROL is an end with no Final due, which notes nothing.
+/// Turned red by a dispatch's end that takes the holds twice for a Final, by a Final left with no
+/// note of it, or by a note that outlives the walk that took it.
 #[test]
-fn a_walk_of_the_unsent_finals_takes_the_holds_once_for_each_and_once_more() {
+fn a_dispatchs_finals_are_left_unsent_under_one_take_each_and_noted_once() {
     let plane = plane::<Counted>(holds(4));
+    assert!(!plane.end_arrivals_unsent(5), "CONTROL: none due");
+    assert!(!plane.unsent_noted(), "CONTROL: nothing noted");
     let mut arrivals = plane.arrivals(5, 0);
     for rid in 1..=3 {
         assert!(arrivals.arrive(rid));
         arrivals.owe_final(rid, QosLevel::DEFAULT);
     }
+    let (before, _) = takes();
     assert!(
         plane.end_arrivals_unsent(5),
         "the three Finals are kept unsent"
     );
-
-    let mut walked = std::vec::Vec::new();
-    let (before, _) = takes();
-    plane.send_unsent(|unsent| {
-        assert!(!takes().1, "a Final is sent with no hold held");
-        walked.push(unsent.rid());
-        unsent.rid() != 2
-    });
-    walked.sort_unstable();
-    assert_eq!(walked, [1, 2, 3], "each Final is sent once");
     assert_eq!(takes().0 - before, 4, "three Finals, four takes");
-    assert_eq!(
-        plane.with_holds(|holds| holds.len()),
-        1,
-        "the Final its link had no room for stays in its row"
-    );
-
-    let mut again = std::vec::Vec::new();
-    let (before, _) = takes();
-    plane.send_unsent(|unsent| {
-        again.push(unsent.rid());
-        true
-    });
-    assert_eq!(again, [2], "the next walk sends the one left");
-    assert_eq!(takes().0 - before, 2, "one Final, two takes");
+    assert!(!takes().1, "no hold is held after it");
+    assert!(plane.unsent_noted());
+    assert!(plane.take_unsent_note(), "the walk takes the note");
+    assert!(!plane.take_unsent_note(), "once");
+    let mut walked = std::vec::Vec::new();
+    while let Some(unsent) = plane.with_holds(|holds| holds.owed_at(0)) {
+        walked.push(unsent.rid());
+        assert!(plane.with_holds(|holds| holds.final_left(&unsent)));
+    }
+    walked.sort_unstable();
+    assert_eq!(walked, [1, 2, 3], "each Final is owed until it left");
     assert_eq!(plane.with_holds(|holds| holds.len()), 0, "its row goes");
-
-    let (before, _) = takes();
-    plane.send_unsent(|_| panic!("CONTROL: nothing is left to send"));
-    assert_eq!(takes().0, before, "CONTROL: nothing noted, no hold taken");
 }

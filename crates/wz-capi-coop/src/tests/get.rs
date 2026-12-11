@@ -191,7 +191,7 @@ fn ask_running<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
         wz_capi_port::GetAsk {
             keyexpr,
             wire: &WireKey::literal(),
-            of: wz_capi_port::GetOf::Query(opts),
+            of: wz_capi_port::GetOf::Query(&opts.ask()),
         },
         token,
         callback,
@@ -284,7 +284,7 @@ fn a_get_is_answered_and_ends_with_its_final() {
             wz_capi_port::GetAsk {
                 keyexpr: "demo/g/a",
                 wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(&remote_get()),
+                of: wz_capi_port::GetOf::Query(&remote_get().ask()),
             },
             None, // SAFETY: the context is leaked, and the session it names outlives the leg's calls.
             unsafe { ReplyCallback::raw(read_inside, context, Some(inside_ended)) },
@@ -722,6 +722,44 @@ fn a_get_told_silently_ends_at_its_deadline_with_no_reply() {
     });
 }
 
+/// A read's wait ends at a get's deadline to the microsecond: asked off a millisecond of the
+/// session's clock, the wait the read asks is the deadline less the clock, not rounded up to the
+/// next millisecond on its way to the links. The CONTROL is the leg held. Turned red by a bound
+/// carried in milliseconds between the session's dues and the faces' wait (`wait_until`).
+#[test]
+fn a_reads_wait_ends_at_a_gets_deadline_to_the_microsecond() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(
+            &sim,
+            CoopConfig {
+                idle_wait_ms: 2_000,
+                ..sim.config()
+            },
+            Command::Silence,
+        );
+        let off_a_millisecond = 1_000 - sim.clock().now_us() % 1_000 + 300;
+        sim.advance_us(off_a_millisecond);
+        let asked_us = sim.clock().now_us();
+        assert_eq!(asked_us % 1_000, 300, "CONTROL: asked off a millisecond");
+        let mut get = remote_get();
+        get.timeout_ms = 50;
+        let (issued, leg) = ask(&engine, "demo/g/exact", &get, None);
+        assert_eq!(issued, Ok(1), "CONTROL: the leg held");
+        let deadline_us = (asked_us.div_ceil(1_000) + 50) * 1_000;
+        sim.take_waits();
+        let now_us = sim.clock().now_us();
+        let _ = SessionDrive::read(&*engine, false);
+        let waits = sim.take_waits();
+        assert_eq!(
+            waits.first().copied(),
+            Some(deadline_us - now_us),
+            "the read waits to the deadline: {waits:?}"
+        );
+        assert!(!ended(&leg), "open before its deadline");
+    });
+}
+
 /// A get asked between two reads of a session whose reads wait long ends at its deadline, and a
 /// later get asked before it bounds the wait after it: the legs held lower the ledger a read's
 /// wait reads, and the service that sweeps the first settles it to the deadline left. The read
@@ -763,7 +801,7 @@ fn a_get_between_long_reads_ends_at_its_deadline() {
         let _ = SessionDrive::read(&*engine, false);
         let waits = sim.take_waits();
         assert!(
-            waits.first().is_some_and(|&first| first <= 201),
+            waits.first().is_some_and(|&first| first <= 201_000),
             "the read asked a wait past the earlier leg's deadline: {waits:?}"
         );
         sim.advance_ms(199);
@@ -1101,7 +1139,7 @@ fn ask_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
         wz_capi_port::GetAsk {
             keyexpr,
             wire: &WireKey::literal(),
-            of: wz_capi_port::GetOf::Query(&remote_get()),
+            of: wz_capi_port::GetOf::Query(&remote_get().ask()),
         },
         None,
         callback,
@@ -1434,7 +1472,7 @@ fn a_cancellable_get_allocates_nothing_and_its_fan_ends_it() {
                 wz_capi_port::GetAsk {
                     keyexpr: "demo/g/a",
                     wire: &WireKey::literal(),
-                    of: wz_capi_port::GetOf::Query(&opts),
+                    of: wz_capi_port::GetOf::Query(&opts.ask()),
                 },
                 // SAFETY: the token outlives the get, whose link its cancel waits for below.
                 Some(unsafe { TokenRef::placed(&token) }),
@@ -1486,7 +1524,7 @@ fn a_get_that_accepts_any_key_allocates_nothing() {
                 wz_capi_port::GetAsk {
                     keyexpr: "demo/g/a",
                     wire: &WireKey::literal(),
-                    of: wz_capi_port::GetOf::Query(&opts),
+                    of: wz_capi_port::GetOf::Query(&opts.ask()),
                 },
                 None, // SAFETY: the counter is a static, which outlives every get.
                 unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_end)) },
@@ -2016,7 +2054,7 @@ pub(super) fn ask_told<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>
         wz_capi_port::GetAsk {
             keyexpr,
             wire: &WireKey::literal(),
-            of: wz_capi_port::GetOf::Query(opts),
+            of: wz_capi_port::GetOf::Query(&opts.ask()),
         },
         token,
         callback,

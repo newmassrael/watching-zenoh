@@ -77,11 +77,6 @@ key-anchors = ["owned-key-rests"]
 # length in the key it hands with it (`WireKey::aliased_tail`), so a build without it holds no
 # text in a key and a key has no drop.
 owned-key-rests = []
-# The engine's answer of the listener rows a session holds for an extension
-# (`crate::SessionApi::ext_listeners`): the rows are the session core's (`wz-session-core`'s
-# `ext-listeners`). An engine whose ABI hosts the advanced plane names it; a build without it has no
-# table and no entry for one.
-ext-listeners = ["wz-session-core/ext-listeners"]
 # A side subscription of a subscriber whose callbacks share one machine (`SubscriberSink::Column`,
 # `LivelinessSink::Column`, `ColumnRoute`): what it is handed is walked through that subscriber's
 # column, by the route its engine's form has, and no callback is called. An engine whose ABI hosts

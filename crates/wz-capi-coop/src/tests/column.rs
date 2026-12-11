@@ -273,7 +273,7 @@ fn a_gets_end_after_its_row_went_reaches_a_standing_place() {
         wz_capi_port::GetAsk {
             keyexpr: "demo/t/a",
             wire: &WireKey::literal(),
-            of: wz_capi_port::GetOf::Query(&opts),
+            of: wz_capi_port::GetOf::Query(&opts.ask()),
         },
         None,
         callback,

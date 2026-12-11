@@ -654,7 +654,7 @@ mod asked {
             wz_capi_port::GetAsk {
                 keyexpr,
                 wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(&opts),
+                of: wz_capi_port::GetOf::Query(&opts.ask()),
             },
             None,
             callback,

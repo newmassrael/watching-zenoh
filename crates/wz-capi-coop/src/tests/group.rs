@@ -1991,7 +1991,7 @@ mod asked {
             wz_capi_port::GetAsk {
                 keyexpr,
                 wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(opts),
+                of: wz_capi_port::GetOf::Query(&opts.ask()),
             },
             token,
             callback,
@@ -2344,7 +2344,7 @@ mod asked {
     /// beacons, read while the place is held, owe the read no send, so no step waits for the
     /// place before the query. Turned red by
     /// a Final sent past the held place, or one dropped or left in its row once the place is free
-    /// (`RecordActions::keeps_finals` of a group, `Session::send_unsent_final`), or by a step
+    /// (`RecordActions::keeps_finals` of a group, `Session::write_owed`), or by a step
     /// that waits for the place once a member's JOIN re-armed its due (`GroupPump::owes_sends`).
     #[cfg(all(
         feature = "threads",
@@ -2379,15 +2379,15 @@ mod asked {
                 eventually("two beacons of the first", || {
                     network.beacons_of(1) >= beacons + 2
                 });
-                let sends = second.takes.unsent_final_sends.load(Relaxed);
+                let sends = second.takes.owed_place_waits.load(Relaxed);
                 let (issued, seen) = ask(&first, "demo/group/unserved");
                 assert_eq!(issued, Ok(1), "one leg: the group");
                 // The second reads the query and keeps the Final it owes in the query's row; the
-                // walk after the record takes it out to send it and waits for the place this thread
-                // holds: the take is the witness that the Final was made.
+                // walk after the record finds it owed and waits for the place this thread holds: the
+                // wait is the witness that the Final was made.
                 eventually(
                     "the second's walk to wait to send the Final it owes",
-                    || second.takes.unsent_final_sends.load(Relaxed) > sends,
+                    || second.takes.owed_place_waits.load(Relaxed) > sends,
                 );
                 assert!(
                     !seen.lock().unwrap().ended,
@@ -3196,7 +3196,7 @@ mod mapped {
             wz_capi_port::GetAsk {
                 keyexpr: "demo/mapped/q",
                 wire: &WireKey::aliased(id, None),
-                of: wz_capi_port::GetOf::Query(&opts),
+                of: wz_capi_port::GetOf::Query(&opts.ask()),
             },
             None,
             ReplyCallback::shared(|_view: &ReplyRef<'_>| {}),
@@ -3814,7 +3814,7 @@ mod cut {
                 wz_capi_port::GetAsk {
                     keyexpr,
                     wire: &WireKey::literal(),
-                    of: wz_capi_port::GetOf::Query(&opts),
+                    of: wz_capi_port::GetOf::Query(&opts.ask()),
                 },
                 None,
                 ReplyCallback::shared(|_view: &ReplyRef<'_>| {}),
@@ -6983,7 +6983,7 @@ mod member_interest {
         /// walk after the socket takes datagrams again, once. CONTROL: the Final is kept while the
         /// socket refuses. Turned red by a group's Final the records answer at once
         /// (`RecordActions::keeps_finals` of a group), by one no walk sends again
-        /// (`Session::send_unsent_final`), or by one sent twice.
+        /// (`Session::write_owed`), or by one sent twice.
         #[cfg(feature = "queryable")]
         #[test]
         fn a_final_the_socket_refuses_stays_in_its_row_and_leaves_on_a_later_walk() {
@@ -7341,7 +7341,7 @@ mod shared_memory {
             .get_shm_on_wire(
                 "demo/shm/a",
                 &WireKey::literal(),
-                &opts,
+                &opts.ask(),
                 issued.send_handle(),
                 None,
                 wz_capi_port::ReplyCallback::shared(

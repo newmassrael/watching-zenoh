@@ -157,7 +157,7 @@ wz_ident_gate_range() {
         echo "${hook}: \`git log ${range}\` failed; cannot determine which" >&2
         echo "  identities this push would publish. A gate that cannot read" >&2
         echo "  its input must not report green." >&2
-        return 1
+        return 2
     fi
     while IFS=' ' read -r sha email; do
         [ -n "$sha" ] || continue
@@ -256,7 +256,7 @@ wz_ident_gate_selftest() {
 
     # A range git cannot read must FAIL, never pass green.
     ( cd "$tmp" && wz_ident_gate_range 'selftest' 'no-such-ref-at-all' ) >/dev/null 2>&1
-    _t "an unreadable range fails rather than passing" 1 $?
+    _t "an unreadable range fails rather than passing, as not judged" 2 $?
 
     # The pending-identity arm, both roles.
     ( cd "$tmp" && wz_ident_gate_pending 'selftest' ) >/dev/null 2>&1

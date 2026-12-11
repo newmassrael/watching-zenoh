@@ -377,9 +377,6 @@ advanced = [
     # The session's node clock, which the publisher stamps with, lies in the engine's place on
     # the cooperative engine.
     "wz-capi-coop?/node-clock",
-    # The subscribers' miss listeners are rows of the session's extension listener rows, which
-    # the engine's `advanced` holds.
-    "wz-capi-port/ext-listeners",
 ]
 # `clock-source`: the clock a program registers (`zext_clock_source_register`), which
 # `z_timestamp_new` reads in place of the system clock, and the report of its standing
@@ -1007,19 +1004,6 @@ advanced-node-clock = [
 advanced-time-grammar = [
     "wz-session-core/carries-advanced-time-grammar",
 ]
-# `advanced-miss-self-retract`: a sample-miss listener may be undeclared from inside a callback,
-# its own included, which zenoh-pico's may not: zenoh-pico calls its miss handlers with its
-# subscriber's lock held and its undeclare takes that lock
-# (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
-# `_ze_closure_miss_intmap_remove(&state->_miss_handlers, listener->_id);`). On in a build that names
-# nothing, which has had it with `advanced`, and off in the zenoh-pico preset, whose listener rows
-# are then called with their lock held and count no call (`wz-session-core`'s
-# `ext-listeners-reentrant`). A session's rows are called with their lock released only under its
-# policy of that name, off by default as zenoh-pico's miss handlers.
-advanced-miss-self-retract = [
-    "wz-session-core/ext-listeners-reentrant",
-    "wz-session-core/carries-advanced-miss-self-retract",
-]
 # `advanced-number-after-time`: an advanced publisher takes a sample's sequence number after its
 # time, so a sample refused its time takes no number and no subscriber reads a miss for it, which
 # zenoh-pico's publisher does not (it takes the number first,
@@ -1510,7 +1494,6 @@ pinning-lock = [
     "advanced-source-retention",
     "advanced-node-clock",
     "advanced-time-grammar",
-    "advanced-miss-self-retract",
     "advanced-number-after-time",
     "advanced-periodic-at-declare",
     "scout-group-socket",

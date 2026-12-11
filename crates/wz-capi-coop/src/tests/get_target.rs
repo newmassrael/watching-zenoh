@@ -54,7 +54,7 @@ fn ask(sim: &Sim, session: &wz_capi_port::PortEngine, opts: &QueryOptions) -> (u
             wz_capi_port::GetAsk {
                 keyexpr: "demo/t/*",
                 wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(opts),
+                of: wz_capi_port::GetOf::Query(&opts.ask()),
             },
             None,
             ReplyCallback::shared(move |view: &ReplyRef<'_>| {

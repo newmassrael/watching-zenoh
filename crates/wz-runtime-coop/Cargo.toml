@@ -56,6 +56,9 @@
 
 [package]
 name = "wz-runtime-coop"
+# What the build script states of the items an engine implements or writes (`build.rs`), handed
+# to a direct dependent as `DEP_WZ_RUNTIME_COOP_<KEY>`.
+links = "wz_runtime_coop"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

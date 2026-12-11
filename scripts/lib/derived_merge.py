@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R<landing> (no register item) -- the merge of the files this tree derives: every Cargo.lock, and the files
-scripts/lib/wz_config.py generates from deploy/wz-config.toml.
+"""R<landing> (no register item) -- the merge of the files this tree derives: every Cargo.lock, the files
+scripts/lib/wz_config.py generates from deploy/wz-config.toml, and the files the landing derives.
 
 ## Why a derived file has a merge of its own
 
@@ -73,6 +73,20 @@ format). A generator whose layout drifts from rustfmt's on one line would otherw
 commit can carry, and a regeneration that does carry it would differ from the merge. A Rust file in
 no package of a workspace is not graded there, so it is not formatted here either.
 
+## A file the landing derives
+
+The landing queue's integrator runs the derive actions of bx.toml's `[land] derive` on every
+candidate. A file one of them writes whole, on every landing and from other files alone
+(`landing_derived`; the size register's view is one), is what the landing writes there whatever a
+merge left in it, and no check reads a branch's copy. So its merge is our copy, with or without a
+merged tree to derive from: two branches that each carry a copy of their own never conflict in it.
+
+`landing_derived` reads which files those are from bx.toml alone, and is the one place that says
+it: gate 0m (merge_keeps_parents_gate.py) judges no such file either. A derive that folds what a
+branch brought into a file that keeps what it held (the store, a test record, an ABI register)
+reads the file it writes, or has a `when`, and what a merge drops there no landing brings back: its
+outputs are not among them.
+
 ## Where the merged tree comes from
 
 git runs a merge driver on the three copies of one path while the merge is still in memory, so the
@@ -92,8 +106,8 @@ does not land as it is, so nothing is derived from inputs no one has merged yet.
 ## The driver
 
 `--merge O A B P` is a git merge driver (`%O %A %B %P`): the ancestor's, our and their copy, and
-the path, which says what the file is (a `Cargo.lock`, or a file wz_config.py generates). The
-merge is written into A and the exit is 0. A refused merge leaves git's text merge of the three
+the path, which says what the file is (a `Cargo.lock`, a file the landing derives, or a file
+wz_config.py generates). The merge is written into A and the exit is 0. A refused merge leaves git's text merge of the three
 copies in A, conflict markers and all, prints the reason as the last line on stderr and exits 1,
 so the path stays unmerged as it would with no driver. --merge ends 0 or 1, never 2.
 
@@ -127,7 +141,10 @@ not left to git's text merge unseen.
                                     the merge of one derived path, with the host giving git,
                                     cargo's fetch and resolution and the merged tree's
                                     generator (GitHost)
-    derived_paths(root) -> set[str] every tracked Cargo.lock and every generated file
+    landing_derived(bx_text) -> frozenset[str]
+                                    the files every landing derives whole from other files
+    derived_paths(root) -> set[str] every tracked Cargo.lock, every generated file and every file
+                                    the landing derives
 
     python3 scripts/lib/derived_merge.py --selftest
     python3 scripts/lib/derived_merge.py --check       .gitattributes and [land.merge.derived]
@@ -173,6 +190,7 @@ from typing import Iterator
 # `tomllib` is stdlib from 3.11 and the floor is 3.10: the floor's TOML reader is a sibling, and a
 # merge driver is run as `python3 scripts/lib/derived_merge.py`, so its directory is put first.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from git_tree import FIXTURE_COMMIT_ENV, Fixture, clean_env, git, glob_regex  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -528,6 +546,11 @@ def merge_path(path: str, base: str, ours: str, theirs: str, host) -> Outcome:
     is_lock = pathlib.PurePosixPath(path).name == LOCK
     if host.nested():
         return Outcome(ours)
+    try:
+        if path in host.landing_derived():
+            return Outcome(ours, note=f"{path}: our copy, since the landing derives the file again")
+    except Refused as err:
+        return Outcome(None, refused=str(err))
     start = None
     if is_lock:
         try:
@@ -568,6 +591,7 @@ class GitHost:
     """What merge_path asks of the machine, through git, cargo and the merged tree's generator:
 
         nested() -> bool                    this run is inside the merge the driver asked for
+        landing_derived() -> frozenset[str] the files the checkout's landing derives
         theirs() -> str | None              the one commit `git merge` merges
         merged_tree(commit) -> (tree, unmerged paths)
         merge_bases(commit) -> [commit]     the merge bases of HEAD and the commit
@@ -610,6 +634,14 @@ class GitHost:
 
     def nested(self) -> bool:
         return self.env.get(NESTED) == "1"
+
+    def landing_derived(self) -> frozenset[str]:
+        try:
+            return landing_derived((self.top / BX_TOML).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return frozenset()
+        except ValueError as err:
+            raise Refused(f"{BX_TOML} does not say what the landing derives: {err}") from None
 
     def theirs(self) -> str | None:
         heads = sorted(k[len("GITHEAD_"):] for k in self.env if k.startswith("GITHEAD_"))
@@ -862,14 +894,51 @@ def _tracked(root: pathlib.Path) -> list[str]:
     return [p for p in listed.stdout.split("\0") if p]
 
 
+def bx_section(bx_text: str, name: str) -> str:
+    """The lines of bx.toml's table `[name]` up to the next header, or an empty text: the floor's
+    reader refuses shapes other tables of the file hold."""
+    m = re.search(rf"(?ms)^\[{re.escape(name)}\]$.*?(?=^\[|\Z)", bx_text)
+    return "" if m is None else m.group(0)
+
+
+def _strings(table: dict, key: str, name: str) -> list[str]:
+    value = table.get(key, [])
+    if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
+        raise ValueError(f"[{name}] {key} is no list of strings")
+    return value
+
+
+def landing_derived(bx_text: str) -> frozenset[str]:
+    """The files every landing writes whole from other files, of a bx.toml text: each output that
+    is one path of an action `[land] derive` names, where the action runs on every landing (it has
+    no `when`) and declares its inputs, none of which covers the path. ValueError where the tables
+    do not read so."""
+    out: set[str] = set()
+    for action in _strings(read_decl_toml(bx_section(bx_text, "land")).get("land", {}), "derive", "land"):
+        name = f"actions.{action}"
+        table = read_decl_toml(bx_section(bx_text, name)).get("actions", {}).get(action, {})
+        inputs = _strings(table, "inputs", name)
+        if not inputs or _strings(table, "when", name):
+            continue
+        for path in _strings(table, "outputs", name):
+            # A pattern covers what it matches and what is under it, as bx reads one.
+            parts = path.split("/")
+            above = ["/".join(parts[:n]) for n in range(1, len(parts) + 1)]
+            read = any(glob_regex(i).fullmatch(p) for i in inputs for p in above)
+            if not read and "*" not in path and "?" not in path:
+                out.add(path)
+    return frozenset(out)
+
+
 def derived_paths(root: pathlib.Path = ROOT) -> set[str]:
-    """Every tracked Cargo.lock and every file the declaration generates, from the root."""
+    """Every tracked Cargo.lock, every file the declaration generates and every file the landing
+    derives, from the root."""
     locks = {p for p in _tracked(root) if pathlib.PurePosixPath(p).name == LOCK}
     sys.path.insert(0, str(root / "scripts" / "lib"))
     import wz_config  # noqa: E402  (a sibling: the generator whose files these are)
     generated = {path.relative_to(wz_config.ROOT).as_posix()
                  for path, _text in wz_config.generated_files(wz_config.load_decl()).values()}
-    return locks | generated
+    return locks | generated | landing_derived((root / BX_TOML).read_text(encoding="utf-8"))
 
 
 def attributed_paths(root: pathlib.Path, paths: set[str]) -> set[str]:
@@ -889,8 +958,8 @@ def declaration_findings(derived: set[str], attributed: set[str], bx: dict) -> l
     for p in sorted(derived - attributed):
         out.append(f"{p}: a derived file .gitattributes does not give merge={DRIVER}")
     for p in sorted(attributed - derived):
-        out.append(f"{p}: .gitattributes gives it merge={DRIVER}, but it is no Cargo.lock and no file "
-                   f"{WZ_CONFIG} generates")
+        out.append(f"{p}: .gitattributes gives it merge={DRIVER}, but it is no Cargo.lock, no file "
+                   f"{WZ_CONFIG} generates and no file the landing derives")
     decl = bx.get("land", {}).get("merge", {}).get(BX_MERGE)
     if not isinstance(decl, dict):
         out.append(f"{BX_TOML}: no [land.merge.{BX_MERGE}], so the landing queue merges the derived files as text")
@@ -906,20 +975,21 @@ def declaration_findings(derived: set[str], attributed: set[str], bx: dict) -> l
     for p in sorted(derived - set(paths)):
         out.append(f"{p}: a derived file [land.merge.{BX_MERGE}] of {BX_TOML} does not name")
     for p in sorted(set(paths) - derived):
-        out.append(f"{p}: [land.merge.{BX_MERGE}] of {BX_TOML} names it, but it is no Cargo.lock and no "
-                   f"file {WZ_CONFIG} generates")
+        out.append(f"{p}: [land.merge.{BX_MERGE}] of {BX_TOML} names it, but it is no Cargo.lock, no "
+                   f"file {WZ_CONFIG} generates and no file the landing derives")
     return out
 
 
 def merge_table(bx_text: str) -> dict:
-    """bx.toml read as far as `[land.merge.<BX_MERGE>]`, the table's own lines up to the next
-    header: the floor's reader refuses shapes other tables of the file hold."""
-    m = re.search(rf"(?ms)^\[land\.merge\.{re.escape(BX_MERGE)}\]$.*?(?=^\[|\Z)", bx_text)
-    return {} if m is None else read_decl_toml(m.group(0))
+    """bx.toml read as far as `[land.merge.<BX_MERGE>]`."""
+    return read_decl_toml(bx_section(bx_text, f"land.merge.{BX_MERGE}"))
 
 
 def check(root: pathlib.Path = ROOT) -> list[str]:
-    derived = derived_paths(root)
+    try:
+        derived = derived_paths(root)
+    except ValueError as err:
+        return [f"what this tree derives does not read: {err}"]
     try:
         bx = merge_table((root / BX_TOML).read_text(encoding="utf-8"))
     except ValueError as err:
@@ -984,7 +1054,9 @@ class _Host:
     def __init__(self, *, nested: bool = False, theirs: str | None = "c0ffee", unmerged: tuple = (),
                  bases: tuple = ("ba5e",), fetched: pathlib.Path | Exception | None = pathlib.Path("pinned.toml"),
                  resolved: str | Exception = "", generated: str | Exception = "",
-                 formatted: str | Exception | None = None) -> None:
+                 formatted: str | Exception | None = None,
+                 landing: frozenset[str] | Exception = frozenset()) -> None:
+        self._landing = landing
         self._nested, self._theirs, self._unmerged = nested, theirs, list(unmerged)
         self._bases, self._fetched = list(bases), fetched
         self._resolved, self._generated, self._formatted = resolved, generated, formatted
@@ -992,6 +1064,11 @@ class _Host:
 
     def nested(self) -> bool:
         return self._nested
+
+    def landing_derived(self) -> frozenset[str]:
+        if isinstance(self._landing, Exception):
+            raise self._landing
+        return self._landing
 
     def theirs(self) -> str | None:
         return self._theirs
@@ -1443,6 +1520,73 @@ def selftest() -> int:
     no_fmt = Refused(f"rustfmt is not on PATH, so {rs} cannot be given as a commit of it carries it")
     out = merge_path(rs, "b", "o", "t", _Host(generated="g", formatted=no_fmt))
     expect("a generated Rust file rustfmt cannot lay out is refused", out.refused == str(no_fmt), out)
+
+    view = "docs/view.md"
+    host = _Host(landing=frozenset({view}))
+    out = merge_path(view, "b", "o", "t", host)
+    # Red if a file the landing derives is generated by wz_config.py, or left to git's text merge.
+    expect("a file the landing derives is our copy, and no tree is merged for it",
+           out.text == "o" and view in (out.note or "") and host.asked == [], (out, host.asked))
+    out = merge_path("deploy/Kconfig.limits", "b", "o", "t", _Host(landing=frozenset({view}), generated="g"))
+    expect("another path is not our copy for it", out == Outcome("g"), out)
+    out = merge_path(view, "b", "o", "t", _Host(landing=Refused("bx.toml does not say")))
+    expect("a bx.toml that does not say what the landing derives refuses the path",
+           out == Outcome(None, refused="bx.toml does not say"), out)
+
+    # What the landing derives, read off bx.toml.
+    def landed(derive: str = '["view"]', inputs: str = '["deploy/register.toml"]', rest: str = "",
+               outputs: str = f'["{view}"]') -> str:
+        return (f'[actions.view]\nrun = "x"\ninputs = {inputs}\noutputs = {outputs}\n{rest}\n'
+                f'[view]\nshared = [".debug"]\n\n[land]\nref = "main"\nderive = {derive}\nwindow_max = 1\n\n[land.merge.x]\n')
+
+    expect("a file a landing writes whole from others is derived by it", landing_derived(landed()) == {view},
+           landing_derived(landed()))
+    for what, bx_text in {
+            "an action [land] does not name": landed(derive='["other"]'),
+            "an action held by a `when`": landed(rest='when = ["docs/pending/*.toml"]\n'),
+            "an action that reads its output": landed(inputs=f'["deploy/**", "{view}"]'),
+            "an action that reads a directory over its output": landed(inputs='["docs"]'),
+            "an action that reads a pattern over its output": landed(inputs='["**/*.md"]'),
+            "an action that declares no input": landed(inputs="[]"),
+            "a pattern": landed(outputs='["docs/*.md"]'),
+            "no [land]": "[actions.view]\n"}.items():
+        # Red if a file whose lost lines no landing brings back is read as one the landing derives.
+        expect(f"{what} derives no file of a landing", landing_derived(bx_text) == frozenset(),
+               landing_derived(bx_text))
+    try:
+        landing_derived(landed(derive='"view"'))
+        refused_shape = False
+    except ValueError:
+        refused_shape = True
+    expect("a [land] derive that is no list is refused", refused_shape)
+    here = landing_derived((ROOT / BX_TOML).read_text(encoding="utf-8"))
+    # Red if a file another lane's content accumulates in is left to the landing.
+    expect("this repository's landing derives the size view, and no store, record or register",
+           "docs/size/README.md" in here and not any(p.startswith(("docs/.atomic/", "deploy/", "docs/abi/")) for p in here),
+           sorted(here))
+
+    # git's own merge, with the driver registered: two branches whose copies of the view differ.
+    with Fixture() as fx:
+        git(fx.root, "config", f"merge.{DRIVER}.driver",
+            f"{shlex.quote(sys.executable)} {shlex.quote(str(ROOT / 'scripts/lib/derived_merge.py'))} "
+            "--merge %O %A %B %P --marker-size=%L")
+
+        def branches(attributes: str) -> str:
+            start = fx.commit({".gitattributes": attributes, BX_TOML: landed(), view: "view 0\n", "a.txt": "0\n"})
+            theirs = fx.commit({view: "view theirs\n", "a.txt": "theirs\n"})
+            git(fx.root, "reset", "-q", "--hard", start)
+            fx.commit({view: "view ours\n", "a.txt": "ours\n"})
+            subprocess.run(["git", "merge", "-q", "--no-edit", theirs], cwd=fx.root,
+                           env={**clean_env(), **FIXTURE_COMMIT_ENV}, capture_output=True, check=False)
+            left = git(fx.root, "diff", "--name-only", "--diff-filter=U").decode().split()
+            git(fx.root, "merge", "--abort")
+            return " ".join(left)
+
+        left = branches(f"{view} merge={DRIVER}\n")
+        # Red if the view conflicts where the driver owns it, another path's conflict among the rest.
+        expect("git's merge leaves no conflict in the view beside another path's", left == "a.txt", left)
+        left = branches("")
+        expect("CONTROL: without the driver the view conflicts too", left == f"a.txt {view}", left)
 
     # cargo's words, as an offline resolution gives them.
     missing = ("error: no matching package named `zzz` found\nlocation searched: crates.io index\n"

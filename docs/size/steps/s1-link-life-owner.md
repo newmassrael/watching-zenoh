@@ -200,3 +200,29 @@ its own.
 Order: S1-4a, then S1-4b; R1 of `docs/size/readings/inlined-runtime-bytes.md` after both. The
 read turn's own rows (`session_turn`, `pump`) are the sessions lane's step rem-P7, which these
 steps do not write.
+
+### 7.1 State (branch `sz-dleft-1210`)
+
+- **S1-4a on the branch.** `Session::due_bound` lends each link's word the rows' bound;
+  `LinkTimers`, `links_due_us` and `walk_dues`'s `links` arm are gone, and one walk folds each
+  row's entries and its link's word (`SessionTimers::walk`). A row's entries and its link's word
+  are words of one kind in every form (`ReadWord` is the lock kind's word: an atomic with
+  `threads`, a cell without), so the bound needs no second kind; the lend's `NonNull` type makes
+  the compiler hold that. Test: `tests::listen::a_lent_link_word_lowers_the_rows_bound`, red on
+  main (the lend lowered `LinkTimers` and left the rows' bound at its due), and
+  `the_rows_bound_stands_under_each_links_due` for the walk.
+- **S1-4b goes into R1b.** The session's own due cannot join the rows' bound. Its "owed now"
+  value lasts across waits: a clock the program moves with no wake, and a port asked at every
+  step, read as owed at each hold (`Timing::quiet_due_ms`). A bound at nothing would bound every
+  gathered wait at nothing. Those waits today read the faces' bound apart from the session's
+  owed state, which they serve under the lock (`Timing::idle_wait`). What is left of S1-4b is the
+  word's milliseconds and their conversion back (`SessionDue::due_ms`, `due_us`). Its inputs are
+  millisecond counts (the replay's turns, the gets' deadlines and the periodic jobs, each times
+  1000), so it moves with R1b's microsecond bounds and not before them.
+- **S1-4b on the branch, after R1b's first part.** The word holds microseconds from the session's
+  epoch (`Timing::quiet_due_us`, `CoopTime::us_at`), and `SessionDue::due_us` reads it back
+  with no conversion; `due_word::hold_own` takes the holder's unit. A due past the word's bits
+  (some nine years from the epoch) is held as one being read, so each wait ends at once and no
+  due is missed. Test: `tests::listen::the_sessions_own_due_reads_back_to_the_microsecond`.
+  On main it is red: a periodic job's due, off a millisecond of the epoch, read back 700 us early
+  (49300 against 50000).

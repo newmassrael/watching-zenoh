@@ -23,6 +23,31 @@ wz_runtime_coop::with_heap_link_seams! {
     /// rest at the next wait, which finds them ready at once.
     const EVENTS: usize = 32;
 
+    /// How many looks of `awake` are made back to back: what a wait that is worth a spin finds
+    /// comes inside these, and past them another thread of the process may want the processor.
+    const EAGER_LOOKS: u32 = 8;
+
+    /// Make `look` until it answers or `budget_ns` has passed, sleeping between no two of them
+    /// (`ReadySet::wait_awake`).
+    fn awake(budget_ns: u64, mut look: impl FnMut() -> Option<usize>) -> Option<usize> {
+        let began = wz_host_sync::monotonic_ns();
+        let mut looks = 0u32;
+        loop {
+            if let Some(found) = look() {
+                return Some(found);
+            }
+            if wz_host_sync::monotonic_ns().saturating_sub(began) >= budget_ns {
+                return None;
+            }
+            looks = looks.saturating_add(1);
+            if looks > EAGER_LOOKS {
+                wz_host_sync::yield_now();
+            } else {
+                core::hint::spin_loop();
+            }
+        }
+    }
+
     /// The descriptor a set registers for `on`: a socket of this host's; `None` for a handle of
     /// another stack's, which no set of this one can hold.
     fn descriptor(on: WaitOn) -> Option<c_int> {
@@ -71,6 +96,36 @@ wz_runtime_coop::with_heap_link_seams! {
             // not open is refused, not touched.
             unsafe { libc::epoll_ctl(self.epoll, op, fd, &mut event) == 0 }
         }
+
+        /// One `epoll_wait` of up to `timeout_ms`: the keys of the links found ready, as
+        /// `ReadySet::wait` answers them, or `None` where the bound passed with neither a link
+        /// nor the wake.
+        fn take(&self, keys: &mut [usize], timeout_ms: u32) -> Option<usize> {
+            let mut events = [libc::epoll_event { events: 0, u64: 0 }; EVENTS];
+            // Room for every key asked and the wake beside them.
+            let asked = keys.len().saturating_add(1).min(EVENTS);
+            let timeout = c_int::try_from(timeout_ms).unwrap_or(c_int::MAX);
+            // SAFETY: this set's instance and a live array of at least `asked` events, which the
+            // call writes; the timeout bounds the wait. A failed or interrupted wait answers
+            // nothing.
+            let got = unsafe {
+                libc::epoll_wait(self.epoll, events.as_mut_ptr(), asked as c_int, timeout)
+            };
+            let got = usize::try_from(got).ok().filter(|got| *got > 0)?;
+            let mut found = 0;
+            for event in events.iter().take(got) {
+                let key = event.u64 as usize;
+                if key == WAKE_KEY {
+                    drain(self.wake.read);
+                    continue;
+                }
+                if let Some(slot) = keys.get_mut(found) {
+                    *slot = key;
+                    found += 1;
+                }
+            }
+            Some(found)
+        }
     }
 
     /// What a link is waited on for: its input, and its room where it owes its stack a write. An
@@ -107,30 +162,11 @@ wz_runtime_coop::with_heap_link_seams! {
         }
 
         fn wait(&self, keys: &mut [usize], timeout_ms: u32) -> usize {
-            let mut events = [libc::epoll_event { events: 0, u64: 0 }; EVENTS];
-            // Room for every key asked and the wake beside them.
-            let asked = keys.len().saturating_add(1).min(EVENTS);
-            let timeout = c_int::try_from(timeout_ms).unwrap_or(c_int::MAX);
-            // SAFETY: this set's instance and a live array of at least `asked` events, which the
-            // call writes; the timeout bounds the wait. A failed or interrupted wait answers
-            // nothing.
-            let got = unsafe {
-                libc::epoll_wait(self.epoll, events.as_mut_ptr(), asked as c_int, timeout)
-            };
-            let got = usize::try_from(got).unwrap_or(0);
-            let mut found = 0;
-            for event in events.iter().take(got) {
-                let key = event.u64 as usize;
-                if key == WAKE_KEY {
-                    drain(self.wake.read);
-                    continue;
-                }
-                if let Some(slot) = keys.get_mut(found) {
-                    *slot = key;
-                    found += 1;
-                }
-            }
-            found
+            self.take(keys, timeout_ms).unwrap_or(0)
+        }
+
+        fn wait_awake(&self, keys: &mut [usize], budget_ns: u64) -> Option<usize> {
+            awake(budget_ns, || self.take(keys, 0))
         }
 
         fn handle(&self) -> Option<usize> {
@@ -195,6 +231,50 @@ wz_runtime_coop::with_heap_link_seams! {
                 ) == 0
             }
         }
+
+        /// One `kevent` wait of up to `timeout_ms`: the keys of the links found ready, as
+        /// `ReadySet::wait` answers them, or `None` where the bound passed with neither a link
+        /// nor the wake.
+        fn take(&self, keys: &mut [usize], timeout_ms: u32) -> Option<usize> {
+            // SAFETY: a plain C struct, for which all zero bits are a value.
+            let mut events: [libc::kevent; EVENTS] = unsafe { core::mem::zeroed() };
+            let asked = keys.len().saturating_add(1).min(EVENTS);
+            let timeout = libc::timespec {
+                tv_sec: libc::time_t::from(timeout_ms / 1_000),
+                tv_nsec: libc::c_long::from(timeout_ms % 1_000) * 1_000_000,
+            };
+            // SAFETY: this set's queue, no change, and a live array of at least `asked` events the
+            // call writes; the timeout bounds the wait. A failed or interrupted wait answers
+            // nothing.
+            let got = unsafe {
+                libc::kevent(
+                    self.queue,
+                    core::ptr::null(),
+                    0,
+                    events.as_mut_ptr(),
+                    asked as c_int,
+                    &timeout,
+                )
+            };
+            let got = usize::try_from(got).ok().filter(|got| *got > 0)?;
+            let mut found = 0;
+            for event in events.iter().take(got) {
+                let key = event.udata as usize;
+                if key == WAKE_KEY {
+                    drain(self.wake.read);
+                    continue;
+                }
+                // A link registered for its input and its room is answered once.
+                if keys.get(..found).is_some_and(|seen| seen.contains(&key)) {
+                    continue;
+                }
+                if let Some(slot) = keys.get_mut(found) {
+                    *slot = key;
+                    found += 1;
+                }
+            }
+            Some(found)
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -229,44 +309,11 @@ wz_runtime_coop::with_heap_link_seams! {
         }
 
         fn wait(&self, keys: &mut [usize], timeout_ms: u32) -> usize {
-            // SAFETY: a plain C struct, for which all zero bits are a value.
-            let mut events: [libc::kevent; EVENTS] = unsafe { core::mem::zeroed() };
-            let asked = keys.len().saturating_add(1).min(EVENTS);
-            let timeout = libc::timespec {
-                tv_sec: libc::time_t::from(timeout_ms / 1_000),
-                tv_nsec: libc::c_long::from(timeout_ms % 1_000) * 1_000_000,
-            };
-            // SAFETY: this set's queue, no change, and a live array of at least `asked` events the
-            // call writes; the timeout bounds the wait. A failed or interrupted wait answers
-            // nothing.
-            let got = unsafe {
-                libc::kevent(
-                    self.queue,
-                    core::ptr::null(),
-                    0,
-                    events.as_mut_ptr(),
-                    asked as c_int,
-                    &timeout,
-                )
-            };
-            let got = usize::try_from(got).unwrap_or(0);
-            let mut found = 0;
-            for event in events.iter().take(got) {
-                let key = event.udata as usize;
-                if key == WAKE_KEY {
-                    drain(self.wake.read);
-                    continue;
-                }
-                // A link registered for its input and its room is answered once.
-                if keys.get(..found).is_some_and(|seen| seen.contains(&key)) {
-                    continue;
-                }
-                if let Some(slot) = keys.get_mut(found) {
-                    *slot = key;
-                    found += 1;
-                }
-            }
-            found
+            self.take(keys, timeout_ms).unwrap_or(0)
+        }
+
+        fn wait_awake(&self, keys: &mut [usize], budget_ns: u64) -> Option<usize> {
+            awake(budget_ns, || self.take(keys, 0))
         }
 
         fn handle(&self) -> Option<usize> {
@@ -404,6 +451,28 @@ wz_runtime_coop::with_heap_link_seams! {
                 "the wake ended the wait from another thread"
             );
             woke.join().expect("the waker ends");
+        }
+
+        /// A wait that never sleeps answers a held link by its key and a wake by no key, each at
+        /// once, and nothing once its budget passed; the wait that sleeps takes the link it left.
+        /// CONTROL: a quiet set is looked at for the whole budget. Turned red by a look that
+        /// answers a wake as nothing found, which the owner would sleep past, or by one that ends
+        /// before its budget.
+        #[test]
+        fn a_wait_kept_awake_answers_what_comes_inside_its_budget() {
+            let set = KernelSet::made().expect("the host makes a set");
+            let pair = Pair::made();
+            let mut keys = [0usize; 4];
+            assert!(set.hold(pair.on(), 6, false));
+            let began = Instant::now();
+            assert_eq!(set.wait_awake(&mut keys, 2_000_000), None, "CONTROL: quiet");
+            assert!(began.elapsed() >= Duration::from_millis(2));
+            set.wake();
+            assert_eq!(set.wait_awake(&mut keys, 2_000_000), Some(0), "the wake");
+            pair.send();
+            assert_eq!(set.wait_awake(&mut keys, u64::MAX), Some(1), "the link");
+            assert_eq!(keys[0], 6, "under its key");
+            assert_eq!(set.wait(&mut keys, 1_000), 1, "level: still unread");
         }
 
         /// Whether `poll` finds the descriptor `handle` readable within `ms`.

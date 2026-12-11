@@ -27,6 +27,8 @@ type HashSet<T> = hashbrown::HashSet<T, foldhash::fast::FixedState>;
 pub(crate) mod held;
 #[cfg(feature = "engine-host")]
 pub mod host;
+#[cfg(feature = "engine-host")]
+pub mod miss_listeners;
 pub mod options;
 pub mod plans;
 pub mod state;
@@ -34,8 +36,8 @@ pub mod walked;
 
 #[cfg(feature = "engine-host")]
 pub use host::{
-    CallScope, Callbacks, Declarer, EngineSubscriber, EntityRole, HostError, LentCore, Literal,
-    MissEvent, OrderOf, SubscriberCore, SubscriberHost,
+    retract_miss_callback, CallScope, Callbacks, Declarer, EngineSubscriber, EntityRole, HostError,
+    LentCore, Literal, MissEvent, MissRefused, OrderOf, SubscriberCore, SubscriberHost,
 };
 
 #[cfg(feature = "advanced-history")]

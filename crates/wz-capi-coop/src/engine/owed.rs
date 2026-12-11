@@ -314,16 +314,14 @@ impl OwedAnswers {
     /// Hand `send` the oldest reply held for place `at` where it still answers the query `of`
     /// names (`Self::first_at`), what its writer said of it and its bytes, and let go of it unless
     /// it found no room: what came of it, `None` where the oldest is another's. `mark`, the mark of
-    /// the place's face, holds replies no more once the place's last leaves. `spent`: it is sent
-    /// past its wait, and counted ([`Self::expired`]) once it leaves. Made under the place's send
-    /// place, which every holder of a reply for it holds too; `send` takes no lock but the link's
-    /// own.
+    /// the place's face, holds replies no more once the place's last leaves. Made under the place's
+    /// send place, which every holder of a reply for it holds too; `send` takes no lock but the
+    /// link's own.
     pub(super) fn send_first_at(
         &self,
         at: usize,
         mark: &OwesMark,
         of: &UnsentFinal,
-        spent: bool,
         send: impl FnOnce(&WrittenReply, &[u8]) -> Sent,
     ) -> Option<Sent> {
         let mut guard = self.held.lock();
@@ -344,9 +342,6 @@ impl OwedAnswers {
                 self.unmarked(mark.0.fetch_and(!REPLIES, Ordering::AcqRel), REPLIES);
             }
         }
-        if spent && sent == Sent::Took {
-            held.expired = held.expired.saturating_add(1);
-        }
         Some(sent)
     }
 
@@ -357,8 +352,8 @@ impl OwedAnswers {
         held.unheld = held.unheld.saturating_add(1);
     }
 
-    /// Count an answer owed outside the store, a Final left in its query's row or in its face's,
-    /// sent past its wait for room, as one of the store's is ([`Self::expired`]).
+    /// Count an answer owed, a reply held here or a Final left in its query's row or in its
+    /// face's, sent past its wait for room ([`Self::expired`]).
     pub(super) fn count_expired(&self) {
         let mut held = self.held.lock();
         held.expired = held.expired.saturating_add(1);
@@ -371,8 +366,8 @@ impl OwedAnswers {
         self.held.lock().unheld
     }
 
-    /// How many answers were sent past their wait, left to the session's expiry policy: the
-    /// store's and those counted from outside it (`Self::count_expired`).
+    /// How many answers were sent past their wait, left to the session's expiry policy
+    /// (`Self::count_expired`).
     #[cfg(test)]
     pub(super) fn expired(&self) -> u64 {
         self.held.lock().expired
@@ -442,22 +437,22 @@ mod tests {
         let first_of_3 = owed.first_at(3).expect("place 3 owes");
         assert!(first_of_3.same_query(&first));
         let mut seen = None;
-        let sent = owed.send_first_at(3, &three, &first, false, |written, bytes| {
+        let sent = owed.send_first_at(3, &three, &first, |written, bytes| {
             seen = Some((written.len, bytes.first().copied()));
             Sent::Took
         });
         assert_eq!(sent, Some(Sent::Took));
         assert_eq!(seen, Some((2, Some(0xa1))), "the first held leaves first");
         assert!(three.holds_replies(), "a reply of the place is still held");
-        let sent = owed.send_first_at(3, &three, &first, false, |_, _| Sent::NoRoom);
+        let sent = owed.send_first_at(3, &three, &first, |_, _| Sent::NoRoom);
         assert_eq!(sent, Some(Sent::NoRoom));
         assert!(owed.holds_for(&first), "the reply with no room stays");
         assert_eq!(
-            owed.send_first_at(3, &three, &other, false, |_, _| Sent::Took),
+            owed.send_first_at(3, &three, &other, |_, _| Sent::Took),
             None,
             "the oldest of the place is another query's"
         );
-        let sent = owed.send_first_at(3, &three, &first, false, |written, bytes| {
+        let sent = owed.send_first_at(3, &three, &first, |written, bytes| {
             seen = Some((written.len, bytes.first().copied()));
             Sent::Took
         });
@@ -469,20 +464,16 @@ mod tests {
             "only the other place owes"
         );
         assert_eq!(
-            owed.send_first_at(4, &four, &other, true, |_, _| Sent::Gone),
+            owed.send_first_at(4, &four, &other, |_, _| Sent::Gone),
             Some(Sent::Gone)
         );
         assert!(
             !four.owes() && !owed.owing_any(),
             "a reply whose session is gone is let go of"
         );
-        assert_eq!(owed.expired(), 0, "one let go of is not sent past its wait");
-        assert!(owed.hold(other, &four, reply(1, 0xb2)));
-        assert_eq!(
-            owed.send_first_at(4, &four, &other, true, |_, _| Sent::Took),
-            Some(Sent::Took)
-        );
-        assert_eq!(owed.expired(), 1, "sent past its wait, counted");
+        assert_eq!(owed.expired(), 0, "nothing was sent past its wait");
+        owed.count_expired();
+        assert_eq!(owed.expired(), 1, "counted");
     }
 
     /// Replies share the store's bytes in the order held: one let go of from the middle moves
@@ -513,18 +504,18 @@ mod tests {
         );
         assert_eq!(owed.unheld(), 1);
         assert_eq!(
-            owed.send_first_at(4, &four, &other, false, |_, _| Sent::Took),
+            owed.send_first_at(4, &four, &other, |_, _| Sent::Took),
             Some(Sent::Took),
             "the middle reply leaves"
         );
         let mut seen = alloc::vec::Vec::new();
         for _ in 0..2 {
-            let sent = owed.send_first_at(3, &three, &first, false, |written, bytes| {
+            let sent = owed.send_first_at(3, &three, &first, |written, bytes| {
                 seen.push((written.len, bytes.to_vec()));
                 Sent::NoRoom
             });
             assert_eq!(sent, Some(Sent::NoRoom));
-            let _ = owed.send_first_at(3, &three, &first, false, |_, _| Sent::Took);
+            let _ = owed.send_first_at(3, &three, &first, |_, _| Sent::Took);
         }
         assert_eq!(
             seen,
@@ -617,7 +608,7 @@ mod tests {
             "the face still owes its reply, counted once"
         );
         assert_eq!(
-            owed.send_first_at(3, &one, &to, false, |_, _| Sent::Took),
+            owed.send_first_at(3, &one, &to, |_, _| Sent::Took),
             Some(Sent::Took)
         );
         assert!(!one.owes() && !owed.owing_any(), "the last bit cleared");
