@@ -14010,7 +14010,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "listen",
         feature = "query",
         feature = "queryable",
-        feature = "threads"
+        feature = "threads",
+        feature = "ticker"
     ))]
     pub(crate) fn session_due_left_and_read_us(&self) -> (u64, Option<u64>, u64) {
         let left_us = {
