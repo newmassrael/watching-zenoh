@@ -12,6 +12,8 @@
 
   The states:
     Free      - no transfer holds the place.
+    Deciding  - a transfer offered holds it while the program judges whether to take it. Nothing
+                of it is answered until the program has, or the time it has to is over.
     Receiving - a transfer holds it and its pieces are joined. Present until the message is whole,
                 or the transfer fails.
     Held      - the message is whole and the program's, until it gives it back.
@@ -21,28 +23,37 @@
     Failed    - the transfer ended before the message was whole, and the program is to be told.
 
   Division of labour with the host:
-    - Which place a message of a sender is for, whether a transfer offered is taken (the room it
-      needs, what the program says of it), where a piece goes and whether it is wrong, and the
-      clocks are the host's. A transfer that is not taken is answered with no place.
-    - What an answer says is the host's, by the state the place is in when it performs the duty:
-      an end is confirmed in Held and Lingering and refused in Failed.
+    - Which place a message of a sender is for, whether a transfer offered can be taken (the room
+      it needs, a free place), whether the program is asked of it, where a piece goes and whether
+      it is wrong, and the clocks are the host's. A transfer that cannot be taken is answered with
+      no place.
+    - A duty says what to do; what it is done with is the host's, by the state the place is in when
+      it performs it (one table of the host's for each duty): an offer is answered taken in every
+      state but Free, where it is answered for the cause it was refused for (the program's, or busy
+      when its time to judge is over); an end is confirmed in Held and Lingering and refused in
+      Failed; the time counted is the lease in Receiving, the linger in Lingering and the program's
+      time to judge in Deciding; what the program is told is the offer in Deciding, the message in
+      Held and the failure in Failed.
     - An end asked of no place is refused, and a piece for none is dropped.
 
   Engine-free: every effect is a no-arg `<sce:action>` host-trait call, so the generated
   `TransferReceivingPolicy<A>` carries no `IScriptEngine` and compiles `no_std`.
 
-  Host duties (the generated `TransferReceivingActions` trait):
-    send_accept       - say the transfer is taken.
-    count_lease       - Receiving.onentry: count the time the transfer may be silent.
-    hand_over         - Held.onentry: the message is whole, tell the program.
+  Host duties (the generated `TransferReceivingActions` trait), six, as one byte of duties holds
+  eight at most:
+    answer_offer      - answer the offer of the transfer.
+    count_time        - onentry of Deciding, Receiving and Lingering: count the time the place
+                        waits in it.
+    tell_program      - onentry of Deciding, Held and Failed: tell the program.
     answer_end        - answer that the message is there, or that it is not.
     answer_abort      - answer that the transfer is given up.
     send_abort        - the transfer is given up on this side: tell the sender.
-    count_linger      - Lingering.onentry: count the time the place still names the transfer.
-    tell_failure      - Failed.onentry: tell the program.
 
   Events raised by the host:
-    offer.taken        - a transfer is given the place.
+    offer.asked        - a transfer offered is given the place while the program judges it.
+    offer.taken        - a transfer is given the place, or the program takes the one it judged.
+    offer.refused      - the program refuses the transfer it judged.
+    decision.over      - the program did not judge the transfer in the time it has.
     offer.repeated     - the sender of its transfer offers it again.
     piece.taken        - a piece of it was joined.
     message.whole      - the piece joined was the last one missing.
@@ -71,17 +82,41 @@
 
   <state id="Free">
     <transition event="offer.taken" target="Receiving">
-      <sce:action name="send_accept" effect="duty"/>
+      <sce:action name="answer_offer" effect="duty"/>
+    </transition>
+    <transition event="offer.asked" target="Deciding"/>
+  </state>
+
+  <!-- The place is held while the program judges, so a transfer it takes finds it still free. An
+       offer again is not answered: what is answered is the program's, and it has not said. -->
+  <state id="Deciding">
+    <onentry>
+      <sce:action name="count_time" effect="duty"/>
+      <sce:action name="tell_program" effect="duty"/>
+    </onentry>
+    <transition event="offer.taken" target="Receiving">
+      <sce:action name="answer_offer" effect="duty"/>
+    </transition>
+    <transition event="offer.refused" target="Free">
+      <sce:action name="answer_offer" effect="duty"/>
+    </transition>
+    <!-- The receiver is there and cannot say: busy, so the sender asks again rather than wait. -->
+    <transition event="decision.over" target="Free">
+      <sce:action name="answer_offer" effect="duty"/>
+    </transition>
+    <transition event="offer.repeated"/>
+    <transition event="sender.aborted" target="Free">
+      <sce:action name="answer_abort" effect="duty"/>
     </transition>
   </state>
 
   <state id="Receiving">
     <onentry>
-      <sce:action name="count_lease" effect="duty"/>
+      <sce:action name="count_time" effect="duty"/>
     </onentry>
     <!-- Targetless: an offer again is answered again, and moves no clock. -->
     <transition event="offer.repeated">
-      <sce:action name="send_accept" effect="duty"/>
+      <sce:action name="answer_offer" effect="duty"/>
     </transition>
     <!-- An external self-transition: entering Receiving again counts the silence again. -->
     <transition event="piece.taken" target="Receiving"/>
@@ -108,10 +143,10 @@
        the message stays. -->
   <state id="Held">
     <onentry>
-      <sce:action name="hand_over" effect="duty"/>
+      <sce:action name="tell_program" effect="duty"/>
     </onentry>
     <transition event="offer.repeated">
-      <sce:action name="send_accept" effect="duty"/>
+      <sce:action name="answer_offer" effect="duty"/>
     </transition>
     <transition event="end.asked">
       <sce:action name="answer_end" effect="duty"/>
@@ -124,10 +159,10 @@
 
   <state id="Lingering">
     <onentry>
-      <sce:action name="count_linger" effect="duty"/>
+      <sce:action name="count_time" effect="duty"/>
     </onentry>
     <transition event="offer.repeated">
-      <sce:action name="send_accept" effect="duty"/>
+      <sce:action name="answer_offer" effect="duty"/>
     </transition>
     <transition event="end.asked">
       <sce:action name="answer_end" effect="duty"/>
@@ -140,7 +175,7 @@
 
   <state id="Failed">
     <onentry>
-      <sce:action name="tell_failure" effect="duty"/>
+      <sce:action name="tell_program" effect="duty"/>
     </onentry>
     <transition event="end.asked">
       <sce:action name="answer_end" effect="duty"/>
