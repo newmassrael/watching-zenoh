@@ -426,6 +426,29 @@ impl WriteFilter {
         engine.filter_room(self.id)
     }
 
+    /// Reserve `count` of the session's matching listeners for this filter's entity
+    /// (`wz_capi_coop::Session::reserve_matching_listeners`); the refusal's code where the session
+    /// is closed or has too few left.
+    #[cfg(feature = "publisher-settings")]
+    pub(crate) fn reserve_listeners(&self, engine: &EngineHold, count: u32) -> Result<(), ZResult> {
+        if count == 0 {
+            return Ok(());
+        }
+        // A session bounds its listeners below what a row counts.
+        let count = u16::try_from(count).map_err(|_| crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
+        engine
+            .reserve_matching_listeners(self.id, count)
+            .map_err(|refused| refusal_code(refused, Door::WriteFilter))
+    }
+
+    /// How many matching listeners are reserved for this filter's entity
+    /// ([`Self::reserve_listeners`]).
+    #[cfg(feature = "publisher-settings")]
+    pub(crate) fn reserved_listeners(&self, engine: &EngineHold) -> u32 {
+        row_read();
+        u32::from(engine.reserved_matching_listeners(self.id))
+    }
+
     /// Retract the filter from `engine`, the session it was declared in: the engine retires its
     /// listeners first, each closure's `drop(context)` run by the time it returns (unless this is
     /// inside a callback), then the filter, which releases the Interest it took. Its owner calls it

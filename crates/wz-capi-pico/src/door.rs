@@ -124,6 +124,9 @@ pub(crate) struct Stated {
     /// The room a publisher is to have for its metadata; none from every door but a publisher's.
     #[cfg(feature = "publisher-settings")]
     pub(crate) metadata: crate::publisher_record::MetadataRoom,
+    /// The matching listeners reserved for a publisher; none from every door but a publisher's.
+    #[cfg(feature = "publisher-settings")]
+    pub(crate) matching_listeners: u32,
 }
 
 impl Stated {
@@ -133,6 +136,8 @@ impl Stated {
         node: DoorNode::NONE,
         #[cfg(feature = "publisher-settings")]
         metadata: crate::publisher_record::MetadataRoom::NONE,
+        #[cfg(feature = "publisher-settings")]
+        matching_listeners: 0,
     };
 
     /// A set of links and no node: what every door on a set but a publisher's states.

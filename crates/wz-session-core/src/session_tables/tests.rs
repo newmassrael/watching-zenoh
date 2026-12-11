@@ -10804,6 +10804,75 @@ fn a_write_filters_row_keeps_room_of_zero_bytes_for_its_abi() {
     );
 }
 
+/// The matching listeners reserved for a filter are its own to declare: no other filter takes one,
+/// declared or reserved, until it goes, and one undeclared is the filter's again; what stands
+/// counts for what is reserved. Past the bound nothing is reserved.
+///
+/// # Control
+///
+/// A declaration that reads no reservation reds `reserved`; one that counts a filter's own against
+/// itself reds `its own`; a reservation that counts the listeners standing on its filter twice
+/// reds `stands`.
+#[cfg(feature = "filter-room")]
+#[test]
+fn a_filters_reserved_listeners_are_taken_by_no_other() {
+    let mut tables = of_build::<Calls>();
+    tables.limit_to(&TableRows {
+        matching_listeners: 2,
+        ..rows()
+    });
+    let mut filter = |key: &str| {
+        tables
+            .declare_write_filter(Plane::Subscribers, key, false)
+            .unwrap()
+            .handle
+    };
+    let (kept, plain) = (filter("k"), filter("p"));
+    let reserved = |tables: &Tables, filter| {
+        let rows = tables.write_filters();
+        rows.get(filter).unwrap().reserved_listeners()
+    };
+    assert_eq!(
+        tables.reserve_matching_listeners(kept, 3),
+        Err(RegisterError::TableFull)
+    );
+    assert_eq!(reserved(&tables, kept), 0, "a refusal reserves nothing");
+    assert_eq!(tables.reserve_matching_listeners(kept, 1), Ok(()));
+    assert_eq!(reserved(&tables, kept), 1);
+    tables.declare_matching_listener(plain, 1).unwrap();
+    let refused = tables.declare_matching_listener(plain, 2).unwrap_err();
+    assert_eq!(
+        (refused.why, refused.callback),
+        (RegisterError::TableFull, 2),
+        "reserved"
+    );
+    assert_eq!(
+        tables.reserve_matching_listeners(plain, 1),
+        Ok(()),
+        "stands"
+    );
+    assert_eq!(
+        tables.reserve_matching_listeners(plain, 2),
+        Err(RegisterError::TableFull),
+        "reserved"
+    );
+    let held = tables.declare_matching_listener(kept, 3).expect("its own");
+    assert!(tables.declare_matching_listener(kept, 4).is_err(), "past");
+    assert!(tables.undeclare_matching_listener(held).is_some());
+    assert!(
+        tables.declare_matching_listener(plain, 5).is_err(),
+        "reserved again"
+    );
+    let _ = tables.undeclare_write_filter_quietly(kept);
+    tables
+        .declare_matching_listener(plain, 5)
+        .expect("a filter that went reserves nothing");
+    assert_eq!(
+        tables.reserve_matching_listeners(kept, 1),
+        Err(RegisterError::OwnerGone)
+    );
+}
+
 /// A filter that asks nothing takes no id at its admission, so it is admitted with none left, where
 /// one that asks, and an entity's filter that spends one all the same, are refused for want of one.
 ///

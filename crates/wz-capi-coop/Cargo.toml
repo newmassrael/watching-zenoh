@@ -573,7 +573,8 @@ atomic-tx = ["wz-session-core/publish-statements"]
 publish-target = ["wz-session-core/publish-statements"]
 # `filter-room`: bytes kept with a write filter's row for the C ABI that declared its entity
 # (`Session::keep_filter_room`, the session core's feature of the same name): what a live
-# publisher of the pico ABI is changed to send with. Off by default.
+# publisher of the pico ABI is changed to send with; and the matching listeners reserved for it
+# (`Session::reserve_matching_listeners`). Off by default.
 filter-room = ["wz-session-core/filter-room"]
 # `get-to-peer`: a get addressed to one node (its options' target, policy `targeted-query`), as the
 # tokio engine asks one: on the face whose peer is that node alone, of no group and of none of the

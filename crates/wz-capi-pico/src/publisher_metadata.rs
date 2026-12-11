@@ -85,8 +85,8 @@ unsafe impl crate::sized_in::SizedIn for zext_publisher_metadata_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
-/// What a publisher's metadata may be, as its declaration fixed it for its life, in a struct the
-/// program sized.
+/// What a publisher's declaration reserved for it for its life, in a struct the program sized:
+/// what its metadata may be, and how many matching listeners are its own.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct zext_publisher_capacity_t {
@@ -101,15 +101,21 @@ pub struct zext_publisher_capacity_t {
     pub attachment_capacity: u32,
     /// Zero.
     pub reserved: u32,
+    /// The matching listeners of the publisher's reserved of the session's, of which no other's is
+    /// declared in the place.
+    pub matching_listeners: u32,
+    /// Zero.
+    pub reserved_end: u32,
 }
 
-// SAFETY: `#[repr(C)]`, `struct_size` first.
+// SAFETY: `#[repr(C)]`, `struct_size` first. The members from `matching_listeners` on were added
+// past the struct as it was made.
 unsafe impl SizedOut for zext_publisher_capacity_t {
-    const BASE: usize = core::mem::size_of::<Self>();
+    const BASE: usize = core::mem::offset_of!(Self, matching_listeners);
 }
 
-/// What a publisher with `room` may hold.
-fn capacity_of(room: MetadataRoom) -> zext_publisher_capacity_t {
+/// What a publisher with `room` may hold and `matching_listeners` reserved.
+fn capacity_of(room: MetadataRoom, matching_listeners: u32) -> zext_publisher_capacity_t {
     zext_publisher_capacity_t {
         struct_size: core::mem::size_of::<zext_publisher_capacity_t>(),
         metadata: if room.attachment == 0 {
@@ -120,6 +126,8 @@ fn capacity_of(room: MetadataRoom) -> zext_publisher_capacity_t {
         schema_capacity: room.schema,
         attachment_capacity: room.attachment,
         reserved: 0,
+        matching_listeners,
+        reserved_end: 0,
     }
 }
 
@@ -256,9 +264,9 @@ pub unsafe extern "C" fn zext_publisher_get_metadata(
     })
 }
 
-/// Write what `publisher`'s metadata may be into `out`, as its declaration fixed it: the members a
-/// change may state, and the most bytes of an encoding's schema and of an attachment
-/// (`zext_publisher_options_t`), 0 for a publisher declared with none. `Z_OK`; `Z_ERR_NULL` for a
+/// Write what `publisher`'s declaration reserved for it into `out` (`zext_publisher_options_t`):
+/// the members a change of its metadata may state, the most bytes of an encoding's schema and of
+/// an attachment, and the matching listeners, 0 for a publisher declared with none. `Z_OK`; `Z_ERR_NULL` for a
 /// null `publisher` or `out`; `Z_EINVAL` for a `struct_size` short of the struct, nothing written.
 ///
 /// # Safety
@@ -279,7 +287,10 @@ pub unsafe extern "C" fn zext_publisher_get_capacity(
             Ok(out) => out,
             Err(code) => return code,
         };
-        out.put(&capacity_of(handle.metadata_room()));
+        out.put(&capacity_of(
+            handle.metadata_room(),
+            handle.reserved_listeners(),
+        ));
         Z_OK
     })
 }
@@ -299,7 +310,12 @@ mod tests {
         );
         assert_eq!(
             size_of::<zext_publisher_capacity_t>(),
-            size_of::<usize>() + 16
+            size_of::<usize>() + 24
+        );
+        assert_eq!(
+            <zext_publisher_capacity_t as SizedOut>::BASE,
+            size_of::<usize>() + 16,
+            "a program built before `matching_listeners` has the members before it"
         );
     }
 
@@ -391,18 +407,22 @@ mod tests {
     /// much. Turned red by a capacity that promises what a change refuses.
     #[test]
     fn a_capacity_names_what_a_change_may_state() {
-        let none = capacity_of(MetadataRoom::NONE);
+        let none = capacity_of(MetadataRoom::NONE, 0);
         assert_eq!(
             none.metadata,
             ZEXT_METADATA_ENCODING | ZEXT_METADATA_SOURCE_INFO
         );
         assert_eq!((none.schema_capacity, none.attachment_capacity), (0, 0));
-        let some = capacity_of(MetadataRoom {
-            schema: 5,
-            attachment: 7,
-        });
+        let some = capacity_of(
+            MetadataRoom {
+                schema: 5,
+                attachment: 7,
+            },
+            2,
+        );
         assert_eq!(some.metadata, METADATA_KNOWN);
         assert_eq!((some.schema_capacity, some.attachment_capacity), (5, 7));
+        assert_eq!((none.matching_listeners, some.matching_listeners), (0, 2));
     }
 
     /// The three doors refuse a null publisher, writing nothing. Turned red by a door that
@@ -835,5 +855,87 @@ mod sessions {
             z_subscriber_drop(z_subscriber_move(&mut subscriber));
             world.end([dialler, listener]);
         }
+    }
+
+    /// A publisher's reserved matching listener is its own to declare: another's is refused while
+    /// it alone is left, declared or reserved, and a publisher that goes leaves its place. What was
+    /// reserved is read back. Turned red by a door that reserves none, or by a refused publisher
+    /// that leaves its reservation behind.
+    #[test]
+    fn a_publishers_reserved_listener_is_declared_by_no_other() {
+        use crate::matching::{
+            z_closure_matching_status_move, z_matching_listener_move, z_matching_status_t,
+            z_moved_closure_matching_status_t, z_owned_closure_matching_status_t,
+            z_owned_matching_listener_t, z_publisher_declare_matching_listener,
+            z_undeclare_matching_listener,
+        };
+        unsafe extern "C" fn ignore(_status: *const z_matching_status_t, _context: *mut c_void) {}
+        let world = World::new();
+        world.limit_next_open("MAX_PUBLISHERS=3,MAX_DECLARED_KEYEXPRS=8,MAX_MATCHING_LISTENERS=1");
+        let session = world.listening();
+        let listen = |owned: &z_owned_publisher_t| {
+            let mut closure = z_owned_closure_matching_status_t {
+                context: core::ptr::null_mut(),
+                call: Some(ignore),
+                drop: None,
+            };
+            let mut listener = z_owned_matching_listener_t::null_value();
+            // SAFETY: live values of this frame, the closure spent by the call.
+            let code = unsafe {
+                let moved: *mut z_moved_closure_matching_status_t =
+                    z_closure_matching_status_move(&mut closure);
+                z_publisher_declare_matching_listener(z_publisher_loan(owned), &mut listener, moved)
+            };
+            (code, listener)
+        };
+        let reserving = |matching_listeners| zext_publisher_options_t {
+            matching_listeners,
+            ..zext_publisher_options_t::default()
+        };
+        // SAFETY: every pointer is to a live value of this frame; each owned block starts null
+        // and is let go before the frame ends.
+        unsafe {
+            let zs = z_session_loan(&*session);
+            let at = key("demo/publisten/a");
+            for past in [2, u32::MAX] {
+                let (code, refused) = publisher(zs, &at, &reserving(past));
+                assert_eq!(code, Z_ERR_SYSTEM_OUT_OF_MEMORY, "{past}");
+                assert!(refused.handle.is_null());
+            }
+            let (code, mut owned) = publisher(zs, &at, &reserving(1));
+            assert_eq!(code, Z_OK);
+            let (code, mut plain) = publisher(zs, &at, &reserving(0));
+            assert_eq!(code, Z_OK);
+            let reserved = |owned: &z_owned_publisher_t| {
+                let mut capacity = zext_publisher_capacity_t {
+                    struct_size: core::mem::size_of::<zext_publisher_capacity_t>(),
+                    ..zext_publisher_capacity_t::default()
+                };
+                assert_eq!(
+                    zext_publisher_get_capacity(z_publisher_loan(owned), &mut capacity),
+                    Z_OK
+                );
+                capacity.matching_listeners
+            };
+            assert_eq!((reserved(&owned), reserved(&plain)), (1, 0));
+            assert_eq!(listen(&plain).0, Z_ERR_SYSTEM_OUT_OF_MEMORY, "reserved");
+            let (code, _) = publisher(zs, &at, &reserving(1));
+            assert_eq!(code, Z_ERR_SYSTEM_OUT_OF_MEMORY, "reserved");
+            let (code, mut listener) = listen(&owned);
+            assert_eq!(code, Z_OK, "its own");
+            assert_eq!(
+                z_undeclare_matching_listener(z_matching_listener_move(&mut listener)),
+                Z_OK
+            );
+            z_publisher_drop(z_publisher_move(&mut owned));
+            let (code, mut listener) = listen(&plain);
+            assert_eq!(code, Z_OK, "the publisher that went left its place");
+            assert_eq!(
+                z_undeclare_matching_listener(z_matching_listener_move(&mut listener)),
+                Z_OK
+            );
+            z_publisher_drop(z_publisher_move(&mut plain));
+        }
+        world.end([session]);
     }
 }

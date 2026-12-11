@@ -1396,6 +1396,10 @@ pub struct zext_publisher_options_t {
     pub schema_capacity: u32,
     /// The most bytes of an attachment its metadata may be changed to, reserved as it is declared.
     pub attachment_capacity: u32,
+    /// The matching listeners of the publisher's reserved of the session's as it is declared.
+    pub matching_listeners: u32,
+    /// Zero.
+    pub reserved_end: u32,
 }
 
 #[cfg(any(
@@ -1414,12 +1418,14 @@ impl Default for zext_publisher_options_t {
             reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
             schema_capacity: 0,
             attachment_capacity: 0,
+            matching_listeners: 0,
+            reserved_end: 0,
         }
     }
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all-zero bytes are its absent values: no slot,
-// a null destination and no room for metadata. The members from `schema_capacity` on were added
+// a null destination, no room for metadata and no listener reserved. The members from `schema_capacity` on were added
 // past the struct as it was made.
 #[cfg(any(
     feature = "publication-options",
@@ -1489,8 +1495,8 @@ unsafe fn node_on(
 /// `zs` names, as the door hands them to the declaration body: nothing stated for a null
 /// `ext`; the size rule's code, and `ZEXT_ERR_UNSUPPORTED` for a reserved byte set or a member
 /// whose capability the build lacks (the set without `switch-doors`, the node without
-/// `publication-options`, room for metadata without `publisher-settings`), handed as the node's
-/// refusal.
+/// `publication-options`, room for metadata or a listener reserved without
+/// `publisher-settings`), handed as the node's refusal.
 ///
 /// # Safety
 /// `zs` is null or a live loaned session, and `ext` null or as [`zext_declare_publisher`]
@@ -1521,11 +1527,16 @@ unsafe fn declared_on(
         .reserved_size
         .iter()
         .chain(&read.reserved_tail)
-        .any(|byte| *byte != 0);
+        .any(|byte| *byte != 0)
+        || read.reserved_end != 0;
     let lacking = (cfg!(not(feature = "switch-doors")) && read.links.slots != 0)
         || (cfg!(not(feature = "publication-options")) && !read.destination.is_null())
         || (cfg!(not(feature = "publisher-settings"))
-            && (read.schema_capacity, read.attachment_capacity) != (0, 0));
+            && (
+                read.schema_capacity,
+                read.attachment_capacity,
+                read.matching_listeners,
+            ) != (0, 0, 0));
     if reserved || lacking {
         return refused(crate::result::ZEXT_ERR_UNSUPPORTED);
     }
@@ -1539,6 +1550,8 @@ unsafe fn declared_on(
                 schema: read.schema_capacity,
                 attachment: read.attachment_capacity,
             },
+            #[cfg(feature = "publisher-settings")]
+            matching_listeners: read.matching_listeners,
         }
     }
 }
@@ -1692,6 +1705,8 @@ mod publisher_options {
                     && (a.reserved_size, a.reserved_tail) == (b.reserved_size, b.reserved_tail)
                     && (a.schema_capacity, a.attachment_capacity)
                         == (b.schema_capacity, b.attachment_capacity)
+                    && (a.matching_listeners, a.reserved_end)
+                        == (b.matching_listeners, b.reserved_end)
             },
             |at| {
                 // SAFETY: the check's buffers hold their `struct_size` bytes.
@@ -1723,10 +1738,13 @@ mod publisher_options {
             declared(&linked),
             where_built(cfg!(feature = "switch-doors"), crate::result::Z_ERR_NULL)
         );
-        for (schema_capacity, attachment_capacity) in [(1, 0), (0, 1)] {
+        for (schema_capacity, attachment_capacity, matching_listeners) in
+            [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+        {
             let roomy = zext_publisher_options_t {
                 schema_capacity,
                 attachment_capacity,
+                matching_listeners,
                 ..zext_publisher_options_t::default()
             };
             assert_eq!(
@@ -1740,9 +1758,14 @@ mod publisher_options {
             assert_eq!(
                 declared(&older),
                 Z_OK,
-                "a program built before the members states neither"
+                "a program built before the members states none"
             );
         }
+        let reserved = zext_publisher_options_t {
+            reserved_end: 1,
+            ..zext_publisher_options_t::default()
+        };
+        assert_eq!(declared(&reserved), crate::result::ZEXT_ERR_UNSUPPORTED);
         let mut reserved = zext_publisher_options_t::default();
         if let Some(byte) = reserved.reserved_tail.first_mut() {
             *byte = 1;
@@ -1763,7 +1786,8 @@ mod publisher_options {
             offset_of!(zext_publisher_options_t, attachment_capacity),
             28
         );
-        assert_eq!(size_of::<zext_publisher_options_t>(), 32);
+        assert_eq!(offset_of!(zext_publisher_options_t, matching_listeners), 32);
+        assert_eq!(size_of::<zext_publisher_options_t>(), 40);
         assert_eq!(
             <zext_publisher_options_t as crate::sized_in::SizedIn>::BASE,
             24

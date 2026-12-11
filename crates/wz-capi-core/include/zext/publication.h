@@ -407,7 +407,8 @@ typedef struct zext_publisher_delete_options_t {
 /* What a publisher's declaration states beside its upstream options: its
  * properties for its life, which no change of its settings moves. Its base
  * ends at schema_capacity, which is there since revision
- * @abi-revision(publisher-metadata). */
+ * @abi-revision(publisher-metadata); matching_listeners is there since
+ * revision @abi-revision(publisher-listeners). */
 typedef struct zext_publisher_options_t {
   size_t struct_size; /* set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -421,6 +422,8 @@ typedef struct zext_publisher_options_t {
   uint32_t schema_capacity;     /* the bytes reserved for the schema of an */
   uint32_t attachment_capacity; /* encoding, and for an attachment, that
                                    zext_publisher_set_metadata gives it */
+  uint32_t matching_listeners;  /* of the session's, reserved for its own */
+  uint32_t reserved_end;        /* zero */
 } zext_publisher_options_t;
 
 /* The writes. Each function is its upstream twin when ext is NULL or states
@@ -495,9 +498,12 @@ zext_publisher_delete(const z_loaned_publisher_t *publisher,
  * publisher. The capacities are reserved in the session as the publisher is
  * declared, with the publisher-settings capability (ZEXT_ERR_UNSUPPORTED for
  * one that is not zero without it): ZEXT_ERR_SYSTEM_OUT_OF_MEMORY where the
- * session has no room for them. The options' moved encoding is consumed on every path once
- * publisher is a valid out-parameter, and a refused declaration leaves
- * publisher null.
+ * session has no room for them. So are matching_listeners of the session's
+ * MAX_MATCHING_LISTENERS: that many may be declared on the publisher while it
+ * stands, whatever is declared on another, which is refused where only
+ * reserved ones are left; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY where too few are.
+ * The options' moved encoding is consumed on every path once publisher is a
+ * valid out-parameter, and a refused declaration leaves publisher null.
  * Requires: any of publication-options, publisher-settings, switch-doors. */
 #if (defined(ZEXT_FEATURE_PUBLICATION_OPTIONS) && \
      ZEXT_FEATURE_PUBLICATION_OPTIONS == 1) || \
@@ -568,9 +574,12 @@ typedef struct zext_publisher_metadata_t {
   const z_source_info_t *source_info;  /* NULL for none */
 } zext_publisher_metadata_t;
 
-/* What a publisher's metadata may be, fixed when it is declared
- * (zext_publisher_options_t). A struct the library writes, under the SIZED
- * STRUCTS rule, since revision @abi-revision(publisher-metadata). */
+/* What is reserved for a publisher, fixed when it is declared
+ * (zext_publisher_options_t): what its metadata may be, and its matching
+ * listeners. A struct the library writes, under the SIZED STRUCTS rule, since
+ * revision @abi-revision(publisher-metadata); its base ends at
+ * matching_listeners, which is there since revision
+ * @abi-revision(publisher-listeners). */
 typedef struct zext_publisher_capacity_t {
   size_t struct_size;           /* set by the program */
   uint32_t metadata;            /* ZEXT_METADATA_* a change may state: each
@@ -579,6 +588,8 @@ typedef struct zext_publisher_capacity_t {
   uint32_t schema_capacity;     /* the most bytes of an encoding's schema */
   uint32_t attachment_capacity; /* the most bytes of an attachment */
   uint32_t reserved;            /* zero */
+  uint32_t matching_listeners;  /* the matching listeners reserved for it */
+  uint32_t reserved_end;        /* zero */
 } zext_publisher_capacity_t;
 
 #if defined(ZEXT_FEATURE_PUBLISHER_SETTINGS) && ZEXT_FEATURE_PUBLISHER_SETTINGS == 1
@@ -645,7 +656,7 @@ zext_publisher_set_metadata(const z_loaned_publisher_t *publisher,
 ZEXT_API z_result_t ZEXT_CALL
 zext_publisher_get_metadata(const z_loaned_publisher_t *publisher,
                             zext_publisher_metadata_t *out);
-/* Writes what the publisher's metadata may be. Z_OK; ZEXT_ERR_NULL for a NULL
+/* Writes what is reserved for the publisher. Z_OK; ZEXT_ERR_NULL for a NULL
  * argument; Z_EINVAL for a short struct. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_publisher_get_capacity(const z_loaned_publisher_t *publisher,

@@ -1,0 +1,7 @@
+summary = '''
+zext_publisher_options_t gains matching_listeners past its base: how many of the session's matching
+listeners are reserved for the publisher as it is declared, which no other entity's listener takes
+while it stands. None from a program built before it. zext_publisher_capacity_t gains
+matching_listeners past its base, the number reserved.
+'''
+change = "addition"

@@ -183,6 +183,8 @@ typedef struct zext_publisher_options_t {
   /* uint32_t reserved_tail on a 32-bit target */
   uint32_t schema_capacity;        /* publisher-settings; past the base */
   uint32_t attachment_capacity;    /* publisher-settings */
+  uint32_t matching_listeners;     /* publisher-settings */
+  uint32_t reserved_end;
 } zext_publisher_options_t;
 
 void zext_publisher_options_default(zext_publisher_options_t *options);
@@ -195,7 +197,13 @@ z_result_t zext_declare_publisher(const z_loaned_session_t *session, z_owned_pub
 `zext_declare_publisher` is `z_declare_publisher` when `ext` is NULL or states nothing; it is in a
 build with publication-options, publisher-settings or switch-doors, and a member of one the build
 lacks, set, is `ZEXT_ERR_UNSUPPORTED`. The capacities are the bytes the publisher's metadata may
-hold (section 2). `links` limits every write of the publisher to those links, as
+hold (section 2). `matching_listeners` of the session's `MAX_MATCHING_LISTENERS` are the
+publisher's own from its declaration until it goes: a listener declared on another entity is
+refused, as a full table refuses one, where only reserved ones are left, and a declaration that
+asks for more than are left is refused with `ZEXT_ERR_SYSTEM_OUT_OF_MEMORY`. The write filter's
+row keeps the count and the session's tables read it as a listener is declared, so nothing is taken
+but a place under the bound, which already states how many listeners a session holds; no bound of
+its own is added. `zext_publisher_get_capacity` reads it back. `links` limits every write of the publisher to those links, as
 `docs/design/entity-link-sets.md` says. A destination is a property of the publisher, fixed when it is declared, as upstream's
 `allowed_destination` locality is: every put and delete of it goes to that node as a session's write
 addressed to it goes, and its write filter and its matching listeners count that node's subscribers

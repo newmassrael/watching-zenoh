@@ -2721,6 +2721,12 @@ impl PublisherHandle {
         self.publisher.metadata_room(&self.engine)
     }
 
+    /// The matching listeners reserved for the publisher as it was declared.
+    #[cfg(feature = "publisher-settings")]
+    pub(crate) fn reserved_listeners(&self) -> u32 {
+        self.publisher.filter.reserved_listeners(&self.engine)
+    }
+
     /// Change the publisher's metadata ([`PlainPublisher::change_metadata`]).
     #[cfg(feature = "publisher-settings")]
     pub(crate) fn change_metadata(
@@ -5175,11 +5181,16 @@ unsafe fn declare_publisher_into(
     // The session's policy stands for its life, so the publisher keeps what its doors admit by.
     #[cfg(feature = "publish-retry")]
     let publisher = publisher.admitting_retry(entity.handle.ext.policy.publisher_admission_retry());
-    // The room its door stated for its metadata, which is its own for its life; refused, the
-    // publisher goes as it came.
+    // The room its door stated for its metadata, and the matching listeners, which are its own for
+    // its life; either refused, the publisher goes as it came.
     #[cfg(feature = "publisher-settings")]
     if let Err(code) =
         crate::publisher_record::Record::reserve(&publisher.filter, session.engine, stated.metadata)
+            .and_then(|()| {
+                publisher
+                    .filter
+                    .reserve_listeners(session.engine, stated.matching_listeners)
+            })
     {
         publisher.retract(session.engine);
         return Err(code);

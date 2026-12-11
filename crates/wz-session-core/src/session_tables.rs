@@ -1905,6 +1905,10 @@ pub struct WriteFilterRow<Key: KeyBacking> {
     /// The bytes its entity's ABI asked for beside its facts ([`FilterRoom`]).
     #[cfg(feature = "filter-room")]
     room: FilterRoom<<Key as KeyBacking>::Bytes>,
+    /// How many of the session's matching listeners are its own to declare
+    /// ([`SessionTables::reserve_matching_listeners`]).
+    #[cfg(feature = "filter-room")]
+    reserved_listeners: Cell<u16>,
     /// Whether it matched when it was last read for its listeners (zenoh-pico's
     /// `ctx->state != WRITE_FILTER_ACTIVE`): each listener told otherwise is owed the change.
     matching: Cell<bool>,
@@ -2183,6 +2187,19 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
     #[cfg(feature = "filter-room")]
     pub fn room(&self) -> Option<core::ptr::NonNull<[u8]>> {
         self.room.at.get()
+    }
+
+    /// How many matching listeners are reserved for it
+    /// ([`SessionTables::reserve_matching_listeners`]), those declared on it among them.
+    #[cfg(feature = "filter-room")]
+    pub fn reserved_listeners(&self) -> u16 {
+        self.reserved_listeners.get()
+    }
+
+    /// How many of the matching listeners reserved for it are yet to be declared.
+    #[cfg(feature = "filter-room")]
+    fn listeners_owed(&self) -> u16 {
+        self.reserved_listeners().saturating_sub(self.listeners)
     }
 
     /// The declaration the row holds that its key is named by, `None` when it holds none: what a
@@ -6363,6 +6380,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             schema,
             #[cfg(feature = "filter-room")]
             room: FilterRoom::none(),
+            #[cfg(feature = "filter-room")]
+            reserved_listeners: Cell::new(0),
             matching: Cell::new(false),
             verdict: Cell::new(None),
             links: Cell::new(links),
@@ -6469,6 +6488,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         row: Matching<F>,
     ) -> Result<MatchingListenerHandle, Refused<F::Matching>> {
         let filter = row.filter;
+        #[cfg(feature = "filter-room")]
+        {
+            let owed = self
+                .kept_write_filter(filter)
+                .map_or(0, WriteFilterRow::listeners_owed);
+            if let Err(why) = self.listeners_fit(filter, 1, owed.saturating_sub(1)) {
+                return Err(Refused::new(why, row.callback));
+            }
+        }
         // Tables that keep no write filter keep no listener of one.
         let row = match <F::FilterPresence as Presence>::called(row) {
             Ok(row) => row,
@@ -6912,6 +6940,63 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 .map(|room| row.room.keep(room))
                 .map_err(unkept),
         }
+    }
+
+    /// Reserve `count` of the session's matching listeners for write filter `filter`, those
+    /// declared on it already among them, in place of any reserved before: that many may be
+    /// declared on it while it stands, whatever is declared on the others. One declared past them
+    /// takes a place nothing is reserved of, as one on a filter with none reserved does; one that
+    /// goes leaves its place to the filter again. Refused, reserving nothing, when the tables do
+    /// not hold the filter ([`RegisterError::OwnerGone`]) or the listeners that stand and those
+    /// reserved for the other filters leave too few under `MAX_MATCHING_LISTENERS`
+    /// ([`RegisterError::TableFull`]).
+    #[cfg(feature = "filter-room")]
+    pub fn reserve_matching_listeners(
+        &self,
+        filter: WriteFilterHandle,
+        count: u16,
+    ) -> Result<(), RegisterError> {
+        let row = self
+            .kept_write_filter(filter)
+            .ok_or(RegisterError::OwnerGone)?;
+        self.listeners_fit(filter, 0, count.saturating_sub(row.listeners))?;
+        row.reserved_listeners.set(count);
+        Ok(())
+    }
+
+    /// Whether the bound of the matching listeners holds those that stand, `more` beside them,
+    /// and those reserved and yet to be declared: `owed` for write filter `filter`, and each
+    /// other filter's.
+    #[cfg(feature = "filter-room")]
+    fn listeners_fit(
+        &self,
+        filter: WriteFilterHandle,
+        more: usize,
+        owed: u16,
+    ) -> Result<(), RegisterError> {
+        if !Self::keeps(ListenerKind::Matching) {
+            return Err(RegisterError::TableFull);
+        }
+        let stand = self
+            .entity_rows()
+            .filter(|(_, row)| row.callback.kind() == ListenerKind::Matching)
+            .count();
+        let others = self.kept_write_filters().map_or(0, |filters| {
+            filters
+                .iter()
+                .filter(|(handle, _)| *handle != filter)
+                .fold(0, |sum: usize, (_, row)| {
+                    sum.saturating_add(usize::from(row.listeners_owed()))
+                })
+        });
+        let needed = stand
+            .saturating_add(more)
+            .saturating_add(usize::from(owed))
+            .saturating_add(others);
+        if needed > self.subscriber_bounds.of_kind(ListenerKind::Matching) {
+            return Err(RegisterError::TableFull);
+        }
+        Ok(())
     }
 
     /// Lift write filter `filter`: it holds none of its entity's writes back and sends them to
