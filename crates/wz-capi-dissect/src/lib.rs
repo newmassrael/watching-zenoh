@@ -527,6 +527,9 @@ pub extern "C" fn wz_dissect_abi_version() -> c_int {
     // 71, for `wz_dissect_live_settled_ns`: the instant before which a handle
     // hands out no further record, to a `uint64_t` the caller owns. One symbol;
     // nothing is retained and the memory rule does not move.
+    // 72, for `wz_dissect_pcap_transfers` and `wz_dissect_live_transfers_since`:
+    // the transfers a declaration text describes, one row each, as the
+    // `transfers` document. The memory rule does not move.
     WZ_DISSECT_ABI_REVISION
 }
 
@@ -544,7 +547,7 @@ pub extern "C" fn wz_dissect_abi_version() -> c_int {
 /// It lives AFTER the function rather than above it on purpose: an item placed
 /// between a doc comment and the item it documents takes that doc, which is
 /// the doc-ownership defect the C1bz budget records.
-pub const WZ_DISSECT_ABI_REVISION: c_int = 71;
+pub const WZ_DISSECT_ABI_REVISION: c_int = 72;
 
 /// R2108 (open-debt item 525) — THE RECORD'S LAYOUT, reported by the artifact.
 ///
@@ -847,6 +850,11 @@ enum Door {
     /// registers, this one the codes it leaves to the writer, and the two sets
     /// do not overlap.
     LocalOptionsOfLinkType,
+    /// (ABI 72) — the transfers a declaration text describes, one row each.
+    ///
+    /// In this walk because the population is derived from the header. It
+    /// joins nothing: no other door writes the `transfers` document.
+    Transfers,
 }
 
 impl Door {
@@ -875,6 +883,7 @@ impl Door {
             Door::PacketsOfLinkType => "wz_dissect_pcap_packets_of_link_type",
             Door::CustomOptionsOfLinkType => "wz_dissect_pcap_custom_options_of_link_type",
             Door::LocalOptionsOfLinkType => "wz_dissect_pcap_local_options_of_link_type",
+            Door::Transfers => "wz_dissect_pcap_transfers",
         }
     }
 
@@ -927,7 +936,8 @@ impl Door {
             | Door::SessionTableKeyed
             | Door::PacketsOfLinkType
             | Door::CustomOptionsOfLinkType
-            | Door::LocalOptionsOfLinkType => None,
+            | Door::LocalOptionsOfLinkType
+            | Door::Transfers => None,
         }
     }
 
@@ -952,7 +962,8 @@ impl Door {
             Door::SessionTableKeyed => Some(Door::PacketsOfLinkType),
             Door::PacketsOfLinkType => Some(Door::CustomOptionsOfLinkType),
             Door::CustomOptionsOfLinkType => Some(Door::LocalOptionsOfLinkType),
-            Door::LocalOptionsOfLinkType => None,
+            Door::LocalOptionsOfLinkType => Some(Door::Transfers),
+            Door::Transfers => None,
         }
     }
 }
@@ -3464,6 +3475,69 @@ fn session_table_of(
     }
 }
 
+/// (ABI 72) — THE TRANSFERS OF A CAPTURE that `declarations` describes, as
+/// the `transfers` document: one row each, from its first message to its last.
+///
+/// A transfer is a message an application moves over several samples and, for
+/// many, several keys: what it is and how it is declared is at
+/// [`wz_dissect_declarations_diagnose`]. The field document says of each
+/// message which transfer it is of; this document says of each transfer what
+/// was offered, what each receiver answered, which pieces came, what they made
+/// and how it ended.
+///
+/// `limits` and `keylog` are those of
+/// [`wz_dissect_pcap_session_table_keyed`]. A declaration text that does not
+/// install is [`WZ_DISSECT_ERR_DECLARATION`] and a capture that does not read
+/// [`WZ_DISSECT_ERR_BAD_CAPTURE`], as the field doors answer them. A text that
+/// describes no transfer gives a document with no row.
+///
+/// # Safety
+/// `bytes` must point to at least `len` readable bytes, `declarations` to a
+/// NUL-terminated string, `keylog` must be null or point to at least
+/// `keylog_len` readable bytes, and `out` must be a writable pointer to a
+/// `*mut c_char`. Only `keylog` may be null.
+#[no_mangle]
+pub unsafe extern "C" fn wz_dissect_pcap_transfers(
+    bytes: *const u8,
+    len: usize,
+    declarations: *const c_char,
+    limits: c_int,
+    keylog: *const u8,
+    keylog_len: usize,
+    out: *mut *mut c_char,
+) -> c_int {
+    if bytes.is_null()
+        || declarations.is_null()
+        || out.is_null()
+        || (keylog.is_null() && keylog_len != 0)
+    {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    }
+    let Some(preset) = preset_limits(limits) else {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    };
+    // SAFETY: caller contract above.
+    let Ok(text) = unsafe { std::ffi::CStr::from_ptr(declarations) }.to_str() else {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    };
+    let mut map = wz_capture::payload::formats::FormatMap::new();
+    if map.declare_all(text).is_err() {
+        return WZ_DISSECT_ERR_DECLARATION;
+    }
+    // SAFETY: caller contract above.
+    let input = unsafe { core::slice::from_raw_parts(bytes, len) };
+    // SAFETY: caller contract above.
+    let keys = unsafe { key_log(keylog, keylog_len) };
+    let dissection = match Dissection::from_capture_bounded(input, preset) {
+        Ok(d) => decrypted(d, input, keys),
+        Err(_) => return WZ_DISSECT_ERR_BAD_CAPTURE,
+    };
+    write_string(
+        wz_capture::transfers_json::transfers_json(&dissection, &map),
+        out,
+    )
+}
+
 /// R311y854 — compile a selector and say what is wrong with it, WITHOUT a
 /// capture.
 ///
@@ -5647,6 +5721,51 @@ pub unsafe extern "C" fn wz_dissect_live_session_table_since(
     write_string(unsafe { (*handle).session_table_since(after_seq) }, out)
 }
 
+/// (ABI 72) — THE TRANSFERS OF A LIVE HANDLE THAT MOVED AFTER `after_seq`:
+/// [`wz_dissect_pcap_transfers`]'s rows over the handle's dissection, each
+/// behind its `row_id` and `change_seq`, with `window` and `gone` as
+/// [`wz_dissect_live_session_table_since`] writes them, and each place in the
+/// capture with the sequence number (`seq`) the handle's other documents give
+/// its row.
+///
+/// The messages are judged by the handle's one judge for `declarations`,
+/// which its field documents read, so a step judges what arrived since the
+/// last. Another declaration text is another table: the document is written
+/// whole and `window.whole` says so.
+///
+/// [`WZ_DISSECT_ERR_DECLARATION`] for a text that does not install, and
+/// [`WZ_DISSECT_ERR_CANCELLED`] when the handle's progress callback stopped
+/// the walk; neither comes with a string.
+///
+/// # Safety
+/// `handle` must be a live handle that has not been closed, `declarations` a
+/// NUL-terminated string, and `out` a writable pointer to a `*mut c_char`.
+/// None may be null.
+#[no_mangle]
+pub unsafe extern "C" fn wz_dissect_live_transfers_since(
+    handle: *mut live::LiveDissection,
+    declarations: *const c_char,
+    after_seq: u64,
+    out: *mut *mut c_char,
+) -> c_int {
+    if handle.is_null() || declarations.is_null() || out.is_null() {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    }
+    // SAFETY: caller contract above.
+    let Ok(text) = unsafe { std::ffi::CStr::from_ptr(declarations) }.to_str() else {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    };
+    let mut map = wz_capture::payload::formats::FormatMap::new();
+    if map.declare_all(text).is_err() {
+        return WZ_DISSECT_ERR_DECLARATION;
+    }
+    // SAFETY: caller contract above.
+    match unsafe { (*handle).transfers_since(&map, text, after_seq) } {
+        Some(doc) => write_string(doc, out),
+        None => WZ_DISSECT_ERR_CANCELLED,
+    }
+}
+
 /// (ABI 18) — THE FIELD DOCUMENT OVER A LIVE HANDLE, each row
 /// carrying the record coordinates of that handle.
 ///
@@ -7511,6 +7630,10 @@ mod tests {
     // the boundary: the mechanism and its oracle are held in `wz-capture`, and
     // this file holds what the ABI adds to them.
     mod session_table;
+
+    // `wz_dissect_pcap_transfers` and `wz_dissect_live_transfers_since` across
+    // the boundary: what a row says is held in `wz-capture`.
+    mod transfers;
 
     // The decryption pass through the doors: the keyed file doors, a capture's
     // own Decryption Secrets Blocks, a key log handed to an open handle, and no
@@ -11527,7 +11650,11 @@ mod tests {
         // door and no symbol; a library before 70 refuses it.
         // 71, for `wz_dissect_live_settled_ns`: one symbol, a `uint64_t` the
         // caller owns out; nothing retained.
-        assert_eq!(wz_dissect_abi_version(), 71);
+        // 72, for `wz_dissect_pcap_transfers` and
+        // `wz_dissect_live_transfers_since`: two symbols, each a `char*`
+        // released by `wz_dissect_string_free` out. The handle keeps the rows it
+        // wrote; no struct is new.
+        assert_eq!(wz_dissect_abi_version(), 72);
     }
 
     /// R311y913 (unregistered item 435) — THE LINKED SURFACE CAN SAY WHAT IT
@@ -12359,6 +12486,8 @@ mod tests {
             // joined after its handshake, an encrypted one, a session over two
             // links, and a refusal of each kind.
             (rev::SESSION_TABLE, session_table::documents()),
+            // A capture's transfers, and a handle's behind their two names.
+            (rev::TRANSFERS, transfers::documents()),
             // Built by a door that takes a handle, so it comes from one.
             (rev::SELECTION, selection_documents()),
             // And its since twin, from a handle at two states, so a revised row
@@ -12607,6 +12736,7 @@ mod tests {
                     .next()
                     .expect("a document"),
             ),
+            (rev::TRANSFERS, transfers::documents().swap_remove(0)),
             // Declares no plane, so it contributes no `@planes` marker,
             // and being in this table is what makes that a checked fact.
             (
@@ -12817,6 +12947,8 @@ mod tests {
             // refusal omits the table's keys and the table omits the refusal's,
             // and a null cell is a cell of a row and not a top-level plane.
             (rev::SESSION_TABLE, session_table::documents()),
+            // Both doors' shapes: no top-level `null`.
+            (rev::TRANSFERS, transfers::documents()),
             // Both shapes, for the reason `selection_documents` gives.
             (rev::SELECTION, selection_documents()),
             // The since document, in every shape it writes.

@@ -55,6 +55,8 @@ const CAPTURE_CENSUS: &str = "crates/wz-capture/src/census_json.rs";
 const CAPTURE_FIELDS: &str = "crates/wz-capture/src/fields_json.rs";
 const CAPTURE_SESSIONS: &str = "crates/wz-capture/src/session_table_json.rs";
 const CAPI_SESSION_TESTS: &str = "crates/wz-capi-dissect/src/tests/session_table.rs";
+const CAPI_TRANSFER_TESTS: &str = "crates/wz-capi-dissect/src/tests/transfers.rs";
+const CAPTURE_TRANSFERS: &str = "crates/wz-capture/src/transfers_json.rs";
 
 /// The group every bounded read's document must carry.
 pub const GROUP: &str = "dropped_by_limits";
@@ -103,6 +105,11 @@ pub const DOORS: &[(&str, &str, &str)] = &[
         "the_keyed_session_table_can_be_bounded_and_says_what_the_bound_cost",
     ),
     (
+        "wz_dissect_pcap_transfers",
+        CAPI_TRANSFER_TESTS,
+        "the_transfers_can_be_bounded_and_say_what_the_bound_cost",
+    ),
+    (
         "wz_dissect_pcap_summary_keyed",
         CAPI,
         "the_keyed_summary_reports_a_bound_that_bit",
@@ -128,6 +135,7 @@ pub const EMITTERS: &[(&str, &str, &str)] = &[
         "push_table_foot",
         "the session table document",
     ),
+    (CAPTURE_TRANSFERS, "push_foot", "the transfers document"),
 ];
 
 /// `text` without its whole-line `//` comments.
@@ -421,6 +429,7 @@ mod tests {
             "wz_dissect_pcap_fields_where_limited",
             "wz_dissect_pcap_session_table_keyed",
             "wz_dissect_pcap_summary_keyed",
+            "wz_dissect_pcap_transfers",
         ] {
             capi.push_str(&door(name));
         }
@@ -461,6 +470,14 @@ mod tests {
                 "crates/wz-capture/src/session_table_json.rs".to_string(),
                 emit("push_table_foot"),
             ),
+            (
+                "crates/wz-capi-dissect/src/tests/transfers.rs".to_string(),
+                test("the_transfers_can_be_bounded_and_say_what_the_bound_cost"),
+            ),
+            (
+                "crates/wz-capture/src/transfers_json.rs".to_string(),
+                emit("push_foot"),
+            ),
         ]
     }
 
@@ -474,7 +491,7 @@ mod tests {
         assert_eq!(report.code, 0, "{}", report.stderr);
         assert_eq!(
             report.stdout,
-            "  bounded-output-parity: 8 bounded reader(s), each pinned to a test that asserts `dropped_by_limits`; 4 emitter(s) render it\n"
+            "  bounded-output-parity: 9 bounded reader(s), each pinned to a test that asserts `dropped_by_limits`; 5 emitter(s) render it\n"
         );
     }
 

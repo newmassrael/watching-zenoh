@@ -538,6 +538,8 @@ pub struct LiveDissection {
     /// The rows [`Self::session_table_since`] has written, by what names each,
     /// and the rows that went: what lets it write only the rows that moved.
     session_memory: wz_capture::session_table_json::SessionTableMemory,
+    /// The rows [`Self::transfers_since`] has written.
+    transfers_memory: wz_capture::transfers_json::TransfersMemory,
     /// The payloads [`Self::field_values_since`] holds for the selector it was
     /// last asked under, past the cursor it was last asked at.
     values_memory: wz_capture::field_values::ValuesMemory,
@@ -887,6 +889,7 @@ impl LiveDissection {
             ),
             facts_held: Vec::new(),
             session_memory: wz_capture::session_table_json::SessionTableMemory::new(),
+            transfers_memory: wz_capture::transfers_json::TransfersMemory::new(),
             values_memory: wz_capture::field_values::ValuesMemory::new(),
             e2e_memory: wz_capture::E2eMemory::new(),
             progress: None,
@@ -1987,6 +1990,35 @@ impl LiveDissection {
             &mut self.values_memory,
             progress.as_ref(),
         )
+    }
+
+    /// THE TRANSFERS the declarations `text`, read as `map`, describe that
+    /// moved after `after_seq`:
+    /// [`wz_capture::transfers_json::transfers_since_json`] over the handle's
+    /// dissection and the judge its field documents read. `None` when the
+    /// progress callback stopped the walk.
+    pub fn transfers_since(
+        &mut self,
+        map: &wz_capture::payload::formats::FormatMap<'_>,
+        text: &str,
+        after_seq: u64,
+    ) -> Option<String> {
+        self.drain(&mut []);
+        let ids = HandleIds::of(self);
+        let hook = self.progress;
+        let ask = |done: u64, total: u64| asked(hook, done, total);
+        let progress = hook.map(|_| wz_capture::Progress::new(&ask));
+        let _ = self
+            .e2e_memory
+            .advance(&self.dissection, map, text, progress.as_ref())?;
+        Some(wz_capture::transfers_json::transfers_since_json(
+            &self.dissection,
+            &ids,
+            &self.e2e_memory,
+            text,
+            after_seq,
+            &mut self.transfers_memory,
+        ))
     }
 
     /// What the values door's memory has done: messages folded and walks begun

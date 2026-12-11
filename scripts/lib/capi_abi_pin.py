@@ -77,7 +77,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from artifact_root import artifact  # noqa: E402  (a sibling: where products are)
 
 # The pinned pair. Edit BOTH halves deliberately -- see the module doc.
-EXPECTED_VERSION = 71
+EXPECTED_VERSION = 72
 
 # R2108 (open-debt item 525) -- THE RECORD'S LAYOUT, pinned HERE and read from
 # the artifact through `wz_dissect_record_layout`.
@@ -594,6 +594,12 @@ EXPECTED_SYMBOLS: dict[str, int] = {
     # record: a `uint64_t` the CALLER owns out, nothing retained. One symbol;
     # the memory rule does not move.
     "wz_dissect_live_settled_ns": 71,
+    # (ABI 72) -- the transfers a declaration text describes, of a capture and
+    # of a handle after a cursor: each a `char*` released by
+    # `wz_dissect_string_free`; the handle keeps the rows it wrote. Two
+    # symbols; the memory rule does not move.
+    "wz_dissect_pcap_transfers": 72,
+    "wz_dissect_live_transfers_since": 72,
     # R311y851 — the four analysis planes' door. Both halves moved together,
     # which is the whole of what this gate asks.
     "wz_dissect_pcap_census": 3,

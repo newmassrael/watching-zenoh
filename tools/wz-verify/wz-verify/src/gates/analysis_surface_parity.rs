@@ -468,6 +468,29 @@ pub const ONLY_CAPI: &[OneSided] = &[
         scope: &[],
     },
     OneSided {
+        name: "the described transfers of a capture, one row each",
+        handle: "wz_dissect_pcap_transfers",
+        reason: concat!(
+            "DELIBERATE for now. The door exists because a consumer that LINKS this library ",
+            "and lists transfers must not fold the field document's messages into one for ",
+            "itself. The command line prints those messages (`--fields` under a declaration ",
+            "text says of each which transfer it is of), and the rows come from ",
+            "`wz_capture::transfers_json`, so a flag would add no code that decides what ",
+            "became of a transfer.",
+        ),
+        scope: &[],
+    },
+    OneSided {
+        name: "the described transfers of an OPEN handle that moved AFTER a cursor",
+        handle: "wz_dissect_live_transfers_since",
+        reason: concat!(
+            "DELIBERATE, for the reason the cursor row of the session table gives: the ",
+            "command line holds no handle and prints a capture once, so there is no earlier ",
+            "answer for a later one to be relative to.",
+        ),
+        scope: &[],
+    },
+    OneSided {
         name: "the session table of an OPEN handle",
         handle: "wz_dissect_live_session_table",
         reason: concat!(
