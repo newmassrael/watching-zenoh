@@ -315,6 +315,10 @@ one-lock form and the forms of one thread hold a face's place as their own sends
 is not the reader, in a form that writes no plan, sends its reply at once under the hold its
 operation takes, where no wait may be made, so it keeps a reply its link has no room for as the
 reader does; in the plan form it waits for room with nothing held (`Session::write_plan`).
+The form of one face and one thread that keeps nothing of what its peer was told keeps no change
+of the declarations a callback makes either: one its link has no room for ends the link, whose
+next one is told what stands by its replay (docs/design/kept-room-and-owed-retractions.md,
+section 6).
 
 ### One writer
 
