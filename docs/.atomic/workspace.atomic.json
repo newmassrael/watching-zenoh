@@ -11995,6 +11995,21 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5400": {
+      "decision_summary": "Declare the TLAPS prover in bx.toml so bx can choose a machine that has tlapm, as the SCE declaration does.",
+      "changes_bullets": [
+        "build(bx): Declare the TLAPS prover so bx can place proof runs."
+      ],
+      "verification_bullets": [
+        "feature_gate_diagnostic --check was red on main d18e3baac2 (room-promises of wz-session-core undecided) and passes with this commit; its --selftest passes"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
