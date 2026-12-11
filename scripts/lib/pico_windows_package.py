@@ -58,10 +58,11 @@ exit 1 when any failed.
 in the form a release ships, for x64 (`release_type_checks`): Layer C1pw runs it on a Linux host,
 so a Windows compile error of a release package is found on the change that makes it.
 
-`--dll-check-release` links, on a Linux host, the DLL of every profile a release ships for x64 in the
-build a package ships, composed as `--build` composes the link (`dll_check_commands`), and
-holds the DLL and its import library to what `--build` refuses a package's for
-(`linked_findings`): an import of Visual Studio's C runtime, a mapped path of the build or an
+`--dll-check-release` links, on a Linux host, the DLL of every profile a release ships for x64 and
+for x86 in the build a package ships, composed as `--build` composes the link (`dll_check_commands`),
+and holds the DLL and its import library to what `--build` refuses a package's for
+(`linked_findings`): an import of Visual Studio's C runtime, an import of an API set of the C runtime
+by a name the set does not export, a mapped path of the build or an
 internal name, and a name of the core in its strings, and the link's map to naming functions the
 list lays out, which `--build` orders its second link by. The native libraries a Linux host cannot
 compile for Windows (`UNBUILT_LINKS`, Mbed TLS and its C side) are stood in for and their symbols
@@ -710,6 +711,13 @@ SYSTEM_IMPORTS = frozenset({
     "api-ms-win-crt-string-l1-1-0.dll", "api-ms-win-crt-stdio-l1-1-0.dll", "advapi32.dll",
     "bcryptprimitives.dll", "ws2_32.dll", "iphlpapi.dll",
 })
+# What each API set of the C runtime among `SYSTEM_IMPORTS` exports, by DLL, and the source the
+# lists are read from (its `source`). The name an x86 import entry holds is not the name the loader
+# is told (wz-capi-pico `src/os/windows.rs` says how a C name becomes it), so a link the compiler
+# and the linker accept can import a name the DLL does not export, and the loader refuses the whole
+# DLL for it (STATUS_ENTRYPOINT_NOT_FOUND). `import_name_findings` holds each import of these sets to
+# these lists.
+APISET_EXPORTS = pathlib.Path(__file__).resolve().parent / "ucrt_apiset_exports.json"
 # The C runtime's names the library defines for itself and must not export: the memory functions
 # (`wcslen` among them), the heap, the string searches, the floating remainder, the stack probe, the floating-point marker,
 # the entry, the frame handler, the buffer security check's runtime and x86's 64-bit helpers.
@@ -2575,18 +2583,43 @@ def package_imports(libraries: tuple[str, ...], library: str, named: ProductVers
     return () if library == libraries[0] else (dll_file(libraries[0], named),)
 
 
+def apiset_exports(path: pathlib.Path = APISET_EXPORTS) -> dict[str, frozenset[str]]:
+    """The exports `path` records, by the name of each DLL in lower case, as the loader compares it."""
+    recorded = json.loads(path.read_text(encoding="utf-8"))
+    return {dll.lower(): frozenset(names) for dll, names in recorded["exports"].items()}
+
+
+def import_name_findings(image: bytes, exports: dict[str, frozenset[str]]) -> list[str]:
+    """Each function the DLL `image` imports, early or late, from a DLL `exports` records that the
+    DLL does not export by that name, and each it imports from one by ordinal, which no record
+    names: the loader refuses a DLL one import of which it cannot find."""
+    findings = []
+    for dll, name, _ in pe_import_functions(image):
+        known = exports.get(dll.lower())
+        if known is None:
+            continue
+        if name is None:
+            findings.append(f"imports a function of {dll} by ordinal, which its recorded exports do not name")
+        elif name not in known:
+            findings.append(f"imports {name} of {dll}, which that DLL does not export ({APISET_EXPORTS.name}), "
+                            f"so the loader refuses the DLL")
+    return findings
+
+
 def library_findings(image: bytes, package: tuple[str, ...] = ()) -> list[str]:
     """What keeps the DLL `image` of the C library from loading on a machine that has the system
     and its own package alone: a DLL it imports that is neither one of `SYSTEM_IMPORTS` nor one of
     `package`, the DLLs of its package it may import from (`package_imports`), Visual Studio's C
     runtime, `VCRUNTIME140.dll`, above all, which a machine has only with Visual Studio's
-    redistributable; and a name of the C runtime it exports, which a program linking its import
-    library would take in place of its own C runtime's."""
+    redistributable; a function it imports from an API set of the C runtime by a name the set does
+    not export (`import_name_findings`); and a name of the C runtime it exports, which a program
+    linking its import library would take in place of its own C runtime's."""
     beside = {dll.lower() for dll in package}
     findings = [f"imports {dll}, which is no DLL of the system a machine has without Visual Studio "
                 f"({', '.join(sorted(SYSTEM_IMPORTS))})"
                 + (f" and no DLL of its package it runs over ({', '.join(package)})" if package else "")
                 for dll in pe_imports(image) if dll.lower() not in SYSTEM_IMPORTS | beside]
+    findings += import_name_findings(image, apiset_exports())
     findings += [f"exports {name}, a name of the C runtime, which a program linking the library would "
                  f"take in place of its own" for name in pe_exports(image)
                  if name.lstrip("@").split("@")[0] in RUNTIME_SYMBOLS]
@@ -3932,11 +3965,17 @@ def linked_findings(linked: LinkedLibrary, rule: shipped_names.Rule, own: tuple[
     return out
 
 
+# The widths `--dll-check-release` links the release profiles for: every width a package is made for.
+# What the loader refuses can be in the DLL of one width alone: an x86 import entry's name is not the
+# name the loader is told, and an x64 one's is (`import_name_findings`).
+RELEASE_DLL_CHECK_ARCHES = ("x64", "x86")
+
+
 def release_dll_checks() -> tuple[list[str], list[str]]:
     """What `--dll-check-release` links, as `dll_check` takes it: every profile a release ships
-    (`RELEASE_PROFILES`), for each width of `RELEASE_CHECK_ARCHES`, in the one form a release
+    (`RELEASE_PROFILES`), for each width of `RELEASE_DLL_CHECK_ARCHES`, in the one form a release
     ships, whose library is the one library."""
-    return list(RELEASE_PROFILES), list(RELEASE_CHECK_ARCHES)
+    return list(RELEASE_PROFILES), list(RELEASE_DLL_CHECK_ARCHES)
 
 
 def dll_check(profiles: list[str], arches: list[str]) -> int:
@@ -6828,8 +6867,9 @@ def selftest() -> int:
                message_format="json-render-diagnostics", rustc_args=(*LINK_ARGS, "-C", "x"))])
     expect("a cl call under a sanitizer opens with it and the debug information its reports read",
            sanitized_cl("address", pathlib.Path("C:/w/a.pdb")) == '/fsanitize=address /Zi /Fd:"C:/w/a.pdb"')
-    expect("the DLL check links every release profile for x64",
-           release_dll_checks() == (list(RELEASE_PROFILES), ["x64"]) and RELEASE_FORMS == ("single",))
+    expect("the DLL check links every release profile for every width a package is made for",
+           release_dll_checks() == (list(RELEASE_PROFILES), ["x64", "x86"])
+           and set(RELEASE_DLL_CHECK_ARCHES) == set(ARCHES) and RELEASE_FORMS == ("single",))
     expect("an x86 image (PE32) is read as an x64 one is",
            library_findings(pe_with_tables(system, ["z_open"], pe32=True)) == []
            and pe_imports(pe_with_tables(["bcrypt.dll"], [], pe32=True)) == ["bcrypt.dll"])
@@ -7014,6 +7054,44 @@ def selftest() -> int:
     expect("the late imports are read from the delay-load directory as late",
            pe_import_functions(pe_with_functions([], [("KERNEL32.dll", ["HeapAlloc", 7])]))
            == [("KERNEL32.dll", "HeapAlloc", True), ("KERNEL32.dll", None, True)])
+    # The names a DLL imports from the C runtime's API sets, held to what each set exports. An x86
+    # DLL whose imports of `_strtod_l`, `_create_locale` and `_free_locale` reach the loader without
+    # their own underscore is the one no program could load.
+    recorded = apiset_exports()
+    expect("the exports are recorded for every API set of the C runtime the library may import, none empty",
+           set(recorded) == {dll for dll in SYSTEM_IMPORTS if dll.startswith("api-ms-win-crt-")}
+           and all(recorded.values()))
+    crt_imports = [("api-ms-win-crt-heap-l1-1-0.dll", ["malloc", "free", "realloc"]),
+                   ("api-ms-win-crt-convert-l1-1-0.dll", ["_strtod_l"]),
+                   ("API-MS-WIN-CRT-LOCALE-L1-1-0.DLL", ["_create_locale", "_free_locale"]),
+                   ("api-ms-win-crt-string-l1-1-0.dll", ["strcmp", "strncmp", "strncpy"]),
+                   ("api-ms-win-crt-stdio-l1-1-0.dll", ["__acrt_iob_func", "__stdio_common_vfprintf",
+                                                        "__stdio_common_vsprintf"]),
+                   ("KERNEL32.dll", ["GetProcessHeap"])]
+    for pe32 in (False, True):
+        expect(f"a DLL whose every import of an API set, of any case, is a name the set exports is no finding "
+               f"(pe32 {pe32})",
+               import_name_findings(pe_with_functions(crt_imports, pe32=pe32), recorded) == []
+               and library_findings(pe_with_functions(crt_imports, pe32=pe32)) == [])
+    stripped = library_findings(pe_with_functions(
+        [("api-ms-win-crt-heap-l1-1-0.dll", ["malloc", "free", "realloc"]),
+         ("api-ms-win-crt-convert-l1-1-0.dll", ["strtod_l"]),
+         ("api-ms-win-crt-locale-l1-1-0.dll", ["create_locale", "free_locale"])], pe32=True))
+    expect(f"an x86 DLL that imports the C runtime's underscore names without their underscore is a finding "
+           f"for each, naming it and its DLL ({stripped})",
+           len(stripped) == 3
+           and stripped[0].startswith("imports strtod_l of api-ms-win-crt-convert-l1-1-0.dll")
+           and stripped[1].startswith("imports create_locale of api-ms-win-crt-locale-l1-1-0.dll")
+           and stripped[2].startswith("imports free_locale of api-ms-win-crt-locale-l1-1-0.dll"))
+    late = import_name_findings(pe_with_functions([], [("api-ms-win-crt-convert-l1-1-0.dll", ["strtod_l"])]),
+                                recorded)
+    expect(f"a late import of an API set is held to its exports as an early one is ({late})",
+           len(late) == 1 and late[0].startswith("imports strtod_l of"))
+    ordinal = import_name_findings(pe_with_functions([("api-ms-win-crt-heap-l1-1-0.dll", [3])]), recorded)
+    expect(f"an import of an API set by ordinal is a finding ({ordinal})",
+           len(ordinal) == 1 and "by ordinal" in ordinal[0])
+    expect("an import of a DLL no export list is recorded for is not held to one",
+           import_name_findings(pe_with_functions([("KERNEL32.dll", ["NoSuchFunction"])]), recorded) == [])
     # The program counts the libraries it imports from: one of the package it names nothing of is
     # outside its count.
     both = (f"{LIBRARY}.dll", f"{EXT_LIBRARY}.dll")

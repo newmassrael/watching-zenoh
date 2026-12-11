@@ -1046,8 +1046,8 @@ jobs:
 
   # Layers C1pw and C1pd, in a job of their own: each release profile's library (the two arms of
   # configs/profiles/host-peer-ext-admin*.conf) compiled for x64 Windows, its debug and its release
-  # build (C1pw), then linked as the packager links its DLL and read as the packager reads it
-  # (C1pd), on Linux. A Windows package job reads the whole DLL on a Windows runner; these two are
+  # build (C1pw), then linked for x64 and x86 Windows as the packager links its DLL and read as the
+  # packager reads it (C1pd), on Linux. A Windows package job reads the whole DLL on a Windows runner; these two are
   # where a release profile that stops compiling or linking for Windows reds on Linux, every night.
   #
   # NO apt step, as C1pl: the link is the pinned toolchain's own `rust-lld` with no library of
@@ -1103,7 +1103,7 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'pico-windows-release/C1pw') }}
         run: bash scripts/run-ci.sh --layer C1pw
 
-      - name: Layer C1pd — each release profile's DLL links for x64 Windows and reads as packaged
+      - name: Layer C1pd — each release profile's DLL links for x64 and x86 Windows and reads as packaged
         # `!cancelled()` rather than the default `success()`: a red compile of one profile must not
         # leave the other's link unjudged.
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'pico-windows-release/C1pd') }}
