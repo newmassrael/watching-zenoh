@@ -130,9 +130,19 @@ each load, store and read-modify-write is a switch point and is judged by a memo
 read any store not hidden by one it happens after). Code whose protocol is atomic takes its
 atomics from there, and its tests run under `check` like every other boundary test. Until then
 such a test stays a pending row, owed this step, never a system row. The types and the model are
-in place (`crates/wz-host-sync/src/atomic.rs`, "Atomics" in `model.rs`): the crate's other
-synchronisations join every thread's clock at each of their points, more order than the program
-has, so no read the model lets happen is one the hardware could not make.
+in place (`crates/wz-host-sync/src/atomic.rs`, `model.rs`).
+
+The model keeps the crate's own locks to the order their words make (`src/word.rs`): a release
+orders the next holder and no other thread, a try that finds the lock held orders nothing and may
+read a hold already let go of, and a sleep orders nothing. A model whose every synchronisation
+ordered every thread, as this one first did, cannot see the faults that mix a lock with an atomic
+beside it, which is the shape of a flag left to a lock's holder; the first search run under the
+locks' own order found one in the engine (a close left to a face's place with no fence between
+the flag and the try, which neither thread then makes). A stale read counts against the bound as
+a preemption does, so a search of many racing loads stays within it. What the model still gives
+more order than the hardware has, and so cannot show a fault of: a `SeqCst` fence joins all its
+thread's clock had, a failed exchange outside a lock's try reads the latest store, and no load is
+made after a store that follows it.
 
 A model build reads pico's monotonic clock from the run (`crates/wz-capi-pico/src/os/unix.rs` and
 `os/windows.rs`, `clock_now`), so a deadline the C ABI computes and a timed wait of the run agree
