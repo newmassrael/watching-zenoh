@@ -2839,6 +2839,22 @@ fn assert_hello_counts_agree(
 #[test]
 #[ignore = "spawns a real zenohd and two cc-compiled binaries; run by run-ci Layer Z"]
 fn pico_zscout_source_on_wz_capi_matches_the_real_pico_against_a_zenohd() {
+    // The scouts ask on the group and the router answers with its non-loopback locators, so
+    // the leg needs a stack with a multicast device that holds an address.
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            pico_zscout_source_on_wz_capi_matches_the_real_pico_against_a_zenohd
+        ),
+        &[
+            wz_codegen_build::ZENOHD_FIXTURE,
+            wz_codegen_build::ZENOH_PICO_FIXTURE,
+            wz_integration_tests::common::PicoLibraryForm::stated().fixture(),
+        ],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir for the compiled binaries");
     let dropin = dropin_binary("z_scout", dir.path());
     let oracle = oracle_binary("z_scout", dir.path());
@@ -2985,6 +3001,21 @@ fn pico_zscout_source_on_wz_capi_matches_the_real_pico_against_a_zenohd() {
 #[test]
 #[ignore = "spawns two real zenohd routers and two cc-compiled binaries; run by run-ci Layer Z"]
 fn pico_zscout_source_on_wz_capi_reports_every_zenohd_on_the_group() {
+    // In the network the single-router leg above runs in, for the same reason.
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            pico_zscout_source_on_wz_capi_reports_every_zenohd_on_the_group
+        ),
+        &[
+            wz_codegen_build::ZENOHD_FIXTURE,
+            wz_codegen_build::ZENOH_PICO_FIXTURE,
+            wz_integration_tests::common::PicoLibraryForm::stated().fixture(),
+        ],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir for the compiled binaries");
     let dropin = dropin_binary("z_scout", dir.path());
     let oracle = oracle_binary("z_scout", dir.path());

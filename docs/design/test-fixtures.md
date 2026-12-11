@@ -237,6 +237,10 @@ scouting socket to the wildcard, or leaving the option on, turns its arm red.
 | a-pico-c-abi-session-joins-the-group-its-connect-names | connect_group_roundtrip (wz-capi-pico) | multicast-loopback |
 | sessions-scout-role | sessions_driver_scout_binary (wz-ap-demo) | multicast-loopback |
 | quic_e2e (Layer C1bd) | a_listen_iface_bind_decides_whether_a_loopback_quic_dial_connects (wz-runtime-tokio) | device-beside-loopback |
+| Layer Z: pico-zscout-source-on-wz-capi-matches-the-real-pico-against-a-zenohd, pico-zscout-source-on-wz-capi-reports-every-zenohd-on-the-group | the two zscout legs of pico_c_examples_on_wz_capi_dropin; the no-default-route witness re-runs them in its own stack of the same network | multicast-loopback |
+| Layer Z: pico-upstream-api-tests-on-wz, pico-local-delivery-upstream-tests-on-wz | the routed upstream pico programs, which open a default-config client that scouts (all but connectivity, which dials the locator it is handed), and the source-info and admin-space programs under the control (`WZ_PICO_API_ORACLE`) | multicast-loopback |
+| Layer Z: wz-gossip-autoconnect-zenohd-interop | the six legs with a third-party zenohd peer, whose flooded locators are its non-loopback ones | multicast-loopback |
+| Layer Z: quic-acceptor-iface | wz_quic_acceptor_honours_listen_iface_against_zenohd | device-beside-loopback |
 | clippy.*, demo.*, group-package(.dir), pico.coop-reference, admin-probe.* | builds and checks | none |
 
 This table was read from each test's source (the groups it names, and whether it builds a

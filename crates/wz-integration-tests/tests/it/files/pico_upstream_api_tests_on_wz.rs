@@ -455,7 +455,7 @@ fn assert_cannot_link(name: &str, build: &Build, against_wz: bool, expected: &[&
     match compile_upstream_test(name, build, against_wz) {
         Ok(_) if against_wz => panic!(
             "upstream {name}.c now links against wz: move it to the run list \
-             (`upstream_tests!`) and delete its pin"
+             (a routed test of its own) and delete its pin"
         ),
         Ok(_) => panic!(
             "upstream {name}.c now links against the real integration-arm library, so that \
@@ -497,45 +497,205 @@ fn pinned(name: &str, build: &Build, wz_lacks: &[&str], control: Control) {
     }
 }
 
-/// One `#[test]` per upstream program. `alone` programs need no router; `routed` ones run
-/// beside a zenohd.
-macro_rules! upstream_tests {
-    ($( $kind:ident $fn_name:ident => $prog:literal $(, $build:expr)? ; )+) => {$(
+/// One `#[test]` per upstream program that needs no router.
+macro_rules! alone_upstream_tests {
+    ($( $fn_name:ident => $prog:literal ; )+) => {$(
         // wz-proves: none -- upstream's own self-asserting test against wz; the router is the only foreign party
         #[test]
         #[ignore = "builds one of upstream's zenoh-pico API tests and runs it against wz; run by run-ci Layer Z"]
         fn $fn_name() {
-            let build = upstream_tests!(@build $($build)?);
-            run_upstream_test($prog, &build, upstream_tests!(@routed $kind));
+            run_upstream_test($prog, &Build::default(), false);
         }
     )+};
-    (@build) => { Build::default() };
-    (@build $b:expr) => { $b };
-    (@routed alone) => { false };
-    (@routed routed) => { true };
 }
 
-upstream_tests! {
-    alone upstreams_null_drop_test_passes_on_wz_in_the_zenohd_lane => "z_api_null_drop_test";
-    alone upstreams_double_drop_test_passes_on_wz_in_the_zenohd_lane => "z_api_double_drop_test";
-    alone upstreams_bytes_test_passes_on_wz_in_the_zenohd_lane => "z_api_bytes_test";
-    alone upstreams_encoding_test_passes_on_wz_in_the_zenohd_lane => "z_api_encoding_test";
-    routed upstreams_alignment_test_passes_on_wz_beside_a_zenohd => "z_api_alignment_test";
-    routed upstreams_liveliness_test_passes_on_wz_beside_a_zenohd => "z_api_liveliness_test";
-    routed upstreams_cancellation_test_passes_on_wz_beside_a_zenohd => "z_api_cancellation_test";
-    routed upstreams_matching_test_passes_on_wz_beside_a_zenohd => "z_api_matching_test";
-    routed upstreams_connectivity_test_passes_on_wz_beside_a_zenohd => "z_api_connectivity_test";
-    routed upstreams_queryable_test_passes_on_wz_beside_a_zenohd => "z_api_queryable_test";
-    routed upstreams_advanced_pubsub_test_passes_on_wz_beside_a_zenohd => "z_api_advanced_pubsub_test", WITH_TCP_PROXY;
-    routed upstreams_callback_drop_on_undeclare_test_passes_on_wz_beside_a_zenohd => "z_api_callback_drop_on_undeclare_test", WITH_TCP_PROXY;
-    routed upstreams_batching_test_passes_on_wz_beside_a_zenohd => "z_api_batching_test";
-    routed upstreams_client_test_passes_on_wz_beside_a_zenohd => "z_client_test", CLIENT_TEST_PUBLIC_API;
+alone_upstream_tests! {
+    upstreams_null_drop_test_passes_on_wz_in_the_zenohd_lane => "z_api_null_drop_test";
+    upstreams_double_drop_test_passes_on_wz_in_the_zenohd_lane => "z_api_double_drop_test";
+    upstreams_bytes_test_passes_on_wz_in_the_zenohd_lane => "z_api_bytes_test";
+    upstreams_encoding_test_passes_on_wz_in_the_zenohd_lane => "z_api_encoding_test";
+}
+
+// The routed programs run beside a zenohd, and each one that scouts runs in a stack of the
+// `multicast-loopback` network (`wz_codegen_build::enter_network`), which the test names itself so
+// the lane that runs it is given one: such a program opens its sessions with a default config,
+// which finds the router by scouting its multicast group, and the router answers with the
+// locators of its non-loopback interfaces. The lane's own stack has `lo` alone.
+
+/// The store fixtures a routed run reads, made before its stack is.
+const ROUTED_FIXTURES: &[&str] = &[
+    wz_codegen_build::ZENOHD_FIXTURE,
+    wz_codegen_build::ZENOH_PICO_FIXTURE,
+];
+
+// wz-proves: none -- upstream's own self-asserting test against wz; the router is the only foreign party
+#[test]
+#[ignore = "builds one of upstream's zenoh-pico API tests and runs it against wz; run by run-ci Layer Z"]
+fn upstreams_alignment_test_passes_on_wz_beside_a_zenohd() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(upstreams_alignment_test_passes_on_wz_beside_a_zenohd),
+        ROUTED_FIXTURES,
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
+    run_upstream_test("z_api_alignment_test", &Build::default(), true);
+}
+
+// wz-proves: none -- upstream's own self-asserting test against wz; the router is the only foreign party
+#[test]
+#[ignore = "builds one of upstream's zenoh-pico API tests and runs it against wz; run by run-ci Layer Z"]
+fn upstreams_liveliness_test_passes_on_wz_beside_a_zenohd() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(upstreams_liveliness_test_passes_on_wz_beside_a_zenohd),
+        ROUTED_FIXTURES,
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
+    run_upstream_test("z_api_liveliness_test", &Build::default(), true);
+}
+
+// wz-proves: none -- upstream's own self-asserting test against wz; the router is the only foreign party
+#[test]
+#[ignore = "builds one of upstream's zenoh-pico API tests and runs it against wz; run by run-ci Layer Z"]
+fn upstreams_cancellation_test_passes_on_wz_beside_a_zenohd() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(upstreams_cancellation_test_passes_on_wz_beside_a_zenohd),
+        ROUTED_FIXTURES,
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
+    run_upstream_test("z_api_cancellation_test", &Build::default(), true);
+}
+
+// wz-proves: none -- upstream's own self-asserting test against wz; the router is the only foreign party
+#[test]
+#[ignore = "builds one of upstream's zenoh-pico API tests and runs it against wz; run by run-ci Layer Z"]
+fn upstreams_matching_test_passes_on_wz_beside_a_zenohd() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(upstreams_matching_test_passes_on_wz_beside_a_zenohd),
+        ROUTED_FIXTURES,
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
+    run_upstream_test("z_api_matching_test", &Build::default(), true);
+}
+
+// wz-proves: none -- upstream's own self-asserting test against wz; the router is the only foreign party
+#[test]
+#[ignore = "builds one of upstream's zenoh-pico API tests and runs it against wz; run by run-ci Layer Z"]
+fn upstreams_connectivity_test_passes_on_wz_beside_a_zenohd() {
+    // It dials the locator it is handed and scouts for nothing, so the lane's stack serves it.
+    run_upstream_test("z_api_connectivity_test", &Build::default(), true);
+}
+
+// wz-proves: none -- upstream's own self-asserting test against wz; the router is the only foreign party
+#[test]
+#[ignore = "builds one of upstream's zenoh-pico API tests and runs it against wz; run by run-ci Layer Z"]
+fn upstreams_queryable_test_passes_on_wz_beside_a_zenohd() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(upstreams_queryable_test_passes_on_wz_beside_a_zenohd),
+        ROUTED_FIXTURES,
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
+    run_upstream_test("z_api_queryable_test", &Build::default(), true);
+}
+
+// wz-proves: none -- upstream's own self-asserting test against wz; the router is the only foreign party
+#[test]
+#[ignore = "builds one of upstream's zenoh-pico API tests and runs it against wz; run by run-ci Layer Z"]
+fn upstreams_advanced_pubsub_test_passes_on_wz_beside_a_zenohd() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            upstreams_advanced_pubsub_test_passes_on_wz_beside_a_zenohd
+        ),
+        ROUTED_FIXTURES,
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
+    run_upstream_test("z_api_advanced_pubsub_test", &WITH_TCP_PROXY, true);
+}
+
+// wz-proves: none -- upstream's own self-asserting test against wz; the router is the only foreign party
+#[test]
+#[ignore = "builds one of upstream's zenoh-pico API tests and runs it against wz; run by run-ci Layer Z"]
+fn upstreams_callback_drop_on_undeclare_test_passes_on_wz_beside_a_zenohd() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            upstreams_callback_drop_on_undeclare_test_passes_on_wz_beside_a_zenohd
+        ),
+        ROUTED_FIXTURES,
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
+    run_upstream_test(
+        "z_api_callback_drop_on_undeclare_test",
+        &WITH_TCP_PROXY,
+        true,
+    );
+}
+
+// wz-proves: none -- upstream's own self-asserting test against wz; the router is the only foreign party
+#[test]
+#[ignore = "builds one of upstream's zenoh-pico API tests and runs it against wz; run by run-ci Layer Z"]
+fn upstreams_batching_test_passes_on_wz_beside_a_zenohd() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(upstreams_batching_test_passes_on_wz_beside_a_zenohd),
+        ROUTED_FIXTURES,
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
+    run_upstream_test("z_api_batching_test", &Build::default(), true);
+}
+
+// wz-proves: none -- upstream's own self-asserting test against wz; the router is the only foreign party
+#[test]
+#[ignore = "builds one of upstream's zenoh-pico API tests and runs it against wz; run by run-ci Layer Z"]
+fn upstreams_client_test_passes_on_wz_beside_a_zenohd() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(upstreams_client_test_passes_on_wz_beside_a_zenohd),
+        ROUTED_FIXTURES,
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
+    run_upstream_test("z_client_test", &CLIENT_TEST_PUBLIC_API, true);
 }
 
 // wz-proves: none -- pins the set of pico-private symbols a program needs that wz does not export
 #[test]
 #[ignore = "compiles one of upstream's zenoh-pico API tests against wz; run by run-ci Layer Z"]
 fn upstreams_source_info_test_reaches_pico_internals_wz_does_not_export_zenohd_lane() {
+    // Under the control the real library's program runs beside a zenohd and scouts for it, as the
+    // routed programs above do.
+    if !against_wz()
+        && wz_codegen_build::enter_network(
+            "multicast-loopback",
+            &wz_codegen_build::libtest_name!(
+                upstreams_source_info_test_reaches_pico_internals_wz_does_not_export_zenohd_lane
+            ),
+            ROUTED_FIXTURES,
+        ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     // It reads the payload by the private `_z_bytes_*` accessors, off the `_z_sample_t` it is
     // handed as a struct.
     pinned(
@@ -550,6 +710,19 @@ fn upstreams_source_info_test_reaches_pico_internals_wz_does_not_export_zenohd_l
 #[test]
 #[ignore = "compiles one of upstream's zenoh-pico API tests against wz; run by run-ci Layer Z"]
 fn upstreams_admin_space_test_reaches_pico_internals_wz_does_not_export_zenohd_lane() {
+    // Under the control the real library's program runs beside a zenohd and scouts for it, as the
+    // routed programs above do.
+    if !against_wz()
+        && wz_codegen_build::enter_network(
+            "multicast-loopback",
+            &wz_codegen_build::libtest_name!(
+                upstreams_admin_space_test_reaches_pico_internals_wz_does_not_export_zenohd_lane
+            ),
+            ROUTED_FIXTURES,
+        ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     // It builds its keyexprs and collects the replies with pico's private list, slist, string
     // and keyexpr helpers.
     pinned(

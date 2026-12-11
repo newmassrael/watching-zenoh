@@ -194,6 +194,16 @@ fn run_arm(iface: &str, cert_path: &str, key_path: &str, budget: Duration) -> (S
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features quic,locator-iface + zenohd); runs via --ignored"]
 fn wz_quic_acceptor_honours_listen_iface_against_zenohd() {
+    // Arm B's device is the one more device of `device-beside-loopback`: a lane runs its tests
+    // in a stack with `lo` alone, where no such name exists.
+    if wz_codegen_build::enter_network(
+        "device-beside-loopback",
+        &wz_codegen_build::libtest_name!(wz_quic_acceptor_honours_listen_iface_against_zenohd),
+        &[wz_codegen_build::ZENOHD_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let other_iface = a_non_loopback_interface_name();
 
     // wz's self-signed `localhost` cert+key: the cert wz PRESENTS as the quic
