@@ -831,8 +831,9 @@ mod snapshot_tests {
     }
 
     /// The snapshots of the faces whose rows a watch of rows is told are handed to its watcher,
-    /// each once at its last row. Turned red by a gathering that hands a face on before its last
-    /// row, or never.
+    /// each once at its last row, with every link: two, or the one a face holds in a build whose
+    /// faces aggregate none (`FACE_LINKS`). Turned red by a gathering that hands a face on before
+    /// its last row, or never.
     #[test]
     fn a_watch_of_rows_tells_its_watcher_the_faces_the_rows_make() {
         let told: Arc<Mutex<alloc::vec::Vec<(FaceEventKind, u8, usize)>>> =
@@ -844,11 +845,18 @@ mod snapshot_tests {
             })),
             Lent::try_boxed().expect("the test's heap"),
         );
-        let mut two = one_link_face(3);
-        two.links
-            .push(LinkSnapshot::unicast("tcp/a1", "tcp/b", None, 1500));
+        let links = wz_session_core::face::FACE_LINKS.min(2);
+        let mut first = one_link_face(3);
+        for _ in 1..links {
+            assert!(
+                first
+                    .links
+                    .push(LinkSnapshot::unicast("tcp/a1", "tcp/b", None, 1500)),
+                "room for {links} links"
+            );
+        }
         for (kind, face) in [
-            (FaceEventKind::Up, two),
+            (FaceEventKind::Up, first),
             (FaceEventKind::Down, one_link_face(4)),
         ] {
             FaceLinkRow::each_of_snapshot(&face, |row, texts| {
@@ -857,7 +865,7 @@ mod snapshot_tests {
         }
         assert_eq!(
             *told.lock(),
-            [(FaceEventKind::Up, 3, 2), (FaceEventKind::Down, 4, 1)]
+            [(FaceEventKind::Up, 3, links), (FaceEventKind::Down, 4, 1)]
         );
     }
 
