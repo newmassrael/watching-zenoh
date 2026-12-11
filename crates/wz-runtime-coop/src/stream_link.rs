@@ -63,6 +63,8 @@ use alloc::vec;
 
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 use wz_session_core::link::records::TxLane;
+#[cfg(wz_room_promises)]
+use wz_session_core::link::RoomPermit;
 use wz_session_core::link::{
     LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, LostCause, RoomAnswer, RoomWait, TxLent,
     TxSlot, DEFAULT_LINK_MTU, STREAM_BATCH_LENGTH_BYTES,
@@ -1870,6 +1872,8 @@ use tx_half::{TxHalf, TxHold, CLOSE_ENDED, CLOSE_UNTIMED};
 /// The half of a [`StreamFlow`] a send reaches, apart in a module of its own so that what it
 /// keeps is reached only through a hold of it ([`TxHold`]).
 mod tx_half {
+    #[cfg(wz_room_promises)]
+    use crate::atomic::{Arc, AtomicUsize};
     use crate::atomic::{AtomicBool, Ordering};
     use crate::link_storage::TxRegion;
     use wz_session_core::byte_cells::CellFlag;
@@ -1902,6 +1906,25 @@ mod tx_half {
         /// Whether the close has ended the stream's sending direction, so it is ended once
         /// however many turns wait for its delivery. Read and written under a hold.
         shut: C,
+        /// How many frames of room the link promised and the promises' permits hold
+        /// ([`TxHold::promise`]): counted up under a hold, and down by a permit's drop, which may
+        /// be on any thread and holds nothing of the link, and so is shared by count with it.
+        #[cfg(wz_room_promises)]
+        promised: Arc<AtomicUsize>,
+    }
+
+    /// The room a link promised for `frames` frames, given back as it drops.
+    #[cfg(wz_room_promises)]
+    struct Promised {
+        count: Arc<AtomicUsize>,
+        frames: usize,
+    }
+
+    #[cfg(wz_room_promises)]
+    impl Drop for Promised {
+        fn drop(&mut self) {
+            self.count.fetch_sub(self.frames, Ordering::Release);
+        }
     }
 
     /// A close whose wait starts at its next turn ([`TxHalf::close_due_us`]).
@@ -1920,6 +1943,8 @@ mod tx_half {
                 closing: C::new(false),
                 close_due_us: WordCell::new(CLOSE_UNTIMED),
                 shut: C::new(false),
+                #[cfg(wz_room_promises)]
+                promised: Arc::new(AtomicUsize::new(0)),
             }
         }
 
@@ -2011,6 +2036,22 @@ mod tx_half {
         /// Keep `due_us` as when the close gives up on the stream ([`TxHalf::close_due_us`]).
         pub(super) fn set_close_due_us(&self, due_us: u64) {
             self.half.close_due_us.store(due_us, Ordering::Relaxed);
+        }
+
+        /// How many frames of room the link's promises hold now ([`TxHalf::promised`]).
+        #[cfg(wz_room_promises)]
+        pub(super) fn promised(&self) -> usize {
+            self.half.promised.load(Ordering::Acquire)
+        }
+
+        /// Promise the room of `frames` frames, counted under this hold, until the permit drops.
+        #[cfg(wz_room_promises)]
+        pub(super) fn promise(&self, frames: usize) -> wz_session_core::link::RoomPermit {
+            self.half.promised.fetch_add(frames, Ordering::Acquire);
+            wz_session_core::link::RoomPermit::held(Promised {
+                count: Arc::clone(&self.half.promised),
+                frames,
+            })
         }
     }
 
@@ -2992,6 +3033,24 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         tx.region().discard();
     }
 
+    // A sender that asks for room is answered past the frames the link promised
+    // (`Self::try_reserve_rooms_for`): the ring has room for one frame more than those, once it wrote
+    // what the stream takes now. The frames the session holds lent count as they lie, since a
+    // promise is room on the ring and not a turn of the session's. Where nothing is promised, and
+    // on a link that has ended, the question is the ring's alone.
+    #[cfg(wz_room_promises)]
+    fn room_past_promises(&self, tx: &TxHold<'_, C>, lane: TxLane) -> bool {
+        let promised = tx.promised();
+        if promised == 0 {
+            return true;
+        }
+        self.write_owed(tx);
+        self.unwritable()
+            || tx
+                .region()
+                .has_room_for_frames(promised.saturating_add(1), lane)
+    }
+
     // The question of room now (`Self::room_for` waits on it): the link writes what its ring has
     // published as far
     // as the stream takes it now, and has room while its ring has room for a frame as long as the
@@ -3009,6 +3068,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     fn room_now(&self, lend: bool, lane: TxLane) -> (RoomAnswer, Option<TxLent>) {
         let free = RoomAnswer::at_once(LinkRoom::Free);
         let tx = self.tx.hold();
+        #[cfg(wz_room_promises)]
+        if !self.room_past_promises(&tx, lane) {
+            return (RoomAnswer::at_once(LinkRoom::Congested), None);
+        }
         // One take of the ring answers whether it owes the stream and lends, where the framing owes
         // nothing of its own: the walk of what is owed has nothing to write then.
         if lend
@@ -3120,6 +3183,39 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         } else {
             self.room_for(false, TxLane::of(priority), wait.wait_us()).0
         }
+    }
+
+    // Room for `frames` frames promised on the ring past every frame promised already, once the link
+    // wrote what the stream takes now: held back from every sender that asks for room
+    // (`Self::room_past_promises`) until the permit drops. The promise's own frames are lent without
+    // asking (`Self::tx_lend`) and take the room held for them, the permit held until the last is
+    // handed over. A link that has ended promises room, as it answers room, so the send that
+    // follows reports the end; a frame carried apart is promised its carriage's room as it stands,
+    // its datagrams written as they are sent.
+    #[cfg(wz_room_promises)]
+    #[inline(never)]
+    pub(crate) fn try_reserve_rooms_for(
+        &self,
+        class: Reliability,
+        priority: Priority,
+        frames: usize,
+    ) -> Option<RoomPermit> {
+        #[cfg(feature = "quic")]
+        if self.carries_apart(class) {
+            return (self.room_apart(false).0.room == LinkRoom::Free).then(RoomPermit::trivial);
+        }
+        #[cfg(not(feature = "quic"))]
+        let _ = class;
+        let frames = frames.max(1);
+        let tx = self.tx.hold();
+        self.write_owed(&tx);
+        if self.unwritable() {
+            return Some(RoomPermit::trivial());
+        }
+        let past = tx.promised().saturating_add(frames);
+        tx.region()
+            .has_room_for_frames(past, TxLane::of(priority))
+            .then(|| tx.promise(frames))
     }
 
     // The session encodes a batch straight into the link's ring behind the room its length takes,
@@ -6880,6 +6976,53 @@ mod tests {
             link.wait_for_room(Priority::DEFAULT, RoomWait::Block { wait_us: 5_000_000 }),
             RoomAnswer::at_once(LinkRoom::Free),
             "an ended link waits for nothing"
+        );
+    }
+
+    /// A promise of room is room the ring holds back: while the permit of one frame's promise
+    /// lives, a sender that asks for room is answered past it, no room where the ring holds none
+    /// for one frame more, and a promise past the ring's room is refused; the promise's own frame,
+    /// lent without asking, takes the room promised, and the permit's drop gives the room back. The
+    /// CONTROL is the same question before the promise, answered room. Turned red by a promise that
+    /// holds nothing (`Self::room_past_promises` not asked), or one granted past the ring's room.
+    #[cfg(wz_room_promises)]
+    #[test]
+    fn a_promise_of_room_holds_it_from_every_sender_that_asks() {
+        let link = link();
+        link.pipe().full.set(true);
+        let drop = RoomWait::Drop { wait_us: 0 };
+        assert_eq!(
+            link.send_blocking(&[b'l'; 30], Reliability::Reliable),
+            LinkSendOutcome::Sent
+        );
+        assert_eq!(
+            link.wait_for_room(Priority::DEFAULT, drop),
+            RoomAnswer::at_once(LinkRoom::Free),
+            "CONTROL: room for a frame behind the owed one"
+        );
+        let promise = link
+            .try_reserve_rooms_for(Reliability::Reliable, Priority::DEFAULT, 1)
+            .expect("room for the frame behind the owed one");
+        assert!(promise.is_held(), "held by the ring");
+        assert!(
+            link.try_reserve_rooms_for(Reliability::Reliable, Priority::DEFAULT, 1)
+                .is_none(),
+            "no room past the frame promised"
+        );
+        assert_eq!(
+            link.wait_for_room(Priority::DEFAULT, drop),
+            RoomAnswer::at_once(LinkRoom::Congested),
+            "a sender that asks is answered past the promise"
+        );
+        let promised = link
+            .tx_lend(30, Priority::DEFAULT)
+            .expect("the promise's frame takes the room promised");
+        link.tx_slot_abort(promised.grant.slot);
+        core::mem::drop(promise);
+        assert_eq!(
+            link.wait_for_room(Priority::DEFAULT, drop),
+            RoomAnswer::at_once(LinkRoom::Free),
+            "the room is back once the permit drops"
         );
     }
 
