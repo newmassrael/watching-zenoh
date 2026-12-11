@@ -262,29 +262,6 @@ fn unresolved(iface: &str) {
     );
 }
 
-/// The `#iface=` of an IPv4 group: an address literal is the selector itself; a name is its
-/// interface's first IPv4 address, once the interface is shown to be there, up and running.
-fn iface_selector_v4(iface: &str) -> Result<Option<Ipv4Addr>, PlanError> {
-    if let Some(address) = read_ipv4_addr(iface.as_bytes()) {
-        return Ok(Some(address));
-    }
-    if read_ipv6_addr(iface.as_bytes()).is_some() {
-        return Err(PlanError::IfaceFamily);
-    }
-    let mut first = [IpAddr::V4(Ipv4Addr::UNSPECIFIED)];
-    match interfaces::unicast_addresses_of_interface(iface, &IpAddr::is_ipv4, &mut first) {
-        Ok(kept) => first_kept(&first, kept)
-            .and_then(v4_of)
-            .map(Some)
-            .ok_or(PlanError::IfaceHoldsNoAddress),
-        Err(IfaceResolveError::Undetermined) => {
-            unresolved(iface);
-            Ok(None)
-        }
-        Err(e) => Err(PlanError::Iface(e)),
-    }
-}
-
 /// The one interface that holds `address`, by its index, with the address itself: refused when
 /// none or several hold it, and left on the system's interface, after `unresolved`, where this
 /// host cannot tell. Inlined, so the locator's reading of an address literal is the code it was
@@ -309,35 +286,59 @@ fn pinned_by_holder(
     }
 }
 
-/// The `#iface=` of an IPv6 group, as the index its join and its egress take and the address of
-/// it a link sends from: an address literal is the one interface that holds it, with the address
-/// itself; a name is that interface's own index, once the interface is shown to be there, up,
-/// running and holding an IPv6 address, with the first such address.
-fn iface_selector_v6(iface: &str) -> Result<Option<PinnedV6>, PlanError> {
-    if read_ipv4_addr(iface.as_bytes()).is_some() {
-        return Err(PlanError::IfaceFamily);
+/// The `#iface=` of a group of the family `v6` names, as the address of the interface its join
+/// and its egress take and, for an IPv6 group, that interface's index (0 for an IPv4 one, whose
+/// join names the address): an address literal of the group's family is the selector itself, an
+/// IPv6 one pinned to the one interface that holds it, and one of the other family is refused; a
+/// name is its interface's first address of the family, once the interface is shown to be there,
+/// up and running, with its index for an IPv6 group. One reader for both families: each family
+/// carried a copy of its own of the literal's reading and of the interface's walk.
+fn iface_selector(iface: &str, v6: bool) -> Result<Option<(IpAddr, u32)>, PlanError> {
+    let text = iface.as_bytes();
+    let literal = read_ipv4_addr(text)
+        .map(IpAddr::V4)
+        .or_else(|| read_ipv6_addr(text).map(IpAddr::V6));
+    match literal {
+        Some(address) if address.is_ipv6() != v6 => return Err(PlanError::IfaceFamily),
+        Some(IpAddr::V6(address)) => {
+            return pinned_by_holder(address, || unresolved(iface))
+                .map(|pinned| pinned.map(|pinned| (IpAddr::V6(pinned.address), pinned.index)));
+        }
+        Some(address) => return Ok(Some((address, 0))),
+        None => {}
     }
-    if let Some(address) = read_ipv6_addr(iface.as_bytes()) {
-        return pinned_by_holder(address, || unresolved(iface));
-    }
-    let mut first = [IpAddr::V6(Ipv6Addr::UNSPECIFIED)];
-    match interfaces::unicast_addresses_of_interface(iface, &IpAddr::is_ipv6, &mut first) {
-        Ok(kept) => match first_kept(&first, kept).and_then(v6_of) {
-            Some(address) => match interfaces::interface_index_of_name(iface) {
-                Ok(index) => Ok(Some(PinnedV6 { index, address })),
-                Err(IfaceResolveError::Undetermined) => {
-                    unresolved(iface);
-                    Ok(None)
-                }
-                Err(e) => Err(PlanError::Iface(e)),
-            },
-            None => Err(PlanError::IfaceHoldsNoAddress),
-        },
-        Err(IfaceResolveError::Undetermined) => {
+    let mut first = [IpAddr::V4(Ipv4Addr::UNSPECIFIED)];
+    let family: &dyn Fn(&IpAddr) -> bool = if v6 {
+        &IpAddr::is_ipv6
+    } else {
+        &IpAddr::is_ipv4
+    };
+    let address = match interfaces::unicast_addresses_of_interface(iface, family, &mut first) {
+        Ok(kept) => first_kept(&first, kept)
+            .filter(|address| address.is_ipv6() == v6)
+            .ok_or(PlanError::IfaceHoldsNoAddress)?,
+        Err(e) => return left_unresolved(iface, e),
+    };
+    let index = if v6 {
+        match interfaces::interface_index_of_name(iface) {
+            Ok(index) => index,
+            Err(e) => return left_unresolved(iface, e),
+        }
+    } else {
+        0
+    };
+    Ok(Some((address, index)))
+}
+
+/// What a lookup of `iface` the host refused leaves: the system's interface, after
+/// `unresolved`, where the host cannot tell, else the refusal.
+fn left_unresolved(iface: &str, e: IfaceResolveError) -> Result<Option<(IpAddr, u32)>, PlanError> {
+    match e {
+        IfaceResolveError::Undetermined => {
             unresolved(iface);
             Ok(None)
         }
-        Err(e) => Err(PlanError::Iface(e)),
+        e => Err(PlanError::Iface(e)),
     }
 }
 
@@ -351,21 +352,21 @@ fn hop_limit(cfg: &SocketConfig<'_>) -> Result<Option<u8>, PlanError> {
 impl<'a> Plan<'a> {
     /// Resolve `#iface=` and `#join=` against the group's family, the interface first.
     fn resolve(group: IpAddr, cfg: &SocketConfig<'a>) -> Result<Self, PlanError> {
+        let selected = match cfg.iface {
+            Some(iface) => iface_selector(iface, group.is_ipv6())?,
+            None => None,
+        };
         Ok(match group {
             IpAddr::V4(group) => Self::V4 {
                 group,
-                iface: match cfg.iface {
-                    Some(iface) => iface_selector_v4(iface)?,
-                    None => None,
-                },
+                iface: selected.and_then(|(address, _)| v4_of(address)),
                 joins: joins_of(cfg.extra_joins, v4_of)?,
             },
             IpAddr::V6(group) => Self::V6 {
                 group,
-                iface: match cfg.iface {
-                    Some(iface) => iface_selector_v6(iface)?,
-                    None => None,
-                },
+                iface: selected.and_then(|(address, index)| {
+                    v6_of(address).map(|address| PinnedV6 { index, address })
+                }),
                 joins: joins_of(cfg.extra_joins, v6_of)?,
             },
         })
@@ -1360,22 +1361,22 @@ pub fn mark_traffic_class<S: MulticastSocket>(socket: &S, dscp: u32) -> Result<(
 /// One group joined on the host's sockets: a session's [`GroupTransport`]. The joined socket is
 /// read, the send socket writes, and a datagram is taken only when one is queued. The joined socket
 /// and the buffer it reads into are the transport's receive half ([`HostGroupReceive`]), which a
-/// reader of the heap profile takes out of it (`SplitGroup::split_receive`) to hold apart
-/// from the send socket the group's senders share.
+/// joiner of the heap profile makes apart (`HostGroupTransport::halves`) to be held apart from
+/// the send socket the group's senders share.
 #[cfg(feature = "host-multicast")]
 pub struct HostGroupTransport<S: MulticastSocket> {
     /// The socket every datagram is sent from, `None` once the session has released the link.
     write: Option<S>,
     /// The group and its port, where every datagram is sent.
     group: SocketAddr,
-    /// The receive half, `None` once taken out of the transport.
+    /// The receive half while the transport is held whole, `None` where it was made apart.
     receive: Option<HostGroupReceive<S>>,
     /// The group's carrier, which the receive half holds too, wherever it is taken.
     carrier: Carrier,
 }
 
 /// Whether a group's link still carries: the one state its send half and its receive half answer
-/// by, shared by the two wherever the receive half is taken (`SplitGroup::split_receive`), so a
+/// by, shared by the two wherever the receive half is held (`HostGroupTransport::halves`), so a
 /// send the socket refused for good ends the group for the reader that steps it. An interface that
 /// went away leaves the joined socket silent on a POSIX kernel and refuses the next send
 /// (`ENODEV`, `ENETUNREACH`); upstream's link ends at a failed write as at a failed read
@@ -1425,7 +1426,7 @@ pub struct HostGroupReceive<S: MulticastSocket> {
     /// transport's socket refused for good does.
     carrier: Carrier,
     /// Whether a receive that passes no flag waits on the joined socket, up to its receive timeout:
-    /// made so when the half is taken out of its transport, where a reader waits in it.
+    /// made so when the half is made apart from its transport, where a reader waits in it.
     waits: bool,
     /// The receive timeout last set on the joined socket, in milliseconds.
     armed_ms: Option<c_int>,
@@ -1471,12 +1472,8 @@ impl<S: MulticastSocket> HostGroupTransport<S> {
         rx: GroupRx<Vec<u8>>,
         destinations: Destinations,
     ) -> Self {
-        let own = write.local();
-        // Dropped in the kernel where it takes a filter, so the reader is never woken by them; the
-        // receive still drops what reaches it.
-        read.drop_sent_by(own);
-        let own = Some(own);
-        let receive = HostGroupReceive::of(Some(read), own, group, rx, destinations);
+        let receive =
+            HostGroupReceive::beside(read, &write, group, rx, destinations, Carrier::up(), false);
         Self::of_halves(Some(write), group, receive)
     }
 
@@ -1544,14 +1541,46 @@ impl<S: MulticastSocket> Drop for HostGroupReceive<S> {
 
 #[cfg(feature = "host-multicast")]
 impl<S: MulticastSocket> HostGroupReceive<S> {
+    /// The half that reads `read`, joined to `group` beside the send socket `write`, into `rx`,
+    /// dropping what `write` sent and what `destinations` does not keep, by the group's carrier
+    /// `carrier`. `wait`: the half's receive waits on the joined socket where the socket can be
+    /// given a time to wait for, as a reader that holds the half apart waits in it.
+    fn beside(
+        read: S,
+        write: &S,
+        group: SocketAddr,
+        rx: GroupRx<Vec<u8>>,
+        destinations: Destinations,
+        carrier: Carrier,
+        wait: bool,
+    ) -> Self {
+        let own = write.local();
+        // Dropped in the kernel where it takes a filter, so the reader is never woken by them; the
+        // receive still drops what reaches it.
+        read.drop_sent_by(own);
+        let waits = wait && S::CAN_SET_RECEIVE_TIMEOUT && read.make_receive_wait();
+        Self::of(
+            Some(read),
+            Some(own),
+            group,
+            rx,
+            destinations,
+            carrier,
+            waits,
+        )
+    }
+
     /// The half that reads `read`, joined to `group`, into `rx`, dropping what `own` sent and
-    /// what `destinations` does not keep.
+    /// what `destinations` does not keep, by the group's carrier `carrier`, its receive waiting
+    /// on the joined socket where `waits`.
     fn of(
         read: Option<S>,
         own: Option<SocketAddr>,
         group: SocketAddr,
         rx: GroupRx<Vec<u8>>,
         destinations: Destinations,
+        carrier: Carrier,
+        waits: bool,
     ) -> Self {
         Self {
             read: ManuallyDrop::new(read),
@@ -1561,8 +1590,8 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
             rx: ManuallyDrop::new(rx),
             lent: None,
             kept: None,
-            carrier: Carrier::up(),
-            waits: false,
+            carrier,
+            waits,
             armed_ms: None,
         }
     }
@@ -1873,17 +1902,38 @@ wz_runtime_coop::with_heap_link_seams! {
         for HostGroupTransport<S>
     {
         type Receive = HostGroupReceive<S>;
+    }
 
-        // The half's reader is its own: the joined socket's receive may wait in it from here on,
-        // where it can be given a time to wait for.
-        fn split_receive(&mut self) -> Option<HostGroupReceive<S>> {
-            let mut receive = self.receive.take()?;
-            receive.waits = S::CAN_SET_RECEIVE_TIMEOUT
-                && receive
-                    .read
-                    .as_ref()
-                    .is_some_and(S::make_receive_wait);
-            Some(receive)
+    impl<S: MulticastSocket + 'static> HostGroupTransport<S> {
+        /// [`Self::with_rx`] with its two halves made apart, as a session's joiner hands them: the
+        /// half's reader is its own, so the joined socket's receive may wait in it, where it can be
+        /// given a time to wait for. Each half is made where the result holds it: a half made apart
+        /// and moved in is a copy of the whole receive state.
+        pub fn halves(
+            read: S,
+            write: S,
+            group: SocketAddr,
+            rx: GroupRx<Vec<u8>>,
+            destinations: Destinations,
+        ) -> wz_runtime_coop::group_transport::GroupHalves<Self> {
+            let carrier = Carrier::up();
+            wz_runtime_coop::group_transport::GroupHalves {
+                receive: HostGroupReceive::beside(
+                    read,
+                    &write,
+                    group,
+                    rx,
+                    destinations,
+                    carrier.clone(),
+                    true,
+                ),
+                transport: Self {
+                    write: Some(write),
+                    group,
+                    carrier,
+                    receive: None,
+                },
+            }
         }
     }
 
@@ -2394,6 +2444,28 @@ mod tests {
         assert_eq!(
             Plan::resolve(IpAddr::V4(GROUP), &other_family),
             Err(PlanError::Join)
+        );
+    }
+
+    /// The one selector reads an address literal for either family: of the group's family it is
+    /// the selector itself, an IPv4 one with no index; of the other family it is refused before
+    /// anything is looked up. Turned red by a selector that reads a literal of one family only,
+    /// or that looks an address of the other family up as a name.
+    #[test]
+    fn one_selector_reads_a_literal_of_either_family() {
+        assert_eq!(
+            iface_selector("127.0.0.1", false),
+            Ok(Some((IpAddr::V4(Ipv4Addr::LOCALHOST), 0)))
+        );
+        assert_eq!(
+            iface_selector("127.0.0.1", true),
+            Err(PlanError::IfaceFamily)
+        );
+        assert_eq!(iface_selector("::1", false), Err(PlanError::IfaceFamily));
+        assert_eq!(
+            iface_selector("ff02::1", false),
+            Err(PlanError::IfaceFamily),
+            "a group's literal is an address of its family whatever it names"
         );
     }
 
@@ -3227,7 +3299,19 @@ mod tests {
     // A wait made from outside the loop is a seam of the heap profile alone: a build that unifies
     // the slot profile in has neither the waits nor these two tests.
     wz_runtime_coop::with_heap_link_seams! {
-        use wz_runtime_coop::group_transport::{GroupReceive, SplitGroup};
+        use wz_runtime_coop::group_transport::{GroupHalves, GroupReceive};
+
+        /// The halves of a group read on `read` and sent from `write` to `to`, made apart as a
+        /// joiner makes them, into `rx` when the session lent one.
+        fn halves_of(
+            read: PosixUdpSocket,
+            write: PosixUdpSocket,
+            to: SocketAddr,
+            rx: Option<ByteBuf>,
+        ) -> GroupHalves<HostGroupTransport<PosixUdpSocket>> {
+            let rx = GroupRx::lent_or_own(rx, || alloc::vec![0; UDP_RX_CAPACITY]);
+            HostGroupTransport::halves(read, write, to, rx, Destinations::unjudged())
+        }
 
         /// The send socket's room is the group's: a datagram it takes is sent and the socket has room,
         /// asked by the session's loop or from outside it; a group that was left fails its send, has
@@ -3251,6 +3335,8 @@ mod tests {
                     peer.local(),
                     GroupRx::lent_or_own(None, Vec::new),
                     Destinations::unjudged(),
+                    Carrier::up(),
+                    false,
                 ),
             );
             let outside = transport.room_wait().expect("a wait from outside");
@@ -3274,9 +3360,9 @@ mod tests {
             );
         }
 
-        /// A buffer the session lent goes back with the receive half taken out of the group, and the
-        /// transport left behind holds none. Turned red by a half that keeps the lent buffer when
-        /// the group is left, or a transport that answers it once the half took it.
+        /// A buffer the session lent goes back with the receive half made apart from the group, and
+        /// the transport beside it holds none. Turned red by a half that keeps the lent buffer when
+        /// the group is left, or a transport that answers it though the half holds it.
         #[test]
         fn a_lent_buffer_goes_back_with_the_receive_half() {
             use wz_session_core::byte_cells::{ByteCells, ByteSource};
@@ -3287,8 +3373,10 @@ mod tests {
             let write = PosixUdpSocket::bind(loopback).expect("a sending socket");
             let to = read.local();
             let buf = HALF_CELLS.claim().expect("the cell");
-            let mut group = HostGroupTransport::new(read, write, to, Some(buf));
-            let mut half = group.split_receive().expect("the receive half");
+            let GroupHalves {
+                transport: mut group,
+                receive: mut half,
+            } = halves_of(read, write, to, Some(buf));
             assert!(group.give_back_rx().is_none(), "the transport holds none");
             half.close();
             let back = half.give_back_rx().expect("the lent buffer");
@@ -3297,12 +3385,12 @@ mod tests {
             assert_eq!(HALF_CELLS.in_use(), 0);
         }
 
-        /// The receive half taken out of a group reads what the group read: a member's datagram, past
-        /// what the group's own send socket sent, kept and lent again from where it lies; the
-        /// transport left behind opens, sends and receives nothing, and the half closed has left the
-        /// group. Turned red by a split that leaves the joined socket with the transport
-        /// (`HostGroupTransport::split_receive`), or an open that asks for the joined socket the half
-        /// took (`HostGroupTransport::open`).
+        /// The receive half made apart from a group reads what the group reads: a member's datagram,
+        /// past what the group's own send socket sent, kept and lent again from where it lies; the
+        /// transport beside it opens, sends and receives nothing, and the half closed has left the
+        /// group. Turned red by halves that leave the joined socket with the transport
+        /// (`HostGroupTransport::halves`), or an open that asks for the joined socket the half
+        /// holds (`HostGroupTransport::open`).
         #[test]
         fn a_groups_receive_half_reads_apart_from_its_send_half() {
             let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
@@ -3310,9 +3398,10 @@ mod tests {
             let write = PosixUdpSocket::bind(loopback).expect("a sending socket");
             let member = PosixUdpSocket::bind(loopback).expect("a member's socket");
             let to = read.local();
-            let mut group = HostGroupTransport::new(read, write, to, None);
-            let mut half = group.split_receive().expect("the receive half");
-            assert!(group.split_receive().is_none(), "taken out once");
+            let GroupHalves {
+                transport: mut group,
+                receive: mut half,
+            } = halves_of(read, write, to, None);
             assert!(group.open(), "the send half opens without the joined socket");
             assert!(
                 group.input_wait().is_none(),
@@ -3343,10 +3432,10 @@ mod tests {
             assert!(!half.recv_with(&mut |_, _| panic!("a closed half received")));
         }
 
-        /// The receive half taken out of a group answers by the group's one carrier: a send the
+        /// The receive half made apart from a group answers by the group's one carrier: a send the
         /// group's socket refuses for good ends the half's link too, for the reader that steps it,
         /// though the joined socket failed nothing. The CONTROL is the half before that send.
-        /// Turned red by a half that keeps a carrier of its own (`HostGroupTransport::of_halves`
+        /// Turned red by a half that keeps a carrier of its own (`HostGroupTransport::halves`
         /// not sharing it).
         #[test]
         fn a_send_refused_for_good_ends_the_receive_half_taken_out_of_the_group() {
@@ -3354,8 +3443,10 @@ mod tests {
             let read = PosixUdpSocket::bind(loopback).expect("a reading socket");
             let write = PosixUdpSocket::bind(loopback).expect("a sending socket");
             let to = read.local();
-            let mut group = HostGroupTransport::new(read, write, to, None);
-            let half = group.split_receive().expect("the receive half");
+            let GroupHalves {
+                transport: mut group,
+                receive: half,
+            } = halves_of(read, write, to, None);
             assert!(half.carrier_up() && !half.failed(), "CONTROL: the half carries");
             group.group = SocketAddr::from((Ipv4Addr::BROADCAST, to.port()));
             group.send_to_group(b"refused");
@@ -3366,11 +3457,11 @@ mod tests {
             );
         }
 
-        /// A receive half taken out of its group waits in its receive for a member's datagram, past
-        /// what the group's own send socket sent, and keeps it for the next receive to lend; with
-        /// nothing sent it waits its time out in the receive and keeps nothing. Turned red by a split
-        /// that leaves the joined socket's receive returning at once (`make_receive_wait` not asked
-        /// in `HostGroupTransport::split_receive`), or a wait that ends on the group's own datagram.
+        /// A receive half made apart from its group waits in its receive for a member's datagram,
+        /// past what the group's own send socket sent, and keeps it for the next receive to lend;
+        /// with nothing sent it waits its time out in the receive and keeps nothing. Turned red by
+        /// halves whose joined socket's receive returns at once (`make_receive_wait` not asked in
+        /// `HostGroupTransport::halves`), or a wait that ends on the group's own datagram.
         #[test]
         fn a_groups_receive_half_waits_in_its_receive_past_its_own_datagrams() {
             use std::time::{Duration, Instant};
@@ -3380,8 +3471,10 @@ mod tests {
             let write = PosixUdpSocket::bind(loopback).expect("a sending socket");
             let member = PosixUdpSocket::bind(loopback).expect("a member's socket");
             let to = read.local();
-            let mut group = HostGroupTransport::new(read, write, to, None);
-            let mut half = group.split_receive().expect("the receive half");
+            let GroupHalves {
+                transport: mut group,
+                receive: mut half,
+            } = halves_of(read, write, to, None);
             assert!(half.awaits_input(), "a host's joined socket waits in its receive");
             let started = Instant::now();
             let mut now_us = || u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
@@ -3433,6 +3526,8 @@ mod tests {
                 to,
                 GroupRx::lent_or_own(None, || alloc::vec![0; 64]),
                 Destinations::unjudged(),
+                Carrier::up(),
+                false,
             );
             let waits = crate::net::PosixWaits;
             let ready = LinkWait::input(half.input_wait().expect("the joined socket's input"));
@@ -3502,6 +3597,8 @@ mod tests {
                     to,
                     GroupRx::lent_or_own(None, || alloc::vec![0; 64]),
                     Destinations::unjudged(),
+                    Carrier::up(),
+                    false,
                 ),
             );
             let waits = crate::net::PosixWaits;

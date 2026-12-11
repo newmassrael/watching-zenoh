@@ -42,7 +42,7 @@ use wz_platform::tls_material::{EndpointTls, TlsRole};
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 use wz_session_core::endpoint::{read_endpoint, Scheme};
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
-use wz_session_core::locator_grammar::{split_byte, split_once_byte as cut};
+use wz_session_core::locator_grammar::pairs;
 
 /// The twelve keys of pico's `tls/` link: the session's key and the name a locator states it by,
 /// in the order its link's mapping lists them
@@ -113,13 +113,14 @@ impl<'a> LocatorTls<'a> {
             values: [None; KEYS.len()],
             malformed: false,
         };
-        for pair in split_byte(parts.config, b';') {
-            if pair.is_empty() {
-                continue;
-            }
-            let Some((key, value)) = cut(pair, b'=') else {
-                read.malformed = true;
-                break;
+        for pair in pairs(parts.config) {
+            let (key, value) = match pair {
+                Ok(pair) => pair,
+                Err("") => continue,
+                Err(_) => {
+                    read.malformed = true;
+                    break;
+                }
             };
             let Some(slot) = KEYS
                 .iter()

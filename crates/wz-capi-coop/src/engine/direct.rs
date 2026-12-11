@@ -81,8 +81,8 @@ use wz_runtime_coop::faces::SitePlacing;
 ))]
 use wz_runtime_coop::faces::SiteSend;
 use wz_runtime_coop::faces::{
-    Dial, FaceSite, LentLink, LinkEnd, PlacedLink, ReadFacts, SendParts, SiteRow, SiteWire,
-    WireParts, WriteMark,
+    FaceSite, LentLink, LinkEnd, PlacedLink, ReadFacts, SendParts, SiteRow, SiteWire, WireParts,
+    WriteMark,
 };
 use wz_runtime_coop::link_cells::{FaceHeld, FaceParts};
 use wz_runtime_coop::pump_rows::PumpRows;
@@ -191,6 +191,10 @@ impl LinkEnd for DirectEnd {
 
     fn abort(&self) {
         self.flags().asked.store(true, Ordering::Release);
+    }
+
+    fn over(&self) -> bool {
+        self.flags().over()
     }
 }
 
@@ -4382,7 +4386,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         // reached, as the record's own read of it does (`LinkSession::node`). Told before the
         // session's state: a reader that finds the handshake over (another thread's look at the
         // face's life) finds the node and the link's direction told with it, which the judging of
-        // a second link to the node reads (`LinkSupervisor::read_dial_node`).
+        // a second link to the node reads (`LinkSupervisor::read_face`).
         #[cfg(feature = "listen")]
         if !facts.has_node() {
             if let Some(node) = actions
@@ -4618,87 +4622,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     DirectFace<L, C, Abi>
 {
     /// What the link brings to its life at this look, at `now_us`: a handshake completed, a pump
-    /// that ended or was asked to, a dial the network answered, or only the time. With `listen`
-    /// the dial role's face reads the node its link reached too (`Self::read_node`). A face that
-    /// holds no link and no dial reads the departure of the one it lost (`Self::departure_of`).
+    /// that ended or was asked to, a dial the network answered, the node its link reached, the
+    /// departure of the link it lost, or only the time, as the supervisor reads every face's link
+    /// (`LinkSupervisor::read_face`). A dial that answered hands its link to the face's record, or
+    /// why it was refused to the face's place (`LinkSupervisor::answer_dial`).
     fn next_input(&self, core: &mut EngineState<L, C, Abi>, now_us: u64) -> LinkInput {
         // A lookup under way is the dial of the walk's first row, and holds no link yet.
         #[cfg(feature = "lookup-walk")]
         if let Some(input) = self.step_look(core, now_us) {
             return input;
         }
-        let end = &self.end;
-        // The face's record holds the link exactly while its parts hold the pump. The life reads
-        // it: its establishment off the wire, its end off the flags the read and the link's end
-        // share.
         let at = self.at();
-        let read = core.faces.place(at).and_then(|place| {
-            let wire = place.face.link.wire()?;
-            Some(
-                place
-                    .row
-                    .life
-                    .read_link(now_us, || wire.established(), || end.over()),
-            )
-        });
-        if let Some(read) = read {
-            #[cfg(feature = "listen")]
-            return self.read_node(core, read.input, read.over);
-            #[cfg(not(feature = "listen"))]
-            return read.input;
-        }
-        match self.take_dial_answer(core) {
-            Some(input) => input,
-            #[cfg(feature = "listen")]
-            None => {
-                #[cfg(feature = "connectivity")]
-                let input = Self::departure_of(core, at);
-                #[cfg(not(feature = "connectivity"))]
-                let input = LinkInput::Tick;
-                self.read_node(core, input, false)
-            }
-            #[cfg(all(not(feature = "listen"), feature = "connectivity"))]
-            None => Self::departure_of(core, at),
-            // No departure is held, so a face with no link and no dial reads only the time.
-            #[cfg(not(any(feature = "listen", feature = "connectivity")))]
-            None => LinkInput::Tick,
-        }
-    }
-
-    /// What the face at `at`, holding no link and no dial, reads of the departure of the link it
-    /// lost, which the dial role's face waits for before it dials again.
-    #[cfg(feature = "connectivity")]
-    #[inline]
-    fn departure_of(core: &EngineState<L, C, Abi>, at: usize) -> LinkInput {
-        core.faces.place(at).map_or(LinkInput::Tick, |place| {
-            place.face.read_departure(place.row, place.told)
-        })
-    }
-
-    /// What the node the face reached makes of `input`, read off its link (`over` once its
-    /// handshake is over): a handshake over at a node another face holds stands the face by for it,
-    /// and a face that stands by dials again once no face holds the node, as the supervisor's read
-    /// of a dialled node reads it (`LinkSupervisor::read_dial_node`). A face beside the dial role's
-    /// whose handshake is over at such a node is held elsewhere as well, and goes with its link.
-    #[cfg(feature = "listen")]
-    fn read_node(
-        &self,
-        core: &mut EngineState<L, C, Abi>,
-        input: LinkInput,
-        over: bool,
-    ) -> LinkInput {
-        let at = self.at();
-        let Some((id, phase)) = core
-            .faces
-            .place(at)
-            .map(|place| (place.row.id, place.row.life.phase()))
-        else {
-            return input;
-        };
-        core.engine
-            .transport
+        let transport = &mut core.engine.transport;
+        transport
             .links
-            .read_dial_node(&core.faces, at, id, phase, input, over)
+            .read_face(&mut core.faces, at, now_us, &transport.endpoints)
+            .input
     }
 
     /// Dial the session's endpoint at `row` for the face, as the life asked: what the dial came to
@@ -4716,12 +4655,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Dial the endpoint the session writes at `row`, as [`Self::dial_row`] does where no
-    /// lookup is the row's dial.
+    /// lookup is the row's dial: put in the face and asked there once (`LinkSupervisor::ask_dial`).
     // Out of line: the dial of a row and the dial of the node a look found each make one.
     #[inline(never)]
     fn dial_endpoint(&self, state: &mut EngineState<L, C, Abi>, row: usize) -> LinkInput {
         let at = self.at();
-        let transport = &state.engine.transport;
+        let transport = &mut state.engine.transport;
         let peer = DialPeer::in_row(transport.endpoints.dial_text(row), row);
         let begun = match transport.begin_dial(peer) {
             Ok(begun) => begun,
@@ -4730,13 +4669,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return LinkInput::DialRefused;
             }
         };
-        state
-            .engine
-            .transport
+        transport
             .links
-            .put_dial(&mut state.faces, at, Dial::begun(begun));
-        self.take_dial_answer(state)
-            .unwrap_or(LinkInput::DialPending)
+            .ask_dial(&mut state.faces, at, begun, &transport.endpoints)
     }
 
     /// Begin the lookup of the node of the dial role's walk, where the session looks it up
@@ -4815,41 +4750,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             place.row.life.walk_over(rows);
         }
         Some(self.dial_endpoint(state, 0))
-    }
-
-    /// Ask the dial under way in the face's record once over the session's links: what its answer
-    /// makes of it, the link kept or why the network refused it, or `None` while the network has
-    /// not answered (or no dial is under way). A dial that answered has handed out all it held for
-    /// its link, so it is let go of before the link is opened. Out of line and cold: a dial begun
-    /// and a dial under way at a look at the life take their answer in this one body, so the
-    /// answer's handling is held once, and no look once a link is made reaches it.
-    #[cold]
-    #[inline(never)]
-    fn take_dial_answer(&self, state: &mut EngineState<L, C, Abi>) -> Option<LinkInput> {
-        let at = self.at();
-        let transport = &mut state.engine.transport;
-        let (answer, endpoint) =
-            transport
-                .links
-                .answer_face_dial(&mut state.faces, at, &transport.endpoints)?;
-        Some(match answer {
-            // The made link waits in the face's record for its handshake.
-            Ok(opened) => {
-                if let Some(record) = state.engine.transport.links.face_mut(&mut state.faces, at) {
-                    record.opened = Some((opened, endpoint.into_named()));
-                }
-                LinkInput::DialMade
-            }
-            Err(refused) => {
-                keep_refusal(
-                    state,
-                    at,
-                    EndpointAt::from(&endpoint),
-                    Refusal::Link(refused),
-                );
-                LinkInput::DialRefused
-            }
-        })
     }
 }
 

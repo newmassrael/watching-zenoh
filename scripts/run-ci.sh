@@ -5199,6 +5199,9 @@ layer_c0_test_discipline() {
     # The list a library's code is laid out by (scripts/lib/run_text.py): read off profiles, written as a
     # GNU ld script and as lld-link's order file.
     _runci_leg run_text.selftest -- python3 scripts/lib/run_text.py --selftest
+    # The functions whose native run faulted a library's code in outside its laid-out run
+    # (scripts/lib/text_faults.py): read off perf's fault profiles; its readers on synthetic input.
+    _runci_leg text_faults.selftest -- python3 scripts/lib/text_faults.py --selftest
     _runci_leg capi_library_build.selftest -- python3 scripts/lib/capi_library_build.py --selftest
     _runci_leg capi_library_build.check --after capi_library_build.selftest -- python3 scripts/lib/capi_library_build.py --check
     _runci_leg pinned_library_gate.selftest -- python3 scripts/lib/pinned_library_gate.py --selftest
