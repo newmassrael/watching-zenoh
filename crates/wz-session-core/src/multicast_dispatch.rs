@@ -2237,11 +2237,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// Judge a JOIN of the member at source address `src` by zenoh's rule
     /// (`GroupJoinRule::Zenoh`), which reads a member's later JOINs against the one that admitted
     /// it and takes nothing from them (`io/zenoh-transport/src/multicast/rx.rs` @
-    /// `|| join.ext_qos.is_some() != peer.is_qos()`). One that states the member's id, role and
-    /// lease and offers conduits per priority as it did is a message heard from the member; any
-    /// other is refused and counted ([`Self::incompatible_joins`]), the member standing as it
-    /// was. `None` when no member stands at `src`, whose JOIN is then an admission's
-    /// ([`Self::ingest_join_qos`]).
+    /// `|| join.ext_qos.is_some() != peer.is_qos()`). One that states the member's role and lease
+    /// and offers conduits per priority as it did is a message heard from the member; any other is
+    /// refused and counted ([`Self::incompatible_joins`]), the member standing as it was. `None`
+    /// when no member of the id `zid` stands at `src`: the JOIN is then an admission's
+    /// ([`Self::ingest_join_qos`]), and a member of another id there is one the caller lets go
+    /// first, since an address is one node's at a time.
     ///
     /// The sequence numbers are left where the member's frames moved them. A JOIN is sent apart
     /// from the frames, so one that arrives late states numbers behind them, and a gate seeded
@@ -2258,13 +2259,15 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             return None;
         }
         let peer = self.peers.get(self.find_by_src(src)?)?;
+        if !peer.matches_zid(zid) {
+            return None;
+        }
         #[cfg(feature = "transport-qos")]
         let same_offer = peer.offered_qos == offers_qos;
         // A build of one conduit reads no offer, at the admission or here.
         #[cfg(not(feature = "transport-qos"))]
         let same_offer = !offers_qos;
         let same_terms = same_offer
-            && peer.matches_zid(zid)
             && peer.rx.whatami() == Some(baseline.whatami)
             && peer.rx.lease_ms() == Some(baseline.lease_ms);
         if !same_terms {
@@ -4868,8 +4871,9 @@ mod tests {
     }
 
     /// A member's JOIN of another lease is refused and counted under zenoh's rule, not heard, and
-    /// a JOIN from an address no member stands at is not this rule's to judge. Turned red by a
-    /// refused JOIN that keeps the member alive, or by one counted at an unknown address.
+    /// a JOIN from an address no member stands at, or of another node's id, is not this rule's to
+    /// judge. Turned red by a refused JOIN that keeps the member alive, or by one counted that is
+    /// no member's.
     #[test]
     fn a_members_changed_join_is_refused_and_unheard_under_zenohs_rule() {
         let (mut d, late) = member_past_its_join();
@@ -4877,7 +4881,8 @@ mod tests {
             lease_ms: 4_999,
             ..late
         };
-        assert_eq!(d.judge_rejoin(&ZID_B, SRC_B, &changed, false, 2), None);
+        assert_eq!(d.judge_rejoin(&ZID_A, SRC_B, &changed, false, 2), None);
+        assert_eq!(d.judge_rejoin(&ZID_B, SRC_A, &changed, false, 2), None);
         assert_eq!(d.incompatible_joins(), 0);
         assert_eq!(
             d.judge_rejoin(&ZID_A, SRC_A, &changed, false, 4_000),

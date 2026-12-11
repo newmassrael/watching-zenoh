@@ -590,10 +590,26 @@ where
                     // and its rule meets the cap where the member is admitted.
                     // SAFETY (each `exclusive` of this arm): a JOIN changes the table before
                     // anything of it is handed out, and no hand-out is made while the change is.
-                    if params.join_rule == GroupJoinRule::Zenoh
-                        && unsafe { dispatcher.exclusive() }.turn_away_at_capacity(src)
-                    {
-                        return done;
+                    if params.join_rule == GroupJoinRule::Zenoh {
+                        // Whatever it advertises, another node's Join from a member's address
+                        // says that the member is gone: what the member's lease would free only
+                        // once the address falls silent, which the node now there keeps it from.
+                        if dispatcher
+                            .get()
+                            .peer_zid_by_src(src)
+                            .is_some_and(|held| held != zid.as_slice())
+                        {
+                            let_go_of_member::<LENT, MAX_PEERS, _, _, _, _>(
+                                dispatcher,
+                                src,
+                                MulticastPeerLostReason::Replaced,
+                                on_evict,
+                                on_event,
+                            );
+                        }
+                        if unsafe { dispatcher.exclusive() }.turn_away_at_capacity(src) {
+                            return done;
+                        }
                     }
                     // R311y227 — the JOIN `ext_qos` (`None` = a non-qos peer), whose
                     // per-priority next-SNs seed each of the peer's conduits. A build
@@ -2819,14 +2835,14 @@ mod batch_walk_tests {
         }
     }
 
-    /// A member's JOIN that states another id, role or lease than it was admitted under is refused
+    /// A member's JOIN that states another role or lease than it was admitted under is refused
     /// under zenoh's rule: it is counted, and the member stands as it was admitted. Under
-    /// zenoh-pico's rule what it states is taken. Turned red by a Zenoh rule that takes any one of
-    /// the three, or that refuses a JOIN and does not count it.
+    /// zenoh-pico's rule what it states is taken. Turned red by a Zenoh rule that takes either of
+    /// the two, or that refuses a JOIN and does not count it.
     #[test]
     fn a_members_join_that_changes_its_terms_is_refused_under_zenohs_rule_only() {
-        fn join_as(zid: &[u8], whatami: WhatAmI, lease_ms: u64) -> Vec<u8> {
-            let mut p = params(zid);
+        fn join_as(whatami: WhatAmI, lease_ms: u64) -> Vec<u8> {
+            let mut p = params(&[0x22; 4]);
             p.whatami = whatami;
             p.lease_ms = lease_ms;
             encode_join(
@@ -2834,19 +2850,18 @@ mod batch_walk_tests {
                 &MulticastTxConduits::new(sn::mask_from_res(p.seq_num_res)),
             )
         }
-        let admitted = join_as(&[0x22; 4], WhatAmI::Peer, 5_000);
+        let admitted = join_as(WhatAmI::Peer, 5_000);
         let changed = [
-            ("the id", join_as(&[0x33; 4], WhatAmI::Peer, 5_000)),
-            ("the role", join_as(&[0x22; 4], WhatAmI::Router, 5_000)),
-            ("the lease", join_as(&[0x22; 4], WhatAmI::Peer, 1_000)),
+            ("the role", join_as(WhatAmI::Router, 5_000)),
+            ("the lease", join_as(WhatAmI::Peer, 1_000)),
         ];
-        /// The member as the table holds it: its id, its role, and whether a quiet 2 s loses it.
-        fn stands(mut d: MulticastDispatcher<4>) -> (Vec<u8>, WhatAmI, bool) {
+        /// The member as the table holds it: its role, and whether a quiet 2 s loses it.
+        fn stands(mut d: MulticastDispatcher<4>) -> (WhatAmI, bool) {
             let member = d.members().next().expect("the member stands");
             let lost = d.sweep(2_010) != 0;
-            (member.peer.as_slice().to_vec(), member.whatami, lost)
+            (member.whatami, lost)
         }
-        let as_admitted = (alloc::vec![0x22; 4], WhatAmI::Peer, false);
+        let as_admitted = (WhatAmI::Peer, false);
         for rule in [GroupJoinRule::Pico, GroupJoinRule::Zenoh] {
             for (what, changed) in &changed {
                 let mut local = params(&[0x11; 4]);
@@ -2863,6 +2878,86 @@ mod batch_walk_tests {
                 assert_eq!(stands(d) == as_admitted, refused, "{rule:?}, {what}");
             }
         }
+    }
+
+    /// Another node's JOIN from a member's address takes the member's place under zenoh's rule: the
+    /// member's departure is told and what it declared retracted under its tag, the node is
+    /// admitted as a new member, and its frames are heard from the numbers its own JOIN states,
+    /// what it declares under a tag of its own. Turned red by a JOIN refused for its id, under
+    /// which the node's own traffic keeps the gone member standing, or by an admission that keeps
+    /// what the gone member declared.
+    #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
+    #[test]
+    fn another_nodes_join_takes_the_place_of_the_member_at_its_address_under_zenohs_rule() {
+        use crate::driver_loop::RecordKind;
+
+        let mut local = params(&[0x11; 4]);
+        local.join_rule = GroupJoinRule::Zenoh;
+        let mut d = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000).scoping_members());
+        assert!(d.create().open());
+        assert!(!d.notify_link_ready().release());
+        let mut declaring = frame_sn0();
+        declaring.extend(wz_codecs_test_support::TestWire::wire(
+            &crate::declare_build::build_declare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                9,
+                0,
+                Some("demo/s"),
+            )
+            .expect("a subscription"),
+        ));
+        let mut walked = |unit: &[u8], now_ms: u64| {
+            let (mut heard, mut declares) = (Heard::default(), Vec::new());
+            dispatch_multicast_inbound(
+                &mut d,
+                &local,
+                unit,
+                PEER,
+                now_ms,
+                &mut |event| {
+                    if let IterationEvent::InPlace(record) = &event {
+                        if record.kind() == RecordKind::Declare {
+                            declares.push(record.sender());
+                        }
+                    }
+                    heard.of(event);
+                },
+                &(),
+            );
+            (heard.lost, heard.arrived, declares)
+        };
+
+        assert_eq!(walked(&peer_join(&[0x22; 4]), 1).1, 1);
+        let first = walked(&declaring, 2).2;
+        assert_eq!(first.len(), 1, "CONTROL: the member's declaration is heard");
+        assert!(
+            walked(&declaring, 3).2.is_empty(),
+            "CONTROL: its numbers moved"
+        );
+
+        assert_eq!(
+            walked(&peer_join(&[0x33; 4]), 4),
+            (
+                alloc::vec![MulticastPeerLostReason::Replaced],
+                1,
+                first.clone()
+            ),
+            "the departure, the arrival and the member's declaration retracted"
+        );
+        let second = walked(&declaring, 5).2;
+        assert_eq!(
+            second.len(),
+            1,
+            "the node's frame is heard from its own numbers"
+        );
+        assert_ne!(second, first, "under a tag of its own");
+
+        let members: Vec<_> = d
+            .members()
+            .map(|member| member.peer.as_slice().to_vec())
+            .collect();
+        assert_eq!(members, [alloc::vec![0x33; 4]]);
+        assert_eq!(d.incompatible_joins(), 0, "no JOIN was refused");
     }
 
     /// A member's JOIN that offers per-priority conduits, where the JOIN it was admitted by offered
