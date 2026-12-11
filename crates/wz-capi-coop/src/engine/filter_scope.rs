@@ -18,6 +18,8 @@ use wz_capi_port::group::GroupDeclarations;
 #[cfg(feature = "group")]
 use wz_session_core::link_restriction::FaceLink;
 use wz_session_core::link_restriction::RowLinks;
+#[cfg(feature = "publish-targets")]
+use wz_session_core::peer_target::TargetNodes;
 use wz_session_core::policy::WriteFilterScope;
 use wz_session_core::publish_options::PublishOptions;
 #[cfg(feature = "query")]
@@ -83,7 +85,8 @@ impl<'k> FilterMatch<'k> {
 
 /// The faces and groups one write or one get goes to: those its entity's set of links reaches,
 /// and of them, under `write-filter-scope = link`, those its write filter sends it to; of a write
-/// addressed to one node, that node's face alone.
+/// addressed to one node, that node's face alone, and of one addressed to a set of nodes, the face
+/// of each of them.
 #[derive(Clone, Copy)]
 pub(super) struct Reach<'k> {
     links: RowLinks,
@@ -91,6 +94,10 @@ pub(super) struct Reach<'k> {
     /// The identity of the one node the write or the get is addressed to, `None` for every node.
     #[cfg(any(feature = "publish-target", feature = "get-to-peer"))]
     node: Option<SessionZid>,
+    /// The nodes a write is addressed to, all of them or none; read before `node`, which a set
+    /// the write states replaces as a node of its own does.
+    #[cfg(feature = "publish-targets")]
+    nodes: Option<TargetNodes<'k>>,
     /// Whether a get addressed to `node` is asked of the groups that hold it where no link reaches
     /// it (`NodeFallback::Groups`).
     #[cfg(all(feature = "get-to-peer", feature = "group"))]
@@ -105,6 +112,8 @@ impl<'k> Reach<'k> {
             matching: None,
             #[cfg(any(feature = "publish-target", feature = "get-to-peer"))]
             node: None,
+            #[cfg(feature = "publish-targets")]
+            nodes: None,
             #[cfg(all(feature = "get-to-peer", feature = "group"))]
             falls_back: false,
         }
@@ -117,19 +126,24 @@ impl<'k> Reach<'k> {
             matching,
             #[cfg(any(feature = "publish-target", feature = "get-to-peer"))]
             node: None,
+            #[cfg(feature = "publish-targets")]
+            nodes: None,
             #[cfg(all(feature = "get-to-peer", feature = "group"))]
             falls_back: false,
         }
     }
 
     /// This reach of a write made with `opts`: narrowed to the face of the node they address, and
-    /// to no group, since no group is one node's link, where they address one; as it is
+    /// to no group, since no group is one node's link, where they address one; to the faces of the
+    /// nodes of the set they address, and to no group, where they address a set; as it is
     /// otherwise, and in a build that sends no addressed write.
     pub(super) fn of_publish(self, opts: &'k PublishOptions<'_>) -> Self {
         #[cfg(feature = "publish-target")]
         {
             Self {
                 node: opts.target_peer.or(self.node),
+                #[cfg(feature = "publish-targets")]
+                nodes: opts.target_nodes(),
                 ..self
             }
         }
@@ -184,10 +198,14 @@ impl<'k> Reach<'k> {
         }
     }
 
-    /// Whether this reach is addressed to one node: a write or a get that goes to that node's face
-    /// alone. Never in a build that addresses neither.
+    /// Whether this reach is addressed to one node or to a set of nodes: a write or a get that
+    /// goes to those nodes' faces alone. Never in a build that addresses neither.
     #[cfg(any(feature = "group", feature = "local-queryable"))]
     pub(super) fn addresses_a_node(self) -> bool {
+        #[cfg(feature = "publish-targets")]
+        if self.nodes.is_some() {
+            return true;
+        }
         #[cfg(any(feature = "publish-target", feature = "get-to-peer"))]
         {
             self.node.is_some()
@@ -217,8 +235,13 @@ impl<'k> Reach<'k> {
 
     /// Whether the write goes to a face whose peer announced the identity `peer` reads: always
     /// where it is addressed to no node, and `peer` is then not read; only to that node's face
-    /// where it is. A face whose peer announced no identity is no node's.
+    /// where it is, and only to the face of a node of the set where it is addressed to a set. A
+    /// face whose peer announced no identity is no node's.
     pub(super) fn reaches_peer<'p>(self, peer: impl FnOnce() -> Option<&'p SessionZid>) -> bool {
+        #[cfg(feature = "publish-targets")]
+        if let Some(nodes) = self.nodes {
+            return peer().is_some_and(|zid| nodes.names(zid.as_slice()));
+        }
         #[cfg(any(feature = "publish-target", feature = "get-to-peer"))]
         {
             self.node.is_none_or(|node| {
@@ -342,6 +365,51 @@ mod tests {
         }
         let every = Reach::every().of_row(None);
         assert!(every.reaches_peer(|| unreachable!("no node is asked of a write to every node")));
+    }
+}
+
+#[cfg(all(test, feature = "publish-targets"))]
+mod nodes_tests {
+    use super::*;
+
+    fn padded(bytes: &[u8]) -> [u8; 16] {
+        let mut node = [0u8; 16];
+        node[..bytes.len()].copy_from_slice(bytes);
+        node
+    }
+
+    /// A write addressed to a set of nodes reaches the face of each node of the set and no other,
+    /// nor a face whose peer said nothing of itself, and no group; the set replaces the node of
+    /// the row it is written by, as a node of the write's own does. Turned red by a reach that
+    /// drops the set (`of_publish`), one that reads the row's node first, or one that sends the
+    /// write to the groups.
+    #[test]
+    fn a_reach_addressed_to_a_set_takes_the_face_of_each_node() {
+        let first = SessionZid::new(&[0xc1]).expect("a zid");
+        let second = SessionZid::new(&[0xc2, 0x07]).expect("a zid");
+        let other = SessionZid::new(&[0xc3]).expect("a zid");
+        let ids = [padded(&[0xc1]), padded(&[0xc2, 0x07])];
+        let nodes = TargetNodes::new(&ids).expect("two nodes");
+        let opts = PublishOptions::put().with_target_nodes(nodes);
+        for addressed in [
+            Reach::every().of_publish(&opts),
+            Reach::every().of_row(Some(other)).of_publish(&opts),
+        ] {
+            assert!(addressed.reaches_peer(|| Some(&first)));
+            assert!(addressed.reaches_peer(|| Some(&second)));
+            assert!(!addressed.reaches_peer(|| Some(&other)), "no other node");
+            assert!(!addressed.reaches_peer(|| None));
+            #[cfg(any(feature = "group", feature = "local-queryable"))]
+            assert!(addressed.addresses_a_node());
+            #[cfg(feature = "group")]
+            assert!(
+                addressed.groups(core::iter::empty()).is_some(),
+                "a write to a set names the groups it reaches: none"
+            );
+        }
+        let plain = PublishOptions::put();
+        let every = Reach::every().of_publish(&plain);
+        assert!(every.reaches_peer(|| Some(&other)), "CONTROL: every node");
     }
 }
 

@@ -5095,6 +5095,11 @@ enum Answer<'p> {
     /// Dropped before any take could ask its filter or name its key (`Session::dropped_answer`):
     /// answered as its drop, and handed to none of the session's own subscribers.
     Dropped,
+    /// Addressed to a set of nodes one of which no face it may use reached when its take decided
+    /// it (`Session::reaches_every_node`): sent to no face and handed to none of the session's own
+    /// subscribers, answered as `StatementNotHonoured::NodesUnreached`.
+    #[cfg(feature = "publish-targets")]
+    NodesUnreached,
 }
 
 /// What a put's first leg that held the session answered (`Session::decide_put`): the key it
@@ -5127,8 +5132,13 @@ impl<'p> Asked<'p> {
     /// Whether an earlier leg answered that nothing is sent: this leg sends nothing, and takes
     /// nothing to learn it.
     fn stops(&self) -> bool {
+        let answer = self.answer.get();
+        #[cfg(feature = "publish-targets")]
+        if matches!(answer, Some(Answer::NodesUnreached)) {
+            return true;
+        }
         matches!(
-            self.answer.get(),
+            answer,
             Some(Answer::HeldBack | Answer::NotPlain | Answer::Dropped)
         )
     }
@@ -17767,6 +17777,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ) {
                 return FilteredPut::Sent(Err(refused.into()));
             }
+            // A publish to a set of nodes goes to all of them or to none: one that leaves a node
+            // out whatever the links are (`Self::refused_of_nodes`) is answered before anything is
+            // taken.
+            #[cfg(feature = "publish-targets")]
+            if let Some(refused) = self.refused_of_nodes(opts) {
+                return FilteredPut::Sent(Err(refused.into()));
+            }
         }
         // A bare put whose plan a take found standing is sent as that take prepared it, under
         // each face's own place alone (`Self::put_prepared`), asked for before the put's way: one
@@ -17792,7 +17809,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let droppable = put.by.droppable() && self.drops_for_room();
         let remote = match put.by {
-            PutBy::Options(opts) => opts.allowed_destination.allows_remote(),
+            PutBy::Options(opts) => {
+                // A publish to a set that names the session alone has no leg on a link.
+                #[cfg(feature = "publish-targets")]
+                let linked = opts
+                    .target_nodes()
+                    .is_none_or(|nodes| nodes.names_another(self.zid.as_slice()));
+                #[cfg(not(feature = "publish-targets"))]
+                let linked = true;
+                opts.allowed_destination.allows_remote() && linked
+            }
             PutBy::Plain { given, .. } => {
                 given.is_none_or(|params| params.destination.allows_remote())
             }
@@ -17854,6 +17880,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Answer::HeldBack => return self.count_held_back(put),
             Answer::NotPlain => return FilteredPut::NotPlain,
             Answer::Dropped => return FilteredPut::Sent(sent),
+            #[cfg(feature = "publish-targets")]
+            Answer::NodesUnreached => return Self::nodes_unreached(),
             Answer::Through(keyexpr) => keyexpr,
         };
         #[cfg(not(feature = "local-subscriber"))]
@@ -17861,6 +17889,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Answer::HeldBack => return self.count_held_back(put),
             Answer::NotPlain => return FilteredPut::NotPlain,
             Answer::Dropped => return FilteredPut::Sent(sent),
+            #[cfg(feature = "publish-targets")]
+            Answer::NodesUnreached => return Self::nodes_unreached(),
             Answer::Through(_) => {}
         }
         let sent = match sent {
@@ -17887,10 +17917,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // The session's own subscribers after the link, and nothing local when the link refused
         // it; a plain put one of them wants was answered `NotPlain` for the general publish. A put
-        // addressed to one node is that node's alone, and no subscriber of the session's.
+        // addressed to one node is that node's alone, and no subscriber of the session's; one
+        // addressed to a set is the session's own only where the set names it.
         #[cfg(feature = "local-subscriber")]
         let sent = match put.by {
-            PutBy::Options(opts) if opts.target_peer().is_none() => {
+            PutBy::Options(opts) if self.takes_own_leg(opts) => {
                 // A caller that hands its buffer over once the links are done with it is told the
                 // leg is owed: the buffer is lent to this call alone.
                 #[cfg(feature = "transport-shm")]
@@ -17949,6 +17980,54 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// What this session refuses of a publish to the set of nodes `opts` names before anything is
+    /// taken: `None` for a publish to no set. A router, whose faces it speaks for the session on
+    /// by routes to one node, sends a set nowhere and refuses it by name. Otherwise a node the
+    /// publish leaves out whatever the links are leaves every node unsent: the session's own where
+    /// its destination or the session's `local-subscriber` policy hands its own subscribers
+    /// nothing, and any other where its destination admits no link.
+    #[cfg(feature = "publish-targets")]
+    fn refused_of_nodes(
+        &self,
+        opts: &PublishOptions<'_>,
+    ) -> Option<wz_capi_port::StatementNotHonoured> {
+        let nodes = opts.target_nodes()?;
+        #[cfg(feature = "router")]
+        if self.router().is_some() {
+            return Some(wz_capi_port::StatementNotHonoured::TargetNodes);
+        }
+        let own = self.zid.as_slice();
+        #[cfg(feature = "local-subscriber")]
+        let own_reached = self.local_subscribers && opts.allowed_destination.allows_local();
+        #[cfg(not(feature = "local-subscriber"))]
+        let own_reached = false;
+        let unreached = (nodes.names(own) && !own_reached)
+            || (nodes.names_another(own) && !opts.allowed_destination.allows_remote());
+        unreached.then_some(wz_capi_port::StatementNotHonoured::NodesUnreached)
+    }
+
+    /// The answer to a publish to a set of nodes one of which its take found no face to reach:
+    /// sent to none.
+    #[cfg(feature = "publish-targets")]
+    fn nodes_unreached() -> FilteredPut {
+        FilteredPut::Sent(Err(
+            wz_capi_port::StatementNotHonoured::NodesUnreached.into()
+        ))
+    }
+
+    /// Whether a put by `opts` has a leg to the session's own subscribers: none for one addressed
+    /// to one node, which is that node's alone, and for one addressed to a set only where the set
+    /// names the session.
+    #[cfg(feature = "local-subscriber")]
+    #[inline(always)]
+    fn takes_own_leg(&self, opts: &PublishOptions<'_>) -> bool {
+        #[cfg(feature = "publish-targets")]
+        if let Some(nodes) = opts.target_nodes() {
+            return nodes.names(self.zid.as_slice());
+        }
+        opts.target_peer().is_none()
+    }
+
     /// The answer to `put`, dropped before any take (`ToPublish::DroppedOn`), its filter's word
     /// letting it through (`Self::way_of`): a take now would wait behind the very send
     /// it was dropped for, as zenoh-pico's put that its held transmit lock drops is answered by
@@ -17977,14 +18056,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             PutNamed::Given { keyexpr, .. } => Some(keyexpr),
             PutNamed::Row(_) => None,
         };
+        // A publish to a set that names a node beside the session's own is judged by the faces
+        // that reach those nodes, under a take, whoever made it.
+        #[cfg(feature = "publish-targets")]
+        let judged = match put.by {
+            PutBy::Options(opts) => opts
+                .target_nodes()
+                .is_some_and(|nodes| nodes.names_another(self.zid.as_slice())),
+            PutBy::Plain { .. } => false,
+        };
+        #[cfg(not(feature = "publish-targets"))]
+        let judged = false;
         // A publish no publisher made has no filter to ask, and takes nothing to learn it.
-        if let (Some(keyexpr), PutBy::Options(_)) = (given, put.by) {
+        if let (Some(keyexpr), PutBy::Options(_), false) = (given, put.by, judged) {
             return Answer::Through(keyexpr);
         }
         let Some(core) = self.live() else {
+            // A closed session reaches no node.
+            #[cfg(feature = "publish-targets")]
+            if judged {
+                return Answer::NodesUnreached;
+            }
             return given.map_or(Answer::HeldBack, Answer::Through);
         };
-        match Self::decide_put(&core.0, put) {
+        match Self::decide_put(
+            &core.0,
+            put,
+            #[cfg(feature = "publish-targets")]
+            &self.zid,
+        ) {
             PutGoes::Unsent(answer) => answer,
             PutGoes::Sent(sent) => Answer::Through(sent.put.keyexpr),
         }
@@ -17997,13 +18097,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// plan while it stands, as what the filter's answer, the key's naming and each link's form of
     /// it are read from has not moved since (`Declarations::publish_verdicts` forgets it once one has); a
     /// group the session joined is sent it the general way, which no plan counts.
+    ///
+    /// A publish to a set of nodes is judged here, once: sent only where a face its links admit
+    /// reaches each node of the set but the session's own (`own`), and otherwise sent to none
+    /// (`Answer::NodesUnreached`), so no face is sent it before every node is found.
     // Out of line in every build: each take that decides a put calls it, and a call is nothing
     // beside the take of the session it is made under. Where each face's leg is sent apart the
     // four legs that decide a put (a face's, the take of its own and the groups' two) would each
     // carry it whole; elsewhere the leg that sends a put and the take of its own
     // (`Self::decide_alone`) would carry it twice.
     #[inline(never)]
-    fn decide_put<'p>(core: &EngineState<L, C, Abi>, put: &PutOn<'p>) -> PutGoes<'p> {
+    fn decide_put<'p>(
+        core: &EngineState<L, C, Abi>,
+        put: &PutOn<'p>,
+        #[cfg(feature = "publish-targets")] own: &SessionZid,
+    ) -> PutGoes<'p> {
         let row = Self::filter_row(core, put.filter());
         // A write of a filter's entity is named by the filter's row; one whose filter the tables
         // hold no more has no entity to name it, and sends nothing.
@@ -18044,7 +18152,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let head = way.and_then(|way| way.head);
         let params = match put.by {
             PutBy::Options(opts) => {
-                return PutGoes::Sent(put.decided(key, PutFacts::Options(opts), head, None, false))
+                #[cfg(feature = "publish-targets")]
+                if let Some(nodes) = opts.target_nodes() {
+                    let links = link_sets::of_put(put.links(), key.links);
+                    if !Self::reaches_every_node(core, links, nodes, own) {
+                        return PutGoes::Unsent(Answer::NodesUnreached);
+                    }
+                }
+                return PutGoes::Sent(put.decided(key, PutFacts::Options(opts), head, None, false));
             }
             PutBy::Plain {
                 given: Some(params),
@@ -18071,6 +18186,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return PutGoes::Unsent(Answer::Through(key.keyexpr));
         }
         PutGoes::Sent(put.decided(key, PutFacts::Plain(params), head, None, plans))
+    }
+
+    /// Whether each node of `nodes` but the session's own (`own`) is the peer of a face whose link
+    /// is up under the take `core` is and admitted by `links`, the set the publish may use: what a
+    /// publish to the set is sent or refused by (`Self::decide_put`). A face's peer is named by
+    /// what its link said of it as it came up, as for a write to one node, and a group, which is
+    /// no one node's link, reaches none.
+    #[cfg(feature = "publish-targets")]
+    fn reaches_every_node(
+        core: &EngineState<L, C, Abi>,
+        links: RowLinks,
+        nodes: wz_session_core::peer_target::TargetNodes<'_>,
+        own: &SessionZid,
+    ) -> bool {
+        let reach = Reach::new(links, None);
+        nodes.reaches_others(own.as_slice(), |node| {
+            core.faces.placed().any(|(_, place)| {
+                reach.face(place.row)
+                    && place
+                        .face
+                        .facts(place.row)
+                        .and_then(|facts| facts.peer.as_ref())
+                        .is_some_and(|peer| {
+                            wz_session_core::peer_target::names_node(node, peer.as_slice())
+                        })
+                    && place.face.up_wire(place.row).is_some()
+            })
+        })
     }
 
     /// The key `put` is named by and its wire form, read under the take `core` is, `row` its
@@ -18349,7 +18492,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The first leg alone plans the put's way: a leg after it that found no plan was sent as
         // the first was named, and asks the links nothing again.
         let first = asked.first();
-        let decided = match Self::decide_put(&core.0, put) {
+        let decided = match Self::decide_put(
+            &core.0,
+            put,
+            #[cfg(feature = "publish-targets")]
+            &self.zid,
+        ) {
             PutGoes::Unsent(answer) => {
                 asked.answer_first(answer);
                 return so_far;
@@ -18725,7 +18873,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
             }
         };
-        let decided = match Self::decide_put(&core.0, put) {
+        let decided = match Self::decide_put(
+            &core.0,
+            put,
+            #[cfg(feature = "publish-targets")]
+            &self.zid,
+        ) {
             PutGoes::Unsent(answer) => return (Some(answer), Ok(0)),
             PutGoes::Sent(decided) => decided,
         };
@@ -18996,7 +19149,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             PutBy::Options(opts) => {
                 self.local_subscribers
                     && opts.allowed_destination.allows_local()
-                    && opts.target_peer().is_none()
+                    && self.takes_own_leg(opts)
                     && tables(&core.app).own_sample_reaches_any(keyexpr)
             }
             PutBy::Plain { .. } => false,
