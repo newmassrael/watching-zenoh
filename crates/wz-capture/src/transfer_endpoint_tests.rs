@@ -142,7 +142,7 @@ impl Loopback {
             node: node(2),
         }];
         let sender = &mut self.peers[0].endpoint;
-        sender.send(whole(len), TARGET, &to).expect("sent")
+        sender.send(whole(len), TARGET, None, &to).expect("sent")
     }
 
     /// Put one sample of the end at `at`, when it has one: the capture sees it, and the other end

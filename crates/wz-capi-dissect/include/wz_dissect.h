@@ -569,7 +569,10 @@
  * receiver has room for), `retry_ms` (when to ask a busy one again), `moved`
  * (how many bytes were), `initiator` (which side gave up), `reason`, `index`
  * (which piece, from 0), `offset` (where it starts), `last` (whether it is the
- * last, any value but 0) and `chunk_bytes` (how many bytes it carries).
+ * last, any value but 0) and `chunk_bytes` (how many bytes it carries); since
+ * revision 101 also `key` (which instance of the message) and `version`
+ * (of the protocol the message is written in), `role` in the row-facts
+ * document since its revision 42 and in the transfers document since its 2.
  * `called` is the name the protocol gives a number (a result, a reason, the
  * key of a target). `fault` is what is wrong with it:
  * it does not read as the channel describes (`short`, `malformed`,
@@ -4207,7 +4210,7 @@ int wz_dissect_pcap_session_table_keyed(const unsigned char *bytes, size_t len,
  * says of each message which transfer it is of; this says of each transfer
  * what became of it:
  *
- *     {"document":{"name":"transfers","revision":1},"ok":true,
+ *     {"document":{"name":"transfers","revision":2},"ok":true,
  *      "transfers":[{"flow":{...},"sender_end":"a","protocol":"handover-a",
  *         "id":N,"state":"released","begun":{"at":AT},"last":{"at":AT},
  *         "offer":SAID,
@@ -9184,7 +9187,7 @@ int wz_dissect_live_session_table_since(wz_dissect_live *h, uint64_t after_seq,
  * `window.through_seq` the last document gave you; where `window.whole` is
  * true, replace what you hold.
  *
- *     {"document":{"name":"transfers","revision":1},"ok":true,
+ *     {"document":{"name":"transfers","revision":2},"ok":true,
  *      "window":{"after_seq":C,"through_seq":T,"whole":false},
  *      "transfers":[{"row_id":R,"change_seq":S,"flow":{...},"list_id":L,
  *                    ...},...],
