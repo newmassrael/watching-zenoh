@@ -5207,6 +5207,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         }
     }
 
+    /// Whether the face is owed changes of the declarations its link had no room for
+    /// (`Self::told_owed`), read with no lock.
+    #[cfg(not(wz_told_at_once))]
+    #[inline(always)]
+    fn owes_told(&self) -> bool {
+        self.told_owed.load(Ordering::Acquire)
+    }
+
     /// The face's read slot, the first of a session's locks (`HoldRank::ReadSlot`), held until
     /// the guard drops and waited for while another holds it: a debug build fails the take before
     /// its wait where the calling thread holds the face's send place or the session's lock.
@@ -11010,10 +11018,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // and the face is waited on for its input and its room (`Self::face_owes`). A link that
         // owes none ends its wait, so the next it owes waits its own.
         #[cfg(feature = "queryable")]
-        let owes = self.face_owes(face.row) && {
+        let owes = self.owes_of(face) && {
             let _ = face.mark_owed(now_us, self.owed_wait_us);
             self.send_answers_owed();
-            self.face_owes(face.row)
+            self.owes_of(face)
         };
         #[cfg(feature = "queryable")]
         if !owes {
@@ -11024,7 +11032,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A face owed changes of the declarations its link had no room for is written them before
         // its input is read, so nothing it answers overtakes what they declare.
         #[cfg(not(wz_told_at_once))]
-        if self.told_owes(face.row) {
+        if face.owes_told() {
             #[cfg(wz_plans)]
             let _ = self.write_told_of(face.row, false, None);
             #[cfg(not(wz_plans))]
@@ -11158,7 +11166,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // again once its wait for room is spent, for what it owes to be settled by the session's
         // expiry policy (`Self::send_answers_owed`).
         #[cfg(feature = "queryable")]
-        let owes = self.face_owes(face.row);
+        let owes = self.owes_of(face);
         #[cfg(feature = "queryable")]
         let due_us = due_us.min(face.owed_due_us(owes, now_us, self.owed_wait_us));
         #[cfg(feature = "queryable")]
@@ -11177,7 +11185,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A face still owed changes of the declarations is waited on for its room as well, and one
         // owed the rest of an Interest's answer for its room alone.
         #[cfg(not(wz_told_at_once))]
-        let owes = owes || self.told_owes(face.row);
+        let owes = owes || face.owes_told();
         #[cfg(feature = "interest-answer")]
         let (owes, stopped) = (owes || answer_owed, stopped || answer_owed);
         // A step that ended the pump or moved the link's session tells the life an event: its
@@ -11232,9 +11240,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// for (`DirectFace::told_owed`), read with no lock.
     #[cfg(not(wz_told_at_once))]
     pub(super) fn told_owes(&self, at: usize) -> bool {
-        self.direct
-            .get(at)
-            .is_some_and(|face| face.told_owed.load(Ordering::Acquire))
+        self.direct.get(at).is_some_and(DirectFace::owes_told)
     }
 
     /// Note on each face whether it is owed changes of the declarations still, after a take that
@@ -11406,8 +11412,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// another query of it is dispatched, and it is waited on for its input and its room.
     #[cfg(feature = "queryable")]
     pub(super) fn face_owes(&self, at: usize) -> bool {
-        self.direct.get(at).is_some_and(|face| face.owes.owes())
-            || (self.plane.unsent_noted() && self.plane.with_holds(|holds| holds.owes_at(at)))
+        self.direct.get(at).is_some_and(|face| face.owes.owes()) || self.finals_owed_at(at)
+    }
+
+    /// Whether the read of `face`'s link owes it answers it had no room for (`Self::face_owes`),
+    /// read off the face the caller holds rather than found by its place again: the walk asks it
+    /// twice a step.
+    #[cfg(feature = "queryable")]
+    fn owes_of(&self, face: &DirectFace<L, C, Abi>) -> bool {
+        face.owes.owes() || self.finals_owed_at(face.row)
+    }
+
+    /// Whether a Final is left unsent in a query's row of place `at` (`FinalHolds::owes_at`).
+    #[cfg(feature = "queryable")]
+    fn finals_owed_at(&self, at: usize) -> bool {
+        self.plane.unsent_noted() && self.plane.with_holds(|holds| holds.owes_at(at))
     }
 
     /// Whether the read of the link at place `at` stops before its next record, the record left in
@@ -13934,6 +13953,55 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn direct_faces(&self) -> (usize, usize) {
         (self.direct.len(), self.turned().count())
+    }
+
+    /// Whether the walk's reads off each face a read turns (`Self::owes_of`,
+    /// `DirectFace::owes_told`) answer as the looks by its place (`Self::face_owes`,
+    /// `Self::told_owes`), with nothing owed and with the face's marks set as owing, each set
+    /// back after, and whether the face read off itself as owing is so: how many reads were
+    /// asked, how many agreed, and whether a place past the table's rows, which holds no face,
+    /// is looked at as owing.
+    #[cfg(all(
+        test,
+        feature = "std",
+        any(feature = "queryable", not(wz_told_at_once))
+    ))]
+    pub(crate) fn face_reads_agree(&self) -> (usize, usize, bool) {
+        let (mut asked, mut agreed) = (0, 0);
+        let mut ask = |by_face: bool, by_place: bool| {
+            asked += 1;
+            agreed += usize::from(by_face == by_place);
+        };
+        for face in self.turned() {
+            for owing in [false, true] {
+                #[cfg(feature = "queryable")]
+                {
+                    let word = if owing { owed::OwesMark::KEPT_FINAL } else { 0 };
+                    let was = face.owes.replace(word);
+                    ask(self.owes_of(face), self.face_owes(face.row));
+                    ask(self.owes_of(face), owing);
+                    face.owes.replace(was);
+                }
+                #[cfg(not(wz_told_at_once))]
+                {
+                    let was = face.told_owed.swap(owing, Ordering::AcqRel);
+                    ask(face.owes_told(), self.told_owes(face.row));
+                    ask(face.owes_told(), owing);
+                    face.told_owed.store(was, Ordering::Release);
+                }
+            }
+        }
+        let past = self.direct.len();
+        let mut past_owes = false;
+        #[cfg(feature = "queryable")]
+        {
+            past_owes |= self.face_owes(past);
+        }
+        #[cfg(not(wz_told_at_once))]
+        {
+            past_owes |= self.told_owes(past);
+        }
+        (asked, agreed, past_owes)
     }
 
     /// Whether each row of the session's face table rests (`ReadHalf::marks`), the dial role's
