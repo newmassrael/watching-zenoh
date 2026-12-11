@@ -29,27 +29,7 @@ use core::ffi::{c_char, c_void, CStr};
 pub(crate) use wz_host_sync::Mutex;
 use wz_host_sync::MutexGuard;
 
-use crate::abi::z_owned_string_t;
-use crate::bytes::{z_internal_string_null, z_string_copy_from_substr};
-
-/// Write the gravestone into the caller's refusal slot, when it gave one.
-///
-/// # Safety
-/// `out` is null or writable for a `z_owned_string_t`.
-pub(crate) unsafe fn clear_refusal(out: *mut z_owned_string_t) {
-    z_internal_string_null(out);
-}
-
-/// Write `text` as the caller's refusal, when it gave a slot for one.
-///
-/// # Safety
-/// `out` is null or writable for a `z_owned_string_t`.
-pub(crate) unsafe fn write_refusal(out: *mut z_owned_string_t, text: &str) {
-    if !out.is_null() {
-        // The copy refuses only a null slot or a null text with a length, and neither is here.
-        z_string_copy_from_substr(out, text.as_ptr().cast::<c_char>(), text.len());
-    }
-}
+pub(crate) use crate::refusal_slot::{clear_refusal, write_refusal};
 
 /// A NUL-terminated UTF-8 argument; `None` when it is not UTF-8.
 ///
@@ -230,39 +210,9 @@ impl ReplayPolicies {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "replay-cache"))]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_refusal_is_a_string_the_core_made_and_a_cleared_slot_is_the_gravestone() {
-        use crate::bytes::{
-            z_internal_string_check, z_string_data, z_string_drop, z_string_len, z_string_loan,
-            z_string_move,
-        };
-
-        // SAFETY: a local slot the helpers and the doors may write, dropped before it goes.
-        unsafe {
-            let mut slot: z_owned_string_t = core::mem::zeroed();
-            write_refusal(&mut slot, "depth: out of range");
-            assert!(z_internal_string_check(&slot));
-            let text = z_string_loan(&slot);
-            assert_eq!(
-                bytes_arg(z_string_data(text).cast::<u8>(), z_string_len(text)),
-                b"depth: out of range"
-            );
-            z_string_drop(z_string_move(&mut slot));
-            core::ptr::write_bytes(&mut slot, 0xa5, 1);
-            assert!(
-                z_internal_string_check(&slot),
-                "a stale word reads as a string"
-            );
-            clear_refusal(&mut slot);
-            assert!(!z_internal_string_check(&slot));
-            write_refusal(core::ptr::null_mut(), "nowhere");
-            clear_refusal(core::ptr::null_mut());
-        }
-    }
 
     /// A door refuses a key up front only for a session that holds its keys to the gate, and then
     /// as the gate judges it: a key a zenoh-pico peer's canonizer aborts on and one not in canon

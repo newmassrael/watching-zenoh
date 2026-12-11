@@ -127,9 +127,10 @@ const EXTENSION_INTERFACE: &str = "ext_interface";
 /// struct's defaults with the row a door hands it, the macro that names a row's field and the one
 /// that lays a row's bytes when the library is compiled (`option_defaults`), the test that a sized struct's defaults stop at its size (`sized_options`,
 /// whose file also gives a row the program's size), the runtime's rows and the program's time base
-/// held as a clock, each read through the interface (`door_reads`), and a judge's verdict as C reads
-/// it with its writer (`e2e_verdict`).
-const BOUNDARY_TOOLKIT: [(&str, &[&str]); 7] = [
+/// held as a clock, each read through the interface (`door_reads`), the slot a door writes the reason
+/// of its refusal in through the core's own string doors (`refusal_slot`), and a judge's verdict as
+/// C reads it with its writer (`e2e_verdict`).
+const BOUNDARY_TOOLKIT: [(&str, &[&str]); 8] = [
     ("ffi", &["catch", "guarded", "guard_val", "SendPtr"]),
     (
         "sized",
@@ -145,6 +146,7 @@ const BOUNDARY_TOOLKIT: [(&str, &[&str]); 7] = [
         &["the_default_writes_no_further_than_its_size"],
     ),
     ("door_reads", &["Clock", "TimeBaseLoan", "runtime_facts"]),
+    ("refusal_slot", &["clear_refusal", "write_refusal"]),
     (
         "e2e_verdict",
         &[

@@ -44,13 +44,14 @@ use wz_host_sync::{Mutex, MutexGuard};
 use wz_session_core::sentence;
 
 use crate::abi::{z_moved_bytes_t, z_owned_bytes_t, z_owned_string_t};
-use crate::bytes::{bytes_copy_from_parts, store_owned_string, ByteBuf};
+use crate::bytes::{bytes_copy_from_parts, ByteBuf};
 use crate::ffi::{guard_val, guarded};
 use crate::prelude::Box;
 use crate::pubsub::{
     z_loaned_publisher_t, z_publisher_put, z_publisher_put_options_default,
     z_publisher_put_options_t, z_timestamp_t,
 };
+use crate::refusal_slot::{clear_refusal, write_refusal};
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK};
 use crate::sized::{Out, SizedOut};
 
@@ -205,26 +206,6 @@ unsafe fn sender_of<'a>(
 /// the sender's number moves only after a message is admitted.
 fn locked(sender: &Mutex<SegmentSender>) -> MutexGuard<'_, SegmentSender> {
     sender.lock()
-}
-
-/// Write the gravestone into the caller's refusal slot, when it gave one.
-///
-/// # Safety
-/// `out` is null or writable for a `z_owned_string_t`.
-unsafe fn clear_refusal(out: *mut z_owned_string_t) {
-    if !out.is_null() {
-        *out = z_owned_string_t::null_value();
-    }
-}
-
-/// Write `text` as the caller's refusal, when it gave a slot for one.
-///
-/// # Safety
-/// `out` is null or writable for a `z_owned_string_t`.
-unsafe fn write_refusal(out: *mut z_owned_string_t, text: &str) {
-    if !out.is_null() {
-        store_owned_string(out, text.as_bytes());
-    }
 }
 
 /// A NUL-terminated UTF-8 argument; `None` when it is not UTF-8.

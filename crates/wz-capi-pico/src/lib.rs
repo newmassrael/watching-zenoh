@@ -719,6 +719,22 @@ pub mod query;
 #[cfg(test)]
 mod heap_refusal_tests;
 mod refusal;
+// The slot a wz door writes the reason of its refusal in. The segment sender's in the core alone,
+// and the doors' too where they are linked in.
+#[cfg(any(
+    feature = "segment-sender",
+    all(
+        not(wz_additional_apart),
+        any(
+            feature = "e2e-sender",
+            feature = "e2e-receiver",
+            feature = "instance-key",
+            feature = "message-catalog",
+            feature = "message-payload"
+        )
+    )
+))]
+mod refusal_slot;
 #[cfg(feature = "replay-cache")]
 #[cfg(not(wz_additional_apart))]
 pub mod replay_publisher;

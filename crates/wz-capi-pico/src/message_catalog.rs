@@ -30,8 +30,8 @@ use wz_app_frame::message_catalog::{limits_lent, Catalog, LentRows};
 use wz_session_core::sentence;
 
 use crate::abi::z_owned_string_t;
-use crate::bytes::{z_internal_string_null, z_string_copy_from_substr};
 use crate::ffi::{guard_val, guarded};
+use crate::refusal_slot::{clear_refusal, write_refusal};
 use crate::result::{
     ZResult, ZEXT_ERR_NOT_FOUND, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK,
 };
@@ -166,26 +166,6 @@ unsafe fn held<'a>(this_: *const zext_loaned_message_catalog_t) -> Option<&'a He
         return None;
     }
     Some(&*handle.cast::<Held>())
-}
-
-/// Write the gravestone into the caller's refusal slot, when it gave one.
-///
-/// # Safety
-/// `out` is null or writable for a `z_owned_string_t`.
-unsafe fn clear_refusal(out: *mut z_owned_string_t) {
-    z_internal_string_null(out);
-}
-
-/// Write `text` as the caller's refusal, when it gave a slot for one: a string the core's
-/// `z_string_*` made, which the program drops with them.
-///
-/// # Safety
-/// `out` is null or writable for a `z_owned_string_t`.
-unsafe fn write_refusal(out: *mut z_owned_string_t, text: &str) {
-    if !out.is_null() {
-        // The copy refuses only a null slot or a null text with a length, and neither is here.
-        z_string_copy_from_substr(out, text.as_ptr().cast::<c_char>(), text.len());
-    }
 }
 
 /// A NUL-terminated UTF-8 argument; `None` when it is not UTF-8.
@@ -802,5 +782,42 @@ mod tests {
             },
             Z_EINVAL,
         );
+    }
+
+    /// A refused catalog leaves a reason whatever the program wrote: a profile's name longer than
+    /// any block of the pools is in the reason's JSON pointer. Turned red by writing the whole
+    /// reason alone, which no block holds.
+    #[test]
+    fn a_catalog_refused_at_a_name_longer_than_a_block_leaves_a_reason() {
+        use crate::bytes::{
+            z_internal_string_check, z_string_data, z_string_drop, z_string_len, z_string_loan,
+            z_string_move,
+        };
+
+        let text = [
+            "{nodes: [{name: 'north', address: '0x1'}], e2e_profiles: {'",
+            &"n".repeat(6000),
+            "': {}}, messages: []}",
+        ]
+        .concat();
+        let text = CString::new(text).unwrap();
+        // SAFETY: the catalog and the slot are locals, written by the door; a refused catalog
+        // holds nothing, and the refusal is dropped.
+        unsafe {
+            let mut catalog: zext_owned_message_catalog_t = core::mem::zeroed();
+            let mut refusal: z_owned_string_t = core::mem::zeroed();
+            assert_eq!(
+                zext_message_catalog_new(&mut catalog, text.as_ptr(), &mut refusal),
+                Z_ERR_CONFIG_INVALID_VALUE
+            );
+            assert!(catalog.handle.is_null());
+            assert!(z_internal_string_check(&refusal), "refused with no reason");
+            let why = z_string_loan(&refusal);
+            let why =
+                core::slice::from_raw_parts(z_string_data(why).cast::<u8>(), z_string_len(why));
+            let why = core::str::from_utf8(why).unwrap();
+            assert!(why.contains("/e2e_profiles/nnn"), "{why}");
+            z_string_drop(z_string_move(&mut refusal));
+        }
     }
 }
