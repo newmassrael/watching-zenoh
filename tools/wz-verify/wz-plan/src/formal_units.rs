@@ -29,6 +29,11 @@ pub const API_TRACE_PART: &str = "api-trace";
 pub const UNIT_LINE: &str = "formal-unit:";
 /// `PRODUCT_INPUTS`: what the product is a function of, as git lists it (`product_key`).
 pub const PRODUCT_INPUTS: [&str; 3] = ["docs/formal", "vendor/sce", "scripts/lib/formal_units.py"];
+/// The variable that names the plan store, the directory it keeps one in otherwise under the git
+/// common directory, and the store the products are kept in (`scripts/lib/plan_store.py`).
+pub const PLAN_STORE_ENV: &str = "WZ_PLAN_STORE";
+pub const PLAN_STORE_DIR: &str = "wz-plan-store";
+pub const STORE: &str = "lane-digest/formal-units";
 const LANE: &str = "FM";
 const SUFFIX_HEX: usize = 10;
 
@@ -333,8 +338,38 @@ pub fn bx_product(root: &Path, commit: &str, into: &Path) -> Result<PathBuf, Ref
     Ok(into.join(PRODUCT_DIR).join(PRODUCT_FILE))
 }
 
-/// `units_at` without its memory: the units of `commit`, from the product `lay` lays.
-pub fn units_laid(root: &Path, commit: &str, lay: &Lay) -> Result<Vec<Unit>, Refused> {
+/// The plan store a planner keeps the products it read in (`plan_store.store` of
+/// `lane_digest.PRODUCT_STORE`): under `WZ_PLAN_STORE` when it names an absolute directory, else
+/// in the git common directory of `root`; None where there is neither.
+pub fn default_store(root: &Path) -> Option<PathBuf> {
+    if let Some(value) = std::env::var_os(PLAN_STORE_ENV).filter(|v| !v.is_empty()) {
+        let base = PathBuf::from(value);
+        return base.is_absolute().then(|| base.join(STORE));
+    }
+    crate::ledger::common_dir(root)
+        .ok()
+        .map(|common| common.join(PLAN_STORE_DIR).join(STORE))
+}
+
+/// `stored_at`: where `store` keeps the product named `key`, as the Python keeps it.
+pub fn stored_at(store: &Path, key: &str) -> PathBuf {
+    store.join(format!("{}.json", sha(key.as_bytes())))
+}
+
+/// `units_at` without its memory: the units of the product named `key`, the one `store` keeps
+/// under it, else the one `lay` lays for `commit`, which `store` then keeps. A product is named
+/// by what it is made of, so a kept one is the one bx would lay; with neither, `lay`'s refusal.
+pub fn units_kept(
+    root: &Path,
+    commit: &str,
+    key: &str,
+    store: Option<&Path>,
+    lay: &Lay,
+) -> Result<Vec<Unit>, Refused> {
+    let kept = store.map(|s| stored_at(s, key));
+    if let Some(text) = kept.as_ref().and_then(|p| std::fs::read_to_string(p).ok()) {
+        return read_product(&text);
+    }
     let tmp = wz_corpus::scratch::TempDir::new("wz-formal-units-")
         .map_err(|err| refused(format!("OSError: {err}")))?;
     let laid = lay(root, commit, &tmp.path)?;
@@ -345,7 +380,25 @@ pub fn units_laid(root: &Path, commit: &str, lay: &Lay) -> Result<Vec<Unit>, Ref
             laid.display()
         ))
     })?;
-    read_product(&text)
+    let units = read_product(&text)?;
+    if let Some(path) = kept {
+        keep(&path, &text);
+    }
+    Ok(units)
+}
+
+/// `text` at `path` whole or not at all (a rename); a store that cannot keep it keeps nothing,
+/// and the next plan lays the product again.
+fn keep(path: &Path, text: &str) {
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    let kept = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&tmp, text))
+        .and_then(|()| std::fs::rename(&tmp, path));
+    if kept.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
 }
 
 #[cfg(test)]
@@ -503,7 +556,9 @@ mod tests {
         }
     }
 
-    /// Red if a product that is not where it is laid is read as none, or a lay's refusal is lost.
+    /// Red if a product that is not where it is laid is read as none, a lay's refusal is lost, a
+    /// product laid is not kept under its key, a kept one is laid again, or a machine with no bx
+    /// and none kept is given anything but its refusal.
     #[test]
     fn formal_units_read_what_is_laid() {
         let a = h('a');
@@ -517,11 +572,42 @@ mod tests {
             std::fs::write(dir.join(PRODUCT_FILE), &text).unwrap();
             Ok(dir.join(PRODUCT_FILE))
         };
-        let units = units_laid(Path::new("."), &"c".repeat(40), &lay).unwrap();
+        let commit = "c".repeat(40);
+        let units = units_kept(Path::new("."), &commit, "k1", None, &lay).unwrap();
         assert_eq!(units.len(), 1);
         let none =
             |_: &Path, _: &str, into: &Path| -> Result<PathBuf, Refused> { Ok(into.join("none")) };
-        let got = units_laid(Path::new("."), &"c".repeat(40), &none).unwrap_err();
+        let got = units_kept(Path::new("."), &commit, "k1", None, &none).unwrap_err();
         assert!(got.message.contains("is not where it is laid"), "{got:?}");
+        let store = wz_corpus::scratch::TempDir::new("wz-formal-units-store-").unwrap();
+        units_kept(Path::new("."), &commit, "k1", Some(&store.path), &lay).unwrap();
+        assert!(
+            stored_at(&store.path, "k1").is_file(),
+            "a product laid is kept under its key"
+        );
+        let no_bx = |_: &Path, _: &str, _: &Path| -> Result<PathBuf, Refused> {
+            Err(Refused {
+                message: "no bx".into(),
+                unavailable: true,
+            })
+        };
+        assert_eq!(
+            units_kept(Path::new("."), &commit, "k1", Some(&store.path), &no_bx).unwrap(),
+            units,
+            "a kept product is read where no bx is"
+        );
+        let got = units_kept(Path::new("."), &commit, "k2", Some(&store.path), &no_bx).unwrap_err();
+        assert!(
+            got.unavailable,
+            "with no bx and none kept the units are unavailable: {got:?}"
+        );
+        assert_eq!(
+            stored_at(&store.path, "k1")
+                .file_name()
+                .unwrap()
+                .to_string_lossy(),
+            format!("{}.json", sha(b"k1")),
+            "a product is kept where the Python keeps it"
+        );
     }
 }

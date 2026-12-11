@@ -1762,8 +1762,10 @@ fn digest_a_unit_part_reads_what_its_judge_says_it_reads() {
             Ok(dir.join(formal_units::PRODUCT_FILE))
         }
     };
+    let store = wz_corpus::scratch::TempDir::new("wz-formal-units-store-").expect("a store");
     let mut dg = Digester::new(fx.root());
     dg.product_lay = Rc::new(lay);
+    dg.product_store = Some(store.path.clone());
     let parts = [
         None,
         Some("api-trace"),
@@ -1834,22 +1836,39 @@ fn digest_a_unit_part_reads_what_its_judge_says_it_reads() {
             "a part that is no unit of the product has no digest: {bad}"
         );
     }
+    let no_bx = |_: &Path, _: &str, _: &Path| -> Result<PathBuf, formal_units::Refused> {
+        Err(formal_units::Refused {
+            message: "no bx".into(),
+            unavailable: true,
+        })
+    };
+    let mut kept = Digester::new(fx.root());
+    kept.product_lay = Rc::new(no_bx);
+    kept.product_store = Some(store.path.clone());
+    assert_eq!(
+        fm(kept.lanes(&app, &tables, None, true).expect("the lanes")),
+        listed,
+        "a machine with no bx lists the units of a kept product as bx's does"
+    );
+    for part in ["FM:root.A.A.cfg", "FM:root.B.B.cfg"] {
+        assert_eq!(
+            kept.digest(&app, part, Some(reader), None)
+                .expect("a digest"),
+            dg.digest(&app, part, Some(reader), None).expect("a digest"),
+            "one input, one key, with bx or without: {part}"
+        );
+    }
     let later = fx.commit(&[("docs/formal/C.tla", Some("c\n"))], &[]);
     let mut none = Digester::new(fx.root());
-    none.product_lay = Rc::new(
-        |_: &Path, _: &str, _: &Path| -> Result<PathBuf, formal_units::Refused> {
-            Err(formal_units::Refused {
-                message: "no bx".into(),
-                unavailable: true,
-            })
-        },
-    );
+    none.product_lay = Rc::new(no_bx);
+    none.product_store = Some(store.path.clone());
     assert_eq!(
         fm(none.lanes(&later, &tables, None, true).expect("the lanes")),
-        vec!["FM"],
-        "a lane whose product cannot be had here is planned whole"
+        Vec::<String>::new(),
+        "a lane whose product cannot be had here has no unit, not one of another key"
     );
     let mut failing = Digester::new(fx.root());
+    failing.product_store = None;
     failing.product_lay = Rc::new(
         |_: &Path, _: &str, _: &Path| -> Result<PathBuf, formal_units::Refused> {
             Err(formal_units::Refused {
@@ -1869,8 +1888,8 @@ fn digest_a_unit_part_reads_what_its_judge_says_it_reads() {
         fm(failing
             .lanes(&later, &tables, None, false)
             .expect("the lanes")),
-        vec!["FM"],
-        "and plans the lane whole at a tree only compared"
+        Vec::<String>::new(),
+        "and has no unit at a tree only compared"
     );
 }
 

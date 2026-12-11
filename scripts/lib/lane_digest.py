@@ -5189,7 +5189,7 @@ _LATEST: dict[tuple[str, bytes, str | None], list[tuple[str, Analysis]]] = {}
 COUNTS: dict[str, int] = dict.fromkeys(("made", "stored", "carried", "written", "unwritten", "unreadable",
                                          "listed", "told moved", "told unmoved", "digests made", "digests read", "scanned", "records",
                                          "records remembered", "explanations read", "program keys read",
-                                         "texts made", "texts read", "narrowed", "planned whole"),
+                                         "texts made", "texts read", "narrowed", "unjudged"),
                        0)
 
 
@@ -5485,6 +5485,11 @@ def _leg_narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> tuple[Analys
             reach.reads, frozenset({table}))
 
 
+#: Where the products a lane of `runci_plan.PRODUCT_PARTED` is listed from are kept by their key, so
+#: a machine with no bx reads one bx laid (`formal_units.units_at`); None keeps none. In the plan
+#: store (`plan_store.py`).
+PRODUCT_STORE: Path | None = plan_store.store("lane-digest/formal-units")
+
 #: What a part of a lane of `runci_plan.PRODUCT_PARTED` lists its product with: the path the plan
 #: lays it at, whose value is its unit's line of it (`formal_units.unit_line`).
 PRODUCT_LINE = f"{formal_units.PRODUCT_DIR}/{formal_units.PRODUCT_FILE}"
@@ -5503,7 +5508,7 @@ def _units(ctx: Ctx, lane: str) -> list[formal_units.Unit]:
     except GitError as err:
         raise DigestError(f"lane {lane} at {commit[:12]}: its units: {err}") from err
     try:
-        return formal_units.units_at(root, commit, listed.decode("utf-8", "surrogateescape"))
+        return formal_units.units_at(root, commit, listed.decode("utf-8", "surrogateescape"), PRODUCT_STORE)
     except formal_units.Refused as err:
         raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: its units: {err}") from err
 
@@ -7389,16 +7394,19 @@ def _planned(root: Path, rev: str, *, tables: dict | None = None, decls_from: st
         listing = parted = own_parting(ctx.text, listing)
     listed = {lane: got for lane, (_, argv) in listing.items()
               if lane not in runci_plan.PRODUCT_PARTED and (got := _stored_parts(ctx.tree, argv)) is not None}
-    # A lane parted by a product is listed from it, which bx keeps by what it is made of. It is
-    # planned whole where no product can be had (a hosted runner has no bx), and at a tree only
-    # compared whose product cannot be made, which was planned whole by its own script then.
+    # A lane parted by a product is listed from it, which bx keeps by what it is made of. Where no
+    # product can be had (a machine with no bx and none kept), and at a tree only compared whose
+    # product cannot be made, the lane has no unit at all: it is unjudged there, never planned
+    # under a key the product's units would not have.
+    unjudged: set[str] = set()
     for lane in [lane for lane in listing if lane in runci_plan.PRODUCT_PARTED]:
         try:
             listed[lane] = formal_units.parts_of(_units(ctx, lane))
         except DigestError as err:
             if judged and not isinstance(err.__cause__, formal_units.Unavailable):
                 raise DigestError(f"the planner refuses the tree of {rev}: {err}") from err
-            COUNTS["planned whole"] += 1
+            COUNTS["unjudged"] += 1
+            unjudged.add(lane)
             listing = parted = {k: v for k, v in listing.items() if k != lane}
     with contextlib.ExitStack() as stack:
         if len(listed) < len(listing):
@@ -7438,7 +7446,7 @@ def _planned(root: Path, rev: str, *, tables: dict | None = None, decls_from: st
         raise DigestError(f"lane(s) with no readable entry in {lane_decl.DECL_PATH}: {', '.join(undeclared)}")
     # Neither tree declares these, so the lane set of `decls_from` (whose own read refuses an
     # undeclared lane) holds none of them, and no comparison with it asks about them.
-    return ctx, [u for u in units if _split_id(u["name"])[0] in ctx.decls]
+    return ctx, [u for u in units if _split_id(u["name"])[0] in ctx.decls.keys() - unjudged]
 
 
 #: Where the parts each lister of a parted lane printed at a tree are kept between runs; None
@@ -8569,12 +8577,12 @@ FIXTURE: dict[str, str] = {
 
 def selftest() -> int:
     global STORE, PARTS_STORE, READER_STORE, CONTEXT_STORE, DIGEST_STORE, PROGRAMS_STORE, EXPLAIN_STORE
-    global PROGRAM_KEYS_STORE, TEXTS_STORE
+    global PROGRAM_KEYS_STORE, TEXTS_STORE, PRODUCT_STORE
     # The selftest's trees are its own; it keeps no analysis of them beyond the process but where
     # a case says so.
     git_tree.PROBES_STORE = None
     STORE = PARTS_STORE = READER_STORE = CONTEXT_STORE = DIGEST_STORE = PROGRAMS_STORE = EXPLAIN_STORE = None
-    PROGRAM_KEYS_STORE = TEXTS_STORE = None
+    PROGRAM_KEYS_STORE = TEXTS_STORE = PRODUCT_STORE = None
     lane_graph.SPACES_STORE = lane_graph.SCAN_STORE = None
     lane_graph.SCAN_STORE = None
     cases = 0
@@ -9634,7 +9642,29 @@ def selftest() -> int:
             # tree), or a product that fails is planned whole where a verdict is asked of it.
             formal_units.LAY = no_bx
             whole7 = [u["id"] for u in lanes(fx7.root, later, tables=fm_tables, only={"FM"})]
-            expect("a lane whose product cannot be had here is planned whole", whole7 == ["FM"], whole7)
+            expect("a lane whose product cannot be had here has no unit", whole7 == [], whole7)
+            # Red if a machine with no bx that keeps the product lists other units, or keys a unit
+            # otherwise, than one that has bx lay it: one input, one key.
+            with tempfile.TemporaryDirectory(prefix="wz-formal-units-store-") as kept7:
+                PRODUCT_STORE = Path(kept7)
+                try:
+                    formal_units._AT.clear()
+                    formal_units.LAY = lay
+                    with_bx = [(u["id"], df(app7, u["part"])) for u in
+                               lanes(fx7.root, app7, tables=fm_tables, only={"FM"})]
+                    formal_units._AT.clear()
+                    _NARROWED.clear()
+                    _NARROWED_AT.clear()
+                    for made in (_RECORDS, _DIGESTS):
+                        made.clear()
+                    formal_units.LAY = no_bx
+                    without = [(u["id"], df(app7, u["part"])) for u in
+                               lanes(fx7.root, app7, tables=fm_tables, only={"FM"})]
+                finally:
+                    PRODUCT_STORE = None
+            expect("a kept product lists and keys the units as bx's does",
+                   len(with_bx) == 3 and without == with_bx, (with_bx, without))
+            formal_units._AT.clear()
             formal_units._AT.clear()
             formal_units.LAY = failing
             try:
@@ -9644,7 +9674,7 @@ def selftest() -> int:
                 refused = True
             expect("a product that cannot be made refuses the tree a verdict is asked of", refused)
             base7 = [u["id"] for u in lanes(fx7.root, later, tables=fm_tables, only={"FM"}, judged=False)]
-            expect("and plans the lane whole at a tree only compared", base7 == ["FM"], base7)
+            expect("and has no unit at a tree only compared", base7 == [], base7)
     finally:
         formal_units.LAY = held_lay
         formal_units._AT.clear()

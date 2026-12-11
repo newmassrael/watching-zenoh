@@ -2049,6 +2049,8 @@ pub struct Digester {
     pub unkeyed: HashMap<(String, Vec<String>, String), String>,
     /// `formal_units.LAY`: how a commit's product is laid, bx's own unless a test gives another
     pub product_lay: Rc<formal_units::Lay>,
+    /// `PRODUCT_STORE`: where the products read are kept by their key, None to keep none
+    pub product_store: Option<PathBuf>,
     /// `formal_units._AT`: the units of each product read, by its key (`product_key`)
     products: HashMap<String, Rc<Result<Vec<formal_units::Unit>, formal_units::Refused>>>,
 }
@@ -2080,6 +2082,7 @@ impl Digester {
             unkeyed: HashMap::new(),
             spent: Spent::default(),
             product_lay: Rc::new(formal_units::bx_product),
+            product_store: formal_units::default_store(root),
             products: HashMap::new(),
         }
     }
@@ -2772,7 +2775,13 @@ impl Digester {
         }
         let key = formal_units::product_key(&self.root, commit)?;
         if !self.products.contains_key(&key) {
-            let read = formal_units::units_laid(&self.root, commit, self.product_lay.as_ref());
+            let read = formal_units::units_kept(
+                &self.root,
+                commit,
+                &key,
+                self.product_store.as_deref(),
+                self.product_lay.as_ref(),
+            );
             self.products.insert(key.clone(), Rc::new(read));
         }
         match self.products[&key].as_ref() {
@@ -4592,9 +4601,11 @@ impl Digester {
         if !judged {
             planned.parted = own_parting(&b.text, &planned.parted);
         }
-        // A lane parted by a product is listed from it. It is planned whole where no product can
-        // be had (a hosted runner has no bx), and at a tree only compared whose product cannot be
-        // made, which was planned whole by its own script then.
+        // A lane parted by a product is listed from it, which bx keeps by what it is made of. Where
+        // no product can be had (a machine with no bx and none kept), and at a tree only compared
+        // whose product cannot be made, the lane has no unit at all: it is unjudged there, never
+        // planned under a key the product's units would not have.
+        let mut unjudged: BTreeSet<String> = BTreeSet::new();
         let commit = commit_of(&b.tree).to_string();
         let products: Vec<String> = planned
             .parted
@@ -4616,6 +4627,7 @@ impl Digester {
                 }
                 Err(_) => {
                     planned.parted.shift_remove(&lane);
+                    unjudged.insert(lane);
                 }
             }
         }
@@ -4642,6 +4654,9 @@ impl Digester {
             let Some(entry) = ctx.decls.get(&lane) else {
                 continue;
             };
+            if unjudged.contains(&lane) {
+                continue;
+            }
             let cls = entry.cls.clone();
             let tier = entry.tier.clone();
             let opaque = !self

@@ -16,8 +16,9 @@ files of docs/formal, so they are made once for those, by bx's product action `f
 (bx.toml; bx docs/rfc/0105), and kept by that key in the fleet: `PRODUCT_FILE` under
 `PRODUCT_DIR`, a JSON document of schema `PRODUCT_SCHEMA` whose entries are the plan lines,
 each with its manifest and its part (`product`). A planner reads them by commit (`units_at`,
-`bx --product formal-units --at <commit>`); a plan the fleet runs has them laid in its copy
-(`parts`).
+`bx --product formal-units --at <commit>`) and keeps them by that key, where a machine with no bx
+reads them; one with neither has no units of the lane, never units of another key. A plan the
+fleet runs has them laid in its copy (`parts`).
 
 A PART is the name a unit is planned by, `FM:<part>`: `<manifest>.<module>.<unit>`, the
 manifest its directory under docs/formal (`root` for docs/formal/models.json), when that is of
@@ -51,6 +52,9 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Callable, NamedTuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import plan_store  # noqa: E402
 
 #: The schema word of a line of the judge's plan (`formal models --plan`).
 PLAN_SCHEMA = "sce-formal-plan/1"
@@ -310,20 +314,46 @@ def _git_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
 
 
-def units_at(root: Path, commit: str, key: str | None = None) -> list[Unit]:
-    """The units of `commit` of the repository at `root`, from its product (`LAY`), once a
-    process for each product: `key`, its `product_key` as a caller's git lists it (one that
-    reads objects of its own, as a plan of a changed tree does), else as this module's does."""
+def stored_at(store: Path, key: str) -> Path:
+    """Where `store` keeps the product named `key`: the sha256 of the key, so the Rust planner
+    keeps it at the same place (`tools/wz-verify/wz-plan/src/formal_units.rs`)."""
+    return store / f"{hashlib.sha256(key.encode('utf-8', 'surrogateescape')).hexdigest()}.json"
+
+
+def units_at(root: Path, commit: str, key: str | None = None, store: Path | None = None) -> list[Unit]:
+    """The units of `commit` of the repository at `root`, once a process for each product: `key`,
+    its `product_key` as a caller's git lists it (one that reads objects of its own, as a plan of a
+    changed tree does), else as this module's does. The product is the one `store` keeps under
+    that key, else the one `LAY` lays, which `store` then keeps: a product is named by what it is
+    made of, so one kept is the one bx would lay, and a machine with no bx reads it there. With
+    neither, `Unavailable`: there is no other way to these units, and none to another key."""
     key = product_key(root, commit) if key is None else key
     if key not in _AT:
-        with tempfile.TemporaryDirectory(prefix="wz-formal-units-") as tmp:
-            laid = LAY(Path(root), commit, Path(tmp))
+        kept = None if store is None else stored_at(store, key)
+        text = None
+        if kept is not None:
             try:
-                text = laid.read_text(encoding="utf-8")
-            except OSError as err:
-                raise Refused(f"the product of {commit[:12]} is not where it is laid ({laid}): {err}") from err
-        _AT[key] = read_product(text)
+                text = plan_store.read_text(kept)
+            except OSError:
+                text = None
+        if text is None:
+            with tempfile.TemporaryDirectory(prefix="wz-formal-units-") as tmp:
+                laid = LAY(Path(root), commit, Path(tmp))
+                try:
+                    text = laid.read_text(encoding="utf-8")
+                except OSError as err:
+                    raise Refused(f"the product of {commit[:12]} is not where it is laid ({laid}): {err}") from err
+            units = read_product(text)
+            if kept is not None:
+                try:
+                    plan_store.write_text(kept, text)
+                except OSError:
+                    pass  # a store that cannot keep it keeps nothing; the next plan lays it again
+        else:
+            units = read_product(text)
+        _AT[key] = units
     return _AT[key]
+
 
 
 def main(argv: list[str]) -> int:
@@ -553,6 +583,27 @@ def selftest() -> int:
             # Red if a caller's own listing of a commit git here cannot read is not taken.
             expect("a key the caller lists names the product",
                    units_at(here, "e" * 40, product_key(here, model)) == units and laid == [first, model], laid)
+            # Red if a product laid is not kept under its key, a kept one is laid again, or a machine
+            # with no bx and none kept is given anything but Unavailable.
+            store = here / "store"
+            _AT.clear()
+            units_at(here, model, store=store)
+            kept = stored_at(store, product_key(here, model))
+            expect("a product laid is kept under its key", kept.is_file() and laid == [first, model, model], laid)
+            _AT.clear()
+
+            def no_bx(at: Path, c: str, into: Path) -> Path:
+                raise Unavailable("no bx")
+
+            LAY = no_bx
+            expect("a kept product is read where no bx is", units_at(here, model, store=store) == units)
+            _AT.clear()
+            unkept = refused(lambda: units_at(here, first, store=store))
+            expect("with no bx and none kept the units are unavailable", unkept == "no bx", unkept)
+            kept.write_text("{", encoding="utf-8")
+            _AT.clear()
+            expect("a kept product that does not read is refused", "no JSON" in refused(lambda: units_at(here, model, store=store)))
+            LAY = lay
             expect("a model moves the product's name, a file elsewhere does not",
                    product_key(here, first) == product_key(here, elsewhere) != product_key(here, model))
             LAY = lambda at, c, into: into / "none"  # noqa: E731
@@ -612,7 +663,6 @@ def selftest() -> int:
 
 
 if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
     import tool_memory
 
     tool_memory.hold(__file__)
