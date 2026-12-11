@@ -7454,10 +7454,11 @@ pub mod common {
     /// R311pn — `connect` is a full `--connect` locator (not a bare port), so the
     /// probe can target a `ws/...` listener with a REAL WS handshake (the
     /// TCP-only variant passes `127.0.0.1:{port}`, the dual variant
-    /// `ws/127.0.0.1:{ws_port}`). A `ws/...` probe needs the `ws` feature in the
-    /// demo binary (the Layer Z build enables it); without it the demo surfaces a
-    /// typed `Unsupported` and this probe fails loudly rather than passing on a
-    /// TCP fallback. `mk_probe_stderr` is the stderr tempfile factory (see
+    /// `ws/127.0.0.1:{ws_port}`). The probe's demo is the fixture form whose link
+    /// reaches that locator ([`readiness_probe_link_feature`]): the default build
+    /// dials tcp only, and a demo without the locator's link surfaces a typed
+    /// `Unsupported`, so the probe would fail on the build rather than on the router.
+    /// `mk_probe_stderr` is the stderr tempfile factory (see
     /// [`spawn_zenohd_listeners`]).
     ///
     /// Open-debt item 571 — the probe's demo is held to the sources here, once,
@@ -7468,8 +7469,12 @@ pub mod common {
         connect: &str,
         mut mk_probe_stderr: impl FnMut() -> File,
     ) {
-        // A client that connects and puts, which the default build is.
-        let demo = wz_ap_demo_binary_with(&[]);
+        // A client that connects and puts, which the default build is, with the link the
+        // locator names.
+        let demo = match readiness_probe_link_feature(connect) {
+            Some(link) => wz_ap_demo_binary_with(&[link]),
+            None => wz_ap_demo_binary_with(&[]),
+        };
         assert_demo_binary_newer_than_sources(&demo);
         let probe_stderr = mk_probe_stderr();
         let probe_writer = probe_stderr
@@ -7505,6 +7510,19 @@ pub mod common {
                  over {connect:?} — zenohd is up but not handshake-ready.\n\
                  --- probe stderr ---\n{cap}"
             );
+        }
+    }
+
+    /// The `wz-ap-demo` feature whose link dials `connect`, a `--connect` locator, beyond
+    /// the default build's tcp: `None` for a tcp locator, written with its scheme or as a bare
+    /// `<address>:<port>`.
+    pub fn readiness_probe_link_feature(connect: &str) -> Option<&'static str> {
+        match connect.split_once('/')?.0 {
+            "ws" => Some("ws"),
+            "unixsock-stream" => Some("unixsock"),
+            "tls" => Some("tls"),
+            "quic" => Some("quic"),
+            _ => None,
         }
     }
 
@@ -8582,6 +8600,33 @@ pub mod common {
 mod tests {
     use super::bounded::{BoundedChild as _, BoundedStatus as _};
     use super::common::capture_tail;
+
+    /// The zenohd readiness probe dials with the demo form whose link reaches the locator: the
+    /// default build for tcp, and the demo's own link feature for every other scheme a listener
+    /// is probed on.
+    #[test]
+    fn the_readiness_probe_names_the_link_its_locator_needs() {
+        use super::common::readiness_probe_link_feature;
+        assert_eq!(readiness_probe_link_feature("127.0.0.1:7447"), None);
+        assert_eq!(readiness_probe_link_feature("tcp/127.0.0.1:7447"), None);
+        assert_eq!(
+            readiness_probe_link_feature("ws/127.0.0.1:7448"),
+            Some("ws")
+        );
+        assert_eq!(
+            readiness_probe_link_feature("unixsock-stream//tmp/wz-zenohd-uxs-1.sock"),
+            Some("unixsock")
+        );
+        assert_eq!(
+            readiness_probe_link_feature("tls/localhost:7449"),
+            Some("tls")
+        );
+        assert_eq!(
+            readiness_probe_link_feature("quic/localhost:7450"),
+            Some("quic")
+        );
+        assert_eq!(readiness_probe_link_feature("udp/127.0.0.1:7451"), None);
+    }
 
     /// Each header arm's library is a fixture the declaration builds where the arm reads it, so a
     /// program of the arm run by itself finds the library its own arm states.
