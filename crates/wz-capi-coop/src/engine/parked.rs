@@ -18,12 +18,18 @@
 //! written until it is let go of: the store moves those after one let go of down only while none is
 //! lent to a dispatch, so the bytes a dispatch reads, with the store's lock let go of, are written
 //! by no one.
+//!
+//! The bytes are a place the session's plan lays out where the session may open a stream
+//! (`arena::PlanShape::streams`). A session of datagram links alone has none and keeps no Request:
+//! its link's room is made by its own socket and not by its peer's read, so its read stops at the
+//! first answer it owes, the Request it would read next left in its datagram
+//! (`DirectSink::leaves_request`; the same document, section 5).
 
-use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::arena::KeptPlace;
 use wz_session_core::caps;
 use wz_session_core::qos::Priority;
 
@@ -44,7 +50,7 @@ const REQUEST_MOST: usize = HEAD
 
 /// The bytes the kept Requests share: a batch, and room past it for the one Request a read hands
 /// before it is asked whether it takes another (`KeptRequests::takes_another`).
-const KEPT_BYTES: usize = BATCH + REQUEST_MOST;
+pub(crate) const KEPT_REQUEST_BYTES: usize = BATCH + REQUEST_MOST;
 
 /// The bytes of a kept Request's head: its place, its link's generation, its key's length and its
 /// wire's, two bytes each, and its flags and priority.
@@ -131,17 +137,17 @@ struct Kept {
 }
 
 /// The Requests kept, laid end to end in their bytes in the order they came, each behind its head.
+// The bytes are written only under the lock, where no Request lies yet or at a head's flags, and
+// read under the lock or, for a Request lent, past it: a Request lent is let go of by no one but
+// its lender, and nothing moves while one is lent.
 pub(super) struct KeptRequests {
     kept: wz_platform::os::Mutex<Kept>,
     /// How many Requests are kept and not let go of: what a look with no lock reads first.
     count: AtomicUsize,
-    bytes: UnsafeCell<[u8; KEPT_BYTES]>,
+    /// Where the bytes lie, `KEPT_REQUEST_BYTES` of them and the store's alone; none in a session
+    /// that keeps no Request.
+    place: Option<KeptPlace>,
 }
-
-// SAFETY: the bytes are written only under the lock, where no Request lies yet or at a head's
-// flags, and read under the lock or, for a Request lent, past it: a Request lent is let go of by
-// no one but its lender, and nothing moves while one is lent.
-unsafe impl Sync for KeptRequests {}
 
 /// A Request kept, lent to its dispatch: its bytes stay where they lie until it is let go of, as
 /// this is dropped.
@@ -167,19 +173,21 @@ impl Drop for LentRequest<'_> {
 }
 
 impl KeptRequests {
-    /// No Request kept, made in `at` field by field, so the store is never whole in a frame.
+    /// No Request kept, made in `at` field by field, so the store is never whole in a frame; its
+    /// Requests are kept in `place`, and none is where there is none.
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
-    /// without being dropped. The store is not moved from `at` until it is dropped there.
-    pub(super) unsafe fn init_at(at: core::ptr::NonNull<Self>) {
+    /// without being dropped. The store is not moved from `at` until it is dropped there. `place`
+    /// holds `KEPT_REQUEST_BYTES` at least, reached by nothing but the store while it stands.
+    pub(super) unsafe fn init_at(at: core::ptr::NonNull<Self>, place: Option<KeptPlace>) {
         let at = at.as_ptr();
         // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
         // so each field is too, and each is written once; the lock's value is written in the
         // place the mutex hands back before it is taken.
         unsafe {
             addr_of_mut!((*at).count).write(AtomicUsize::new(0));
-            addr_of_mut!((*at).bytes).write_bytes(0, 1);
+            addr_of_mut!((*at).place).write(place);
             wz_platform::os::mutex_in(
                 core::ptr::NonNull::new_unchecked(addr_of_mut!((*at).kept)),
                 |place: &mut MaybeUninit<Kept>| {
@@ -214,8 +222,27 @@ impl KeptRequests {
         }
     }
 
+    /// Where the bytes start: read only where a Request is kept or about to be, which no store
+    /// with no place holds one of (`Self::room`).
     fn base(&self) -> *mut u8 {
-        self.bytes.get().cast::<u8>()
+        self.place
+            .as_ref()
+            .map_or(core::ptr::null_mut(), |place| place.as_ptr().as_ptr())
+    }
+
+    /// How many bytes the Requests kept share.
+    fn room(&self) -> usize {
+        if self.place.is_some() {
+            KEPT_REQUEST_BYTES
+        } else {
+            0
+        }
+    }
+
+    /// Whether this session keeps no Request, its links datagrams alone: the read of a link that
+    /// owes answers stops, the next Request left where it was received.
+    pub(super) fn keeps_none(&self) -> bool {
+        self.place.is_none()
     }
 
     /// The Requests under the lock, each with where it starts, in the order they came.
@@ -252,8 +279,12 @@ impl KeptRequests {
     /// Whether a read may hand one more Request to be kept, whatever its bytes: the Requests kept,
     /// and those let go of whose bytes are not taken back yet, take a batch or less. Those let go
     /// of and those of a link `live` names no more are taken back first, while none is lent, so
-    /// bytes no Request holds stop no read.
+    /// bytes no Request holds stop no read. Never in a session that keeps none
+    /// (`Self::keeps_none`).
     pub(super) fn takes_another(&self, live: impl Fn(usize, u16) -> bool) -> bool {
+        if self.keeps_none() {
+            return false;
+        }
         if !self.any() {
             return true;
         }
@@ -301,10 +332,10 @@ impl KeptRequests {
         };
         let len = head.len();
         let mut kept = self.kept.lock();
-        if kept.used.saturating_add(len) > KEPT_BYTES && kept.lent == 0 {
+        if kept.used.saturating_add(len) > self.room() && kept.lent == 0 {
             self.move_down(&mut kept, &live);
         }
-        if kept.used.saturating_add(len) > KEPT_BYTES {
+        if kept.used.saturating_add(len) > self.room() {
             kept.refused = kept.refused.saturating_add(1);
             return false;
         }
@@ -452,13 +483,18 @@ impl KeptRequests {
 mod tests {
     use super::*;
 
-    /// A store made in place, as the engine makes it.
+    /// A store made in place, as the engine makes it, of a session that may open a stream.
     fn store() -> alloc::boxed::Box<KeptRequests> {
+        store_in(Some(crate::arena::kept_place(KEPT_REQUEST_BYTES)))
+    }
+
+    /// A store made in place over `bytes`, none for a session of datagram links alone.
+    fn store_in(bytes: Option<KeptPlace>) -> alloc::boxed::Box<KeptRequests> {
         let mut place = alloc::boxed::Box::<KeptRequests>::new_uninit();
         // SAFETY: the box's place is valid and aligned for a store, holds nothing, and the store
         // stays in it.
         unsafe {
-            KeptRequests::init_at(core::ptr::NonNull::from(&mut *place).cast());
+            KeptRequests::init_at(core::ptr::NonNull::from(&mut *place).cast(), bytes);
             place.assume_init()
         }
     }
@@ -476,6 +512,27 @@ mod tests {
     /// Always live.
     fn live(_: usize, _: u16) -> bool {
         true
+    }
+
+    /// A session of datagram links alone keeps no Request: its store has no bytes, a read hands no
+    /// other while its link owes, and a Request handed all the same is refused and counted. The
+    /// CONTROL is the store of a session of streams, which keeps the same Request. Turned red by a
+    /// store that takes a Request with no place for it, or lets the read on.
+    #[test]
+    fn a_session_of_datagram_links_keeps_no_request_and_stops_its_read() {
+        let streams = store();
+        assert!(!streams.keeps_none() && streams.takes_another(live));
+        assert!(
+            streams.keep(from(1, 1, true, Priority::Data), "k", b"w", live),
+            "CONTROL: kept"
+        );
+        let none = store_in(None);
+        assert!(none.keeps_none());
+        assert!(!none.takes_another(live), "the read stops");
+        assert!(!none.keep(from(1, 1, true, Priority::Data), "k", b"w", live));
+        assert_eq!(none.refused(), 1);
+        assert!(!none.any() && !none.holds_at(1, 1));
+        assert!(none.lend_first(1, 1).is_none());
     }
 
     /// Requests are lent in the order they came, each place's apart, with their key, bytes,
@@ -523,7 +580,7 @@ mod tests {
     fn a_request_past_the_bytes_left_is_refused_until_bytes_are_let_go_of() {
         let kept = store();
         let wire = [0x5a; 64];
-        let fits = KEPT_BYTES / (HEAD + 1 + wire.len());
+        let fits = KEPT_REQUEST_BYTES / (HEAD + 1 + wire.len());
         for _ in 0..fits {
             assert!(kept.keep(from(1, 1, true, Priority::Data), "k", &wire, live));
         }
@@ -591,7 +648,7 @@ mod tests {
         assert!(!kept.any());
         let wire = [0; 32];
         assert!(kept.keep(from(3, 1, true, Priority::Data), "k", &wire, live));
-        let fits = (KEPT_BYTES - (HEAD + 1 + wire.len())) / (HEAD + 1 + wire.len());
+        let fits = (KEPT_REQUEST_BYTES - (HEAD + 1 + wire.len())) / (HEAD + 1 + wire.len());
         for _ in 0..fits {
             assert!(kept.keep(from(4, 1, true, Priority::Data), "k", &wire, live));
         }

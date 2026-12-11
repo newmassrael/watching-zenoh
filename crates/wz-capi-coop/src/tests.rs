@@ -352,6 +352,11 @@ enum Command {
         &'static str,
         wz_session_core::sample::QosLevel,
     ),
+    /// Ask a query of request id `.0` on the key `.1` whose parameters take `.2` bytes: past a
+    /// batch, the Request crosses as a chain of fragments. Sent only in the forms that read a
+    /// datagram with no lock of the session's held, and compiled where they are.
+    #[cfg(all(feature = "queryable", not(wz_one_lock)))]
+    QueryLong(wz_session_core::wire_id::RequestId, &'static str, usize),
     /// Ask `.1` queries on the key in one batch window, so that one frame carries them all; their
     /// request ids count up from `.0`.
     #[cfg(feature = "queryable")]
@@ -1653,6 +1658,22 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             key,
                             query: wz_session_core::query_parts::QueryParts {
                                 qos,
+                                ..wz_session_core::query_parts::QueryParts::PLAIN
+                            },
+                        });
+                }
+            }
+            #[cfg(all(feature = "queryable", not(wz_one_lock)))]
+            Command::QueryLong(rid, key, bytes) => {
+                if let Some(key) = wz_session_core::wire_key::WireKey::from_parts(0, Some(key)) {
+                    let parameters = vec![b'a'; bytes];
+                    let _ = self
+                        .actions
+                        .send_get_parts(wz_session_core::query_parts::GetParts {
+                            rid,
+                            key,
+                            query: wz_session_core::query_parts::QueryParts {
+                                parameters: &parameters,
                                 ..wz_session_core::query_parts::QueryParts::PLAIN
                             },
                         });

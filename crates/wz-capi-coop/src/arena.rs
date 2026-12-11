@@ -294,6 +294,8 @@ pub enum ArenaPart {
     PeerDeclarationPools,
     PeerInterestPool,
     PeerRowDirectory,
+    KeptRequestRecord,
+    KeptRequests,
     CacheTableRecord,
     CacheChunks,
     GossipNodes,
@@ -358,6 +360,8 @@ impl ArenaPart {
             Self::PeerDeclarationPools => ("peer declaration pools", DECL_LIMITS.session.name()),
             Self::PeerInterestPool => ("peer interest pool", INTEREST_LIMITS.session.name()),
             Self::PeerRowDirectory => ("peer row directory", ""),
+            Self::KeptRequestRecord => ("kept request record", ""),
+            Self::KeptRequests => ("kept requests", ""),
             Self::CacheTableRecord => (
                 "cache table record",
                 "ADVANCED_CACHE_BYTES, MAX_ADVANCED_SUBSCRIBERS",
@@ -509,6 +513,7 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + CELL_ROWS
     + ABI_PLACE_ROWS
     + LOOKUP_ROWS
+    + KEPT_REQUEST_ROWS
     + CACHE_TABLE_ROWS
     + GOSSIP_ROWS
     + RUNTIME_ROWS
@@ -522,6 +527,10 @@ const ABI_PLACE_ROWS: usize = 2 * MOST_PLACE_ROWS * !cfg!(wz_on_use) as usize;
 /// ([`HeldPlaces::with_lookup`]): none where the tables take their memory on use, whose sockets
 /// take a place of their own at the open.
 const LOOKUP_ROWS: usize = 2 * cfg!(all(feature = "lookup-walk", not(wz_on_use))) as usize;
+/// The record and the place of the Requests a session that may open a stream keeps while its links
+/// owe answers (`SessionRows::kept_bytes`): none where the tables take their memory on use, whose
+/// Requests lie in a place of their own taken at the open.
+const KEPT_REQUEST_ROWS: usize = 2 * cfg!(all(feature = "queryable", not(wz_on_use))) as usize;
 /// The record and the span of the chunks the advanced publishers' caches keep their samples in
 /// (`advanced-cache`): none where the tables take their memory on use, whose table takes its own
 /// chunks at the caches' first use.
@@ -1742,6 +1751,10 @@ pub struct SessionRows {
     held_queries: usize,
     /// The bytes of blocks of the key arena (`KEY_ARENA_BYTES`).
     key_bytes: usize,
+    /// The bytes of the Requests the session's reader keeps while links owe answers, none for a
+    /// session of datagram links alone, which keeps none.
+    #[cfg(feature = "queryable")]
+    kept_bytes: usize,
     /// The bytes of the chunks the session's advanced publishers' caches keep their samples in
     /// (`ADVANCED_CACHE_BYTES` held to whole chunks) and its advanced subscribers hold samples
     /// back in, a share for each, none for no table.
@@ -1776,6 +1789,8 @@ impl SessionRows {
         },
         held_queries: 0,
         key_bytes: 0,
+        #[cfg(feature = "queryable")]
+        kept_bytes: 0,
         #[cfg(feature = "advanced-cache")]
         cache_bytes: 0,
         #[cfg(wz_gossip_rows)]
@@ -1798,6 +1813,14 @@ impl SessionRows {
     /// (`KEY_ARENA_BYTES`).
     pub fn key_bytes(&self) -> usize {
         self.key_bytes
+    }
+
+    /// The bytes of the place the Requests read while their links owe answers are kept in
+    /// (`KEPT_REQUEST_BYTES`), none for a session of datagram links alone, whose read stops at the
+    /// first answer it owes instead (docs/design/reader-stops-for-room.md, section 5).
+    #[cfg(feature = "queryable")]
+    pub fn kept_bytes(&self) -> usize {
+        self.kept_bytes
     }
 
     /// How many queries the session holds for its queryables' callbacks at once
@@ -2384,6 +2407,20 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         } else {
             0
         };
+        // The Requests the session keeps while a link owes answers: a stream's alone, whose peer
+        // makes room only by reading what this session reads on for.
+        #[cfg(feature = "queryable")]
+        if shape.streams {
+            self.session.kept_bytes = crate::engine::KEPT_REQUEST_BYTES;
+            // Where the tables take their memory on use the place is taken at the open apart from
+            // the arena (`OwnHandle`), and none is laid out.
+            #[cfg(not(wz_on_use))]
+            self.put_table(
+                [ArenaPart::KeptRequestRecord, ArenaPart::KeptRequests],
+                1,
+                crate::engine::KEPT_REQUEST_BYTES,
+            );
+        }
         #[cfg(feature = "advanced-cache")]
         {
             // The caches' table is as many chunks as the limit's bytes hold, and nothing beside
@@ -4297,16 +4334,16 @@ impl HandlePlace {
     }
 }
 
-/// The place of the lookup's sockets where the tables take their memory on use: an allocation of
-/// its own of the plan's bytes, zeroed and aligned to [`ARENA_ALIGN`] as the arena's place is,
+/// A place the engine keeps where the tables take their memory on use (the lookup's sockets, the
+/// kept Requests): an allocation of its own of the plan's bytes, zeroed and aligned to [`ARENA_ALIGN`] as the arena's place is,
 /// taken at the open and given back when the session's state is let go.
-#[cfg(all(wz_on_use, feature = "lookup-walk"))]
+#[cfg(all(wz_on_use, any(feature = "lookup-walk", feature = "queryable")))]
 #[derive(Debug)]
 pub(crate) struct OwnHandle {
     place: HandlePlace,
 }
 
-#[cfg(all(wz_on_use, feature = "lookup-walk"))]
+#[cfg(all(wz_on_use, any(feature = "lookup-walk", feature = "queryable")))]
 impl OwnHandle {
     /// A place of `bytes`, `None` for no bytes; refused when the allocator has no room for it.
     pub(crate) fn taken(bytes: usize) -> Result<Option<Self>, ArenaRefused> {
@@ -4324,12 +4361,19 @@ impl OwnHandle {
     }
 
     /// The place, which stands while this does.
+    #[cfg(feature = "lookup-walk")]
     pub(crate) fn place(&self) -> HandlePlace {
         self.place
     }
+
+    /// Where the place starts, as [`HandlePlace::as_ptr`].
+    #[cfg(feature = "queryable")]
+    pub(crate) fn as_ptr(&self) -> NonNull<u8> {
+        self.place.base
+    }
 }
 
-#[cfg(all(wz_on_use, feature = "lookup-walk"))]
+#[cfg(all(wz_on_use, any(feature = "lookup-walk", feature = "queryable")))]
 impl Drop for OwnHandle {
     fn drop(&mut self) {
         let HandlePlace { base, bytes } = self.place;
@@ -4340,11 +4384,38 @@ impl Drop for OwnHandle {
     }
 }
 
+/// A place the engine keeps for its own use for the session's life: one of the arena's, claimed
+/// and never given back.
+#[cfg(all(feature = "queryable", not(wz_on_use)))]
+pub(crate) type KeptPlace = HandlePlace;
+/// A place the engine keeps for its own use for the session's life: an allocation of its own,
+/// given back as it is let go of.
+#[cfg(all(feature = "queryable", wz_on_use))]
+pub(crate) type KeptPlace = OwnHandle;
+
+/// A place of `bytes` a test keeps Requests in, standing to the process's end where it is no
+/// allocation of the place's own.
+#[cfg(all(test, feature = "queryable"))]
+pub(crate) fn kept_place(bytes: usize) -> KeptPlace {
+    #[cfg(wz_on_use)]
+    return OwnHandle::taken(bytes)
+        .expect("room for the place")
+        .expect("a place of some bytes");
+    #[cfg(not(wz_on_use))]
+    HandlePlace {
+        base: NonNull::from(alloc::boxed::Box::leak(
+            alloc::vec![0u8; bytes].into_boxed_slice(),
+        ))
+        .cast(),
+        bytes,
+    }
+}
+
 /// The place of `cells`, a table of one buffer of `bytes` the plan laid out, claimed for the
 /// session's life; `None` for no table. Refused as an arena with no room for a table lent no
 /// buffer.
-#[cfg(all(feature = "lookup-walk", not(wz_on_use)))]
-fn claimed_place(
+#[cfg(all(any(feature = "lookup-walk", feature = "queryable"), not(wz_on_use)))]
+pub(crate) fn claimed_place(
     cells: Option<LentByteCells>,
     bytes: usize,
 ) -> Result<Option<HandlePlace>, ArenaRefused> {
@@ -4362,7 +4433,11 @@ fn claimed_place(
 /// its place and length, `None` for a table lent no buffer.
 #[cfg(all(
     not(wz_on_use),
-    any(feature = "lookup-walk", feature = "advanced-cache")
+    any(
+        feature = "lookup-walk",
+        feature = "queryable",
+        feature = "advanced-cache"
+    )
 ))]
 fn claimed(cells: LentByteCells) -> Option<(NonNull<u8>, usize)> {
     let buffer = cells.claim()?;

@@ -1726,9 +1726,20 @@ pub trait EventSink {
     /// Whether the host takes another record now. A host whose delivery has no room left for
     /// what one more record can hand it answers `false`, and the walk of a datagram the link
     /// keeps ([`Self::holds_datagram`]) stops before the next record, to go on from it on a later
-    /// step. Asked only after a record was handed, so a step always moves on. Defaults to `true`.
+    /// step. Asked only after a record was handed, so it alone never keeps a step from moving on
+    /// ([`Self::leaves_request`] may). Defaults to `true`.
     fn takes_another(&mut self) -> bool {
         true
+    }
+
+    /// Whether the host leaves a Request unread now, to be handed it on a later step. Asked only of
+    /// a datagram the link keeps ([`Self::holds_datagram`]): of each Request as the walk is about
+    /// to hand it, before it is counted, admitted or recorded; and before the last fragment of a
+    /// message is taken, whatever the message is, its kind being known only once it is rejoined.
+    /// The walk of one left stops before it, so a host that leaves one says so of
+    /// [`Self::reads_on`] too, or the same Request is read again at once. Defaults to `false`.
+    fn leaves_request(&mut self) -> bool {
+        false
     }
 
     /// The records of the frame just walked have been handed, all of them or as many as the host
@@ -1880,6 +1891,10 @@ impl<F: EventSink + ?Sized> EventSink for ReadSink<'_, F> {
 
     fn takes_another(&mut self) -> bool {
         self.sink.takes_another()
+    }
+
+    fn leaves_request(&mut self) -> bool {
+        self.sink.leaves_request()
     }
 
     fn end_records(&mut self) {
@@ -2327,7 +2342,7 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
     walk: LentWalk<'_>,
     on_event: &mut F,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
-    use crate::network_message::try_for_each_record_while;
+    use crate::network_message::{try_for_each_record_while, Handed};
     // The record closure reads some of the walk's fields, the walk below is handed others.
     let (rules, payload) = (walk.rules, walk.payload);
     let (reliable, sn, priority, may_stop) = (walk.reliable, walk.sn, walk.priority, walk.may_stop);
@@ -2371,7 +2386,20 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
         |one| {
             // A walk that lends nothing has read the record to step over it.
             if !lends {
-                return Ok(true);
+                return Ok(Handed::Next);
+            }
+            // Asked with the record read and nothing of it counted or handed, so one left is read
+            // again whole.
+            #[cfg(feature = "codec-request")]
+            if may_stop
+                && matches!(
+                    one,
+                    crate::network_message::WalkedRecord::Lent(RecordView::Request(_))
+                )
+                && on_event.leaves_request()
+            {
+                dispatched = true;
+                return Ok(Handed::Left);
             }
             // One place makes the record and hands it on, whichever column it goes on with.
             report_lent_record(
@@ -2406,7 +2434,11 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
             );
             dispatched = true;
             // A host with no room for another record ends the walk before the next.
-            Ok(!may_stop || on_event.takes_another())
+            Ok(if !may_stop || on_event.takes_another() {
+                Handed::Next
+            } else {
+                Handed::Last
+            })
         },
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         counted,

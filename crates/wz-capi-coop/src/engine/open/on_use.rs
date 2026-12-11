@@ -118,6 +118,9 @@ pub(in crate::engine) fn lend_session<
     // A row for each set the plan counts, each face's place made at its first hold of a wait
     // (`LinkRooms::hold`).
     let room_places = RoomPlaces::counted(plan.peers().sets())?;
+    // The Requests the reader keeps take a place of their own too, held by their store.
+    #[cfg(feature = "queryable")]
+    let kept = crate::arena::OwnHandle::taken(plan.session().kept_bytes())?;
     // The caches' table is laid out in no row: its chunks are taken at the caches' first use.
     #[cfg(feature = "advanced-cache")]
     let cache = SessionCacheTable::counted(plan.session().cache_bytes());
@@ -223,6 +226,11 @@ pub(in crate::engine) fn lend_session<
         addr_of_mut!((*core).plane).write(plane);
         #[cfg(feature = "lookup-walk")]
         addr_of_mut!((*core).engine.lookup).write(lookup);
+        #[cfg(feature = "queryable")]
+        parked::KeptRequests::init_at(
+            NonNull::new_unchecked(addr_of_mut!((*engine_at).requests_kept)),
+            kept,
+        );
         // As the handed table's: a lock made where it stays around the ring.
         #[cfg(feature = "advanced-cache")]
         os::mutex_in(

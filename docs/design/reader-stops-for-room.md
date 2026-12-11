@@ -46,9 +46,9 @@ not a thread: the decided deviation (`docs/upstream-parity.md`, section 7).
 ## 3. Invariants
 
 1. An answer owed (a reply, a Final) is never dropped or refused silently.
-2. The reader never blocks the engine. With no room, the read of that link goes on; only the
-   dispatch of its Requests waits, in their order, until the room comes back (section 5). Other
-   faces and links run.
+2. The reader never blocks the engine. With no room, the read of a stream goes on and only the
+   dispatch of its Requests waits, in their order, until the room comes back; the read of a
+   session of datagram links stops (section 5). Other faces and links run.
 3. A reply a callback makes on the reader that its link has no room for is held, in a store of
    fixed size named by its query; no Request of that link is dispatched until what is held is
    sent.
@@ -214,6 +214,52 @@ lease); what it owes is then sent as a send whose wait was spent (`RoomAsk::Spen
 session's expiry policy settles, closing the link where the policy closes (section 4, "The
 expiry"). No step waits in between: a stopped face is waited on for its room and its due.
 
+### A session of datagram links keeps no Request
+
+Decided by the coordinator, 2026-12-11. The invariant above is a stream's: the cycle needs a room
+that only the peer's read makes. A datagram link's room is made by its own socket, which takes
+each datagram whole and at once (`DatagramFlow::wait_for_room`), whatever the peer reads. So a
+session whose links are datagrams alone (`arena::PlanShape::streams` false: it dials and listens
+on `udp/` and learns no locator as it runs, or its build carries no stream link) stops its read at
+the first answer it owes, and its room still comes back. It keeps no Request, so it has no store:
+the bytes of `KeptRequests` are a place of the session's plan (`PlaceRows`), laid out for a
+session that may open a stream and for no other. A session of streams is as the sections above
+say.
+
+A stop alone does not keep "no Request dispatched while its link owes". The walk asks whether it
+goes on after a record and the reader asks before a walk, and a writer on another thread may leave
+the link owing between that question and the next record: the reader may have waited for the
+record for seconds. A store of one Request would cover it; what covers it here holds nothing:
+
+- A Request is looked at before it is taken. The walk of a datagram the link keeps asks its sink
+  about each Request it read (`EventSink::leaves_request`), before the record is counted, admitted
+  or handed. Where the link owes, the sink leaves it: the walk ends at that record, not past it,
+  and the datagram is kept with the record's own offset as its resume point
+  (`UnicastRx::resumes_datagram`). The bytes lie where they were received, in the link's one
+  receive buffer, and the same Request is read again, first, once the link owes nothing. The run
+  of units the read was on ends there too (`EventSink::reads_on`), or it would read the same
+  Request again at once. An answer owed between that look and the dispatch it lets through is
+  one owed during the dispatch, which every session has: an answer is not owed under the
+  session's lock.
+- A Request rejoined from fragments is looked at before its last fragment is taken. The kind of
+  the message is not known until then, so the question is asked of every message's last fragment.
+  It is asked before the fragment's sequence number is admitted, so a fragment left has moved
+  nothing: the fragments before it stay in the reassembly place, which is let go of only when the
+  message is dispatched, and the last one stays in its datagram. Both originals rejoin one network
+  message from a chain, so no second Request follows the first in it.
+
+The cost is loss, and it is upstream's. While the read is stopped the socket's receive buffer
+takes what the peer sends, and drops what is past it. zenoh-pico stops reading in the same place
+for as long, blocked in the send of the answer (section 2), with the same socket buffer behind it.
+A session of streams loses nothing there, and keeps its store.
+
+The tests are `tests::queryable::queries_read_with_no_room_are_left_in_their_datagrams_and_answered_in_order`,
+`tests::queryable::a_query_read_after_another_writer_left_the_link_owing_is_left_in_its_datagram` and
+`tests::queryable::a_fragmented_query_is_left_at_its_last_fragment_while_the_link_owes`
+(`crates/wz-capi-coop`), and
+`session_actions::bundle_tests::a_request_its_sink_leaves_is_read_again_from_its_datagram`
+(`crates/wz-session-core`).
+
 ### Against the originals
 
 zenoh 1.10.2 reads a link in one loop that hands each batch to its messages' handlers before it
@@ -295,7 +341,7 @@ made. The tests are `a_reply_past_the_replies_held_for_a_link_with_no_room_is_re
 |---|---|---|---|
 | A reply its link has no room for, made on the reader, by a program that drives the session, or by any writer of a form that writes no plan | `OwedAnswers` (`engine/owed.rs`), one per session | `MAX_PENDING_REPLIES` replies, sharing the bytes of one reply of `MAX_REPLY_PAYLOAD_BYTES` and its head | refused to its maker (`ReplyError::NoRoom`), counted (`OwedAnswers::unheld`); the session stays |
 | A query's Final its link has no room for | the query's row (`FinalHolds`, stage `Owed`) | the rows, `MAX_PENDING_FINALS` a session | no row is taken past them: the next Request is refused, answered by its Final alone (next rows) |
-| A Request read while its link owes | `KeptRequests` (`engine/parked.rs`), one per session | one receive batch (`caps::PICO_UNICAST_BATCH_BYTES`), and room for one Request of the most bytes past it | not reached: the read stops past the batch and the next Request stays in the stream (section 5) |
+| A Request read while its link owes | `KeptRequests` (`engine/parked.rs`), one per session that may open a stream; none of datagram links alone | one receive batch (`caps::PICO_UNICAST_BATCH_BYTES`), and room for one Request of the most bytes past it | not reached: the read stops past the batch and the next Request stays in the stream, or in its datagram where none is kept (section 5) |
 | A refused Request's Final | its face's send place (`RowSend::refused`) | a link's one (`LINK_REFUSED_FINALS`), a group's `REFUSED_FINALS` (four) | a link's: not reached, its read stops while its one Final waits; a group's: dropped and counted among its dropped replies; the session stays |
 
 What the store holds is sent once the link has room, in the order held. Its wait is the one wait
@@ -325,6 +371,8 @@ and the longer of a batch and `caps::PICO_FRAG_MAX_BYTES`, 4096: 4362 bytes), an
 - The two stops are one rule. "Kept bytes past `B`" (`KeptRequests::takes_another`) and "less
   than `R` free" are the same test at `S = B + R`, so the store as built is already the least that
   keeps both "no Request refused" and section 5. It stays at `B + R`.
+- All of this is a stream's. A session of datagram links alone has no cycle to break, and keeps
+  no Request at all (section 5, "A session of datagram links keeps no Request").
 
 What makes `R` large is the fragment bound: a Request rejoined from its fragments may be
 `PICO_FRAG_MAX_BYTES`. A build that states that bound at or under its batch

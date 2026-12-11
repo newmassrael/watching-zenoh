@@ -165,7 +165,7 @@ use wz_runtime_coop::transport::{LinkCalls, TransportFaces, TransportSession, Wi
 #[cfg(not(wz_on_use))]
 use wz_runtime_coop::RuntimePlace;
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeRows};
-#[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
+#[cfg(all(any(feature = "advanced-cache", feature = "queryable"), not(wz_on_use)))]
 use wz_session_core::byte_cells::LentByteCells;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::declare_form::{InterestAsk, InterestForm, RetractionKey};
@@ -256,6 +256,8 @@ mod query;
 mod owed;
 #[cfg(feature = "queryable")]
 mod parked;
+#[cfg(feature = "queryable")]
+pub(crate) use parked::KEPT_REQUEST_BYTES;
 #[cfg(feature = "queryable")]
 pub(crate) use query::QueryableCall;
 // Read where a state lends the Finals and refusals their rows (`state_places`, `arena`): the
@@ -15094,10 +15096,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "queryable")]
             owed::OwedAnswers::init_at(NonNull::new_unchecked(addr_of_mut!((*at).answers_owed)));
             #[cfg(feature = "queryable")]
-            parked::KeptRequests::init_at(NonNull::new_unchecked(addr_of_mut!(
-                (*at).requests_kept
-            )));
-            #[cfg(feature = "queryable")]
             addr_of_mut!((*at).owed_wait_us).write(owed_wait_us);
             #[cfg(feature = "connectivity")]
             addr_of_mut!((*at).faces).write(faces);
@@ -15137,8 +15135,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).reach).write(reach);
         }
         // Each field of the engine is written above, one statement each, and its state (`state`), the
-        // handle's place, the ABI's value, the handed table and the caches' ring by the open
-        // (`lend_session`): a field added to the engine and not in one of them fails this pattern.
+        // handle's place, the ABI's value, the handed table, the Requests kept and the caches' ring
+        // by the open (`lend_session`): a field added to the engine and not in one of them fails this pattern.
         let _every_field_is_written = |engine: &Self| {
             let Self {
                 #[cfg(feature = "router")]
