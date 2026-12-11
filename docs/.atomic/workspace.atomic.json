@@ -12228,6 +12228,30 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5413": {
+      "decision_summary": "The perf tools count heap blocks per message and name the table that holds each block; the run text lays out the functions the fault runs found outside it; a program table takes room for every row at the open.",
+      "changes_bullets": [
+        "test(capi-coop): Show the program's table growing past the open's room.",
+        "fix(capi-coop): Take the program table's room for every row at the open.",
+        "build(perf): Lay out the code a second native run faulted in.",
+        "fix(capi-coop): Count the open's rows only with a program transport.",
+        "build(perf): Count each cell's heap blocks per message.",
+        "build(perf): Match an impl by any disambiguator, a merged door by all.",
+        "build(perf): Lay out what the third pc5 fault run found outside.",
+        "build(perf): Name the heap a role holds as it ends by its sites.",
+        "build(perf): Lay out what the fourth pc5 fault run found outside.",
+        "build(perf): Name a heap site past wz's own table columns."
+      ],
+      "verification_bullets": [
+        "perf_matrix selftest 286/286, run_text 33/33, text_faults 9/9, 14 static gates and two wz-verify gates passed; size-verdict +0/+0/+0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Tables that take their whole column at the first row hold 53 KB and 43 KB at role end; the on-use growth policy is the next step."
+      ]
     }
   },
   "inventory_entries": {
