@@ -108,8 +108,8 @@ was never used. Waiting is an observation of the item's end, not part of handing
 integrator judges the item the same whether anyone waits. So the two are separate requests, as
 `bx --land --submit` and `bx --land-wait` already are:
 
-- `bash scripts/land.sh [--land-after <item>]... [-- <append-round arguments>]` runs the steps of
-  section 3, hands the item over (`bx --land <commit> --submit`), prints `LAND_ITEM=<id>` on
+- `bash scripts/land.sh --commit <sha> [--ledger-only] [--land-after <item>]... [-- <append-round
+  arguments>]` runs the steps of section 3 (section 8 says what `--commit` and `--ledger-only` are), hands the item over (`bx --land <commit> --submit`), prints `LAND_ITEM=<id>` on
   its own line and ends. It is the default because the default has to leave the queue deep: a
   session that submits and returns at once is the only way more than one of its items is open.
 - `bash scripts/land.sh --wait <item>` waits for the item's end (`bx --land-wait`) and, once it
@@ -121,8 +121,8 @@ integrator judges the item the same whether anyone waits. So the two are separat
   not move the branch, and `git rebase origin/main` by hand takes up from there.
 
 Exit codes are split the same way. Submitting: 0 submitted (or nothing to land), 1 a step
-refused before anything was submitted (the preflight, the descriptor), 2 usage, a dirty tree or
-no bx, 3 the queue did not take the item. Waiting: 0 landed, 1 returned, 3 cancelled, not in the
+refused before anything was submitted (the commit named is not HEAD, the preflight, the
+descriptor), 2 usage, a dirty tree or no bx, 3 the queue did not take the item. Waiting: 0 landed, 1 returned, 3 cancelled, not in the
 queue or its end not known, 4 landed and the branch was not moved because that conflicted or the
 tree had uncommitted changes, 2 usage.
 
@@ -133,14 +133,78 @@ lands before the second. A new round on such a branch is therefore allowed when 
 already in its tree is carried, the same blob at the same path, by an item the queue holds open.
 A descriptor no open item carries is the round of an item that was returned or never submitted,
 and arguments after `--` would file a second round for the same work: the preflight refuses
-that (`land_preflight.py --check --new-round`), and `bash scripts/land.sh` alone lands it
-again, as before. The preflight already reads the open items for step 2, so this costs no second
+that (`land_preflight.py --check --new-round`), and `bash scripts/land.sh --commit <sha>` with no
+round lands it again, as before. The preflight already reads the open items for step 2, so this costs no second
 read of the queue.
 
 The steps' records (section 6) keep `submit` as the handover alone and `wait` as the queue's
 time, so the time on this machine is every step but `wait`.
 
-## 8. Relation to other designs
+## 8. The caller names what is submitted, and an item has something of its own
+
+On 2026-12-11 a script whose `git checkout` had failed called `land.sh` in the folder it was still
+in, four times. HEAD there was the commit of an item already in the queue. `land.sh` submits what
+HEAD is, so each call wrote another lane's round on that commit and submitted the two as a new
+item (1548 to 1551, each cancelled). Nothing was wrong with the folder, the round or the commit
+taken one at a time: what was wrong was that they did not belong together, and no step asked. Two
+refusals ask, each of what the other cannot see.
+
+**The commit is named** (`--commit <sha>`). What to submit was an implicit argument, the state of a
+folder, which a caller can be wrong about and a program cannot check. It is an explicit one now:
+a submitting call that names no commit is refused, as is one whose commit is not HEAD, with both
+commits and the branch said. HEAD stays the thing submitted, since the round's descriptor is
+committed on it, so the name is a compare-and-set: the folder must be where the caller believes.
+A name that follows HEAD (`HEAD`, a branch) is refused, because it agrees with any folder. HEAD is
+compared again before the descriptor is written and after it is committed, so a folder another
+process moves meanwhile submits nothing. A caller that writes `--commit "$(git rev-parse HEAD)"`
+has checked nothing, and no program can tell; a script keeps the sha when it makes the commit. By
+hand, the refusal says the folder's branch, commit and subject and the line that lands it.
+
+**The item has something of its own** (`land_preflight.py --check`). The preflight already stacks
+the open items on main in the queue's order and merges the item onto each tip. What the item's
+merge changes of a tip, round descriptors aside, is what is left of it there; nothing left on the
+last tip means main and the items ahead make all of it, and the item is refused, each item named
+that carries its commit or makes its changes. It is read from trees, not from commit ids, so the
+same change in another commit is found too. The commit of a returned item is in no open item, so
+it lands again; a branch that gained a commit since its open item has that commit left.
+
+A round of the ledger alone is the one landing with nothing of its own, and says so:
+`--ledger-only`. It holds the other way as well: such an item may change nothing of main but round
+descriptors, so the flag does not let a round land on another item's commit.
+
+An open queue the preflight could not read leaves the second question unanswered, so the call is
+refused (it could not have been submitted either: the same queue takes the item). An open item
+whose commit the clone could not fetch is named and not judged, since an item that landed between
+the two reads is such an item.
+
+**The hook's gates it can ask now** (`tip_gates`). The queue judges one candidate at a time, so a
+candidate the pre-push hook refuses costs every item behind it. Gates 1c, 1e, 1f, 1g and 1h read the
+item alone and build nothing of it, so the preflight runs them on its commit, side by side, and
+refuses the item a gate refuses; each is the hook's own command, which the selftest holds. A range
+starts at the merge base with main, not at its tip, where what main gained since would read as what
+the item removes. Gate 1g reads the whole checkout, so it runs only for an item that moves what it
+judges by. Gates 1b and 1d are not asked: what they refuse (a pending ABI record, a header waiting
+for its round) is what the integrator files on the candidate. A gate that could not judge is said
+and refuses nothing, since the integrator asks it again.
+
+**The bx.toml main would hold is read as the integrator reads it** (`declaration_refusal`). The
+integrator reads `[land]` of main's bx.toml before any item, with a reader that refuses a key its
+release does not know. On 2026-12-11 an item landed one (`packages` of an action), and from then on
+the queue returned every item, the one that took the key out among them; the shell's `bx` had only
+warned. The item that lands such a file passes, so it is refused before it is submitted: where an
+item changes bx.toml, the preflight gives the file the merge makes to `bx-fleet decl validate`, the
+integrator's own parse in the installed release. An item that leaves bx.toml alone is not asked,
+whatever main's says, and one that repairs main's passes.
+
+**A refusal ends the hook in 1** (`scripts/lib/push-verdict.sh`, held by `push_verdict_gate.py`).
+The integrator reads the hook's status as 0 passed, 1 refused, 2 or more not judged (bx RFC 0024,
+4.5), and a candidate not judged is neither narrowed to an item nor returned. The hook ended in the
+number of gates that refused, so two refusals on 2026-12-11 were "not judged" and held the queue for
+an hour. It ends in 1 whatever the number; 2 is for a tool the machine lacks or an input that could
+not be read. The derive actions and the merge drivers need no such care: any status but 0 is the
+action's or the merge's failure there.
+
+## 9. Relation to other designs
 
 - docs/design/ledger-entry-at-author-time.md (2026-12-04, no code) moves the append, with its gates,
   into the author's commit. That runs on the session machine exactly what section 2 gives the

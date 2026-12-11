@@ -270,7 +270,7 @@ def landed_findings(texts: dict[str, str], rows: dict[str, int]) -> list[str]:
     return [
         f"{name}: its header cites `{LANDING}` and {LANDINGS} holds no row for it, so it reached "
         f"the commit for main with no round filed for it. Land it with a round "
-        f"(`scripts/land.sh -- <append-round arguments>`), whose filing writes its row"
+        f"(`scripts/land.sh --commit <sha> -- <append-round arguments>`), whose filing writes its row"
         for name, text in sorted(texts.items())
         if pending(text) and name not in rows
     ]

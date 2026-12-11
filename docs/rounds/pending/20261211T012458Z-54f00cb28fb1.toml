@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A landing asks the hook's cheap gates and reads the merged bx.toml as the integrator does before an item is queued, so a declaration the integrator refuses is stopped at the submitter.
+'''
+changes = '''
+- fix(land): Submit only a named commit that has work of its own.
+- fix(gates): Count land.sh as run by a lane's selftest.
+- docs(land): Say why a landing names its commit.
+- fix(land): Say the base by the name land.sh asked by.
+- fix(hooks): End a refused push in 1, however many gates refused.
+- feat(land): Ask the hook's cheap gates before an item is queued.
+- fix(size): Call the register check with its own arguments.
+- feat(land): Leave what every landing derives out of gate 0m.
+- feat(land): Read the merged bx.toml as the integrator reads it.
+'''
+verification = '''
+- The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing. Its preflight refused the very bx.toml that stopped the queue.
+'''
+carry = '''
+- None.
+'''

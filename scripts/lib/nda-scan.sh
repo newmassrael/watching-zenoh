@@ -217,7 +217,7 @@ _wz_nda_added_lines() {
 }
 
 # wz_nda_scan <range>  e.g. wz_nda_scan "origin/main..HEAD"
-# 0 = clean, 1 = blocked.
+# 0 = clean, 1 = blocked, 2 = the term list, which is this machine's, gave nothing to match.
 wz_nda_scan() {
     local range="$1" dir rc=0 hits=0 file="" line found
     dir="$(mktemp -d)"
@@ -231,7 +231,7 @@ wz_nda_scan() {
             ;;
         *)
             rm -rf "$dir"
-            return 1
+            return 2
             ;;
     esac
 
