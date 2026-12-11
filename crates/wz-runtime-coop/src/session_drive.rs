@@ -520,6 +520,20 @@ impl LinkWait {
     }
 }
 
+/// A wait that only looks again: bounded at a millisecond, the shortest wait a platform that
+/// counts in milliseconds makes, so a look is no spin.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub const LOOK_US: u64 = 1_000;
+
+/// A wait's bound in microseconds ([`LinkWaits::wait`]) as the whole milliseconds a platform's
+/// wait takes: rounded up, so the wait never ends short of the due it was read off and a bound
+/// under a millisecond is no look of no time; past what a `u32` holds, its most.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+#[inline]
+pub fn wait_ms(timeout_us: u64) -> u32 {
+    u32::try_from(timeout_us.div_ceil(1_000)).unwrap_or(u32::MAX)
+}
+
 /// The waits of one stack's links, made by a thread that does not drive them and with nothing of
 /// the session held: one value for the stack, taken once when the session opens
 /// ([`SessionLinks::waits`]), that waits on the handles its links name ([`WaitOn`]) and holds
@@ -530,12 +544,14 @@ pub trait LinkWaits: Send + Sync {
     /// made of.
     type Wake: SessionWake + 'static;
 
-    /// Block until one of `on` has input, or room for an entry that asks for it, or `timeout_ms`
-    /// has passed; at once when one already has, and when `on` is empty. A failed wait is a
+    /// Block until one of `on` has input, or room for an entry that asks for it, or `timeout_us`
+    /// microseconds have passed; at once when one already has, and when `on` is empty. The bound
+    /// is on the session's clock, as every due it is read off is: the stack converts it once, to
+    /// what its platform's wait takes ([`wait_ms`] for one in milliseconds). A failed wait is a
     /// quiet link: the step that follows reads and reports the failure. An entry the stack cannot
-    /// name to its platform bounds the wait at a look of a millisecond, so it is not starved
-    /// behind a wait on the others.
-    fn wait(&self, on: &[LinkWait], timeout_ms: u32);
+    /// name to its platform bounds the wait at a look ([`LOOK_US`]), so it is not starved behind
+    /// a wait on the others.
+    fn wait(&self, on: &[LinkWait], timeout_us: u64);
 
     /// [`Self::wait`], moving the entries of `on` the wait found ready to its front, in any
     /// order: how many they are. A port is asked for a connection only once a wait found it ready,
@@ -544,9 +560,9 @@ pub trait LinkWaits: Send + Sync {
     /// A stack that holds its links' waits registered ([`Self::attach`]) answers this by taking
     /// what its registrations completed, in one call, and finds ready the entries of `on` they
     /// name; an entry it holds no registration for (another stack's handle) bounds that call at a
-    /// look of a millisecond, as [`Self::wait`] bounds one it cannot name.
-    fn wait_ready(&self, on: &mut [LinkWait], timeout_ms: u32) -> usize {
-        self.wait(on, timeout_ms);
+    /// look ([`LOOK_US`]), as [`Self::wait`] bounds one it cannot name.
+    fn wait_ready(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
+        self.wait(on, timeout_us);
         on.len()
     }
 
@@ -652,6 +668,16 @@ pub trait ReadySet: Send + Sync {
     /// reads each of its links as after a bound.
     fn wait(&self, keys: &mut [usize], timeout_ms: u32) -> usize;
 
+    /// Look for a link ready, or the wake, for up to `budget_ns` nanoseconds without the calling
+    /// thread ever sleeping, so what comes inside the budget finds it on a processor that did not
+    /// go idle; the thread gives way to the others of its processor between looks. The keys found
+    /// as [`Self::wait`] answers them, `Some(0)` for the wake alone; `None` where the budget
+    /// passed with neither. The provided form looks for nothing.
+    fn wait_awake(&self, keys: &mut [usize], budget_ns: u64) -> Option<usize> {
+        let _ = (keys, budget_ns);
+        None
+    }
+
     /// The set itself as a handle the host's readiness waits on, by the stack's number for it
     /// (an `epoll` or a `kqueue` descriptor): ready while a link it holds is ready or its wake
     /// was made, so a driver of an executor waits on it in the owner's place and the owner's next
@@ -685,8 +711,8 @@ pub struct NoWaits;
 impl LinkWaits for NoWaits {
     type Wake = StackWake;
 
-    fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
-        let _ = (on, timeout_ms);
+    fn wait(&self, on: &[LinkWait], timeout_us: u64) {
+        let _ = (on, timeout_us);
     }
 
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
@@ -6239,6 +6265,25 @@ mod serial_line_tests {
                 .div_ceil(core::mem::align_of::<SerialLine>())
                 * core::mem::align_of::<SerialLine>()
         );
+    }
+}
+
+/// A wait's bound reaches a platform that counts milliseconds whole: a part of one is waited for
+/// as one, so a due under a millisecond is no look of no time made again and again. Turned red by
+/// a conversion that rounds down (`999` would ask `0`, `1_500` would ask `1`).
+#[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]
+mod wait_ms_tests {
+    use super::{wait_ms, LOOK_US};
+
+    #[test]
+    fn a_part_of_a_millisecond_is_waited_for_whole() {
+        assert_eq!(wait_ms(0), 0, "CONTROL: no bound is a look of no time");
+        assert_eq!(wait_ms(1), 1);
+        assert_eq!(wait_ms(999), 1);
+        assert_eq!(wait_ms(1_000), 1);
+        assert_eq!(wait_ms(1_500), 2);
+        assert_eq!(wait_ms(LOOK_US), 1, "a look is a millisecond");
+        assert_eq!(wait_ms(u64::MAX), u32::MAX, "past a u32, its most");
     }
 }
 

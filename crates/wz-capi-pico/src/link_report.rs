@@ -62,7 +62,7 @@ pub(crate) struct ReportOut {
 }
 
 // SAFETY: a report is read by `zext_get` and lent to the one get of the call, whose options keep
-// none of it past the call (`QueryOptionsOf::into_owned`); the engine that honours a report notes
+// none of it past the call (`QueryAsk::to_owned_options`); the engine that honours a report notes
 // and settles its entries within the call, on the calling thread, and an engine that cannot
 // refuses it by name, so no two threads touch its cells or its entries.
 #[cfg(feature = "link-report")]

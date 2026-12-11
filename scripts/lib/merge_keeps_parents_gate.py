@@ -28,7 +28,11 @@ could not. Then:
   * in a file with conflict markers, M differs from R only inside the marked regions, whose
     replacement is the resolution;
   * a file whose conflict is not of lines (modified on one side and removed on the other, a
-    rename against a rename, a binary) is the resolution as a whole.
+    rename against a rename, a binary) is the resolution as a whole;
+  * a file the landing derives (`derived_merge.landing_derived`, read from this checkout's
+    bx.toml) is not compared: every landing writes it again, whole and from other files alone, so
+    no side of it a merge kept or dropped is in what lands. A derive output that keeps what it
+    held (the store, a test record, an ABI register) is not one, and is compared like any file.
 
 R is made as `git merge` makes it, so a merge driver `.gitattributes` names (`merge=wz-derived`,
 `wz-row-table`, `wz-ratchet-table`) does in R what it did in M: the re-merge runs with a git
@@ -93,11 +97,15 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TypeVar
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from derived_merge import landing_derived  # noqa: E402
 from git_tree import FIXTURE_COMMIT_ENV, Fixture, GitError, git, repo_env, scratch_objects  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
+
+T = TypeVar("T")
 
 EXIT_OK, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -167,6 +175,8 @@ class Verdict:
     #: the re-merge's tree, whose objects last as long as the `scratch_objects` scope it was made in
     remerge: str | None = None
     findings: list[Finding] = field(default_factory=list)
+    #: the files that differ from the re-merge and were not compared: the landing derives them
+    derived: list[str] = field(default_factory=list)
     #: why the merge was not judged, when it was not
     unjudged: str | None = None
     seconds: float = 0.0
@@ -199,17 +209,22 @@ def land_merges(bx_text: str) -> LandMerges:
     return out
 
 
-def checkout_land_merges(root: Path) -> LandMerges:
-    """The landing queue's drivers bx.toml of `root`'s checkout declares; none where it has none."""
+def _checkout_declares(root: Path, read: Callable[[str], T]) -> T:
+    """What `read` reads of bx.toml of `root`'s checkout, of an empty text where it has none."""
     top = Path(_out(root, "rev-parse", "--show-toplevel").strip())
     try:
         text = (top / BX_TOML).read_text(encoding="utf-8")
     except FileNotFoundError:
-        return {}
+        text = ""
     try:
-        return land_merges(text)
+        return read(text)
     except ValueError as err:
         raise GitError(f"{top / BX_TOML}: {err}") from err
+
+
+def checkout_land_merges(root: Path) -> LandMerges:
+    """The landing queue's drivers bx.toml of `root`'s checkout declares; none where it has none."""
+    return _checkout_declares(root, land_merges)
 
 
 def pinned_config(env: dict[str, str], land: LandMerges) -> dict[str, str]:
@@ -441,9 +456,9 @@ def _bringers(root: Path, parents: list[str], bases: list[str], path: str, lines
 
 
 def judge(root: Path, merge: str, clock: Callable[[], float] = time.monotonic,
-          land: LandMerges | None = None) -> Verdict:
-    """One merge against its re-merge, with the drivers `land` declares (the checkout's bx.toml's
-    where it is None)."""
+          land: LandMerges | None = None, derived: frozenset[str] | None = None) -> Verdict:
+    """One merge against its re-merge, with the drivers `land` declares, the files `derived` that
+    the landing derives not compared (each the checkout's bx.toml's where it is None)."""
     started = clock()
     parents = _out(root, "rev-list", "--parents", "-n", "1", merge).split()[1:]
     verdict = Verdict(merge, parents)
@@ -453,6 +468,8 @@ def judge(root: Path, merge: str, clock: Callable[[], float] = time.monotonic,
         return verdict
     if land is None:
         land = checkout_land_merges(root)
+    if derived is None:
+        derived = _checkout_declares(root, landing_derived)
     bases = _out(root, "merge-base", "--all", *parents).split()
     # The re-merge's objects are read until the verdict is made and are gone after it, unless the
     # caller holds a scope of its own: a re-merge is made to be compared, and nothing names it.
@@ -460,7 +477,9 @@ def judge(root: Path, merge: str, clock: Callable[[], float] = time.monotonic,
         with as_git_merge(root, *parents, land) as env:
             attrs = attr_source(env, parents[0], land)
             tree, conflicted, verdict.said = remerge(env, attrs, *parents)
-            paths = [p for p in _out(root, "diff", "--name-only", "-z", "--no-renames", tree, merge).split("\0") if p]
+            changed = [p for p in _out(root, "diff", "--name-only", "-z", "--no-renames", tree, merge).split("\0") if p]
+            verdict.derived = [p for p in changed if p in derived]
+            paths = [p for p in changed if p not in derived]
             textual = undriven(env, attrs, paths)
         verdict.remerge = tree
         for path in paths:
@@ -543,6 +562,8 @@ def run_range(root: Path, rev_range: str, clock: Callable[[], float] = time.mono
     for v in verdicts:
         if v.unjudged:
             print(f"  merge gate: {v.merge[:12]} not judged: {v.unjudged}", file=sys.stderr)
+        if v.derived:
+            print(f"  merge gate: {v.merge[:12]}: not compared, the landing derives them: {', '.join(v.derived)}")
         for line in refusal_lines(v):
             print(f"  {line}", file=sys.stderr)
     took = clock() - started
@@ -938,6 +959,53 @@ def selftest() -> int:
             except GitError as e:
                 ok, detail = False, e
         expect("a P1 whose blob the clone lacks still gets the tree of its attributes", ok, detail)
+
+    # A file the landing derives, as bx.toml of the checkout declares it, and a file a derive action
+    # reads as well as writes, which no landing brings a dropped line of back.
+    declares = ('[actions.view]\nrun = "v"\ninputs = ["register.txt"]\noutputs = ["docs/view.md"]\n\n'
+                '[actions.record]\nrun = "r"\ninputs = ["record.txt"]\noutputs = ["record.txt"]\n\n'
+                '[land]\nderive = ["view", "record"]\n')
+    with Fixture() as fx:
+        root = fx.root
+
+        def at(rev: str) -> None:
+            git(root, "reset", "-q", "--hard", rev)
+
+        def merge_of(tree_from: str, *parents: str) -> str:
+            args = ["commit-tree", f"{tree_from}^{{tree}}", "-m", "merge"]
+            for p in parents:
+                args += ["-p", p]
+            return git(root, *args, env=FIXTURE_COMMIT_ENV).decode().strip()
+
+        base = fx.commit({"bx.toml": declares, "docs/view.md": body, "record.txt": body, "b.txt": body})
+        ours = fx.commit({"docs/view.md": edit(body, 2, "main"), "record.txt": edit(body, 2, "main")})
+        at(base)
+        theirs = fx.commit({"docs/view.md": edit(body, 15, "item"), "record.txt": edit(body, 15, "item"),
+                            "b.txt": edit(body, 2, "item")})
+        both = edit(edit(body, 2, "main"), 15, "item")
+        at(ours)
+        kept = fx.commit({"record.txt": both, "b.txt": edit(body, 2, "item")})
+        beside = fx.commit({"b.txt": edit(edit(body, 2, "item"), 7, "a fix")})
+        at(kept)
+        dropped = fx.commit({"record.txt": edit(body, 15, "item")})
+        one, two, three = (merge_of(t, ours, theirs) for t in (kept, beside, dropped))
+        v = judge(root, one, still)
+        # Red when a difference in a file the landing derives refuses the merge.
+        expect("a merge that differs only in a file the landing derives passes, and says so",
+               v.findings == [] and v.derived == ["docs/view.md"], (v.derived, refusal_lines(v)))
+        expect("a range of it passes", run_range(root, f"{ours}..{one}", still) == EXIT_OK)
+        v = judge(root, two, still)
+        # Red when a derived file among a merge's differences lets the others through.
+        expect("another file changed beside it is refused, and the derived one is not named",
+               [f.path for f in v.findings] == ["b.txt"] and v.derived == ["docs/view.md"], refusal_lines(v))
+        expect("a range of it is refused", run_range(root, f"{ours}..{two}", still) == EXIT_FAIL)
+        v = judge(root, three, still)
+        # Red when every derive output is left out: the record's dropped line is in no landing.
+        expect("a derive output its action also reads is still compared",
+               [(f.path, f.dropped) for f in v.findings] == [("record.txt", ["main"])], refusal_lines(v))
+        v = judge(root, one, still, derived=frozenset())
+        expect("CONTROL: the derived file differs from the re-merge", [f.path for f in v.findings] == ["docs/view.md"],
+               refusal_lines(v))
 
     # bx.toml read as the landing queue reads it: each table's paths and driver; a table without
     # either is refused rather than skipped.

@@ -445,6 +445,7 @@
 "off_axis wz-capi-coop lease-beside-read" = "`lease-beside-read` gates `LeaseTurn`, `LeaseTurnRefused` and `Session::lease_turn`, the keep-alives a thread of the ABI's sends beside the read, and `LeaseBesideRead`, what `CoopConfig::lease_beside_read` holds (an empty enum of the same name without it), which the crate's own `tests::lease_turn` runs over the simulated world and the zenoh-c ABI's cooperative session turns on"
 "off_axis wz-capi-coop link-accessors" = "`link-accessors` gates `CoopEngine::with_said_link` and `SaidLink`, the NICs a link said as it came up, the common name of the certificate its peer presented and the priorities its handshake settled, read back by where its row names them, and `EngineHandle::at` and `EngineHandle::at_row`, the two words a value that keeps no count of the engine reaches it by, which the pico ABI's `link-accessors` turns on for its link values and the crate's own `tests::link_accessors` (the simulated world) and `tests::link_accessors_host` (loopback) run"
 "off_axis wz-capi-coop link-peer" = "`link-peer` gates `LINK_PEER_CARRIED`, whether the engine's messages name the node at the far end of their link, which the pico ABI's link-peer doors read and `tests::link_peer` asserts"
+"off_axis wz-capi-coop link-sets" = "`link-sets` gates `Session::name_peers`, the table of peers handed to an assembled engine that names each face by its peer's slot, and `OpenError::PeerSlots`, its refusal, which the pico ABI's `zext_config_set_peer_slots` hands at the open, and the crate's own `link_sets` world tests run between a node and two peers of its port"
 "off_axis wz-capi-coop listen" = ""
 "off_axis wz-capi-coop liveliness-to-self" = "`liveliness-to-self` gates `LivelinessToSelf`, a session's own tokens told to its own liveliness subscribers and answering its own liveliness get (an empty enum of the same name without it, so `CoopConfig::liveliness_to_self` is named in either build), which the C ABI crate's `liveliness` turns on and the crate's own `tests::liveliness` and `tests::snapshot` run"
 "off_axis wz-capi-coop lookup-walk" = "`lookup-walk` gates `look_up` (`LookAsk`, `LookSockets`, `LookupPort`, `LookupSockets`), `DialFrom::LookedUp`, and `HeldPlaces::with_lookup`, the lookup a session's walk makes as its first dial over sockets of the ABI's platform held in its arena, which the C ABI crate's `scout`, the zenoh crate's scouting and the pico ABI's `scout` and `scout-mcu` turn on, and which `look_up::tests` and `tests::walk_lookup` run"
@@ -669,6 +670,7 @@
 "off_axis wz-capi-pico object-pool" = ""
 "off_axis wz-capi-pico object-pool-region" = ""
 "off_axis wz-capi-pico open-declared" = ""
+"off_axis wz-capi-pico peer-slots" = ""
 
 # `placed-channels` gates `pub mod placed_channel`, whose public items are wz's own doors
 # `zext_channel_options_default`, `zext_channel_storage_held` and, for each of the sample,
@@ -698,6 +700,10 @@
 # default, as upstream has no such doors.
 "off_axis wz-capi-pico publish-retry" = ""
 "off_axis wz-capi-pico publisher-settings" = ""
+
+# `query-request-id` gates `pub mod request_id`, wz's own door `zext_query_get_request_id`,
+# declared in `zext.h`; off by default, as upstream lets no program read the id.
+"off_axis wz-capi-pico query-request-id" = ""
 
 # `redeclare` gates `pub mod redeclare`, wz's own doors `zext_subscriber_redeclare`,
 # `zext_queryable_redeclare`, `zext_liveliness_token_redeclare` and `zext_session_redeclare`,
@@ -1395,8 +1401,9 @@
 "off_axis zenoh-codec shared-memory" = ""
 
 # The ecosystem crate of the family, with features of its own.
-"off_axis zenoh-ext" = "the ecosystem crate of the zenoh compatibility family: `unstable` and `internal` are arms of upstream's own public surface that `scripts/lib/rust_api_surface.py` emits the wz crate with and holds it to (`unstable`, the advanced publisher and subscriber and what configures them, hosted on the session's engine; `internal`, the re-export of `VarInt` for the language bindings, read with its hidden items), `conformance/differential` enables both on both crates and a leg of the non-default tests gate runs the crate's tests with `unstable` on. Held to `FAMILY_GRADED` below rather than to this sentence"
+"off_axis zenoh-ext" = "the ecosystem crate of the zenoh compatibility family: `unstable` and `internal` are arms of upstream's own public surface that `scripts/lib/rust_api_surface.py` emits the wz crate with and holds it to (`unstable`, the advanced publisher and subscriber and what configures them, hosted on the session's engine; `internal`, the re-export of `VarInt` for the language bindings, read with its hidden items), `conformance/differential` enables both on both crates and a leg of the non-default tests gate runs the crate's tests with `unstable` on. Held to `FAMILY_GRADED` below rather than to this sentence. `serialize-quota` is wz's own addition beyond upstream's surface, the door of a serializer held to the process's quota (`ZSerializer::try_serialize`, `ZSerializeError`), held to `WZ_EXTENSION` below: no upstream arm, and a leg of the non-default tests gate runs the crate's serializer tests with it on"
 "off_axis zenoh-ext internal" = ""
+"off_axis zenoh-ext serialize-quota" = ""
 "off_axis zenoh-ext unstable" = ""
 
 # R3059 -- `transport-shm` gates `SharedSession::publish_shm_all` and

@@ -132,6 +132,22 @@ impl<'a, 'f: 'a> RoutedPush<'a, 'f> {
         }
     }
 
+    /// How many payload bytes a Put carries, by the rule of [`crate::put_payload::payload_len`],
+    /// and none for any other body: what a router that holds the Push counts it at beside its
+    /// entry, whichever form the Push is held in.
+    pub fn payload_len(&self) -> usize {
+        match *self {
+            Self::Lent(push, _) => match &push.body {
+                PushViewVariant::CodecZenohMsgPut(put) => crate::put_payload::view_payload_len(put),
+                _ => 0,
+            },
+            Self::Held(push) => match &push.body {
+                PushOwnedVariant::CodecZenohMsgPut(put) => crate::put_payload::payload_len(put),
+                _ => 0,
+            },
+        }
+    }
+
     /// The QoS the Push carries ([`crate::declare_ext_qos::read_push_qos`]).
     pub fn qos(&self) -> crate::sample::QosLevel {
         match *self {
@@ -313,6 +329,19 @@ mod tests {
             assert_eq!(push.timestamp(), None);
             assert_eq!(push.source_and_hoplimit(), (0, None));
             assert!(!push.is_sliced());
+            assert_eq!(push.payload_len(), 0, "a delete carries no payload");
         }
+    }
+
+    /// A Put read where it lies and the same Put held whole count the same payload, the bytes it
+    /// carries and not its encoding.
+    #[test]
+    fn a_put_counts_its_payload_bytes_in_either_form() {
+        let put = build_push_literal("demo/route", &[0x5A; 300]).expect("a literal put");
+        let wire = wire_of(&put);
+        let view = read_view(&wire);
+        let lent = RoutedPush::Lent(&view, tail(&wire, &view));
+        assert_eq!(lent.payload_len(), 300);
+        assert_eq!(RoutedPush::Held(&put).payload_len(), 300);
     }
 }

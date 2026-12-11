@@ -1409,7 +1409,6 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         // A build that sends no network message opens no frame.
         #[cfg(wz_data_send)]
         {
-            batch.count = 0;
             batch.place.flush(&LinkWire::new(self));
         }
         #[cfg(not(wz_data_send))]
@@ -1626,8 +1625,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     }
 
     /// The lease of the slot a frame written on `link` takes, through `driver`, the link's held
-    /// driver: the slot the link lent with the frame's room (`lent`, `RoomLent::take_on`), or one
-    /// of `want` bytes the conduit of `priority` is asked for at the write (`Self::lease_on`).
+    /// driver: the slot the link lent with the frame's room (`lent`), or one of `want` bytes the
+    /// conduit of `priority` is asked for at the write (`Self::lease_on`).
     // Out of line: a frame's write and each fragment's write of a chain lease their slot through
     // this one body.
     #[cfg(all(feature = "transport-tx-lend", wz_data_send))]
@@ -1642,8 +1641,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     ) -> Option<crate::tx_lease::TxLease<'l, R::Driver>> {
         match lent {
             // SAFETY: `driver` is the held driver of `link`, which lent the slot with its room
-            // (`RoomLent::take_on` hands over only a slot `link` lent), and the slot was neither
-            // sent nor aborted since: it was held for this frame alone.
+            // under this same hold (`LinkWire::lend_slot`), and the slot was neither sent nor
+            // aborted since: it was held for this frame alone.
             Some(lent) => Some(unsafe { crate::tx_lease::TxLease::lent(driver, lent) }),
             None => self.lease_on(link, driver, want, priority),
         }
@@ -1820,8 +1819,6 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         place.numbers_mut().on_ring(emit.sn_mask);
         #[cfg(not(feature = "tx-lend-only"))]
         place.lend_mut().size_next_frame(emit.worst_case_payload);
-        #[cfg(feature = "transport-batching")]
-        let open_before = place.open_frame();
         let wire = LinkWire::new(self);
         let message = PlaceMessage {
             priority,
@@ -1833,10 +1830,6 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         #[cfg(feature = "transport-lowlatency")]
         if on.lean {
             let pushed = place.push_lean(&wire, message, encode_body, reserved, emit.deadline);
-            #[cfg(feature = "transport-batching")]
-            {
-                batch.count = 0;
-            }
             return Pushed::Written(pushed);
         }
         let pushed = place.push_riding(
@@ -1849,20 +1842,6 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             },
             emit.deadline,
         );
-        // How many messages the open frame holds: one more where this one joined it, one where it
-        // opened it, none where no frame is left open.
-        #[cfg(feature = "transport-batching")]
-        {
-            let open_after = batch.place.open_frame();
-            batch.count = match open_after {
-                None => 0,
-                Some(_) if open_after != open_before => 1,
-                Some(_) if pushed == Ok(crate::tx_deadline::PushOutcome::Pushed) => {
-                    batch.count.saturating_add(1)
-                }
-                Some(_) => batch.count,
-            };
-        }
         match pushed {
             #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
             Ok(crate::tx_deadline::PushOutcome::Congested) if wire.put_chain_down() => {
@@ -2699,10 +2678,6 @@ pub struct BatchTx {
     /// sender's door to them is all that numbers its frames.
     #[cfg(not(wz_data_send))]
     sn: ConduitTxSn,
-    /// Network messages in the open frame: zenoh-pico's batch count, read per conduit. The flush
-    /// trigger is the byte budget, never this count.
-    #[cfg(all(feature = "transport-batching", wz_data_send))]
-    pub(crate) count: usize,
 }
 
 /// A conduit with nothing staged, whose first frame on either channel is numbered zero: what a
@@ -2738,8 +2713,6 @@ impl BatchTx {
             ),
             #[cfg(not(wz_data_send))]
             sn: ConduitTxSn::new(initial_sn),
-            #[cfg(all(feature = "transport-batching", wz_data_send))]
-            count: 0,
         }
     }
 
@@ -2774,10 +2747,6 @@ impl BatchTx {
         self.numbers_mut().reset(initial_sn);
         #[cfg(wz_data_send)]
         self.place.lose_batch();
-        #[cfg(all(feature = "transport-batching", wz_data_send))]
-        {
-            self.count = 0;
-        }
     }
 }
 
@@ -2992,60 +2961,6 @@ impl<R: SessionRuntime> LentOn<'_, R> {
             #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
             LentOn::Set(link) => &link.tx,
         }
-    }
-}
-
-/// The room a send asked for, held until its frame is written ([`LinkWire`]'s ask for a frame's
-/// room): the slot its link lent with the answer, which the frame's lease takes on that link, and
-/// which goes back unsent with this value when the frame did not take it.
-#[cfg(all(feature = "transport-tx-lend", wz_data_send))]
-pub(crate) struct RoomLent<'a, R: SessionRuntime> {
-    on: Option<LentOn<'a, R>>,
-    lent: Option<crate::link::TxLent>,
-}
-
-#[cfg(all(feature = "transport-tx-lend", wz_data_send))]
-impl<R: SessionRuntime> RoomLent<'_, R> {
-    /// No room held: a send that asked for none.
-    pub(crate) fn none() -> Self {
-        Self {
-            on: None,
-            lent: None,
-        }
-    }
-
-    /// The slot held for a frame written on `link`, when `link` lent it with the room. A slot
-    /// another link lent (the routing moved between the ask and the write) goes back first, so
-    /// the frame's own acquire finds the pool as the room left it.
-    fn take_on(&mut self, link: &LinkTx<R>) -> Option<crate::link::TxLent> {
-        if self.lent_by(link) {
-            return self.lent.take();
-        }
-        self.give_back();
-        None
-    }
-
-    fn lent_by(&self, link: &LinkTx<R>) -> bool {
-        self.on
-            .as_ref()
-            .is_some_and(|on| core::ptr::eq(on.tx(), link))
-    }
-
-    /// Give the held slot back unsent, on the link that lent it. A link retired since gave back
-    /// what it lent as it went.
-    fn give_back(&mut self) {
-        if let (Some(on), Some(lent)) = (self.on.as_ref(), self.lent.take()) {
-            if let Some(driver) = on.tx().hold() {
-                crate::link::BoxedLinkDriver::tx_slot_abort(&*driver, lent.grant.slot);
-            }
-        }
-    }
-}
-
-#[cfg(all(feature = "transport-tx-lend", wz_data_send))]
-impl<R: SessionRuntime> Drop for RoomLent<'_, R> {
-    fn drop(&mut self) {
-        self.give_back();
     }
 }
 

@@ -62,7 +62,8 @@ const STALL: Duration = Duration::from_secs(12);
 
 /// What one arm of the pair observed.
 struct ArmOutcome {
-    /// The length of each batch the wz client wrote toward zenohd.
+    /// The length of each batch the wz client wrote toward zenohd past the handshake, the
+    /// batches the negotiated size binds.
     wz_batches: Vec<usize>,
     /// Of those, the ones that open with a FRAGMENT message.
     fragments_on_wire: usize,
@@ -148,7 +149,7 @@ fn publish_through_zenohd_with_batch(batch_size: Option<usize>) -> ArmOutcome {
 
     let recording = relay.recording();
     ArmOutcome {
-        wz_batches: relay.batch_lengths(Side::FromDialer),
+        wz_batches: relay.session_batch_lengths(Side::FromDialer),
         fragments_on_wire: relay.dialer_to_acceptor_count(),
         first_marked: ext_marked_batches_from(
             &recording,

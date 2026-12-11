@@ -700,7 +700,7 @@ fn a_get_on_a_set_asks_the_dial_roles_face_only_when_its_slot_is_named() {
             wz_capi_port::GetAsk {
                 keyexpr: "demo/sets/q",
                 wire: &WireKey::literal(),
-                of: wz_capi_port::GetOf::Query(&super::get::remote_get().with_links(links)),
+                of: wz_capi_port::GetOf::Query(&super::get::remote_get().with_links(links).ask()),
             },
             None,
             ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
@@ -773,7 +773,7 @@ mod world {
     use std::sync::{Arc, Mutex};
 
     use wz_capi_port::{ReplyCallback, SubscriberSink, WireKey};
-    use wz_session_core::link_restriction::LinkRestriction;
+    use wz_session_core::link_restriction::{LinkRestriction, PeerSlotError, PeerSlotRow};
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::reply_sink::ReplyRef;
@@ -826,6 +826,18 @@ mod world {
         endpoints: Vec<String>,
         ports: usize,
     ) -> (HandedSession, Vec<String>) {
+        node_naming(sim, at, zid, endpoints, ports, &[])
+    }
+
+    /// [`node`], handed `peers` as its table of peers before any face comes up.
+    fn node_naming(
+        sim: &Sim,
+        at: std::net::IpAddr,
+        zid: u8,
+        endpoints: Vec<String>,
+        ports: usize,
+        peers: &'static [PeerSlotRow],
+    ) -> (HandedSession, Vec<String>) {
         let config = CoopConfig {
             whatami: WhatAmI::Peer,
             zid: config_zid(zid),
@@ -836,6 +848,11 @@ mod world {
         let engine = sim
             .open_ip_keyed(at, config, sets_policy(), crate::OpenKeyIds::none())
             .expect("the session opens");
+        assert_eq!(
+            engine.name_peers(peers),
+            Ok(true),
+            "the table is the session's"
+        );
         let bound = engine.listening();
         assert_eq!(bound.len(), ports, "each port of the list is bound");
         (sim.hand(engine), bound)
@@ -880,6 +897,85 @@ mod world {
             assert_eq!(
                 heard(&heard_second),
                 [b"second".to_vec(), b"every".to_vec()]
+            );
+        });
+    }
+
+    /// The row that gives the node of `config_zid(byte)` the slot `slot`, leaked for the session.
+    fn named(byte: u8, slot: u8) -> &'static [PeerSlotRow] {
+        let mut row = PeerSlotRow {
+            zid_len: 4,
+            slot,
+            ..PeerSlotRow::default()
+        };
+        row.zid[..4].copy_from_slice(&[byte; 4]);
+        Box::leak(Box::new([row]))
+    }
+
+    /// Two peers one port of a node took, one of them named by the node's table of peers: a
+    /// subscriber limited to the named peer's slot hears that peer and not the other, and one
+    /// limited to the port's slot hears both, which is the CONTROL. Run under each seed of
+    /// `SEEDS`. Turned red by a face not named by its peer as it comes up (`bring_up_with`), or
+    /// an admission that reads the slot of the face's making alone (`RowLinks::admits`).
+    #[test]
+    fn a_subscriber_on_a_peers_slot_hears_that_peer_alone() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (listener, ports) =
+                node_naming(&sim, SESSION_HOST, 0xa1, Vec::new(), 1, named(0xc1, 9));
+            let first = world_client(&sim, &ports[0], 3, 0xc1);
+            let second = world_client(&sim, &ports[0], 4, 0xc2);
+            sim.turns_until("the node to hold both faces", || listener.faces_up() == 2);
+            let peer = hearing_on(&*listener, "demo/n/**", slots([9]));
+            let port = hearing_on(&*listener, "demo/n/**", slots([1]));
+            sim.turns_to_rest();
+            put_on(&*first, "demo/n/x", b"named", LinkRestriction::Any);
+            put_on(&*second, "demo/n/x", b"other", LinkRestriction::Any);
+            sim.turns_until("the subscriber on the port's slot to hear both", || {
+                heard(&port).len() == 2
+            });
+            sim.turns_to_rest();
+            assert_eq!(heard(&peer), [b"named".to_vec()]);
+        });
+    }
+
+    /// A table whose slot the session numbers a link of its own by is refused, and a node named
+    /// twice: the dial role's slot, the slot of the one port, the same node by two rows. A slot past
+    /// the ports is the CONTROL. Turned red by a judge that misses the session's own numbering.
+    #[test]
+    fn a_table_naming_a_slot_of_the_session_or_a_node_twice_is_refused() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let config = CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa2),
+                endpoints: Vec::new(),
+                listen: vec![format!("tcp/{SESSION_HOST}:0")],
+                ..client_config()
+            };
+            let engine = sim
+                .open_ip_keyed(
+                    SESSION_HOST,
+                    config,
+                    sets_policy(),
+                    crate::OpenKeyIds::none(),
+                )
+                .expect("the session opens");
+            assert_eq!(
+                engine.name_peers(named(0xc1, 0)),
+                Err(PeerSlotError::SlotTaken(0))
+            );
+            assert_eq!(
+                engine.name_peers(named(0xc1, 1)),
+                Err(PeerSlotError::SlotTaken(1))
+            );
+            let twice: &'static [PeerSlotRow] =
+                Box::leak(Box::new([named(0xc1, 5)[0], named(0xc1, 6)[0]]));
+            assert_eq!(engine.name_peers(twice), Err(PeerSlotError::ZidTwice));
+            assert_eq!(
+                engine.name_peers(named(0xc1, 2)),
+                Ok(true),
+                "CONTROL: past the port"
             );
         });
     }
@@ -960,7 +1056,7 @@ mod world {
                     wz_capi_port::GetAsk {
                         keyexpr: "demo/q/*",
                         wire: &WireKey::literal(),
-                        of: wz_capi_port::GetOf::Query(&remote_get().with_links(links)),
+                        of: wz_capi_port::GetOf::Query(&remote_get().with_links(links).ask()),
                     },
                     None,
                     ReplyCallback::shared(move |view: &ReplyRef<'_>| {
@@ -1116,7 +1212,7 @@ fn a_stated_get_is_refused_by_name_and_asks_no_link() {
                 wz_capi_port::GetAsk {
                     keyexpr: "demo/links/q",
                     wire: &WireKey::literal(),
-                    of: wz_capi_port::GetOf::Query(&stated)
+                    of: wz_capi_port::GetOf::Query(&stated.ask())
                 },
                 None,
                 {

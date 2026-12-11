@@ -522,6 +522,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/os/windows.rs` | S7 | |
 | `crates/wz-capi-pico/src/os/zephyr.rs` | S7 | |
 | `crates/wz-capi-pico/src/os/zephyr_arith.rs` | S12 | |
+| `crates/wz-capi-pico/src/peer_slots.rs` | S7 | |
 | `crates/wz-capi-pico/src/placed_channel.rs` | S7 | |
 | `crates/wz-capi-pico/src/platform.rs` | S7 | |
 | `crates/wz-capi-pico/src/process_pool.rs` | S12 | |
@@ -538,6 +539,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/replay_publisher.rs` | S12 | |
 | `crates/wz-capi-pico/src/replay_subscriber.rs` | S12 | |
 | `crates/wz-capi-pico/src/reply_keyexpr.rs` | S7 | |
+| `crates/wz-capi-pico/src/request_id.rs` | S7 | |
 | `crates/wz-capi-pico/src/result.rs` | S7 | |
 | `crates/wz-capi-pico/src/revision.rs` | S7 | |
 | `crates/wz-capi-pico/src/revision_generated.rs` | excluded: generated | The ABI major, released majors and revision, written by `scripts/lib/abi_register.py` from `docs/abi/capi-pico/register.toml`; read with `revision.rs`, which includes it. |
@@ -639,6 +641,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ext-pubsub/src/advanced_subscriber/held.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/host.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/host/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-ext-pubsub/src/advanced_subscriber/miss_listeners.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/mod.rs` | S10 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/options.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/plans.rs` | S6 | |
@@ -1191,8 +1194,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/ext_chain_role.rs` | S1 | |
 | `crates/wz-session-core/src/ext_chains_cfg.rs` | S1 | |
 | `crates/wz-session-core/src/ext_header.rs` | S1 | |
-| `crates/wz-session-core/src/ext_listeners.rs` | S7 | |
-| `crates/wz-session-core/src/ext_listeners/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/ext_name.rs` | S1 | |
 | `crates/wz-session-core/src/ext_nodeid.rs` | S1 | |
 | `crates/wz-session-core/src/ext_view.rs` | S1 | |
@@ -1246,6 +1247,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/identity_provision.rs` | S1 | |
 | `crates/wz-session-core/src/inbound.rs` | S1 | |
 | `crates/wz-session-core/src/initial_sn.rs` | S1 | |
+| `crates/wz-session-core/src/instance_admission.rs` | S11 | |
 | `crates/wz-session-core/src/interest_build.rs` | S2 | |
 | `crates/wz-session-core/src/interval_meter.rs` | S3 | |
 | `crates/wz-session-core/src/join_decode.rs` | S3 | |
@@ -1343,6 +1345,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/pool_gauge.rs` | S3 | |
 | `crates/wz-session-core/src/process_limits.rs` | S10 | |
 | `crates/wz-session-core/src/process_limits/snapshot.rs` | S10 | |
+| `crates/wz-session-core/src/publication_cache_store.rs` | S6 | |
 | `crates/wz-session-core/src/publish_options.rs` | S2 | |
 | `crates/wz-session-core/src/pubsub.rs` | S2 | |
 | `crates/wz-session-core/src/pubsub/in_place.rs` | S2 | |

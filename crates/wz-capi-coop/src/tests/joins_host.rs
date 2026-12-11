@@ -219,7 +219,7 @@ fn joins_an_end_handed_out_on_another_thread(join: fn(&super::Engine, *const cor
         wz_capi_port::GetAsk {
             keyexpr: "demo/g/slow",
             wire: &WireKey::literal(),
-            of: wz_capi_port::GetOf::Query(&opts),
+            of: wz_capi_port::GetOf::Query(&opts.ask()),
         },
         None,
         callback,
@@ -350,7 +350,7 @@ fn a_join_made_inside_a_gets_end_returns_at_once() {
         wz_capi_port::GetAsk {
             keyexpr: "demo/g/inside",
             wire: &WireKey::literal(),
-            of: wz_capi_port::GetOf::Query(&opts),
+            of: wz_capi_port::GetOf::Query(&opts.ask()),
         },
         None,
         callback,

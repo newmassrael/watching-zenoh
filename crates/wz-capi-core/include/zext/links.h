@@ -265,6 +265,44 @@ zext_config_set_entity_links(z_loaned_config_t *config,
                              const zext_entity_links_row_t *rows, size_t count);
 #endif
 
+/* ================================================ a config's table of peers
+ *
+ * A table of a config that gives a node, named by its zid, a slot of its own
+ * besides the slot of the link it came through (the dial role's 0, a port's, a
+ * group's): a set that names the slot reaches that node's face alone, on
+ * whichever port its link came in and whichever end dialled, so a publisher, a
+ * subscriber, a queryable, a querier, a liveliness token, a put and a get are
+ * limited to chosen nodes by the set they already state. A face is named when
+ * its link comes up, before anything is told or sent over it, and loses the
+ * name when its link goes. An answer that names links by slot names the slot of
+ * the link, not the node's.
+ *
+ * A row: zid holds the node's zid in its first zid_len bytes (1 to 16, not all
+ * zero), compared as the handshake reads it with the rest zero; slot is below
+ * 64; reserved is zero. The rows are borrowed, not copied, as
+ * zext_config_set_entity_links borrows its rows. A count of 0 takes the table
+ * back; a second call replaces the first. Z_OK; ZEXT_ERR_NULL for a NULL config
+ * or a NULL rows with a count; Z_EINVAL for a row as above that is not one, and
+ * for two rows naming one node. A refused call leaves the config as it was.
+ * z_open refuses with ZEXT_ERR_CONFIG_INVALID_VALUE a config with rows whose
+ * session resolves entity-link-restriction off, and rows that give a node a
+ * slot the session numbers a link of its own by. The cooperative engine's.
+ * Since revision @abi-revision(peer-slots).
+ * Requires: peer-slots. Experimental. */
+typedef struct zext_peer_slot_row_t {
+  uint8_t zid[16];
+  uint8_t zid_len;
+  uint8_t slot;
+  uint8_t reserved[6]; /* zero */
+} zext_peer_slot_row_t;
+
+/* Lend config the table of count rows at rows, as stated above. */
+#if defined(ZEXT_FEATURE_PEER_SLOTS) && ZEXT_FEATURE_PEER_SLOTS == 1
+ZEXT_API z_result_t ZEXT_CALL
+zext_config_set_peer_slots(z_loaned_config_t *config,
+                           const zext_peer_slot_row_t *rows, size_t count);
+#endif
+
 /* ================================================ what one link is opened with
  *
  * What one link is opened with apart from the session's, stated for its
@@ -449,6 +487,24 @@ zext_query_get_link_peer(const z_loaned_query_t *query, z_id_t *out);
 #if defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_reply_get_link_peer(const z_loaned_reply_t *reply, z_id_t *out);
+#endif
+#endif
+
+/* ================================================ the request a query came in
+ *
+ * The id of the REQUEST query came in, as its sender wrote it on the link the
+ * query came over, written to out: the id every reply and the final go back
+ * under, which zenoh-pico keeps to itself. Unique among the requests that
+ * sender has open on that link and no further, so a program that keys on it
+ * keys on the link too (zext_query_get_link_peer). A query kept past its
+ * callback keeps it. Z_OK; ZEXT_ERR_NOT_FOUND for a query the session asked of
+ * itself, which came in no REQUEST, out left as it was; ZEXT_ERR_NULL for a
+ * NULL query or out. Since revision @abi-revision(query-request-id).
+ * Requires: query-request-id, Z_FEATURE_QUERYABLE. Experimental. */
+#if defined(ZEXT_FEATURE_QUERY_REQUEST_ID) && ZEXT_FEATURE_QUERY_REQUEST_ID == 1
+#if defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1
+ZEXT_API z_result_t ZEXT_CALL
+zext_query_get_request_id(const z_loaned_query_t *query, uint32_t *out);
 #endif
 #endif
 

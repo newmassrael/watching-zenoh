@@ -32,30 +32,24 @@ pub struct FinalHold {
     /// The calls of queryables and the keeps of programs that hold the query.
     holds: u16,
     /// Where the query stands: held by the dispatch it arrived by, by its calls and keeps alone,
-    /// or past them with its Final leaving or left unsent.
+    /// or past them with its Final owed to its link.
     stage: Stage,
     /// The QoS of the Final the query owes, once it owes one.
     due: Option<QosLevel>,
 }
 
-/// Where a query's row stands. A row whose Final is leaving or was left unsent is held by nothing
-/// else and is no longer found by the query's own id ([`FinalHolds::at`]): its Final is the one
-/// thing left of it, which the engine sends and then lets go of ([`FinalHolds::final_left`]).
+/// Where a query's row stands. A row whose Final is owed is held by nothing else and is no longer
+/// found by the query's own id ([`FinalHolds::at`]): its Final is the one thing left of it, which
+/// the engine sends and then lets go of ([`FinalHolds::final_left`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
     /// The dispatch the Request arrived by still holds the query.
     Arriving,
     /// Only the calls of queryables and the keeps of programs hold the query, if anything.
     Held,
-    /// Nothing holds the query and its Final is being sent, its row kept until the sender says
-    /// whether the link took it ([`FinalHolds::keeping_finals`]).
-    Leaving,
-    /// The link had no room for the Final: the row waits for the engine to send it again
-    /// ([`FinalHolds::take_unsent`]).
-    Unsent,
-    /// The link had no room for the Final sent again by a walk of the unsent Finals: the row waits
-    /// for that walk's end ([`FinalHolds::unsent_walked`]), so the walk takes it once.
-    Again,
+    /// Nothing holds the query and its Final is owed to its link: the row is kept until the link
+    /// took it ([`FinalHolds::keeping_finals`]).
+    Owed,
 }
 
 impl Stage {
@@ -65,8 +59,8 @@ impl Stage {
     }
 }
 
-/// A Final kept in its row after the link had no room for it, taken by the engine to send again
-/// ([`FinalHolds::take_unsent`]): the query it ends, where it goes and its QoS.
+/// A Final kept in its row for its link to take ([`FinalHolds::owed_at`]): the query it ends, where
+/// it goes and its QoS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UnsentFinal {
     generation: u32,
@@ -606,8 +600,8 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
     }
 
     /// The row at `at` goes when nothing holds it: the Final it owes. Within
-    /// [`Self::keeping_finals`] a row that owes a Final stays, leaving, until its sender says
-    /// whether the link took it ([`Self::final_left`]).
+    /// [`Self::keeping_finals`] a row that owes a Final stays, owed, until its link took it
+    /// ([`Self::final_left`]).
     fn settle(&mut self, at: usize) -> Option<QosLevel> {
         let keeps = self.keeps;
         let hold = self.holds.get_mut(at)?;
@@ -615,17 +609,17 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
             return None;
         }
         if keeps && hold.due.is_some() {
-            hold.stage = Stage::Leaving;
+            hold.stage = Stage::Owed;
             return hold.due;
         }
         self.holds.take(at)?.due
     }
 
-    /// `f` on the table, each Final that leaves meanwhile kept in its row, leaving, until its
-    /// sender tells whether the link took it ([`Self::final_left`]): what an engine whose link
-    /// may have no room for a Final does, so the Final is sent again rather than lost and the row
-    /// stays the query's one reservation until it leaves. A row so kept counts against the
-    /// table's quota as a held one does, which is what bounds the Finals left unsent.
+    /// `f` on the table, each Final that leaves meanwhile kept in its row, owed, until its link took
+    /// it ([`Self::final_left`]): what an engine whose link may have no room for a Final does, so
+    /// the Final is sent again rather than lost and the row stays the query's one reservation until
+    /// it leaves. A row so kept counts against the table's quota as a held one does, which is what
+    /// bounds the Finals owed.
     pub fn keeping_finals<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let before = core::mem::replace(&mut self.keeps, true);
         let answer = f(self);
@@ -633,53 +627,44 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
         answer
     }
 
-    /// The Final of `rid` on link `generation`, kept leaving ([`Self::keeping_finals`]), was
-    /// sent: its row goes when the link took it (`left`), and waits to be sent again otherwise
-    /// ([`Self::take_unsent`]). Whether a row was leaving: a query whose Final left no row
-    /// behind is the sender's alone.
-    pub fn final_left(&mut self, generation: u64, rid: RequestId, left: bool) -> bool {
-        self.left_keyed(generation_key(generation), rid, left, Stage::Unsent)
+    /// The first Final owed to place `at` ([`Self::keeping_finals`]), whichever link of it the query
+    /// came on: what the engine sends there before it reads another record of the place.
+    pub fn owed_at(&self, at: usize) -> Option<UnsentFinal> {
+        self.owed()
+            .find(|h| usize::from(h.at) == at)
+            .map(|row| UnsentFinal {
+                generation: row.generation,
+                rid: row.rid,
+                at: row.at,
+                qos: row.due.unwrap_or(QosLevel::DEFAULT),
+            })
     }
 
-    /// The next Final left unsent ([`Self::final_left`]), its row marked leaving again for the
-    /// caller to send and tell of as it tells of any ([`Self::unsent_left`]): `None` when no
-    /// Final is left unsent.
-    pub fn take_unsent(&mut self) -> Option<UnsentFinal> {
-        let row = self.holds.iter_mut().find(|h| h.stage == Stage::Unsent)?;
-        row.stage = Stage::Leaving;
-        Some(UnsentFinal {
-            generation: row.generation,
-            rid: row.rid,
-            at: row.at,
-            qos: row.due.unwrap_or(QosLevel::DEFAULT),
-        })
+    /// The first place from `from` on that a Final is owed to, in the order of the places.
+    pub fn owed_place(&self, from: usize) -> Option<usize> {
+        self.owed()
+            .map(|h| usize::from(h.at))
+            .filter(|at| *at >= from)
+            .min()
     }
 
-    /// The Final `unsent` taken to be sent again ([`Self::take_unsent`]) was sent: as
-    /// [`Self::final_left`], but a Final its link again had no room for waits for the walk's end
-    /// ([`Self::unsent_walked`]), so the walk that took it does not take it again. A Final whose
-    /// place holds another session since is told as left, nobody there having asked it.
-    pub fn unsent_left(&mut self, unsent: &UnsentFinal, left: bool) {
-        let _ = self.left_keyed(unsent.generation, unsent.rid, left, Stage::Again);
+    /// The Final `unsent` ([`Self::owed_at`]) left its row: its link took it, or its place holds
+    /// another session since, which never asked it. Whether a row owed it.
+    pub fn final_left(&mut self, unsent: &UnsentFinal) -> bool {
+        let row = self.holds.iter().position(|h| {
+            h.stage == Stage::Owed && h.generation == unsent.generation && h.rid == unsent.rid
+        });
+        row.is_some_and(|row| self.holds.take(row).is_some())
     }
 
-    /// A walk of the unsent Finals ended: each its links again had no room for waits for the next
-    /// walk ([`Self::take_unsent`]). Whether any was left so.
-    pub fn unsent_walked(&mut self) -> bool {
-        let mut left = false;
-        for hold in self.holds.iter_mut().filter(|h| h.stage == Stage::Again) {
-            hold.stage = Stage::Unsent;
-            left = true;
-        }
-        left
-    }
-
-    /// Whether the Final of a query that came by place `at` is leaving or was left unsent: what
-    /// the read of that place owes its link before it reads another record of it.
+    /// Whether a Final is owed to place `at` ([`Self::owed_at`]).
     pub fn owes_at(&self, at: usize) -> bool {
-        self.holds
-            .iter()
-            .any(|h| !h.stage.is_live() && usize::from(h.at) == at)
+        self.owed().any(|h| usize::from(h.at) == at)
+    }
+
+    /// The rows whose Final is owed.
+    fn owed(&self) -> impl Iterator<Item = &FinalHold> {
+        self.holds.iter().filter(|h| h.stage == Stage::Owed)
     }
 
     /// The QoS the Final of a query of `qos` carries, in the dialect the table owes its Finals in
@@ -688,29 +673,9 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
         self.dialect.final_qos(qos)
     }
 
-    /// Whether a Final waits to be sent again ([`Self::take_unsent`]).
+    /// Whether a Final is owed to any place ([`Self::owed_at`]).
     pub fn has_unsent(&self) -> bool {
-        self.holds
-            .iter()
-            .any(|h| matches!(h.stage, Stage::Unsent | Stage::Again))
-    }
-
-    /// [`Self::final_left`] of the row whose generation's key is `key`, a Final not taken
-    /// kept at `kept`.
-    fn left_keyed(&mut self, key: u32, rid: RequestId, left: bool, kept: Stage) -> bool {
-        let Some(at) = self
-            .holds
-            .iter()
-            .position(|h| h.stage == Stage::Leaving && h.generation == key && h.rid == rid)
-        else {
-            return false;
-        };
-        if left {
-            let _ = self.holds.take(at);
-        } else if let Some(row) = self.holds.get_mut(at) {
-            row.stage = kept;
-        }
-        true
+        self.owed().next().is_some()
     }
 
     /// How many queries hold a row.

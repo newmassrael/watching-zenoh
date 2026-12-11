@@ -555,11 +555,6 @@ pub mod decl_sink;
 // that hands a program the peers' declarations.
 pub mod decl_watch;
 
-// The listener rows a session holds for an extension (the advanced subscriber's sample-miss
-// listeners), keyed by their owner and walked without reading the event.
-#[cfg(feature = "ext-listeners")]
-pub mod ext_listeners;
-
 // The set of a program's listeners declared on one entity of a C ABI, each removed by the id it
 // was given, called with the set unlocked.
 #[cfg(feature = "listener-sets")]
@@ -669,6 +664,15 @@ pub mod hlc;
 // Whether a span of ticks has passed over a counter that wraps at 2^32: the comparison a
 // supervision deadline and the resource sampler's period both ask. Pure and unconditional.
 pub mod wrapping_ticks;
+
+// Whether a value is recorded for an instance in storage of a bounded value per instance: the
+// rule the instance keyer's last values and the replay cache's rings share. Pure and
+// unconditional, so the keyer reaches it whatever features are on.
+pub mod instance_admission;
+
+// What a publication cache does with a sample its session published: the rule the Rust API's
+// zenoh-ext cache and the C API's share. Pure and unconditional, as `wrapping_ticks`.
+pub mod publication_cache_store;
 
 // A sampled view of a running node (the observation plane's resources): a fixed-layout, versioned
 // snapshot, a message-interval histogram, and the sampler that takes one on a period. Pure and

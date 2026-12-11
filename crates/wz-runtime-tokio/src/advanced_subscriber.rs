@@ -628,7 +628,7 @@ fn issue_timestamped_late_publisher_query<R, T>(
         token_keyexpr,
         base_keyexpr,
         opts,
-        move |state| state.finish_timestamped_recovery(tag),
+        move |state| state.finish_recovery(tag),
     );
 }
 

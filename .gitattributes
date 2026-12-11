@@ -69,7 +69,8 @@ deploy/test-sets/removed.toml merge=wz-row-table
 # merge that succeeds can still keep what the merged inputs no longer ask for. The driver merges a
 # lock by its packages and has cargo resolve the merged tree from that lock, offline, from only the
 # crates the merge's copies of the lock pin, and has the merged tree's generator write a generated
-# file; what it cannot derive it leaves to git's text merge or refuses. A clone registers it once
+# file; what it cannot derive it leaves to git's text merge or refuses. A file every landing derives
+# again (docs/size/README.md) keeps our copy. A clone registers it once
 # (scripts/lib/derived_merge.py, "The driver"); one that has not falls back to git's text merge,
 # and the landing queue installs its own from bx.toml.
 # derived_merge.py --check holds these lines to the files the tree derives.
@@ -95,6 +96,7 @@ deploy/wz-config.schema.json merge=wz-derived
 deploy/zephyr-admin-node/Kconfig.axes merge=wz-derived
 deploy/zephyr-admin-node/Kconfig.policies merge=wz-derived
 deploy/zephyr-admin-node/wz_axes.cmake merge=wz-derived
+docs/size/README.md merge=wz-derived
 
 # The row tables of the logic census and of the tokio exit's note are cited by their rows' ids, and
 # lanes that each add a row meet at the end of a table as a text conflict though no row conflicts.

@@ -87,7 +87,7 @@ mod tests {
         wz_runtime_coop::session_drive::LinkWaits::wait(
             &links.waits(),
             &[wz_runtime_coop::session_drive::LinkWait::input(on)],
-            10,
+            10_000,
         );
 
         let udp = links

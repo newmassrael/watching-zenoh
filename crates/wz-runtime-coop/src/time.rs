@@ -131,6 +131,12 @@ impl<C: ClockSource> CoopTime<C> {
         now_us.saturating_sub(self.epoch_us) / 1000
     }
 
+    /// What [`TimeSource::now_monotonic_us`] reads at the clock's reading `now_us`: an instant of
+    /// the clock said on this instance's epoch, to the microsecond.
+    pub fn us_at(&self, now_us: u64) -> u64 {
+        now_us.saturating_sub(self.epoch_us)
+    }
+
     /// The clock's reading at which [`TimeSource::now_monotonic_ms`] first reads `ms`: a
     /// deadline kept on this instance's epoch, said as a reading of the clock with none taken, for
     /// a caller that tells a waiter when it is next due as often as it steps.

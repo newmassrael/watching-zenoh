@@ -16,8 +16,9 @@
 //! 2048, so the two negotiate `min(64, 2048) = 64` and a 200-byte Put does not fit one batch.
 //! pico's 2048-byte RX buffer would accept an unfragmented frame as well, so pico's reassembled
 //! Sample alone cannot tell the two apart. The link runs through a counting relay
-//! (`spawn_counting_relay`), and the leg holds what the peer sent: every batch at most 64 bytes, and at least two of them
-//! FRAGMENT messages.
+//! (`spawn_counting_relay`), and the leg holds what the peer sent once the handshake agreed the
+//! batch: every batch at most 64 bytes, and at least two of them FRAGMENT messages. The InitAck
+//! goes before the batch is agreed and carries a cookie wider than 64 bytes, so it is not held.
 //!
 //! ## Harness shape
 //!
@@ -79,7 +80,7 @@ fn wz_tx_fragmented_put_reassembled_by_pico_zsub() {
     ) {
         panic!("wz->pico TX-fragmentation interop FAILED.\n{msg}");
     }
-    let lengths = relay.batch_lengths(Side::FromListener);
+    let lengths = relay.session_batch_lengths(Side::FromListener);
     assert!(
         lengths.iter().all(|&length| length <= BATCH_SIZE),
         "the wz peer wrote a batch over the negotiated {BATCH_SIZE} B: {lengths:?}"

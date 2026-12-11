@@ -142,13 +142,6 @@ config WZ_CAP_ADVANCED_TIME_GRAMMAR
 	  The advanced cache reads a query's _time range with zenoh's whole grammar: RFC3339 instants, the [t;d] form, a duration's number read whole. Off, it reads now(...) bounds alone and the number at a duration's head, as zenoh-pico's cache does, and an instant filters nothing.
 	  Exported by: pico.
 
-config WZ_CAP_ADVANCED_MISS_SELF_RETRACT
-	bool "advanced-miss-self-retract"
-	default n
-	help
-	  A sample-miss listener may be undeclared from inside a callback, its own included: each row's calls are counted and a retracted row's closure is let go of by its last call. Off, the listener rows are called with their lock held and count no call, as zenoh-pico calls its miss handlers, so an undeclare made inside a miss callback of the same session waits on that lock, as zenoh-pico's does.
-	  Exported by: pico.
-
 config WZ_CAP_ADVANCED_NUMBER_AFTER_TIME
 	bool "advanced-number-after-time"
 	default n
@@ -435,6 +428,14 @@ config WZ_CAP_LINK_PEER
 	  The node at the far end of each message's link (zext_sample_get_link_peer, zext_query_get_link_peer, zext_reply_get_link_peer, wz-own doors).
 	  Exported by: pico.
 
+config WZ_CAP_QUERY_REQUEST_ID
+	bool "query-request-id"
+	default n
+	select WZ_CAP_UNSTABLE_API
+	help
+	  The id of the REQUEST a query came in (zext_query_get_request_id, wz-own door).
+	  Exported by: pico.
+
 config WZ_CAP_GET_TO_PEER
 	bool "get-to-peer"
 	default n
@@ -473,7 +474,7 @@ config WZ_CAP_LOCALITY_CHECK
 	default n
 	select WZ_CAP_UNSTABLE_API
 	help
-	  zenoh-pico's two predicates of a locality, exported (zext_locality_allows_local, zext_locality_allows_remote, wz-own doors).
+	  zenoh-pico's two predicates of a locality, exported, and whether a value is one it names (zext_locality_allows_local, zext_locality_allows_remote, zext_locality_is_valid, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_ENCODING_PARTS
@@ -858,6 +859,14 @@ config WZ_CAP_ENTITY_LINK_TABLE
 	select WZ_CAP_SWITCH_DOORS
 	help
 	  A config's table of rows that gives an entity declared with no set of links the set of the first row whose key includes its key, lent by the program or stated by the config's document as zext/entity-links (zext_config_set_entity_links, wz-own door).
+	  Exported by: pico.
+
+config WZ_CAP_PEER_SLOTS
+	bool "peer-slots"
+	default n
+	select WZ_CAP_SWITCH_DOORS
+	help
+	  A config's table of rows that gives a node, by its zid, a slot of links of its own, so a set naming the slot reaches that node alone (zext_config_set_peer_slots, wz-own door).
 	  Exported by: pico.
 
 config WZ_CAP_TOKEN_STATE

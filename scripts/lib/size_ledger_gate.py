@@ -405,9 +405,11 @@ import build_normalization  # noqa: E402  (the prefixes a build's paths are mapp
 import capability_cost_gate as cost  # noqa: E402  (the builds this gate reads, one copy)
 import census_shard_plan  # noqa: E402  (the shard plan of Layer C1cs)
 import elf_facts  # noqa: E402  (the one reader of an ELF's sections)
+import lane_decl  # noqa: E402  (the entries of the lanes that read the ledger)
 import pdb_facts  # noqa: E402  (the one reader of a PDB's streams)
 import pico_windows_package  # noqa: E402  (the one PE reader, and the Windows cases)
 import wz_config  # noqa: E402  (the declaration a reference is derived from)
+from git_tree import glob_regex  # noqa: E402  (how a lane's declared glob matches a path)
 from pico_host_ceiling import (  # noqa: E402  (the one rule of a ratio row)
     ceiling_reading, ceiling_row, ceiling_rows, format_row, grade_ceiling, load_ceiling,
     row_findings,
@@ -2934,6 +2936,46 @@ def allocator_findings(spec: object, root: pathlib.Path = ROOT) -> list[str]:
     return out
 
 
+RUNCI = ROOT / "scripts" / "run-ci.sh"
+LANES_DECL = ROOT / lane_decl.DECL_PATH
+#: A layer function of the dispatch script, its name and its body to the brace that closes it at
+#: the start of a line.
+_LAYER_FN = re.compile(r"^(layer_[a-z0-9_]+)\(\) \{\n(.*?)^\}$", re.M | re.S)
+#: A run of this gate that reads a case, and so builds the allocator beside its reference.
+_READING_RUN = re.compile(r"scripts/lib/size_ledger_gate\.py --(?:check|measure|explain|landing)\b")
+
+
+def reading_lane_findings(spec: object, runci: str, lanes_text: str) -> list[str]:
+    """The lanes whose function runs a reading of the ledger's cases and whose entry in the lane
+    declaration does not hold every file of the allocator's tree. The ledger names the tree by a
+    value, which no reader of a lane's inputs follows, so a lane's key holds the tree only by its
+    `decl` (docs/design/size-ratchet-at-landing.md, section 2); without it an edit of the
+    allocator moves no key, and the lane's pass at the old key is inherited."""
+    if (not isinstance(spec, dict) or not isinstance(spec.get("tree"), str)
+            or not isinstance(spec.get("files"), dict)):
+        return []
+    paths = [f"{spec['tree']}/{rel}" for rel in sorted(spec["files"])]
+    entries, _ = lane_decl.parse(lanes_text)
+    by_fn = {entry.fn: entry for entry in entries}
+    out: list[str] = []
+    for fn, body in _LAYER_FN.findall(runci):
+        if not _READING_RUN.search(body):
+            continue
+        entry = by_fn.get(fn)
+        if entry is None:
+            out.append(f"{fn} of {RUNCI.relative_to(ROOT)} reads the ledger's cases and no entry "
+                       f"of {lane_decl.DECL_PATH} names it")
+            continue
+        globs = [glob_regex(pattern) for pattern in entry.decl]
+        missing = [path for path in paths if not any(g.fullmatch(path) for g in globs)]
+        if missing:
+            out.append(f"lane {entry.id} ({fn}) reads the ledger's cases and builds the allocator "
+                       f"from {spec['tree']}, and its entry in {lane_decl.DECL_PATH} declares "
+                       f"none of {', '.join(missing)}: add \"{spec['tree']}/**\" to its decl, or "
+                       f"an edit of the allocator moves no key of the lane")
+    return out
+
+
 def transition_findings(table: dict, ids: list[str]) -> list[str]:
     """What keeps the ledger's `transition`, when it has one, from saying where each byte of the
     area it adds was before (module doc, "The heap boundary"): the area, and per side each owner
@@ -4640,6 +4682,10 @@ def cmd_run(mode: str, shard: tuple[int, int] | None, only: Iterable[str] = (),
     measure_only = mode != "check"
     table = load_ledger()
     blocking = rule_findings(table, pico_case_ids())
+    if isinstance(table, dict):
+        blocking += reading_lane_findings(table.get("allocator"),
+                                          RUNCI.read_text(encoding="utf-8"),
+                                          LANES_DECL.read_text(encoding="utf-8"))
     rows_found = [] if blocking else row_population_findings(table)
     for finding in blocking:
         print(f"  size-ledger FAIL: {finding}", file=sys.stderr)
@@ -7746,6 +7792,34 @@ def cmd_selftest() -> int:
            == ({"doors": 0, "driver": 10}, 10)
            and boundary_before(heap_transition, "pico", pico_pieces, heap_rules["pico"], heap_areas)
            == ({"doors": 8, "driver": 0}, 8))
+    # The lanes that read a case build the allocator, so each declares its tree.
+    lanes_fixture = ('schema = "wz-lanes/4"\n\n'
+                     '[[lane]]\nid = "R"\nfn = "layer_r_read"\nclass = "D"\ntier = "postsubmit"\n'
+                     'decl = ["vendor/alloc/**"]\n\n'
+                     '[[lane]]\nid = "U"\nfn = "layer_u_read"\nclass = "D"\ntier = "postsubmit"\n\n'
+                     '[[lane]]\nid = "S"\nfn = "layer_s_static"\nclass = "D"\ntier = "postsubmit"\n')
+    runci_fixture = ("layer_r_read() {\n    python3 scripts/lib/size_ledger_gate.py --check\n}\n\n"
+                     "layer_u_read() {\n    python3 scripts/lib/size_ledger_gate.py --landing x\n}\n\n"
+                     "layer_s_static() {\n    python3 scripts/lib/size_ledger_gate.py --selftest\n}\n\n"
+                     "layer_n_none() {\n    python3 scripts/lib/size_ledger_gate.py --measure\n}\n")
+    alloc_fixture = {"tree": "vendor/alloc", "files": {"a.c": "0" * 64, "sub/b.h": "0" * 64}}
+    lane_found = reading_lane_findings(alloc_fixture, runci_fixture, lanes_fixture)
+    # Red if a reading lane with no decl of the tree passes, if a lane that declares it is named, if
+    # a lane that only runs the selftest is held to it, or if a reading function no entry names
+    # passes.
+    expect("a lane that reads a case and does not declare the allocator's tree is named, with "
+           "every file of it, and so is a reading function no entry names; a lane that declares "
+           "it, or only runs the selftest, is not",
+           len(lane_found) == 2
+           and lane_found[0].startswith("lane U (layer_u_read)")
+           and "vendor/alloc/a.c, vendor/alloc/sub/b.h" in lane_found[0]
+           and lane_found[1].startswith("layer_n_none of scripts/run-ci.sh"))
+    if isinstance(committed, dict):
+        committed_lanes = reading_lane_findings(committed.get("allocator"),
+                                                RUNCI.read_text(encoding="utf-8"),
+                                                LANES_DECL.read_text(encoding="utf-8"))
+        expect(f"every lane of this tree that reads the ledger's cases declares the allocator's "
+               f"tree ({'; '.join(committed_lanes)})", committed_lanes == [])
     vendored = []
     if isinstance(committed, dict) and isinstance(committed.get("allocator"), dict):
         spec = committed["allocator"]

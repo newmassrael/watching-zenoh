@@ -2304,10 +2304,8 @@ enum Step {
     /// attribute (tokio's `select!` rejects branch attributes), and its handler body
     /// is `#[cfg]`-gated — inert without the feature.
     Reconcile(ConnectReconcile),
-    /// Decision D5 — the retry timer of a peer the loop holds fired. Always
-    /// present, like [`Self::Reconcile`], because `select!` takes no branch
-    /// attribute; the queue that produces it is empty in a build without the
-    /// loop's peers.
+    /// Decision D5 — the retry timer of a peer the loop holds fired ([`PeerRetries`]).
+    #[cfg(feature = "routing-peer")]
     PeerRetry(PeerRetryDue),
 }
 
@@ -2345,6 +2343,7 @@ impl Step {
             Step::McastMembers(_) => 9,
             Step::McastGroupSubs(_) => 10,
             Step::Reconcile(_) => 11,
+            #[cfg(feature = "routing-peer")]
             Step::PeerRetry(_) => 12,
         }
     }
@@ -2354,14 +2353,11 @@ impl Step {
 /// of its timer fired ([`crate::loop_peers::PeerAction::Retry`]).
 #[cfg(feature = "routing-peer")]
 type PeerRetryDue = (crate::loop_peers::PeerKey, u64);
-/// Nothing is ever armed in a build without the loop's peers; this exists so
-/// the queue's type names something.
-#[cfg(not(feature = "routing-peer"))]
-type PeerRetryDue = std::convert::Infallible;
 
-/// Decision D5 — the retry timers of the peers the loop holds: each yields its
-/// peer when it fires. Empty in a build without the loop's peers.
-type PeerRetries = FuturesUnordered<Pin<Box<dyn Future<Output = PeerRetryDue>>>>;
+/// Decision D5 — the retry timers of the peers the loop holds: each yields the
+/// step of its peer when it fires. Present in every build, as `select!` takes no
+/// branch attribute, and empty in one without the loop's peers.
+type PeerRetries = FuturesUnordered<Pin<Box<dyn Future<Output = Step>>>>;
 
 /// Await the forwarder's periodic tick, or park forever when no timer is armed
 /// (the forwarder declared no periodic obligation via
@@ -3688,7 +3684,7 @@ impl<'a> FaceLoopIo<'a> {
                     tokio::select! {
                         _ = &mut shutdown => Step::Shutdown,
                         Some(opened) = opening.next() => Step::Opened(Box::new(opened)),
-                        Some(due) = peer_retries.next() => Step::PeerRetry(due),
+                        Some(step) = peer_retries.next() => step,
                         Some(driven) = driving.next() => Step::Driven(driven),
                         Some(driven) = next_spawned(spawned_drives, spawned_faces) => {
                             Step::Driven(driven)
@@ -3755,7 +3751,7 @@ impl<'a> FaceLoopIo<'a> {
                     let clock = self.opener.clock;
                     self.peer_retries.push(Box::pin(async move {
                         clock.sleep(after_ms).await;
-                        due
+                        Step::PeerRetry(due)
                     }));
                 }
                 Effect::Drive(held) => self.drive(*held, hold),
@@ -3925,12 +3921,8 @@ impl<'a> FaceLoop<'a> {
                 self.on_reconcile(_desired_set);
             }
 
-            Step::PeerRetry(_due) => {
-                #[cfg(feature = "routing-peer")]
-                self.on_peer_retry(_due);
-                #[cfg(not(feature = "routing-peer"))]
-                match _due {}
-            }
+            #[cfg(feature = "routing-peer")]
+            Step::PeerRetry(due) => self.on_peer_retry(due),
 
             Step::Intake(intake::IntakeEvent::Handshaken(ended)) => self.on_handshaken(ended),
 

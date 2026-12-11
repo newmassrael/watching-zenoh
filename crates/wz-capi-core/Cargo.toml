@@ -354,6 +354,10 @@ keyexpr-on-links = []
 matching-links = []
 link-set-reads = []
 entity-link-table = []
+# A config's table that gives a node a slot of links by its zid, the pico ABI's
+# `zext_config_set_peer_slots`, which its cooperative engine reads; the model numbers no link, so
+# this feature only carries the capability's name.
+peer-slots = []
 # Where a liveliness token stands with the peers of its links, the pico ABI's
 # `zext_liveliness_token_get_state`. The model keeps the record under `liveliness`
 # (`SharedSession::token_state`), so this feature only carries the capability's name.
@@ -474,11 +478,6 @@ advanced-node-clock = []
 # (`wz-capi-pico/advanced-time-grammar`): a pico session's cache on this engine reads it by its
 # policy, and the reader is the pico ABI's, so the feature only carries the capability's name.
 advanced-time-grammar = []
-# A miss listener undeclared from inside a callback (`wz-capi-pico/advanced-miss-self-retract`): the
-# listener rows are the session core's, whose form the pico ABI's feature chooses
-# (`wz-session-core/ext-listeners-reentrant`), so the feature only carries the capability's name; a
-# session's rows are reentrant only under its policy of that name.
-advanced-miss-self-retract = []
 # A sample's number taken after its time (`wz-capi-pico/advanced-number-after-time`): the pico
 # ABI's door hands the order to the put on either engine, so the feature only carries the
 # capability's name.
@@ -668,12 +667,8 @@ queryable = [
 # `-history` is the widest of the subscriber chain (it implies `-recovery`, which implies
 # `-subscriber`), so it composes the whole plane the C option structs can ask for. Pico-native
 # rather than superset: `Z_FEATURE_ADVANCED_PUBLICATION` / `_SUBSCRIPTION` are 1 in the pinned
-# pico CMake config, and a build that turns them off links neither the ABI nor the plane. The
-# session holds the subscribers' sample-miss listeners in rows of its own (`wz-capi-port`'s
-# `ext-listeners`), a table that grows, as this engine's advanced subscribers are bounded on its
-# heap by nothing but what the program asks for.
+# pico CMake config, and a build that turns them off links neither the ABI nor the plane.
 advanced = [
-    "wz-capi-port/ext-listeners",
     "wz-capi-port/column-sides",
     "timestamping",
     "wz-runtime-tokio/ext-pubsub-advanced-publisher",
@@ -771,6 +766,8 @@ open-declared = []
 # The node at the far end of each message's link, which the cooperative engine of the pico ABI
 # names and the model answers unsupported.
 link-peer = []
+# The id of the REQUEST a query came in, which every query of the pico ABI carries.
+query-request-id = []
 # The key ids every node of a deployment shares (`deploy/wz-config.toml`, off by default: a stock
 # peer cannot read a key named by an id it was never declared). The dictionary and the rule are
 # `wz-session-core`'s; the registry hands each face session the dictionary and the key-wire form

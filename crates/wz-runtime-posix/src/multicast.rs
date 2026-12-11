@@ -3418,13 +3418,13 @@ mod tests {
             let ready = LinkWait::input(half.input_wait().expect("the joined socket's input"));
             write.send_to(to, b"own").expect("sent");
             member.send_to(to, b"member").expect("sent");
-            waits.wait(&[ready], 5_000);
+            waits.wait(&[ready], 5_000_000);
             assert_eq!(
                 half.read_once(),
                 ReadyRead::Nothing,
                 "the group's own datagram, dropped"
             );
-            waits.wait(&[ready], 5_000);
+            waits.wait(&[ready], 5_000_000);
             assert_eq!(
                 half.read_once(),
                 ReadyRead::Kept,
@@ -3439,7 +3439,7 @@ mod tests {
             let mut seen = None;
             assert!(half.receive(&mut |bytes, from| seen = Some((bytes.to_vec(), from))));
             assert_eq!(seen, Some((b"member".to_vec(), member.local())));
-            waits.wait(&[ready], 5_000);
+            waits.wait(&[ready], 5_000_000);
             assert_eq!(
                 half.read_once(),
                 ReadyRead::Kept,
@@ -3487,14 +3487,14 @@ mod tests {
             let waits = crate::net::PosixWaits;
             let ready = LinkWait::input(transport.input_wait().expect("a wait from outside"));
             let started = Instant::now();
-            waits.wait(&[ready], 50);
+            waits.wait(&[ready], 50_000);
             assert!(
                 started.elapsed() >= Duration::from_millis(40),
                 "nothing queued"
             );
             let beside = LinkWait::input(other.input_wait().expect("a wait"));
             let started = Instant::now();
-            waits.wait(&[ready, beside], 50);
+            waits.wait(&[ready, beside], 50_000);
             assert!(
                 started.elapsed() >= Duration::from_millis(40),
                 "nothing queued on either"
@@ -3502,7 +3502,7 @@ mod tests {
 
             peer.send_to(to, b"member").expect("sent");
             let started = Instant::now();
-            waits.wait(&[ready, beside], 5_000);
+            waits.wait(&[ready, beside], 5_000_000);
             assert!(
                 started.elapsed() < Duration::from_secs(2),
                 "a datagram queued"

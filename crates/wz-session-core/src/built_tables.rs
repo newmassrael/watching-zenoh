@@ -9,8 +9,7 @@
 //! A test that reads the growable policy's own behaviour names that policy and is built only
 //! where the build keeps it.
 
-use crate::caps;
-use crate::session_tables::{RowCallbacks, SessionTables, TableRows, PENDING_GET_ROWS};
+use crate::session_tables::{RowCallbacks, SessionTables, TableRows};
 
 /// The policy the build's own tables are of.
 #[cfg(not(all(feature = "alloc", feature = "heap-tables-refused")))]
@@ -21,21 +20,7 @@ pub(crate) type Built = crate::bounded::OnUse;
 
 /// Every table at the build's bound, for a test to lower one of.
 pub(crate) fn rows() -> TableRows {
-    TableRows {
-        keyexprs: caps::MAX_DECLARED_KEYEXPRS,
-        subscribers: caps::MAX_SUBSCRIPTIONS,
-        queryables: caps::MAX_QUERYABLES,
-        history_queryables: caps::MAX_HISTORY_QUERYABLES,
-        tokens: caps::MAX_LOCAL_TOKENS,
-        liveliness_subscribers: caps::MAX_LIVELINESS_SUBSCRIPTIONS,
-        publishers: caps::MAX_PUBLISHERS,
-        queriers: caps::MAX_QUERIERS,
-        matching_listeners: caps::MAX_MATCHING_LISTENERS,
-        key_listeners: caps::MAX_MATCHING_LISTENERS,
-        pending_queries: caps::MAX_PENDING_QUERIES,
-        pending_snapshots: PENDING_GET_ROWS - caps::MAX_PENDING_QUERIES,
-        held_replies: caps::MAX_PENDING_REPLIES,
-    }
+    TableRows::BUILD
 }
 
 /// The keys of tables counted against a budget of the default limits, which the test leaks so

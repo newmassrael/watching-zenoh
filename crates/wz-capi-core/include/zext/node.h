@@ -283,13 +283,25 @@ typedef z_result_t ZEXT_CALL zext_snapshot_source_fn(zext_resource_reading_t *ou
  * every sample of which carries a time, refuses its put and delete until
  * then, and nothing is sent. z_timestamp_new, a program reading the clock, is
  * given its time whatever its standing. Z_OK; Z_EINVAL for another value.
- * Reporting what is already so is not an error. */
+ * Reporting what is already so is not an error.
+ *
+ * zext_clock_get_time reads the time since the Unix epoch, as whole seconds
+ * and the nanoseconds within the second, from the clock z_timestamp_new
+ * reads, with no session: the first registered clock that can say what time
+ * it is, the system clock when none is registered. Z_OK with both written;
+ * ZEXT_ERR_NULL for a NULL secs or nanos; ZEXT_ERR_TIMESTAMP_GENERATION_FAILED
+ * when clocks are registered and none can say, both left as they were (the
+ * system clock does not stand in). No session's last time given and no
+ * stamping policy is applied: two reads may answer the same time. Since
+ * revision @abi-revision(clock-get-time). */
 #if defined(ZEXT_FEATURE_CLOCK_SOURCE) && ZEXT_FEATURE_CLOCK_SOURCE == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_clock_source_register(uint32_t *out_handle, zext_clock_read_fn *read,
                            void *context);
 ZEXT_API z_result_t ZEXT_CALL zext_clock_source_unregister(uint32_t handle);
 ZEXT_API z_result_t ZEXT_CALL zext_clock_report(zext_clock_event_t event);
+ZEXT_API z_result_t ZEXT_CALL zext_clock_get_time(uint64_t *secs,
+                                                  uint32_t *nanos);
 #endif /* ZEXT_FEATURE_CLOCK_SOURCE */
 
 /* ================================================ the event log

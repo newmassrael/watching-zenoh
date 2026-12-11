@@ -515,3 +515,37 @@ profile names it with its size row.
     answers the first failed step's code rather than leaving the entities for a later call.
 - The generated configuration (the Kconfig, the `ZEXT_FEATURE_*` defines) and the ABI baselines are
   written by the integration.
+
+## 11. The id of the request a query came in
+
+**Upstream.** A query arrives in a REQUEST whose id its sender chose for the link it sent it on
+(`commons/zenoh-protocol/src/network/request.rs` @ `pub type RequestId = u32;`); every reply and the
+final go back under that id. Neither zenoh-pico nor zenoh lets a queryable read it: it is the
+library's correlator, held inside the query (zenoh-pico's `_z_query_t`), and a program that logs
+or traces the queries it answers, or that matches them against a capture of the link, has nothing
+to match by.
+
+**The door.**
+
+```c
+z_result_t zext_query_get_request_id(const z_loaned_query_t *query, uint32_t *out);
+```
+
+`Z_OK` with the id of the REQUEST the query came in, as its sender wrote it on the link the query
+came over; `ZEXT_ERR_NOT_FOUND` for a query the session asked of itself, which came in no
+REQUEST, `out` left as it was; `Z_ERR_NULL` for a NULL query or `out`. A query kept past its
+callback (`z_query_clone`, `z_query_take_from_loaned`) keeps it. The id is the sender's, unique
+among the requests that sender has open on that link and no further: two peers, or one peer on two
+links, may send the same id at once, so a program that keys on it keys on the link too
+(`zext_query_get_link_peer`, section 7).
+
+**Engines.** Every query's record already carries the id its replies are answered under
+(`QueryRef::rid`, the marshal's `rid`), on both engines, and a local query is marked
+(`QueryRef::is_local`); the door reads the two. Nothing is added to any object, so the capability,
+`query-request-id`, costs the build only the door. It is off by default, as zenoh-pico has no such
+door.
+
+**Tests.** A query a peer sends reads back the id the peer's REQUEST carried (counted at the peer's
+side of the link); a kept copy reads the same; a query the session asks of itself answers
+`ZEXT_ERR_NOT_FOUND` and leaves `out` as it was; a NULL query and a NULL `out` answer
+`Z_ERR_NULL`.

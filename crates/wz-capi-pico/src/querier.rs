@@ -54,7 +54,6 @@ use crate::abi::{impl_handle_ownership7, z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::ffi::guarded;
 use crate::get::{z_moved_closure_reply_t, GetFacts, GetFrom, GetShape, GetSource, ShapeFacts};
 use crate::get::{z_query_consolidation_t, z_query_target_t};
-use crate::keyexpr::declared_of;
 use crate::matching::{
     declare_on_filter, status_on_filter, z_matching_status_t, z_moved_closure_matching_status_t,
     z_owned_matching_listener_t,
@@ -64,7 +63,7 @@ use crate::option_fields::field_at;
 use crate::reply_keyexpr::z_reply_keyexpr_t;
 use crate::result::{ZResult, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK};
 use crate::session::{z_loaned_session_t, EngineHold};
-use crate::write_filter::{FilterOn, PicoSession, WriteFilter};
+use crate::write_filter::{FilterOn, WriteFilter};
 
 // --- options ---------------------------------------------------------------
 
@@ -466,15 +465,6 @@ unsafe fn declare_querier_into(
     let encoding = unsafe { querier_encoding(options) };
     // No door of a querier states a node.
     let links = stated.links.admitted()?;
-    // SAFETY: the caller's: `zs` and `keyexpr` are null or live loans.
-    let (handle, ke) = unsafe {
-        crate::session::declaration_prologue(zs, keyexpr, crate::session::OnClosed::Declare)
-    }?;
-    // A door that stated no set takes the one its session's config gives the key, if any.
-    #[cfg(feature = "entity-link-table")]
-    let links = handle.ext.entity_links.entity_set(ke, links);
-    let session = PicoSession::of(handle);
-    let engine = session.engine;
     // pico dereferences `options` only when non-null and otherwise takes the
     // defaults, so a null `options` is a valid default querier — which is
     // exactly what `z_get_lat.c` passes.
@@ -487,19 +477,26 @@ unsafe fn declare_querier_into(
     // filter, counting QUERYABLES; a target of `ALL_COMPLETE` counts only the ones declared
     // complete (`vendor/zenoh-pico/src/api/api.c` @
     // `querier->_val._target == Z_QUERY_TARGET_ALL_COMPLETE`).
-    let crate::write_filter::Filtered { filter, loan, .. } = crate::write_filter::declare_filtered(
-        session,
-        FilterPlane::Queryables {
-            complete_required: shape.target == crate::get::Z_QUERY_TARGET_ALL_COMPLETE,
-        },
-        ke,
-        // SAFETY: the caller's: `keyexpr` is a live loan, which the prologue read.
-        unsafe { declared_of(keyexpr) },
-        shape.qos.destination,
-        None,
-        links,
-        None,
-    )?;
+    // SAFETY: the caller's: `zs` and `keyexpr` are null or live loans.
+    let declared = unsafe {
+        crate::write_filter::declare_door_filtered(
+            zs,
+            keyexpr,
+            links,
+            crate::write_filter::FilteredAsk {
+                plane: FilterPlane::Queryables {
+                    complete_required: shape.target == crate::get::Z_QUERY_TARGET_ALL_COMPLETE,
+                },
+                destination: shape.qos.destination,
+                schema: None,
+                node: None,
+            },
+        )
+    }?;
+    let crate::write_filter::Filtered { filter, loan, .. } = declared.filtered;
+    let engine = declared.session.engine;
+    #[cfg(feature = "switch-doors")]
+    let links = declared.links;
     // SAFETY: the caller's: `out` is a writable block that holds a handle (the size and alignment
     // assertion of `QuerierHandle`).
     unsafe {
@@ -948,6 +945,93 @@ mod handle_tests {
         );
         // SAFETY: the block is live.
         assert!(!unsafe { z_internal_querier_check(&owned) }, "a null block");
+        drop(engine);
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// A publisher and a querier on one key each hold a write filter of their own: their ids
+    /// differ, each lends its key from its own filter's row, and each undeclaration retracts its
+    /// own filter and leaves the other standing. Turned red by a declaration body that hands both
+    /// entities one filter, or an undeclaration that leaves its filter's row behind.
+    #[test]
+    fn each_filtered_entity_declares_with_its_own_filter() {
+        use crate::pubsub::{
+            publisher_filter, z_declare_publisher, z_owned_publisher_t, z_publisher_loan,
+            z_publisher_move, z_undeclare_publisher,
+        };
+        use crate::session::z_publisher_keyexpr;
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned_session = unsafe { z_session_loan(&session) };
+        let key = "demo/filtered/both";
+        let caller = z_loaned_keyexpr_t::borrowed(key.as_ptr(), key.len());
+        // SAFETY: zeroed blocks are null entities.
+        let (mut publisher, mut querier): (z_owned_publisher_t, z_owned_querier_t) =
+            unsafe { (core::mem::zeroed(), core::mem::zeroed()) };
+        // SAFETY: every pointer is live; null options are pico's defaults.
+        unsafe {
+            assert_eq!(
+                z_declare_publisher(loaned_session, &mut publisher, &caller, core::ptr::null()),
+                Z_OK
+            );
+            assert_eq!(
+                z_declare_querier(loaned_session, &mut querier, &caller, core::ptr::null_mut()),
+                Z_OK
+            );
+        }
+        // SAFETY: the publisher is live, a loan of its own block.
+        let loaned_publisher = unsafe { z_publisher_loan(&publisher) };
+        let loaned_querier = core::ptr::from_ref(&querier).cast::<z_loaned_querier_t>();
+        // SAFETY: both entities stand until their undeclarations below.
+        let (engine, publisher_filter_id, querier_filter_id) = unsafe {
+            let on_publisher = publisher_filter(loaned_publisher).expect("declared");
+            let on_querier = querier_filter(loaned_querier).expect("declared");
+            (
+                on_querier.engine.clone(),
+                on_publisher.filter.id(),
+                on_querier.filter.id(),
+            )
+        };
+        assert_ne!(publisher_filter_id, querier_filter_id, "a filter each");
+        // SAFETY: as above.
+        unsafe {
+            let (lent_publisher, lent_querier) = (
+                z_publisher_keyexpr(loaned_publisher),
+                z_querier_keyexpr(loaned_querier),
+            );
+            assert_eq!(crate::keyexpr::keyexpr_str(lent_publisher), Some(key));
+            assert_eq!(crate::keyexpr::keyexpr_str(lent_querier), Some(key));
+            assert_ne!(
+                lent_publisher.cast::<u8>(),
+                lent_querier.cast::<u8>(),
+                "each key is lent from its own filter's row"
+            );
+            assert_eq!(
+                z_undeclare_publisher(z_publisher_move(&mut publisher)),
+                Z_OK
+            );
+        }
+        assert!(
+            engine.filter_key_loan(publisher_filter_id).is_none(),
+            "the publisher's filter went with it"
+        );
+        assert!(
+            engine.filter_key_loan(querier_filter_id).is_some(),
+            "the querier's filter stands"
+        );
+        // SAFETY: the querier stands until its undeclaration here.
+        unsafe {
+            assert_eq!(
+                crate::keyexpr::keyexpr_str(z_querier_keyexpr(loaned_querier)),
+                Some(key)
+            );
+            assert_eq!(z_undeclare_querier(z_querier_move(&mut querier)), Z_OK);
+        }
+        assert!(
+            engine.filter_key_loan(querier_filter_id).is_none(),
+            "the querier's filter went with it"
+        );
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };

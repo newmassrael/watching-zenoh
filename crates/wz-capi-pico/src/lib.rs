@@ -635,11 +635,14 @@ mod link_slots;
 // The table of a config that gives an entity declared with no set of links its set.
 #[cfg(feature = "entity-link-table")]
 pub mod link_table;
+// The table of a config that gives a node, by its zid, a slot of links its own.
 #[cfg(feature = "liveliness")]
 pub mod liveliness;
 pub mod locality;
 pub mod matching;
 mod object;
+#[cfg(feature = "peer-slots")]
+pub mod peer_slots;
 // A deployment's message catalog, read from one JSON5 declaration: wz doors (`zext.h`) of the
 // unstable surface, over the reader of `wz-app-frame`.
 #[cfg(feature = "message-catalog")]
@@ -658,6 +661,9 @@ pub mod object_pool;
 // (`zext.h`).
 #[cfg(feature = "link-peer")]
 pub mod link_peer;
+// The id of the REQUEST a query came in: a wz door (`zext.h`).
+#[cfg(all(feature = "query-request-id", feature = "queryable"))]
+pub mod request_id;
 // A session opened with its declarations and closed with them: wz doors (`zext.h`).
 #[cfg(feature = "open-declared")]
 pub mod open_declared;

@@ -101,6 +101,7 @@ default = [
     "interest-future",
     "accept-cookie",
     "policy-selection",
+    "limit-selection",
     "tx-expiry-run",
     "tx-fragment-credit",
     "tx-held-wait",
@@ -138,6 +139,17 @@ log = ["dep:log", "sce-rust-runtime?/log"]
 # dev-dependency.
 policy-selection = []
 
+# `limit-selection`: a stage after the build states the value of a limit (a document, a config
+# door, a program's own snapshot, a test). It widens one build alone: the C library whose engine
+# lends at the open what the limits bound (`limits-lent-at-open`), where without it no session is
+# told a limit but the build's, so each is a constant of the build and no snapshot of them, no
+# table's count and no compare of a config's against a region's is in the image
+# (`limit_binding::limits_unselected`). Every other build keeps the domains it declares. Unified
+# across a graph it never narrows the build of a crate that has a door. On by default; a crate that
+# takes this one without its defaults and has a door names it (`wz-capi-pico`'s `config-limits` and
+# `config-document`), and the tests of the C library's engine name it on a dev-dependency.
+limit-selection = []
+
 # `original-<original>`: the build serves the ABI that stands in for that original, whose crate
 # names it in every build. The generated domain of each policy that original's own build gives
 # another value than its declared default keeps that value beside the build's defaults where the
@@ -162,7 +174,6 @@ carries-local-queryable = []
 carries-advanced-source-retention = []
 carries-advanced-node-clock = []
 carries-advanced-time-grammar = []
-carries-advanced-miss-self-retract = []
 carries-scout-group-socket = []
 carries-scout-rx-verdicts = []
 carries-scout-wildcard-ask = []
@@ -1846,20 +1857,6 @@ transport-compose = [
 # taken by that machine, under the platform's lock (`wz-platform`). The C ABIs and the engine port's
 # supervisor name it; a build without it holds no process-wide state.
 process-runtime = ["dep:wz-platform"]
-
-# The listener rows a session holds for an extension (`ext_listeners`): the advanced subscriber's
-# sample-miss listeners, keyed by their subscriber, which the engine holds and walks without reading
-# the event, each row's callback under the platform's lock (`wz-platform`). An engine whose ABI
-# hosts the advanced plane names it, through the engine port's feature of the same name; a build
-# without it has no table.
-ext-listeners = ["alloc", "dep:wz-platform"]
-# A listener that may retract itself, or be retracted, from inside its own call: the table counts
-# each row's calls and lets a retracted row's callback go with its last call, so a call runs with the
-# table's lock released. wz's own; without it the rows are held as zenoh-pico holds its miss
-# handlers, called with the table's lock held, so a retraction made inside a call of the same table
-# never returns, as zenoh-pico's does not. Only `wz-capi-pico`'s `advanced-miss-self-retract` names
-# it, as the ABI's calls of `retract` are spelled for the build its feature says.
-ext-listeners-reentrant = ["ext-listeners"]
 
 # The set of a program's listeners declared on one entity of a C ABI (`listener_set`): any number
 # of them, each removed by the id it was given and called with the set unlocked, under the

@@ -359,6 +359,47 @@ fn a_blocking_put_that_finds_no_room_is_held_and_leaves_when_there_is_room() {
     assert_eq!(rig.fwd.egress_abandoned(), 0, "and nothing was lost");
 }
 
+/// A Put held at two destinations is held as one counted copy of its bytes that both share, and
+/// the copy is let go of once nothing is held; the next held fan-out has a copy of its own. Turned
+/// red by a copy made per destination, or one kept after every destination drained.
+#[test]
+fn a_fan_out_held_at_two_destinations_shares_one_copy_until_both_drain() {
+    let rig = Rig::new(true);
+    let second = rig.add_destination(FaceId(4), zid(0xCD), true);
+    assert_eq!(
+        rig.fwd.egress_held_copy_keepers(),
+        None,
+        "nothing held, no copy"
+    );
+
+    forward_frame(&rig.fwd, SOURCE, vec![blocking_put(b"shared")]);
+    assert_eq!(rig.fwd.egress_held(), 2, "held at both destinations");
+    assert_eq!(
+        rig.fwd.egress_held_copy_keepers(),
+        Some(3),
+        "the credit and the two held entries keep one copy"
+    );
+
+    rig.link.set_full(false);
+    second.set_full(false);
+    rig.fwd.on_tables().drain_egress();
+    assert_eq!(rig.fwd.egress_held(), 0);
+    assert_eq!(
+        rig.fwd.egress_held_copy_keepers(),
+        None,
+        "let go of once nothing is held"
+    );
+
+    rig.link.set_full(true);
+    second.set_full(true);
+    forward_frame(&rig.fwd, SOURCE, vec![blocking_put(b"again")]);
+    assert_eq!(
+        rig.fwd.egress_held_copy_keepers(),
+        Some(3),
+        "a copy of its own"
+    );
+}
+
 /// The view the capacity report reads says what the router holds, in the units the report names,
 /// and goes on saying it as the router holds and releases: it is a handle on the router's own
 /// counters and not a copy taken when it was made.

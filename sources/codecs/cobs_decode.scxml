@@ -104,7 +104,7 @@
        sce:kind="algorithm" name="cobs_decode"
        version="1.0">
   <sce:signature>
-    <sce:param name="data" type="bytes"/>
+    <sce:param name="data" type="bytes[serial_frame=1516]"/>
     <sce:return type="bytes" returns-max-size="1507" may-fail="true"/>
   </sce:signature>
   <sce:body>
@@ -113,7 +113,7 @@
     <sce:var name="i" type="uint32" init="0"/>
     <sce:var name="prev" type="uint16" init="255"/>
     <sce:var name="done" type="bool" init="false"/>
-    <sce:while cond="(i &lt; n) &amp;&amp; (done === false)">
+    <sce:while cond="(i &lt; n) &amp;&amp; (done === false)" max-iter="1516">
       <sce:var name="code" type="uint16" init="data[i]"/>
       <sce:assign target="i" expr="i + 1"/>
       <sce:if cond="code === 0">
@@ -126,7 +126,7 @@
           <sce:var name="j" type="uint16" init="1"/>
           <!-- Bounded by the input as well as by the group length: pico
                tests `byte < input_end_ptr` before every byte. -->
-          <sce:while cond="(j &lt; code) &amp;&amp; (i &lt; n)">
+          <sce:while cond="(j &lt; code) &amp;&amp; (i &lt; n)" max-iter="254">
             <sce:append target="out" expr="data[i]"/>
             <sce:assign target="i" expr="i + 1"/>
             <sce:assign target="j" expr="j + 1"/>

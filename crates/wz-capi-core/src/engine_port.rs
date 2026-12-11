@@ -666,7 +666,7 @@ impl wz_capi_port::SessionApi for SharedSession {
     #[cfg(feature = "query")]
     fn get(
         &self,
-        ask: wz_capi_port::GetAsk<'_, '_>,
+        ask: wz_capi_port::GetAsk<'_>,
         token: Option<wz_capi_port::cancellation::TokenRef>,
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, Refusal> {
@@ -679,7 +679,7 @@ impl wz_capi_port::SessionApi for SharedSession {
     fn get_through_filter(
         &self,
         filter: FilterId,
-        ask: wz_capi_port::GetAsk<'_, '_>,
+        ask: wz_capi_port::GetAsk<'_>,
         token: Option<wz_capi_port::cancellation::TokenRef>,
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, Refusal> {
@@ -701,7 +701,7 @@ impl wz_capi_port::SessionApi for SharedSession {
         &self,
         keyexpr: &str,
         _wire: &WireKey,
-        opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
+        query: &wz_session_core::query_parts::QueryAsk<'_>,
         value: wz_session_core::extshm::ShmSendHandle,
         token: Option<wz_capi_port::cancellation::TokenRef>,
         callback: wz_capi_port::ReplyCallback,
@@ -718,8 +718,8 @@ impl wz_capi_port::SessionApi for SharedSession {
         // `get`'s is.
         let (own, callback) = crate::fan_undo::owned_get(fan, callback);
         let fan = own.as_deref().or(fan);
-        // Each leg keeps its options past the call: the slots the caller lent are copied.
-        let opts = &opts.to_owned_options();
+        // Each leg keeps the query past the call, as options: the slots the caller lent are copied.
+        let opts = &query.to_owned_options();
         // Each leg holds a count of the get's one callback, as `get`'s does, its fan and its place.
         let callback = Arc::new(crate::pending_gets::PlacedGet {
             callback,
@@ -752,7 +752,7 @@ impl wz_capi_port::SessionApi for SharedSession {
     #[cfg(feature = "liveliness-get")]
     fn get_on_link_set(
         &self,
-        ask: wz_capi_port::GetAsk<'_, '_>,
+        ask: wz_capi_port::GetAsk<'_>,
         links: LinkRestriction,
         token: Option<wz_capi_port::cancellation::TokenRef>,
         callback: wz_capi_port::ReplyCallback,
@@ -909,11 +909,6 @@ impl wz_capi_port::SessionApi for SharedSession {
     #[cfg(feature = "shared-key-ids")]
     fn names_keys_by_link(&self) -> bool {
         SharedSession::names_keys_by_link(self)
-    }
-
-    #[cfg(feature = "advanced")]
-    fn ext_listeners(&self) -> Option<&wz_session_core::ext_listeners::ExtListenerRows> {
-        Some(&self.ext_listeners)
     }
 
     #[cfg(feature = "resource-snapshot")]
@@ -1099,14 +1094,14 @@ impl SharedSession {
     #[cfg(feature = "query")]
     fn get_reaching(
         &self,
-        ask: wz_capi_port::GetAsk<'_, '_>,
+        ask: wz_capi_port::GetAsk<'_>,
         matching: Option<crate::faces::FilterMatch<'_>>,
         token: Option<wz_capi_port::cancellation::TokenRef>,
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, Refusal> {
         let wz_capi_port::GetAsk { keyexpr, wire, of } = ask;
-        let opts = match of {
-            wz_capi_port::GetOf::Query(opts) => opts,
+        let query = match of {
+            wz_capi_port::GetOf::Query(query) => query,
             #[cfg(feature = "liveliness-get")]
             wz_capi_port::GetOf::Tokens { timeout_ms, told } => {
                 return self.liveliness_get_on_port(
@@ -1136,8 +1131,8 @@ impl SharedSession {
         let fan = own.as_deref().or(fan);
         // Counted until it is let go of, so the close joins a call or an end of it on any thread.
         let callback = self.live_gets.counted(callback);
-        // Each leg keeps its options past the call: the slots the caller lent are copied.
-        let opts = &opts.to_owned_options();
+        // Each leg keeps the query past the call, as options: the slots the caller lent are copied.
+        let opts = &query.to_owned_options();
         // The registry's fan: one leg per face (and group), and the local plane where the
         // options admit it, each a query of its own holding a count of the get's one callback,
         // as does this issue until it returns, so the callback goes with the last of them and

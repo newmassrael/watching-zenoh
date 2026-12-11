@@ -255,7 +255,7 @@ mod tests {
             member.send_to(to, b"member").expect("sent");
             let mut seen = None;
             for _ in 0..4 {
-                assert_eq!(waits.wait_ready(&mut [on], 5_000), 1, "a datagram completed");
+                assert_eq!(waits.wait_ready(&mut [on], 5_000_000), 1, "a datagram completed");
                 if half.recv_with(&mut |bytes, from| seen = Some((bytes.to_vec(), from))) {
                     break;
                 }

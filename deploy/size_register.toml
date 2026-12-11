@@ -359,8 +359,8 @@ id = "get-G2"
 title = "settle_leg the one write of a leg's column"
 design = "docs/size/steps/get-one-life.md"
 section = "8"
-status = "branch"
-branch = "sz-get-1210"
+status = "landed"
+commit = "1851639c68"
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
 owner = "sz-get"
@@ -373,8 +373,8 @@ id = "get-G3"
 title = "the one end walk: expiry, hand-out and retirement"
 design = "docs/size/steps/get-one-life.md"
 section = "8"
-status = "branch"
-branch = "sz-get-1210"
+status = "landed"
+commit = "9fec812107"
 families = ["query"]
 cases = ["pico-api-coop-nostd"]
 owner = "sz-get"
@@ -785,11 +785,12 @@ id = "S1-4"
 title = "one bound of the dues: the engine's bounds over the core's due words the core's alone"
 design = "docs/size/steps/s1-link-life-owner.md"
 section = "7"
-status = "not-started"
+status = "branch"
+branch = "sz-dleft-1210"
 families = ["lease"]
 cases = ["*"]
 owner = "sz-dleft-1210"
-estimate = [300, 600]
+estimate = [150, 300]
 
 [[step]]
 id = "S2-0"
@@ -851,10 +852,12 @@ id = "S3-2"
 title = "one keeper of a frame's room per link"
 design = "docs/size/steps/s2-s3-declare-and-put.md"
 section = "4.2"
-status = "not-started"
+status = "branch"
+branch = "sizes-1211"
 families = ["publish-tx", "links"]
 cases = ["*"]
-owner = "size"
+owner = "sizes"
+measured = ["pico-api-coop-nostd=-690", "pico-client-coop-nostd=-505"]
 
 [[step]]
 id = "S3-1a"
@@ -882,110 +885,120 @@ id = "S3-1c"
 title = "the core's entry for a put read the same way"
 design = "docs/size/steps/s3-1-one-put-record.md"
 section = "3"
-status = "not-started"
+status = "branch"
+branch = "sizes-1211"
 families = ["publish-tx", "transport"]
 cases = ["*"]
-owner = "size"
+owner = "sizes"
+measured = ["pico-api-coop-nostd=-842", "pico-client-coop-nostd=-380"]
 after = ["S3-1b"]
 
 [[step]]
 id = "edge-DR1"
 title = "the get family"
 design = "docs/design/edge-parity-2.md"
-section = "5"
-status = "not-started"
+section = "8.9"
+status = "branch"
+branch = "sz-edge-dr1c"
 families = ["doors"]
 cases = ["pico-api-coop-nostd"]
-owner = "edge"
-estimate = [2650, 3000]
+owner = "sz-edge"
+estimate = [600, 1200]
 
 [[step]]
 id = "edge-DR2"
 title = "the reply and the held query"
 design = "docs/design/edge-parity-2.md"
-section = "5"
-status = "not-started"
+section = "8.8"
+status = "branch"
+branch = "sz-edge-land"
 families = ["doors"]
 cases = ["pico-api-coop-nostd"]
-owner = "edge"
-estimate = [3700, 4200]
+owner = "sz-edge"
+estimate = [150, 400]
 
 [[step]]
 id = "edge-DR3"
 title = "the filtered entities"
 design = "docs/design/edge-parity-2.md"
-section = "5"
-status = "not-started"
+section = "8.6"
+status = "branch"
+branch = "sz-edge-land"
 families = ["doors"]
 cases = ["*"]
-owner = "edge"
-estimate = [1050, 1400]
+owner = "sz-edge"
+estimate = [700, 1100]
 
 [[step]]
 id = "edge-DR4"
 title = "the write family"
 design = "docs/design/edge-parity-2.md"
-section = "5"
-status = "not-started"
+section = "8.5"
+status = "branch"
+branch = "sz-edge-land"
 families = ["doors"]
 cases = ["*"]
-owner = "edge"
-estimate = [730, 1020]
+owner = "sz-edge"
+estimate = [300, 500]
 
 [[step]]
 id = "edge-DK1"
 title = "the key expressions"
 design = "docs/design/edge-parity-2.md"
-section = "5"
-status = "not-started"
+section = "8.7"
+status = "withdrawn"
 families = ["doors"]
 cases = ["*"]
-owner = "edge"
-estimate = [1300, 1780]
+owner = "sz-edge"
+estimate = [1300, 1800]
 
 [[step]]
 id = "edge-DS1"
 title = "the kept sample"
 design = "docs/design/edge-parity-2.md"
-section = "5"
-status = "not-started"
+section = "8.4"
+status = "branch"
+branch = "sz-edge-land"
 families = ["doors"]
 cases = ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use"]
-owner = "edge"
-estimate = [700, 840]
+owner = "sz-edge"
+estimate = [400, 700]
 
 [[step]]
 id = "edge-SW1"
 title = "the hello doors as rows"
 design = "docs/design/edge-parity-2.md"
-section = "5"
-status = "not-started"
+section = "8.3"
+status = "branch"
+branch = "sz-edge-land"
 families = ["scouting"]
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
-owner = "edge"
-estimate = [100, 300]
+owner = "sz-edge"
+estimate = [100, 250]
+measured = ["pico-api-coop-nostd=-14"]
 
 [[step]]
 id = "edge-SW2"
 title = "the scout door and the lookup over one delivery"
 design = "docs/design/edge-parity-2.md"
-section = "5"
+section = "8.12"
 status = "not-started"
 families = ["scouting", "interfaces"]
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
-owner = "edge"
-estimate = [2500, 2800]
+owner = "sz-edge"
+estimate = [600, 1200]
+after = ["B1b2"]
 
 [[step]]
 id = "edge-LK1"
 title = "the open from its plan"
 design = "docs/design/edge-parity-2.md"
-section = "5"
+section = "8.13"
 status = "not-started"
 families = ["links", "open-close"]
 cases = ["*"]
-owner = "edge"
-estimate = [1950, 2150]
+owner = "sz-edge"
+estimate = [1200, 2000]
 
 [[step]]
 id = "edge-LK3"
@@ -1014,22 +1027,24 @@ measured = ["pico-client-coop-nostd=+175", "pico-client-coop-nostd-on-use=+178",
 id = "edge-AV2"
 title = "a miss listener a row of the place"
 design = "docs/design/edge-parity-2.md"
-section = "5"
-status = "not-started"
-families = ["advanced"]
+section = "8.10"
+status = "branch"
+branch = "sz-edge-land"
+families = ["advanced", "doors"]
 cases = ["pico-api-coop-nostd"]
-owner = "edge"
+owner = "sz-edge"
 estimate = [1100, 1600]
 
 [[step]]
 id = "edge-AV3"
 title = "one admission over the source row"
 design = "docs/design/edge-parity-2.md"
-section = "5"
-status = "not-started"
-families = ["advanced"]
+section = "8.11"
+status = "branch"
+branch = "sz-edge-land"
+families = ["advanced", "doors"]
 cases = ["pico-api-coop-nostd"]
-owner = "edge"
+owner = "sz-edge"
 estimate = [1280, 1660]
 
 [[step]]
@@ -1137,7 +1152,8 @@ id = "irb-R1"
 title = "one unit for the driver's waits, the one conversion at the call that waits"
 design = "docs/size/readings/inlined-runtime-bytes.md"
 section = "6"
-status = "not-started"
+status = "branch"
+branch = "sz-dleft-1210"
 families = ["tasks", "read-turn", "platform"]
 cases = ["*"]
 owner = "sz-dleft-1210"
@@ -1161,11 +1177,13 @@ id = "D1-left"
 title = "the receive: one reader a session, one dispatch: the steps its design's state still leaves"
 design = "docs/design/receive-one-reader.md"
 section = "8.9"
-status = "not-started"
+status = "branch"
+branch = "sized-d1-1210"
 families = ["read-turn", "inbound", "transport"]
 cases = ["*"]
 owner = "sized-1210"
 estimate = [2300, 6500]
+measured = ["pico-api-coop-nostd=-255", "pico-client-coop-nostd=+0"]
 after = ["S1-4"]
 
 [[step]]
@@ -1207,7 +1225,8 @@ id = "D5-left"
 title = "the open a layout the build writes: the steps its design's state still leaves"
 design = "docs/design/d5-build-time-open.md"
 section = "9"
-status = "not-started"
+status = "branch"
+branch = "sized-d5-1210"
 families = ["open-close", "heap"]
 cases = ["*"]
 owner = "sized-1210"
@@ -1264,8 +1283,8 @@ id = "D7-G3"
 title = "the interest and the response final laid out from their parts"
 design = "docs/design/d7-one-body-helpers.md"
 section = "12.8"
-status = "branch"
-branch = "sz-get-1210"
+status = "landed"
+commit = "19b52e9732"
 families = ["codec"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
 owner = "sz-get"
@@ -1544,12 +1563,26 @@ id = "AX-2a"
 title = "the reader's debts one log, written by one writer"
 design = "docs/size/readings/api-twin-over-peer.md"
 section = "4.2"
-status = "not-started"
+status = "branch"
+branch = "sizeget2-l2"
 families = ["query", "inbound"]
 cases = ["pico-api-coop-nostd"]
-owner = "sz-codec-1210"
+owner = "sizeget2-1210"
 estimate = [3000, 5000]
+measured = ["pico-api-coop-nostd=-1976"]
 after = ["get-G3"]
+
+[[step]]
+id = "group-final-drop"
+title = "a group's Request takes a place for its Final as it enters, or is refused there"
+design = "docs/design/reader-stops-for-room.md"
+section = "A group's read is not stopped"
+status = "withdrawn"
+reason = "it already works this way. A Request of a group that finds no row is refused before any callback, and a group's read never stops for room: a Final past its four places is lost to congestion and counted, as upstream's multicast drops on congestion"
+families = ["query", "multicast"]
+cases = ["pico-api-coop-nostd"]
+owner = "sizeget2-1210"
+after = ["AX-2a"]
 
 [[step]]
 id = "AX-2b"

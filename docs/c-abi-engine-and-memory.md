@@ -418,8 +418,9 @@ A face's snapshot (`FaceSnapshot` in `crates/wz-session-core/src/face.rs`) and e
 (`LinkSnapshot`) hold every text in place, so making one allocates nothing and reaches no growth
 of a collection. Each text is sized by a limit of `deploy/wz-config.toml`, and a value past it is
 refused where it comes in, never cut: a locator a program states past `MAX_LOCATOR_LEN`
-(`Z_EINVAL` at a C door, its text saying to raise `CONFIG_WZ_LIMIT_MAX_LOCATOR_LEN`), a
-certificate's common name past `LINK_COMMON_NAME_BYTES` (the link is refused at its handshake's
+(`Z_EINVAL` at a C door, its text saying to raise `CONFIG_WZ_LIMIT_MAX_LOCATOR_LEN`), a link
+whose driver names an end past it (`LinkEnds::held_whole`: the link is refused before a session
+stands on it), a certificate's common name past `LINK_COMMON_NAME_BYTES` (the link is refused at its handshake's
 end), an open whose `transport/unicast/max_links` is past `MAX_FACE_LINKS` (`Z_EINVAL`).
 
 | part | bytes, as the bounds size it |

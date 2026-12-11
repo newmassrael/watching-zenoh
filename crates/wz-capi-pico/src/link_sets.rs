@@ -1134,7 +1134,7 @@ pub(crate) mod tests {
         /// slot 1 reaches no subscriber of the listener while its put on slot 0 does. The CONTROL
         /// is the put on slot 0, sent after the one on slot 1 on the one link the two share, so
         /// the one on slot 1 would have arrived first. Turned red by a door whose set does not
-        /// reach the engine (`DeclareRequest::links`, `session_write`'s `opts.links`), or by a
+        /// reach the engine (`DeclareRequest::links`, `write_family`'s `opts.links`), or by a
         /// dialled link numbered other than slot 0. A publisher on each slot does the same for every
         /// put of it, turned red by a set its write filter does not keep
         /// (`limit_write_filter_links`) or a put that does not read it (`link_sets::of_put`).

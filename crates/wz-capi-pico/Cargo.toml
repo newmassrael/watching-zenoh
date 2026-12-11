@@ -377,13 +377,10 @@ advanced = [
     # The session's node clock, which the publisher stamps with, lies in the engine's place on
     # the cooperative engine.
     "wz-capi-coop?/node-clock",
-    # The subscribers' miss listeners are rows of the session's extension listener rows, which
-    # the engine's `advanced` holds.
-    "wz-capi-port/ext-listeners",
 ]
 # `clock-source`: the clock a program registers (`zext_clock_source_register`), which
-# `z_timestamp_new` reads in place of the system clock, and the report of its standing
-# (`zext_clock_report`). wz's own door, which zenoh-pico has not, so it is off as the reference
+# `z_timestamp_new` reads in place of the system clock, the report of its standing
+# (`zext_clock_report`) and the time it reads with no session (`zext_clock_get_time`). wz's own door, which zenoh-pico has not, so it is off as the reference
 # build is, and part of the unstable surface as the other `zext_*` doors are: it implies
 # `unstable-api`. The registry and the clock are `wz-node-time`'s.
 clock-source = [
@@ -536,6 +533,11 @@ link-set-reads = ["switch-doors", "wz-capi-coop?/set-reads"]
 # `switch-doors`', which it implies. The table is read by this ABI before a declaration reaches
 # the engine, which carries nothing of its own for it.
 entity-link-table = ["switch-doors"]
+# `peer-slots`: `zext_config_set_peer_slots`, a table of a config that gives a node, by its zid, a
+# slot of its own besides its link's, so a set naming the slot reaches that node alone. wz's own
+# and part of the unstable surface; a set is `switch-doors'`, which it implies, and the
+# cooperative engine names each face by the table as it comes up with its `link-sets`.
+peer-slots = ["switch-doors"]
 # `token-state`: `zext_liveliness_token_get_state`, where a liveliness token stands with the peers of
 # the links it may use. wz's own, which zenoh-pico has not, so off as the reference build is, and
 # part of the unstable surface: it implies `unstable-api` and the liveliness plane. Its answer
@@ -944,8 +946,8 @@ declaration-refusal-excludes = [
 # arena, so the cooperative engine lays out every session's rows from its config at the open
 # (`wz-capi-coop`'s `runtime-plan`) and the library holds no region (`build.rs`,
 # `wz_preset_regions`); without the key no config states one, and every session opens by a
-# region.
-config-limits = ["wz-capi-coop?/runtime-plan"]
+# region, every limit a constant of the build (`wz-session-core/limit-selection`).
+config-limits = ["wz-capi-coop?/runtime-plan", "wz-session-core/limit-selection"]
 # `multicast-locator-keys`: a group endpoint's `#ttl=`, `#bind=` and `#dscp=`, which zenoh-pico's
 # multicast link does not read. Off, each is refused by name when the group's endpoint is read, and
 # a group's sockets keep the host's hop limit and carry no traffic class.
@@ -1006,19 +1008,6 @@ advanced-node-clock = [
 # under its policy of that name, off by default as zenoh-pico's cache.
 advanced-time-grammar = [
     "wz-session-core/carries-advanced-time-grammar",
-]
-# `advanced-miss-self-retract`: a sample-miss listener may be undeclared from inside a callback,
-# its own included, which zenoh-pico's may not: zenoh-pico calls its miss handlers with its
-# subscriber's lock held and its undeclare takes that lock
-# (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
-# `_ze_closure_miss_intmap_remove(&state->_miss_handlers, listener->_id);`). On in a build that names
-# nothing, which has had it with `advanced`, and off in the zenoh-pico preset, whose listener rows
-# are then called with their lock held and count no call (`wz-session-core`'s
-# `ext-listeners-reentrant`). A session's rows are called with their lock released only under its
-# policy of that name, off by default as zenoh-pico's miss handlers.
-advanced-miss-self-retract = [
-    "wz-session-core/ext-listeners-reentrant",
-    "wz-session-core/carries-advanced-miss-self-retract",
 ]
 # `advanced-number-after-time`: an advanced publisher takes a sample's sequence number after its
 # time, so a sample refused its time takes no number and no subscriber reads a miss for it, which
@@ -1178,7 +1167,11 @@ reassembly-router = ["wz-capi-coop?/reassembly-router", "wz-session-core/carries
 # `config-policy`. Its `zext/limits` member states the session's limits, which size its arena, so
 # the cooperative engine lays out every session's rows from its config at the open
 # (`wz-capi-coop`'s `runtime-plan`), as `config-limits` does.
-config-document = ["config-policy", "wz-capi-coop?/runtime-plan"]
+config-document = [
+    "config-policy",
+    "wz-capi-coop?/runtime-plan",
+    "wz-session-core/limit-selection",
+]
 # `config-e2e`: end-to-end protection stated in a config's document (`zext/e2e`): the message catalog
 # of the deployment and the node the program runs as, from which every session the config opens
 # protects what it puts on a protected message the node publishes and judges what it receives on
@@ -1244,6 +1237,10 @@ open-declared = []
 # zenoh-pico's sizes. The cooperative engine names the peer where it reads each record off its face
 # (`wz-capi-coop`'s `link-peer`).
 link-peer = ["wz-capi-coop?/link-peer", "wz-session-core/link-peer"]
+# `query-request-id`: `zext_query_get_request_id`, the id of the REQUEST a query came in, which every
+# query already carries as the id its replies go back under; zenoh-pico lets no program read it, so
+# off by default. It reads what the engine hands a queryable, so it selects nothing of the engine.
+query-request-id = ["unstable-api"]
 # wz's own doors that zenoh-pico has no switch for, each its own feature so a build made as
 # zenoh-pico is links none of them (the release's twin, `configs/profiles/host-peer-admin.conf`): on in a
 # build that names nothing, which has had each in every build, off in the zenoh-pico preset.
@@ -1293,8 +1290,9 @@ scout-storage = []
 # its own feature and off by default (`deploy/wz-config.toml`), so a build that names nothing links
 # none of them (`docs/design/zext-publication-options.md`).
 # `locality-check`: `zext_locality_allows_local` and `zext_locality_allows_remote`, zenoh-pico's two
-# predicates of a locality, which its library keeps to itself. They read no session, so they select
-# no engine.
+# predicates of a locality, which its library keeps to itself, and `zext_locality_is_valid`, which
+# tells the three values zenoh-pico names from any other. They read no session, so they select no
+# engine.
 locality-check = ["unstable-api"]
 # `encoding-parts`: `zext_encoding_get_parts`, an encoding read as its id, its text and its schema
 # where they lie, with no heap. It reads no session, so it selects no engine.
@@ -1434,6 +1432,8 @@ pinning-lock = [
     "os-zephyr",
     "os-host",
     "peer",
+    "peer-slots",
+    "query-request-id",
     "multicast-transport",
     "multicast-declarations",
     "raweth-transport",
@@ -1510,7 +1510,6 @@ pinning-lock = [
     "advanced-source-retention",
     "advanced-node-clock",
     "advanced-time-grammar",
-    "advanced-miss-self-retract",
     "advanced-number-after-time",
     "advanced-periodic-at-declare",
     "scout-group-socket",
@@ -1877,11 +1876,12 @@ features = [
 ]
 
 [dev-dependencies]
-# The tests select every value of a policy, with or without the config doors, which
-# `policy-selection` keeps in its domain for the test build alone. A test lends a reply walked
+# The tests select every value of a policy and of a limit, with or without the config doors, which
+# `policy-selection` and `limit-selection` keep in its domain for the test build alone. A test lends a reply walked
 # (`advanced-cache`), as an advanced publisher's cache of the session answers a get.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [
     "advanced-cache",
+    "limit-selection",
     "policy-selection",
 ] }
 # The `tls/` link on the cooperative engine (`tests/tls_coop_roundtrip.rs`) states its certificate

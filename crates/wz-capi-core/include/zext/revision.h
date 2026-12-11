@@ -19,9 +19,10 @@
 /* The ABI major and the revision of this header, whose meaning
  * zext/version.h states (THE VERSION). */
 #define ZEXT_ABI_MAJOR 1
-#define ZEXT_ABI_REVISION 51
+#define ZEXT_ABI_REVISION 53
 
 /* The retired capability ids, each with the revision that retired it:
+ *   15  advanced-miss-self-retract, revision 52
  *   79  tx-probe, revision 18
  *   83  tx-stream-owed, revision 18 */
 
@@ -41,7 +42,6 @@
 #define ZEXT_CAP_ADVANCED_SOURCE_RETENTION ((zext_capability_t)12)
 #define ZEXT_CAP_ADVANCED_NODE_CLOCK ((zext_capability_t)13)
 #define ZEXT_CAP_ADVANCED_TIME_GRAMMAR ((zext_capability_t)14)
-#define ZEXT_CAP_ADVANCED_MISS_SELF_RETRACT ((zext_capability_t)15)
 #define ZEXT_CAP_SCOUT_GROUP_SOCKET ((zext_capability_t)16)
 #define ZEXT_CAP_SCOUT_RX_VERDICTS ((zext_capability_t)17)
 #define ZEXT_CAP_CLOCK_SOURCE ((zext_capability_t)18)
@@ -151,5 +151,7 @@
 #define ZEXT_CAP_LINK_REPORT ((zext_capability_t)124)
 #define ZEXT_CAP_SCOUT_STORAGE ((zext_capability_t)125)
 #define ZEXT_CAP_LINK_TCP ((zext_capability_t)126)
+#define ZEXT_CAP_PEER_SLOTS ((zext_capability_t)127)
+#define ZEXT_CAP_QUERY_REQUEST_ID ((zext_capability_t)128)
 
 #endif /* INCLUDE_ZEXT_REVISION_H */

@@ -1399,7 +1399,7 @@ impl<T: TransportFaces> TransportState<T> {
         groups.into_iter().any(GroupRecord::unwaited)
     }
 
-    /// What a read waits on for at most `most` milliseconds: the input of every link and port, and
+    /// What a read waits on for at most `most_us` microseconds: the input of every link and port, and
     /// each of `others` after them, the groups' (`Self::group_inputs`), since a wait over several
     /// is made by the first and a link's names a group's socket to the platform beside its own;
     /// `beside` ends it as well. `now_us` reads the session's clock, once, and only for a face with
@@ -1410,12 +1410,12 @@ impl<T: TransportFaces> TransportState<T> {
         room: &mut WaitRoom,
         rows: WaitedFaces<'_, FaceRowsOf<T>, impl RowsLent>,
         others: impl Iterator<Item = LinkWait>,
-        most: u32,
+        most_us: u64,
         now_us: &mut dyn FnMut() -> u64,
         beside: Option<LinkWait>,
     ) -> IdleWait {
         self.links
-            .idle_wait(room, rows, most, now_us, others, beside)
+            .idle_wait(room, rows, most_us, now_us, others, beside)
     }
 
     /// What a read waits on for the input of each of `groups` whose session runs and whose stack

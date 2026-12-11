@@ -253,6 +253,18 @@ each read: every limit of wz is a constant of the build, and the type keeps the 
 encode stays total (ADR 0065). What wz needs it for: an encoding's schema, bounded to 255 by zenoh
 and by nothing by zenoh-pico, each the contract of its preset (section 12).
 
+**SR14 (sent, accepted). A proven read is a call only where the build's optimization makes it one.**
+Amends ADR 0219, whose runtime reads a proven index through `#[inline(never)]` functions. A test
+behind such a call is out of the optimizer's sight, so each read keeps its test and adds a call, at
+every optimization level; the key matcher compares two keys with two such calls a byte
+(`keyexpr_range_equal`). wz asked for the call itself, as the remedy for 56 inlined copies of the
+read that each kept a test (`deploy/inline_copies.json`, its waits): the remedy of the cause is a
+read with no test to copy. Asked: `value_at` and `element_at` as `#[inline]`, and the generated
+loops and guards held to the slice's own length as `usize`, so the compiler proves the read in
+range. SCE takes both, with `PROVEN_READ` judging that no panic and no failure path is reached, in
+the stack after SR11's, beside SR13. Until that pin, the pin that carries SR11 reads keys by calls;
+its size and speed against the pin before it go to SCE with the pin.
+
 ## 7. Tests that keep the wire bytes identical
 
 Every step keeps the bytes; these hold them, and the main session runs them on the step's merge:
