@@ -102,6 +102,15 @@ pub struct KeyNaming<'k> {
 }
 
 impl KeyNaming<'_> {
+    /// On a key the caller declared itself, its retraction naming `retraction`, `None` for none.
+    pub fn given(retraction: Option<RetractionKey>) -> Self {
+        Self {
+            own: OwnKey::Given { retraction },
+            announced: true,
+            gate: None,
+        }
+    }
+
     /// Whether the key step declares the entity's own key: a refusal before the entity's row is
     /// the key's then, and the entity's where the key is the caller's or named already.
     pub fn declares_key(&self) -> bool {
