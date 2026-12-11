@@ -941,6 +941,10 @@
 "wz-capi-coop:engine::direct::parts_size_tests:::65bc6508" = "wz-capi-coop|hook|engine::direct::parts_size_tests::|"
 "wz-capi-coop:engine::direct::parts_size_tests:::65bc6508 app-transport" = ""
 "wz-capi-coop:engine::direct::parts_size_tests:::65bc6508 group" = ""
+
+# A publish addressed to a set of nodes (`publish-targets`): the reach takes the face of each node.
+"wz-capi-coop:engine::filter_scope::nodes_tests:::a443a241" = "wz-capi-coop|hook|engine::filter_scope::nodes_tests::|"
+"wz-capi-coop:engine::filter_scope::nodes_tests:::a443a241 publish-targets" = ""
 "wz-capi-coop:engine::filter_scope::query_tests:::81d94584" = "wz-capi-coop|hook|engine::filter_scope::query_tests::|"
 "wz-capi-coop:engine::filter_scope::query_tests:::81d94584 get-to-peer" = ""
 "wz-capi-coop:engine::filter_scope::query_tests:::81d94584 listen" = ""
@@ -2064,6 +2068,15 @@
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde queryable" = ""
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde shared-key-ids" = ""
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde std" = ""
+
+# A publish addressed to a set of nodes (`publish-targets`): a listener's put to sets of the two
+# clients that dialled it, the session's own subscribers among them.
+"wz-capi-coop:tests::put_targets:::ca9cb1ab" = "wz-capi-coop|hook|tests::put_targets::|"
+"wz-capi-coop:tests::put_targets:::ca9cb1ab listen" = ""
+"wz-capi-coop:tests::put_targets:::ca9cb1ab local-subscriber" = ""
+"wz-capi-coop:tests::put_targets:::ca9cb1ab publish-targets" = ""
+"wz-capi-coop:tests::put_targets:::ca9cb1ab query" = ""
+"wz-capi-coop:tests::put_targets:::ca9cb1ab queryable" = ""
 
 # The answers a link has no room for, in the send-lock form (zenoh-pico's three locks, the
 # multi-threaded library's default), which no other leg builds with `queryable`.
@@ -3922,6 +3935,18 @@
 "wz-capi-pico:process_pool:::a031b592" = "wz-capi-pico|hook|process_pool::|"
 "wz-capi-pico:process_pool:::a031b592 object-pool" = ""
 
+# One write to a set of nodes (`publication-targets`): the set read and admitted, the base of each
+# options struct, and a hub's writes to sets of the nodes that dialled it (`publication::sessions::`).
+"wz-capi-pico:publication:::05441e88" = "wz-capi-pico|hook|publication::|"
+"wz-capi-pico:publication:::05441e88 app-transport" = ""
+"wz-capi-pico:publication:::05441e88 config-drive" = ""
+"wz-capi-pico:publication:::05441e88 config-limits" = ""
+"wz-capi-pico:publication:::05441e88 config-policy" = ""
+"wz-capi-pico:publication:::05441e88 connectivity" = ""
+"wz-capi-pico:publication:::05441e88 publication-targets" = ""
+"wz-capi-pico:publication:::05441e88 session-step" = ""
+"wz-capi-pico:publication:::05441e88 time-base" = ""
+
 # The write doors with every statement beside their options (`publication::`), a retry among
 # them, over a session whose config reads its policy and its limits: the form that sends a
 # retried put to a session whose transport is its group, which no other leg builds.
@@ -3967,6 +3992,11 @@
 "wz-capi-pico:publisher_record:::3d7ebc6a publisher-settings" = ""
 "wz-capi-pico:publisher_settings:::3d7ebc6a" = "wz-capi-pico|hook|publisher_settings::|"
 "wz-capi-pico:publisher_settings:::3d7ebc6a publisher-settings" = ""
+
+# One write to a set of nodes (`publication-targets`): the bit a publisher keeps of its session's
+# policy lies apart from its other settings.
+"wz-capi-pico:pubsub::tests:::15fa7959" = "wz-capi-pico|hook|pubsub::tests::|"
+"wz-capi-pico:pubsub::tests:::15fa7959 publication-targets" = ""
 
 # Two threads asking one sample marshal for a view at once (`pubsub::tests::`), under the model
 # checker's every schedule and its memory-order model (`wz-host-sync`'s `model`).
@@ -5861,6 +5891,10 @@
 "wz-session-core:group_locator:::4bf4d7a9 tx-fragment-credit" = ""
 "wz-session-core:group_locator:::4bf4d7a9 tx-held-wait" = ""
 
+# A publish addressed to a set of nodes (`publish-targets`): the handed table keeps none of it.
+"wz-session-core:handed:::a443a241" = "wz-session-core|hook|handed::|"
+"wz-session-core:handed:::a443a241 publish-targets" = ""
+
 # The lend-only send on the FIXED storage with no accepting role and none of the extensions a
 # handshake action adds (QoS, SHM, auth, multilink, low latency, compression): a build that
 # stages no handshake extension, the session core of the C library's client build. A SEPARATE
@@ -6254,6 +6288,11 @@
 # machine, refused after, and agreed with by an open (`process_limits::snapshot::`).
 "wz-session-core:process_limits::snapshot:::bbbe4bea" = "wz-session-core|hook|process_limits::snapshot::|"
 "wz-session-core:process_limits::snapshot:::bbbe4bea process-runtime" = ""
+
+# A publish addressed to a set of nodes (`publish-targets`): the options carry the set for their
+# call, and no copy kept past it holds one.
+"wz-session-core:publish_options:::a443a241" = "wz-session-core|hook|publish_options::|"
+"wz-session-core:publish_options:::a443a241 publish-targets" = ""
 
 # The in-place receive that delivers only what it can lend (`rx-lent-only`, a selector): a
 # Push or a Response the lent form cannot carry is refused where it lies and counted, which the
