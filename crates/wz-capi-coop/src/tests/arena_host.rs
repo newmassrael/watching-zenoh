@@ -560,6 +560,11 @@ mod resident {
         /// guard against a hang, never a verdict.
         const STALL: Duration = Duration::from_secs(20);
 
+        /// What a fragmented put leaves of the listener's reassembly limit for its message's own
+        /// headers and key: under a limit of 4096 B a put of 4050 B is rejoined and one of 4080 B
+        /// is dropped whole.
+        const HEADER_ROOM: usize = 128;
+
         /// The key the listener's subscriber hears and the peer puts on.
         const KEY: &str = "demo/arena/first-use";
 
@@ -665,19 +670,27 @@ mod resident {
                     &plan,
                     &RECORDING_USE,
                 );
-                // A put past one batch is fragmented; a build whose reassembly holds less drops
-                // it, which is read, not failed.
-                let fragmented = std::vec![0xa5_u8; batch.saturating_mul(2)];
-                let whole = put_until_heard(&peer, &fragmented, &heard, Duration::from_secs(2));
-                print_resident(
-                    &std::format!(
-                        "{name}, a fragmented put of {} B {}",
-                        fragmented.len(),
-                        if whole { "heard" } else { "not heard" }
-                    ),
-                    &plan,
-                    &RECORDING_USE,
-                );
+                // A put past one batch is fragmented, and the listener rejoins a message only up to
+                // its reassembly limit (`PICO_FRAG_MAX_BYTES`, headers included): the put is sized
+                // under it, so a put not heard is a stall and not the limit.
+                let rejoined = limits.pico_frag_max_bytes().most().unwrap_or(usize::MAX);
+                let fragmented = std::vec![0xa5_u8; batch.saturating_mul(2).min(rejoined.saturating_sub(HEADER_ROOM))];
+                if fragmented.len() > batch {
+                    assert!(
+                        put_until_heard(&peer, &fragmented, &heard, STALL),
+                        "STALL: a fragmented put of {} B was not heard",
+                        fragmented.len()
+                    );
+                    print_resident(
+                        &std::format!("{name}, a fragmented put of {} B heard", fragmented.len()),
+                        &plan,
+                        &RECORDING_USE,
+                    );
+                } else {
+                    std::println!(
+                        "{name}: no put past one batch of {batch} B fits the reassembly limit of {rejoined} B"
+                    );
+                }
                 SessionDrive::close(&*peer);
                 SessionDrive::close(&*listener);
             }
