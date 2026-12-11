@@ -2686,24 +2686,30 @@ jobs:
         run: bash scripts/lib/rust-toolchain-pinned.sh
 
       - name: Restore the trace checker's TLC
-        # Keyed by the pins' file, which holds TLC's version and digest: a moved pin restores
-        # nothing and the step below installs it. Class `oracle-binaries`, .github/cache-classes.json.
+        # Keyed by the pins' file and the installer, which say what TLC is built from and how: a
+        # moved pin restores nothing and the step below builds it. Class `oracle-binaries`, .github/cache-classes.json.
         id: tlc-cache
         uses: actions/cache/restore@v4
         with:
           path: ~/.local/tlc
-          key: formal-tlc-${{ hashFiles('scripts/formal-tools.json') }}
+          key: formal-tlc-${{ hashFiles('vendor/sce/sce-build/src/formal/toolchain.json', 'vendor/sce/sce-build/src/formal/install_tool.sh') }}
 
       - name: Give the trace checker TLC
         # scripts/lib/api_trace_check.py's selftest judges the recorded traces of docs/formal/api-trace
         # with TLC and gives no verdict without it, which this lane reads as NOT-MEASURED, a FAIL.
-        # The release scripts/formal-tools.json pins, at the place a build machine's store links it
-        # (`[tools.tlc]` of bx.toml), where formal_tools.py looks. Run on a restore too: a kept jar
-        # is admitted again by the pinned digest, and one the pin does not name is a FAIL; a fetch
-        # is asked again after a passing failure, four asks at most. Java is the runner's:
-        # formal_tools.py takes JAVA_HOME's before the store's runtime.
+        # The TLC SCE's judge pins, built by SCE's installer at the place the judge and a build
+        # machine's store (`[tools.tlc]` of bx.toml) keep it, where formal_tools.py looks. A restored
+        # one is only asked for its version: it answers while its jar is the one its build recorded,
+        # and any other is a FAIL. Java is the runner's: formal_tools.py takes JAVA_HOME's before the
+        # judge's JDK.
         id: tlc-provision
-        run: python3 scripts/lib/formal_tools.py --store tlc
+        run: |
+          place="$(python3 scripts/lib/formal_tools.py --place tlc)"
+          if [[ -e "$place" ]]; then
+            "$place/bin/tla2tools" --version
+          else
+            bash vendor/sce/sce-build/src/formal/install_tool.sh tlc "$place"
+          fi
 
       - name: Save the trace checker's TLC (cache miss only)
         if: always() && github.ref == 'refs/heads/main' && !inputs.sha && steps.tlc-cache.outputs.cache-hit != 'true' && steps.tlc-provision.outcome == 'success'
