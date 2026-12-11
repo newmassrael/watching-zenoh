@@ -144,7 +144,8 @@ pub mod proto_file;
     feature = "e2e-receiver",
     feature = "instance-key",
     feature = "message-catalog",
-    feature = "message-payload"
+    feature = "message-payload",
+    feature = "transfer-endpoint"
 ))]
 #[path = "../../wz-capi-pico/src/refusal_slot.rs"]
 mod refusal_slot;

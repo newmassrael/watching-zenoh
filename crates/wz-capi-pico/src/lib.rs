@@ -739,7 +739,8 @@ mod refusal;
             feature = "e2e-receiver",
             feature = "instance-key",
             feature = "message-catalog",
-            feature = "message-payload"
+            feature = "message-payload",
+            feature = "transfer-endpoint"
         )
     )
 ))]
