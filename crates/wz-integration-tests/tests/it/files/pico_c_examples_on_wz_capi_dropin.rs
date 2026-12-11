@@ -2663,6 +2663,15 @@ fn hello_line_for_port(printed: &str, port: u16) -> Option<&str> {
     hello_lines_for_port(printed, port).next()
 }
 
+/// The distinct such lines, for the callers that compare what two scouts were told. A router
+/// answers each ask that reaches it, one per multicast interface, and its Hello names the locators
+/// that interface's scouter can reach: on `lo` the loopback one too, elsewhere only the others.
+/// The order the answers arrive in is the network's, not the scout's, so the first line alone
+/// would compare arrival order.
+fn distinct_hello_lines_for_port(printed: &str, port: u16) -> BTreeSet<&str> {
+    hello_lines_for_port(printed, port).collect()
+}
+
 /// Every such line, for the callers that assert HOW MANY there are.
 ///
 /// R2230 (open-debt item 579) — extracted because the predicate had been written
@@ -2913,15 +2922,17 @@ fn pico_zscout_source_on_wz_capi_matches_the_real_pico_against_a_zenohd() {
     });
 
     assert_eq!(
-        wz_line, oracle_line,
-        "upstream z_scout.c printed a DIFFERENT line on wz than on the real \
-         zenoh-pico for the same zenohd. The zid rendering (byte order), the \
-         whatami map index, or the locator projection disagrees.\n\
+        distinct_hello_lines_for_port(&wz_printed, port),
+        distinct_hello_lines_for_port(&oracle_printed, port),
+        "upstream z_scout.c printed DIFFERENT lines on wz than on the real \
+         zenoh-pico for the same zenohd (first lines: wz {wz_line:?}, oracle \
+         {oracle_line:?}). The zid rendering (byte order), the whatami map index, \
+         or the locator projection disagrees.\n\
          --- z_scout.c on wz stdout ---\n{wz_printed}\n\
          --- oracle stdout ---\n{oracle_printed}"
     );
     // Not implied by the line comparison: a wz that re-reported the peer every
-    // cycle would still match on the first line while flooding the callback.
+    // cycle would still match on the set of lines while flooding the callback.
     //
     // R2753 — this compares against THE ORACLE'S OWN COUNT rather than a literal,
     // and the literal it replaces was not wrong when it was written. The doc above
@@ -3078,9 +3089,11 @@ fn pico_zscout_source_on_wz_capi_reports_every_zenohd_on_the_group() {
             )
         });
         assert_eq!(
-            wz_line, oracle_line,
-            "upstream z_scout.c printed a DIFFERENT line on wz than on the real \
-             zenoh-pico for the zenohd on port {port}.\n\
+            distinct_hello_lines_for_port(&wz_printed, port),
+            distinct_hello_lines_for_port(&oracle_printed, port),
+            "upstream z_scout.c printed DIFFERENT lines on wz than on the real \
+             zenoh-pico for the zenohd on port {port} (first lines: wz {wz_line:?}, \
+             oracle {oracle_line:?}).\n\
              --- z_scout.c on wz stdout ---\n{wz_printed}\n\
              --- oracle stdout ---\n{oracle_printed}"
         );
