@@ -873,6 +873,47 @@ owner = "sz-dleft-1210"
 estimate = [150, 300]
 
 [[step]]
+id = "S1R-1"
+title = "one value for a face's link: the dial, the made link, the placed link"
+design = "docs/size/steps/s1-link-life-owner.md"
+section = "8.4"
+status = "branch"
+branch = "s1life-1212"
+families = ["peers"]
+cases = ["*"]
+owner = "s1life-1212"
+estimate = [150, 400]
+deletes = ["DialRow", "DialPlace", "face_and_row", "face_and_row_mut", "relink", "face_dial", "end_dialing", "end_in", "let_go_in", "let_go_opened"]
+
+[[step]]
+id = "S1R-2"
+title = "one reader and one dialler of a face's link, the supervisor's"
+design = "docs/size/steps/s1-link-life-owner.md"
+section = "8.4"
+status = "branch"
+branch = "s1life-1212"
+families = ["peers", "read-turn"]
+cases = ["*"]
+owner = "s1life-1212"
+estimate = [100, 300]
+after = ["S1R-1"]
+deletes = ["next_input", "take_dial_answer", "departure_of", "DirectFace::read_node", "dial_endpoint", "read_dial_node", "face_step", "FaceStep"]
+
+[[step]]
+id = "S1R-3"
+title = "one trait between the life and its I/O"
+design = "docs/size/steps/s1-link-life-owner.md"
+section = "8.4"
+status = "branch"
+branch = "s1life-1212"
+families = ["read-turn"]
+cases = ["*"]
+owner = "s1life-1212"
+estimate = [50, 250]
+after = ["S1R-2"]
+deletes = ["LinkIo", "StateLook", "link_life::look"]
+
+[[step]]
 id = "S2-0"
 title = "the told bits and write_owed for the send lock's build"
 design = "docs/size/steps/s2-s3-declare-and-put.md"
