@@ -209,6 +209,21 @@ fn string_array_lines(
     ))
 }
 
+/// `wz_config.BX_PLATFORM`: the platform of bx.toml this tree's runs are (bx RFC 0002, section 7).
+pub const BX_PLATFORM: &str = "linux";
+
+/// `wz_config.bx_tools`: the tool tables of a read bx.toml, the Linux platform's in the form of
+/// platform tables, the top level's in the shorthand, which is that one platform.
+pub fn bx_tools(doc: &J) -> Option<&J> {
+    if doc.get("platform").is_some() {
+        doc.get("platform")
+            .and_then(|p| p.get(BX_PLATFORM))
+            .and_then(|p| p.get("tools"))
+    } else {
+        doc.get("tools")
+    }
+}
+
 /// `wz_config.read_decl_toml`: the shapes it reads, refused by line number otherwise.
 pub fn read_decl_toml(text: &str) -> Result<J, String> {
     static RES: OnceLock<[Re; 6]> = OnceLock::new();
@@ -993,6 +1008,23 @@ mod tests {
             "the line after the array is read"
         );
         assert!(read_decl_toml("p = [\"x\" \"y\"]\n").is_err());
+        let tabled = read_decl_toml(
+            "[platform.linux]\nos = \"linux\"\n[platform.linux.tools.a]\nn = 1\n[platform.windows.tools.b]\nn = 2\n",
+        )
+        .unwrap();
+        assert_eq!(
+            bx_tools(&tabled)
+                .and_then(|t| t.get("a"))
+                .and_then(|a| a.get("n")),
+            Some(&J::Int(1)),
+            "the form of platform tables holds its tools in the Linux platform's table"
+        );
+        assert!(bx_tools(&tabled).and_then(|t| t.get("b")).is_none());
+        assert_eq!(
+            bx_tools(&doc),
+            doc.get("tools"),
+            "the shorthand holds them at its top level"
+        );
         assert!(read_decl_toml("p = [\n\"x\",\n").is_err());
         assert!(read_decl_toml("p = [\n\"x\"\n] y\n").is_err());
         assert!(read_decl_toml("p = 'it''s'\n").is_err());

@@ -7629,17 +7629,36 @@ class PresetError(ValueError):
     """A preset that cannot be resolved as written: refused, never resolved in part (C9)."""
 
 
-def tool_entry(text: str, name: str) -> dict | None:
-    """The `[tools.<name>]` table of bx.toml's text, read with `read_decl_toml`, or None when the
-    file declares no such tool. Only the table's own lines are read: the rest of the file has
-    shapes this reader refuses, and no other table bears on the tool."""
+#: The platform of bx.toml this tree's runs are (bx RFC 0002, section 7): every lane is a Linux run.
+BX_PLATFORM = "linux"
+
+
+def bx_tools(doc: dict) -> dict:
+    """The tool tables of a read bx.toml, by name: the Linux platform's (`[platform.linux.tools.<name>]`) in the
+    form of platform tables, the top level's (`[tools.<name>]`) in the shorthand, which is that one platform."""
+    if "platform" in doc:
+        return ((doc.get("platform") or {}).get(BX_PLATFORM) or {}).get("tools") or {}
+    return doc.get("tools") or {}
+
+
+def tool_table_text(text: str, name: str) -> str | None:
+    """The lines of bx.toml's text that are the tool `name`'s table, its header to the next one (`bx_tools`'s
+    place in either form), or None when the file declares no such tool."""
     lines = text.splitlines()
-    header = f"[tools.{name}]"
-    if header not in lines:
-        return None
-    start = lines.index(header)
-    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("[")), len(lines))
-    return read_decl_toml("\n".join(lines[start:end]))["tools"][name]
+    for header in (f"[platform.{BX_PLATFORM}.tools.{name}]", f"[tools.{name}]"):
+        if header in lines:
+            start = lines.index(header)
+            end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("[")), len(lines))
+            return "\n".join(lines[start:end])
+    return None
+
+
+def tool_entry(text: str, name: str) -> dict | None:
+    """The tool `name`'s table of bx.toml's text (`tool_table_text`), read with `read_decl_toml`, or None when
+    the file declares no such tool. Only the table's own lines are read: the rest of the file has shapes this
+    reader refuses, and no other table bears on the tool."""
+    table = tool_table_text(text, name)
+    return None if table is None else bx_tools(read_decl_toml(table))[name]
 
 
 def tool_prefix(entry: dict, read: Callable[[str], str]) -> pathlib.Path:
@@ -12636,6 +12655,15 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
     expect("a tool's table is read alone, past shapes the reader refuses elsewhere in the file",
            entry is not None and entry["needed_by"] == ["a.py"] and "path" not in entry)
     expect("a tool the file does not declare is none", tool_entry(fleet, "cmake") is None)
+    tabled = ("[platform.linux]\nos = \"linux\"\n" + fleet.replace("[tools.", "[platform.linux.tools.")
+              + "[platform.windows.tools.kconfiglib]\nneeded_by = [\"w.py\"]\n")
+    expect("a tool of the form of platform tables is the Linux platform's, read as the shorthand's",
+           tool_entry(tabled, "kconfiglib") == entry and tool_entry(tabled, "cmake") is None
+           and bx_tools(read_decl_toml(tool_table_text(tabled, "zig") or "")) == {"zig": {"path": "z"}})
+    expect("the tool tables of a read bx.toml are the shorthand's top level or the Linux platform's",
+           bx_tools({"tools": {"a": {}}}) == {"a": {}}
+           and bx_tools({"platform": {"linux": {"tools": {"b": {}}}, "windows": {"tools": {"c": {}}}}}) == {"b": {}}
+           and bx_tools({"platform": {"windows": {}}}) == {})
     pins = {"req.txt": "# a comment first\nkconfiglib==14.1.0 \\\n"}
     expect("the place is the prefix link at the version the version file pins",
            tool_prefix(entry, pins.__getitem__)
@@ -12681,7 +12709,7 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                read_decl_toml(literal) == stdlib_toml.loads(literal))
         expect("bx.toml's kconfiglib table reads the same as tomllib reads it",
                tool_entry(BX_TOML.read_text(encoding="utf-8"), KCONFIG_TOOL)
-               == stdlib_toml.loads(BX_TOML.read_text(encoding="utf-8"))["tools"][KCONFIG_TOOL])
+               == bx_tools(stdlib_toml.loads(BX_TOML.read_text(encoding="utf-8")))[KCONFIG_TOOL])
     expect("two interpreters agreeing give no difference",
            configuration_diff({"A": "y", "B": "3"}, {"A": "y", "B": "3"}) == [])
     expect("a value the two interpreters give differently is a difference",

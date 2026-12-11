@@ -44,12 +44,14 @@ builds it moves and the cells it is read on.
                                                "interval": [<low>, <high>] | null,
                                                "boots": {"tokio": <n>, "coop": <n>} | null,
                                                "run": "<the run both were read in>" | null,
-                                               "loses": {"why": ..., "paid_by": "<step>"},
+                                               "loses": {"why": ..., "paid_by": "<debt>"},
                                                "unread": {"why": ...}}}}}}
 
 `loses` is optional: the mark of a cell the cooperative engine is known not to win, before or
-after it is read, with why and the step that pays it off (decision 5: the router's swap waits
-for T8's thread-per-core router if a cell is not won). It is printed with the swap's state, so
+after it is read, with why and the debt it is filed under: an open debt of the store's inventory,
+which `scripts/lib/perf_landings.py --check` holds every measured cell not won to name (a step of
+the note, as T8's thread-per-core router for the router's swap under decision 5, is how a debt is
+paid, not who owns it). It is printed with the swap's state, so
 such a cell is on the table and not only in a reading. It excuses nothing: a build on the
 cooperative engine with a marked cell not won fails as with any cell not won, and a mark on a
 cell the reading wins is stale and fails.
@@ -366,7 +368,7 @@ def judge(table: dict, cases: Mapping[str, Build], packages: set[str],
 
 
 def marks_by_payer(marked: Mapping[str, Mapping]) -> list[tuple[tuple[str, str], list[str]]]:
-    """The marked cells of a swap grouped by the step that pays them off and why, in name order."""
+    """The marked cells of a swap grouped by the debt they are filed under and why, in name order."""
     groups: dict[tuple[str, str], list[str]] = {}
     for cell in sorted(marked):
         groups.setdefault((marked[cell]["paid_by"], marked[cell]["why"]), []).append(cell)

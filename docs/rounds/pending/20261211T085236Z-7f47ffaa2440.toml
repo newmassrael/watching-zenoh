@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Every measured figure sits on a board with its goal and an owner on record; main is read after each landing, by board.
+'''
+changes = '''
+- feat(perf): Read main's performance after each landing, by board.
+- feat(perf): Read the MCU, AP and engine swap boards after landings.
+- build(bx): Send every measurement to a measurement machine alone.
+- build(bx): Write bx.toml as platform tables, the same declaration.
+- feat(perf): Read pico-linux as a landing beside main before it.
+- feat(perf): Put every measured figure on a board with its goal.
+- feat(perf): Hold every row short of a WIN to an owner on record.
+- fix(perf): Hold the shared wz probe builds in the matrix selftest.
+'''
+verification = '''
+- perf_matrix --selftest passes (the worker ran perf_landings and engine_swap_perf_gate selftests and checks).
+'''
+carry = '''
+- None.
+'''

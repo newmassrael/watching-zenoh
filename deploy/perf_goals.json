@@ -1,0 +1,170 @@
+{
+  "about": "Each figure a measurement read, on the board that reads it (scripts/lib/perf_landings.py, BOARDS), with its baseline (wz's figure and the reference's of the same run, where and when it was read), its target (`at_most`, of the board's figure: a count for a count, the cost ratio wz over the reference for a ratio) and, while the baseline falls short of the target, the owner: the id of the recorded item that pays the gap, an open debt of the store's inventory or a step of deploy/size_register.toml. docs/pico-perf-matrix.md section 7.",
+  "schema": "wz-perf-goals/1",
+  "goals": [
+    {
+      "board": "pico-ir",
+      "row": "declare-pub/op/net",
+      "unit": "Ir",
+      "baseline": {
+        "wz": 14723,
+        "reference": 11275,
+        "commit": "85952c2aef",
+        "host": "pc5",
+        "date": "2026-12-11",
+        "run": "opcount"
+      },
+      "target": {
+        "at_most": 11275
+      },
+      "owner": "S2-4"
+    },
+    {
+      "board": "pico-ir",
+      "row": "declare-qbl/op/net",
+      "unit": "Ir",
+      "baseline": {
+        "wz": 19723,
+        "reference": 13850,
+        "commit": "85952c2aef",
+        "host": "pc5",
+        "date": "2026-12-11",
+        "run": "opcount"
+      },
+      "target": {
+        "at_most": 13850
+      },
+      "owner": "S2-4"
+    },
+    {
+      "board": "pico-ir",
+      "row": "declare-sub/op/net",
+      "unit": "Ir",
+      "baseline": {
+        "wz": 19421,
+        "reference": 14261,
+        "commit": "85952c2aef",
+        "host": "pc5",
+        "date": "2026-12-11",
+        "run": "opcount"
+      },
+      "target": {
+        "at_most": 14261
+      },
+      "owner": "S2-4"
+    },
+    {
+      "board": "pico-ir",
+      "row": "put/op",
+      "unit": "Ir",
+      "baseline": {
+        "wz": 2507,
+        "reference": 2378,
+        "commit": "1c2d4f22c4",
+        "date": "2026-12-11",
+        "run": "opprofile"
+      },
+      "target": {
+        "at_most": 2378
+      },
+      "owner": "S3-1c"
+    },
+    {
+      "board": "pico-ir",
+      "row": "put/op/net",
+      "unit": "Ir",
+      "baseline": {
+        "wz": 2852,
+        "reference": 2375,
+        "commit": "85952c2aef",
+        "host": "pc5",
+        "date": "2026-12-11",
+        "run": "opcount"
+      },
+      "target": {
+        "at_most": 2375
+      },
+      "owner": "S3-1c"
+    },
+    {
+      "board": "rust-stock",
+      "row": "lat_us_p50",
+      "unit": "us",
+      "baseline": {
+        "wz": 23830,
+        "reference": 1713,
+        "host": "pc5",
+        "date": "2026-12-11",
+        "run": "fan-in 3 publishers x 4000000 B at 20 Hz, pairs PP,WW"
+      },
+      "target": {
+        "at_most": 1
+      },
+      "owner": "debt-ap-large-sample-latency-behind-upstream"
+    },
+    {
+      "board": "rust-stock",
+      "row": "lat_us_p99",
+      "unit": "us",
+      "baseline": {
+        "wz": 36230,
+        "reference": 2654,
+        "host": "pc5",
+        "date": "2026-12-11",
+        "run": "fan-in 3 publishers x 4000000 B at 20 Hz, pairs PP,WW"
+      },
+      "target": {
+        "at_most": 1
+      },
+      "owner": "debt-ap-large-sample-latency-behind-upstream"
+    },
+    {
+      "board": "rust-stock",
+      "row": "put_us_p99",
+      "unit": "us",
+      "baseline": {
+        "wz": 12160,
+        "reference": 2430,
+        "host": "pc5",
+        "date": "2026-12-11",
+        "run": "fan-in 3 publishers x 4000000 B at 20 Hz, pairs PP,WW"
+      },
+      "target": {
+        "at_most": 1
+      },
+      "owner": "debt-ap-large-sample-latency-behind-upstream"
+    },
+    {
+      "board": "rust-stock",
+      "row": "rss_kib_pub_max",
+      "unit": "KiB",
+      "baseline": {
+        "wz": 31630,
+        "reference": 14530,
+        "host": "pc5",
+        "date": "2026-12-11",
+        "run": "fan-in 3 publishers x 4000000 B at 20 Hz, pairs PP,WW"
+      },
+      "target": {
+        "at_most": 1
+      },
+      "owner": "debt-ap-large-sample-latency-behind-upstream"
+    },
+    {
+      "board": "rust-stock",
+      "row": "rss_kib_sub",
+      "unit": "KiB",
+      "baseline": {
+        "wz": 69320,
+        "reference": 33250,
+        "host": "pc5",
+        "date": "2026-12-11",
+        "run": "fan-in 3 publishers x 4000000 B at 20 Hz, pairs PP,WW"
+      },
+      "target": {
+        "at_most": 1
+      },
+      "owner": "debt-ap-large-sample-latency-behind-upstream"
+    }
+  ]
+}

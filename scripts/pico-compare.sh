@@ -115,6 +115,24 @@
 #                                             wz-capi-pico is built in the form the release ships, without
 #                                             `std` unless PICO_CMP_STDLIB=std names the other, as the size
 #                                             gate builds that form (perf_matrix.py wz-arm)
+#   scripts/pico-compare.sh perf-arms SRC DIR
+#                                             perf's arms P, W, Wapp and Wudp of the commit whose tree is at SRC,
+#                                             built into DIR (reference.json, lib-*, include-*, bin/) by that tree's
+#                                             own perf_matrix.py in a copy of it, on this tree's engine and standard
+#                                             library, their probes this tree's perf_probe.c: made once outside the
+#                                             machine that measures them (bx.toml [actions.perf-head-arms])
+#   scripts/pico-compare.sh perf-base-arms SRC DIR
+#                                             the same build of the commit before, its arm W's three builds named B,
+#                                             Bapp and Budp, and DIR/base.json, its reference.json with the commit
+#                                             (bx.toml [actions.perf-base-arms])
+#   scripts/pico-compare.sh perf-pair BASE HEAD [reps] [sizes]
+#                                             the matrix over the arms perf-arms left in HEAD and arm B
+#                                             perf-base-arms left in BASE, in one run on one machine, each
+#                                             repetition starting one arm later (perf_matrix.py run --base-record),
+#                                             then the gate, which reports W over B: what the change from the commit
+#                                             before costs, read in one admission of the measuring machine
+#                                             (bx.toml [checks.perf-pair]). Left under target/pico-compare/
+#                                             perf-pair-runs/host-<time>/ and last/perf-pair/<host>/
 #   scripts/pico-compare.sh run-text
 #                                             the list of the code a run of the perf matrix executes, by which the
 #                                             library without `std` lays that code out ahead of the rest of its
@@ -228,7 +246,7 @@ case "${1:-}" in
         pub_cpus="$client_cpus"
         sub_cpus="$server_cpus"
         ;;
-    parity | perf | run-text)
+    parity | perf | perf-pair | run-text)
         pin_sides client PICO_CMP_CLIENT_CPUS server PICO_CMP_SERVER_CPUS
         ;;
 esac
@@ -3283,14 +3301,25 @@ perf_matrix_wz_arm() {
         || perf_fail "arm $arm was not built (perf_matrix.py wz-arm said why above)"
 }
 
-# perf_probe_build <dir> <arm> <library name> [compiler words...]
+# perf_probe_build <dir> <arm> <library name> [compiler words...]: the probe against arm <arm>, which finds its library
+# beside itself (`$ORIGIN/../lib-<arm>`), so a build made in one place runs where bx lays it (a product, bx RFC 0105).
 perf_probe_build() {
     local dir="$1" arm="$2" name="$3"
     shift 3
     cc -std=gnu11 -O2 "$root/scripts/host-bench/perf_probe.c" -DZENOH_LINUX -I"$dir/include-$arm" "$@" \
-        -o "$dir/bin/perf_probe_$arm" -L"$dir/lib-$arm" "-l$name" "-Wl,-rpath,$dir/lib-$arm" -lpthread \
+        -o "$dir/bin/perf_probe_$arm" -L"$dir/lib-$arm" "-l$name" "-Wl,-rpath,\$ORIGIN/../lib-$arm" -lpthread \
         2>"$dir/build-probe-$arm.log" \
         || perf_fail "perf_probe against arm $arm did not build (see $dir/build-probe-$arm.log)"
+}
+
+# perf_wz_probes <dir> <arm> <include>: the probes of a wz arm's three builds (<arm>, <arm>app over the program
+# transport, <arm>udp), each built against wz (-DPERF_WZ_ARM) with the zext headers at <include>, those of the tree
+# the arm was built from. perf_matrix.py's selftest holds every call and this body to that.
+perf_wz_probes() {
+    local dir="$1" as="$2" include="$3"
+    perf_probe_build "$dir" "$as" wz_capi_pico -DPERF_WZ_ARM -I"$include"
+    perf_probe_build "$dir" "${as}app" wz_capi_pico -DPERF_WZ_ARM -DPERF_PROGRAM_TRANSPORT -I"$include"
+    perf_probe_build "$dir" "${as}udp" wz_capi_pico -DPERF_WZ_ARM -I"$include"
 }
 
 # perf_build <dir>: the arms of the perf matrix built into <dir> (reference.json, lib-<arm>, include-<arm>, bin/),
@@ -3313,10 +3342,7 @@ perf_build() {
         perf_matrix_wz_arm "$dir" Wapp app-transport
         perf_matrix_wz_arm "$dir" Wudp udp-listen
         perf_probe_build "$dir" P zenohpico
-        perf_probe_build "$dir" W wz_capi_pico -DPERF_WZ_ARM -I"$root/crates/wz-capi-core/include"
-        perf_probe_build "$dir" Wapp wz_capi_pico -DPERF_WZ_ARM -DPERF_PROGRAM_TRANSPORT \
-            -I"$root/crates/wz-capi-core/include"
-        perf_probe_build "$dir" Wudp wz_capi_pico -DPERF_WZ_ARM -I"$root/crates/wz-capi-core/include"
+        perf_wz_probes "$dir" W "$root/crates/wz-capi-core/include"
         perf_external_arm "$dir"
         stamp_tree "$dir/tree-digest"
     else
@@ -3325,6 +3351,105 @@ perf_build() {
         stamped_stdlib "$(recorded_stdlib "$dir/reference.json")"
     fi
     echo "pico-compare: arm W on the $(recorded_engine "$dir/reference.json") engine, $(recorded_stdlib "$dir/reference.json")"
+}
+
+# perf_src_arms <src> <dir> <W|B>: the arms of the commit whose tree is at <src>, built into <dir> as perf builds them.
+# <src> is read only (bx lays a source so), so the build runs in a copy of it, by that tree's own perf_matrix.py
+# (reference, wz-arm) on this tree's engine and standard library (perf_matrix.py base_refusal holds arm B to them).
+# The probes are this tree's perf_probe.c against each arm's headers, so in a pair the library alone differs. As W
+# (bx.toml [actions.perf-head-arms]): arms P, W, Wapp and Wudp, and reference.json. As B ([actions.perf-base-arms]):
+# arm W's three builds named B, Bapp and Budp, and base.json, the reference.json of that build with its commit
+# ($BX_SOURCE_BASE_COMMIT, else the tree's HEAD).
+perf_src_arms() {
+    local src="${1:-}" as="${3:-}" dir work stage commit pair from to features
+    [ -d "$src/crates" ] && [ -f "$src/scripts/host-bench/perf_matrix.py" ] \
+        || perf_fail "perf-arms: $src holds no tree of this repository"
+    case "$as" in
+        W) commit="${BX_SOURCE_HEAD_COMMIT:-}" ;;
+        B) commit="${BX_SOURCE_BASE_COMMIT:-}" ;;
+        *) perf_fail "perf-arms: build the arms as W or B, not '$as'" ;;
+    esac
+    [ -n "${2:-}" ] || perf_fail "perf-arms names no directory"
+    mkdir -p "$2" || perf_fail "$2 cannot be made"
+    dir="$(cd "$2" && pwd)"
+    src="$(cd "$src" && pwd)"
+    commit="${commit:-$(git -C "$src" rev-parse HEAD 2>/dev/null)}"
+    [ -n "$commit" ] || perf_fail "perf-arms: the commit of $src is not known (BX_SOURCE_<NAME>_COMMIT, or its HEAD)"
+    bench_lock -x
+    rm -rf "${dir:?}"/*
+    mkdir -p "$dir/bin"
+    bash scripts/provision-kconfiglib.sh >"$dir/build-kconfiglib.log" 2>&1 \
+        || perf_fail "kconfiglib did not install (see $dir/build-kconfiglib.log)"
+    resolve_wz_engine
+    resolve_wz_stdlib
+    work="$(mktemp -d "${TMPDIR:-/tmp}/perf-arms.XXXXXX")" || perf_fail "no directory for the copy of $src"
+    stage="$work/arms"
+    mkdir -p "$work/tree" && cp -R "$src/." "$work/tree/" 2>"$dir/copy.log" \
+        || perf_fail "the tree at $src did not copy (see $dir/copy.log)"
+    chmod -R u+w "$work/tree" || perf_fail "the copy of $src cannot be written"
+    (cd "$work/tree" && python3 -I scripts/host-bench/perf_matrix.py reference --out "$stage" --engine "$wz_engine" \
+        --stdlib "$wz_stdlib") >"$dir/build-reference.log" 2>&1 \
+        || perf_fail "the reference of $commit did not build (see $dir/build-reference.log)"
+    for pair in "W:${as}" "Wapp:${as}app" "Wudp:${as}udp"; do
+        from="${pair%%:*}"
+        to="${pair##*:}"
+        case "$from" in
+            Wapp) features=app-transport ;;
+            Wudp) features=udp-listen ;;
+            *) features="" ;;
+        esac
+        (cd "$work/tree" && python3 -I scripts/host-bench/perf_matrix.py wz-arm --out "$stage" --arm "$from" \
+            --engine "$wz_engine" --stdlib "$wz_stdlib" ${features:+--features "$features"}) \
+            >"$dir/build-wz-$to.log" 2>&1 \
+            || perf_fail "arm $to of $commit did not build (see $dir/build-wz-$to.log)"
+        rm -rf "$dir/lib-$to" "$dir/include-$to"
+        mv "$stage/lib-$from" "$dir/lib-$to" && mv "$stage/include-$from" "$dir/include-$to" \
+            || perf_fail "arm $to did not move into $dir"
+    done
+    perf_wz_probes "$dir" "$as" "$work/tree/crates/wz-capi-core/include"
+    if [ "$as" = W ]; then
+        rm -rf "$dir/lib-P" "$dir/include-P"
+        mv "$stage/lib-P" "$dir/lib-P" && mv "$stage/include-P" "$dir/include-P" \
+            || perf_fail "arm P did not move into $dir"
+        perf_probe_build "$dir" P zenohpico
+    fi
+    python3 -I -c 'import json, sys
+record = json.load(open(sys.argv[1], encoding="utf-8"))
+record["commit"] = sys.argv[2]
+json.dump(record, open(sys.argv[3], "w", encoding="utf-8"), indent=1, sort_keys=True)' \
+        "$stage/reference.json" "$commit" "$dir/$([ "$as" = W ] && echo reference || echo base).json" \
+        || perf_fail "the record of $commit was not written"
+    rm -rf "$work"
+    bench_lock -s
+    echo "pico-compare: arms $as of $commit on the $wz_engine engine, $wz_stdlib, in $dir"
+}
+
+# perf_pair <base> <head> [reps] [sizes]: the matrix over the arms perf_arms left in <head> and arm B perf_base_arms
+# left in <base>, in one run, then the gate (its exit), which reports W over B (perf_matrix.py base_report).
+perf_pair() {
+    local base="${1:-}" head="${2:-}" reps="${3:-3}" sizes="${4:-8,64,1024}" bin run rc
+    [ -f "$base/base.json" ] || perf_fail "perf-pair: $base holds no build of the commit before (perf-base-arms)"
+    [ -f "$head/reference.json" ] && [ -d "$head/bin" ] || perf_fail "perf-pair: $head holds no build of the arms (perf-arms)"
+    base="$(cd "$base" && pwd)"
+    head="$(cd "$head" && pwd)"
+    bin="$out/perf-pair/bin"
+    rm -rf "${bin:?}"
+    mkdir -p "$bin"
+    ln -s "$head"/bin/perf_probe_* "$base"/bin/perf_probe_B* "$bin"/ || perf_fail "perf-pair: the probes did not link into $bin"
+    run="$(bench_run_dir perf-pair)"
+    bench_keep_last perf-pair "$run"
+    python3 -I "$root/scripts/host-bench/perf_matrix.py" run --bin-dir "$bin" --run "$run" --reps "$reps" \
+        --sizes "$sizes" --transports "${PICO_CMP_PERF_TRANSPORTS:-tcp,udp,multicast,program}" \
+        --batching "${PICO_CMP_PERF_BATCHING:-off,on}" --workloads "${PICO_CMP_PERF_WORKLOADS:-rtt,thr}" \
+        --client-cpus "$client_cpus" --server-cpus "$server_cpus" --pings "${PICO_CMP_PINGS:-20000}" \
+        --reference-record "$head/reference.json" --base-record "$base/base.json"
+    rc=$?
+    if [ -f "$run/report.txt" ]; then
+        cat "$run/report.txt"
+    fi
+    [ "$rc" -eq 0 ] || return "$rc"
+    python3 -I "$root/scripts/host-bench/perf_matrix.py" --gate "$run/perf.json" \
+        --table "$root/deploy/pico_perf_ceiling.json" --without-external
 }
 
 # run_text_verdict <exit>: what an exit of perf_matrix.py run-text-check says of the run-text list against arm W's
@@ -3863,12 +3988,15 @@ case "$mode" in
     opprofile) opprofile "$@" ;;
     parity) parity "$@" ;;
     perf) perf_matrix "$@" ;;
+    perf-arms) perf_src_arms "${1:-}" "${2:-}" W ;;
+    perf-base-arms) perf_src_arms "${1:-}" "${2:-}" B ;;
+    perf-pair) perf_pair "$@" ;;
     run-text) perf_run_text ;;
     batch) batch_control "$@" ;;
     fanin) fanin "$@" ;;
     selftest) selftest ;;
     *)
-        echo "usage: $0 rtt [reps] | thr [reps] [sizes...] | nodrop [reps] [sizes,comma,separated] | nodrop-c [reps] [sizes] | profile [size] [rate] | subprofile [size] [count] [rate] | subprofile-c [size] [count] [rate] | subprofile-c-engines [size] [count] [rate] | opprofile [ops,comma,separated] [size] | opcount [ops,comma,separated] [size] | parity <pico|c|rust|c-engines> [boots] [sizes] | perf [reps] [sizes,comma,separated] | run-text | batch [sizes,comma,separated] [count] | fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs] | selftest" >&2
+        echo "usage: $0 rtt [reps] | thr [reps] [sizes...] | nodrop [reps] [sizes,comma,separated] | nodrop-c [reps] [sizes] | profile [size] [rate] | subprofile [size] [count] [rate] | subprofile-c [size] [count] [rate] | subprofile-c-engines [size] [count] [rate] | opprofile [ops,comma,separated] [size] | opcount [ops,comma,separated] [size] | parity <pico|c|rust|c-engines> [boots] [sizes] | perf [reps] [sizes,comma,separated] | perf-arms SRC DIR | perf-base-arms SRC DIR | perf-pair BASE HEAD [reps] [sizes] | run-text | batch [sizes,comma,separated] [count] | fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs] | selftest" >&2
         exit 2
         ;;
 esac

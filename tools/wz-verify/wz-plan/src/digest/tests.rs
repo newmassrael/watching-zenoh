@@ -913,6 +913,18 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
             .all(|lane| !moved(&mut dg, &noted_bx, lane)),
         "a comment in bx.toml moves no lane"
     );
+    let tabled_text = format!(
+        "[platform.linux]\nos = \"linux\"\n\n{}",
+        noted_text.replace("[tools.", "[platform.linux.tools.")
+    );
+    let tabled_bx = h.step(&[(BX_TOML, Some(tabled_text.as_str()))], &[]);
+    // Red if the tools are read only at the shorthand's top level: the form of platform tables would key no tool.
+    assert!(
+        ["C", "G", "W"]
+            .iter()
+            .all(|lane| !moved(&mut dg, &tabled_bx, lane)),
+        "the same tools written as the Linux platform's move no lane"
+    );
     let refused_text = format!("{bx_text}\nodd = 1.5\n");
     let refused_bx = h.step(&[(BX_TOML, Some(refused_text.as_str()))], &[]);
     // Red if a bx.toml the reader refuses keys a lane by no tool: a tool change would then move none.

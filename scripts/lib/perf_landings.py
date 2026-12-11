@@ -6,6 +6,7 @@ and what a landing made worse written under its name.
 
     perf_landings.py [--board NAME]... [--since COMMIT] [--land | [--at COMMIT] [--write]]
     perf_landings.py --boards
+    perf_landings.py --pair-units SET
     perf_landings.py --check
     perf_landings.py --selftest
 
@@ -43,6 +44,29 @@ landing's. A span whose halves are each no difference, or with a landing between
 measured, is written with `since`, unnamed. Every reading is kept by tree and board, so no tree is
 measured twice.
 
+## The paired boards
+
+A paired board (pico-linux) measures a landing beside main before it, in one run: bx builds the arms of each
+commit once, outside the measurement machine, as the product actions of the board's check set (bx.toml
+[checks.perf-pair], sources `head` and `base`), and the set's one unit measures both in one admission of a
+measurement machine, each repetition starting one arm later. A row is read three ways: each commit's figure
+over the reference of the same run, and the commit's over the one before, whose interval alone says worse,
+better or the same. A worse stretch is halved by measuring each half as a pair. Both commits are built and
+measured by the scripts of the commit main is read at, so no landing begins the board anew; a pair is kept by
+the two trees and that instrument. A row a pair owes runs from the figure before, as the run read it, to that
+times the lower end of the step's interval.
+
+## Goals
+
+Every figure a measurement read is on a board, with its baseline, its target and, while it falls short, its
+owner (GOALS, deploy/perf_goals.json): wz's figure and the reference's of one run, where and when it was read,
+a bound `at_most` of the board's figure, and the id of the recorded item that pays the gap: an open debt of
+the store's inventory (an entry of the open-debt register that is active) or a step of the size register that
+is not withdrawn (`owners_of`). A board whose gate judges by a table of its own names that table instead
+(`Board.goals`); its rows carry their owners there: a held row its debt, an engine swap's cell the debt its
+`loses` mark is filed under. `--check` refuses a goal or a row that falls short of its target (for a table,
+of a WIN: a tie is none) and names no owner, or names one neither register has.
+
 ## What is owed
 
 A row holds a figure from `before` to `after` of one board's row: for a count the two counts, for a
@@ -61,8 +85,8 @@ waits for the item's end. What was read last is `landings.jsonl` beside the read
 a run says what it would write and keeps nothing. `--at` reads main at COMMIT. The first run reads the
 newest landing against main before it; `--since` reads from the landing that brought COMMIT. A commit is
 measured in `$WZ_PERF_BASE_WT` (made once: `bx-wt new perf-base`), moved to it under a lock, with
-`bx --command`; `$WZ_PERF_HOST` names the machine of the sampled boards (with its reason in
-`$BX_HOST_REASON`), and bx chooses otherwise.
+`bx --command`. A sampled board's command goes to a measurement machine alone (`only_on` in bx.toml);
+`$WZ_PERF_HOST` chooses among them (with its reason in `$BX_HOST_REASON`).
 
 Exit status: 0 read, or nothing to read; 1 the queue returned the item; 2 the checkout or the register
 cannot be used; 3 a board's newest landing could not be measured.
@@ -79,6 +103,7 @@ import math
 import os
 import re
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -90,14 +115,29 @@ from typing import NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host-bench"))
 
+import kit_compare  # noqa: E402
 import opcount_agree  # noqa: E402
 import perf_matrix as pm  # noqa: E402
 import red_life  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 REGISTER = "deploy/perf_landings.json"
+#: Each figure's baseline, target and the recorded item that pays its gap (module doc, Goals).
+GOALS = "deploy/perf_goals.json"
+GOALS_SCHEMA = "wz-perf-goals/1"
+#: The two registers an owner is named from: the size register's steps (one not withdrawn), and the open debts of
+#: the store's inventory (an entry of the open-debt register that is active).
+SIZE_REGISTER = "deploy/size_register.toml"
+STORE = "docs/.atomic/workspace.atomic.json"
+OPEN_DEBT_SOURCE = "open-debt register"
+#: The tables of held rows a board's own gate judges, each row `{"held": ..., "debt": ...}` (perf_matrix.py,
+#: mcu_speed.py, ap_matrix.py), the engine swaps' table, and the debt a row names before it is filed.
+HELD_TABLES = ("wz-pico-perf-ceiling/2", "wz-pico-perf-ceiling-mcu/1", "wz-ap-superiority/1")
+SWAP_TABLE = "wz-engine-swap-perf/2"
+UNFILED_DEBT = "debt-TBD"
 SCHEMA = "wz-perf-landings/1"
 RECEIPT_SCHEMA = "wz-perf-landing-reading/1"
+PAIR_SCHEMA = "wz-perf-landing-pair/1"
 JOURNAL = "landings.jsonl"
 #: What a measured build is made from: the sources, the pins, the declared features and the scripts
 #: that build it. A path that ends in `/` is everything under it.
@@ -172,21 +212,66 @@ Reader = Callable[[str, Path, str], "tuple[str, dict[str, Row]]"]
 
 
 @dataclass(frozen=True)
+class Pair:
+    """What one run of a paired board read of a commit (`end`) beside one before it (`start`): the rows of each over
+    the reference of the same run (`before`, `after`), the commit's over the one before's (`step`), and the
+    instrument both were measured with."""
+
+    board: str
+    start: str
+    end: str
+    instrument: str
+    before: dict[str, Row]
+    after: dict[str, Row]
+    step: dict[str, Row]
+    run: str = ""
+
+    def doc(self) -> dict:
+        def rows(got: dict[str, Row]) -> dict:
+            return {k: r.doc() for k, r in sorted(got.items())}
+
+        return {"schema": PAIR_SCHEMA, "board": self.board, "start": self.start, "end": self.end,
+                "instrument": self.instrument, "run": self.run, "before": rows(self.before),
+                "after": rows(self.after), "step": rows(self.step)}
+
+
+def pair_of(doc: dict) -> Pair:
+    if doc.get("schema") != PAIR_SCHEMA:
+        raise Unread(f"a kept pair is not of schema {PAIR_SCHEMA}")
+
+    def rows(name: str) -> dict[str, Row]:
+        return {k: row_of(v) for k, v in doc[name].items()}
+
+    return Pair(doc["board"], doc["start"], doc["end"], doc["instrument"], rows("before"), rows("after"),
+                rows("step"), doc.get("run", ""))
+
+
+#: Reads a paired board's run: (its log, the directory its files were brought back to, the commit before, the
+#: commit) to the instrument and the rows `before`, `after` and `step` of a Pair.
+PairReader = Callable[[str, Path, str, str], "tuple[str, dict[str, Row], dict[str, Row], dict[str, Row]]"]
+
+
+@dataclass(frozen=True)
 class Board:
     """One measurement of the tree: `command` of bx.toml makes it, `read` reads what its run leaves,
     `instrument` are the files whose change begins the board anew, `sampled` whether its run takes the
     measurement machine, `artifacts` what its run leaves that bx brings back (bx RFC 0008 4.7), and `gap`, when
-    set, what bx cannot yet do that the run needs."""
+    set, what bx cannot yet do that the run needs. `goals` is the committed file that holds each row's baseline
+    and target (deploy/perf_goals.json, or the table a board's own gate judges by). A paired board reads its runs with `pair` and has no `read`:
+    `command` is then the check set whose one unit measures a commit beside the one before it (module doc, The
+    paired boards), and that unit's plan line says what comes back."""
 
     name: str
     kind: str
     command: str
-    read: Reader
+    read: Reader | None
     instrument: tuple[str, ...]
     sampled: bool
     artifacts: tuple[str, ...] = ()
     timeout: str = "4h"
     gap: str = ""
+    pair: PairReader | None = None
+    goals: str = GOALS
 
 
 def digest(fields: dict[str, object]) -> str:
@@ -215,11 +300,70 @@ def read_opcount(log: str, files: Path, commit: str) -> tuple[str, dict[str, Row
                 or key.startswith(opcount_agree.SETTING_PREFIXES)) and key not in ("tree", "wz", "rustc")}
     rows: dict[str, Row] = {}
     for (op, role, arm, figure), value in run.cells.items():
-        if figure != "per":
-            continue
         key = f"{op}/{role}" if arm == "W" else f"ref/{op}/{role}"
+        if figure == "net":
+            rows[f"{key}/net"] = Row(COUNT, value, value, value)
+            continue
         rows[key] = Row(COUNT, value, value, value)
+        # The op role's net is the summary's: its line less the paced loop's (`none`), which every paced
+        # operation carries; declare-recv runs no loop, so its net is its line.
+        loop = run.cells.get(("none", role, arm, "per"))
+        if role == "op" and op == "declare-recv":
+            rows[f"{key}/net"] = Row(COUNT, value, value, value)
+        elif role == "op" and op != "none" and loop is not None:
+            rows[f"{key}/net"] = Row(COUNT, value - loop, value - loop, value - loop)
     return digest(said), rows
+
+
+#: The figures of a fan-in round the stock board reads, by whether each is better lower or higher (fanin.py
+#: FIGURES): the subscriber's latency, the publishers' put, the peak memory of each side, and what arrived.
+FANIN_STOCK = {"lat_us_p50": "lower", "lat_us_p99": "lower", "put_us_p99": "lower", "rss_kib_sub": "lower",
+               "rss_kib_pub_max": "lower", "delivered": "higher"}
+#: Where a fan-in run leaves its files (pico-compare.sh fanin, `bench_keep_last`).
+FANIN_LAST = "target/pico-compare/last/fanin"
+
+
+def read_fanin_stock(log: str, files: Path, commit: str) -> tuple[str, dict[str, Row]]:
+    """rust-stock: the fan-in run of `commit` (record.txt's tree) whose pairs hold upstream's zenoh on both sides
+    (PP) and the family on both sides (WW), among the runs bx brought back under FANIN_LAST. A row is a figure of
+    FANIN_STOCK, the cost ratio of the median of WW's rounds to PP's with its 95% bootstrap interval (a figure
+    better higher turned over, so below 1 is wz ahead); a defect of a WW round is a repetition wz lost, and a
+    figure either pair has fewer than three clean rounds of, or a reference median that is not positive, has no
+    ratio. The instrument is the run's shape and its reference: the rounds, publishers, size, rate, seconds and
+    congestion control, and the upstream version."""
+    found = []
+    for rounds in sorted(files.rglob("rounds.jsonl")):
+        if f"/{FANIN_LAST}/" not in rounds.as_posix() or not (rounds.parent / "record.txt").is_file():
+            continue
+        said = dict(line.split("=", 1) for line in (rounds.parent / "record.txt").read_text(
+            encoding="utf-8", errors="replace").splitlines() if "=" in line)
+        if said.get("tree") == commit and re.search(r"\bpairs=(?:\S*,)?PP(?:,|\s)", said.get("rounds", "")) \
+                and re.search(r"\bpairs=(?:\S*,)?WW(?:,|\s)", said.get("rounds", "")):
+            found.append((rounds, said))
+    if len(found) != 1:
+        raise Unread(f"{len(found)} fan-in run(s) of {commit[:12]} with pairs PP and WW under {FANIN_LAST}")
+    rounds, said = found[0]
+    try:
+        ran = [json.loads(line) for line in rounds.read_text(encoding="utf-8").splitlines() if line.strip()]
+    except ValueError as why:
+        raise Unread(f"{rounds} does not read: {why}") from None
+    lost = [f"round {r.get('round')}: {r['defects'][0]}" for r in ran
+            if r.get("pair") == "WW" and r.get("ran") and r.get("defects")]
+    rows: dict[str, Row] = {}
+    for figure, better in FANIN_STOCK.items():
+        if lost:
+            rows[figure] = Row(LOST, why=f"wz lost {len(lost)} round(s) ({lost[0]})")
+            continue
+        wz, ref = ([float(r[figure]) for r in ran if r.get("pair") == pair and r.get("ran") and not r.get("defects")
+                    and isinstance(r.get(figure), (int, float))] for pair in ("WW", "PP"))
+        if min(len(wz), len(ref)) < pm.MIN_REPS or min(statistics.median(wz), statistics.median(ref)) <= 0:
+            rows[figure] = Row("too-few", why=f"{len(wz)} clean round(s) of WW and {len(ref)} of PP gave {figure}")
+            continue
+        point, lo, hi = (kit_compare.bootstrap_ratio(wz, ref) if better == "lower"
+                         else kit_compare.bootstrap_ratio(ref, wz))
+        rows[figure] = Row(RATIO, point, lo, hi)
+    shape = re.sub(r"\bpairs=\S*\s*", "", said.get("rounds", ""))
+    return digest({"shape": shape, "reference": said.get("reference", "")}), rows
 
 
 def read_perf_reading(platform: str) -> Reader:
@@ -241,11 +385,151 @@ def read_perf_reading(platform: str) -> Reader:
         if run.get("tree") != commit or run.get("tree_dirty") is not False:
             raise Unread(f"the reading is of the tree {run.get('tree')} (changes: {run.get('tree_dirty')}), "
                          f"not of {commit}")
-        rows = {key: (Row(RATIO, r.point, r.lo, r.hi) if r.state == "ratio" else Row(r.state, why=r.why))
-                for key, r in found.items()}
+        rows = ratio_rows(found)
         return digest({k: doc.get(k) for k in ("platform", "engine", "stdlib", "preset")}), rows
 
     return read
+
+
+#: Where a run of a pair leaves its matrix (pico-compare.sh perf-pair, `bench_keep_last`), which its unit brings back.
+PERF_PAIR_LAST = "target/pico-compare/last/perf-pair"
+
+
+def read_perf_pair(platform: str) -> PairReader:
+    """A paired board of the pico ABI performance matrix: the one result (perf.json) a run left under PERF_PAIR_LAST
+    among the files bx brought back, of `platform`, whose arm W was built from the commit and arm B from the one
+    before (the records of the two builds name them) on one engine and standard library (perf_matrix.py
+    base_refusal). `after` is W over P and `before` B over P, each the matrix's row with its interval, and `step` W
+    over B, read by the rule the gate reports it by (perf_matrix.py base_report). The instrument is the build arm W
+    was measured as, as `read_perf_reading` names it."""
+
+    def read(log: str, files: Path, start: str, end: str) -> tuple[str, dict[str, Row], dict[str, Row],
+                                                                  dict[str, Row]]:
+        found = sorted(p for p in files.rglob("perf.json") if f"/{PERF_PAIR_LAST}/" in p.as_posix())
+        if len(found) != 1:
+            raise Unread(f"the run left {len(found)} result(s) under {PERF_PAIR_LAST}, and a pair is one run's")
+        try:
+            doc = json.loads(found[0].read_text(encoding="utf-8"))
+        except (OSError, ValueError) as why:
+            raise Unread(f"{found[0]} does not read: {why}") from None
+        record = doc.get("record") if isinstance(doc, dict) else None
+        if not isinstance(record, dict) or doc.get("schema") != pm.SCHEMA or not isinstance(doc.get("cells"), list):
+            raise Unread(f"{found[0]} is not a result of schema {pm.SCHEMA}")
+        if record.get("text_trace"):
+            raise Unread("the run's probes ran under a tracer, so its figures are the tracer's")
+        if record.get("platform", pm.DEFAULT_PLATFORM) != platform:
+            raise Unread(f"the run is of the platform {record.get('platform')}, and the board's is {platform}")
+        builds, before = record.get("builds"), record.get("base_package")
+        head = builds.get("commit") if isinstance(builds, dict) else None
+        base = before.get("commit") if isinstance(before, dict) else None
+        if head != end or base != start:
+            raise Unread(f"the run is of arm W {head} beside arm B {base}, not of {end} beside {start}")
+        refusal = pm.base_refusal(before, record)
+        if refusal:
+            raise Unread(f"the build before {refusal}")
+        cells = doc["cells"]
+        # B over P is read as W over P is, B standing in W's place.
+        as_w = [dict(c, arm="W") if c.get("arm") == pm.BASE_ARM else c for c in cells if c.get("arm") != "W"]
+        try:
+            rows = (ratio_rows(pm.readings(as_w, "P")), ratio_rows(pm.readings(cells, "P")),
+                    ratio_rows(pm.readings(cells, pm.BASE_ARM, "the commit before")))
+        except (KeyError, TypeError, ValueError) as why:
+            raise Unread(f"{found[0]} holds a cell that does not read: {why!r}") from None
+        instrument = digest({"platform": platform, **{k: record.get(k) for k in ("engine", "stdlib", "preset")}})
+        return (instrument, *rows)
+
+    return read
+
+
+def json_in_log(log: str, wanted: Callable[[dict], bool]) -> dict:
+    """The last JSON object a run printed whole into its log (a command that ends by printing its reading) that
+    `wanted` takes."""
+    found = None
+    decoder = json.JSONDecoder()
+    at = 0
+    for line in log.splitlines(keepends=True):
+        if line.startswith("{"):
+            try:
+                doc, _ = decoder.raw_decode(log, at)
+            except ValueError:
+                doc = None
+            if isinstance(doc, dict) and wanted(doc):
+                found = doc
+        at += len(line)
+    if found is None:
+        raise Unread("the log holds no reading its board reads")
+    return found
+
+
+def ratio_rows(found: dict[str, pm.Reading]) -> dict[str, Row]:
+    """Readings of D10's shape (perf_matrix.Reading) as rows: a cost ratio with its interval, or its state."""
+    return {key: (Row(RATIO, r.point, r.lo, r.hi) if r.state == "ratio" else Row(r.state, why=r.why))
+            for key, r in found.items()}
+
+
+def read_mcu(log: str, files: Path, commit: str) -> tuple[str, dict[str, Row]]:
+    """mcu-speed: the run's mcu-speed.json among the runs bx brought back (`target/mcu-speed/runs`, the one
+    `last-run` names), of the commit, read by the MCU gate's own readings (instructions of the emulated core,
+    times, RAM) with its image RAM where the run recorded it. The instrument is the board, the QEMU machine, the
+    -icount shift and the Zephyr tree and modules the images were built from."""
+    import mcu_speed
+
+    named = files / "target/mcu-speed/last-run"
+    runs = sorted(files.glob("target/mcu-speed/runs/*/mcu-speed.json"))
+    if named.is_file():
+        runs = [p for p in runs if p.parent.name == Path(named.read_text(encoding="utf-8").strip()).name]
+    docs = [doc for doc in (json.loads(p.read_text(encoding="utf-8")) for p in runs)
+            if doc.get("record", {}).get("tree") == commit]
+    if len(docs) != 1:
+        raise Unread(f"{len(docs)} MCU run(s) of {commit[:12]} among what bx brought back")
+    doc = docs[0]
+    record = doc["record"]
+    if record.get("trace"):
+        raise Unread("the run was traced, and a traced run's cells are not timed")
+    try:
+        cells = mcu_speed.with_ram(doc["cells"], mcu_speed.run_statics(doc, None))
+    except (pm.Refused, KeyError, ValueError):
+        cells = doc["cells"]
+    rows = ratio_rows(mcu_speed.readings(cells, record["platform"]["qemu_machine"]))
+    return digest({k: record.get(k) for k in ("platform", "zephyr", "zephyr_modules")}), rows
+
+
+def read_ap(log: str, files: Path, commit: str) -> tuple[str, dict[str, Row]]:
+    """An AP matrix run (ap_matrix.py run), whose command prints its reading.json into its log: each row W over
+    upstream as the matrix's gate reads it. The instrument is the AP matrix's version of the reading."""
+    import ap_matrix
+
+    doc = json_in_log(log, lambda d: d.get("schema") == ap_matrix.READING_SCHEMA)
+    try:
+        ap_matrix.check_reading(doc, "the reading in the log")
+    except pm.Refused as why:
+        raise Unread(str(why)) from None
+    tree = doc.get("record", {}).get("tree")
+    if tree is not None and tree != commit:
+        raise Unread(f"the reading is of the tree {tree}, not of {commit}")
+    return digest({"schema": doc["schema"]}), ratio_rows(ap_matrix.readings(doc["cells"]))
+
+
+def read_swap(log: str, files: Path, commit: str) -> tuple[str, dict[str, Row]]:
+    """An engine swap's cells as its run printed them (`engine_swap_perf_gate.py --cells-of-run`, or the router's
+    engine_swap.json): each `<swap>/<cell>` the cost of the cooperative engine over the tokio engine, a figure better
+    higher read as tokio over coop, so below 1 is the cooperative engine ahead. A cell the run could not read has its
+    reason."""
+    doc = json_in_log(log, lambda d: isinstance(d.get("swaps"), dict) and "run" in d)
+    rows: dict[str, Row] = {}
+    for swap, cells in doc["swaps"].items():
+        for cell, got in cells.items():
+            interval = got.get("interval")
+            if got.get("ratio") is None or not interval:
+                rows[f"{swap}/{cell}"] = Row("too-few", why="the run read no interval")
+                continue
+            lo, hi, point = float(interval[0]), float(interval[1]), float(got["ratio"])
+            if got.get("better") == "higher":
+                lo, hi, point = 1 / hi, 1 / lo, 1 / point
+            rows[f"{swap}/{cell}"] = Row(RATIO, point, lo, hi)
+    for cell, why in (doc.get("not_measured") or {}).items():
+        rows.setdefault(f"not-measured/{cell}", Row("too-few", why=str(why)))
+    return digest({"kind": "engine-swap"}), rows
 
 
 #: The files of the pico ABI performance matrix's instrument: the program, its runners and the gate.
@@ -254,22 +538,53 @@ PERF_MATRIX_INSTRUMENT = (
     "scripts/host-bench/windows/", "scripts/pico-compare.sh", "scripts/lib/kit_compare.py",
     "scripts/lib/sequential_rates.py",
 )
+#: The files of the AP matrix's instrument: its runner and gate, and the rule of the CPUs it runs on.
+AP_INSTRUMENT = ("scripts/host-bench/ap_matrix.py", "scripts/host-bench/cpu_layout.py", "scripts/lib/kit_compare.py")
 WINDOWS_GAP = ("bx places no run of this repository on Windows yet: the Windows machine is no host of bx's registry "
                "(bx debt 272), and a command of platform windows needs bx.toml in the form of platform tables (bx RFC "
                "0002 section 7), where it is in the short form of one Linux platform")
 
+#: The table the engine swaps' gate judges each swap's cells by, which holds their targets.
+ENGINE_SWAP_GOALS = "deploy/engine_swap_perf.json"
 BOARDS: dict[str, Board] = {board.name: board for board in (
     Board("pico-ir", COUNT, "pico-opcount", read_opcount,
           ("scripts/host-bench/op_probe.c", "scripts/host-bench/get_relay.c", "scripts/host-bench/op_stages.py",
            "scripts/host-bench/op_stages.tsv", "scripts/host-bench/opcount_agree.py", "scripts/pico-compare.sh"),
           sampled=False, artifacts=("target/pico-compare/opcount-last", "target/pico-compare/last/opprofile")),
-    Board("pico-linux", RATIO, "pico-perf", read_perf_reading("linux"), PERF_MATRIX_INSTRUMENT, sampled=True,
-          artifacts=("target/pico-compare/last/perf",)),
+    Board("pico-linux", RATIO, "perf-pair", None, PERF_MATRIX_INSTRUMENT, sampled=True, timeout="8h",
+          pair=read_perf_pair("linux"), goals="deploy/pico_perf_ceiling.json"),
     Board("pico-windows-x64", RATIO, "pico-perf-windows-x64", read_perf_reading("windows-x64"),
-          PERF_MATRIX_INSTRUMENT, sampled=True, gap=WINDOWS_GAP),
+          PERF_MATRIX_INSTRUMENT, sampled=True, gap=WINDOWS_GAP, goals="deploy/pico_perf_ceiling_windows.json"),
     Board("pico-windows-x86", RATIO, "pico-perf-windows-x86", read_perf_reading("windows-x86"),
-          PERF_MATRIX_INSTRUMENT, sampled=True, gap=WINDOWS_GAP),
+          PERF_MATRIX_INSTRUMENT, sampled=True, gap=WINDOWS_GAP, goals="deploy/pico_perf_ceiling_windows_x86.json"),
+    Board("mcu", RATIO, "mcu-speed", read_mcu,
+          ("scripts/mcu-speed.sh", "scripts/host-bench/mcu_speed.py", "scripts/host-bench/perf_probe.c",
+           "deploy/zephyr-mcu-speed/", "deploy/zephyr-patches/", "scripts/lib/kit_compare.py"),
+          sampled=False, artifacts=("target/mcu-speed/runs", "target/mcu-speed/last-run"),
+          goals="deploy/pico_perf_ceiling_mcu.json"),
+    Board("ap", RATIO, "ap-matrix", read_ap, AP_INSTRUMENT, sampled=True, goals="deploy/ap_superiority.json"),
+    Board("router-engines", RATIO, "ap-router-engines", read_swap,
+          (*AP_INSTRUMENT, "scripts/lib/engine_swap_perf_gate.py"), sampled=True, goals=ENGINE_SWAP_GOALS),
+    Board("c-engines", RATIO, "pico-parity-c-engines", read_swap,
+          ("scripts/pico-compare.sh", "scripts/host-bench/parity.py", "scripts/lib/engine_swap_perf_gate.py",
+           "scripts/lib/kit_compare.py"), sampled=True, timeout="8h", goals=ENGINE_SWAP_GOALS),
+    Board("rust-engines", RATIO, "fanin-engines", read_swap,
+          ("scripts/pico-compare.sh", "scripts/host-bench/fanin.py", "scripts/lib/engine_swap_perf_gate.py",
+           "scripts/lib/kit_compare.py"), sampled=True, artifacts=(FANIN_LAST,), goals=ENGINE_SWAP_GOALS),
+    Board("rust-stock", RATIO, "fanin-stock", read_fanin_stock,
+          ("scripts/pico-compare.sh", "scripts/host-bench/fanin.py", "scripts/lib/kit_compare.py",
+           "scripts/lib/upstream_feature_census.py"), sampled=True, artifacts=(FANIN_LAST,)),
 )}
+
+#: The units of each paired board's check set, by the set, which prints them as its plan (`--pair-units SET`, one
+#: line each) since the floor's reader of bx.toml (scripts/lib/wz_config.py) reads no array of unit tables. A unit
+#: reads the products of the set's two actions, runs on a measurement machine alone, and brings back its run.
+PAIR_UNITS: dict[str, tuple[dict, ...]] = {
+    "perf-pair": ({"name": "pico-linux",
+                   "argv": ["bash", "scripts/pico-compare.sh", "perf-pair", "products/perf-base", "products/perf-head",
+                            "3", "8,64,1024"],
+                   "only_on": ["measure"], "cache": False, "artifacts": [PERF_PAIR_LAST]},),
+}
 
 
 # -- comparing -----------------------------------------------------------------------------------------------
@@ -297,7 +612,8 @@ def moved(before: Row, after: Row) -> str:
 
 
 class Step(NamedTuple):
-    """A stretch of the landings, from one commit to another, with the row read at both."""
+    """A stretch of the landings, from one commit to another, with the row read at both, and for a paired board
+    the row of the one over the other read in the same run (`step`)."""
 
     start: str
     end: str
@@ -305,6 +621,7 @@ class Step(NamedTuple):
     after: Row
     whole: bool
     worse: bool
+    step: Row | None = None
 
 
 def stretches(points: list[str], before: Row, after: Row, read: Callable[[str], Row]) -> Iterator[Step]:
@@ -326,6 +643,49 @@ def stretches(points: list[str], before: Row, after: Row, read: Callable[[str], 
     halves = [*stretches(points[:mid + 1], before, between, read), *stretches(points[mid:], between, after, read)]
     if not any(step.worse for step in halves):
         yield Step(points[0], points[-1], before, after, False, True)
+        return
+    yield from halves
+
+
+def pair_moved(before: Row, after: Row, step: Row) -> str:
+    """`moved` for a row of a pair: by the interval of the commit's figure over the one before's, read in one run,
+    which the two rows over the reference only bound. A repetition wz lost is worse than any figure, and a figure
+    the step has no interval for, or either end none, cannot be said."""
+    if before.figure() and after.state == LOST:
+        return WORSE
+    if before.state == LOST and after.figure():
+        return BETTER
+    if step.state != RATIO or not before.figure() or not after.figure():
+        return UNKNOWN
+    if step.lo > 1.0:
+        return WORSE
+    if step.hi < 1.0:
+        return BETTER
+    return SAME
+
+
+#: A row of a pair of two commits: (its row before, its row after, the step between), or Unread.
+PairRow = Callable[[str, str], "tuple[Row, Row, Row]"]
+
+
+def pair_stretches(points: list[str], first: tuple[Row, Row, Row], read: PairRow) -> Iterator[Step]:
+    """`stretches` for a paired board, whose stretches are each read as a pair of its own ends: `first` is the
+    pair of the ends of `points`, and a worse stretch is halved by reading each half as a pair."""
+    before, after, step = first
+    worse = pair_moved(before, after, step) == WORSE
+    if len(points) == 2 or not worse:
+        yield Step(points[0], points[-1], before, after, True, worse, step)
+        return
+    mid = len(points) // 2
+    try:
+        left, right = read(points[0], points[mid]), read(points[mid], points[-1])
+    except Unread as why:
+        print(f"perf-landings: the halves at {points[mid][:12]} could not be read: {why}")
+        yield Step(points[0], points[-1], before, after, False, True, step)
+        return
+    halves = [*pair_stretches(points[:mid + 1], left, read), *pair_stretches(points[mid:], right, read)]
+    if not any(half.worse for half in halves):
+        yield Step(points[0], points[-1], before, after, False, True, step)
         return
     yield from halves
 
@@ -382,6 +742,9 @@ def made_row(board: str, key: str, instrument: str, step: Step, subject: str, to
         got["lost"] = step.after.why
     elif step.before.state == COUNT:
         got.update(before=step.before.point, after=step.after.point)
+    elif step.step is not None:
+        # One run read both ends: the figure before as it read it, and that times the least the step proves.
+        got.update(before=step.before.point, after=step.before.point * step.step.lo)
     else:
         got.update(before=step.before.hi, after=step.after.lo)
     if not step.whole:
@@ -443,6 +806,179 @@ def parse_register(text: str, table: dict[str, Board] | None = None) -> tuple[li
     if not found and render(doc["owed"]) != text:
         found.append("not written as perf_landings.py writes it (sorted rows, the about, indent 2)")
     return (doc["owed"] if not found else None), found
+
+
+GOALS_ABOUT = ("Each figure a measurement read, on the board that reads it (scripts/lib/perf_landings.py, BOARDS), with "
+               "its baseline (wz's figure and the reference's of the same run, where and when it was read), its target "
+               "(`at_most`, of the board's figure: a count for a count, the cost ratio wz over the reference for a "
+               "ratio) and, while the baseline falls short of the target, the owner: the id of the recorded item that "
+               "pays the gap, an open debt of the store's inventory or a step of deploy/size_register.toml. "
+               "docs/pico-perf-matrix.md section 7.")
+GOAL_FIELDS = {"board": str, "row": str, "unit": str, "baseline": dict, "target": dict}
+BASELINE_NUMBERS = ("wz", "reference")
+BASELINE_TEXT = {"commit": str, "host": str, "date": str, "run": str}
+
+
+def render_goals(goals: list[dict]) -> str:
+    return json.dumps({"about": GOALS_ABOUT, "schema": GOALS_SCHEMA,
+                       "goals": sorted(goals, key=lambda goal: (goal["board"], goal["row"]))},
+                      indent=2, ensure_ascii=False) + "\n"
+
+
+def goal_figure(board: Board, goal: dict) -> float:
+    """What a goal's baseline puts on its board: a count wz's own, a ratio wz's cost over the reference's (turned
+    over for a figure better higher)."""
+    wz, reference = goal["baseline"]["wz"], goal["baseline"]["reference"]
+    if board.kind == COUNT:
+        return float(wz)
+    return reference / wz if goal.get("better") == "higher" else wz / reference
+
+
+def step_ids(text: str) -> set[str]:
+    """The ids of the [[step]] tables of the size register that are not withdrawn: a step given up pays nothing."""
+    steps: list[dict[str, str]] = []
+    table = ""
+    for line in text.splitlines():
+        if line.startswith("["):
+            table = line.strip()
+            if table == "[[step]]":
+                steps.append({})
+        elif table == "[[step]]":
+            got = re.match(r'^(id|status) = "([^"]+)"', line)
+            if got:
+                steps[-1].setdefault(got.group(1), got.group(2))
+    return {step["id"] for step in steps if "id" in step and step.get("status") != "withdrawn"}
+
+
+def open_debts(text: str) -> set[str]:
+    """The ids of the store's open debts: each entry of its inventory the open-debt register filed that is active."""
+    doc = json.loads(text)
+    entries = doc.get("inventory_entries") if isinstance(doc, dict) else None
+    if not isinstance(entries, dict):
+        raise ValueError("the store has no inventory")
+    return {key for key, entry in entries.items()
+            if isinstance(entry, dict) and entry.get("status") == "active"
+            and str(entry.get("source", "")).startswith(OPEN_DEBT_SOURCE)}
+
+
+def owners_of(root: Path) -> set[str]:
+    """Every id an owner may name: the size register's steps and the store's open debts."""
+    return (step_ids((root / SIZE_REGISTER).read_text(encoding="utf-8"))
+            | open_debts((root / STORE).read_text(encoding="utf-8")))
+
+
+def short_rows(text: str) -> list[tuple[str, str | None]]:
+    """The rows of a board's own table that fall short of a WIN, each with the owner it names (None for none). A
+    held row (`HELD_TABLES`) is short when a run filled it and it is no lock, a cell the reference lost every
+    repetition of and a shortfall of 0 aside, and is owned by its debt (`debt-TBD` is none yet). A measured cell
+    of an engine swap is short when the whole interval of the cooperative engine's cost is not below 1 (a tie is
+    no win), and is owned by the debt its `loses` mark is filed under. A table of another schema is refused."""
+    doc = json.loads(text)
+    schema = doc.get("schema") if isinstance(doc, dict) else None
+    out: list[tuple[str, str | None]] = []
+    if schema in HELD_TABLES:
+        for key, row in doc["rows"].items():
+            held = row.get("held") if isinstance(row, dict) else None
+            if (not isinstance(held, dict) or held.get("locked") is True or "reference_lost" in held
+                    or held.get("shortfall_at_most") == 0):
+                continue
+            debt = row.get("debt")
+            out.append((key, debt if isinstance(debt, str) and debt != UNFILED_DEBT else None))
+    elif schema == SWAP_TABLE:
+        for swap, spec in doc["swaps"].items():
+            for cell, row in spec["cells"].items():
+                interval = row.get("interval")
+                if not interval:
+                    continue
+                lo, hi = float(interval[0]), float(interval[1])
+                if row.get("better") == "higher":
+                    lo, hi = 1 / hi, 1 / lo
+                if hi < 1:
+                    continue
+                mark = row.get("loses")
+                out.append((f"{swap}/{cell}", mark.get("paid_by") if isinstance(mark, dict) else None))
+    else:
+        raise ValueError(f"schema {schema} is no table of held rows and no engine swaps' table")
+    return out
+
+
+def owner_findings(name: str, text: str, owners: set[str]) -> list[str]:
+    """What is wrong with the owners of the short rows of the table `name`: a row that names none, and an owner
+    that is no open debt of the store and no step of the size register, one line an owner with its rows counted."""
+    try:
+        short = short_rows(text)
+    except (ValueError, KeyError, TypeError, AttributeError) as why:
+        return [f"{name}: its short rows cannot be read: {why}"]
+    found = [f"{name}: {key} falls short of a WIN and names no owner" for key, owner in short if owner is None]
+    stray: dict[str, list[str]] = {}
+    for key, owner in short:
+        if owner is not None and owner not in owners:
+            stray.setdefault(owner, []).append(key)
+    found += [f"{name}: {len(keys)} short row(s) ({keys[0]}{', ...' if len(keys) > 1 else ''}) name {owner}, which "
+              f"is no open debt of {STORE} and no step of {SIZE_REGISTER}" for owner, keys in sorted(stray.items())]
+    return found
+
+
+def parse_goals(text: str, owners: set[str], table: dict[str, Board] | None = None) -> tuple[list[dict] | None,
+                                                                                                 list[str]]:
+    """The goals of the goals file, and what is wrong with it: a goal of a board whose goals are elsewhere, a
+    baseline without its two figures or a target without its bound, one figure twice, and a goal whose baseline
+    falls short of its target that names no owner, or one that is no id of `owners` (`owners_of`)."""
+    boards = BOARDS if table is None else table
+    try:
+        doc = json.loads(text)
+    except ValueError as why:
+        return None, [f"not JSON: {why}"]
+    if not isinstance(doc, dict) or doc.get("schema") != GOALS_SCHEMA or not isinstance(doc.get("goals"), list) \
+            or set(doc) != {"about", "schema", "goals"}:
+        return None, [f"not goals of schema {GOALS_SCHEMA}: an about, the schema and a list of goals"]
+    found: list[str] = []
+    seen: set[tuple[str, str]] = set()
+    for at, goal in enumerate(doc["goals"]):
+        where = f"goals[{at}]"
+        if not isinstance(goal, dict) or not all(isinstance(goal.get(k), t) and goal.get(k)
+                                                 for k, t in GOAL_FIELDS.items()):
+            found.append(f"{where}: a goal has a board, a row, a unit, a baseline and a target")
+            continue
+        extra = set(goal) - set(GOAL_FIELDS) - {"owner", "better"}
+        if extra:
+            found.append(f"{where}: {', '.join(sorted(extra))} is no field of a goal")
+        board = boards.get(goal["board"])
+        if board is None:
+            found.append(f"{where}: no board {goal['board']}")
+            continue
+        if board.goals != GOALS:
+            found.append(f"{where}: the goals of board {board.name} are {board.goals}'s")
+        baseline, target = goal["baseline"], goal["target"]
+        numbers = [baseline.get(k) for k in BASELINE_NUMBERS]
+        if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 for v in numbers) \
+                or any(k not in (*BASELINE_NUMBERS, *BASELINE_TEXT) for k in baseline) \
+                or not all(isinstance(baseline[k], str) and baseline[k] for k in BASELINE_TEXT if k in baseline) \
+                or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(baseline.get("date", ""))):
+            found.append(f"{where}: a baseline has wz's and the reference's figures, above 0, and its date, and "
+                         f"its commit, host and run at most besides")
+            continue
+        bound = target.get("at_most")
+        if set(target) != {"at_most"} or not isinstance(bound, (int, float)) or isinstance(bound, bool) \
+                or bound <= 0:
+            found.append(f"{where}: a target is one bound, at_most, above 0")
+            continue
+        if goal.get("better", "lower") not in ("lower", "higher") or (board.kind == COUNT and "better" in goal):
+            found.append(f"{where}: better is lower or higher, and a count is better lower")
+        owner = goal.get("owner")
+        short = goal_figure(board, goal) > bound
+        if owner is not None and (not isinstance(owner, str) or owner not in owners):
+            found.append(f"{where}: its owner {owner} is no open debt of {STORE} and no step of {SIZE_REGISTER}")
+        elif short and owner is None:
+            found.append(f"{where}: {goal['board']} {goal['row']} is {goal_figure(board, goal):g} against a target "
+                         f"of {bound:g} and names no owner")
+        mark = (goal["board"], goal["row"])
+        if mark in seen:
+            found.append(f"{where}: {'/'.join(mark)} twice")
+        seen.add(mark)
+    if not found and render_goals(doc["goals"]) != text:
+        found.append("not written as perf_landings.py writes it (sorted goals, the about, indent 2)")
+    return (doc["goals"] if not found else None), found
 
 
 def owed_line(got: dict) -> str:
@@ -516,13 +1052,13 @@ def log_of_run(said: str) -> Path | None:
     return Path(found[-1]) if found else None
 
 
-def kept_run(store: Path, board: Board, commit: str, tree: str, log: Path) -> Reading:
-    """A board's run of `commit` (tree `tree`), whose bx log is `log`, kept under the store: its log, the files bx
-    brought back for it (`<log>.artifacts`, bx RFC 0008 4.7) under `<tree>/<board>.files`, and its reading, so
-    what the run left is read on this machine after its run directory on the machine that ran it is gone."""
+def kept_files(at: Path, board: Board, log: Path, what: str) -> Path:
+    """The log of a run of `board` (`what` names it) and the files bx brought back for it (`<log>.artifacts`, bx RFC
+    0008 4.7), copied to `<at>/<board>.files`, so what the run left is read on this machine after its run directory
+    on the machine that ran it is gone."""
     if not log.is_file():
-        raise Unread(f"{board.name} at {commit[:12]}: the run's log {log} is not on this machine")
-    files = store / tree / f"{board.name}.files"
+        raise Unread(f"{what}: the run's log {log} is not on this machine")
+    files = at / f"{board.name}.files"
     if files.exists():
         shutil.rmtree(files)
     files.mkdir(parents=True)
@@ -530,6 +1066,15 @@ def kept_run(store: Path, board: Board, commit: str, tree: str, log: Path) -> Re
     brought = Path(f"{log}.artifacts")
     if brought.is_dir():
         shutil.copytree(brought, files, dirs_exist_ok=True)
+    return files
+
+
+def kept_run(store: Path, board: Board, commit: str, tree: str, log: Path) -> Reading:
+    """A board's run of `commit` (tree `tree`), whose bx log is `log`, kept under the store: its log and files
+    under `<tree>/<board>.files` (`kept_files`), and its reading."""
+    if board.read is None:
+        raise Unread(f"{board.name} is a paired board, whose runs are of two commits")
+    files = kept_files(store / tree, board, log, f"{board.name} at {commit[:12]}")
     instrument, rows = board.read(log.read_text(encoding="utf-8", errors="replace"), files, commit)
     if not rows:
         raise Unread(f"{board.name} at {commit[:12]} read no row from {log}")
@@ -549,21 +1094,81 @@ def measure(root: Path, store: Path) -> Measure:
         kept = store / tree / f"{board.name}.json"
         if kept.is_file():
             return reading_of(json.loads(kept.read_text(encoding="utf-8")))
-        wt = base_worktree(root)
-        if not wt.is_dir():
-            raise Unread(f"no base worktree at {wt} (make it once: bx-wt new perf-base)")
-        store.mkdir(parents=True, exist_ok=True)
-        with (store / f"base.{wt.name}.lock").open("w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            git(wt, "checkout", "-q", "--detach", commit)
-            subprocess.run(["bx-wt", "submodules", str(wt)], cwd=root, check=True, capture_output=True)
-            done = subprocess.run(bx_argv(board), cwd=wt, check=False, capture_output=True, text=True,
-                                  env={**os.environ, "BX_CLASS": "background"})
-        log = log_of_run(done.stdout + done.stderr)
-        if log is None:
-            raise Unread(f"{board.name} at {commit[:12]}: bx named no log (exit {done.returncode}): "
-                         f"{(done.stdout + done.stderr).strip()[-300:]!r}")
+        log = run_in_base(root, store, commit, bx_argv(board), f"{board.name} at {commit[:12]}")
         return kept_run(store, board, commit, tree, log)
+
+    return read
+
+
+def run_in_base(root: Path, store: Path, commit: str, argv: list[str], what: str) -> Path:
+    """The bx log of `argv` run in the base worktree moved to `commit`, under that worktree's lock."""
+    wt = base_worktree(root)
+    if not wt.is_dir():
+        raise Unread(f"no base worktree at {wt} (make it once: bx-wt new perf-base)")
+    store.mkdir(parents=True, exist_ok=True)
+    with (store / f"base.{wt.name}.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        git(wt, "checkout", "-q", "--detach", commit)
+        subprocess.run(["bx-wt", "submodules", str(wt)], cwd=root, check=True, capture_output=True)
+        done = subprocess.run(argv, cwd=wt, check=False, capture_output=True, text=True,
+                              env={**os.environ, "BX_CLASS": "background"})
+    log = log_of_run(done.stdout + done.stderr)
+    if log is None:
+        raise Unread(f"{what}: bx named no log (exit {done.returncode}): "
+                     f"{(done.stdout + done.stderr).strip()[-300:]!r}")
+    return log
+
+
+#: Measures a paired board at a commit beside one before it.
+MeasurePair = Callable[[Board, str, str], Pair]
+
+
+def bx_pair_argv(board: Board, start: str, end: str) -> list[str]:
+    """A paired board's run: its check set over the commit (source `head`) and the one before (source `base`), each
+    built by a product action of the set (bx RFC 0107, 4.5.4). Its one unit goes to a measurement machine by its
+    plan line's `only_on` and brings back what the line names, so no machine and no artifact is asked for here."""
+    return ["bx", "--timeout", board.timeout, "--checks", board.command, "--source", f"head={end}",
+            "--source", f"base={start}"]
+
+
+def pair_key(root: Path, board: Board, start: str, end: str, driver: str) -> str:
+    """What a pair's reading is kept by: the trees of its two commits, and the board's instrument in the commit
+    whose checkout measures them (`driver`), whose probe and build rules both arms are made with."""
+    trees = [git(root, "rev-parse", f"{commit}^{{tree}}").strip() for commit in (start, end)]
+    tools = git(root, "ls-tree", "-r", driver, "--", *board.instrument)
+    return digest({"trees": trees, "instrument": tools})
+
+
+def kept_pair(at: Path, board: Board, start: str, end: str, log: Path) -> Pair:
+    """A paired board's run of `end` beside `start`, whose bx log is `log`, kept under `at` as `kept_run` keeps one."""
+    if board.pair is None:
+        raise Unread(f"{board.name} is no paired board")
+    what = f"{board.name} at {end[:12]} beside {start[:12]}"
+    files = kept_files(at, board, log, what)
+    instrument, before, after, step = board.pair(log.read_text(encoding="utf-8", errors="replace"), files, start,
+                                                 end)
+    if not step:
+        raise Unread(f"{what} read no row of the step from {log}")
+    got = Pair(board.name, start, end, instrument, before, after, step, str(log))
+    (at / f"{board.name}.json").write_text(json.dumps(got.doc(), indent=1) + "\n", encoding="utf-8")
+    return got
+
+
+def measure_pair(root: Path, store: Path, driver: str) -> MeasurePair:
+    """A paired board's reading of a commit beside one before it: the one kept under `pairs/<pair_key>`, or the run
+    of its check set in the base worktree moved to `driver` (the commit main is read at, so every pair of one
+    sheriff's run is measured with one instrument), kept (`kept_pair`)."""
+
+    def read(board: Board, start: str, end: str) -> Pair:
+        if board.gap:
+            raise Unread(f"{board.name} is not read: {board.gap}")
+        at = store / "pairs" / pair_key(root, board, start, end, driver)
+        kept = at / f"{board.name}.json"
+        if kept.is_file():
+            return pair_of(json.loads(kept.read_text(encoding="utf-8")))
+        log = run_in_base(root, store, driver, bx_pair_argv(board, start, end),
+                          f"{board.name} at {end[:12]} beside {start[:12]}")
+        return kept_pair(at, board, start, end, log)
 
     return read
 
@@ -601,7 +1206,7 @@ class Read(NamedTuple):
 
 
 def read_board(root: Path, board: Board, chain: list[str], journal: Path, read: Measure, owed: list[dict],
-               today: dt.date, since: str | None) -> Read:
+               today: dt.date, since: str | None, read_pair: MeasurePair | None = None) -> Read:
     """One board over the landings since its last reading (module doc)."""
     reaches = BUILT_FROM + board.instrument
     base, unread = last_read(journal, board.name, chain)
@@ -623,6 +1228,11 @@ def read_board(root: Path, board: Board, chain: list[str], journal: Path, read: 
     if tip in unread:
         print(f"perf-landings: {board.name}: {tip[:12]} could not be measured before, and nothing landed on it since")
         return Read(owed, None, EXIT_OK)
+    if board.pair is not None:
+        if read_pair is None:
+            print(f"perf-landings: {board.name}: a paired board, and this run measures no pairs", file=sys.stderr)
+            return Read(owed, None, EXIT_USAGE)
+        return read_pair_board(root, board, base, landings, read_pair, owed, today)
     anew = [c for c in landings if any(touches(p, board.instrument) for p in changed(root, c))]
     if anew:
         # A landing that changed the instrument begins the board anew: nothing across it is compared.
@@ -668,6 +1278,43 @@ def read_board(root: Path, board: Board, chain: list[str], journal: Path, read: 
     return Read(owed, {"board": board.name, "commit": tip, "instrument": after.instrument}, EXIT_OK)
 
 
+def read_pair_board(root: Path, board: Board, base: str, landings: list[str], read: MeasurePair, owed: list[dict],
+                    today: dt.date) -> Read:
+    """A paired board over `landings` since `base` (module doc, The paired boards). Both ends of every pair are
+    measured with the instrument of the checkout that measures them, so no landing begins the board anew."""
+    reaches = BUILT_FROM + board.instrument
+    tip = landings[-1]
+    try:
+        whole = read(board, base, tip)
+    except Unread as why:
+        print(f"perf-landings: {board.name}: {tip[:12]} beside {base[:12]} could not be measured: {why}",
+              file=sys.stderr)
+        return Read(owed, {"board": board.name, "commit": tip, "unread": str(why)}, EXIT_UNREAD)
+    points = [base, *landings]
+
+    def row_of_pair(key: str) -> PairRow:
+        def at(start: str, end: str) -> tuple[Row, Row, Row]:
+            got = read(board, start, end)
+            if got.instrument != whole.instrument or not all(key in rows for rows in (got.before, got.after,
+                                                                                       got.step)):
+                raise Unread(f"{key} is not in a pair of the same instrument")
+            return got.before[key], got.after[key], got.step[key]
+        return at
+
+    keys = sorted(set(whole.before) & set(whole.after) & set(whole.step))
+    worse = 0
+    for key in keys:
+        steps = list(pair_stretches(points, (whole.before[key], whole.after[key], whole.step[key]),
+                                    row_of_pair(key)))
+        owed = owed_after(owed, board.name, key, whole.instrument, steps,
+                          lambda step: made_row(board.name, key, whole.instrument, step,
+                                                subject_of(root, step.end, reaches), today))
+        worse += sum(step.worse for step in steps)
+    print(f"perf-landings: {board.name}: {base[:12]} to {tip[:12]}, {len(landings)} landing(s), "
+          f"{len(keys)} row(s) read in pairs, {worse} worse")
+    return Read(owed, {"board": board.name, "commit": tip, "instrument": whole.instrument}, EXIT_OK)
+
+
 def land_message(before: list[dict], after: list[dict]) -> str:
     """The message of the sheriff's item: the rows it adds and the rows that went, a function of the change."""
     def marks(rows: list[dict]) -> set[tuple[str, str, str]]:
@@ -705,9 +1352,10 @@ def land_register(root: Path, text: str, message: str, submit: Callable[[Path, s
 
 def sheriff(root: Path, journal: Path, read: Measure, today: dt.date, boards: list[str] | None = None,
             since: str | None = None, at: str = "HEAD", write: bool = False,
-            submit: Callable[[Path, str], int] | None = None, table: dict[str, Board] | None = None) -> int:
-    """One run (module doc) on the checkout `root`, of main at `at`, over `boards` (all when None): the rows
-    landed by `submit`, or written in the checkout (`write`), or said."""
+            submit: Callable[[Path, str], int] | None = None, table: dict[str, Board] | None = None,
+            read_pair: MeasurePair | None = None) -> int:
+    """One run (module doc) on the checkout `root`, of main at `at`, over `boards` (all when None), the paired ones
+    by `read_pair`: the rows landed by `submit`, or written in the checkout (`write`), or said."""
     path = root / REGISTER
     text = path.read_text(encoding="utf-8")
     was, found = parse_register(text, BOARDS if table is None else table)
@@ -722,7 +1370,7 @@ def sheriff(root: Path, journal: Path, read: Measure, today: dt.date, boards: li
         if board.gap:
             print(f"perf-landings: {name}: not read: {board.gap}")
             continue
-        got = read_board(root, board, chain, journal, read, owed, today, since)
+        got = read_board(root, board, chain, journal, read, owed, today, since, read_pair)
         owed = got.owed
         rc = max(rc, got.rc)
         if got.entry is not None:
@@ -751,13 +1399,38 @@ def bx_commands(text: str) -> set[str]:
     return set(re.findall(r"^\[commands\.([A-Za-z0-9_-]+)\]\s*$", text, re.M))
 
 
+def bx_checks(text: str) -> set[str]:
+    return set(re.findall(r"^\[checks\.([A-Za-z0-9_-]+)\]\s*$", text, re.M))
+
+
 def check(root: Path) -> list[str]:
     """The committed register reads, every board's command is declared in bx.toml unless the board names its
-    gap, and every instrument file of a board is in the tree."""
+    gap (a paired board's check set, with the units `--pair-units` prints), each board reads one commit's run or
+    a pair's, every instrument file of a board is in the tree, every board's goals are, the goals file reads
+    (`parse_goals`), and every row of a board's own table that falls short of a WIN names an owner of
+    `owners_of` (`owner_findings`)."""
     _, found = parse_register((root / REGISTER).read_text(encoding="utf-8"))
-    declared = bx_commands((root / "bx.toml").read_text(encoding="utf-8"))
+    text = (root / "bx.toml").read_text(encoding="utf-8")
+    declared, sets = bx_commands(text), bx_checks(text)
+    try:
+        owners = owners_of(root)
+    except (OSError, ValueError) as why:
+        return [*found, f"the owners cannot be read ({SIZE_REGISTER}, {STORE}): {why}"]
+    _, said = parse_goals((root / GOALS).read_text(encoding="utf-8"), owners)
+    found += [f"{GOALS}: {line}" for line in said]
+    for name in sorted({board.goals for board in BOARDS.values()} - {GOALS}):
+        if (root / name).is_file():
+            found += owner_findings(name, (root / name).read_text(encoding="utf-8"), owners)
     for board in BOARDS.values():
-        if not board.gap and board.command not in declared:
+        if not (root / board.goals).is_file():
+            found.append(f"{board.name}: its goals {board.goals} are not in the tree")
+        if (board.read is None) == (board.pair is None):
+            found.append(f"{board.name}: a board reads one commit's run or a pair's, not both or neither")
+        if board.pair is not None:
+            if board.command not in sets or board.command not in PAIR_UNITS:
+                found.append(f"{board.name}: bx.toml declares no check set {board.command} whose units "
+                             "--pair-units prints")
+        elif not board.gap and board.command not in declared:
             found.append(f"{board.name}: bx.toml declares no command {board.command}")
         for path in board.instrument:
             if not (root / path).exists():
@@ -904,11 +1577,16 @@ def selftest() -> int:
             run = files / "target/pico-compare/opcount-last" / host
             run.mkdir(parents=True)
             (run / "record.txt").write_text(record.format(tree=tree), encoding="utf-8")
-            (run / "per-op.tsv").write_text("put\tP\top\t2389.0\t-\nput\tW\top\t2506.0\t-\nget\tW\tpeer\t9.0\t4.0\n",
-                                            encoding="utf-8")
+            (run / "per-op.tsv").write_text("put\tP\top\t2389.0\t-\nput\tW\top\t2506.0\t-\nget\tW\tpeer\t9.0\t4.0\n"
+                                            "none\tW\top\t100.0\t-\nnone\tP\top\t90.0\t-\n"
+                                            "declare-recv\tW\top\t50.0\t-\n", encoding="utf-8")
         instrument, rows = read_opcount("", files, "a" * 40)
-        expect("an opcount run is read as W's count of each operation and role, P's apart",
-               rows == {"put/op": count(2506.0), "ref/put/op": count(2389.0), "get/peer": count(9.0)}, rows)
+        expect("an opcount run is read as W's count of each operation and role, P's apart, and each one's net: the "
+               "peer's own, the op role's less the paced loop, declare-recv's its line",
+               rows == {"put/op": count(2506.0), "ref/put/op": count(2389.0), "get/peer": count(9.0),
+                        "get/peer/net": count(4.0), "none/op": count(100.0), "ref/none/op": count(90.0),
+                        "put/op/net": count(2406.0), "ref/put/op/net": count(2299.0),
+                        "declare-recv/op": count(50.0), "declare-recv/op/net": count(50.0)}, rows)
         other_instrument, _ = read_opcount("", files, "b" * 40)
         expect("the tree is no part of the instrument", other_instrument == instrument)
         (files / "target/pico-compare/opcount-last/h2/record.txt").write_text(
@@ -949,6 +1627,164 @@ def selftest() -> int:
                and unread(lambda: linux(line(dirty=True), files, "a" * 40))
                and unread(lambda: linux("no line\n", files, "a" * 40)))
 
+        # A reading a run printed whole into its log.
+        printed = 'noise {"x": 1}\n{\n "run": "r",\n "swaps": {"s": {"thr": {"ratio": 1.25, "interval": [1.1, 1.4], ' \
+                  '"better": "higher"}, "lat": {"ratio": 0.8, "interval": [0.7, 0.9], "better": "lower"}, ' \
+                  '"gone": {"ratio": null, "interval": null, "better": "lower"}}},\n "not_measured": {"n": "few"}\n}\nend\n'
+        _, swapped = read_swap(printed, files, "a" * 40)
+        expect("an engine swap's cells are read as the cooperative engine's cost, a rate turned over",
+               swapped["s/lat"] == Row(RATIO, 0.8, 0.7, 0.9)
+               and abs(swapped["s/thr"].point - 0.8) < 1e-9 and abs(swapped["s/thr"].lo - 1 / 1.4) < 1e-9
+               and abs(swapped["s/thr"].hi - 1 / 1.1) < 1e-9
+               and swapped["s/gone"].state == "too-few" and swapped["not-measured/n"].state == "too-few", swapped)
+        expect("a log with no reading of the board is unread",
+               unread(lambda: read_swap('{"run": "r"}\n', files, "a" * 40)))
+        expect("the last reading a log printed is the one read",
+               json_in_log('{"k": 1}\n{"k": 2}\n', lambda d: "k" in d) == {"k": 2})
+        mcu_runs = files / "target/mcu-speed"
+        (mcu_runs / "runs/r1").mkdir(parents=True)
+        (mcu_runs / "runs/r2").mkdir(parents=True)
+        mcu_doc = {"record": {"tree": "a" * 40, "platform": {"qemu_machine": "mps2-an385"}, "zephyr": "z"},
+                   "cells": []}
+        (mcu_runs / "runs/r1/mcu-speed.json").write_text(json.dumps(mcu_doc), encoding="utf-8")
+        (mcu_runs / "runs/r2/mcu-speed.json").write_text(json.dumps(mcu_doc), encoding="utf-8")
+        expect("two MCU runs of one commit and no last-run are not one reading",
+               unread(lambda: read_mcu("", files, "a" * 40)))
+        (mcu_runs / "last-run").write_text("/slot/target/mcu-speed/runs/r2\n", encoding="utf-8")
+        mcu_instrument, _ = read_mcu("", files, "a" * 40)
+        (mcu_runs / "runs/r2/mcu-speed.json").write_text(json.dumps({**mcu_doc, "record": {
+            **mcu_doc["record"], "zephyr": "patched"}}), encoding="utf-8")
+        expect("the MCU run last-run names is read, and its Zephyr tree is its instrument",
+               read_mcu("", files, "a" * 40)[0] != mcu_instrument)
+        expect("an MCU run of another commit is unread", unread(lambda: read_mcu("", files, "b" * 40)))
+
+        # rust-stock: a fan-in run of upstream's zenoh beside the family, wz's cost over upstream's.
+        fan = files / FANIN_LAST / "h1"
+        fan.mkdir(parents=True)
+
+        def fan_run(pairs: str = "PP,WW", tree: str = "a" * 40, defect: str = "") -> None:
+            (fan / "record.txt").write_text(
+                f"run=r\ntree={tree}\nrounds=3 of each pair, alternating; pairs={pairs} publishers=3 size=4000000 "
+                "hz=20 seconds=10 cc=block\nreference=zenoh-1.10.2 image=x\n", encoding="utf-8")
+            ran = [{"pair": pair, "round": k, "ran": True, "problems": [],
+                    "defects": [defect] if defect and pair == "WW" and k == 1 else [], "delivered": 1.0,
+                    "lat_us_p50": base * 1000.0 + k, "lat_us_p99": base * 2000.0 + k, "put_us_p99": base * 500.0,
+                    "rss_kib_sub": base * 30000.0, "rss_kib_pub_max": base * 15000.0}
+                   for k in range(3) for pair, base in zip(pairs.split(","), (1.0, 10.0))]
+            (fan / "rounds.jsonl").write_text("".join(json.dumps(r) + "\n" for r in ran), encoding="utf-8")
+
+        fan_run()
+        fan_instrument, fanned = read_fanin_stock("", files, "a" * 40)
+        expect("a fan-in run is read as the family's cost over upstream's zenoh, each figure with its interval",
+               fanned["lat_us_p50"].state == RATIO and fanned["lat_us_p50"].lo > 9.0
+               and fanned["rss_kib_pub_max"].state == RATIO and fanned["delivered"].point == 1.0
+               and set(fanned) == set(FANIN_STOCK), fanned)
+        fan_run(defect="pub0: 3 of 10 sample(s) did not arrive")
+        expect("a defect of the family's round is a repetition wz lost",
+               read_fanin_stock("", files, "a" * 40)[1]["lat_us_p50"].state == LOST)
+        fan_run(pairs="WW,CC")
+        expect("an engine pair's run, or a run of another tree, is no stock run",
+               unread(lambda: read_fanin_stock("", files, "a" * 40)))
+        fan_run(tree="b" * 40)
+        expect("and the instrument is the run's shape, not its tree",
+               unread(lambda: read_fanin_stock("", files, "a" * 40))
+               and read_fanin_stock("", files, "b" * 40)[0] == fan_instrument)
+        shutil.rmtree(fan)
+
+        # The goals: a baseline, a target, and the owner of a gap.
+        gboards = {"r": Board("r", RATIO, "c", read_swap, (), sampled=True),
+                   "n": Board("n", COUNT, "c", read_swap, (), sampled=False),
+                   "t": Board("t", RATIO, "c", read_swap, (), sampled=True, goals="deploy/table.json")}
+        short = {"board": "r", "row": "lat", "unit": "us", "owner": "debt-gap",
+                 "baseline": {"wz": 200, "reference": 100, "host": "h", "date": "2026-12-11"},
+                 "target": {"at_most": 1.0}}
+        met = {"board": "n", "row": "put/op", "unit": "Ir",
+               "baseline": {"wz": 90, "reference": 100, "commit": "c" * 10, "date": "2026-12-11"},
+               "target": {"at_most": 100}}
+
+        def goals_said(goals: list[dict], text: str | None = None) -> list[str]:
+            return parse_goals(text if text is not None else render_goals(goals), {"S3-1c", "debt-gap"}, gboards)[1]
+
+        expect("goals as written read, a gap with its owner and a figure that meets its target with none",
+               goals_said([short, met]) == [] and goals_said([{**short, "owner": "S3-1c"}]) == [],
+               goals_said([short, met]))
+        expect("a goal short of its target with no owner, or an owner no register has, is refused",
+               any("names no owner" in f for f in goals_said([{k: v for k, v in short.items() if k != "owner"}]))
+               and any("no open debt" in f for f in goals_said([{**short, "owner": "gone"}])))
+        expect("a count is held to its own figure, a ratio to wz's cost over the reference, turned over when "
+               "better higher",
+               goal_figure(gboards["n"], met) == 90.0 and goal_figure(gboards["r"], short) == 2.0
+               and goal_figure(gboards["r"], {**short, "better": "higher"}) == 0.5
+               and any("names no owner" in f for f in goals_said([{**met, "target": {"at_most": 80}}])))
+        expect("a goal of a board whose goals are another table's, of no board, or twice is refused",
+               any("deploy/table.json" in f for f in goals_said([{**short, "board": "t"}]))
+               and any("no board" in f for f in goals_said([{**short, "board": "z"}]))
+               and any("twice" in f for f in goals_said([short, dict(short)])))
+        expect("a baseline without its date or its two figures, a target of another bound, a field no goal has, "
+               "and a file with more than its goals are refused",
+               goals_said([{**short, "baseline": {"wz": 2, "reference": 1}}]) != []
+               and goals_said([{**short, "baseline": {**short["baseline"], "reference": 0}}]) != []
+               and goals_said([{**short, "target": {"ratio": 1.0}}]) != []
+               and goals_said([{**short, "note": "x"}]) != []
+               and goals_said([], json.dumps({**json.loads(render_goals([])), "items": []})) != [])
+        expect("goals not as written are refused",
+               goals_said([], render_goals([]).replace("\n  ", "\n ")) != [])
+        expect("the steps of the size register are its [[step]] tables' ids, a withdrawn step aside",
+               step_ids('[[family]]\nid = "f"\n\n[[step]]\nid = "S1"\ntitle = "x"\n\n[[row]]\nid = "r"\n'
+                        '\n[[step]]\nid = "S2"\nstatus = "withdrawn"\n\n[[step]]\nid = "S3"\nstatus = "branch"\n')
+               == {"S1", "S3"})
+        def refuses(call: Callable[[], object]) -> bool:
+            try:
+                call()
+            except ValueError:
+                return True
+            return False
+
+        expect("the open debts are the store's inventory entries of the open-debt register that are active",
+               open_debts(json.dumps({"inventory_entries": {
+                   "debt-a": {"status": "active", "source": OPEN_DEBT_SOURCE},
+                   "debt-b": {"status": "deprecated", "source": OPEN_DEBT_SOURCE},
+                   "debt-c": {"status": "active", "source": f"{OPEN_DEBT_SOURCE}, carry axis"},
+                   "access-acl": {"status": "active", "source": "zenoh-acl plugin"}}})) == {"debt-a", "debt-c"}
+               and refuses(lambda: open_debts("{}")))
+
+        # The owners of a board's own table: every row short of a WIN names one an owner register has.
+        def held_table(rows: dict, schema: str = HELD_TABLES[0]) -> str:
+            return json.dumps({"schema": schema, "rows": rows})
+
+        held = held_table({"a": {"held": {"ratio_at_most": 1.2}, "debt": "debt-gap"},
+                           "b": {"held": {"locked": True}, "debt": None},
+                           "c": {"held": None, "debt": None},
+                           "d": {"held": {"reference_lost": "why"}, "debt": "debt-gap"},
+                           "e": {"held": {"shortfall_at_most": 0}, "debt": None},
+                           "f": {"held": {"shortfall_at_most": 2}, "debt": UNFILED_DEBT},
+                           "g": {"held": {"ratio_at_most": 1.1}, "debt": "debt-gone"}})
+        expect("a held row a run filled that is no lock is short, owned by its debt; a lock, a row not filled, a cell "
+               "the reference lost and a shortfall of 0 are not; debt-TBD names no owner",
+               short_rows(held) == [("a", "debt-gap"), ("f", None), ("g", "debt-gone")], short_rows(held))
+        expect("a short row with no owner, and an owner no register has, are found, one line an owner",
+               owner_findings("t.json", held, {"debt-gap"})
+               == ["t.json: f falls short of a WIN and names no owner",
+                   "t.json: 1 short row(s) (g) name debt-gone, which is no open debt of "
+                   f"{STORE} and no step of {SIZE_REGISTER}"]
+               and owner_findings("t.json", held_table({"a": {"held": {"ratio_at_most": 1.2}, "debt": "S2-4"}},
+                                                       HELD_TABLES[2]), {"S2-4"}) == [],
+               owner_findings("t.json", held, {"debt-gap"}))
+
+        def swap_cell(interval: list | None, better: str = "lower", **mark: str) -> dict:
+            return {"better": better, "interval": interval, **({"loses": mark} if mark else {})}
+
+        swaps = json.dumps({"schema": SWAP_TABLE, "swaps": {"s": {"cells": {
+            "won": swap_cell([0.8, 0.9]), "won-higher": swap_cell([1.1, 1.2], "higher"),
+            "tie": swap_cell([0.963, 1.0]), "lost-higher": swap_cell([0.8, 0.9], "higher", why="w", paid_by="debt-gap"),
+            "unread": swap_cell(None)}}}})
+        expect("an engine swap's measured cell not won (a tie included) is short, owned by its mark's debt; a cell won, "
+               "either way better, or not measured is not",
+               short_rows(swaps) == [("s/tie", None), ("s/lost-higher", "debt-gap")], short_rows(swaps))
+        expect("a table of another schema is found, not read as having no short row",
+               refuses(lambda: short_rows(json.dumps({"schema": "x", "rows": {}})))
+               and owner_findings("x.json", json.dumps({"schema": "x"}), set()) != [])
+
         # A run kept: its log and the files bx brought back, read on this machine.
         log = base / "logs/run.log"
         brought = base / "logs/run.log.artifacts/target/pico-compare/opcount-last/h1"
@@ -976,7 +1812,7 @@ def selftest() -> int:
                and "--host" not in argv, argv)
         os.environ["WZ_PERF_HOST"] = "m"
         expect("a sampled board goes to the machine named, a count to any",
-               bx_argv(BOARDS["pico-linux"])[3:5] == ["--host", "m"] and "--host" not in bx_argv(BOARDS["pico-ir"]))
+               bx_argv(BOARDS["ap"])[3:5] == ["--host", "m"] and "--host" not in bx_argv(BOARDS["pico-ir"]))
         os.environ.pop("WZ_PERF_HOST", None)
 
         # The sheriff, on a repository whose landings move one count.
@@ -1096,16 +1932,209 @@ def selftest() -> int:
         (repo / "crates/stray").write_text("x\n", encoding="utf-8")
         expect("a checkout that is not clean lands nothing", run(submit=submit) == EXIT_USAGE)
 
+        # A paired board: each row read as a pair, and a worse pair halved by pairs.
+        expect("a pair is worse, better or the same by its step's interval alone",
+               pair_moved(ratio(0.9, 1.1), ratio(1.0, 1.2), ratio(1.01, 1.1)) == WORSE
+               and pair_moved(ratio(0.9, 1.1), ratio(1.0, 1.2), ratio(0.9, 0.99)) == BETTER
+               and pair_moved(ratio(0.9, 1.1), ratio(1.2, 1.4), ratio(0.98, 1.05)) == SAME
+               and pair_moved(ratio(0.9, 1.1), Row(LOST, why="r1"), Row(LOST, why="r1")) == WORSE
+               and pair_moved(Row(LOST, why="r1"), ratio(0.9, 1.1), Row("reference-lost")) == BETTER
+               and pair_moved(ratio(0.9, 1.1), ratio(1.0, 1.2), Row("too-few")) == UNKNOWN
+               and pair_moved(Row("too-few"), ratio(1.0, 1.2), ratio(1.1, 1.2)) == UNKNOWN)
+
+        def ends(a: float, b: float) -> tuple[Row, Row, Row]:
+            return ratio(a * 0.99, a * 1.01), ratio(b * 0.99, b * 1.01), ratio(b / a * 0.995, b / a * 1.005)
+
+        def paired(values: list[float | None]) -> tuple[list[tuple], list[tuple]]:
+            points = [f"p{at}" for at in range(len(values))]
+            pairs: list[tuple] = []
+
+            def at(start: str, end: str) -> tuple[Row, Row, Row]:
+                pairs.append((start, end))
+                a, b = values[points.index(start)], values[points.index(end)]
+                if a is None or b is None:
+                    raise Unread("no build")
+                return ends(a, b)
+
+            whole = ends(values[0], values[-1])  # type: ignore[arg-type]
+            steps = list(pair_stretches(points, whole, at))
+            return [(s.start, s.end, s.whole, s.worse) for s in steps], pairs
+
+        one_pair = paired([1.0, 1.0, 1.0, 1.5, 1.5])
+        expect("a worse pair is the one landing's that made it, found by reading the halves as pairs",
+               one_pair == ([("p0", "p2", True, False), ("p2", "p3", True, True), ("p3", "p4", True, False)],
+                            [("p0", "p2"), ("p2", "p4"), ("p2", "p3"), ("p3", "p4")]), one_pair)
+        expect("a pair worse only across its halves, or over a landing that could not be read, is not named "
+               "one landing's",
+               paired([1.0, 1.004, 1.008])[0] == [("p0", "p2", False, True)]
+               and paired([1.0, None, 1.5])[0] == [("p0", "p2", False, True)])
+        pair_step = Step("s", "l5", ratio(0.9, 1.1), ratio(1.2, 1.4), True, True, ratio(1.2, 1.3))
+        made = made_row("b", "r", "i", pair_step, "subject", dt.date(2026, 12, 11))
+        expect("a pair owes the figure before as its run read it, up to that times the least its step proves",
+               (made["before"], round(made["after"], 9)) == (1.0, 1.2), made)
+
+        # The pico ABI matrix as a pair: one run, arm B the commit before.
+        rate_key = pm.row_key("tcp", False, "thr", 8, "msgs_per_s")
+
+        def pcell(arm: str, rep: int, rate: float) -> dict:
+            return {"arm": arm, "transport": "tcp", "batching": False, "workload": "thr", "size": 8, "rep": rep,
+                    "status": "measured", "figures": {"msgs_per_s": rate, "cpu_ns_per_msg": 100.0, "rss_kib": 1000}}
+
+        pair_record = {"platform": "linux", "engine": "coop", "stdlib": "nostd", "preset": "zenoh-pico",
+                       "builds": {"commit": "e" * 40},
+                       "base_package": {"commit": "s" * 40, "wz_engine": "coop", "wz_stdlib": "nostd",
+                                        "wz_udp_features": []}}
+        pair_cells = [pcell(arm, rep, rate + rep) for rep in (1, 2, 3)
+                      for arm, rate in (("P", 1000.0), ("B", 1000.0), ("W", 500.0))]
+        pair_files = base / "pair-files"
+        pair_dir = pair_files / "u0" / PERF_PAIR_LAST / "h1"
+        pair_dir.mkdir(parents=True)
+
+        def pair_result(**change: object) -> str:
+            return json.dumps({"schema": pm.SCHEMA, "record": {**pair_record, **change}, "cells": pair_cells})
+
+        (pair_dir / "perf.json").write_text(pair_result(), encoding="utf-8")
+        linux_pair = read_perf_pair("linux")
+        p_instrument, p_before, p_after, p_step = linux_pair("", pair_files, "s" * 40, "e" * 40)
+        expect("a pair's run is read as the commit before's and the commit's each over P, and the one over the "
+               "other, with the instrument a run of the commit alone is read with",
+               p_step[rate_key].state == RATIO and p_step[rate_key].lo > 1.0
+               and abs(p_before[rate_key].point - 1.0) < 0.05 and p_after[rate_key].point > 1.5
+               and p_instrument == said_instrument, (p_before.get(rate_key), p_after.get(rate_key), p_step.get(rate_key)))
+
+        def pair_unread(**change: object) -> bool:
+            (pair_dir / "perf.json").write_text(pair_result(**change), encoding="utf-8")
+            return unread(lambda: linux_pair("", pair_files, "s" * 40, "e" * 40))
+
+        expect("a run of other commits, of another platform, traced, or whose build before is of another engine "
+               "or names no udp features is unread",
+               pair_unread(builds={"commit": "x" * 40}) and pair_unread(base_package={"commit": "x" * 40})
+               and pair_unread(platform="windows-x64") and pair_unread(text_trace=True)
+               and pair_unread(base_package={**pair_record["base_package"], "wz_engine": "tokio"})
+               and pair_unread(base_package={k: v for k, v in pair_record["base_package"].items()
+                                             if k != "wz_udp_features"}))
+        (pair_dir / "perf.json").write_text(pair_result(), encoding="utf-8")
+        (pair_files / "u1" / PERF_PAIR_LAST / "h2").mkdir(parents=True)
+        (pair_files / "u1" / PERF_PAIR_LAST / "h2" / "perf.json").write_text(pair_result(), encoding="utf-8")
+        expect("two results are not one pair's run", unread(lambda: linux_pair("", pair_files, "s" * 40, "e" * 40)))
+        pair_log = base / "logs/pair.log"
+        pair_log.write_text("x\n", encoding="utf-8")
+        brought_pair = Path(f"{pair_log}.artifacts") / "u0" / PERF_PAIR_LAST / "h1"
+        brought_pair.mkdir(parents=True)
+        (brought_pair / "perf.json").write_text(pair_result(), encoding="utf-8")
+        kept_pairs = store / "pairs" / "k"
+        got_pair = kept_pair(kept_pairs, BOARDS["pico-linux"], "s" * 40, "e" * 40, pair_log)
+        expect("a kept pair holds its log and files and reads back as it was read",
+               pair_of(json.loads((kept_pairs / "pico-linux.json").read_text(encoding="utf-8"))) == got_pair
+               and (kept_pairs / "pico-linux.files/run.log").is_file() and rate_key in got_pair.step
+               and got_pair.run == str(pair_log))
+        expect("a paired board is kept by the sheriff alone, and a board of one commit is no pair",
+               unread(lambda: kept_run(store, BOARDS["pico-linux"], "a" * 40, "t" * 40, pair_log))
+               and unread(lambda: kept_pair(kept_pairs, BOARDS["ap"], "s" * 40, "e" * 40, pair_log)))
+        expect("a paired board's run is its check set over the commit and the one before, each a source",
+               bx_pair_argv(BOARDS["pico-linux"], "s" * 40, "e" * 40)
+               == ["bx", "--timeout", "8h", "--checks", "perf-pair", "--source", f"head={'e' * 40}",
+                   "--source", f"base={'s' * 40}"])
+
+        # The sheriff over a paired board.
+        prepo, pjournal = base / "prepo", base / "preceipts" / JOURNAL
+        git(base, "init", "-q", "-b", "main", str(prepo))
+        for key, value in (("user.email", "t@example.com"), ("user.name", "t"), ("commit.gpgsign", "false"),
+                           ("core.hooksPath", "/dev/null")):
+            git(prepo, "config", key, value)
+        for directory in ("deploy", "crates", "scripts"):
+            (prepo / directory).mkdir()
+        (prepo / REGISTER).write_text(render([]), encoding="utf-8")
+        (prepo / "scripts/probe.c").write_text("one\n", encoding="utf-8")
+
+        def plant(value: str, subject: str) -> str:
+            (prepo / "crates/image").write_text(f"{value}\n{subject}\n", encoding="utf-8")
+            git(prepo, "add", "crates/image", REGISTER, "scripts/probe.c")
+            git(prepo, "commit", "-q", "-m", subject)
+            return git(prepo, "rev-parse", "HEAD").strip()
+
+        def pair_reader(log: str, files: Path, start: str, end: str) -> tuple:
+            raise AssertionError("the sheriff's test measures pairs by its own reader")
+
+        paired_board = Board("p", RATIO, "s", None, ("scripts/probe.c",), sampled=True, pair=pair_reader)
+        pairs_asked: list[tuple[str, str]] = []
+
+        def measured_pair(board: Board, start: str, end: str) -> Pair:
+            pairs_asked.append((start, end))
+            values = [git(prepo, "show", f"{commit}:crates/image").splitlines()[0] for commit in (start, end)]
+            if "None" in values:
+                raise Unread("does not build")
+            before_row, after_row, step_row = ends(float(values[0]), float(values[1]))
+            return Pair(board.name, start, end, "i", {"r": before_row}, {"r": after_row}, {"r": step_row})
+
+        def prun(**how: object) -> int:
+            pairs_asked.clear()
+            return sheriff(prepo, pjournal, measured, dt.date(2026, 12, 11), table={"p": paired_board}, write=True,
+                           **how)  # type: ignore[arg-type]
+
+        def prows() -> list[tuple]:
+            got_rows, _ = parse_register((prepo / REGISTER).read_text(encoding="utf-8"), {"p": paired_board})
+            return [(r["landing"], round(r["before"], 6), round(r["after"], 6)) for r in got_rows or []]
+
+        plant("1.0", "feat: the image")
+        p_grew = plant("1.1", "feat: more")
+        expect("a paired board reads the newest landing beside main before it, and owes what its step proves",
+               prun(read_pair=measured_pair) == EXIT_OK
+               and pairs_asked == [(git(prepo, "rev-parse", p_grew + "^").strip(), p_grew)]
+               and prows() == [(p_grew, 1.0, round(1.1 * 0.995, 6))], (pairs_asked, prows()))
+        p_same = plant("1.1", "fix: the same")
+        p_worse = plant("1.4", "feat: slower")
+        expect("the next run halves a worse pair by pairs to the landing that made it",
+               prun(read_pair=measured_pair) == EXIT_OK
+               and pairs_asked == [(p_grew, p_worse), (p_grew, p_same), (p_same, p_worse)]
+               and prows()[-1] == (p_worse, 1.1, round(1.4 * 0.995, 6)), (pairs_asked, prows()))
+        plant("1.4", "fix: again")
+        expect("a paired board is not read by a run given no measure of pairs, and nothing is kept",
+               prun() == EXIT_USAGE and pairs_asked == [])
+        plant("None", "feat: broken")
+        expect("a pair that could not be measured is said, and kept as unread",
+               prun(read_pair=measured_pair) == EXIT_UNREAD and '"unread"' in pjournal.read_text(encoding="utf-8"))
+
     found_here = check(ROOT)
     expect("the committed register reads, every board's command is declared or its gap named, and every "
            "instrument is in the tree", found_here == [], found_here)
     expect("every board reads by a kind this module compares", all(b.kind in (COUNT, RATIO) for b in BOARDS.values()))
     script = (ROOT / "scripts/pico-compare.sh").read_text(encoding="utf-8")
     declared = (ROOT / "bx.toml").read_text(encoding="utf-8")
-    expect("what a board asks bx to bring back is a place its run leaves and its command declares",
-           all(f'"{path}"' in declared and (path.startswith("target/pico-compare/last/") or path in script)
-               for board in BOARDS.values() for path in board.artifacts)
-           and "bench_keep_last" in script)
+
+    def table(header: str) -> str:
+        start = declared.find(f"[{header}]\n")
+        end = declared.find("\n[", start + 1)
+        return declared[start:end] if start >= 0 else ""
+
+    def block(command: str) -> str:
+        return table(f"commands.{command}")
+
+    expect("a sampled board's command runs on a measurement machine alone, a counted one on any machine",
+           all(('only_on = ["measure"]' in block(board.command)) == board.sampled
+               for board in BOARDS.values() if not board.gap and board.name != "mcu" and board.pair is None), [
+               board.name for board in BOARDS.values() if not board.gap and board.pair is None
+               and ('only_on = ["measure"]' in block(board.command)) != board.sampled])
+    expect("what a board asks bx to bring back is what its command declares, and pico-compare.sh leaves its runs there",
+           all(f'"{path}"' in block(board.command) for board in BOARDS.values() for path in board.artifacts)
+           and "bench_keep_last" in script and all(f"last/{mode}" in declared for mode in ("perf", "opprofile", "fanin")))
+
+    units = PAIR_UNITS["perf-pair"]
+    expect("the pair's one unit runs on a measurement machine alone, over the two builds, and brings back its run",
+           len(units) == 1 and units[0]["name"] == BOARDS["pico-linux"].name and units[0]["only_on"] == ["measure"]
+           and units[0]["cache"] is False and units[0]["artifacts"] == [PERF_PAIR_LAST]
+           and units[0]["argv"][:5] == ["bash", "scripts/pico-compare.sh", "perf-pair", "products/perf-base",
+                                        "products/perf-head"]
+           and 'perf-pair) perf_pair "$@" ;;' in script and "bench_keep_last perf-pair" in script, units)
+    pair_set = table("checks.perf-pair")
+    expect("bx.toml's pair set prints its units and uses two builds, each an action of a commit that makes the "
+           "products the unit reads",
+           '"--pair-units", "perf-pair"' in pair_set and 'uses = ["perf-base-arms", "perf-head-arms"]' in pair_set
+           and all(f'products = ["{path}"]' in table(f"actions.{name}") and 'git = "self"' in table(f"actions.{name}")
+                   and f"perf-{side}arms products/{source}-src products/perf-{side or 'head-'}".replace("head-head", "head")
+                   for name, path, side, source in (("perf-base-arms", "products/perf-base", "base-", "base"),
+                                                    ("perf-head-arms", "products/perf-head", "", "head")))
+           and (ROOT / "deploy/perf-pair.commit").is_file(), pair_set)
 
     if failures:
         print(f"perf-landings selftest: {len(failures)} of {arms} arm(s) FAILED", file=sys.stderr)
@@ -1120,6 +2149,10 @@ def selftest() -> int:
 def cmd_keep(board: str, commit: str, log: Path) -> int:
     """A run of a board's command made by hand (`bx --command <command>`, which names its full log): kept with its
     files and read, so a later reading finds it by tree."""
+    if BOARDS[board].pair is not None:
+        print(f"perf-landings: --keep refused: {board} is a paired board, whose runs the sheriff keeps by their two "
+              "commits", file=sys.stderr)
+        return EXIT_USAGE
     try:
         sha = git(ROOT, "rev-parse", "--verify", f"{commit}^{{commit}}").strip()
         tree = git(ROOT, "rev-parse", f"{sha}^{{tree}}").strip()
@@ -1136,7 +2169,11 @@ def cmd_boards() -> int:
     for board in BOARDS.values():
         state = f"NOT READ: {board.gap}" if board.gap else "read"
         machine = "the measurement machine ($WZ_PERF_HOST)" if board.sampled else "any machine"
-        print(f"{board.name}: {board.kind}, bx --command {board.command} on {machine}; {state}")
+        if board.pair is not None:
+            print(f"{board.name}: {board.kind}, a landing beside main before it, bx --checks {board.command} on a "
+                  f"measurement machine; {state}")
+        else:
+            print(f"{board.name}: {board.kind}, bx --command {board.command} on {machine}; {state}")
         print(f"  instrument: {', '.join(board.instrument)}")
     return EXIT_OK
 
@@ -1149,6 +2186,7 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--boards", action="store_true")
     mode.add_argument("--keep", nargs=3, metavar=("BOARD", "COMMIT", "LOG"))
     mode.add_argument("--land", action="store_true")
+    mode.add_argument("--pair-units", metavar="SET")
     parser.add_argument("--board", action="append", choices=sorted(BOARDS))
     parser.add_argument("--since")
     parser.add_argument("--at", default="HEAD")
@@ -1164,6 +2202,14 @@ def main(argv: list[str]) -> int:
         return 1 if found else 0
     if args.boards:
         return cmd_boards()
+    if args.pair_units is not None:
+        if args.pair_units not in PAIR_UNITS:
+            print(f"perf-landings: no paired check set {args.pair_units} ({', '.join(sorted(PAIR_UNITS))})",
+                  file=sys.stderr)
+            return EXIT_USAGE
+        for unit in PAIR_UNITS[args.pair_units]:
+            print(json.dumps(unit, sort_keys=True))
+        return EXIT_OK
     if args.keep:
         if args.keep[0] not in BOARDS:
             print(f"perf-landings: no board {args.keep[0]} (--boards lists them)", file=sys.stderr)
@@ -1174,9 +2220,10 @@ def main(argv: list[str]) -> int:
               file=sys.stderr)
         return EXIT_USAGE
     store = receipts()
+    driver = git(ROOT, "rev-parse", "--verify", f"{args.at}^{{commit}}").strip()
     return sheriff(ROOT, store / JOURNAL, measure(ROOT, store), dt.date.today(), boards=args.board,
                    since=args.since, at=args.at, write=args.write,
-                   submit=red_life.submit_item if args.land else None)
+                   submit=red_life.submit_item if args.land else None, read_pair=measure_pair(ROOT, store, driver))
 
 
 if __name__ == "__main__":

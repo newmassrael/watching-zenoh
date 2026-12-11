@@ -76,10 +76,14 @@ committed rows.
     perf_matrix.py run --bin-dir DIR --run DIR [--reps 3] [--sizes 8,64,1024] [--transports ...]
                        [--batching off,on] [--workloads rtt,thr] [--client-cpus CPUS] [--server-cpus CPUS]
                        [--pings 20000] [--warmup-ms 3000] [--window-s 5] [--timeout-ms 100]
-                       [--reference-record FILE] [--external-record FILE] [--trace-text DIR]
-                       [--cells CELL,... | --only-debts RESULT]
+                       [--reference-record FILE] [--external-record FILE] [--base-record FILE]
+                       [--trace-text DIR] [--cells CELL,... | --only-debts RESULT]
         the matrix; DIR (--bin-dir) holds perf_probe_P, perf_probe_W, perf_probe_Wapp and perf_probe_Wudp, and perf_probe_X
-        when the external record says arm X was built. With --trace-text every probe runs under callgrind
+        when the external record says arm X was built. With --base-record FILE (the reference.json of the build
+        before, with its `commit`: `scripts/pico-compare.sh perf-base-arms`) it also holds perf_probe_B, perf_probe_Bapp
+        and perf_probe_Budp, and arm B runs in every repetition beside P and W (`rotation`), its record under
+        `base_package`; a build before on another engine or standard library is refused (`base_refusal`), and the
+        gate reports W over B (`base_report`). With --trace-text every probe runs under callgrind
         (TEXT_TRACE_TOOL), its profile written to DIR by cell, role and pid, for `run-text`: the figures of
         such a run are the tracer's, its record says so (`text_trace`) and the gate refuses it. The cells are the
         product of the four axes unless a selection narrows them: --cells the cells named, each
@@ -228,9 +232,13 @@ the reference's for a figure better when lower, the reference's over wz's for on
 below 1 is wz ahead in every row. The ratio of the medians of the measured repetitions, with its bootstrap
 95% interval (kit_compare.bootstrap_ratio), and the verdict of decision D1 of docs/upstream-parity.md:
 WIN when the whole interval is below 1, LOSS when above, TIE otherwise. A row of the pair's table is
-`{"locked": true}` (WIN only), `{"ratio_at_most": R}` (the upper end of the interval at most R, times
-one plus the table's tolerance), `{"reference_lost": WHY}` (the reference lost every repetition, so the
-cell has no ratio), or null (not filled: a failure that prints the row the run sets). A cell with no row
+`{"held": H, "debt": D}`. H is `{"locked": true}` (WIN only), `{"ratio_at_most": R}` (the upper end of
+the interval at most R, times one plus the table's tolerance), `{"reference_lost": WHY}` (the reference
+lost every repetition, so the cell has no ratio), or null (not filled: a failure that prints the row the
+run sets). D is the debt a filled row that is no lock is filed under (decision D5), debt-<id> of the
+store's inventory, which scripts/lib/perf_landings.py --check holds to be an open one; a lock and a row not
+filled name none. A table of W over P names the debt the rows `record` writes are filed under (`debt`);
+one of W over X lives outside the repository and may leave every debt null. A cell with no row
 fails: the population cannot grow without one. A WIN on a ratcheted row prints the edit that locks it, a
 reading under the ratchet the tighter value, and the cells that are not WIN print as the debts, largest
 ratio first (decision D10).
@@ -288,6 +296,12 @@ ARMS = ("P", "W", "X")
 #: report (`base_report`). No table holds its rows and the gate's outcome is not moved by them.
 BASE_ARM = "B"
 BASE_PAIR = "W/B"
+#: The arms that are builds of wz-capi-pico, each with a build of its own for the program transport
+#: (`perf_probe_<arm>app`) and for udp (`perf_probe_<arm>udp`, its udp/ listener).
+WZ_ARMS = ("W", BASE_ARM)
+#: Why arm B has no udp cells when the build before has no udp/ listener, as W_UDP_WITHOUT_LISTENER says of arm W.
+B_UDP_WITHOUT_LISTENER = ("the build before has no udp/ listener in its udp build (wz-capi-pico's udp-listen), so its "
+                          "server side refuses a udp/ endpoint to listen on")
 DEFAULT_SIZES = (8, 64, 1024)
 #: The seconds the Windows runner (windows/perf_matrix.ps1, the plan's settle_s) gives a server side before the
 #: client side starts. A run here starts the client side once the kernel lists the server side's socket
@@ -329,14 +343,17 @@ W_UDP_WITHOUT_LISTENER = ("arm W's udp build has no udp/ listener (wz-capi-pico'
                           "refuses a udp/ endpoint to listen on (its open fails with -102)")
 
 
-def not_applicable(w_udp_features) -> dict[tuple[str, str], str]:
+def not_applicable(w_udp_features, b_udp_features=None) -> dict[tuple[str, str], str]:
     """The cells an arm has no such transport for, and why, for a run whose arm W runs its udp cells on a build
     with `w_udp_features` (the wz-capi-pico features that build turns on, as cargo resolves them; the record's
     `wz_udp_features`): NOT_APPLICABLE, and arm W's udp cells when that build has no udp/ listener
-    (UDP_LISTENER_FEATURE)."""
+    (UDP_LISTENER_FEATURE). With `b_udp_features`, those of the build before's udp build (arm B), its udp cells
+    likewise."""
     absent = dict(NOT_APPLICABLE)
     if UDP_LISTENER_FEATURE not in set(w_udp_features):
         absent[("W", "udp")] = W_UDP_WITHOUT_LISTENER
+    if b_udp_features is not None and UDP_LISTENER_FEATURE not in set(b_udp_features):
+        absent[(BASE_ARM, "udp")] = B_UDP_WITHOUT_LISTENER
     return absent
 
 #: Every figure a cell can carry, and which way it is better. `perf.json` carries this table, so a reader
@@ -936,9 +953,9 @@ def binary_name(arm: str, transport: str, absent: dict[tuple[str, str], str]) ->
     if (arm, transport) in absent:
         return None
     if transport == "program":
-        return "perf_probe_Wapp"
-    if (arm, transport) == ("W", "udp"):
-        return "perf_probe_Wudp"
+        return f"perf_probe_{arm}app"
+    if transport == "udp" and arm in WZ_ARMS:
+        return f"perf_probe_{arm}udp"
     return f"perf_probe_{arm}"
 
 
@@ -992,14 +1009,15 @@ def probe_states_limits(source: str) -> bool:
     return stated is not None and opened != -1 and stated.end() < opened
 
 
-def probe_builds(script: str) -> dict[str, str]:
-    """The words after each `perf_probe_build "$dir" <arm>` of scripts/pico-compare.sh, by arm, its
-    continuation lines joined."""
+def probe_builds(script: str, verb: str = "perf_probe_build") -> dict[str, str]:
+    """The words after each `<verb> "$dir" <arm>` of scripts/pico-compare.sh, by arm as the script spells it, its
+    continuation lines joined: `perf_probe_build` (one probe) or `perf_wz_probes` (a wz arm's three, their
+    headers' directory after the arm)."""
     joined = script.replace("\\\n", " ")
     builds: dict[str, str] = {}
     for line in joined.splitlines():
         words = line.split()
-        if len(words) >= 3 and words[:2] == ["perf_probe_build", '"$dir"']:
+        if len(words) >= 3 and words[:2] == [verb, '"$dir"']:
             builds[words[2]] = " ".join(words[3:])
     return builds
 
@@ -1470,6 +1488,8 @@ def host_record(args: argparse.Namespace) -> dict:
     record["engine"] = run_engine(record.get("builds") or {})
     record["stdlib"] = run_stdlib(record.get("builds") or {})
     record["preset"] = run_preset(record.get("builds") or {})
+    if getattr(args, "base_record", None):
+        record["base_package"] = json.loads(pathlib.Path(args.base_record).read_text(encoding="utf-8"))
     record["external"] = (json.loads(pathlib.Path(args.external_record).read_text(encoding="utf-8"))
                           if args.external_record else
                           {"status": "not-measured", "why": "the run was given no record of arm X"})
@@ -1627,8 +1647,14 @@ def cmd_run(args: argparse.Namespace) -> int:
               "build (`wz_udp_features`, written by `reference`), so whether arm W listens on udp/ is unknown",
               flush=True)
         return 2
-    absent = not_applicable(w_udp_features)
-    arms = run_arms(record["external"])
+    before = record.get("base_package")
+    if before is not None:
+        why = base_refusal(before, record)
+        if why:
+            print(f"perf-matrix: NOT-MEASURED, the build before (--base-record) {why}", flush=True)
+            return 2
+    absent = not_applicable(w_udp_features, before.get("wz_udp_features") if before is not None else None)
+    arms = run_arms(record["external"], before is not None)
     wanted = {binary_name(arm, t, absent) for arm in arms for t in transports} - {None}
     missing = sorted(b for b in wanted if not os.access(pathlib.Path(args.bin_dir) / b, os.X_OK))
     if missing:
@@ -1657,7 +1683,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     plan = [(rep, transport, batching, size, workload, arm)
             for rep in range(1, args.reps + 1)
             for transport, batching, workload, size in chosen
-            for arm in (arms if rep % 2 else arms[::-1])]
+            for arm in rotation(arms, rep)]
     if selected is None:
         asked = (f"{', '.join(transports)} x batching {', '.join(batchings)} x {', '.join(workloads)} x "
                  f"{', '.join(map(str, sizes))} B")
@@ -1981,9 +2007,34 @@ def external_record(env: dict[str, str], why: str) -> dict:
             "library_sha256": sha256_of(lib), "config_h": str(config), "config_h_sha256": sha256_of(config)}
 
 
-def run_arms(external: dict) -> tuple[str, ...]:
-    """The arms a run measures: P and W always, X when its record says it was built."""
-    return ARMS if external.get("status") == "built" else ("P", "W")
+def base_refusal(before: object, record: dict) -> str:
+    """Why the record of the build before (`run --base-record`, the `reference.json` of its build with its `commit`)
+    cannot stand as arm B beside this run's arm W, or an empty text: it names no commit, or its arm W was built on
+    another engine or with another standard library than this run's, so the step from it would read the form and
+    not the commit."""
+    if not isinstance(before, dict) or not isinstance(before.get("commit"), str) or not before["commit"]:
+        return "names no commit"
+    if run_engine(before) != record.get("engine") or run_stdlib(before) != record.get("stdlib"):
+        return (f"was built on the {run_engine(before)} engine with {run_stdlib(before)}, and this run's arm W on the "
+                f"{record.get('engine')} engine with {record.get('stdlib')}")
+    if not isinstance(before.get("wz_udp_features"), list):
+        return "lists no features of its udp build (`wz_udp_features`)"
+    return ""
+
+
+def run_arms(external: dict, with_base: bool = False) -> tuple[str, ...]:
+    """The arms a run measures: P and W always, X when its record says it was built, and B, the build before, when
+    the run was given its record (`run --base-record`)."""
+    arms = ARMS if external.get("status") == "built" else ("P", "W")
+    return (*arms, BASE_ARM) if with_base else arms
+
+
+def rotation(arms: tuple[str, ...], rep: int) -> tuple[str, ...]:
+    """The order of the arms in repetition `rep` (from 1): each repetition starts one arm later than the one before,
+    so over as many repetitions as arms each arm runs in each place once, as the runner on Windows orders them
+    (`plan_arms`); with two arms that is their alternation."""
+    turn = (rep - 1) % len(arms)
+    return (*arms[turn:], *arms[:turn])
 
 
 def cmd_external_record(out: pathlib.Path, why: str) -> int:
@@ -2017,7 +2068,10 @@ DEFAULT_PLATFORM = "linux"
 #: 0.48 and 0.55% (docs/c-abi-migration/win-p99.md section 2).
 WINDOWS_FOREIGN_LIMIT = 0.002
 FOREIGN_LIMITS = {"linux": FOREIGN_LIMIT, "windows-x64": WINDOWS_FOREIGN_LIMIT, "windows-x86": WINDOWS_FOREIGN_LIMIT}
-TABLE_SCHEMA = "wz-pico-perf-ceiling/1"
+TABLE_SCHEMA = "wz-pico-perf-ceiling/2"
+#: An open debt of the store's inventory, by its id: what a filled row of a table that is no lock is filed under
+#: (decision D5), and a table's own `debt`, the one `record` files the rows it writes under.
+DEBT_ID = re.compile(r"debt-[a-z0-9][a-z0-9-]*")
 #: The engines arm W is built on, as `wz_config.PICO_ENGINES` names them: a run records the one it measured
 #: and a table the one its rows were filled from, and the gate refuses a run against another engine's rows.
 ENGINES = ("coop",)
@@ -2253,8 +2307,27 @@ def row_error(value: object) -> str | None:
     return None
 
 
+def entry_error(value: object, owed: bool) -> str | None:
+    """Why one row of a table is malformed, or None: `{"held": <a row of the four shapes>, "debt": <a debt id or
+    null>}`, a lock or a row not filled with no debt. A filled row that is no lock of a table of W over P
+    (`owed`) names its debt."""
+    if not isinstance(value, dict) or set(value) != {"held", "debt"}:
+        return f'a row is {{"held": ..., "debt": ...}} and nothing else, not {json.dumps(value)}'
+    held, debt = value["held"], value["debt"]
+    error = row_error(held)
+    if error:
+        return error
+    if debt is not None and not (isinstance(debt, str) and DEBT_ID.fullmatch(debt)):
+        return "a row's debt is debt-<id> of the store's inventory, or null"
+    if debt is not None and (held is None or held.get("locked") is True):
+        return "a lock, or a row not filled, is filed under no debt"
+    if owed and held is not None and held.get("locked") is not True and debt is None:
+        return "a filled row that is no lock names the debt it is filed under (decision D5)"
+    return None
+
+
 def parse_table(text: str, pair: str) -> tuple[dict, float]:
-    """The rows and the tolerance of a table of `pair` (W/P or W/X)."""
+    """The held rows (each key's `held`) and the tolerance of a table of `pair` (W/P or W/X)."""
     try:
         doc = json.loads(text, object_pairs_hook=refuse_duplicates)
     except ValueError as error:
@@ -2266,6 +2339,11 @@ def parse_table(text: str, pair: str) -> tuple[dict, float]:
     tolerance = doc.get("tolerance")
     if isinstance(tolerance, bool) or not isinstance(tolerance, (int, float)) or not 0 <= tolerance < 1:
         raise Refused("`tolerance` is a number from 0 up to, not including, 1")
+    owed = pair == PAIR_NAMES["P"]
+    debt = doc.get("debt")
+    if (owed or debt is not None) and not (isinstance(debt, str) and DEBT_ID.fullmatch(debt)):
+        raise Refused("`debt` is debt-<id> of the store's inventory, the debt the rows `record` writes are filed "
+                      "under when they are no lock; a table of W over P names one")
     rows = doc.get("rows")
     if not isinstance(rows, dict):
         raise Refused("`rows` is an object of row keys")
@@ -2273,10 +2351,10 @@ def parse_table(text: str, pair: str) -> tuple[dict, float]:
         parts = key.split("/")
         if len(parts) != 5 or parts[1] not in ("off", "on") or not parts[3].isdigit():
             raise Refused(f"{key} is not <transport>/<off|on>/<workload>/<size>/<figure>")
-        error = row_error(value)
+        error = entry_error(value, owed)
         if error:
             raise Refused(f"{key}: {error}")
-    return rows, float(tolerance)
+    return {key: value["held"] for key, value in rows.items()}, float(tolerance)
 
 
 def table_engine(text: str) -> str | None:
@@ -2528,8 +2606,10 @@ def repository_roots() -> list[pathlib.Path]:
 
 def table_document(pair: str, rows: dict, tolerance: float, engine: str, platform: str, stdlib: str,
                    preset: str | None) -> str:
+    """A whole table of W over X from its held rows: it lives outside the repository, so no row names a debt."""
     return json.dumps({"schema": TABLE_SCHEMA, "pair": pair, "engine": engine, "platform": platform,
-                       "stdlib": stdlib, "preset": preset, "tolerance": tolerance, "rows": rows}, indent=1)
+                       "stdlib": stdlib, "preset": preset, "tolerance": tolerance,
+                       "rows": {key: {"held": held, "debt": None} for key, held in rows.items()}}, indent=1)
 
 
 def print_pair(pair: str, table: str, tolerance: float | None, judged: list[Judged],
@@ -2648,7 +2728,8 @@ def tightens(old: dict | None, new: dict) -> bool:
 def recorded_table(text: str, doc: dict) -> tuple[str, list[str], int]:
     """The table `text` with the rows the reading `doc` sets written (`judge`'s edits: a row not filled filled,
     a WIN locked, a ratchet read under tightened, a cell the reference lost and now measures given its ratio),
-    the keys written, and how many of the table's rows the run failed, which are left as they were. A reading of
+    the keys written, and how many of the table's rows the run failed, which are left as they were. A row written
+    that is no lock keeps the debt it was filed under, or is filed under the table's `debt`. A reading of
     another platform, engine, standard library or build than the table's, of a tree with changes or one that names
     no commit, or one that would loosen a row, is refused; a cell the table has no row for is not written, since
     the rows are the default matrix's. The table says which run wrote how many rows (`filled`)."""
@@ -2674,7 +2755,9 @@ def recorded_table(text: str, doc: dict) -> tuple[str, list[str], int]:
     if not edits:
         return text, [], failed
     table = json.loads(text)
-    table["rows"].update(edits)
+    for key, held in edits.items():
+        filed = table["rows"][key]["debt"] or table.get("debt")
+        table["rows"][key] = {"held": held, "debt": None if held.get("locked") is True else filed}
     table.setdefault("filled", []).append({"tree": tree, "started": run.get("started"), "host": run.get("host"),
                                            "rows": len(edits)})
     return json.dumps(table, indent=2, ensure_ascii=False) + "\n", sorted(edits, key=key_order), failed
@@ -3841,12 +3924,17 @@ def cmd_selftest() -> int:
     expect("a statement that is no NAME=count, or none, is refused",
            lost_value(lambda: probe_session_limits(f'#define {PROBE_LIMITS_MACRO} "MAX_PUBLISHERS"\n'))
            and lost_value(lambda: probe_session_limits("")))
-    builds = probe_builds((ROOT / "scripts" / "pico-compare.sh").read_text(encoding="utf-8"))
+    compare_script = (ROOT / "scripts" / "pico-compare.sh").read_text(encoding="utf-8")
+    builds = probe_builds(compare_script)
+    wz_probes = probe_builds(compare_script, "perf_wz_probes")
     expect("every wz probe is built with the switch and zext.h, and the reference's without the switch",
-           set(builds) == {"P", "W", "Wapp", "Wudp"}
-           and all(f"-D{WZ_PROBE_SWITCH}" in builds[arm] and "crates/wz-capi-core/include" in builds[arm]
-                   for arm in ("W", "Wapp", "Wudp"))
-           and f"-D{WZ_PROBE_SWITCH}" not in builds["P"])
+           set(builds) == {"P", '"$as"', '"${as}app"', '"${as}udp"'}
+           and all(f"-D{WZ_PROBE_SWITCH}" in builds[arm] and '-I"$include"' in builds[arm]
+                   for arm in ('"$as"', '"${as}app"', '"${as}udp"'))
+           and f"-D{WZ_PROBE_SWITCH}" not in builds["P"]
+           and wz_probes == {"W": '"$root/crates/wz-capi-core/include"',
+                             '"$as"': '"$work/tree/crates/wz-capi-core/include"'},
+           (builds, wz_probes))
     windows = (HERE / "windows" / "perf_matrix.ps1").read_text(encoding="utf-8").splitlines()
     windows_arms = {arm: [line for line in windows if f"@{{ Arm = '{arm}';" in line] for arm in ("P", "W", "Wudp")}
     expect("the Windows matrix builds arm W's probes (its udp build's too) with the switch and the reference's "
@@ -4129,8 +4217,13 @@ def cmd_selftest() -> int:
     expect("a value rounds up to three decimals for its ratchet", ceil3(0.9301) == 0.931 and ceil3(0.93) == 0.93)
 
     def table(rows, pair="W/P", tolerance=0.05, schema=TABLE_SCHEMA, engine="coop", platform=None, stdlib="std",
-              preset=PRESETS[0]):
-        doc = {"schema": schema, "pair": pair, "tolerance": tolerance, "rows": rows}
+              preset=PRESETS[0], debt="debt-x"):
+        # Each held row in the table's shape: a filled row that is no lock filed under `debt`, the rest under none.
+        doc = {"schema": schema, "pair": pair, "tolerance": tolerance,
+               "rows": {key: {"held": held, "debt": None if not isinstance(held, dict) or held.get("locked") is True
+                              else debt} for key, held in rows.items()}}
+        if debt is not None:
+            doc["debt"] = debt
         if preset is not None:
             doc["preset"] = preset
         if engine is not None:
@@ -4164,6 +4257,26 @@ def cmd_selftest() -> int:
                                                       {"ratio_at_most": True}, {"reference_lost": " "},
                                                       {"locked": True, "ratio_at_most": 1.0}, {"ceiling": 1.0}, 1.0)))
     expect("a key that is not a cell's is refused", refused(table({"tcp/rtt/8/rtt_p50_us": None})))
+
+    def owed(rows: dict, debt: str | None = "debt-x", pair: str = "W/P") -> bool:
+        return refused(json.dumps({"schema": TABLE_SCHEMA, "pair": pair, "tolerance": 0.05, "rows": rows,
+                                   **({} if debt is None else {"debt": debt})}), pair)
+
+    expect("a row is a held row with its debt: a filled row that is no lock of W over P names one, a lock and a "
+           "row not filled none, and a debt is debt-<id>",
+           not owed({rate: {"held": {"ratio_at_most": 1.25}, "debt": "debt-x"}, p50: {"held": None, "debt": None}})
+           and owed({rate: {"ratio_at_most": 1.25}})
+           and owed({rate: {"held": {"ratio_at_most": 1.25}, "debt": None}})
+           and owed({rate: {"held": {"reference_lost": "why"}, "debt": None}})
+           and owed({rate: {"held": {"ratio_at_most": 1.25}, "debt": "later"}})
+           and owed({p50: {"held": {"locked": True}, "debt": "debt-x"}})
+           and owed({p50: {"held": None, "debt": "debt-x"}})
+           and owed({rate: {"held": {"ratio_at_most": 1.25}, "debt": "debt-x", "note": "x"}}))
+    expect("a table of W over P names the debt its written rows are filed under; one of W over X may name none and "
+           "leave a ratchet's debt null",
+           owed({}, debt=None) and owed({}, debt="later")
+           and not owed({rate: {"held": {"ratio_at_most": 1.25}, "debt": None}}, debt=None, pair="W/X")
+           and parse_table(table(good), "W/P")[0] == good)
     expect("the default population of W over P holds tcp and multicast whatever arm W's build, of W over X udp "
            "too when arm W listens on udp/",
            len(population("P", preset_absent)) == 2 * 2 * 3 * 7
@@ -4564,6 +4677,32 @@ def cmd_selftest() -> int:
            == {"wz_base_features": ["app-transport", "os-host"]}
            and plan_arms(True) == ["P", "W", BASE_ARM] and plan_arms(False) == ["P", "W"])
 
+    # The build before on Linux (`run --base-record`): arm B's programs, its place in each repetition, its refusals.
+    absent_b = not_applicable(["udp-listen"], ["app-transport"])
+    expect("arm B runs its own builds for the program transport and udp, and none where its udp build has no listener",
+           binary_name(BASE_ARM, "tcp", {}) == "perf_probe_B" and binary_name(BASE_ARM, "program", {}) == "perf_probe_Bapp"
+           and binary_name(BASE_ARM, "udp", {}) == "perf_probe_Budp" and binary_name("W", "program", {}) == "perf_probe_Wapp"
+           and binary_name("W", "udp", {}) == "perf_probe_Wudp" and binary_name("P", "udp", {}) == "perf_probe_P"
+           and binary_name(BASE_ARM, "udp", absent_b) is None and binary_name("W", "udp", absent_b) == "perf_probe_Wudp"
+           and (BASE_ARM, "udp") not in not_applicable(["udp-listen"], ["udp-listen"]))
+    expect("a run given the build before measures arm B, and each repetition starts one arm later",
+           run_arms({"status": "not-measured"}, True) == ("P", "W", BASE_ARM)
+           and run_arms({"status": "not-measured"}) == ("P", "W")
+           and [rotation(("P", "W", BASE_ARM), rep) for rep in (1, 2, 3, 4)]
+           == [("P", "W", "B"), ("W", "B", "P"), ("B", "P", "W"), ("P", "W", "B")]
+           and [rotation(("P", "W"), rep) for rep in (1, 2)] == [("P", "W"), ("W", "P")])
+    same_form = {"wz_engine": "coop", "wz_stdlib": "nostd"}
+    expect("a build before is refused without its commit, on another engine or standard library, or without its udp "
+           "build's features, and taken otherwise",
+           base_refusal(dict(same_form, wz_udp_features=[]), {"engine": "coop", "stdlib": "nostd"}) == "names no commit"
+           and "engine" in base_refusal(dict(same_form, commit="c" * 40, wz_engine="tokio", wz_udp_features=[]),
+                                        {"engine": "coop", "stdlib": "nostd"})
+           and "engine" in base_refusal(dict(same_form, commit="c" * 40, wz_stdlib="std", wz_udp_features=[]),
+                                        {"engine": "coop", "stdlib": "nostd"})
+           and "wz_udp_features" in base_refusal(dict(same_form, commit="c" * 40), {"engine": "coop", "stdlib": "nostd"})
+           and base_refusal(dict(same_form, commit="c" * 40, wz_udp_features=[]),
+                            {"engine": "coop", "stdlib": "nostd"}) == "")
+
     def base_refused(base, base_statement=package_statement):
         try:
             windows_base_plan(measured, package_statement, base, base_statement, feature_table)
@@ -4818,10 +4957,19 @@ def cmd_selftest() -> int:
     written_text, written, failed = recorded_table(table_text, reading_doc())
     after = json.loads(written_text)
     expect("a reading fills a null row, locks a WIN, tightens a ratchet it reads under, and leaves a row it failed, a "
-           "lock and a row it could not read as they were",
-           after["rows"] == {wk[0]: {"locked": True}, wk[1]: {"ratio_at_most": 1.4}, wk[2]: {"ratio_at_most": 1.4},
-                             wk[3]: {"ratio_at_most": 1.2}, wk[4]: {"locked": True}, wk[5]: {"ratio_at_most": 1.5}}
+           "lock and a row it could not read as they were; a written row that is no lock is filed under a debt",
+           after["rows"] == json.loads(table(
+               {wk[0]: {"locked": True}, wk[1]: {"ratio_at_most": 1.4}, wk[2]: {"ratio_at_most": 1.4},
+                wk[3]: {"ratio_at_most": 1.2}, wk[4]: {"locked": True}, wk[5]: {"ratio_at_most": 1.5}},
+               stdlib="nostd"))["rows"]
            and written == [wk[0], wk[1], wk[2]] and failed == 1, (after["rows"], written, failed))
+    kept_text, _, _ = recorded_table(json.dumps(dict(json.loads(table_text), rows=dict(
+        json.loads(table_text)["rows"], **{wk[2]: {"held": {"ratio_at_most": 1.6}, "debt": "debt-kept"}}))),
+        reading_doc())
+    expect("a ratchet tightened keeps the debt it was filed under; a null row filled takes the table's",
+           json.loads(kept_text)["rows"][wk[2]] == {"held": {"ratio_at_most": 1.4}, "debt": "debt-kept"}
+           and json.loads(kept_text)["rows"][wk[1]] == {"held": {"ratio_at_most": 1.4}, "debt": "debt-x"},
+           json.loads(kept_text)["rows"])
     expect("a written table says which run wrote how many rows, and keeps the rest of the table",
            after.get("filled") == [{"tree": "a" * 40, "started": "2026-12-09T00:00:00Z", "host": "h", "rows": 3}]
            and {k: v for k, v in after.items() if k not in ("rows", "filled")}
@@ -4952,6 +5100,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--timeout-ms", type=int, default=100)
     parser.add_argument("--reference-record", default="")
     parser.add_argument("--external-record", default="")
+    parser.add_argument("--base-record", default="")
     parser.add_argument("--trace-text", default="")
     narrowed = parser.add_mutually_exclusive_group()
     narrowed.add_argument("--cells", default="")

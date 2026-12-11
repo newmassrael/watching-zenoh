@@ -2,8 +2,10 @@ schema = 1
 
 # Keys of this declaration a bx that does not know them would read as something else, so such a bx
 # refuses the whole declaration instead (bx RFC 0100, 4.2a; RFC 0105, 4.15): `[actions.wz-verify]`
-# makes a product, which a bx before RFC 0105 would run as an action that makes nothing.
-critical = ["actions.*.products"]
+# makes a product, which a bx before RFC 0105 would run as an action that makes nothing; `only_on` sends a
+# measurement to a measurement machine alone, which a bx before RFC 0107 would run on any machine and call a
+# measurement.
+critical = ["actions.*.products", "actions.*.sources", "checks.*.uses", "commands.*.only_on"]
 
 # R311y752 — what this repository needs from a build machine, and nothing about
 # WHICH machine. Addresses live in bx's registry (`bx-paths.sh registry`),
@@ -27,8 +29,6 @@ send = "tracked+submodules"
 # a future switch to `send = "all"`": bx never read it, and bx.toml has no
 # `all` to switch to and refuses a key bx does not define.
 
-needs = ["cargo", "python3", "git"]
-
 # WHERE THIS TREE'S CARGO WORKSPACE IS, because it is not the repository root and
 # cannot be derived. Read by bx when a cargo command is issued from a directory
 # with no `Cargo.toml` at or above it: without this the command reaches cargo,
@@ -42,6 +42,15 @@ needs = ["cargo", "python3", "git"]
 # both sit one level down. Which one a bare `cargo test` meant is this tree's
 # knowledge, not a build wrapper's.
 workspace_dir = "crates"
+
+# THE LINUX PLATFORM (bx RFC 0002, section 7). What a machine must have is said per platform, so that a
+# command can ask for another one (the Windows measurements) and be placed only where that holds. Everything
+# above this table is the repository's whatever machine runs it; this table and its tools are what a Linux
+# machine must have, which is what the same keys said at the top of this file before. A command, an action and
+# a set of checks that names no platform runs here.
+[platform.linux]
+os = "linux"
+needs = ["cargo", "python3", "git"]
 
 # MEASURED by RUNNING the full sweep there once (R311y752/y753, sentinel
 # `REMOTE_BUILD_EXIT=1`), which corrected two guesses this file made before the
@@ -151,7 +160,7 @@ min_free_gb = 170
 # A full `bash scripts/run-ci.sh` with no `--layer` runs Qz too and its command line names no lane,
 # so bx cannot tell it from a run of another layer: place such a run with `--host` on a machine
 # that has the toolchain.
-[tools.zephyr-sdk]
+[platform.linux.tools.zephyr-sdk]
 version_file = ".github/workflows/ci.yml"
 version_pattern = 'ZEPHYR_SDK_VERSION: *"?([0-9.]+)"?'
 path = "~/zephyr-sdk-{version}/gnu/arm-zephyr-eabi/bin/arm-zephyr-eabi-gcc"
@@ -162,7 +171,7 @@ prefix_link = "~/zephyr-sdk-{version}"
 packages = ["cmake", "git", "python3-venv", "wget"]
 needed_by = ["Qz", "kit-size-delta"]
 
-[tools.zephyr-venv]
+[platform.linux.tools.zephyr-venv]
 version_file = ".github/workflows/ci.yml"
 version_pattern = 'ZEPHYR_REF: *"?([0-9a-f]+)"?'
 path = "~/zephyrproject/.venv/bin/west"
@@ -191,7 +200,7 @@ needed_by = ["Qz", "kit-size-delta"]
 # machine whose store lacks the tool does not receive the unit (`bx --explain-candidates -- true`
 # prints each machine's `lacks_tools=`). `needed_by` is a substring: a lane id that begins another
 # (`E` of `E6i`) asks the same tool of both.
-[tools.shellcheck]
+[platform.linux.tools.shellcheck]
 version_file = ".github/workflows/nightly.yml"
 version_pattern = 'SHELLCHECK_VERSION: *"?([0-9.]+)"?'
 path = "~/.local/bin/shellcheck"
@@ -225,7 +234,7 @@ needed_by = ["--layer 0"]
 # from the table and checks the version of what it built. The tool store copies only the
 # `install_inputs` to the machine that builds it, so they are the installer and the table it reads
 # the pin from; the version is in the entry already.
-[tools.cargo-mutants]
+[platform.linux.tools.cargo-mutants]
 version_file = "deploy/mutation_ratchet.json"
 version_pattern = '"cargo_mutants_version": *"([0-9.]+)"'
 path = "~/.local/bin/cargo-mutants"
@@ -249,7 +258,7 @@ needed_by = ["--layer Cmut"]
 # builds a tool from a copy holding its install_inputs alone, and no submodule is in it (a
 # provisioning run failed on the script that ran SCE's installer, 2026-12-10).
 # `sce_pin_copies.py --check` (Layer C0) holds the copy to SCE's pins.
-[tools.arm-gnu-toolchain]
+[platform.linux.tools.arm-gnu-toolchain]
 version_file = "scripts/arm-gnu-toolchain.pins"
 version_pattern = '^ARM_GNU_TOOLCHAIN_REV="([0-9]+\.[0-9]+\.rel[0-9]+)"'
 path = "~/.local/share/arm-gnu-toolchain/{version}/bin/arm-none-eabi-gcc"
@@ -281,7 +290,7 @@ needed_by = ["--layer Bc"]
 # two scripts before it (`runci_plan.py --layer` runs those lines first); `runci_plan.py --check`
 # (Layer 0) holds the list to the workflow. A lane id that begins another (`E6` of `E6u`) asks it of
 # both.
-[tools.rust-upstream-zenoh]
+[platform.linux.tools.rust-upstream-zenoh]
 version_file = "scripts/lib/upstream_releases.json"
 version_pattern = '"eclipse-zenoh/zenoh[-c]*@[^"]+": "([0-9]+\.[0-9]+\.[0-9]+)"'
 path = "~/.rustup/toolchains/{version}-x86_64-unknown-linux-gnu/bin/rustc"
@@ -291,7 +300,7 @@ install = "RUSTUP_HOME={scratch}/rh CARGO_HOME={scratch}/ch bash scripts/install
 install_inputs = ["scripts/install-rust-toolchain.sh"]
 needed_by = ["--layer C1bp", "--layer C1cc", "--layer C1cd", "--layer C1ce", "--layer C1cq", "--layer C1sp", "--layer C1st", "--layer E10", "--layer E11", "--layer E12", "--layer E13", "--layer E13c", "--layer E14", "--layer E15", "--layer E16", "--layer E17", "--layer E18", "--layer E2", "--layer E5z", "--layer E6", "--layer E6b", "--layer E6e", "--layer E6f", "--layer E6g", "--layer E6h", "--layer E6i", "--layer E6j", "--layer E7", "--layer E7b", "--layer E7b2", "--layer E7c", "--layer E7g", "--layer E8", "--layer E8t", "--layer E9", "--layer Epico", "--layer Ero", "--layer Ewire", "--layer Ewirez", "--layer M", "--layer P", "--layer Qa", "--layer Qza", "--layer Qzp", "--layer Z"]
 
-[tools.mnemosyne-cli]
+[platform.linux.tools.mnemosyne-cli]
 version_file    = "mnemosyne.toml"
 version_pattern = 'pin = "([0-9a-f]{40})"'
 path            = "~/.local/mn/{version}/bin/mnemosyne-cli"
@@ -310,7 +319,7 @@ needed_by       = ["file-round", ".githooks/pre-commit", ".githooks/pre-push", "
 # prefix, linked where scripts/abi-file.sh puts it first on PATH. `needed_by` is the action's
 # name, so bx places the action only on a machine that holds the pin, and a machine without it does
 # not file (fails closed); `bx-provision <alias> --apply` installs it.
-[tools.zig]
+[platform.linux.tools.zig]
 version_file    = "scripts/lib/capi_abi_baseline_gate.py"
 version_pattern = '^ZIG_VERSION = "([0-9.]+)"'
 path            = "~/.local/share/zig/{version}/zig"
@@ -345,7 +354,7 @@ needed_by       = ["abi-file"]
 # machine without it cannot install this entry, and one that holds the entry can make the lane's
 # venv too; `runci_plan.py --check` refuses this table without it. bx reads `needed_by` and
 # `packages` as one line of strings each, as it reads `install_inputs`.
-[tools.kconfiglib]
+[platform.linux.tools.kconfiglib]
 version_file    = "scripts/requirements-kconfig.txt"
 version_pattern = '^kconfiglib==([0-9.]+)'
 path            = "~/.local/share/kconfiglib/{version}/bin/python"
@@ -369,7 +378,7 @@ needed_by       = ["abi-file", "batch_control.py", "capability_cost_gate.py", "c
 # the one that build recorded; `formal_tools.py` finds both for the checker.
 # `needed_by` names the runs that judge the traces: the checker, the lane, and the hold of the
 # lane's gate by its test name, never the gate's name alone, which its unit tests carry too.
-[tools.jdk]
+[platform.linux.tools.jdk]
 version_file    = "vendor/sce/sce-build/src/formal/toolchain.json"
 version_pattern = '^  "java": \{"version": "([0-9.+]+)"'
 path            = "~/.local/jdk/{version}/bin/java"
@@ -378,7 +387,7 @@ install         = "bash vendor/sce/sce-build/src/formal/install_tool.sh java {pr
 install_inputs  = ["vendor/sce/sce-build/src/formal/install_tool.sh", "vendor/sce/sce-build/src/formal/toolchain.json"]
 needed_by       = ["api_trace_check.py", "--layer C0det", "over_this_repository::python_selftest_determinism"]
 
-[tools.tlc]
+[platform.linux.tools.tlc]
 version_file    = "vendor/sce/sce-build/src/formal/toolchain.json"
 version_pattern = '^  "tlc": \{"version": "([0-9a-f]{40})"'
 path            = "~/.local/tlc/{version}/bin/tla2tools"
@@ -398,7 +407,7 @@ needed_by       = ["api_trace_check.py", "--layer C0det", "over_this_repository:
 # (`scripts/requirements-python-tool.txt`) installed into it by hash; `python_tool.py --store`
 # fetches, admits and installs both, through `formal_tools.py`'s fetch and admission. A unit's
 # command line holds `python_selftest_determinism --member`, which `needed_by` names.
-[tools.python3]
+[platform.linux.tools.python3]
 version_file    = "scripts/python-tool.json"
 version_pattern = '^  "python": \{"version": "([0-9.]+)"'
 path            = "~/.local/python/{version}/bin/python3"
@@ -407,13 +416,13 @@ install         = "python3 scripts/lib/python_tool.py --store --prefix {prefix}"
 install_inputs  = ["scripts/lib/python_tool.py", "scripts/lib/formal_tools.py", "scripts/lib/tool_memory.py", "scripts/python-tool.json", "scripts/requirements-python-tool.txt"]
 needed_by       = ["python_selftest_determinism --member"]
 
-[commands]
+[commands.verify]
 # NOT `cargo test --workspace`: this tree refuses a whole-workspace build on
 # purpose (`sce-rust-runtime` raises a `compile_error!`), so the workspace form
 # fails for a reason that has nothing to do with the change under test.
 # `run-ci.sh` is the repo's own full gate and the thing local pushes deliberately
 # do not run.
-verify = "bash scripts/run-ci.sh"
+run = "bash scripts/run-ci.sh"
 
 # THE PERFORMANCE MEASUREMENTS, each a run that holds its machine alone (bx RFC 0072): `bx --command pico-perf`,
 # `bx --command pico-perf-tcp`, `bx --command pico-subprofile` (with `--host <alias>` to choose the machine). A
@@ -441,13 +450,15 @@ verify = "bash scripts/run-ci.sh"
 # deadline. That leaves 1 h 15 min of a job's default four hours for the run itself, the build of the arms
 # included; a caller expecting a longer run gives `bx --timeout`.
 #
-# THE MEASUREMENT MACHINE (bx RFC 0100): a machine the fleet keeps for measurements is tainted `measure` and
-# takes only a run whose command tolerates it, one at a time in the order they came, without the let-go of the
-# starvation bound above, since no other work can come between. Every command here that holds its machine alone
-# is a measurement and says `tolerates = ["measure"]`; a build, a test, a group or trace lane and the counted
-# instructions of `ap-fanout-callgrind` do not, so none of them takes that machine from a measurement. To
-# tolerate is to be let in and not to ask for it: the run still goes to any machine, and `--host <alias>`
-# chooses the measurement machine. A measurement run through ad hoc words says it with `BX_TOLERATE=measure`.
+# THE MEASUREMENT MACHINE (bx RFC 0100, RFC 0107 4.3): a machine the fleet keeps for measurements is tainted
+# `measure` and takes only a run whose command tolerates it, one at a time in the order they came, without the
+# let-go of the starvation bound above, since no other work can come between. Every command here that holds its
+# machine alone is a measurement and says `only_on = ["measure"]`: it goes to a measurement machine and nowhere
+# else, waits while that machine works, and ends with 2, not measured, when none is active, so no figure of a
+# shared machine is ever read as a measurement. `only_on` implies tolerating the taint. A build, a test, a group
+# or trace lane and the counted instructions of `pico-opcount` and `ap-fanout-callgrind` say neither, so none of
+# them takes that machine from a measurement. `--host <alias>` chooses among measurement machines. A measurement
+# run through ad hoc words says it with `BX_ONLY_ON=measure`.
 #
 # WHAT A MEASUREMENT LEAVES comes back with it (`artifacts`, bx RFC 0008 4.7): each mode of pico-compare.sh copies
 # its run's directory, its tables and callgrind files too, to target/pico-compare/last/<mode>/<host>/ as it ends
@@ -458,7 +469,7 @@ verify = "bash scripts/run-ci.sh"
 run = "bash scripts/pico-compare.sh perf 3 8,64,1024"
 artifacts = ["target/pico-compare/last/perf"]
 alone = true
-tolerates = ["measure"]
+only_on = ["measure"]
 capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
@@ -466,11 +477,74 @@ alone_on_starve = "retry"
 alone_starve_backoff = "15m"
 alone_starve_cycles = 4
 
+# THE STEP A LANDING MAKES, READ AS A PAIR (bx RFC 0107, 4.5.4): the matrix of pico-perf over the arms of a commit
+# and arm B, the wz library of the commit before, in one run on one measurement machine, each repetition starting one
+# arm later, so the change is read against its predecessor under the same conditions and not against a table filled
+# on another day. `bx --checks perf-pair --source head=<commit> --source base=<commit before>`: both builds are product
+# actions of a commit (`git = "self"`), so their keys are the commit and this tree's driver and no action that
+# writes the tree runs before them; they are made once,
+# outside the measurement machine, kept by their keys (bx RFC 0105), and laid read-only in the unit's copy; the unit
+# alone is `only_on = ["measure"]`, so one admission of that machine reads both. Its plan prints the one unit
+# (`perf_landings.py --pair-units perf-pair`), since a declaration's array of unit tables is a shape the floor's reader of this
+# file does not read. The gate reports W over B (`perf_matrix.py base_report`); scripts/lib/perf_landings.py reads it
+# from the run bx brings back (its board `pico-linux`).
+#
+# A source the call does not give is the commit deploy/perf-pair.commit holds, the main of the day the pair was
+# declared, so the pair of a call that gives neither is that commit against itself, the control a step is read
+# beside. Each commit's arms are built by its own perf_matrix.py in a copy of its tree, on this tree's engine and
+# standard library (`pico-compare.sh perf-arms`, `perf-base-arms`), and the probes are this tree's perf_probe.c,
+# so the library alone differs between B and W. A cargo build that
+# links the host's C library is not byte-reproducible, so one traced run of each is kept; its crates are pinned by
+# Cargo.lock's checksums.
+[actions.perf-head-arms]
+run = "bash scripts/pico-compare.sh perf-arms products/head-src products/perf-head"
+sources = [{ name = "head", git = "self", commit_file = "deploy/perf-pair.commit", at = "products/head-src", submodules = true }]
+inputs = [
+    "deploy/perf-pair.commit",
+    "scripts/pico-compare.sh",
+    "scripts/host-bench/**",
+    "scripts/lib/**",
+    "scripts/provision-kconfiglib.sh",
+    "scripts/requirements-kconfig.txt",
+    "configs/**",
+    "deploy/wz-config.toml",
+]
+products = ["products/perf-head"]
+cache = true
+reproducible = false
+network = "pinned"
+tools = ["kconfiglib"]
+
+[actions.perf-base-arms]
+run = "bash scripts/pico-compare.sh perf-base-arms products/base-src products/perf-base"
+sources = [{ name = "base", git = "self", commit_file = "deploy/perf-pair.commit", at = "products/base-src", submodules = true }]
+inputs = [
+    "deploy/perf-pair.commit",
+    "scripts/pico-compare.sh",
+    "scripts/host-bench/**",
+    "scripts/lib/**",
+    "scripts/provision-kconfiglib.sh",
+    "scripts/requirements-kconfig.txt",
+    "configs/**",
+    "deploy/wz-config.toml",
+]
+products = ["products/perf-base"]
+cache = true
+reproducible = false
+network = "pinned"
+tools = ["kconfiglib"]
+
+[checks.perf-pair]
+plan = ["python3", "scripts/lib/perf_landings.py", "--pair-units", "perf-pair"]
+uses = ["perf-base-arms", "perf-head-arms"]
+cache = false
+local = "never"
+
 [commands.pico-perf-tcp]
 run = "PICO_CMP_PERF_TRANSPORTS=tcp bash scripts/pico-compare.sh perf 3 8,64,1024"
 artifacts = ["target/pico-compare/last/perf"]
 alone = true
-tolerates = ["measure"]
+only_on = ["measure"]
 capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
@@ -482,7 +556,7 @@ alone_starve_cycles = 4
 run = "bash scripts/pico-compare.sh subprofile 8 12000 10000"
 artifacts = ["target/pico-compare/last/subprofile"]
 alone = true
-tolerates = ["measure"]
+only_on = ["measure"]
 capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
@@ -497,7 +571,7 @@ alone_starve_cycles = 4
 run = "bash scripts/pico-compare.sh subprofile-c-engines 8 12000 10000"
 artifacts = ["target/pico-compare/last/subprofile"]
 alone = true
-tolerates = ["measure"]
+only_on = ["measure"]
 capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
@@ -516,7 +590,7 @@ alone_starve_cycles = 4
 run = "bash scripts/pico-compare.sh opprofile"
 artifacts = ["target/pico-compare/last/opprofile"]
 alone = true
-tolerates = ["measure"]
+only_on = ["measure"]
 capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
@@ -543,7 +617,7 @@ artifacts = ["target/pico-compare/opcount-last", "target/pico-compare/last/oppro
 [commands.pico-parity-pico]
 run = "bash scripts/pico-compare.sh parity pico 24"
 alone = true
-tolerates = ["measure"]
+only_on = ["measure"]
 capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
@@ -554,7 +628,7 @@ alone_starve_cycles = 4
 [commands.pico-parity-c]
 run = "bash scripts/pico-compare.sh parity c 24"
 alone = true
-tolerates = ["measure"]
+only_on = ["measure"]
 capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
@@ -565,7 +639,7 @@ alone_starve_cycles = 4
 [commands.pico-parity-c-engines]
 run = "bash scripts/pico-compare.sh parity c-engines 24"
 alone = true
-tolerates = ["measure"]
+only_on = ["measure"]
 capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
@@ -585,7 +659,21 @@ alone_starve_cycles = 4
 [commands.ap-router-engines]
 run = "R=target/ap-matrix/router-engines/$(date -u +%Y%m%dT%H%M%SZ) && python3 -I scripts/host-bench/ap_matrix.py run --router-engines --cells 'router/fanout/r1/1,router/fanout/r1/16,router/thr/r1/8,router/multihop/r2/8,router/scaling/r1/*,router/heap/r1/1024' --run $R; rc=$? && cat $R/engine_swap.json && exit $rc"
 alone = true
-tolerates = ["measure"]
+only_on = ["measure"]
+capabilities = ["quiet-measurement"]
+alone_uncovered = { wait_s = 900 }
+alone_quiet_within = "15m"
+alone_on_starve = "retry"
+alone_starve_backoff = "15m"
+alone_starve_cycles = 4
+
+# The whole AP superiority matrix (docs/ap-superiority-matrix.md), every cell, judged by its gate; the reading is
+# printed into the log, which scripts/lib/perf_landings.py reads (its board `ap`), since a run placed on a build
+# machine leaves its files there. It names no CPUs and holds the machine as the measurements above do.
+[commands.ap-matrix]
+run = "R=target/ap-matrix/all/$(date -u +%Y%m%dT%H%M%SZ) && python3 -I scripts/host-bench/ap_matrix.py run --cells all --run $R; rc=$? && cat $R/reading.json && exit $rc"
+alone = true
+only_on = ["measure"]
 capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
@@ -605,7 +693,7 @@ alone_starve_cycles = 4
 [commands.ap-fanout-m1]
 run = "python3 -I scripts/host-bench/ap_matrix.py plan --cells 'router/fanout/r1/16' && R=target/ap-matrix/fanout-m1/$(date -u +%Y%m%dT%H%M%SZ) && python3 -I scripts/host-bench/ap_matrix.py run --cells 'router/fanout/r1/*,router/thr/r1/8,api/thr/p2p/8,api/thr/r1/8' --reps 5 --run $R; rc=$? && cat $R/reading.json && exit $rc"
 alone = true
-tolerates = ["measure"]
+only_on = ["measure"]
 capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
@@ -622,7 +710,7 @@ alone_starve_cycles = 4
 [commands.ap-fanout-m2]
 run = "python3 -I scripts/host-bench/ap_matrix.py plan --cells 'router/fanout/r1/16' && R=target/ap-matrix/fanout-m2/$(date -u +%Y%m%dT%H%M%SZ) && python3 -I scripts/host-bench/ap_matrix.py run --cells 'router/fanout/r1/1' --reps 3 --run $R/build && perf record -g -a -o $R/fanout16.data -- python3 -I scripts/host-bench/ap_matrix.py run --cells 'router/fanout/r1/16' --reps 3 --bin-dir $R/build/bin --run $R/prof && perf report --no-children --sort comm,dso,sym --percent-limit 0.2 --stdio -i $R/fanout16.data"
 alone = true
-tolerates = ["measure"]
+only_on = ["measure"]
 capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
@@ -664,7 +752,7 @@ memory = { floor_mb = 6144, want_mb = 8192 }
 [commands.pico-parity-rust]
 run = "bash scripts/pico-compare.sh parity rust 24"
 alone = true
-tolerates = ["measure"]
+only_on = ["measure"]
 capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
@@ -685,7 +773,22 @@ run = "bash scripts/pico-compare.sh fanin 24 3 4000000 20 10 block WW,CC"
 artifacts = ["target/pico-compare/last/fanin"]
 memory = { floor_mb = 6144, want_mb = 8192 }
 alone = true
-tolerates = ["measure"]
+only_on = ["measure"]
+capabilities = ["quiet-measurement"]
+alone_uncovered = { wait_s = 900 }
+alone_quiet_within = "15m"
+alone_on_starve = "retry"
+alone_starve_backoff = "15m"
+alone_starve_cycles = 4
+
+# The same fan-in against upstream's zenoh: the family on both sides (WW) beside upstream's zenoh on both sides
+# (PP), each figure wz's cost over upstream's in one run (scripts/lib/perf_landings.py, board `rust-stock`).
+[commands.fanin-stock]
+run = "bash scripts/pico-compare.sh fanin 24 3 4000000 20 10 block PP,WW"
+artifacts = ["target/pico-compare/last/fanin"]
+memory = { floor_mb = 6144, want_mb = 8192 }
+alone = true
+only_on = ["measure"]
 capabilities = ["quiet-measurement"]
 alone_uncovered = { wait_s = 900 }
 alone_quiet_within = "15m"
