@@ -545,13 +545,18 @@ pub const HOLD_RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(7
 
 /// What a run that did not pass printed from its first line that says `FAIL`, which with the
 /// lines under it is what the gate judged, at most [`FAILED_LINES`] lines; its last lines when no
-/// line says `FAIL`.
+/// line says `FAIL`. The word alone: a gate that lists what it ran names a verdict of one
+/// (`FAILING`) far above its findings.
 #[cfg(test)]
 fn failed_lines(report: &Report) -> String {
     let all: Vec<&str> = report.stdout.lines().chain(report.stderr.lines()).collect();
+    let says_fail = |line: &&str| {
+        line.split(|c: char| !c.is_alphanumeric() && c != '_')
+            .any(|word| word == "FAIL")
+    };
     let from = all
         .iter()
-        .position(|l| l.contains("FAIL"))
+        .position(says_fail)
         .unwrap_or(all.len().saturating_sub(FAILED_LINES));
     all[from..all.len().min(from + FAILED_LINES)].join("\n")
 }
@@ -786,6 +791,13 @@ mod tests {
             failed_lines(&report),
             "  FAIL one\n  - the first\n  FAIL two"
         );
+        let listed = Report {
+            stdout: "gate: FAILING a.py\ngate: SAME b.py\ngate: FAIL -- one\n  - why\n".to_string(),
+            stderr: String::new(),
+            code: 1,
+        };
+        // Red if a listed verdict is taken for the line the findings start at.
+        assert_eq!(failed_lines(&listed), "gate: FAIL -- one\n  - why");
         let long = Report {
             stdout: format!("FAIL\n{}", "  - more\n".repeat(FAILED_LINES * 2)),
             stderr: String::new(),
