@@ -1163,11 +1163,13 @@ id = "D1-left"
 title = "the receive: one reader a session, one dispatch: the steps its design's state still leaves"
 design = "docs/design/receive-one-reader.md"
 section = "8.9"
-status = "not-started"
+status = "branch"
+branch = "sized-d1-1210"
 families = ["read-turn", "inbound", "transport"]
 cases = ["*"]
 owner = "sized-1210"
 estimate = [2300, 6500]
+measured = ["pico-api-coop-nostd=-255", "pico-client-coop-nostd=+0"]
 after = ["S1-4"]
 
 [[step]]
