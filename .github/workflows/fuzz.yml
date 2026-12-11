@@ -112,6 +112,12 @@ jobs:
         with:
           submodules: recursive
 
+      # Before anything asks cargo: the build reads the workspaces with several
+      # `cargo metadata` calls at once, and where the pinned toolchain is absent
+      # each of them installs it, into one directory, at the same time.
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+        run: bash scripts/lib/rust-toolchain-pinned.sh
+
       # No cargo cache, for the reason ci.yml's fuzz-regress job gives: the
       # cache budget has no room for one, and the targets build cold.
       - name: Restore the corpus of ${{ matrix.target }}

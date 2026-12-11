@@ -196,19 +196,23 @@ fuzz_target!(|data: &[u8]| {
             }
             1 => {
                 let other = a.u32();
-                let own = a.u8() & 1 == 0 && !handles.is_empty();
-                let handle = if own {
-                    handles.remove(other as usize % handles.len())
+                let handle = if a.u8() & 1 == 0 && !handles.is_empty() {
+                    handles[other as usize % handles.len()]
                 } else {
                     other
                 };
+                // A number the input made up may be a handle it was given: what is refused is
+                // one the door gave nobody, and every clock given is withdrawn at the end.
+                let given = handles.iter().position(|held| *held == handle);
                 let rc = zext_clock_source_unregister(handle);
-                stated("clock_source_unregister", rc, &[Z_OK, Z_EINVAL]);
-                if own {
-                    assert_eq!(
-                        rc, Z_OK,
-                        "clock_source_unregister refused handle {handle} it gave"
-                    );
+                assert_eq!(
+                    rc,
+                    if given.is_some() { Z_OK } else { Z_EINVAL },
+                    "clock_source_unregister: handle {handle} (given: {})",
+                    given.is_some()
+                );
+                if let Some(at) = given {
+                    handles.remove(at);
                 }
             }
             2 => {
