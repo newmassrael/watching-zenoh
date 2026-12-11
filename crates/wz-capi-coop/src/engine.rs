@@ -17145,8 +17145,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         core: &mut EngineState<L, C, Abi>,
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> bool {
-        let now_ms = core.now_us() / 1000;
-        let refused = core.tell_owed_faces(legs, now_ms);
+        let refused = core.tell_owed_faces(legs, None);
         legs.stand_behind(self.note_owing(core));
         refused
     }
@@ -17169,8 +17168,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return OwedOn::default();
         };
         let core = &mut live.0;
-        let now_ms = core.now_us() / 1000;
-        let turn = core.tell_owed(at, now_ms, &replay::Reach::Lent(actions), whole);
+        let turn = core.tell_owed(at, None, &replay::Reach::Lent(actions), whole);
         #[cfg(not(wz_plans))]
         let _ = turn;
         OwedOn {
