@@ -174,10 +174,12 @@ def build_tree(src: pathlib.Path, dest: pathlib.Path, ref: str, files: list[path
     if moved.returncode != 0:
         raise QueueError(f"the checkout {src} cannot give the pin {ref[:12]}: {moved.stderr.strip()}")
     if files:
-        date = git(dest, "show", "-s", "--format=%cI", ref).stdout.strip()
-        applied = git(dest, "-c", f"user.name={COMMITTER[0]}", "-c", f"user.email={COMMITTER[1]}",
-                      "am", "--quiet", "--keep-cr", *[str(path) for path in files],
-                      env={"GIT_COMMITTER_DATE": date})
+        # Git's own spelling of a date and the variables it reads a committer from first: a
+        # committer the environment or the user's configuration names does not stand in for it.
+        date = git(dest, "show", "-s", "--format=%cd", "--date=raw", ref).stdout.strip()
+        applied = git(dest, "am", "--quiet", "--keep-cr", *[str(path) for path in files],
+                      env={"GIT_COMMITTER_NAME": COMMITTER[0], "GIT_COMMITTER_EMAIL": COMMITTER[1],
+                           "GIT_COMMITTER_DATE": f"@{date}"})
         if applied.returncode != 0:
             said = " ".join(part for part in (applied.stdout.strip(), applied.stderr.strip()) if part)
             raise QueueError(f"the queue does not apply on the pin {ref[:12]}: {said}")
@@ -256,9 +258,9 @@ def prune(home: pathlib.Path) -> list[pathlib.Path]:
 def selftest() -> int:
     failures = []
 
-    def expect(what: str, ok: bool) -> None:
+    def expect(what: str, ok: bool, got: object = None) -> None:
         if not ok:
-            failures.append(what)
+            failures.append(what if got is None else f"{what}: got {got!r}")
 
     def raises(call) -> bool:
         try:
@@ -332,7 +334,18 @@ def selftest() -> int:
         stale = home / f"{ref[:12]}-{digest}"
         (stale / "zephyr").mkdir(parents=True)
         (stale / "zephyr" / "drv.c").write_text("an entry of an earlier layout\n", encoding="utf-8")
-        tree = materialize(src, home, ref, files)
+        # Red if a committer of the caller's environment is the commits': they would differ by machine.
+        named = {"GIT_COMMITTER_NAME": "somebody", "GIT_COMMITTER_EMAIL": "somebody@localhost"}
+        held = {name: os.environ.get(name) for name in named}
+        os.environ.update(named)
+        try:
+            tree = materialize(src, home, ref, files)
+        finally:
+            for name, value in held.items():
+                if value is None:
+                    os.environ.pop(name)
+                else:
+                    os.environ[name] = value
         expect("the tree is named by the pin, the digest and the layout",
                tree == home / f"{ref[:12]}-{digest}-{LAYOUT}" / "zephyr")
         expect("an entry of an earlier layout is not used, nor touched",
@@ -349,9 +362,10 @@ def selftest() -> int:
         expect("the shared checkout is still the pin, untouched",
                run("rev-parse", "HEAD") == ref and not dirty(src)
                and (src / "drv.c").read_text(encoding="utf-8") == "int a;\nint b;\nint c;\n")
+        made = run("log", "-2", "--format=%cn <%ce> %cI", tree=tree).splitlines()
+        at = run("show", "-s", "--format=%cI", ref)
         expect("its commits carry the queue's committer at the pin's date",
-               run("log", "-2", "--format=%cn %cI", tree=tree).splitlines()
-               == [f"{COMMITTER[0]} {run('show', '-s', '--format=%cI', ref)}"] * 2)
+               made == [f"{COMMITTER[0]} <{COMMITTER[1]}> {at}"] * 2, (made, at))
         head = run("rev-parse", "HEAD", tree=tree)
         expect("no scratch directory is left beside it",
                sorted(p.name for p in home.iterdir()) == sorted([tree.parent.name, stale.name]))
