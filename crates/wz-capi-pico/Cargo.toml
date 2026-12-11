@@ -713,6 +713,11 @@ object-pool = ["unstable-api", "wz-capi-coop?/engine-rows"]
 # `object-pool-region`: the same pools over memory the program hands over
 # (`zext_object_pool_place`), for a program that states where its memory lies.
 object-pool-region = ["object-pool"]
+# `memory-provider`: a program's own memory for an area of the library (`zext_memory_provide`):
+# the process pools', and the TLS library's arena's where the build has one. wz's own, off as the
+# reference build is, and part of the unstable surface: a build without it names the library's own
+# memory for each area, as it did.
+memory-provider = ["unstable-api"]
 # `remote-declaration-watch` and `declarations-synced-event`: the declaration listener, the doors
 # that tell a program what a peer declares and retracts (`zext_declare_declaration_listener`,
 # `zext_declaration_listener_drop`). wz's own, which zenoh-pico has not, so off as the reference
@@ -1494,6 +1499,7 @@ pinning-lock = [
     "time-base",
     "object-pool",
     "object-pool-region",
+    "memory-provider",
     "remote-declaration-watch",
     "declarations-synced-event",
     "admin-space",
@@ -1667,6 +1673,18 @@ required-features = [
     "session-step",
     "config-drive",
 ]
+
+# The memory a program provides for an area of the library: a process of its own, as the areas are
+# the process's.
+[[test]]
+name = "memory_provider_doors"
+required-features = ["memory-provider", "object-pool"]
+
+# The memory a program provides for the TLS library: a process of its own, as the library starts
+# once for one.
+[[test]]
+name = "memory_provider_tls_door"
+required-features = ["memory-provider", "tls-mbedtls"]
 
 # The same pools where the key is unread (no `config-limits`): an open asks the build's held values
 # and is refused by pools reserved below them. A process of its own for the same reason; the file is

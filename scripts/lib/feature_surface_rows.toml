@@ -652,6 +652,11 @@
 "off_axis wz-capi-pico log-sink" = ""
 "off_axis wz-capi-pico matching-links" = ""
 
+# `memory-provider` gates `pub mod memory_provider`, whose public items are wz's own door
+# `zext_memory_provide` and what it takes (`zext_memory_t`, the areas, the two function types),
+# declared in `zext.h`. Off by default, as upstream has no such door.
+"off_axis wz-capi-pico memory-provider" = ""
+
 # `message-catalog` gates `pub mod message_catalog`, whose public items are wz's own doors
 # `zext_message_catalog_new`, `_len`, `_find`, `_find_id`, `_find_node`, `_get_entry`,
 # `_get_direction`, `_get_supervision_start_delay`, `_loan`, `_move`, `_drop`, the two

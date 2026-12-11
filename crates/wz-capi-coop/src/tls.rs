@@ -37,7 +37,9 @@ use wz_session_core::transport_refusal::LinkOpenError;
 #[cfg(feature = "tls-mbedtls")]
 mod mbedtls;
 #[cfg(feature = "tls-mbedtls")]
-pub use mbedtls::{place_arena, release_arena, ArenaRefused, MbedTls, HOST_ARENA};
+pub use mbedtls::{
+    place_arena, provide_arena, release_arena, ArenaRefused, ArenaSource, MbedTls, HOST_ARENA,
+};
 #[cfg(feature = "tls-rustls")]
 mod rustls;
 #[cfg(feature = "tls-rustls")]

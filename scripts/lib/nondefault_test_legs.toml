@@ -2845,6 +2845,15 @@
 "wz-capi-pico:--test=log_sink:16d8302e config-drive" = ""
 "wz-capi-pico:--test=log_sink:16d8302e log-sink" = ""
 "wz-capi-pico:--test=log_sink:16d8302e session-step" = ""
+"wz-capi-pico:--test=memory_provider_doors:7d06827f" = "wz-capi-pico|hook|--test=memory_provider_doors|"
+"wz-capi-pico:--test=memory_provider_doors:7d06827f memory-provider" = ""
+"wz-capi-pico:--test=memory_provider_doors:7d06827f object-pool" = ""
+"wz-capi-pico:--test=memory_provider_session_door:2ecee502" = "wz-capi-pico|hook|--test=memory_provider_session_door|"
+"wz-capi-pico:--test=memory_provider_session_door:2ecee502 app-transport" = ""
+"wz-capi-pico:--test=memory_provider_session_door:2ecee502 config-drive" = ""
+"wz-capi-pico:--test=memory_provider_session_door:2ecee502 memory-provider" = ""
+"wz-capi-pico:--test=memory_provider_session_door:2ecee502 session-step" = ""
+"wz-capi-pico:--test=memory_provider_session_door:2ecee502 time-base" = ""
 "wz-capi-pico:--test=message_catalog_doors:04381534" = "wz-capi-pico|hook|--test=message_catalog_doors|"
 "wz-capi-pico:--test=message_catalog_doors:04381534 e2e-sender" = ""
 "wz-capi-pico:--test=message_catalog_doors:04381534 e2e-sender-demux" = ""
@@ -3777,6 +3786,11 @@
 # limit (`matching::tests::`, its test of two listeners on one filter behind `config-document`).
 "wz-capi-pico:matching::tests:::f5c1be69" = "wz-capi-pico|hook|matching::tests::|"
 "wz-capi-pico:matching::tests:::f5c1be69 config-document" = ""
+
+# The memory a program provides for an area of the library (`memory_provider::`): what it may
+# state, a region's one block and a pair of functions' many, and what an area refuses.
+"wz-capi-pico:memory_provider:::98749472" = "wz-capi-pico|hook|memory_provider::|"
+"wz-capi-pico:memory_provider:::98749472 memory-provider" = ""
 
 # The module's unit tests (`message_catalog::tests::`): an entry a byte short of its struct
 # refused untouched.

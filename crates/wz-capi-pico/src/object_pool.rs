@@ -61,7 +61,7 @@ use core::ffi::c_void;
 use core::mem::{offset_of, size_of};
 use core::ptr;
 #[cfg(feature = "object-pool-region")]
-use core::ptr::NonNull;
+use wz_capi_port::lent::{Lent, Unfit};
 
 use crate::ffi::guarded;
 use crate::process_pool::{self, Counts, KindNotReported, Plan, Refused, Unplanned};
@@ -506,20 +506,21 @@ pub unsafe extern "C" fn zext_object_pool_place(
     counts: *const zext_object_pool_counts_t,
 ) -> ZResult {
     guarded(|| {
-        let Some(base) = NonNull::new(base.cast::<u8>()) else {
+        let Some(lent) = Lent::new(base, len) else {
             return Z_ERR_NULL;
         };
         let (plan, sessions) = match planned(counts) {
             Ok(planned) => planned,
             Err(code) => return code,
         };
-        if !(base.as_ptr() as usize).is_multiple_of(process_pool::SLOT_ALIGN) {
-            return Z_EINVAL;
+        // More bytes than the address space holds fit in no memory.
+        let bytes = process_pool::region_bytes(&plan, process_pool::Tail::held());
+        match lent.fits(process_pool::SLOT_ALIGN, bytes.unwrap_or(usize::MAX)) {
+            Ok(()) => {}
+            Err(Unfit::Misaligned) => return Z_EINVAL,
+            Err(Unfit::Short) => return Z_ERR_SYSTEM_OUT_OF_MEMORY,
         }
-        match process_pool::region_bytes(&plan, process_pool::Tail::held()) {
-            Ok(bytes) if bytes <= len => {}
-            _ => return Z_ERR_SYSTEM_OUT_OF_MEMORY,
-        }
+        let base = lent.span().cast();
         // SAFETY: the program hands the `len` bytes over, aligned, for the region alone.
         process_pool::place(base, len, &plan, sessions).map_or_else(refused_code, |()| Z_OK)
     })

@@ -1541,12 +1541,33 @@ fn arena_memory(memory: &'static dyn ArenaMemory, bytes: usize) -> Option<(NonNu
 /// heap; in an image the one block of static storage laid out for the build's region
 /// ([`REGION_BLOCK`]), so the image reserves nothing at run time and its pools are its own RAM.
 fn build_memory(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
-    arena_memory(REGION_MEMORY, bytes)
+    arena_memory(POOLS_MEMORY, bytes)
+}
+
+/// The memory of the pools: the region's, unless a program provides another
+/// (`zext_memory_provide`).
+#[cfg(feature = "memory-provider")]
+const POOLS_MEMORY: &dyn ArenaMemory = &crate::memory_provider::OBJECT_POOLS;
+
+/// The memory of the pools: the region's.
+#[cfg(not(feature = "memory-provider"))]
+const POOLS_MEMORY: &dyn ArenaMemory = REGION_MEMORY;
+
+/// The memory of pools of a program's own counts, `bytes` bytes of it: what it provides for the
+/// pools (`zext_memory_provide`), or else the heap.
+#[cfg(feature = "object-pool")]
+fn stated_memory(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
+    #[cfg(feature = "memory-provider")]
+    if crate::memory_provider::OBJECT_POOLS.is_provided() {
+        return arena_memory(POOLS_MEMORY, bytes);
+    }
+    let (base, layout) = heap_memory(bytes)?;
+    Some((base, Origin::Heap(layout)))
 }
 
 /// The memory of the build's region on a host: its sessions'.
 #[cfg(all(feature = "os-host", any(unix, windows)))]
-const REGION_MEMORY: &dyn ArenaMemory = crate::session::PRESET_MEMORY;
+pub(crate) const REGION_MEMORY: &dyn ArenaMemory = crate::session::PRESET_MEMORY;
 
 /// The memory of an image's region: one block of static storage of the region's bytes.
 #[cfg(not(any(
@@ -1554,7 +1575,7 @@ const REGION_MEMORY: &dyn ArenaMemory = crate::session::PRESET_MEMORY;
     feature = "event-ring",
     feature = "clock-source"
 )))]
-const REGION_MEMORY: &dyn ArenaMemory = &REGION_BLOCK;
+pub(crate) const REGION_MEMORY: &dyn ArenaMemory = &REGION_BLOCK;
 
 /// The memory of an image's region whose tail opens the process's instruments (`event-ring`,
 /// `clock-source`): their slots are counted when the region is reserved, so its bytes are not
@@ -1563,7 +1584,7 @@ const REGION_MEMORY: &dyn ArenaMemory = &REGION_BLOCK;
     not(all(feature = "os-host", any(unix, windows))),
     any(feature = "event-ring", feature = "clock-source")
 ))]
-const REGION_MEMORY: &dyn ArenaMemory = &wz_capi_coop::arena::AllocatorMemory;
+pub(crate) const REGION_MEMORY: &dyn ArenaMemory = &wz_capi_coop::arena::AllocatorMemory;
 
 /// The block of static storage an image's region lies in ([`REGION_MEMORY`]).
 #[cfg(not(any(
@@ -1848,23 +1869,17 @@ unsafe fn install(
 /// once ([`install`]); a refusal leaves the heap as it was.
 #[cfg(feature = "object-pool")]
 pub(crate) fn reserve(plan: &Plan, sessions: usize) -> Result<(), Refused> {
-    let tail = Tail::taken();
-    let (base, layout) = region_bytes(plan, tail)
-        .ok()
-        .and_then(heap_memory)
-        .ok_or(Refused::NoMemory)?;
-    // SAFETY: the allocation is this layout's, aligned to the slot, as long as the region and no
-    // one else's.
-    unsafe {
-        install(
-            base,
-            layout.size(),
-            plan,
-            tail,
-            sessions,
-            Origin::Heap(layout),
-        )
+    // Asked before any memory is: a region a program provides is the held pools' alone, and would
+    // be refused as too short.
+    if RESERVED.with(|reserved| reserved.pools.is_some()) {
+        return Err(Refused::Reserved);
     }
+    let tail = Tail::taken();
+    let bytes = region_bytes(plan, tail).map_err(|_| Refused::NoMemory)?;
+    let (base, origin) = stated_memory(bytes).ok_or(Refused::NoMemory)?;
+    // SAFETY: the memory is the origin's, aligned to the slot, as long as the region and no one
+    // else's.
+    unsafe { install(base, bytes, plan, tail, sessions, origin) }
 }
 
 /// Reserve the pools of `plan` over the `len` bytes of the program's memory at `base`, for

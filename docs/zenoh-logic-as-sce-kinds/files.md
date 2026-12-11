@@ -522,6 +522,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/locality.rs` | S7 | |
 | `crates/wz-capi-pico/src/log_sink.rs` | S7 | |
 | `crates/wz-capi-pico/src/matching.rs` | S7 | |
+| `crates/wz-capi-pico/src/memory_provider.rs` | S7 | |
 | `crates/wz-capi-pico/src/message_catalog.rs` | S12 | |
 | `crates/wz-capi-pico/src/message_payload.rs` | S12 | |
 | `crates/wz-capi-pico/src/object.rs` | S7 | |

@@ -1,0 +1,9 @@
+summary = '''
+A program's own memory for an area of the library (the memory-provider capability):
+zext_memory_provide takes a region or a pair of functions (zext_memory_t) that the area's memory
+comes from in place of the library's, for the process pools (ZEXT_MEMORY_OBJECT_POOLS) and the TLS
+library's arena (ZEXT_MEMORY_TLS) and the block of each open session (ZEXT_MEMORY_SESSION). Off, as in the zenoh-pico preset, the door is not in the
+library.
+'''
+change = "addition"
+adds = ["memory-provider"]

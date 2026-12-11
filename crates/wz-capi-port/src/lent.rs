@@ -11,6 +11,7 @@
 //!
 //! Regions two doors are lent must not overlap: that is the program's to keep, as the header says.
 
+use core::alloc::Layout;
 use core::ffi::c_void;
 use core::marker::PhantomData;
 use core::mem::{align_of, size_of, MaybeUninit};
@@ -127,6 +128,13 @@ impl<'m> Lent<'m> {
         }
         // SAFETY: every place holds a `T` now, and a `MaybeUninit<T>` is laid out as one.
         Some(unsafe { core::slice::from_raw_parts_mut(at.as_ptr().cast::<T>(), count) })
+    }
+
+    /// The next bytes of `layout`, for what keeps its own reach over them; `None`, with nothing
+    /// taken, when what is left does not hold them.
+    #[inline]
+    pub fn block(&mut self, layout: Layout) -> Option<NonNull<u8>> {
+        self.take(layout.align(), layout.size())
     }
 
     /// The bytes from the start to the next address on `align`, a power of two.

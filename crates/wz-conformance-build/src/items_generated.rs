@@ -114,6 +114,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("time-base", &["core", "pico", "c"]),
     ("object-pool", &["core", "pico"]),
     ("object-pool-region", &["core", "pico"]),
+    ("memory-provider", &["core", "pico"]),
     ("placed-channels", &["core", "pico"]),
     ("scout-storage", &["core", "pico"]),
     ("config-plan", &["core", "pico"]),

@@ -662,6 +662,10 @@ pub mod message_catalog;
 #[cfg(feature = "message-payload")]
 #[cfg(not(wz_additional_apart))]
 pub mod message_payload;
+// Where the memory of one area of the library comes from: a wz door (`zext.h`) of the unstable
+// surface.
+#[cfg(feature = "memory-provider")]
+pub mod memory_provider;
 // The doors through which a program reserves the process pools itself and reads them: wz doors
 // (`zext.h`) of the unstable surface.
 #[cfg(feature = "object-pool")]
@@ -846,7 +850,8 @@ mod sized;
             feature = "message-payload",
             feature = "replay-cache"
         )
-    )
+    ),
+    feature = "memory-provider"
 ))]
 mod sized_in;
 // The options structs of the doors: the defaults written into one the program sized.
