@@ -1390,6 +1390,18 @@
 "wz-capi-coop:tests::congestion:::21519900" = "wz-capi-coop|hook|tests::congestion::|"
 "wz-capi-coop:tests::congestion:::21519900 listen" = ""
 
+# The waits of a stalled link where every face shares the session's send lock (`wz_send_lock`:
+# `listen` and `threads` without `face-send-places`), with `tx-held-wait`, which the send-lock leg
+# (`tests::send_lock::`) leaves out: a put decided by its one take and walked again on the faces
+# that had no room. NOT YET MEASURED.
+"wz-capi-coop:tests::congestion::stalled_link:::68dd05fd" = "wz-capi-coop|hook|tests::congestion::stalled_link::|"
+"wz-capi-coop:tests::congestion::stalled_link:::68dd05fd -default" = ""
+"wz-capi-coop:tests::congestion::stalled_link:::68dd05fd key-matching-listener" = ""
+"wz-capi-coop:tests::congestion::stalled_link:::68dd05fd listen" = ""
+"wz-capi-coop:tests::congestion::stalled_link:::68dd05fd std" = ""
+"wz-capi-coop:tests::congestion::stalled_link:::68dd05fd threads" = ""
+"wz-capi-coop:tests::congestion::stalled_link:::68dd05fd tx-held-wait" = ""
+
 # A publish that states a bounded retry (`admission-retry`), carried out where each face's legs
 # are sent apart (`listen` beside the default `threads`, `wz_face_places`): the retried
 # publishes of `tests::congestion::stalled_link::retried::`, and the retry a session carries
