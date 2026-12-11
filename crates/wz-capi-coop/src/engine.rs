@@ -11245,7 +11245,8 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// session and send part given the row's pump `column`; then the face, its set made where it
     /// lies in the face table and its record, all of which the open's plan sized, the face's row
     /// of the reads made by the caller before. A join refused before its face is made leaves the
-    /// face table as it was.
+    /// face table as it was. The join is held in the group's row by the first phase; a face
+    /// refused after it ends the open, which lets the join go with the session's groups.
     #[cfg(feature = "group")]
     fn join_group_face(
         &mut self,
@@ -11272,13 +11273,6 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// place is held or past the table, which the open's plan and its place rule out.
     #[cfg(feature = "group")]
     fn make_group_face(&mut self, at: usize, face: HeldFace) -> Result<(), OpenError>
-    where
-        C: Clone;
-
-    /// A droppable publish that finds the session held asks the group's socket for room as it asks
-    /// a link's, and its wait goes with the group's face, at place `at`.
-    #[cfg(feature = "group")]
-    fn hold_group_room(&mut self, at: usize, group: &GroupFace<SinkOf<L>, C, GroupOf<L>, Abi>)
     where
         C: Clone;
 
@@ -11512,26 +11506,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     where
         C: Clone,
     {
-        // The key of the group's row of the table of groups, made at the open for each group the
-        // config states up to `GROUP_FACES`, which the group's place names.
-        let Some(key) = self.engine.groups.key_at(at_place) else {
-            return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
-        };
         let id = self.engine.transport.links.next_face_id();
         let held = HeldFace::new(at_place, id);
-        let group = self.listen_retrying(
+        self.listen_retrying(
             // A group on another's port is refused for as long as the other is joined.
             |refused| {
                 matches!(refused, OpenError::Group(why)
                     if matches!(why.why, Refusal::Link(link)
                         if link != wz_session_core::transport_refusal::LinkOpenError::GroupPortShared))
             },
-            |core| core.join_group(held, at, &mut *column),
+            |core| core.join_group(held, at, &mut *column, None),
         )?;
         self.make_group_face(at, held)?;
-        self.hold_group_room(at_place, &group);
-        // The group's join is held in its row of the table of groups, which its face names.
-        self.engine.groups.hold(key, group);
         self.engine.transport.links.advance_face_id();
         Ok(())
     }
@@ -11616,16 +11602,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     }
 
     #[cfg(feature = "group")]
-    fn hold_group_room(&mut self, at: usize, group: &GroupFace<SinkOf<L>, C, GroupOf<L>, Abi>)
-    where
-        C: Clone,
-    {
-        if let Some(on) = group.room() {
-            self.engine.rooms.hold(at, on);
-        }
-    }
-
-    #[cfg(feature = "group")]
     fn groups_reached(&self, reach: Reach<'_>) -> Option<filter_scope::GroupPlaces>
     where
         C: Clone,
@@ -11671,6 +11647,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         };
         let id = group.id();
         let row = group.row();
+        let opening = group.opening();
         let face = HeldFace::new(group.at(), id);
         let outcome = group.take_outcome();
         let rejoins = group.rejoins();
@@ -11703,40 +11680,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         }
         let due = group_at(&self.faces, &self.engine.groups, at)
             .is_some_and(|group| group.rejoin_due(now_us));
-        if due {
-            let joined = self.join_group(face, row, column);
-            match joined {
-                Ok(joined) => {
-                    self.hold_group_room(face.at(), &joined);
-                    // The new join was given the row's pump column, in the place of the one that
-                    // ended, by the turn of the row that holds the row's read slot
-                    // (`Session::group_look`), and that turn asks the liveliness subscribers'
-                    // tokens again once it holds the row's send place (`Self::ask_group`), as the tokio engine's group asks again when
-                    // it comes up. What the session announced is not told again: neither upstream
-                    // tells a group that comes up of the entities a session already holds.
-                    #[cfg(feature = "liveliness")]
-                    joined.owe_liveliness_ask();
-                    if let Some(ended) = group_at_mut(&self.faces, &mut self.engine.groups, at) {
-                        // A change of a member untold outlives the join that ended in the
-                        // member's peer row of the group's face; what the join received was
-                        // retired as its end was read.
-                        let opening = ended.opening();
-                        *ended = joined;
-                        ended.carry_opening(opening);
-                    }
-                }
-                Err(_) => {
-                    // A join again refused before any was joined is judged as the open judges
-                    // it (`Self::group_join_judged`), by the turn that made it.
-                    if group_at_mut(&self.faces, &mut self.engine.groups, at)
-                        .is_some_and(GroupFace::refused_again)
-                    {
-                        return;
-                    }
-                    if let Some(ms) = redial_ms {
-                        self.rejoin_group_at(at, again_at(ms));
-                    }
-                }
+        // The new join is held in the row in the place of the one that ended, given the row's pump
+        // column by the turn of the row that holds the row's read slot (`Session::group_look`),
+        // and that turn asks the liveliness subscribers' tokens again once it holds the row's send
+        // place (`Self::ask_group`), as the tokio engine's group asks again when it comes up. What
+        // the session announced is not told again: neither upstream tells a group that comes up
+        // of the entities a session already holds. A change of a member untold outlives the join
+        // that ended in the member's peer row of the group's face; what the join received was
+        // retired as its end was read.
+        if due && self.join_group(face, row, column, Some(opening)).is_err() {
+            // A join again refused before any was joined is judged as the open judges it
+            // (`Self::group_join_judged`), by the turn that made it.
+            if group_at_mut(&self.faces, &mut self.engine.groups, at)
+                .is_some_and(GroupFace::refused_again)
+            {
+                return;
+            }
+            if let Some(ms) = redial_ms {
+                self.rejoin_group_at(at, again_at(ms));
             }
         }
     }

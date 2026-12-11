@@ -2928,6 +2928,59 @@ mod alive {
         assert_eq!(sent() - before, 2, "and its Final at the undeclaration");
         SessionDrive::close(&*member);
     }
+
+    /// A group joined again after its link was lost is asked again for the tokens the session's
+    /// liveliness subscriber asks of it, as a new link is asked, by the turn of the group's row
+    /// that steps the join again; the open's join asked once, at the subscriber's declaration, and
+    /// the read that finds the link lost asks nothing. CONTROL: the Interest at the declaration and
+    /// the join again. Turned red by a join again that owes the group no ask (the
+    /// `liveliness_ask_owed` that `GroupFaces::join_group` writes, false for a join again).
+    #[test]
+    fn a_group_joined_again_is_asked_again_for_a_liveliness_subscribers_tokens() {
+        const KEY: &str = "demo/alive/again/**";
+        let network = Arc::new(Network::default());
+        let mut config = member_config(1, GROUP);
+        config.redial_ms = Some(0);
+        let member = open_member(&network, 1, config).expect("the member joins");
+        let asked = || {
+            network
+                .datagrams
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(from, datagram)| {
+                    *from == 1 && datagram.windows(KEY.len()).any(|at| at == KEY.as_bytes())
+                })
+                .count()
+        };
+        let (_subscriber, _heard) = subscribe(&member, KEY, false);
+        assert_eq!(
+            asked(),
+            1,
+            "CONTROL: the subscriber's Interest at its declaration"
+        );
+        network.cut(1);
+        SessionDrive::read(&*member, false).expect("the session reads");
+        assert_eq!(asked(), 1, "the read that finds the link lost asks nothing");
+        SessionDrive::read(&*member, false).expect("the session reads");
+        assert_eq!(
+            network.joins_of(1),
+            2,
+            "CONTROL: the row's next turn joins again"
+        );
+        // The ask leaves by the turn that steps the join again, or by a step after it that
+        // writes what the turn staged.
+        for _ in 0..3 {
+            if asked() == 2 {
+                break;
+            }
+            SessionDrive::read(&*member, false).expect("the session reads");
+        }
+        assert_eq!(asked(), 2, "the join again is asked once more");
+        SessionDrive::read(&*member, false).expect("the session reads");
+        assert_eq!(asked(), 2, "and once only");
+        SessionDrive::close(&*member);
+    }
 }
 
 /// A group told the session's keyexprs and asked by its write filters

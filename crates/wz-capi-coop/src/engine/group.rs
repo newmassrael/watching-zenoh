@@ -548,9 +548,9 @@ impl<
             .and_then(|slot| unsafe { &mut *slot.held.get() }.as_mut())
     }
 
-    /// Hold `group` in the row `key` names, the join it replaces let go of.
-    pub(super) fn hold(&mut self, key: GroupKey, group: GroupFace<K, C, G, Abi>) {
-        if let Some(slot) = self.keyed(key) {
+    /// Hold `group` in the row of the config's group `row`, the join it replaces let go of.
+    pub(super) fn hold(&mut self, row: usize, group: GroupFace<K, C, G, Abi>) {
+        if let Some(slot) = self.row(row) {
             // SAFETY: as in `Self::group_mut`.
             unsafe { *slot.held.get() = Some(group) };
         }
@@ -1273,6 +1273,24 @@ impl GroupOpening {
         first: false,
         ..Self::FIRST
     };
+
+    /// The open of a join of the group made in the place of a join whose open stood at `before`,
+    /// `None` for the open's join: it goes on with the pace that open kept, and with whether any
+    /// join of the group was joined, and with nothing of that join's seat, refusal or time to be
+    /// joined again.
+    fn after(before: Option<Self>) -> Self {
+        match before {
+            None => Self::FIRST,
+            Some(before) => Self {
+                pace: before.pace,
+                ..if before.first {
+                    Self::FIRST
+                } else {
+                    Self::JOINED
+                }
+            },
+        }
+    }
 }
 
 /// One group of the session: its face, its task, its stage, its members and its stop, and its
@@ -1334,9 +1352,6 @@ pub(super) struct GroupFace<
     /// The session's pace (its tasks, its clock and its stack's waits), which the group's driver
     /// waits with too.
     pace: PaceRef,
-    /// What a wait for room on the group's socket waits on, asked from outside its task; `None`
-    /// for a stack that gives none.
-    room: Option<WaitOn>,
     /// What a read waits on for the group socket's input, beside the session's links; `None` for
     /// a stack that gives none, whose group is looked at on its tick.
     input: Option<WaitOn>,
@@ -1387,21 +1402,27 @@ pub(super) trait GroupFaces<
     /// written where it lies by this one body: the stack joins the group; its transport, the
     /// transmit state over it and the join's cells are placed in the group's row of the session's
     /// table of groups; the session's parts are written in the session's place there, unopened;
-    /// and the join's own part and send part are given the row's pump `column`, lent by the holder
+    /// the join's own part and send part are given the row's pump `column`, lent by the holder
     /// of the row's read slot, which opens the session where it lies once the stack said whether it
-    /// joined (`GroupPump::seat`). Its first step is the read's, which tells a link that did not
-    /// open (`Session::first_group_steps`).
+    /// joined (`GroupPump::seat`); and the join is held in the group's row, in the place of the join
+    /// before it, whose open stood at `before` (`None` for the open's join), its socket's wait for
+    /// room held at its place. A join again goes on with the open where the join before left it
+    /// (`GroupOpening::after`) and owes the group the asks of the session's liveliness
+    /// subscribers, as a new link is asked. Its first step is the read's, which tells a link that
+    /// did not open (`Session::first_group_steps`).
     ///
     /// [`OpenError::Group`](super::OpenError::Group) when the stack joins no such group;
     /// `OpenError::NoTask` when the group has no row, or its place still holds a session, which a
     /// join never writes over, and the stack is asked for nothing then; `OpenError::HeapRefused`
-    /// when the heap refused the group's batch.
+    /// when the heap refused the group's batch. A refused join holds nothing in the row: the join
+    /// before stays.
     fn join_group(
         &mut self,
         face: HeldFace,
         row: usize,
         column: &mut GroupColumn<'_, super::SinkOf<L>, C, super::GroupOf<L>, Abi>,
-    ) -> Result<GroupFace<super::SinkOf<L>, C, super::GroupOf<L>, Abi>, super::OpenError>
+        before: Option<GroupOpening>,
+    ) -> Result<(), super::OpenError>
     where
         C: Clone;
 }
@@ -1433,7 +1454,8 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         face: HeldFace,
         row: usize,
         column: &mut GroupColumn<'_, super::SinkOf<L>, C, super::GroupOf<L>, Abi>,
-    ) -> Result<GroupFace<super::SinkOf<L>, C, super::GroupOf<L>, Abi>, super::OpenError>
+        before: Option<GroupOpening>,
+    ) -> Result<(), super::OpenError>
     where
         C: Clone,
     {
@@ -1700,43 +1722,50 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         if first {
             self.engine.group_places_made += 1;
         }
-        Ok(GroupFace {
-            face,
-            declarations,
-            slot,
+        if let Some(on) = room {
+            self.engine.rooms.hold(face.at(), on);
+        }
+        // Written in the row whole, with no copy of the join in a frame on its way there.
+        self.engine.groups.hold(
             row,
-            end_read: false,
-            rejoin_at_us: None,
-            opening: GroupOpening::FIRST,
-            passed_over: false,
-            #[cfg(feature = "queryable")]
-            generation,
-            #[cfg(feature = "queryable")]
-            replies: MulticastReplySink::new(replies, declare_form, err_key),
-            counts,
-            #[cfg(all(
-                test,
-                feature = "std",
-                feature = "app-transport",
-                feature = "transport-stats"
-            ))]
-            declare_form: DeclareForm::of(declare_form),
-            #[cfg(feature = "transport-stats")]
-            stats,
-            waiting: None,
-            awaited,
-            pace,
-            room,
-            input,
-            #[cfg(any(
-                feature = "host-locators",
-                all(feature = "admin-space", feature = "listen")
-            ))]
-            listed_at,
-            keyexpr_ask_owed: Cell::new(declarations.declares_keyexprs()),
-            #[cfg(feature = "liveliness")]
-            liveliness_ask_owed: Cell::new(false),
-        })
+            GroupFace {
+                face,
+                declarations,
+                slot,
+                row,
+                end_read: false,
+                rejoin_at_us: None,
+                opening: GroupOpening::after(before),
+                passed_over: false,
+                #[cfg(feature = "queryable")]
+                generation,
+                #[cfg(feature = "queryable")]
+                replies: MulticastReplySink::new(replies, declare_form, err_key),
+                counts,
+                #[cfg(all(
+                    test,
+                    feature = "std",
+                    feature = "app-transport",
+                    feature = "transport-stats"
+                ))]
+                declare_form: DeclareForm::of(declare_form),
+                #[cfg(feature = "transport-stats")]
+                stats,
+                waiting: None,
+                awaited,
+                pace,
+                input,
+                #[cfg(any(
+                    feature = "host-locators",
+                    all(feature = "admin-space", feature = "listen")
+                ))]
+                listed_at,
+                keyexpr_ask_owed: Cell::new(declarations.declares_keyexprs()),
+                #[cfg(feature = "liveliness")]
+                liveliness_ask_owed: Cell::new(before.is_some()),
+            },
+        );
+        Ok(())
     }
 }
 
@@ -1757,12 +1786,6 @@ impl<
     /// The cells of this join, which the group's row holds: its session's and the face's own.
     fn cells(&self) -> &RowCells {
         self.slot.row().cells()
-    }
-
-    /// What a wait for room on the group's socket waits on, which a message of the session that
-    /// finds the session held asks as it asks a link's.
-    pub(super) fn room(&self) -> Option<WaitOn> {
-        self.room
     }
 
     /// How many messages of `priority` the session put on the group were dropped for want of room.
@@ -2176,19 +2199,6 @@ impl<
         self.opening
     }
 
-    /// Go on with the open of the group where the join this one took the place of left it: its
-    /// pace, and whether any join of the group was joined.
-    pub(super) fn carry_opening(&mut self, before: GroupOpening) {
-        self.opening = GroupOpening {
-            pace: before.pace,
-            ..if before.first {
-                GroupOpening::FIRST
-            } else {
-                GroupOpening::JOINED
-            }
-        };
-    }
-
     /// The pace the group's joins are tried again at, kept from its first refusal on.
     pub(super) fn open_pace(&self) -> Option<RetryPace> {
         self.opening.pace
@@ -2393,13 +2403,6 @@ impl<
     /// so an ask made then would be spent and reach no one.
     pub(super) fn owes_keyexpr_ask(&self) -> bool {
         self.counts().announced() && self.keyexpr_ask_owed.replace(false) && !self.has_ended()
-    }
-
-    /// Owe the group the asks of the session's liveliness subscribers, as a join again of the group
-    /// does: the read's turn asks them once it holds the row's send place.
-    #[cfg(feature = "liveliness")]
-    pub(super) fn owe_liveliness_ask(&self) {
-        self.liveliness_ask_owed.set(true);
     }
 
     /// Whether the join owed the group the asks of the session's liveliness subscribers, which
@@ -6843,5 +6846,53 @@ mod place_tests {
             (rooms.on_seven.load(Relaxed), rooms.other.load(Relaxed)),
             (2, 0)
         );
+    }
+}
+
+#[cfg(test)]
+mod opening_tests {
+    use wz_session_core::link_life::{OpenRetry, PaceRule, RetryPace};
+
+    use super::GroupOpening;
+
+    /// A join again goes on with the open where the join it takes the place of left it: the pace
+    /// kept from the group's first refusal, and whether a join of the group was joined, but not
+    /// that join's seat, its refusal not judged yet, or its time to be joined again, which were
+    /// that join's. The open's own join starts the open. Turned red by a join again that starts
+    /// the open over (its pace counted anew at each refusal, so a bounded retry never ends), one
+    /// that reads a group joined before as never joined, or one that carries the refusal of the
+    /// join it replaces.
+    #[test]
+    fn a_join_again_goes_on_with_the_open_where_the_join_before_left_it() {
+        let pace = RetryPace::from(OpenRetry::For { ms: 250 }, PaceRule::PICO, 0);
+        let first = GroupOpening::after(None);
+        assert!(
+            first.first,
+            "the open's join: no join of the group joined yet"
+        );
+        assert_eq!(first.pace, None, "and no pace before a refusal");
+
+        let refused = GroupOpening {
+            seated: true,
+            refused: true,
+            pace: Some(pace),
+            again_us: Some(7),
+            ..GroupOpening::FIRST
+        };
+        let again = GroupOpening::after(Some(refused));
+        assert!(again.first, "a group never joined is still never joined");
+        assert_eq!(again.pace, Some(pace), "the pace from the first refusal on");
+        assert_eq!(
+            (again.seated, again.refused, again.again_us),
+            (false, false, None),
+            "nothing of the seat, refusal or time of the join it replaces"
+        );
+
+        let joined = GroupOpening::after(Some(GroupOpening {
+            pace: Some(pace),
+            ..GroupOpening::JOINED
+        }));
+        assert!(!joined.first, "a group joined once stays joined once");
+        assert_eq!(joined.pace, Some(pace));
     }
 }

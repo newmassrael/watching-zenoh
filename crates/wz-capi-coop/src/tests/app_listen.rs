@@ -940,7 +940,7 @@ mod under_way {
     /// which asks the program nothing. Turned red by a refused join judged at once whatever the
     /// persistence (`Groups::group_refused` not reading `OpenPersistence::listen`), by one joined
     /// again at the redial (`Groups::upkeep_group` not taking `GroupFace::take_open_again`), by a
-    /// pace counted anew at each refusal (`GroupFace::carry_opening` not carrying it), whose
+    /// pace counted anew at each refusal (`GroupOpening::after` not carrying it), whose
     /// bound would never pass, and by one never joined again (`GroupPump::seat` holding back a
     /// refused join as one under way).
     #[cfg(feature = "group")]
