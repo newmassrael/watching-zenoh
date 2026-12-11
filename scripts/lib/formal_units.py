@@ -288,26 +288,24 @@ _AT: dict[str, list[Unit]] = {}
 def bx_product(root: Path, commit: str, into: Path) -> Path:
     """The product of `commit` laid into `into` by bx, which makes it once for its key and keeps
     it (`bx --product`, bx docs/rfc/0105): the path of its file."""
-    argv = ["bx", PRODUCT_FLAG, PRODUCT_ACTION, "--at", commit, "--into", str(into)]
-    if shutil.which(argv[0]) is None:
+    if shutil.which("bx") is None:
         raise Unavailable(f"no bx on PATH here to have the product of {commit[:12]} made or read")
-    done = subprocess.run(argv, cwd=root, capture_output=True, text=True, check=False)
-    if done.returncode != 0:
-        said = f"`{' '.join(argv)}` failed (exit {done.returncode}): {(done.stderr or done.stdout).strip()}"
-        if not _makes_products("bx", root):
-            raise Unavailable(f"the bx here makes no product (its usage names no --product): {said}")
-        raise Refused(said)
-    return into / PRODUCT_DIR / PRODUCT_FILE
+    return _product_by("bx", root, commit, into)
 
 
-def _makes_products(bx: str, root: Path) -> bool:
-    """Whether the bx `bx` runs takes `--product`, as its usage says (`bx --help`): one that does
-    not is a machine the product cannot be had on, not a tree it cannot be made of."""
+def _product_by(bx: str, root: Path, commit: str, into: Path) -> Path:
+    """`bx_product` by the bx `bx` runs. Any failure of it is no product to be had here, never a
+    tree refused: no bx says in a form a program reads whether it makes products, and one that
+    does not fails the call as one whose judge fails it does, so the two cannot be told apart."""
+    argv = [bx, PRODUCT_FLAG, PRODUCT_ACTION, "--at", commit, "--into", str(into)]
     try:
-        done = subprocess.run([bx, "--help"], cwd=root, capture_output=True, text=True, check=False)
-    except OSError:
-        return False
-    return done.returncode == 0 and PRODUCT_FLAG in done.stdout
+        done = subprocess.run(argv, cwd=root, capture_output=True, text=True, check=False)
+    except OSError as err:
+        raise Unavailable(f"`{' '.join(argv)}` cannot be run: {err}") from err
+    if done.returncode != 0:
+        raise Unavailable(f"`{' '.join(argv)}` failed (exit {done.returncode}): "
+                          f"{(done.stderr or done.stdout).strip()}")
+    return into / PRODUCT_DIR / PRODUCT_FILE
 
 
 #: How `units_at` has a commit's product laid: `bx_product`, or a selftest's.
@@ -619,16 +617,26 @@ def selftest() -> int:
             _AT.clear()
             expect("a kept product that does not read is refused", "no JSON" in refused(lambda: units_at(here, model, store=store)))
             LAY = lay
-            # Red if a bx whose usage names no --product is read as one that takes it (the tree
-            # would be refused), or one that names it as one that does not (the lane left unjudged).
+            # Red if a failed or unrunnable product call is read as a tree refused rather than no
+            # product to be had, or a call that ends 0 is read as a failure.
             fakes = here / "fakes"
             fakes.mkdir()
-            for name, usage in (("old", "bx --land, bx --log"), ("new", "bx --land, bx --product ACTION")):
-                (fakes / name).write_text(f"#!/bin/sh\necho '{usage}'\n", encoding="utf-8")
+            for name, end in (("fails", 2), ("lays", 0)):
+                (fakes / name).write_text(f"#!/bin/sh\necho said >&2\nexit {end}\n", encoding="utf-8")
                 (fakes / name).chmod(0o755)
-            expect("a bx whose usage names no --product makes none", not _makes_products(str(fakes / "old"), here))
-            expect("a bx whose usage names --product makes one", _makes_products(str(fakes / "new"), here))
-            expect("a bx that cannot be run makes none", not _makes_products(str(fakes / "gone"), here))
+
+            def by(bx: str) -> object:
+                try:
+                    return _product_by(bx, here, model, here / "into")
+                except Refused as err:
+                    return err
+
+            failed = by(str(fakes / "fails"))
+            expect("a failed product call is no product to be had",
+                   isinstance(failed, Unavailable) and "exit 2" in str(failed), failed)
+            expect("a bx that cannot be run is no product to be had", isinstance(by(str(fakes / "gone")), Unavailable))
+            expect("a call that ends 0 names where it laid the product",
+                   by(str(fakes / "lays")) == here / "into" / PRODUCT_DIR / PRODUCT_FILE)
             expect("a model moves the product's name, a file elsewhere does not",
                    product_key(here, first) == product_key(here, elsewhere) != product_key(here, model))
             LAY = lambda at, c, into: into / "none"  # noqa: E731

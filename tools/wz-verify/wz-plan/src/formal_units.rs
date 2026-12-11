@@ -292,7 +292,7 @@ pub fn product_key(root: &Path, commit: &str) -> Result<String, Refused> {
 pub type Lay = dyn Fn(&Path, &str, &Path) -> Result<PathBuf, Refused>;
 
 /// `bx_product`: the product of `commit` laid into `into` by bx (`bx --product`); unavailable
-/// where no bx is on PATH.
+/// where no bx is on PATH or its call fails.
 pub fn bx_product(root: &Path, commit: &str, into: &Path) -> Result<PathBuf, Refused> {
     let on_path = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).any(|d| d.join("bx").is_file()))
@@ -306,9 +306,17 @@ pub fn bx_product(root: &Path, commit: &str, into: &Path) -> Result<PathBuf, Ref
             unavailable: true,
         });
     }
+    product_by(Path::new("bx"), root, commit, into)
+}
+
+/// `_product_by`: [`bx_product`] by the bx `bx` runs. Any failure of it is no product to be had
+/// here, never a tree refused: no bx says in a form a program reads whether it makes products,
+/// and one that does not fails the call as one whose judge fails it does.
+fn product_by(bx: &Path, root: &Path, commit: &str, into: &Path) -> Result<PathBuf, Refused> {
+    let bx_text = bx.to_string_lossy();
     let into_text = into.to_string_lossy();
     let argv = [
-        "bx",
+        bx_text.as_ref(),
         PRODUCT_FLAG,
         PRODUCT_ACTION,
         "--at",
@@ -316,51 +324,34 @@ pub fn bx_product(root: &Path, commit: &str, into: &Path) -> Result<PathBuf, Ref
         "--into",
         &into_text,
     ];
-    let done = Command::new(argv[0])
+    let done = Command::new(bx)
         .args(&argv[1..])
         .current_dir(root)
         .stdin(Stdio::null())
         .output()
-        .map_err(|err| refused(format!("`{}` failed: {err}", argv.join(" "))))?;
+        .map_err(|err| Refused {
+            message: format!("`{}` cannot be run: {err}", argv.join(" ")),
+            unavailable: true,
+        })?;
     if !done.status.success() {
         let said_by = if done.stderr.is_empty() {
             &done.stdout
         } else {
             &done.stderr
         };
-        let said = format!(
-            "`{}` failed (exit {}): {}",
-            argv.join(" "),
-            done.status
-                .code()
-                .map_or("-1".to_string(), |c| c.to_string()),
-            String::from_utf8_lossy(said_by).trim()
-        );
-        if !makes_products(Path::new("bx"), root) {
-            return Err(Refused {
-                message: format!(
-                    "the bx here makes no product (its usage names no {PRODUCT_FLAG}): {said}"
-                ),
-                unavailable: true,
-            });
-        }
-        return Err(refused(said));
+        return Err(Refused {
+            message: format!(
+                "`{}` failed (exit {}): {}",
+                argv.join(" "),
+                done.status
+                    .code()
+                    .map_or("-1".to_string(), |c| c.to_string()),
+                String::from_utf8_lossy(said_by).trim()
+            ),
+            unavailable: true,
+        });
     }
     Ok(into.join(PRODUCT_DIR).join(PRODUCT_FILE))
-}
-
-/// `_makes_products`: whether the bx `bx` runs takes [`PRODUCT_FLAG`], as its usage says
-/// (`bx --help`): one that does not is a machine the product cannot be had on, not a tree it
-/// cannot be made of.
-fn makes_products(bx: &Path, root: &Path) -> bool {
-    Command::new(bx)
-        .arg("--help")
-        .current_dir(root)
-        .stdin(Stdio::null())
-        .output()
-        .is_ok_and(|done| {
-            done.status.success() && String::from_utf8_lossy(&done.stdout).contains(PRODUCT_FLAG)
-        })
 }
 
 /// The plan store a planner keeps the products it read in (`plan_store.store` of
@@ -636,24 +627,31 @@ mod tests {
         );
     }
 
-    /// Red if a bx whose usage names no `--product` is read as one that takes it, or one that
-    /// names it is read as one that does not: the first leaves the lane unjudged, the second
-    /// refuses the tree.
+    /// Red if a failed or unrunnable product call is read as a tree refused rather than no
+    /// product to be had, or a call that ends 0 is read as a failure.
     #[cfg(unix)]
     #[test]
-    fn formal_units_read_whether_a_bx_makes_products() {
+    fn formal_units_read_a_failed_product_call_as_none_to_be_had() {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = wz_corpus::scratch::TempDir::new("wz-formal-units-bx-").unwrap();
-        let fake = |name: &str, usage: &str| -> PathBuf {
+        let fake = |name: &str, end: u8| -> PathBuf {
             let path = dir.path.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\necho '{usage}'\n")).unwrap();
+            std::fs::write(&path, format!("#!/bin/sh\necho said >&2\nexit {end}\n")).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
             path
         };
-        let old = fake("old", "bx --land, bx --log");
-        let new = fake("new", "bx --land, bx --product ACTION --at COMMIT");
-        assert!(!makes_products(&old, &dir.path));
-        assert!(makes_products(&new, &dir.path));
-        assert!(!makes_products(&dir.path.join("gone"), &dir.path));
+        let commit = "c".repeat(40);
+        let into = dir.path.join("into");
+        let failed = product_by(&fake("fails", 2), &dir.path, &commit, &into).unwrap_err();
+        assert!(
+            failed.unavailable && failed.message.contains("exit 2"),
+            "{failed:?}"
+        );
+        let gone = product_by(&dir.path.join("gone"), &dir.path, &commit, &into).unwrap_err();
+        assert!(gone.unavailable, "{gone:?}");
+        assert_eq!(
+            product_by(&fake("lays", 0), &dir.path, &commit, &into).unwrap(),
+            into.join(PRODUCT_DIR).join(PRODUCT_FILE)
+        );
     }
 }
