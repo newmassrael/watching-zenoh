@@ -7,9 +7,9 @@
 //! session's to carry out, with the values these answer ([`FaceStep`]).
 //!
 //! The session's own records of a face and of a group are its engine's; the transport reads them
-//! through [`FaceRecord`], [`TransportSession`] and [`GroupRecord`], named together by
-//! [`TransportFaces`]. What the engine listens on, joins, answers and reports is the engine's
-//! features of the same names, which it forwards to this crate.
+//! through [`FaceRecord`] and [`GroupRecord`], named together by [`TransportFaces`].
+//! What the engine listens on, joins, answers and reports is the engine's features of the same
+//! names, which it forwards to this crate.
 
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
@@ -40,15 +40,15 @@ use wz_session_core::shared_key_ids::LinkKeyForms;
 ))]
 use wz_session_core::transport_mode::SessionOffer;
 
+use super::LinkCalls;
 #[cfg(feature = "group")]
 use super::{GroupHalves, GroupRecord};
-use super::{LinkCalls, TransportSession};
 use crate::dial::Begun;
 #[cfg(feature = "listen")]
 use crate::faces::Accepted;
 use crate::faces::{
-    DialAnswer, DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRead, FaceRecord, IdleWait,
-    LinkSupervisor, RowsLent, WaitRoom, WaitedFaces,
+    DialAnswer, DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRead, FaceRecord,
+    LinkSupervisor,
 };
 #[cfg(feature = "group")]
 use crate::group_transport::SplitGroup;
@@ -58,10 +58,11 @@ use crate::locator_text::parse_listen_locator;
 use crate::reassembly_rx::{
     ChainStore, SessionReassembly, SESSION_CHAIN_CAP, SESSION_REASSEMBLY_SLOTS,
 };
+#[cfg(feature = "group")]
+use crate::session_drive::LinkWait;
 use crate::session_drive::{
-    place_session_with_router, DynLink, LinkReadiness, LinkWait, OpenedLink, PumpFields,
-    SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionPump, SessionRole, SharedPump,
-    WaitOn,
+    place_session_with_router, DynLink, LinkReadiness, OpenedLink, PumpFields, SessionDatagramLink,
+    SessionDriveConfig, SessionLinks, SessionPump, SessionRole, SharedPump, WaitOn,
 };
 use crate::session_runtime::{CoopActions, EntropyCount, RowCell, SessionEntropy, SessionHandle};
 use crate::stream_link::DialPeer;
@@ -176,9 +177,8 @@ pub type LinkOf<T> = HandleOn<T, StackLinkOf<T>>;
 pub type HandleOn<T, X> = CellRef<X, CountOf<T>>;
 
 /// What a session's transport is made of: the session's clock, the network its links are opened
-/// on, and the engine's records of the session's half of a link, of a face and of a group it
-/// joined (`group`), each group at a place of the face table whose kind is a group's, holding no
-/// face record.
+/// on, and the engine's records of a face and of a group it joined (`group`), each group at
+/// a place of the face table whose kind is a group's, holding no face record.
 pub trait TransportFaces {
     /// The clock the session's links run on.
     type Clock: ClockSource + 'static;
@@ -187,15 +187,6 @@ pub trait TransportFaces {
     type Lock: LockKind<Halves = PlacedHalves>;
     /// The network the session's links, ports and groups are opened on.
     type Links: SessionLinks<<Self::Lock as LockKind>::LinkCount> + 'static;
-    /// The session's half of one link, whose actions send through the link as the type its stack's
-    /// pump names (`SharedPump::Sink`).
-    type Session: TransportSession<
-        Self::Clock,
-        Self::Lock,
-        <<Self::Links as SessionLinks<<Self::Lock as LockKind>::LinkCount>>::Pump as SharedPump<
-            <Self::Lock as LockKind>::LinkCount,
-        >>::Sink,
-    >;
     /// The engine's record of one face.
     type Face: FaceRecord<
         <Self::Lock as LockKind>::LinkCount,
@@ -961,13 +952,6 @@ impl<T: TransportFaces> TransportState<T> {
             .any(|(_, place)| place.face.up(place.row).is_some())
     }
 
-    /// Whether the session holds any port: one that listens, one whose open is under way, or one
-    /// to be listened on again.
-    #[cfg(feature = "listen")]
-    pub fn listens(&self) -> bool {
-        self.links.listens()
-    }
-
     /// Listen on every endpoint the config lists. [`TransportRefusal::Listen`] for the first that
     /// does not parse, that the network opens no listener for, or whose port is taken; a build
     /// without `listen` answers every endpoint so.
@@ -1391,25 +1375,6 @@ impl<T: TransportFaces> TransportState<T> {
     #[cfg(feature = "group")]
     pub fn group_unwaited<'g>(groups: impl IntoIterator<Item = &'g GroupOf<T>>) -> bool {
         groups.into_iter().any(GroupRecord::unwaited)
-    }
-
-    /// What a read waits on for at most `most_us` microseconds: the input of every link and port, and
-    /// each of `others` after them, the groups' (`Self::group_inputs`), since a wait over several
-    /// is made by the first and a link's names a group's socket to the platform beside its own;
-    /// `beside` ends it as well. `now_us` reads the session's clock, once, and only for a face with
-    /// a time to be looked at again. Gathered in `room`, the reader's buffer
-    /// ([`LinkSupervisor::idle_wait`]), a face of `rows` whose row is lent passed over.
-    pub fn idle_wait(
-        &mut self,
-        room: &mut WaitRoom,
-        rows: WaitedFaces<'_, FaceRowsOf<T>, impl RowsLent>,
-        others: impl Iterator<Item = LinkWait>,
-        most_us: u64,
-        now_us: &mut dyn FnMut() -> u64,
-        beside: Option<LinkWait>,
-    ) -> IdleWait {
-        self.links
-            .idle_wait(room, rows, most_us, now_us, others, beside)
     }
 
     /// What a read waits on for the input of each of `groups` whose session runs and whose stack
