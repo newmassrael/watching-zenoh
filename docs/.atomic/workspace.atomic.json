@@ -10628,6 +10628,24 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 5324": {
+      "decision_summary": "A one-thread, one-link session sends in place, without the second send path.",
+      "changes_bullets": [
+        "docs(size): Record the put's one record landed and start S3-4.",
+        "refactor(capi-coop): Wait on the one link of one thread without passes.",
+        "refactor(capi-coop): Send a put on the one face without a fan-out.",
+        "test(capi-coop): Build the engine's tests in its smallest form."
+      ],
+      "verification_bullets": [
+        "The lane ran the tests it names, clippy of the crates it touched and the static gates on its own branch; the wide lanes run after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
