@@ -191,6 +191,16 @@ pub trait StreamSocket: Sized {
     /// `DatagramSocket::CARRIED`.
     const CARRIED: bool = true;
 
+    /// Whether the stack resets the connection when the stream is let go of with input of its
+    /// peer's still unread, and throws away what it had not yet delivered of the stream's own, as
+    /// a TCP does (RFC 1122 4.2.2.13; lwIP's `tcp_close`, `vendor/lwip/src/core/tcp.c` @
+    /// `if ((pcb->refused_data != NULL) || (pcb->rcv_wnd != TCP_WND_MAX(pcb))) {`). A link over
+    /// such a stream reads its peer to the peer's end before it lets the stream go
+    /// (`StreamFlow::close_turn`); a link over one that resets nothing lets it go once the peer
+    /// has every byte, and carries none of that read. The provided answer is `true`, so a stream
+    /// that does not say is closed the careful way.
+    const CLOSE_WITH_UNREAD_RESETS: bool = true;
+
     /// Write `bytes`, in order, as far as the stream takes them: how many it took. A stream that
     /// writes without waiting ([`Self::WRITES_NOW`]) takes what it has room for, `0` when
     /// it has none and fewer than all when it has some; one that does not returns once it has
@@ -3315,11 +3325,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 CloseTurn::Owes { due_us } => {
                     self.socket.wait_writable(due_us.saturating_sub(now_us)).1
                 }
-                CloseTurn::Reads { .. } => {
+                // Never asked of a stream whose close resets nothing (`Self::close_turn`), which
+                // carries no wait for its peer's input here.
+                CloseTurn::Reads { .. } if self.socket.close_with_unread_resets() => {
                     self.socket.wait_readable(SERVICE_WAIT_MS);
                     0
                 }
-                CloseTurn::Ended | CloseTurn::Held => return,
+                CloseTurn::Reads { .. } | CloseTurn::Ended | CloseTurn::Held => return,
             };
             now_us = now_us.saturating_add(waited_us.max(SERVICE_WAIT_US));
         }
@@ -3339,7 +3351,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // let go of, and closed, with its last bytes unsent. Delivered, it reads what its peer still
     // sends until the peer's end, within what is left of that wait (`CloseTurn::Reads`,
     // `Self::read_to_peer_end`), so its stack does not reset the connection over unread input and
-    // throw away what it had not delivered.
+    // throw away what it had not delivered; a stream whose close resets nothing
+    // (`StreamSocket::CLOSE_WITH_UNREAD_RESETS`) is let go of then.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn close_turn(&self, now_us: u64) -> CloseTurn {
         let tx = self.tx.hold();
@@ -3360,7 +3373,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             self.socket.shutdown();
         }
         let owes = !wrote.done || !self.socket.delivered();
-        let reads = !owes && !self.read_to_peer_end();
+        let reads = !owes && self.socket.close_with_unread_resets() && !self.read_to_peer_end();
         if (owes || reads) && now_us < due_us {
             // Never one of the two marks: a due at the end of the clock waits as long.
             tx.set_close_due_us(due_us.min(CLOSE_ENDED - 1));
@@ -3386,7 +3399,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // left as they are. A stream whose reads complete into the buffer reads in the call as well
     // (`Self::read_room` of a pooled buffer), and its peer's end is read by either. A turn reads
     // at most `CLOSE_READS_PER_TURN` times, so a peer that sends without pause still leaves the
-    // close its clock.
+    // close its clock. Out of line, so a close's turn carries a call of it and not its loop.
+    #[inline(never)]
     fn read_to_peer_end(&self) -> bool {
         let mut scratch = [0u8; CLOSE_SCRATCH_BYTES];
         for _ in 0..CLOSE_READS_PER_TURN {
@@ -3985,11 +3999,13 @@ mod tests {
     /// What the test hands the driver to read, in the pieces the stream cuts it into, and what
     /// the driver wrote, one entry per write. A pipe that `TRIES` writes without waiting
     /// ([`StreamSocket::WRITES_NOW`]); one that does not is asked for room before every frame.
-    /// The state lies apart, so the link holds a socket of a few words.
+    /// A pipe that `RESETS` is closed as a TCP is, read to its peer's end
+    /// ([`StreamSocket::CLOSE_WITH_UNREAD_RESETS`]). The state lies apart, so the link holds a
+    /// socket of a few words.
     #[derive(Default)]
-    struct Pipe<const TRIES: bool = false>(std::boxed::Box<PipeState>);
+    struct Pipe<const TRIES: bool = false, const RESETS: bool = true>(std::boxed::Box<PipeState>);
 
-    impl<const TRIES: bool> core::ops::Deref for Pipe<TRIES> {
+    impl<const TRIES: bool, const RESETS: bool> core::ops::Deref for Pipe<TRIES, RESETS> {
         type Target = PipeState;
 
         fn deref(&self) -> &PipeState {
@@ -4051,7 +4067,7 @@ mod tests {
     /// The host's number a failure of the test's stream carries.
     const BROKEN_NUMBER: i32 = 104;
 
-    impl<const TRIES: bool> StreamSocket for Pipe<TRIES> {
+    impl<const TRIES: bool, const RESETS: bool> StreamSocket for Pipe<TRIES, RESETS> {
         type Error = Broken;
 
         fn lost_cause_of(_error: &Broken) -> LostCause {
@@ -4059,6 +4075,8 @@ mod tests {
         }
 
         const WRITES_NOW: bool = TRIES;
+
+        const CLOSE_WITH_UNREAD_RESETS: bool = RESETS;
 
         fn ends(&self) -> StreamEnds<'_> {
             let (local, peer) = self.ends_at.unwrap_or((
@@ -4675,12 +4693,17 @@ mod tests {
             self.socket.peek::<S>()
         }
 
-        /// What the test's [`Pipe`] the link holds recorded, whether it tries its writes or not.
+        /// What the test's [`Pipe`] the link holds recorded, whether it tries its writes or not
+        /// and whether its close resets or not.
         fn pipe(&self) -> &PipeState {
-            if self.socket.writes_now() {
-                &self.held::<Pipe<true>>().0
-            } else {
-                &self.held::<Pipe<false>>().0
+            match (
+                self.socket.writes_now(),
+                self.socket.close_with_unread_resets(),
+            ) {
+                (true, true) => &self.held::<Pipe<true>>().0,
+                (false, true) => &self.held::<Pipe<false>>().0,
+                (true, false) => &self.held::<Pipe<true, false>>().0,
+                (false, false) => &self.held::<Pipe<false, false>>().0,
             }
         }
     }
@@ -8710,6 +8733,82 @@ mod tests {
             assert!(
                 pipe(&link).room_waits.borrow().is_empty(),
                 "no wait for room"
+            );
+            assert_eq!(
+                link.lost(),
+                Some(wz_session_core::link::LostCause::PeerClosed)
+            );
+        }
+
+        /// A close over a stream whose stack resets nothing over unread input
+        /// (`StreamSocket::CLOSE_WITH_UNREAD_RESETS`) lets go of the link once its peer has
+        /// every byte: what the peer still sends is left unread, and neither the close's turn nor
+        /// the end that drains the link waits for it. The CONTROL is the stream that resets, whose
+        /// close holds on to read its peer. Turned red by a close that reads its peer, or waits
+        /// for its input, whatever its stream says (`StreamFlow::close_turn`,
+        /// `StreamFlow::close_blocking`).
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn a_close_over_a_stream_that_resets_nothing_lets_go_with_its_peer_unread() {
+            use crate::session_drive::{CloseTurn, SessionDatagramLink};
+            let resetting = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (control, control_held) = established(trying_link(), &resetting);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let control_link = unsafe { control_held.pump().reference() };
+            control.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
+            pipe(&control_link)
+                .pieces
+                .borrow_mut()
+                .push_back(std::vec![7u8; 40]);
+            assert_ne!(
+                control_link.close_turn(5),
+                CloseTurn::Ended,
+                "CONTROL: a stream that resets is read to its peer's end"
+            );
+
+            let unresetting = |runtime: &CoopRuntime<Stopped>| {
+                let link =
+                    crate::link_cells::CellRc::try_boxed(Heap::from(StreamFlow::with_buffers(
+                        Pipe::<true, false>::default(),
+                        STREAM_RX_CAPACITY,
+                        TxRegion::heap(4, 2048),
+                    )))
+                    .expect("the heap has room");
+                established(link, runtime)
+            };
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = unresetting(&runtime);
+            // SAFETY: as above.
+            let link = unsafe { held.pump().reference() };
+            actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
+            pipe(&link)
+                .pieces
+                .borrow_mut()
+                .push_back(std::vec![7u8; 40]);
+            let reads = pipe(&link).reads.get();
+            assert_eq!(link.close_turn(5), CloseTurn::Ended);
+            assert!(pipe(&link).shut.get(), "the sending half ended");
+            assert_eq!(
+                pipe(&link).pieces.borrow().len(),
+                1,
+                "what the peer sends is left unread"
+            );
+            assert_eq!(pipe(&link).reads.get(), reads, "no read at the close");
+            assert_eq!(
+                link.lost(),
+                Some(wz_session_core::link::LostCause::PeerClosed)
+            );
+
+            let drained = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = unresetting(&drained);
+            // SAFETY: as above.
+            let link = unsafe { held.pump().reference() };
+            let waits = pipe(&link).waits.get();
+            actions.end_link(wz_session_core::close_reason::CloseReason::Generic);
+            assert_eq!(
+                pipe(&link).waits.get(),
+                waits,
+                "no wait for the peer's input"
             );
             assert_eq!(
                 link.lost(),

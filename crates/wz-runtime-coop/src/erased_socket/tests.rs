@@ -242,6 +242,10 @@ fn each_call_reaches_the_socket_it_was_made_for() {
     assert!(p.times_out() && p.can_set_receive_timeout());
     assert!(a.writes_now() && !p.writes_now());
     assert!(!a.completes_into_buffer());
+    assert!(
+        a.close_with_unread_resets() && !p.close_with_unread_resets(),
+        "a stream says its close resets as its type says, and a datagram socket has none"
+    );
 
     assert_eq!(
         *journal.borrow(),
@@ -417,6 +421,10 @@ fn a_serial_line_is_held_as_a_stream_with_no_connection() {
         "a line has no connection to make"
     );
     assert!(line.writes_now() && !line.completes_into_buffer());
+    assert!(
+        !line.close_with_unread_resets(),
+        "a line has no connection to reset"
+    );
     assert_eq!(
         line.write(b""),
         Err(SocketFault {
