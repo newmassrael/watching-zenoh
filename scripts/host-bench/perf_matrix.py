@@ -77,7 +77,7 @@ committed rows.
                        [--batching off,on] [--workloads rtt,thr] [--client-cpus CPUS] [--server-cpus CPUS]
                        [--pings 20000] [--warmup-ms 3000] [--window-s 5] [--timeout-ms 100]
                        [--reference-record FILE] [--external-record FILE] [--base-record FILE]
-                       [--trace-text DIR] [--cells CELL,... | --only-debts RESULT]
+                       [--trace-text DIR] [--cells CELL,... | --only-debts RESULT] [--sequential]
         the matrix; DIR (--bin-dir) holds perf_probe_P, perf_probe_W, perf_probe_Wapp and perf_probe_Wudp, and perf_probe_X
         when the external record says arm X was built. With --base-record FILE (the reference.json of the build
         before, with its `commit`: `scripts/pico-compare.sh perf-base-arms`) it also holds perf_probe_B, perf_probe_Bapp
@@ -91,7 +91,12 @@ committed rows.
         the cells of the earlier run RESULT (a perf.json) that are not WIN (`debt_cells`: a row of W over P, or of
         W over X, read as TIE or LOSS or with no ratio), narrowed by the axes, those left out printed, and nothing
         run (exit 0) when none is owed. The record states the selection (`selection`), and the gate counts the
-        rows of the cells it left out as not measured
+        rows of the cells it left out as not measured. Before the first cell the pinned CPUs are read idle for
+        QUIET_S seconds and the busiest share recorded (`host_quiet`, `read_host_quiet`). --sequential runs the
+        matrix as a measured lane does (`--gate --measured-lane`): a host whose busiest pinned CPU was over the
+        foreign-use limit is not measured (exit 2), the record states the sequential rule (`sequential`), and the
+        repetitions of a cell are those its sequential test takes, up to its most (`run_sequential`; --reps is
+        not read), a cell the host disturbed run again within its repetition
     perf_matrix.py --gate RESULT [--table TABLE] [--external-table FILE] [--without-external] [--measured-lane]
         the gate over a run's perf.json: every cell of W over P held to its row of TABLE (by default the
         committed table of the run's platform, PLATFORMS: deploy/pico_perf_ceiling.json for a run on
@@ -1667,8 +1672,34 @@ def cmd_run(args: argparse.Namespace) -> int:
             print(f"perf-matrix: NOT-MEASURED, --trace-text runs the probes under {TEXT_TRACE_TOOL[0]}, which this "
                   "host has not", flush=True)
             return 2
+        if args.sequential:
+            print("perf-matrix: --sequential and --trace-text refused together: a traced run's figures are the "
+                  "tracer's, which no measured lane stands on", flush=True)
+            return 64
         pathlib.Path(args.trace_text).mkdir(parents=True, exist_ok=True)
         record["text_trace"] = True
+    print(f"perf-matrix: layout {layout.said()}", flush=True)
+    layout.pin_harness()
+    if not args.trace_text:
+        pinned = sorted(set(cpu_list(args.client_cpus)) | set(cpu_list(args.server_cpus)))
+        try:
+            quiet = read_host_quiet(pinned)
+        except (OSError, ValueError, Refused) as why:
+            print(f"perf-matrix: NOT-MEASURED, the pinned CPUs were not read idle: {why}", flush=True)
+            return 2
+        record["host_quiet"] = quiet
+        print(f"perf-matrix: host {'quiet' if quiet['quiet'] else 'NOT quiet'}: the pinned CPUs idle for "
+              f"{quiet['seconds']:g} s, the busiest {quiet['busy_share_max'] * 100:.3f}% "
+              f"(limit {quiet['limit'] * 100:.3f}%)", flush=True)
+        if args.sequential and not quiet["quiet"]:
+            print("perf-matrix: NOT-MEASURED, the host is not quiet: a pinned CPU was busy "
+                  f"{quiet['busy_share_max'] * 100:.3f}% with nothing of the run on it; a measured lane measures "
+                  "nothing on it", flush=True)
+            return 2
+    reps = args.reps
+    if args.sequential:
+        record["sequential"] = sequential_rules()
+        reps = record["reps"] = record["sequential"]["max_reps"]
     run = pathlib.Path(args.run)
     run.mkdir(parents=True, exist_ok=False)
     record["started"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -1677,11 +1708,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         record["selection"] = {"by": by, "cells": [cell_key(cell) for cell in chosen]}
         if by == "only-debts":
             record["selection"]["debts_of"] = str(args.only_debts)
-    print(f"perf-matrix: layout {layout.said()}", flush=True)
-    layout.pin_harness()
     matrix = Matrix(args, run, absent)
     plan = [(rep, transport, batching, size, workload, arm)
-            for rep in range(1, args.reps + 1)
+            for rep in range(1, reps + 1)
             for transport, batching, workload, size in chosen
             for arm in rotation(arms, rep)]
     if selected is None:
@@ -1690,7 +1719,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     else:
         asked = (f"{len(chosen)} cell(s) ({'the debts of ' + str(args.only_debts) if by == 'only-debts' else '--cells'}"
                  f"): {', '.join(map(cell_key, chosen))}")
-    print(f"perf-matrix: {args.reps} repetition(s) of {asked}, arms {', '.join(arms)}; client side on "
+    said_reps = f"at most {reps}" if args.sequential else str(reps)
+    print(f"perf-matrix: {said_reps} repetition(s) of {asked}, arms {', '.join(arms)}; client side on "
           f"{args.client_cpus}, server side on {args.server_cpus}; arm W on the {record['engine']} engine, "
           f"{record['stdlib']}", flush=True)
     with (run / "cells.jsonl").open("w", encoding="utf-8") as log:
@@ -1709,15 +1739,18 @@ def cmd_run(args: argparse.Namespace) -> int:
                   f"{cell['status']}: {shown}", flush=True)
             return cell
 
-        cells = [run_one(spec, False) for spec in plan]
-        # A shared host is busy in stretches: a cell disturbed in every run of its first turn is run once
-        # more at the end, when the stretch may be over, and the later result is the cell's.
-        deferred = second_pass(cells)
-        if deferred:
-            print(f"perf-matrix: {len(deferred)} cell(s) were disturbed by the host; one more pass over them",
-                  flush=True)
-        for index in deferred:
-            cells[index] = run_one(plan[index], True)
+        if args.sequential:
+            cells = run_sequential(plan, run_one, record["sequential"])
+        else:
+            cells = [run_one(spec, False) for spec in plan]
+            # A shared host is busy in stretches: a cell disturbed in every run of its first turn is run once
+            # more at the end, when the stretch may be over, and the later result is the cell's.
+            deferred = second_pass(cells)
+            if deferred:
+                print(f"perf-matrix: {len(deferred)} cell(s) were disturbed by the host; one more pass over them",
+                      flush=True)
+            for index in deferred:
+                cells[index] = run_one(plan[index], True)
     record["finished"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     rows = summarize(cells)
     doc = {"schema": SCHEMA, "record": record, "metrics": METRICS, "cells": cells, "summary": rows}
@@ -2534,6 +2567,95 @@ def measured_lane_said(record: object, cells: list[dict], platform: str, what: s
     return undecided
 
 
+def measured_lane_cells(record: object, cells: list[dict], platform: str,
+                        what: str) -> tuple[list[dict], list[tuple]]:
+    """The cells a verdict on a measured lane's run stands on, and the cells (transport, batching, workload, size)
+    it leaves out: the run held to its lane (`measured_lane_said`, Refused), and a cell the sequential test left
+    undecided left out, since it has no ratio to stand on. One whose arm W lost a repetition, or whose reference
+    lost every one, is kept, since those rows say so with no ratio."""
+    kept = list(cells)
+    left_out = []
+    for key in sorted(measured_lane_said(record, cells, platform, what)):
+        of_key = [c for c in kept if (c["transport"], c["batching"], c["workload"], c["size"]) == key]
+        if any(c["arm"] == "W" and c["status"] == "lost" and not c.get("disturbed") for c in of_key) \
+                or not any(c["arm"] == "P" and c["status"] == "measured" for c in of_key):
+            continue
+        left_out.append(key)
+        kept = [c for c in kept if c not in of_key]
+    return kept, left_out
+
+
+def cpu_ticks(text: str, cpus: list[int]) -> dict[int, tuple[int, int, int]]:
+    """Each of `cpus`' clock ticks from the text of /proc/stat: those it ran tasks (user, nice, system, and the time
+    a hypervisor took, as a cell's foreign use is counted, nodrop.busy_seconds), those it spent in interrupts and
+    soft interrupts, and all of them. A CPU the text has no line of is refused (Refused)."""
+    found: dict[int, tuple[int, int, int]] = {}
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) < 9 or not fields[0].startswith("cpu") or not fields[0][3:].isdigit():
+            continue
+        cpu = int(fields[0][3:])
+        if cpu in cpus:
+            user, nice, system, idle, iowait, irq, softirq, steal = (int(x) for x in fields[1:9])
+            found[cpu] = (user + nice + system + steal, irq + softirq,
+                          user + nice + system + idle + iowait + irq + softirq + steal)
+    missing = sorted(set(cpus) - set(found))
+    if missing:
+        raise Refused(f"/proc/stat has no line of CPU {', '.join(map(str, missing))}")
+    return found
+
+
+def host_quiet(first: dict[int, tuple[int, int, int]], second: dict[int, tuple[int, int, int]], seconds: float,
+               cpus: list[int], limit: float) -> dict:
+    """The record of the pinned CPUs read idle between two readings of their ticks (`cpu_ticks`), nothing of the run
+    on them: the most any was busy and the most its interrupts took, each over the ticks it had, and whether the host
+    is quiet, no CPU busier than `limit`. A CPU that had no tick between the two is read as busy throughout."""
+    most = irq = 0.0
+    for cpu in cpus:
+        whole = second[cpu][2] - first[cpu][2]
+        most = max(most, (second[cpu][0] - first[cpu][0]) / whole if whole > 0 else 1.0)
+        irq = max(irq, (second[cpu][1] - first[cpu][1]) / whole if whole > 0 else 1.0)
+    return {"seconds": seconds, "cpus": ",".join(map(str, cpus)), "busy_share_max": most, "irq_share_max": irq,
+            "limit": limit, "quiet": most <= limit}
+
+
+def read_host_quiet(cpus: list[int], seconds: float = QUIET_S, limit: float = FOREIGN_LIMIT) -> dict:
+    """`host_quiet` of `cpus` over `seconds` on this host: /proc/stat read before and after."""
+    stat = pathlib.Path("/proc/stat")
+    first = cpu_ticks(stat.read_text(encoding="ascii"), cpus)
+    time.sleep(seconds)
+    return host_quiet(first, cpu_ticks(stat.read_text(encoding="ascii"), cpus), seconds, cpus, limit)
+
+
+def spec_cell(spec: tuple) -> tuple:
+    """The cell (transport, batching, workload, size) of a planned run of `cmd_run` (rep, transport, batching word,
+    size, workload, arm), as `sequential_stops` keys it."""
+    return spec[1], spec[2] == "on", spec[4], spec[3]
+
+
+def run_sequential(plan: list[tuple], run_one: Callable[[tuple, bool], dict], rules: dict) -> list[dict]:
+    """The cells of a measured lane's run over `plan` (`cmd_run`'s, of rules' most repetitions): repetition by
+    repetition, each cell until its sequential test lets it stop (`sequential_stops`), so the run carries the
+    repetitions `--gate --measured-lane` holds it to. A cell the host disturbed is run again within its
+    repetition, before the cells are read for a verdict."""
+    cells: list[dict] = []
+    open_cells = {spec_cell(spec) for spec in plan}
+    for rep in range(1, rules["max_reps"] + 1):
+        turn = [spec for spec in plan if spec[0] == rep and spec_cell(spec) in open_cells]
+        if not turn:
+            break
+        first = len(cells)
+        cells.extend(run_one(spec, False) for spec in turn)
+        for index in second_pass(cells[first:]):
+            cells[first + index] = run_one(turn[index], True)
+        if rep >= rules["min_reps"]:
+            stops = sequential_stops(cells, "P", rules)
+            stopped = {cell for cell in open_cells if stops[cell]["decided"]}
+            open_cells -= stopped
+            print(f"perf-matrix: repetition {rep}: {len(stopped)} cell(s) stopped, {len(open_cells)} left", flush=True)
+    return cells
+
+
 def resolution_said(record: object, cells: object, platform: str, what: str) -> None:
     """Refuse a run on Windows that does not state the timer resolution and the power plan its host ran at
     (`timer_resolution_us`, `power_plan`, read by the runner as the run starts), or in which the cells of one row
@@ -2898,17 +3020,11 @@ def cmd_gate(args: argparse.Namespace) -> int:
         limit_said(doc.get("record"), platform, args.result)
         resolution_said(doc.get("record"), cells, platform, args.result)
         if args.measured_lane:
-            # A cell the sequential test left undecided has no ratio to stand on; one whose arm W lost a repetition,
-            # or whose reference lost every one, is read as it would be, since those rows say so with no ratio.
-            for key in sorted(measured_lane_said(doc.get("record"), cells, platform, args.result)):
-                of_key = [c for c in cells if (c["transport"], c["batching"], c["workload"], c["size"]) == key]
-                if any(c["arm"] == "W" and c["status"] == "lost" and not c.get("disturbed") for c in of_key) \
-                        or not any(c["arm"] == "P" and c["status"] == "measured" for c in of_key):
-                    continue
+            cells, undecided = measured_lane_cells(doc.get("record"), cells, platform, args.result)
+            for key in undecided:
                 print(f"perf-gate: the sequential test reached no verdict on "
                       f"{row_key(key[0], key[1], key[2], key[3], '*')} in {SEQUENTIAL_MAX_REPS} repetitions; "
                       "its rows are not measured", flush=True)
-                cells = [c for c in cells if c not in of_key]
         stdlib = stdlib_named(doc.get("record"), f"the record of {args.result}")
         preset = preset_named(doc.get("record"), f"the record of {args.result}")
         external = doc.get("record", {}).get("external") or {
@@ -4530,6 +4646,65 @@ def cmd_selftest() -> int:
                 without=True, lane=True, **windows_table) == 2
            and gate(lane_cells(ahead_stop), {k: v for k, v in laned.items() if k != "sequential"}, locked,
                     without=True, lane=True, **windows_table) == 2)
+    # A measured lane's run on Linux: the pinned CPUs read idle before the first cell, then the cells repetition by
+    # repetition, each to where its sequential test stops it.
+
+    def refuses(call) -> bool:
+        try:
+            call()
+        except Refused:
+            return True
+        return False
+
+    stat_before = "cpu  1 1 1 1 1 1 1 1 0 0\ncpu4 100 0 50 1000 0 5 5 0 0 0\ncpu5 7 0 0 9 0 0 0 0 0 0\nintr 1 2\n"
+    stat_after = "cpu  2 2 2 2 2 2 2 2 0 0\ncpu4 101 0 50 1997 0 7 5 0 0 0\ncpu5 7 0 0 9 0 0 0 0 0 0\nintr 3 4\n"
+    ticks_before, ticks_after = cpu_ticks(stat_before, [4, 5]), cpu_ticks(stat_after, [4, 5])
+    expect("a CPU's ticks are those it ran tasks, those of its interrupts and all of them; a CPU with no line is "
+           "refused",
+           ticks_before == {4: (150, 10, 1160), 5: (7, 0, 16)} and ticks_after[4] == (151, 12, 2160)
+           and refuses(lambda: cpu_ticks(stat_before, [4, 6])), ticks_before)
+    calm = host_quiet(ticks_before, {**ticks_after, 5: (7, 0, 1016)}, QUIET_S, [4, 5], 0.002)
+    expect("the host is quiet when its busiest pinned CPU took no more than the limit, its interrupts read apart",
+           calm == {"seconds": QUIET_S, "cpus": "4,5", "busy_share_max": 0.001, "irq_share_max": 0.002,
+                    "limit": 0.002, "quiet": True}
+           and host_quiet(ticks_before, {**ticks_after, 5: (7, 0, 1016)}, QUIET_S, [4, 5], 0.0005)["quiet"]
+           is False, calm)
+    expect("a pinned CPU that had no tick between the two readings is read as busy throughout",
+           host_quiet(ticks_before, ticks_after, QUIET_S, [4, 5], 0.002)["busy_share_max"] == 1.0)
+    lane_plan = [(rep, "tcp", batching, 8, "thr", arm) for rep in range(1, SEQUENTIAL_MAX_REPS + 1)
+                 for batching in ("off", "on") for arm in ("P", "W")]
+    lane_calls: list[tuple] = []
+    disturbed_spec = (4, "tcp", "off", 8, "thr", "W")
+
+    def lane_one(spec: tuple, again: bool) -> dict:
+        lane_calls.append((spec, again))
+        rep, _, batching, _, _, arm = spec
+        if spec == disturbed_spec and not again:
+            cell = gcell(arm, rep, {}, status="lost", why="busy", disturbed=True, workload="thr")
+        else:
+            # Batching off: arm W ahead in every repetition; on: the two arms alike.
+            cell = gcell(arm, rep, dict(thr if arm == "W" or batching == "on" else slow), workload="thr")
+        return dict(cell, batching=batching == "on")
+
+    laned_run = run_sequential(lane_plan, lane_one, sequential_rules())
+    laned_stops = sequential_stops(laned_run)
+    expect("a measured lane's run stops a cell where its sequential test stops it and runs a cell it never decides "
+           "to the most repetitions",
+           laned_stops == {("tcp", False, "thr", 8): {"ran": ahead_stop, "stop": ahead_stop, "decided": True},
+                           ("tcp", True, "thr", 8): {"ran": SEQUENTIAL_MAX_REPS, "stop": SEQUENTIAL_MAX_REPS,
+                                                     "decided": False}}
+           and len(laned_run) == 2 * (ahead_stop + SEQUENTIAL_MAX_REPS), laned_stops)
+    expect("a cell the host disturbed is run again within its repetition, and the run keeps the later result",
+           [spec for spec, again in lane_calls if again] == [disturbed_spec]
+           and lane_calls.index((disturbed_spec, True)) < lane_calls.index(((5, "tcp", "off", 8, "thr", "P"), False))
+           and not any(cell.get("disturbed") for cell in laned_run))
+    lane_kept, lane_left = measured_lane_cells(laned, laned_run, WINDOWS_PLATFORMS["x64"], "the run")
+    expect("the lane's gate takes such a run, and leaves out the cell its test left undecided",
+           lane_left == [("tcp", True, "thr", 8)] and lane_kept == [c for c in laned_run if not c["batching"]],
+           lane_left)
+    expect("a lane's run refused by its lane is refused by the cells it stands on too",
+           refuses(lambda: measured_lane_cells({k: v for k, v in laned.items() if k != "host_quiet"}, laned_run,
+                                               WINDOWS_PLATFORMS["x64"], "the run")))
     # The timer resolution: a run on Windows states the one its host ran at and its power plan, and the cells of a
     # row read one resolution; a run on Linux states neither.
     windows_table = {"table_engine_": "coop", "table_platform_": WINDOWS_PLATFORMS["x64"]}
@@ -5105,6 +5280,7 @@ def main(argv: list[str]) -> int:
     narrowed = parser.add_mutually_exclusive_group()
     narrowed.add_argument("--cells", default="")
     narrowed.add_argument("--only-debts", default="")
+    parser.add_argument("--sequential", action="store_true")
     return cmd_run(parser.parse_args(argv[2:]))
 
 

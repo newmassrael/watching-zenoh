@@ -114,7 +114,9 @@
 #                                             the table WZ_PERF_EXTERNAL_TABLE names outside the repository.
 #                                             wz-capi-pico is built in the form the release ships, without
 #                                             `std` unless PICO_CMP_STDLIB=std names the other, as the size
-#                                             gate builds that form (perf_matrix.py wz-arm)
+#                                             gate builds that form (perf_matrix.py wz-arm). reps is a count, or
+#                                             the word sequential: a measured lane's run (perf_matrix.py run
+#                                             --sequential), judged by its gate with --measured-lane
 #   scripts/pico-compare.sh perf-arms SRC DIR
 #                                             perf's arms P, W, Wapp and Wudp of the commit whose tree is at SRC,
 #                                             built into DIR (reference.json, lib-*, include-*, bin/) by that tree's
@@ -131,8 +133,9 @@
 #                                             repetition starting one arm later (perf_matrix.py run --base-record),
 #                                             then the gate, which reports W over B: what the change from the commit
 #                                             before costs, read in one admission of the measuring machine
-#                                             (bx.toml [checks.perf-pair]). Left under target/pico-compare/
-#                                             perf-pair-runs/host-<time>/ and last/perf-pair/<host>/
+#                                             (bx.toml [checks.perf-pair]); reps as perf's. Left under
+#                                             target/pico-compare/perf-pair-runs/host-<time>/ and
+#                                             last/perf-pair/<host>/
 #   scripts/pico-compare.sh run-text
 #                                             the list of the code a run of the perf matrix executes, by which the
 #                                             library without `std` lays that code out ahead of the rest of its
@@ -3424,10 +3427,27 @@ json.dump(record, open(sys.argv[3], "w", encoding="utf-8"), indent=1, sort_keys=
     echo "pico-compare: arms $as of $commit on the $wz_engine engine, $wz_stdlib, in $dir"
 }
 
+# perf_lane_words <reps>: what the run and the gate of a matrix are told of its repetitions, into the arrays
+# perf_reps_args and perf_lane_args: a count (`--reps N`), or `sequential`, a measured lane's run (`--sequential`: the
+# pinned CPUs read quiet first, each cell to where its sequential test stops it), whose gate is `--measured-lane`.
+perf_lane_words() {
+    perf_lane_args=()
+    case "$1" in
+        sequential)
+            perf_reps_args=(--sequential)
+            perf_lane_args=(--measured-lane)
+            ;;
+        '' | *[!0-9]*) perf_fail "the repetitions are a count or the word sequential, not '$1'" ;;
+        *) perf_reps_args=(--reps "$1") ;;
+    esac
+}
+
 # perf_pair <base> <head> [reps] [sizes]: the matrix over the arms perf_arms left in <head> and arm B perf_base_arms
 # left in <base>, in one run, then the gate (its exit), which reports W over B (perf_matrix.py base_report).
 perf_pair() {
     local base="${1:-}" head="${2:-}" reps="${3:-3}" sizes="${4:-8,64,1024}" bin run rc
+    local perf_reps_args perf_lane_args
+    perf_lane_words "$reps"
     [ -f "$base/base.json" ] || perf_fail "perf-pair: $base holds no build of the commit before (perf-base-arms)"
     [ -f "$head/reference.json" ] && [ -d "$head/bin" ] || perf_fail "perf-pair: $head holds no build of the arms (perf-arms)"
     base="$(cd "$base" && pwd)"
@@ -3438,7 +3458,7 @@ perf_pair() {
     ln -s "$head"/bin/perf_probe_* "$base"/bin/perf_probe_B* "$bin"/ || perf_fail "perf-pair: the probes did not link into $bin"
     run="$(bench_run_dir perf-pair)"
     bench_keep_last perf-pair "$run"
-    python3 -I "$root/scripts/host-bench/perf_matrix.py" run --bin-dir "$bin" --run "$run" --reps "$reps" \
+    python3 -I "$root/scripts/host-bench/perf_matrix.py" run --bin-dir "$bin" --run "$run" "${perf_reps_args[@]}" \
         --sizes "$sizes" --transports "${PICO_CMP_PERF_TRANSPORTS:-tcp,udp,multicast,program}" \
         --batching "${PICO_CMP_PERF_BATCHING:-off,on}" --workloads "${PICO_CMP_PERF_WORKLOADS:-rtt,thr}" \
         --client-cpus "$client_cpus" --server-cpus "$server_cpus" --pings "${PICO_CMP_PINGS:-20000}" \
@@ -3449,7 +3469,7 @@ perf_pair() {
     fi
     [ "$rc" -eq 0 ] || return "$rc"
     python3 -I "$root/scripts/host-bench/perf_matrix.py" --gate "$run/perf.json" \
-        --table "$root/deploy/pico_perf_ceiling.json" --without-external
+        --table "$root/deploy/pico_perf_ceiling.json" --without-external ${perf_lane_args[@]+"${perf_lane_args[@]}"}
 }
 
 # run_text_verdict <exit>: what an exit of perf_matrix.py run-text-check says of the run-text list against arm W's
@@ -3476,7 +3496,8 @@ run_text_verdict() {
 # finish exits as before, 2 when it measured nothing.
 perf_matrix() {
     local reps="${1:-3}" sizes="${2:-8,64,1024}" dir="$out/perf" run rc
-    local external_args=() gate_args=() held=0
+    local external_args=() gate_args=() held=0 perf_reps_args perf_lane_args
+    perf_lane_words "$reps"
     bench_build_locked perf_build "$dir"
     # Every cell's rss, and the resident text of a PERF_SMAPS=1 run, read arm W's text as the list laid it out: a
     # list made from the trace of an older build leaves this one's run spread over the text, so it is not measured.
@@ -3491,7 +3512,7 @@ perf_matrix() {
     fi
     run="$(bench_run_dir perf)"
     bench_keep_last perf "$run"
-    python3 -I "$root/scripts/host-bench/perf_matrix.py" run --bin-dir "$dir/bin" --run "$run" --reps "$reps" \
+    python3 -I "$root/scripts/host-bench/perf_matrix.py" run --bin-dir "$dir/bin" --run "$run" "${perf_reps_args[@]}" \
         --sizes "$sizes" --transports "${PICO_CMP_PERF_TRANSPORTS:-tcp,udp,multicast,program}" \
         --batching "${PICO_CMP_PERF_BATCHING:-off,on}" --workloads "${PICO_CMP_PERF_WORKLOADS:-rtt,thr}" \
         --client-cpus "$client_cpus" --server-cpus "$server_cpus" \
@@ -3514,7 +3535,8 @@ perf_matrix() {
         gate_args=(--without-external)
     fi
     python3 -I "$root/scripts/host-bench/perf_matrix.py" --gate "$run/perf.json" \
-        --table "$root/deploy/pico_perf_ceiling.json" ${gate_args[@]+"${gate_args[@]}"}
+        --table "$root/deploy/pico_perf_ceiling.json" ${gate_args[@]+"${gate_args[@]}"} \
+        ${perf_lane_args[@]+"${perf_lane_args[@]}"}
 }
 
 # perf_run_text: the list of the code a run of the perf matrix executes, which the library without `std` is linked
