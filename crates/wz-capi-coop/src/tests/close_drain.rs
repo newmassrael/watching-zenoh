@@ -50,12 +50,14 @@ fn put(engine: &IpEngine, n: usize) -> Result<usize, FanoutError> {
 /// its open, and the stand-in, which keeps what it is sent.
 fn opened(sim: &Sim, dialect: WireDialect, whatami: WhatAmI) -> (StandIn, EngineHold<IpEngine>) {
     let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-    let engine = sim.open_ip(CoopConfig {
-        whatami,
-        wire_dialect: dialect,
-        endpoints: vec![format!("tcp/{STAND_IN_AT}")],
-        ..sim.config()
-    });
+    let engine = sim.open_ip(
+        CoopConfig {
+            whatami,
+            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+            ..sim.config()
+        }
+        .spoken_in(dialect),
+    );
     sim.rest(&engine);
     (router, engine)
 }

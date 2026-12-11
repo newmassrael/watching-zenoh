@@ -763,7 +763,9 @@ pub struct CoopConfig<E = Vec<String>> {
     pub reply_keys: ReplyKeyDialect,
     /// The wire the session writes where zenoh and zenoh-pico write the same act apart (a
     /// query's Final, among them): the dialect of the API the session is opened through, which
-    /// the ABI states and no configuration moves, as it states [`Self::reply_keys`].
+    /// the ABI states and no configuration moves, as it states [`Self::reply_keys`]. The session's
+    /// queue is built in it ([`TxQueueConf::spoken_in`], [`CoopConfig::spoken_in`]), so a link's
+    /// end tells its peer with a Close where the dialect's close does.
     pub wire_dialect: WireDialect,
     /// Whether the session's own tokens are told to its own liveliness subscribers, as they are
     /// declared and retracted and in a history, and answer its own liveliness gets, where a
@@ -993,6 +995,16 @@ pub(crate) fn dialled_for(
 }
 
 impl CoopConfig {
+    /// This config as a session that speaks `dialect` is opened with: its wire and its queue's
+    /// tell at a link's end both the dialect's ([`TxQueueConf::spoken_in`]).
+    pub fn spoken_in(self, dialect: WireDialect) -> Self {
+        Self {
+            wire_dialect: dialect,
+            tx_queue: self.tx_queue.spoken_in(dialect),
+            ..self
+        }
+    }
+
     /// The config in a source's form, its lists counted, and the lists, the host's texts.
     pub(crate) fn counted(self) -> (CoopConfig<Counted>, Vec<String>, Vec<String>) {
         let Self {
@@ -14568,11 +14580,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "link-settings")]
             link_settings,
         } = input;
+        // A link's end tells its peer with a Close where the session's dialect does: its builder
+        // built the queue in the dialect (`TxQueueConf::spoken_in`).
+        debug_assert_eq!(
+            config.tx_queue.tells_its_end,
+            config.wire_dialect.tells_peers_of_a_close(),
+            "the session's queue is built in its wire dialect"
+        );
         // What goes to the transport and the judge apart from the config the engine keeps.
+        #[cfg(any(
+            feature = "auth-usrpwd",
+            feature = "auth-pubkey",
+            feature = "handshake-offer",
+            feature = "sample-verdict"
+        ))]
         let mut config = config;
-        // Whether a link's end tells its peer with a Close is the session's wire dialect's: set once
-        // where each link's session reads it (`TxQueueConf::tells_its_end`).
-        config.tx_queue.tells_its_end = config.wire_dialect.tells_peers_of_a_close();
         #[cfg(feature = "handshake-offer")]
         let handshake_offer = config.handshake_offer.take().unwrap_or_default();
         // A session that is no node keeps no south apart, the preset that announces nothing.

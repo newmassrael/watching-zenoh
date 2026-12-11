@@ -689,7 +689,8 @@ pub struct TxQueueConf {
     /// (`vendor/zenoh-pico/src/session/utils.c` @ `z_result_t _z_session_close(_z_session_t *zn) {`).
     /// What the link holds is written before its stream ends either way, and the machine's own
     /// closes (a lease's expiry among them) are not this setting's. The wire dialect's, not a key
-    /// of a zenoh configuration: an engine that holds a dialect sets it from it once, at its open.
+    /// of a zenoh configuration: the queue of a session that speaks a dialect is built in it
+    /// ([`Self::spoken_in`]).
     pub tells_its_end: bool,
 }
 
@@ -858,8 +859,20 @@ impl TxQueueConf {
             fragment_credit: policy.tx_fragment_credit(),
             replies_with_final: policy.query_replies_with_final(),
             finals_block: true,
-            // Whether its end says so is the wire dialect's, which the queue's engine sets.
+            // Whether its end says so is the wire dialect's (`Self::spoken_in`).
             tells_its_end: true,
+        }
+    }
+
+    /// This queue as a session that speaks `dialect` runs it: a link's end tells its peer with a
+    /// Close where the dialect's close does
+    /// ([`WireDialect::tells_peers_of_a_close`](crate::wire_dialect::WireDialect::tells_peers_of_a_close)).
+    /// The queue is not the dialect, so an engine whose dialect is zenoh's may run pico's queue,
+    /// and its session's builder says the dialect where it builds the queue.
+    pub const fn spoken_in(self, dialect: crate::wire_dialect::WireDialect) -> Self {
+        Self {
+            tells_its_end: dialect.tells_peers_of_a_close(),
+            ..self
         }
     }
 
@@ -1498,14 +1511,30 @@ mod no_progress_tests {
         }
     }
 
-    /// Every queue tells the peer of a link's end with a Close until the engine that holds a wire
-    /// dialect says otherwise: the queue is not the dialect, and an engine whose dialect is zenoh's
-    /// may run pico's queue. Turned red by a queue whose constructor decides the tell.
+    /// Every queue tells the peer of a link's end with a Close until it is built in a dialect that
+    /// says nothing (`TxQueueConf::spoken_in`), and nothing else of the queue moves with the
+    /// dialect: the queue is not the dialect, and an engine whose dialect is zenoh's may run pico's
+    /// queue. Turned red by a queue whose constructor decides the tell, or by `spoken_in` reading
+    /// anything but the dialect or moving another field.
     #[test]
-    fn every_queue_tells_the_peer_of_a_links_end_until_its_engine_says_otherwise() {
+    fn every_queue_tells_the_peer_of_a_links_end_until_its_dialect_says_otherwise() {
+        use crate::wire_dialect::WireDialect;
         assert!(TxQueueConf::upstream().tells_its_end);
         assert!(zenoh_queue().tells_its_end);
         assert!(pico_queue().tells_its_end);
+        for queue in [TxQueueConf::upstream(), pico_queue()] {
+            assert_eq!(queue.spoken_in(WireDialect::Zenoh), queue, "zenoh's tells");
+            let untold = queue.spoken_in(WireDialect::Pico);
+            assert!(!untold.tells_its_end, "pico's says nothing");
+            assert_eq!(
+                TxQueueConf {
+                    tells_its_end: true,
+                    ..untold
+                },
+                queue,
+                "and nothing else moves"
+            );
+        }
     }
 
     /// zenoh's queue holds a query's replies for its `Final` whatever the snapshot says; pico's

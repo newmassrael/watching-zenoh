@@ -5019,7 +5019,9 @@ unsafe fn open_on_coop(
                 keep_alive: pico_keep_alive(&limits),
                 sn_resolution,
                 link_rx,
-                tx_queue,
+                // A link's end says nothing to its peer, as zenoh-pico's close writes nothing on
+                // its transport (the dialect below).
+                tx_queue: tx_queue.spoken_in(wz_session_core::wire_dialect::WireDialect::Pico),
                 timeouts: pico_session_timeouts(&limits),
                 open_timeout_ms: limits.pico_connect_timeout_ms() as u64,
                 redial_ms: pico_redial_ms(dial_whatami),

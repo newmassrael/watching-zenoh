@@ -686,12 +686,14 @@ fn the_initial_final_goes_to_every_peer_face_while_the_switch_is_on() {
     ];
     for (what, role, remote, initial_interest, dialect) in cases {
         let router = Router::start_announcing(router_port(), ROUTER_ZID, remote, CatchAll::None);
-        let engine = open_with(CoopConfig {
-            whatami: role,
-            initial_interest,
-            wire_dialect: dialect,
-            ..config(&router)
-        });
+        let engine = open_with(
+            CoopConfig {
+                whatami: role,
+                initial_interest,
+                ..config(&router)
+            }
+            .spoken_in(dialect),
+        );
         subscribe(&engine, "i/1");
         until(&engine, "the subscriber", || told(&router) >= 1);
         step_for(&engine, Duration::from_millis(100));
@@ -790,9 +792,9 @@ fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
                     listen: vec![format!("tcp/{LISTENER_AT}")],
                     initial_interest: true,
                     reply_keys: Default::default(),
-                    wire_dialect: dialect,
                     ..client_config()
-                },
+                }
+                .spoken_in(dialect),
             );
             subscribe(&*listener, "j/1");
             let dialler = sim.tcp_stand_in_dialling(DIALLER_HOST, LISTENER_AT, ROUTER_ZID, remote);
