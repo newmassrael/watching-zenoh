@@ -207,6 +207,13 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "no `#[cfg]` in this package attaches this feature to a publicly visible item; "
             "it gates one test (`proto_encode_tests`), which Layer C1cap runs with it on"
         ),
+        # `transfer-endpoint` turns `wz-app-frame`'s feature of that name on for the tests that
+        # read a capture of two transfer endpoints, a feature and not a dev-dependency feature for
+        # the reason `message-payload` gives. It gates that test module and nothing public.
+        "transfer-endpoint": (
+            "no `#[cfg]` in this package attaches this feature to a publicly visible item; "
+            "it gates one test module (`transfer_endpoint_tests`)"
+        ),
         # R2972 — `compression` gated `passive::compression_active`, a public
         # accessor, until that accessor was removed (`compression_active` had no
         # reader once the session-wide answer went). What is left is one
@@ -257,6 +264,10 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # `event-ring` gates the process rows' `event_ring_slots` fields (`process_limits`)
             # and the bodies that read and carve them; the event log itself is `wz-node-time`'s.
             "event-ring",
+            # `link-pipeline` gates the private lanes of a link's records (`link::lanes`), the
+            # private arms and fields of `link::records` that read them and the impl blocks of
+            # that module's regions that make them.
+            "link-pipeline",
             # Server-layer split, step 7: the three admin features that headed this list
             # left with the admin space; the wz-admin row says the same of them.
             # R2454 — `codec-fragment` LEFT this list, for the same reason
